@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from hashlib import sha256
+from http.cookies import SimpleCookie
 from pathlib import Path
 
 import httpx
@@ -63,6 +64,12 @@ from tests.support.parity import (
 __all__ = ["api_capture"]
 
 ORIGIN = "https://127.0.0.1:8480"
+HTTP_ORIGIN = "http://127.0.0.1:8480"
+SAFARI_NAVIGATION = {
+    "sec-fetch-site": "none",
+    "sec-fetch-mode": "navigate",
+    "sec-fetch-dest": "document",
+}
 LOGOUT = "/api/v1/auth/session"
 CURRENT_SESSION = "/api/v1/auth/current-session"
 VIEWER_CREDENTIAL = "private-console-personal-credential"
@@ -94,7 +101,7 @@ class ConsoleExercise:
         assert response.headers["cache-control"] == "no-store"
         value: object = response.json()["url"]
         assert isinstance(value, str)
-        assert value.startswith(ORIGIN + LOGOUT + "/")
+        assert value.startswith(str(self.client.base_url).rstrip("/") + LOGOUT + "/")
         return value
 
     async def redeem(self, url: str) -> httpx.Response:
@@ -103,7 +110,7 @@ class ConsoleExercise:
 
 @asynccontextmanager
 async def console_exercise(
-    database: Database, diagnostics: ProcessDiagnostics
+    database: Database, diagnostics: ProcessDiagnostics, origin: str = ORIGIN
 ) -> AsyncGenerator[ConsoleExercise]:
     async with database.transaction() as connection:
         scope = await seed_run(connection)
@@ -127,7 +134,7 @@ async def console_exercise(
     authenticator = StaticTokenAuthenticator({}, database)
     events = RunEventRoute(database, clock)
     routes = ConsoleRoutes(
-        ORIGIN,
+        origin,
         ConsoleAssets(b"document", {"assets/local.js": ("text/javascript", b"asset")}),
         ConsoleSessions(clock),
         credential_digest,
@@ -148,7 +155,7 @@ async def console_exercise(
     async with (
         framework.router.lifespan_context(framework),
         httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url=ORIGIN, trust_env=False
+            transport=httpx.ASGITransport(app=app), base_url=origin, trust_env=False
         ) as client,
     ):
         yield ConsoleExercise(
@@ -279,6 +286,154 @@ async def test_console_link_redeems_once_and_expires_at_sixty_seconds(
     assert [
         cookie.startswith(SESSION + "=") for cookie in cookies if "HttpOnly" in cookie
     ] == [True]
+
+
+@pytest.mark.asyncio
+async def test_personal_console_rejects_noncanonical_http_origins(
+    database: Database,
+) -> None:
+    auth = StaticTokenAuthenticator({}, database)
+    invalid = [
+        "http://localhost:8480",
+        "http://127.0.0.2:8480",
+        "http://[::1]:8480",
+        "http://127.0.0.1",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:08480",
+        "http://127.0.0.1:65536",
+        HTTP_ORIGIN + "/",
+        HTTP_ORIGIN + "\n",
+        HTTP_ORIGIN + "@example.org",
+    ]
+
+    for origin in invalid:
+        with pytest.raises(ValueError, match="loopback"):
+            ConsoleRoutes(
+                origin,
+                ConsoleAssets(b"doc", {}),
+                ConsoleSessions(AuthorityClock()),
+                credential_digest,
+                auth.authenticate_digest,
+                database,
+            )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("origin", [HTTP_ORIGIN, ORIGIN])
+async def test_personal_loopback_redeems_safari_navigation_only_once(
+    database: Database, api_capture: Capture, origin: str
+) -> None:
+    async with console_exercise(database, api_capture.diagnostics, origin) as console:
+        link = await console.issue()
+        invalid = [
+            {key: value for key, value in SAFARI_NAVIGATION.items() if key != missing}
+            for missing in SAFARI_NAVIGATION
+        ]
+        invalid.extend(
+            SAFARI_NAVIGATION | extra
+            for extra in (
+                {"sec-fetch-site": "same-origin"},
+                {"sec-fetch-site": "cross-site"},
+                {"sec-fetch-mode": "no-cors"},
+                {"sec-fetch-dest": "iframe"},
+                {"sec-fetch-user": "?0"},
+                {"sec-fetch-user": ""},
+                {"sec-fetch-user": "1"},
+            )
+        )
+        invalid.extend(
+            headers | {name: purpose}
+            for headers in (SAFARI_NAVIGATION, REDEMPTION)
+            for name in ("purpose", "sec-purpose")
+            for purpose in ("prefetch", "prerender", "")
+        )
+
+        refused = [await console.client.get(link, headers=item) for item in invalid]
+        duplicate = await console.client.get(
+            link, headers=[*REDEMPTION.items(), ("sec-fetch-user", "?1")]
+        )
+        login = await console.client.get(link, headers=SAFARI_NAVIGATION)
+        replay = await console.client.get(link, headers=SAFARI_NAVIGATION)
+        page = await console.client.get(CURRENT_SESSION, headers=SAME_ORIGIN)
+
+        assert all(r.status_code == 403 for r in [*refused, duplicate])
+        assert all("set-cookie" not in r.headers for r in [*refused, duplicate, replay])
+        assert login.status_code == 303
+        assert replay.status_code == 401
+        assert page.status_code == 200
+        assert all(
+            ("Secure" in value) == (origin == ORIGIN)
+            for value in login.headers.get_list("set-cookie")
+        )
+
+
+@pytest.mark.asyncio
+async def test_personal_http_login_checks_navigation_and_sets_local_cookies(
+    database: Database, api_capture: Capture
+) -> None:
+    async with console_exercise(
+        database, api_capture.diagnostics, HTTP_ORIGIN
+    ) as console:
+        link = await console.issue()
+        invalid = [
+            REDEMPTION | extra
+            for extra in (
+                {"sec-fetch-site": "same-site"},
+                {"host": "127.0.0.1:8481"},
+                {"host": "localhost:8480"},
+            )
+        ]
+
+        refused = [await console.client.get(link, headers=item) for item in invalid]
+        wrong_scheme = await console.redeem(link.replace("http:", "https:"))
+        login = await console.redeem(link)
+        replay = await console.redeem(link)
+        document = await console.client.get(login.headers["location"])
+        page = await console.client.get(CURRENT_SESSION, headers=SAME_ORIGIN)
+
+        assert all(r.status_code == 403 for r in [*refused, wrong_scheme])
+        assert all(
+            "set-cookie" not in r.headers for r in [*refused, wrong_scheme, replay]
+        )
+        assert login.status_code == 303
+        assert replay.status_code == 401
+        assert document.status_code == page.status_code == 200
+        assert "frame-ancestors 'none'" in document.headers["content-security-policy"]
+        assert all(
+            r.headers["cache-control"] == "no-store"
+            for r in [*refused, wrong_scheme, login, replay, document, page]
+        )
+        cookies = SimpleCookie()
+        for header in login.headers.get_list("set-cookie"):
+            cookies.load(header)
+        assert set(cookies) == {"kora_session", "kora_csrf"}
+        assert cookies["kora_session"]["httponly"]
+        assert not cookies["kora_csrf"]["httponly"]
+        for cookie in cookies.values():
+            assert cookie["path"] == "/"
+            assert not cookie["secure"]
+            assert not cookie["domain"]
+            assert cookie["samesite"].lower() == "lax"
+            assert cookie["max-age"] == str(int(SESSION_LIFETIME.total_seconds()))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("origin", [HTTP_ORIGIN, ORIGIN])
+async def test_console_events_reject_authorization_with_a_live_session(
+    database: Database, api_capture: Capture, origin: str
+) -> None:
+    async with console_exercise(database, api_capture.diagnostics, origin) as console:
+        await console.redeem(await console.issue())
+        path = "/console" + console.canonical_path
+
+        accepted = await console.client.get(path, headers=SAME_ORIGIN)
+        mixed = await console.client.get(path, headers=SAME_ORIGIN | AUTHORIZATION)
+        empty = await console.client.get(
+            path, headers=SAME_ORIGIN | {"authorization": ""}
+        )
+
+        assert accepted.status_code == 200
+        assert mixed.status_code == empty.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -634,41 +789,69 @@ async def test_console_session_reads_current_authority_on_each_page(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("origin", "session_name", "csrf_name"),
+    [(ORIGIN, SESSION, CSRF), (HTTP_ORIGIN, "kora_session", "kora_csrf")],
+)
 async def test_console_session_signout_requires_origin_and_csrf(
-    console: ConsoleExercise,
+    database: Database,
+    api_capture: Capture,
+    origin: str,
+    session_name: str,
+    csrf_name: str,
 ) -> None:
-    assert (await console.redeem(await console.issue())).is_redirect
-    csrf = console.client.cookies[CSRF]
-    session = console.client.cookies[SESSION]
-    verified = [("origin", ORIGIN), ("x-csrf-token", csrf)]
-    forgeries = [
-        [("origin", ORIGIN), ("x-csrf-token", "0" * 64)],
-        [("origin", ORIGIN), ("x-csrf-token", csrf), ("x-csrf-token", csrf)],
-        [("origin", ORIGIN + "0"), ("x-csrf-token", csrf)],
-        [*verified, ("cookie", f"{SESSION}={session}; {CSRF}={csrf}; {CSRF}={csrf}")],
-        [
-            *verified,
-            ("cookie", f"{SESSION}={session}; {SESSION}={session}; {CSRF}={csrf}"),
-        ],
-    ]
+    async with console_exercise(database, api_capture.diagnostics, origin) as console:
+        assert (await console.redeem(await console.issue())).is_redirect
+        csrf = console.client.cookies[csrf_name]
+        session = f"{session_name}={console.client.cookies[session_name]}"
+        token = f"{csrf_name}={csrf}"
+        verified = [("origin", origin), ("x-csrf-token", csrf)]
+        forged = "0" * 64
+        forgeries = [
+            [("x-csrf-token", csrf)],
+            [("origin", origin)],
+            [("origin", origin), ("x-csrf-token", forged)],
+            [
+                ("origin", origin),
+                ("x-csrf-token", forged),
+                ("cookie", f"{session}; {csrf_name}={forged}"),
+            ],
+            [*verified, ("x-csrf-token", csrf)],
+            [*verified, ("origin", origin)],
+            [("origin", "null"), ("x-csrf-token", csrf)],
+            [("origin", origin + "0"), ("x-csrf-token", csrf)],
+            [*verified, ("cookie", session)],
+            [*verified, ("cookie", f"{session}; {token}; {token}")],
+        ]
 
-    refusals = [
-        await console.client.delete(LOGOUT, headers=headers) for headers in forgeries
-    ]
-    success = await console.client.delete(LOGOUT, headers=verified)
-    stale = await console.client.get(
-        "/console" + console.canonical_path, headers=SAME_ORIGIN
-    )
-    old_session = await console.client.get(
-        CURRENT_SESSION, headers={**SAME_ORIGIN, "cookie": f"{SESSION}={session}"}
-    )
+        refusals = [
+            await console.client.delete(LOGOUT, headers=headers)
+            for headers in forgeries
+        ]
+        duplicate = await console.client.delete(
+            LOGOUT, headers=[*verified, ("cookie", f"{session}; {session}; {token}")]
+        )
+        success = await console.client.delete(LOGOUT, headers=verified)
+        stale = await console.client.get(
+            "/console" + console.canonical_path, headers=SAME_ORIGIN
+        )
+        old_session = await console.client.get(
+            CURRENT_SESSION, headers={**SAME_ORIGIN, "cookie": session}
+        )
 
-    assert [response.status_code for response in refusals] == [403, 403, 403, 403, 401]
-    assert success.status_code == 204
-    assert not console.client.cookies
-    assert all("Max-Age=0" in value for value in success.headers.get_list("set-cookie"))
-    assert stale.json()["error"]["code"] == "API009"
-    assert old_session.json()["error"]["code"] == "API009"
+        assert all(response.status_code == 403 for response in refusals)
+        assert duplicate.status_code == 401
+        assert success.status_code == 204
+        assert not console.client.cookies
+        cleared = success.headers.get_list("set-cookie")
+        assert {value.partition("=")[0] for value in cleared} == {
+            session_name,
+            csrf_name,
+        }
+        assert all("Max-Age=0" in value for value in cleared)
+        assert all(("Secure" in value) == (origin == ORIGIN) for value in cleared)
+        assert stale.json()["error"]["code"] == "API009"
+        assert old_session.json()["error"]["code"] == "API009"
 
 
 @pytest.mark.asyncio

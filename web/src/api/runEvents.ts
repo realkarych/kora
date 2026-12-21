@@ -3,8 +3,8 @@ import type { ApiError, ListRunEventsResponse, RunEvent } from './generated/run-
 import { detachRunEventsBody, RunEventsFailure } from './runEventsBody'
 
 const deadlineMs = 15_000
-const bearerOriginPattern = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u
-const localOriginPattern = /^https:\/\/127\.0\.0\.1(?::([1-9][0-9]{0,4}))?$/u
+const loopbackHttpPattern = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u
+const loopbackHttpsPattern = /^https:\/\/127\.0\.0\.1(?::([1-9][0-9]{0,4}))?$/u
 const hostLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u
 const namespacePattern = /^[a-z][a-z0-9_]{0,63}$/u
 const ulidPattern = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u
@@ -220,7 +220,9 @@ function allowedLoopbackOrigin(pattern: RegExp, origin: string): boolean {
 export function allowedBrowserOrigin(origin: string): boolean {
   if (typeof document === 'undefined'
     || document.querySelector('meta[name="kora-auth-mode"]')?.getAttribute('content') !== 'oidc') {
-    return allowedLoopbackOrigin(localOriginPattern, origin)
+    return allowedLoopbackOrigin(loopbackHttpsPattern, origin)
+      || (typeof window !== 'undefined' && origin === window.location.origin
+        && allowedLoopbackOrigin(loopbackHttpPattern, origin))
   }
   if (origin !== window.location.origin) return false
   const url = URL.parse(origin)
@@ -231,7 +233,7 @@ export function allowedBrowserOrigin(origin: string): boolean {
 function destination(input: RequestInput, browser: boolean): Destination {
   const token = browser ? undefined : bearerToken(input.authorization ?? '') ?? undefined
   const allowed = browser ? allowedBrowserOrigin(input.origin)
-    : allowedLoopbackOrigin(bearerOriginPattern, input.origin) && token !== undefined
+    : allowedLoopbackOrigin(loopbackHttpPattern, input.origin) && token !== undefined
   const { namespace, run, limit, cursor: position } = input
   if (!allowed || !validRunEventsScope(namespace, run)
     || (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100))

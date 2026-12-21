@@ -12,7 +12,13 @@ Use the [session panel](../web/src/SessionPanel.tsx) to browse published graphs,
 
 In server mode, `GET /` redirects (`303`) to `/console/session`. When serving console HTML, the API injects `<meta name="kora-auth-mode" content="oidc" />` when team OIDC sign-in is active or `"local"` in personal mode. When signed out, team mode displays a **Sign in with OIDC** link to `/api/v1/auth/oidc/login`; personal mode keeps the `kora open` command and does not render that link. Static Vite previews omit the meta tag and default to `"local"`.
 
-The [browser clients](../web/src/api/runEvents.ts) use the console page’s own HTTPS origin. Only the exact `oidc` marker allows a team DNS name or IPv4 address. Personal mode, a missing marker and any other value require `127.0.0.1`. The separate bearer client for run events accepts only `http://127.0.0.1:<port>`. Explicit ports must be in the range 1–65535.
+On a [personal Mac](interfaces.md#open-a-saved-run-on-a-personal-mac), run `kora open` to sign in or `kora open run_ID` to open a run. The default console uses `http://127.0.0.1:<port>`. Safari can open the single-use link without a certificate prompt. The personal service accepts Safari’s [direct navigation](trust.md#namespace-roles) even when the macOS browser handoff omits `Sec-Fetch-User`. Configuring TLS switches the console to HTTPS.
+
+The [browser clients](../web/src/api/runEvents.ts) use the page’s own origin. The exact `oidc` marker requires HTTPS and allows a team DNS name or IPv4 address. Personal mode, a missing marker and other values require `127.0.0.1` and allow HTTP only with an explicit port. Explicit ports must be in the range 1–65535. The separate bearer client for run events accepts only `http://127.0.0.1:<port>`.
+
+The [session client](../web/src/api/currentSession.ts) reads `kora_csrf` only on personal loopback HTTP. On HTTPS it always requires `__Host-kora_csrf`. A missing or duplicate CSRF cookie prevents use of the session. Signing out clears the matching [cookie pair](trust.md#namespace-roles).
+
+Personal HTTP requests that change state, including sign-out, use `strict-origin` so Safari sends the exact Origin. These requests stay on the same origin and refuse redirects. The page keeps its `no-referrer` policy for navigation.
 
 ### Reviewing a team result
 
@@ -44,7 +50,7 @@ Returning to the window hides the review during the access check. Feedback survi
 
 ### Starting a published graph
 
-Sign in through OIDC or open the HTTPS console with `kora open` and choose a namespace on **Your session**. [Published graphs](../web/src/GraphCatalog.tsx) lists each compatible graph's active default version. Choose a row to see that release. A page can be empty and still offer **Next page**. If a publication or rollback changed the default before the form opened, reload the list and choose again.
+Sign in through OIDC or open the personal console with `kora open` and choose a namespace on **Your session**. [Published graphs](../web/src/GraphCatalog.tsx) lists each compatible graph's active default version. Choose a row to see that release. A page can be empty and still offer **Next page**. If a publication or rollback changed the default before the form opened, reload the list and choose again.
 
 The [form](../web/src/GraphParameters.tsx) shows required keys, types and descriptions from the published schema. Expand **Published input schema** to inspect constraints and references. Enter JSON values, including double quotes around strings. For the weekly report, enter `[{"id":"M1","customer_id":"C1","text":"Late delivery"}]` in **messages**. For an open object or more than 32 fields, use a single JSON object. Kora validates the complete input on submission. Each input references its description and any local error. An invalid submission moves focus to the affected field. Tab into the expanded schema to scroll it with the keyboard.
 
@@ -72,7 +78,7 @@ Choose **Inspect step** beside an instance ID to see its events and distinct att
 
 The console requests the [saved result](../web/src/api/runResult.ts) automatically when the latest run-level event on the page is `run.succeeded`. The [scheduler](../src/kora/engine/run_settlement.py) records run settlement without a node or attempt ID. **Check for result** works when the page lacks that evidence.
 
-The browser uses the same HTTPS origin and session as the timeline at `GET /console/api/v1/namespaces/{ns}/runs/{run}/result`. The server checks current `transcripts` access on each read. A session page can omit a namespace because of pagination. An explicit denial suppresses the read. Missing results, denied access and interrupted reads leave permitted event history available. Changing runs, rechecking access and signing out discard the output and cancel pending reads. Returning to the page requires fresh authorization.
+The browser uses the same origin and session as the timeline at `GET /console/api/v1/namespaces/{ns}/runs/{run}/result`. The server checks current `transcripts` access on each read. A session page can omit a namespace because of pagination. An explicit denial suppresses the read. Missing results, denied access and interrupted reads leave permitted event history available. Changing runs, rechecking access and signing out discard the output and cancel pending reads. Returning to the page requires fresh authorization.
 
 The feedback table pairs each topic's reported unique customer count with its source message IDs in the supplied order. It cannot verify customer identity from IDs alone. The table bounds rendering to 100 topics and 1,000 message IDs. Larger reports and other output shapes remain readable as JSON, including the single-step classifications. Run usage lists the reported model and billing class, coverage and known token counts separately from the final step. Unknown counts stay unknown.
 

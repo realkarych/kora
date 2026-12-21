@@ -73,6 +73,7 @@ from kora.models.console import (
     LOGIN_LINK_PATH,
     REDEEM_PATH,
     LoginTarget,
+    is_loopback_http_origin,
 )
 from kora.models.errors import HTTP_STATUSES, ApiErrorCode, require_api_error_fields
 from kora.models.graphs import DeployRequest, DeployResponse
@@ -549,6 +550,7 @@ class KoraClient:
         if proxy is not None:
             raise ClientError(Failure.PROXY_POLICY, Outcome.NOT_SENT)
         self._origin = direct_origin(origin)
+        self._http_console_origin = origin if is_loopback_http_origin(origin) else None
         if not TOKEN.fullmatch(token):
             raise ValueError("A valid bearer token is required.")
         if not math.isfinite(request_timeout) or request_timeout <= 0:
@@ -986,9 +988,13 @@ class KoraClient:
         )
 
     async def issue_console_login_link(self, selection: LoginTarget) -> str:
-        if self._origin.scheme != "https" or self._origin.host != "127.0.0.1":
+        path = REDEEM_PATH.format(code="")
+        if self._http_console_origin is not None:
+            prefix = self._http_console_origin + path
+        elif self._origin.scheme == "https" and self._origin.host == "127.0.0.1":
+            prefix = str(self._origin.copy_with(path=path))
+        else:
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
-        prefix = str(self._origin.copy_with(path=REDEEM_PATH.format(code="")))
 
         def read(value: JsonObject) -> str:
             url = value.get("url")

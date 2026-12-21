@@ -923,10 +923,10 @@ def serve_api(
     if hook_directory is not None and personal is None:
         return refuse(log, ServingRefusal.CONSOLE_CONFIGURATION, EXIT_CONFIGURATION)
     if personal is not None:
-        from kora.standalone.personal_service import personal_https, serve_personal
+        from kora.standalone.personal_service import personal_console, serve_personal
 
         try:
-            https = personal_https(environment, port)
+            console_settings = personal_console(environment, port)
         except ServingFailure as error:
             return refuse(log, error.reason, EXIT_CONFIGURATION)
         clock = SystemClock()
@@ -937,7 +937,7 @@ def serve_api(
             diagnostics,
             log,
             serving_deployment_preparer(clock),
-            https=https,
+            console_settings=console_settings,
             webhook_secrets=Path(hook_directory) if hook_directory else None,
         )
 

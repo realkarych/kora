@@ -6,7 +6,7 @@ import stat
 import sys
 from collections.abc import Mapping
 from contextlib import AsyncExitStack, closing
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from hashlib import sha256
 from pathlib import Path
@@ -33,6 +33,7 @@ from kora.api.run_event_route import RunEventRoute
 from kora.api.run_list_route import RunListRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.serving import (
+    LOOPBACK,
     TLS_CERT_VARIABLE,
     TLS_KEY_VARIABLE,
     TLS_ORIGIN_VARIABLE,
@@ -345,9 +346,15 @@ class PersonalService:
                 )
 
 
-def personal_https(
+@dataclass(frozen=True, slots=True)
+class PersonalConsole:
+    origin: str | None
+    tls_context: SSLContext | None
+
+
+def personal_console(
     environment: Mapping[str, str], port: int
-) -> tuple[SSLContext, str] | None:
+) -> PersonalConsole | None:
     options = {name for name in environment if name.startswith("KORA_API_")}
     if "KORA_DATABASE_URL" in environment or options - {
         "KORA_API_CONSOLE",
@@ -357,13 +364,19 @@ def personal_https(
         TLS_KEY_VARIABLE,
     }:
         raise ServingFailure(ServingRefusal.WORKER_CONFIGURATION)
-    if not options:
-        return None
-    if environment.get("KORA_API_CONSOLE") != "1":
+    setting = environment.get("KORA_API_CONSOLE")
+    if options <= {"KORA_API_CONSOLE"}:
+        if setting == "0":
+            return None
+        if setting in (None, "1"):
+            origin = f"http://{LOOPBACK}:{port}" if port else None
+            return PersonalConsole(origin, None)
+    if setting != "1":
         raise ServingFailure(ServingRefusal.CONSOLE_CONFIGURATION)
     if "KORA_API_WEBHOOK_SECRETS" in environment:
         webhook_keys(Path(environment["KORA_API_WEBHOOK_SECRETS"]))
-    return loopback_tls(environment, port), environment[TLS_ORIGIN_VARIABLE]
+    tls = loopback_tls(environment, port)
+    return PersonalConsole(environment[TLS_ORIGIN_VARIABLE], tls)
 
 
 class PersonalStartupRefusal(StrEnum):
@@ -437,7 +450,7 @@ def serve_personal(
     log: ComponentLogger,
     preparer: DeploymentPreparer,
     *,
-    https: tuple[SSLContext, str] | None,
+    console_settings: PersonalConsole | None,
     webhook_secrets: Path | None = None,
 ) -> int:
     service: PersonalService | None = None
@@ -462,9 +475,8 @@ def serve_personal(
         if refusal is not None:
             return _refuse_personal(diagnostics, log, refusal)
         verify_personal_installation()
-        tls_context, origin = https or (None, None)
-        if origin is not None:
-            console = InstalledConsole.load(origin)
+        if console_settings is not None:
+            console = InstalledConsole.load(console_settings.origin)
         with TemporaryDirectory(prefix="kora-codex-verification-") as temporary:
             try:
                 verified_copy(executable, Path(temporary))
@@ -492,7 +504,7 @@ def serve_personal(
                 preparer=preparer,
                 worker_startup=True,
                 make_scheduler=scheduler,
-                tls_context=tls_context,
+                tls_context=console_settings.tls_context if console_settings else None,
             )
     except ServingFailure as error:
         return refuse(log, error.reason, 78)

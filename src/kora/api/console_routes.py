@@ -53,6 +53,7 @@ from kora.models.console import (
     LoginSelection,
     LoginTarget,
     SessionSelection,
+    is_loopback_http_origin,
 )
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.run_events import CURSOR_BYTES, CURSOR_PATTERN, DEFAULT_LIMIT
@@ -61,12 +62,12 @@ from kora.protocols.authentication import AuthenticationContext, Principal, Requ
 
 SESSION = "__Host-kora_session"
 CSRF = "__Host-kora_csrf"
-REDEMPTION = {
+DOCUMENT_NAVIGATION = {
     "sec-fetch-site": "none",
     "sec-fetch-mode": "navigate",
     "sec-fetch-dest": "document",
-    "sec-fetch-user": "?1",
 }
+REDEMPTION = {**DOCUMENT_NAVIGATION, "sec-fetch-user": "?1"}
 BROWSER_HEADERS = (
     (b"cache-control", b"no-store"),
     (b"referrer-policy", b"no-referrer"),
@@ -128,12 +129,25 @@ def _cookie(request: Request, key: str) -> str | None:
     return _secret([value]) if value is not None else None
 
 
-def _set_cookies(response: Response, session: str, csrf: str, max_age: int) -> None:
-    set_cookie = partial(
-        response.set_cookie, max_age=max_age, secure=True, samesite="strict"
-    )
-    set_cookie(SESSION, session, httponly=True)
-    set_cookie(CSRF, csrf)
+@dataclass(frozen=True, slots=True)
+class _Cookies:
+    session: str
+    csrf: str
+    secure: bool
+
+    def write(self, response: Response, session: str, csrf: str, max_age: int) -> None:
+        set_cookie = partial(
+            response.set_cookie,
+            max_age=max_age,
+            secure=self.secure,
+            samesite="strict" if self.secure else "lax",
+        )
+        set_cookie(self.session, session, httponly=True)
+        set_cookie(self.csrf, csrf)
+
+
+_HTTPS_COOKIES = _Cookies(SESSION, CSRF, secure=True)
+_LOOPBACK_COOKIES = _Cookies("kora_session", "kora_csrf", secure=False)
 
 
 async def watch_redemption_disconnect(request: Request) -> None:
@@ -143,7 +157,7 @@ async def watch_redemption_disconnect(request: Request) -> None:
 
 @dataclass(frozen=True)
 class ConsoleRoutes:
-    origin: str
+    origin: str | None
     assets: ConsoleAssets
     sessions: ConsoleSessions
     digest: Callable[[RequestInfo], str | None]
@@ -152,6 +166,40 @@ class ConsoleRoutes:
     authenticate_browser: (
         Callable[[str, str, AuthenticationContext], Awaitable[Principal]] | None
     ) = None
+
+    def __post_init__(self) -> None:
+        if self.origin is not None and self.origin.startswith("https://"):
+            return
+        if self.authenticate_browser is not None:
+            raise ValueError("Team sign-in requires an HTTPS console.")
+        if not self.loopback_http:
+            raise ValueError("HTTP requires a personal loopback console.")
+
+    @property
+    def cookies(self) -> _Cookies:
+        return _LOOPBACK_COOKIES if self.loopback_http else _HTTPS_COOKIES
+
+    @property
+    def loopback_http(self) -> bool:
+        return self.origin is None or is_loopback_http_origin(self.origin)
+
+    @property
+    def loopback_https(self) -> bool:
+        return (
+            self.origin is not None
+            and re.fullmatch(r"https://127\.0\.0\.1(?::[1-9][0-9]{0,4})?", self.origin)
+            is not None
+        )
+
+    def request_origin(self, request: Request) -> str | None:
+        if not self.loopback_http:
+            return self.origin
+        match request.scope.get("server"):
+            case ("127.0.0.1", int(port)) if type(port) is int and 1 <= port <= 65535:
+                bound = f"http://127.0.0.1:{port}"
+                return bound if self.origin in (None, bound) else None
+            case _:
+                return None
 
     def register(
         self,
@@ -371,12 +419,8 @@ class ConsoleRoutes:
                 include_in_schema=False,
             )
 
-    def prepare_read(
-        self, request: Request, *, allow_authorization: bool = False
-    ) -> bool:
-        if not self.same_origin(request) or (
-            not allow_authorization and "authorization" in request.headers
-        ):
+    def prepare_read(self, request: Request) -> bool:
+        if not self.same_origin(request) or "authorization" in request.headers:
             return False
         current_exchange().authorize_run_read = partial(self.authorize_read, request)
         return True
@@ -388,11 +432,18 @@ class ConsoleRoutes:
         return scope.get("raw_path", raw) == raw and served
 
     def correct_host(self, request: Request) -> bool:
-        return request.scope.get("scheme") == "https" and request.headers.getlist(
+        origin = self.request_origin(request)
+        if origin is None:
+            return False
+        scheme, _, host = origin.partition("://")
+        return request.scope.get("scheme") == scheme and request.headers.getlist(
             "host"
-        ) == [self.origin.removeprefix("https://")]
+        ) == [host]
 
     async def issue(self, request: Request) -> Response:
+        origin = self.request_origin(request)
+        if origin is None:
+            return console_error(request, ApiErrorCode.FORBIDDEN)
         digest = self.digest(request_info(request, True))
         principal = current_exchange().principal
         if digest is None or principal is None:
@@ -407,7 +458,7 @@ class ConsoleRoutes:
         code = self.sessions.issue(selection, credential)
         if code is None:
             return console_error(request, ApiErrorCode.UNAVAILABLE)
-        url = self.origin + RouteName.REDEEM_LOGIN.value.format(code=code)
+        url = origin + RouteName.REDEEM_LOGIN.value.format(code=code)
         return JSONResponse({"url": url}, status_code=201)
 
     def start_team_session(self, owner: str) -> RedirectResponse | None:
@@ -418,7 +469,7 @@ class ConsoleRoutes:
             return None
         key, session = started
         response = RedirectResponse(RouteName.SESSION_PAGE.value, status_code=303)
-        _set_cookies(
+        self.cookies.write(
             response, key, session.csrf, int(TEAM_SESSION_LIFETIME.total_seconds())
         )
         return response
@@ -454,10 +505,18 @@ class ConsoleRoutes:
         return principal
 
     async def redeem(self, code: str, request: Request) -> Response:
+        team = self.authenticate_browser is not None
+        expected = REDEMPTION
+        if (
+            not team
+            and (self.loopback_http or self.loopback_https)
+            and "sec-fetch-user" not in request.headers
+        ):
+            expected = DOCUMENT_NAVIGATION
         if (
             any(
                 request.headers.getlist(key) != [value]
-                for key, value in REDEMPTION.items()
+                for key, value in expected.items()
             )
             or "sec-purpose" in request.headers
             or "purpose" in request.headers
@@ -485,7 +544,6 @@ class ConsoleRoutes:
             now = self.sessions.clock.now()
             if principal is None or link.expires <= now:
                 return console_error(request, ApiErrorCode.UNAUTHENTICATED)
-            team = self.authenticate_browser is not None
             started = self.sessions.start(link, now, team=team)
             if started is None:
                 return console_error(request, ApiErrorCode.UNAVAILABLE)
@@ -499,7 +557,7 @@ class ConsoleRoutes:
             response = RedirectResponse(target, status_code=303)
             lifetime = TEAM_SESSION_LIFETIME if team else SESSION_LIFETIME
             max_age = int(lifetime.total_seconds())
-            _set_cookies(response, key, session.csrf, max_age)
+            self.cookies.write(response, key, session.csrf, max_age)
             return response
 
     async def root(self) -> RedirectResponse:
@@ -510,20 +568,20 @@ class ConsoleRoutes:
         return Response(body, media_type=media_type)
 
     def session(self, request: Request) -> tuple[str, ConsoleSession] | None:
-        key = _cookie(request, SESSION)
+        key = _cookie(request, self.cookies.session)
         session = self.sessions.current(key)
         return None if key is None or session is None else (key, session)
 
     def mutation_session(
         self, request: Request
     ) -> tuple[str, ConsoleSession] | Response:
-        if request.headers.getlist("origin") != [self.origin]:
+        if request.headers.getlist("origin") != [self.request_origin(request)]:
             return console_error(request, ApiErrorCode.FORBIDDEN)
         active = self.session(request)
         if active is None:
             return console_error(request, ApiErrorCode.UNAUTHENTICATED)
         key, session = active
-        csrf = _cookie(request, CSRF)
+        csrf = _cookie(request, self.cookies.csrf)
         header = _secret(request.headers.getlist("x-csrf-token"))
         if (
             csrf is None
@@ -541,13 +599,13 @@ class ConsoleRoutes:
         key, _ = active
         del self.sessions.sessions[key]
         response = Response(status_code=204)
-        _set_cookies(response, "", "", 0)
+        self.cookies.write(response, "", "", 0)
         return response
 
     def same_origin(self, request: Request) -> bool:
         return request.headers.getlist("sec-fetch-site") == [
             "same-origin"
-        ] and request.headers.getlist("origin") in ([], [self.origin])
+        ] and request.headers.getlist("origin") in ([], [self.request_origin(request)])
 
     def run_read(
         self,
@@ -558,10 +616,7 @@ class ConsoleRoutes:
         | RunArtifactsRoute,
     ) -> Callable[[str, str, Request], Awaitable[Response]]:
         async def read(ns: str, run: str, request: Request) -> Response:
-            if not self.prepare_read(
-                request,
-                allow_authorization=isinstance(route, (RunEventRoute, RunResultRoute)),
-            ):
+            if not self.prepare_read(request):
                 return console_error(request, ApiErrorCode.FORBIDDEN)
             return await route(ns, run, request)
 
