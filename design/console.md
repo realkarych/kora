@@ -60,7 +60,7 @@ The review links to a commit only when `commit_url` exactly matches `https://git
 
 After a receipt or an HTTP 409 refusal, the console rereads the request to show its recorded status. For `candidate_moved`, compare **Original bound commit** with **Last observed head** on the invalidated request. The decision cannot carry over to the new head. If the request is still pending after a refusal, choose **Refresh** and review the evidence before responding again.
 
-Returning to the window hides the review during the access check. Feedback survives only for the same actionable request and revision. **Back to queue** or Escape discards the draft and rereads the original page, restoring focus and scroll position if the row remains.
+Returning to the window hides the review during the access check. Keeping feedback and submitting a decision both require the same actionable request, revision and cost snapshot. When the console shows the original review JSON to preserve numeric precision, it compares that exact text on recheck. **Back to queue** or Escape discards the draft and rereads the original page, restoring focus and scroll position if the row remains.
 
 ### Starting a published graph
 

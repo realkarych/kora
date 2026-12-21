@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import type { Route } from 'playwright'
+import { costReport } from './run-cost.ts'
 import { appearance, checkRecheck, csrf, journey, origin, root, session } from './run-list.ts'
 import { events, saved } from './run-result.ts'
 
@@ -290,6 +291,52 @@ export async function boundInboxChecks(output: string) {
     assert.deepEqual(diagnostics.events.filter(e => e.kind === 'http').map(e => e.detail), ['409', '403', '401'])
     assert(diagnostics.events.every(e => e.kind === 'http' || e.kind === 'console'
       || (e.kind === 'requestfailed' && e.detail === 'net::ERR_ABORTED')))
+  })
+
+  await journey('enabled', async (page, diagnostics) => {
+    const item = { ...entry, cost_digest: 'a'.repeat(64) }
+    const priced = costReport(saved.run_id, saved.attempt_id, 'att_' + '3'.repeat(26)).nodes[0].attempts[0]?.cost
+    assert(priced)
+    const feedback = page.getByRole('textbox', { name: /Feedback/u })
+    const approve = page.getByRole('button', { name: 'Approve commit' })
+    let amount = '0.25'
+    let count = '12'
+    let decisions = 0
+    await page.route(queue + '**', async (route, request) => {
+      if (request.url() === respond) {
+        decisions++
+        return route.fulfill({ json: { id: item.id, status: 'approved', decision: 'approve',
+          node_status: 'succeeded', bound_commit_sha: sha, observed_head_sha: sha } })
+      }
+      if (request.url() !== detail) return route.fulfill({ json: { items: [item], next_cursor: null } })
+      const prices = { known_usd_estimate: amount, usd_estimate: amount }
+      const cost = { ...priced, ...prices, models: [{ ...priced.models[0], ...prices }] }
+      const body = JSON.stringify({ item: { ...item, form: { count: 'COUNT' } }, cost, revision }).replace('"COUNT"', count)
+      return route.fulfill({ contentType: 'application/json', body })
+    })
+    await page.goto(session)
+    await page.getByRole('button', { name: 'Commit reviews' }).click()
+    await page.getByRole('button', { name: /review_orders/u }).click()
+    await feedback.fill('Only for the original price')
+    amount = '0.75'
+
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await page.getByText(/Estimated cost \$0\.75/u).waitFor()
+
+    const retained = await feedback.inputValue()
+
+    count = '9007199254740992'
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await page.getByRole('heading', { name: 'Original review JSON' }).waitFor()
+    await feedback.fill('Only for the original count')
+    count = '9007199254740993'
+
+    await approve.click()
+    await page.getByText(/No decision was sent|Commit approved/u).waitFor()
+
+    assert.deepEqual({ retained, decisions }, { retained: '', decisions: 0 })
+    assert.equal(await approve.count(), 0)
+    diagnostics.check()
   })
 
   await journey('enabled', async (page, diagnostics) => {
