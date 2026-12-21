@@ -485,18 +485,16 @@ class TeamHttpWorkerLoop:
         elif runtime is not None and runtime.scope == EvidenceScope.CONTAINER_CGROUP_V2:
             raise WorkerExecutionRefused()
 
+        usage = None
         if outcome.usage_coverage is not None:
-            await self.control.report_usage(
-                attempt_id,
-                UsageReport(
-                    lease_epoch=grant.lease_epoch,
-                    dispatcher_id=grant.dispatcher_id,
-                    rows=outcome.usage,
-                    coverage=outcome.usage_coverage,
-                ),
+            usage = UsageReport(
+                lease_epoch=grant.lease_epoch,
+                dispatcher_id=grant.dispatcher_id,
+                rows=outcome.usage,
+                coverage=outcome.usage_coverage,
             )
 
-        closed = await report_closure(self.control, claim, outcome.closure)
+        closed = await report_closure(self.control, claim, outcome.closure, usage=usage)
         if cancelled_grant(claim, closed):
             return None
         if (

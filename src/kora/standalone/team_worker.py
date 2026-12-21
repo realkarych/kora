@@ -259,16 +259,13 @@ class TeamWorker:
             )
         ):
             raise AgentExecutionRefused()
-        await self.client.report_usage(
-            attempt,
-            UsageReport(
-                lease_epoch=grant.lease_epoch,
-                dispatcher_id=grant.dispatcher_id,
-                rows=result.usage,
-                coverage=result.usage_coverage,
-            ),
+        usage = UsageReport(
+            lease_epoch=grant.lease_epoch,
+            dispatcher_id=grant.dispatcher_id,
+            rows=result.usage,
+            coverage=result.usage_coverage,
         )
-        closed = await report_closure(self.client, claim, turn.closure)
+        closed = await report_closure(self.client, claim, turn.closure, usage=usage)
         if cancelled_grant(claim, closed):
             self.channel.retire(claim)
             return

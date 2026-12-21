@@ -42,10 +42,10 @@ from kora.standalone.report_result import ReportResult, UnavailableReport
 from kora.standalone.worker_cancellation import (
     cancelled_completion,
     cancelled_grant,
-    heartbeat_lock_timeout,
     report_closure,
     retire_refused_seal,
     retire_unstarted,
+    worker_lock_timeout,
 )
 
 
@@ -162,7 +162,7 @@ class PersonalWorker:
         try:
             lease = await client.heartbeat_attempt(attempt, heartbeat)
         except ApiError as error:
-            if heartbeat_lock_timeout(error):
+            if worker_lock_timeout(error):
                 self.recovery.push_async_callback(
                     self._close_unstarted, client, claim, payload, closure, error
                 )
@@ -309,6 +309,7 @@ class PersonalWorker:
     ) -> None:
         attempt = claim.attempt_id
         grant = claim.current_grant
+        usage = None
         if sink is not None:
             outcome = delivery.outcome
             if isinstance(outcome, PersonalResult):
@@ -316,18 +317,13 @@ class PersonalWorker:
             else:
                 rows = sink.ledger.rows()
                 coverage = sink.ledger.coverage(result_seen=False)
-            await client.report_usage(
-                attempt,
-                UsageReport(
-                    lease_epoch=grant.lease_epoch,
-                    dispatcher_id=grant.dispatcher_id,
-                    rows=rows,
-                    coverage=coverage,
-                ),
+            usage = UsageReport(
+                lease_epoch=grant.lease_epoch,
+                dispatcher_id=grant.dispatcher_id,
+                rows=rows,
+                coverage=coverage,
             )
-        if closure.evidence is None:
-            raise AgentExecutionRefused()
-        closed = await report_closure(client, claim, closure.evidence)
+        closed = await report_closure(client, claim, closure.evidence, usage=usage)
         if cancelled_grant(claim, closed):
             self.channel.retire(claim)
             return
