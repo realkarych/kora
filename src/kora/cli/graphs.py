@@ -9,9 +9,14 @@ import typer
 from pydantic import ValidationError
 
 from kora.cli.app import CLI_COMPONENT
-from kora.cli.parameters import trigger_parameters
+from kora.cli.output import api_message, invalid_argument, safe_text
+from kora.cli.parameters import NumericParameterError, trigger_parameters
 from kora.client import ApiError, ClientError
-from kora.client.documents import GraphDocumentError, read_graph_deployment
+from kora.client.documents import (
+    DocumentProblem,
+    GraphDocumentError,
+    read_graph_deployment,
+)
 from kora.client.errors import Outcome
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
@@ -114,13 +119,23 @@ def report(
         _stderr(f"{CONFIGURATION_PREFIX}: {error.variable}: {error.problem.value}")
         raise typer.Exit(EXIT_CONFIGURATION) from None
     except GraphDocumentError as error:
-        _stderr(f"{DOCUMENT_PREFIX}: {error.problem.value}")
+        problem = error.problem.value
+        if not as_json:
+            if error.missing:
+                problem = "file not found"
+            elif error.problem is DocumentProblem.NOT_JSON:
+                problem = (
+                    "input is empty or not valid JSON. "
+                    "Check kora compile output and stderr."
+                )
+        _stderr(f"{DOCUMENT_PREFIX}: {problem}")
         raise typer.Exit(EXIT_USAGE) from None
     except ApiError as error:
         logger.emit(finished, outcome="api_error", code=error.code)
-        typer.echo(error.content.decode("utf-8"))
-        if not as_json and api_hints is not None and error.code in api_hints:
-            _stderr(api_hints[error.code])
+        if as_json:
+            typer.echo(error.content.decode("utf-8"))
+        else:
+            _stderr(api_message(error, api_hints))
         raise typer.Exit(EXIT_FAILURE) from None
     except ClientError as error:
         logger.emit(finished, outcome="client_error", code=error.code)
@@ -191,7 +206,9 @@ def set_default_command(
         lambda result: result.document,
         api_hints={
             "API002": (
-                "Check the active default with kora launchable-graphs before retrying."
+                "Check the current default with "
+                f"kora launchable-graphs {safe_text(graph)} "
+                "before retrying."
             )
         },
     )
@@ -211,7 +228,10 @@ def _trigger_summary(triggered: TriggeredRun) -> str:
     response = triggered.response
     if isinstance(response, SkippedRun):
         return "skipped: an earlier run of the graph is still outstanding"
-    return f"accepted run {response.run_id} (graph version {response.graph_version_id})"
+    return (
+        f"accepted run {response.run_id} (graph version {response.graph_version_id})\n"
+        f"Next: kora events {response.run_id}  |  kora result {response.run_id}"
+    )
 
 
 def trigger_command(
@@ -226,6 +246,8 @@ def trigger_command(
             graph_version=options.graph_version,
             allow_unenforced_secrets=options.allow_unenforced_secrets,
         )
+    except NumericParameterError as error:
+        invalid_argument(error.message, as_json, details=error.details)
     except (ValidationError, ValueError, RecursionError):
         _stderr("kora: invalid trigger arguments")
         raise typer.Exit(EXIT_USAGE) from None

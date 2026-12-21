@@ -44,6 +44,7 @@ async function appearance(page: Page, output: string) {
   await page.evaluate(async () => { await document.fonts.ready })
 
   assert.deepEqual(JSON.parse(await page.locator('pre').innerText()), card.params_schema)
+  assert(await page.getByText('Default version · v7').isVisible())
   assert(await page.getByText('Required', { exact: true }).isVisible())
   assert(await page.getByRole('form').getByText('Supply 1 to 1000', { exact: false }).isVisible())
   await page.keyboard.press('Tab')
@@ -190,6 +191,7 @@ export async function graphLaunchChecks(output: string) {
 
     await page.getByRole('button', { name: 'Refresh graphs' }).press('Enter')
     await page.getByText('kora deploy').waitFor()
+    assert(await page.getByText(/No published graphs yet/u).isVisible())
 
     assert.equal(await page.getByText(/Choose a graph/u).count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Next page' }).count(), 0)
@@ -205,6 +207,10 @@ export async function graphLaunchChecks(output: string) {
 
     assert(await field.evaluate(el => el === document.activeElement))
     assert.equal(await field.getAttribute('aria-invalid'), 'true')
+    assert(await field.evaluate(element => {
+      const error = element.nextElementSibling
+      return error?.id === 'input-error' && error.getBoundingClientRect().bottom <= innerHeight
+    }))
     assert.equal(await field.getAttribute('aria-describedby'), 'description-0 input-error')
     assert.equal(submissions.length, 0)
     await field.fill('[{"text":"First line\nSecond line"}]')
@@ -260,6 +266,11 @@ export async function graphLaunchChecks(output: string) {
     await back.click()
     await select.click()
     const raw = page.getByRole('textbox', { name: 'Parameters as a JSON object' })
+    await raw.fill('not JSON')
+    await send.click()
+    await page.getByRole('alert').filter({ hasText: /unique keys/u }).waitFor()
+
+    assert.match(await page.getByRole('alert').innerText(), /\\n.*"key": "value"/u)
     await raw.fill('{"secret":"draft"}')
     await page.getByText('Full release with input schema').click()
 
@@ -306,9 +317,12 @@ export async function graphLaunchChecks(output: string) {
     assert.equal(page.url(), origin + session)
     diagnostics.check()
 
-    submit = route => route.fulfill(refusal(422, 'API003'))
+    const invalid = refusal(422, 'API003')
+    invalid.json.error.details = { field_path: 'params.messages[0].id', rule: 'required', expected: 'required field' }
+    submit = route => route.fulfill(invalid)
     await send.click()
     await page.getByText(/API003/u).waitFor()
+    assert(await page.getByText('params.messages[0].id — required (required field)').isVisible())
 
     assert.equal(await field.inputValue(), messages)
     assert.equal(await page.getByText(/private details/u).count(), 0)

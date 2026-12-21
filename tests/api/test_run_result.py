@@ -501,6 +501,7 @@ async def test_result_conflict_precedes_storage_and_matches_console(
         assert refusal.headers["cache-control"] == "no-store"
         error = refusal.json()["error"]
         assert error["code"] == "API002"
+        assert error["retryable"] is (reason == "run_in_progress")
         assert error["details"] == {
             "reason": reason,
             "next_action": "check_runs_or_events",

@@ -27,27 +27,29 @@ export default function ArtifactDetail({ item, follow }: Props) {
     </div>
     <h3>JSON preview</h3>
     {item.preview_redacted ? <p>Preview redacted. Transcript access is required.</p>
-      : item.preview_source === null ? <p>No preview was recorded.</p>
+      : item.preview_source === null ? <p>{item.type_name === 'AgentSession'
+        ? 'Inline previews are not recorded for AgentSession artifacts.' : 'No preview was recorded.'}</p>
         : <>
           <p className="inspection-caption">{item.preview_source === 'inline' ? 'Inline' : 'Derived payload'} · {item.preview_truncated
             ? 'Preview truncated. Content omitted.' : 'Complete'}</p>
           {!item.preview_truncated && <Evidence label="JSON preview" text={item.preview} />}
         </>}
-    <h3>SHA-256 digests</h3>
-    <dl>
-      <dt>Contract</dt><dd><code>{item.contract_digest}</code></dd>
-      <dt>Artifact</dt><dd><code>{item.digest}</code></dd>
-      <dt>Payload</dt><dd><code>{item.payload_digest}</code></dd>
-    </dl>
     <h3>Producer</h3>
     <dl>
       <dt>Run</dt><dd><code>{item.run_id}</code></dd>
+      {item.node_path && <><dt>Step</dt><dd><code>{item.node_path}</code></dd></>}
       <dt>Node</dt><dd><code>{item.node_instance_id}</code></dd>
       <dt>Attempt</dt><dd><code>{item.attempt_id ?? 'None recorded'}</code></dd>
       {item.worker_id && <><dt>Worker</dt><dd><code><ArtifactName value={item.worker_id} /></code></dd></>}
       {item.image_digest && <><dt>Image</dt><dd><code><ArtifactName value={item.image_digest} /></code></dd></>}
       <dt>Created</dt><dd><HistoryTime timestamp={item.created_at} /></dd>
       <dt>Updated</dt><dd><HistoryTime timestamp={item.updated_at} /></dd>
+    </dl>
+    <h3>SHA-256 digests</h3>
+    <dl>
+      <dt>Contract</dt><dd><code>{item.contract_digest}</code></dd>
+      <dt>Artifact</dt><dd><code>{item.digest}</code></dd>
+      <dt>Payload</dt><dd><code>{item.payload_digest}</code></dd>
     </dl>
     <h3>Validation result</h3>
     <Evidence label="Validation result" text={item.validation_result} />

@@ -1,3 +1,5 @@
+import { outstanding, terminal } from './runStates'
+import { restoreFocus } from './runNavigation'
 import Usage from './Usage'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
@@ -21,6 +23,10 @@ type StepProps = {
   inspectStep: (event: RunEvent, stepId: string) => void
 }
 type Props = StepProps & {
+  revision: number
+  usage: boolean
+  busy: boolean
+  syncResult: () => Promise<RunEvent[] | undefined>
   historical: boolean
   namespace: string
   run: string
@@ -77,17 +83,18 @@ function Report({ topics }: { topics: Topic[] }) {
 function reviewRequested(events: RunEvent[], wait: RunEvent) {
   const node = wait.node_instance_id
   if (!node || wait.kind !== 'node.waiting' || wait.attempt_id !== null) return false
-  if (events.some(event => !event.node_instance_id && !event.attempt_id
-    && ['run.succeeded', 'run.failed', 'run.cancelled'].includes(event.kind))) return false
+  if (terminal(events)) return false
   const request = events.find(event => event.node_instance_id === node && event.kind.startsWith('approval.'))
   return request?.kind === 'approval.requested' && request.attempt_id === null && request.id > wait.id
     && events.find(event => event.node_instance_id === node && event.kind.startsWith('node.')) === wait
 }
 
-function claimed(events: RunEvent[], queued: RunEvent) {
-  const latest = events.find(event => event.node_instance_id === queued.node_instance_id)
-  return queued.kind === 'node.queued' && latest?.kind === 'attempt.claimed'
-    && queued.attempt_id !== null && latest.attempt_id === queued.attempt_id
+function activeAttempt(events: RunEvent[], queued: RunEvent) {
+  if (queued.kind !== 'node.queued' || queued.attempt_id === null) return
+  const latest = events.find(event => event.node_instance_id === queued.node_instance_id
+    && event.attempt_id === queued.attempt_id)
+  if (latest?.kind === 'attempt.claimed') return 'running'
+  if (latest?.kind === 'attempt.retired' || latest?.kind === 'attempt.dispatcher_closed') return 'finishing'
 }
 
 function Steps({ events, result, inspectStep, inspecting }: StepProps & { result?: RunResult }) {
@@ -114,12 +121,13 @@ function Steps({ events, result, inspectStep, inspecting }: StepProps & { result
       <h2>Step events on this page</h2>
       <p>Latest node event per instance, newest first</p>
       <ul ref={list}>{Array.from(nodes, ([node, event]) => {
-        const state = event.kind.slice('node.'.length)
+        const active = activeAttempt(events, event)
+        const state = active ?? event.kind.slice('node.'.length)
         const final = result && event.attempt_id === result.attempt_id
         const stepId = 'step-' + event.id
         return <li key={node}>
           <RunState state={state} review={reviewRequested(events, event)}><EventKind event={event} /></RunState>
-          {claimed(events, event) && <span className="step-claim">Attempt claimed</span>}
+          {active && <span className="step-claim">{active === 'running' ? 'Attempt claimed' : 'Attempt closing'}</span>}
           <EventDetails event={event} />
           {final && !event.node_path && <code>{result.node_path}</code>}
           <button type="button" className="inspect-step" id={stepId} aria-haspopup="dialog"
@@ -140,10 +148,10 @@ function Steps({ events, result, inspectStep, inspecting }: StepProps & { result
   </div>
 }
 
-function Output({ saved }: { saved: Saved }) {
+function Output({ saved, usage }: { saved: Saved } & Pick<Props, 'usage'>) {
   const topics = report(saved.result.output)
   const title = saved.full ? 'Result JSON' : 'Output JSON'
-  const json = <JsonEvidence title={title} json={saved.json} />
+  const json = <JsonEvidence copy title={title} json={saved.json} />
   return <>
     <div className="output-heading">
       <h2>{topics ? 'Feedback report' : title}</h2>
@@ -153,7 +161,7 @@ function Output({ saved }: { saved: Saved }) {
       <Report topics={topics} />
       <details><summary>{title}</summary>{json}</details>
     </> : json}
-    <Usage result={saved.result} />
+    <Usage result={saved.result} open={usage} />
   </>
 }
 
@@ -161,9 +169,9 @@ const denied = 'You need transcript access in this namespace to read saved resul
 
 function resultConflict(reason: unknown) {
   switch (reason) {
-    case 'run_in_progress': return 'The run is still in progress. No result has been saved yet. Check Runs or events for updates.'
-    case 'run_failed': return 'The run failed without saving a result. Check Runs or events for details.'
-    case 'run_cancelled': return 'The run was cancelled without saving a result. Check Runs or events for details.'
+    case 'run_in_progress': return 'The run is still in progress. No result has been saved yet. Check again after the next update.'
+    case 'run_failed': return 'The run failed without saving a result. Choose Show run inputs or Show run artifacts if available.'
+    case 'run_cancelled': return 'The run was cancelled without saving a result. Choose Show run inputs or Show run artifacts if available.'
     case 'read_projection_too_large': return 'The saved result exceeded the read limit.'
     default: return 'Could not read the saved result.'
   }
@@ -177,72 +185,106 @@ function Failure({ read }: { read: Exclude<ResultRead, Saved | { kind: 'cancelle
       : code === 'API005' ? denied
         : code === 'API002' ? resultConflict(read.error.error.details.reason)
           : 'Could not read the saved result.'
-  return <p><code>{code}</code> {message}{request && <> Request <code>{request}</code></>}</p>
+  const waiting = read.kind === 'api-error' && code === 'API002' && read.error.error.details.reason === 'run_in_progress'
+  return <p role={waiting ? 'status' : undefined}><code>{code}</code> {message}{request && <> Request <code>{request}</code></>}</p>
 }
 
 function runEvent(events: RunEvent[]) {
   return events.find(item => item.node_instance_id === null && item.attempt_id === null && item.kind.startsWith('run.'))
 }
 
-function Summary({ events, inspectStep, inspecting, saved, children }: StepProps & {
+function Summary({ events, inspectStep, inspecting, saved, usage, children }: StepProps & Pick<Props, 'usage'> & {
   saved?: Saved
   children?: React.ReactNode
 }) {
   const event = runEvent(events)
   const state = saved?.result.status ?? event?.kind.slice('run.'.length)
-  return <section className="run-summary" aria-label="Run summary" tabIndex={-1}>
+  return <section className="run-summary" data-output={!!saved} aria-label="Run summary" tabIndex={-1}>
     <div className="run-output">
       <div className="result-status">
         {state !== undefined
           ? <RunState run state={state}>{event && <EventKind event={event} />}</RunState>
           : <strong>No run state on this page</strong>}
         {event && <EventDetails event={event} />}
-        {state === 'cancelled' && <span>Cleanup may still be pending. Check attempts in Run cost.</span>}
+        {state === 'cancelled' && outstanding(events) && <span>Cleanup may still be pending. Check attempts in Run cost.</span>}
         {children}
       </div>
-      {saved && <Output saved={saved} />}
+      {saved && <Output saved={saved} usage={usage} />}
     </div>
     <Steps events={events} result={saved?.result} inspectStep={inspectStep} inspecting={inspecting} />
   </section>
 }
 
-function Result({ namespace, run, marker, expire, revokeReview, events, inspecting, inspectStep }: Props) {
-  const [revision, check] = useState(() => runEvent(events)?.kind === 'run.succeeded' ? 1 : 0)
+function terminalConflict(read: ResultRead | null) {
+  if (read?.kind !== 'api-error' || read.error.error.code !== 'API002') return false
+  const reason = read.error.error.details.reason
+  return reason === 'run_failed' || reason === 'run_cancelled'
+}
+
+function Result({ namespace, run, marker, expire, revokeReview, events, inspecting, inspectStep, syncResult,
+  usage, revision: page, busy }: Props) {
+  const [previousPage, setPreviousPage] = useState(page)
+  const [revision, check] = useState(0)
+  const automatic = runEvent(events)?.kind === 'run.succeeded'
+  const autoRead = automatic && revision === 0
+  const recheck = useRef(false)
   const [read, setRead] = useState<ResultRead | null>(null)
   const button = useRef<HTMLButtonElement>(null)
 
+  if (previousPage !== page) {
+    setPreviousPage(page)
+    check(0)
+    if (!automatic || read?.kind !== 'ready') setRead(null)
+  }
+
   useLayoutEffect(() => {
-    if (!revision) return
+    if (!revision && !autoRead) return
     const request = new AbortController()
+    const aborted = () => request.signal.aborted
     async function load() {
       if (csrfToken() !== marker) { expire(); return }
       const response = await readRunResult(namespace, run, request.signal, () => {
-        flushSync(csrfToken() === marker ? revokeReview : expire)
+        flushSync(() => {
+          setRead(null)
+          if (csrfToken() === marker) revokeReview()
+          else expire()
+        })
       })
-      if (request.signal.aborted) return
+      if (aborted()) return
       if (csrfToken() !== marker || (response.kind === 'api-error' && response.status === 401)) {
         expire()
         return
       }
-      if (response.kind === 'ready' && button.current === document.activeElement) {
+      if (revision && (response.kind === 'ready' || (response.kind === 'api-error' && response.error.error.code === 'API002'))) {
+        const refreshed = await syncResult()
+        if (aborted()) return
+        if (marker !== csrfToken()) { expire(); return }
+        if (refreshed && terminal(refreshed) && recheck.current && response.kind === 'api-error'
+          && response.error.error.details.reason === 'run_in_progress') {
+          check(0)
+          return
+        }
+      }
+      if ((response.kind === 'ready' || terminalConflict(response)) && button.current === document.activeElement) {
         button.current?.closest('section')?.focus({ preventScroll: true })
       }
       setRead(response)
     }
     queueMicrotask(() => { if (!request.signal.aborted) void load() })
     return () => { request.abort() }
-  }, [namespace, run, marker, expire, revokeReview, revision])
+  }, [namespace, run, marker, expire, revokeReview, page, revision, syncResult, autoRead])
 
-  const loading = revision > 0 && !read
-  return <Summary events={events} inspectStep={inspectStep} inspecting={inspecting}
+  const loading = (revision > 0 || automatic) && !read
+  return <Summary usage={usage} events={events} inspectStep={inspectStep} inspecting={inspecting}
     saved={read?.kind === 'ready' ? read : undefined}>
     <div aria-live="polite">
       {loading && 'Loading saved result…'}
       {read?.kind === 'ready' && <span className="result-announcement">Saved result loaded.</span>}
       {read && read.kind !== 'ready' && read.kind !== 'cancelled' && <Failure read={read} />}
     </div>
-    {!inspecting && read?.kind !== 'ready' && <button ref={button} type="button" aria-disabled={loading} onClick={() => {
-      if (loading) return
+    {!inspecting && !terminalConflict(read) && read?.kind !== 'ready' && <button ref={button} type="button" aria-disabled={busy || loading} onClick={() => {
+      if (busy || loading) return
+      recheck.current = !automatic
       setRead(null)
       check(previous => previous + 1)
     }}>{read ? 'Retry result' : 'Check for result'}</button>}
@@ -266,7 +308,7 @@ function RunReview({ namespace, run, marker, expire, access, id }: Props & { id:
     initial={{ id, run }} checking={access !== 'reviewer'} close={() => {
       flushSync(() => { open(false) })
       window.scrollTo(0, offset.current)
-      opener.current?.focus({ preventScroll: true })
+      restoreFocus(opener.current)
     }} />
   return access === 'reviewer' && <button ref={opener} type="button" onClick={() => {
     offset.current = window.scrollY

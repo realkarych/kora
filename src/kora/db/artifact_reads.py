@@ -20,12 +20,13 @@ from sqlalchemy.sql.elements import ColumnElement
 from kora.db.cost_reads import (
     JSON_TRANSPORT_MULTIPLIER,
     JSON_TRANSPORT_OVERHEAD,
+    bounded_text,
     byte_size,
     first_mapping,
     payload_projection,
     scalar_projection,
 )
-from kora.db.tables import artifact_lineage, artifact_version, run
+from kora.db.tables import artifact_lineage, artifact_version, node_instance, run
 from kora.db.types import (
     JsonValue,
     ValueRejected,
@@ -61,6 +62,7 @@ class ArtifactSummaryRecord:
     id: str
     run_id: str
     node_instance_id: str
+    node_path: str | None
     attempt_id: str | None
     output_name: str
     type_name: str
@@ -191,6 +193,13 @@ _SUMMARY_SCALAR_KEYS: tuple[str, ...] = (
 )
 
 
+def _producer(source: FromClause) -> ColumnElement[bool]:
+    return and_(
+        node_instance.c.id == source.c.node_instance_id,
+        node_instance.c.run_id == source.c.run_id,
+    )
+
+
 def _summary_projection(
     connection: AsyncConnection, source: FromClause, *, prefix: str = ""
 ) -> list[ColumnElement[object] | ColumnElement[str] | ColumnElement[int]]:
@@ -199,6 +208,11 @@ def _summary_projection(
         value, size = scalar_projection(connection, source.c[name])
         columns.append(value.label(f"{prefix}{name}"))
         columns.append(size.label(f"{prefix}{name}_bytes"))
+    columns.append(
+        bounded_text(connection, node_instance.c.node_path, 1024).label(
+            f"{prefix}node_path"
+        )
+    )
     columns.append(source.c.size.label(f"{prefix}size"))
     for name in ("created_at", "updated_at"):
         value, size = payload_projection(
@@ -218,6 +232,7 @@ def _summary_from_row(row: RowMapping, *, prefix: str = "") -> ArtifactSummaryRe
         id=_required_text(row[f"{prefix}id"]),
         run_id=_required_text(row[f"{prefix}run_id"]),
         node_instance_id=_required_text(row[f"{prefix}node_instance_id"]),
+        node_path=_optional_text(row[f"{prefix}node_path"]),
         attempt_id=_optional_text(row[f"{prefix}attempt_id"]),
         output_name=_required_text(row[f"{prefix}output_name"]),
         type_name=_required_text(row[f"{prefix}type_name"]),
@@ -332,7 +347,11 @@ async def read_artifact_page(
     take = _page_limit(limit) + 1
     statement = (
         select(*_summary_projection(connection, artifact_version))
-        .select_from(artifact_version.join(run, artifact_version.c.run_id == run.c.id))
+        .select_from(
+            artifact_version.join(run, artifact_version.c.run_id == run.c.id).outerjoin(
+                node_instance, _producer(artifact_version)
+            )
+        )
         .where(
             run.c.namespace_id == namespace_id,
             artifact_version.c.run_id == run_id,
@@ -368,7 +387,7 @@ async def read_artifact_detail(
     ]
     source: FromClause = artifact_version.join(
         run, artifact_version.c.run_id == run.c.id
-    )
+    ).outerjoin(node_instance, _producer(artifact_version))
     if include_preview:
         preview_sizes = _preview_sizes_cte(connection, namespace_id, artifact_id)
         source = source.outerjoin(
@@ -493,6 +512,7 @@ async def read_artifact_lineage_page(
             .join(anchor_run, anchor.c.run_id == anchor_run.c.id)
             .join(peer, peer_col == peer.c.id)
             .join(peer_run, peer.c.run_id == peer_run.c.id)
+            .outerjoin(node_instance, _producer(peer))
         )
         .where(
             anchor_col == artifact_id,

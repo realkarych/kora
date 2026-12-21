@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import dataclass
 from functools import partial
+from typing import cast
 from weakref import WeakValueDictionary
 
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -27,6 +28,7 @@ from kora.engine.start_records import (
     prepare_manual_start_request,
 )
 from kora.engine.webhook_start import WebhookStart, webhook_key
+from kora.ir.parameter_issue import ParameterIssue, ParameterRule
 from kora.ir.vcs_ref_json import parameter_float
 from kora.models.errors import ApiErrorEnvelope
 from kora.models.webhooks import WebhookTarget
@@ -36,11 +38,15 @@ from kora.protocols.time import Clock
 
 
 def start_request(spec: WebhookSpec, payload: bytes) -> PreparedManualStartRequest:
+    params = decode_json_body(payload, parse_float=parameter_float, webhook=True)
+    if not isinstance(params, dict):
+        raise BodyRejected(
+            RequestRejection.PARAMETERS,
+            ParameterIssue("params", ParameterRule.TYPE, "object"),
+        )
     try:
         return prepare_manual_start_request(
-            spec.namespace_id,
-            spec.graph_id,
-            decode_json_body(payload, parse_float=parameter_float),
+            spec.namespace_id, spec.graph_id, cast("dict[str, object]", params)
         )
     except StartRecordRejected:
         raise BodyRejected(RequestRejection.PARAMETERS) from None

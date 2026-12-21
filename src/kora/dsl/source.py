@@ -55,7 +55,12 @@ def read_source(path: Path) -> bytes:
                     return bytes(source)
                 source.extend(chunk)
             if os.read(descriptor, 1):
-                raise SourceRefusal("Python source exceeds the 64 KiB limit.")
+                size = max(os.fstat(descriptor).st_size, MAX_SOURCE_BYTES + 1)
+                raise SourceRefusal(
+                    f"Python source is {size} bytes, "
+                    f"exceeding the {MAX_SOURCE_BYTES}-byte limit.",
+                    source.count(b"\n") + 1,
+                )
             return bytes(source)
         finally:
             os.close(descriptor)

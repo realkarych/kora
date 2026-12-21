@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import attempt, attempt_dispatcher
 from kora.models.worker_claims import WorkerClaim
+from kora.plugins.harness.codex.personal import PersonalClosure
 from kora.protocols.time import SystemClock
 from kora.runner.identity import IdentityObservation
 from kora.standalone._startup import prepare_database, prepare_directory
@@ -29,6 +31,8 @@ from tests.api.test_worker_slots import submit_three
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
 
+TARGET_HEARTBEAT: ContextVar[bool] = ContextVar("busy_first_heartbeat", default=False)
+
 
 class BusyFirstHeartbeat(Database):
     remaining = 0
@@ -37,7 +41,12 @@ class BusyFirstHeartbeat(Database):
     @asynccontextmanager
     async def _timed_writer(self, deadline: float) -> AsyncGenerator[AsyncConnection]:
         exchange = CURRENT.get()
-        if self.remaining and exchange and exchange.route == RouteName.HEARTBEAT:
+        if (
+            self.remaining
+            and TARGET_HEARTBEAT.get()
+            and exchange
+            and exchange.route == RouteName.HEARTBEAT
+        ):
             self.remaining -= 1
             if self.first_request is None:
                 self.first_request = exchange.request_id
@@ -99,12 +108,15 @@ async def test_first_heartbeat_timeout_releases_only_with_delivered_closure(
                     while not any(replies.barrier.iterdir()):
                         await asyncio.sleep(0.01)
                 db.remaining = 2 if block_closure else 1
+                token = TARGET_HEARTBEAT.set(True)
                 try:
                     await super().execute(client, claim)
                 except ApiError:
                     if slots == 2:
                         self.recovery.push_async_callback(finish_peer_before_closure)
                     raise
+                finally:
+                    TARGET_HEARTBEAT.reset(token)
             else:
                 if slots == 2 and len(claims) == 2:
                     self.recovery.callback(peer_finished.set)
@@ -112,6 +124,20 @@ async def test_first_heartbeat_timeout_releases_only_with_delivered_closure(
                 completed.add(claim.run_id)
                 if len(completed) == 2:
                     service.stop()
+
+        async def _close_unstarted(
+            self,
+            client: PersonalClient,
+            claim: WorkerClaim,
+            payload: bytes,
+            closure: PersonalClosure,
+            refusal: ApiError,
+        ) -> None:
+            token = TARGET_HEARTBEAT.set(True)
+            try:
+                await super()._close_unstarted(client, claim, payload, closure, refusal)
+            finally:
+                TARGET_HEARTBEAT.reset(token)
 
     class Service(TargetService):
         worker_type = Worker

@@ -1,6 +1,7 @@
 import json
+import re
 from collections.abc import Awaitable, Callable
-from typing import TypeVar
+from typing import TypeVar, cast
 
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -14,6 +15,7 @@ from kora.api.errors import (
     dependency_unavailable,
     deployment_validation_error,
     internal_error,
+    parameter_error,
     request_rejection,
 )
 from kora.api.exchange import current_exchange
@@ -36,7 +38,13 @@ from kora.db.namespace_reads import (
 from kora.engine.authorization import NamespaceOperation, authorized_namespace_ids
 from kora.engine.graph_command_manifests import GraphDeploymentSelectors
 from kora.ir.agent_secrets import NamespaceSecretPolicy
-from kora.ir.vcs_ref_json import finite_float, refuse_constant, unique_object
+from kora.ir.parameter_issue import ParameterIssue
+from kora.ir.vcs_ref_json import (
+    NumericParameterError,
+    finite_float,
+    refuse_constant,
+    unique_object,
+)
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.graphs import GRAPH_VERSION_PREFIX, DeployRequest, DeployResponse
 from kora.protocols.authentication import Principal
@@ -46,9 +54,17 @@ Body = TypeVar("Body", bound=BaseModel)
 
 
 class BodyRejected(ValueError):
-    def __init__(self, reason: RequestRejection) -> None:
+    def __init__(
+        self, reason: RequestRejection, issue: ParameterIssue | None = None
+    ) -> None:
         super().__init__(reason.value)
         self.reason = reason
+        self.issue = issue
+
+    def envelope(self, request_id: str) -> ApiErrorEnvelope:
+        if self.issue is not None:
+            return parameter_error(self.issue, request_id=request_id)
+        return request_rejection(self.reason, request_id=request_id)
 
 
 async def read_bytes(request: Request, max_bytes: int) -> bytes:
@@ -63,9 +79,46 @@ async def read_bytes(request: Request, max_bytes: int) -> bytes:
     return bytes(body)
 
 
+def _numeric_path(
+    value: object, issue: ParameterIssue, path: str = "params"
+) -> str | None:
+    if value is issue:
+        return path
+    if isinstance(value, dict):
+        for key, item in cast("dict[str, object]", value).items():
+            if len(path) + len(key) >= 256 or not re.fullmatch(
+                r"[A-Za-z_][A-Za-z0-9_]{0,63}", key
+            ):
+                if _numeric_path(item, issue, path) is not None:
+                    return path
+            elif (found := _numeric_path(item, issue, f"{path}.{key}")) is not None:
+                return found
+    elif isinstance(value, list):
+        for index, item in enumerate(cast("list[object]", value)):
+            child = f"{path}[{index}]"
+            if (found := _numeric_path(item, issue, child)) is not None:
+                return found if index <= 999999 and len(child) <= 256 else path
+    return None
+
+
 def decode_json_body(
-    body: bytes, *, parse_float: Callable[[str], float] = finite_float
+    body: bytes,
+    *,
+    parse_float: Callable[[str], float] = finite_float,
+    webhook: bool = False,
 ) -> object:
+    issue: ParameterIssue | None = None
+
+    def number(token: str) -> float | ParameterIssue | None:
+        nonlocal issue
+        if issue is not None:
+            return None
+        try:
+            return parse_float(token)
+        except NumericParameterError as error:
+            issue = ParameterIssue("params", error.rule, error.expected)
+            return issue
+
     try:
         text = body.decode("utf-8")
     except UnicodeDecodeError:
@@ -75,10 +128,26 @@ def decode_json_body(
             text,
             object_pairs_hook=unique_object,
             parse_constant=refuse_constant,
-            parse_float=parse_float,
+            parse_float=number,
         )
     except (ValueError, RecursionError):
         raise BodyRejected(RequestRejection.MALFORMED_JSON) from None
+    if issue is not None:
+        params = parsed
+        if not webhook:
+            if not isinstance(parsed, dict):
+                raise BodyRejected(RequestRejection.MALFORMED_JSON)
+            params = cast("dict[str, object]", parsed).get("params")
+        try:
+            path = _numeric_path(params, issue)
+        except RecursionError:
+            path = None
+        if path is None:
+            raise BodyRejected(RequestRejection.MALFORMED_JSON)
+        raise BodyRejected(
+            RequestRejection.PARAMETERS,
+            ParameterIssue(path, issue.rule, issue.expected),
+        )
     return parsed
 
 

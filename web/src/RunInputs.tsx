@@ -6,7 +6,7 @@ import { RunPanel } from './RunArtifacts'
 type Props = { scope: RunScope; page: PinnedGraph }
 
 export function RunInputs({ scope, page }: Props) {
-  return <RunPanel scope={scope} label="Show run inputs" title="Run inputs" initial={readInputs(scope, page)}
+  return <RunPanel scope={scope} shortcut="Inputs" label="Show run inputs" title="Run inputs" identity={scope.run} initial={readInputs(scope, page)}
     retryLabel="Retry inputs" explain={failure => failure.status === 403
       ? 'You need transcript access in this namespace to read run inputs.' : undefined}>
     {({ json }) => json === null
@@ -16,7 +16,7 @@ export function RunInputs({ scope, page }: Props) {
 }
 
 export function RunVersion({ scope, page }: Props) {
-  return <RunPanel scope={scope} label="Inspect version" title={page.graph + ' v' + String(page.graph_version_number)}
+  return <RunPanel scope={scope} shortcut="Version" label="Inspect version" title={page.graph + ' v' + String(page.graph_version_number)}
     initial={readPinnedSchema(scope, page)} retryLabel="Retry version">
     {json => <>
       <code>{page.graph_version_id}</code>

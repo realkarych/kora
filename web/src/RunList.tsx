@@ -3,42 +3,43 @@ import { flushSync } from 'react-dom'
 import { csrfToken } from './api/currentSession'
 import { filterError, readRuns, runStatuses, type RunFilters, type RunQuery, type RunRow } from './api/runList'
 import { rememberRecheck, type RunListPosition } from './runNavigation'
+import RunDestination from './RunDestination'
+import { HistoryTime } from './EventInspector'
 import RunState from './RunState'
 import './runList.css'
 
 const empty: RunFilters = { graph: '', target: '', status: '', since: '', until: '' }
 type Props = {
   namespace: string; marker: string; expire: () => void; close: () => void
+  personal: boolean; graphs: () => void; save: (position: RunListPosition) => boolean
   position: RunListPosition | null; visit: (position: RunListPosition) => boolean
 }
 
-function UtcTime({ value }: { value: string }) {
-  return <time dateTime={value} title={value}>{value.slice(0, 19).replace('T', ' ')} UTC</time>
-}
-
-function Row({ row, open, selected, history }: {
-  row: RunRow; open: () => void; selected: boolean; history: (key: string) => void
+function Row({ personal, row, open, selected, history }: {
+  personal: boolean; row: RunRow; open: () => void; selected: boolean; history: (key: string) => void
 }) {
   const actor = row.initiator
   const target = row.target_key
   return <li data-selected={selected}>
-    <div><RunState state={row.status} /><span>Created</span><UtcTime value={row.created_at} /></div>
+    <div><RunState state={row.status} /><span>Created</span><HistoryTime timestamp={row.created_at} /></div>
     <div>
       <button type="button" data-run={row.run_id} aria-current={selected || undefined} onClick={open}>
         <strong>{row.graph}</strong><code>{row.run_id}</code>
       </button>
+      <span className="version-label">Version …{row.graph_version_id.slice(-6)}</span>
       <code aria-label="Graph version">{row.graph_version_id}</code>
     </div>
-    <div><span>Target</span>{target
+    {!personal && <div><span>Target</span>{target
       ? <button type="button" data-focus={'target-' + row.run_id} aria-label={'Target history for ' + target} onClick={() => { history(target) }}><code>{target}</code></button>
-      : 'Unknown'}</div>
+      : 'Unknown'}</div>}
     <div><span>Initiator</span>{actor ? <><bdi>{actor.owner}</bdi> ({actor.kind})</> : 'Unknown'}</div>
-    <div><span>Graph service account</span>{row.graph_account_id
-      ? <><code>{row.graph_account_id}</code>Revision {row.graph_account_revision}</> : 'Unknown'}</div>
+    {!personal && <div><span>Graph service account</span>{row.graph_account_id
+      ? <><code>{row.graph_account_id}</code>Revision {row.graph_account_revision}</> : 'Unknown'}</div>}
   </li>
 }
 
-export default function RunList({ namespace, marker, expire, close, position, visit }: Props) {
+export default function RunList({ namespace, marker, expire, close, position, visit, personal, save, graphs }: Props) {
+  if (personal && position?.filters.target) position = null
   const [draft, edit] = useState(position?.filters ?? empty)
   const [query, change] = useState<RunQuery>(position ?? { filters: empty, cursor: null })
   const [selected, select] = useState(position?.selected)
@@ -108,6 +109,10 @@ export default function RunList({ namespace, marker, expire, close, position, vi
     const message = filterError(next)
     warn(message)
     if (message) return
+    if (!save({ namespace, filters: next, cursor: nextCursor, selected: '', offset: 0 })) {
+      warn('Could not save these filters in browser history.')
+      return
+    }
     recheck.current = null
     edit(next)
     select(undefined)
@@ -122,15 +127,19 @@ export default function RunList({ namespace, marker, expire, close, position, vi
       warn('')
     },
   })
-  return <section ref={section} className="run-list" data-personal="" aria-label="Namespace runs"
+  return <section ref={section} className="run-list" data-local={personal} data-personal="" aria-label="Namespace runs"
     onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) close() }}>
     <div className="runs-toolbar">
       <button type="button" onClick={close}>Back to session</button>
       <button type="button" onClick={() => { apply(filters, cursor) }}>Refresh runs</button>
     </div>
-    <form aria-label="Filter runs" autoComplete="off" onSubmit={event => { event.preventDefault(); apply(draft) }}>
+    <RunDestination namespace={namespace} busy={false} visit={(selected, offset) => {
+      if (marker !== csrfToken()) { expire(); return false }
+      return visit({ namespace, filters, cursor, selected, offset })
+    }} />
+    <form className="run-filters" aria-label="Filter runs" autoComplete="off" onSubmit={event => { event.preventDefault(); apply(draft) }}>
       <label>Graph<input maxLength={64} spellCheck={false} {...field('graph')} /></label>
-      <label>Target<input maxLength={256} spellCheck={false} {...field('target')} /></label>
+      {!personal && <label>Target<input maxLength={256} spellCheck={false} {...field('target')} /></label>}
       <label>Status<select {...field('status')}><option value="">All statuses</option>
         {runStatuses.map(status => <option key={status} value={status}>{status}</option>)}
       </select></label>
@@ -143,7 +152,7 @@ export default function RunList({ namespace, marker, expire, close, position, vi
     <div className="runs-caption">
       <h2 ref={heading} tabIndex={-1}>{targetOnly ? <>Target history across versions · <code>{filters.target}</code></>
         : filtered ? 'Filtered runs' : 'All runs'}</h2>
-      {view?.kind === 'page' && <span>Observed <UtcTime value={view.observed_at} /></span>}
+      {view?.kind === 'page' && <span>Observed <HistoryTime timestamp={view.observed_at} /></span>}
     </div>
     {!view ? <p role="status">Checking runs…</p> : view.kind === 'problem' ? <div role="alert">
       <p>{view.status === 403 ? 'You don’t have access to runs in this namespace. Check your session.'
@@ -151,14 +160,14 @@ export default function RunList({ namespace, marker, expire, close, position, vi
       <code>{view.code}</code>{view.ids.map(id => <code key={id}>Request {id}</code>)}
     </div> : view.items.length === 0
       ? <p role="status">{cursor ? 'No further runs.' : filtered ? 'No runs match these filters. Clear or change the filters.'
-        : 'No runs in this namespace yet. Choose a published graph from your session to start one.'}</p>
+        : <>No runs in this namespace yet. <button type="button" onClick={graphs}>Published graphs</button></>}</p>
       : <>
         <div className="runs-columns" aria-hidden="true">
-          <span>Status / Created ↓</span><span>Graph / Run / Version</span><span>Target history</span>
-          <span>Initiator</span><span>Graph service account</span>
+          <span>Status / Created ↓</span><span>Graph / Run / Version</span>{!personal && <span>Target history</span>}
+          <span className="initiator">Initiator</span>{!personal && <span>Graph service account</span>}
         </div>
         <ol aria-label="Runs by creation time, newest first">{view.items.map(row =>
-          <Row key={row.run_id} row={row} selected={selected === row.run_id}
+          <Row personal={personal} key={row.run_id} row={row} selected={selected === row.run_id}
             history={target => { apply({ ...empty, target }) }} open={() => {
               if (marker !== csrfToken()) { expire(); return }
               if (!visit({ namespace, filters, cursor, selected: row.run_id, offset: window.scrollY })) warn('Could not open this run.')

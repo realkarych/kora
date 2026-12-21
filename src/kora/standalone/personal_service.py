@@ -402,7 +402,7 @@ PERSONAL_STARTUP_REFUSED: EventSpec = CATALOG.register(
         COMPONENT,
         Level.ERROR,
         "personal service startup refused",
-        {"reason": FieldKind.STRING},
+        {"reason": FieldKind.STRING, "hint": FieldKind.STRING},
     )
 )
 
@@ -412,12 +412,12 @@ def _refuse_personal(
     log: ComponentLogger,
     reason: PersonalStartupRefusal,
 ) -> int:
-    diagnostics.logger(COMPONENT).emit(PERSONAL_STARTUP_REFUSED, reason=reason.value)
+    fields = {"reason": reason.value}
     if reason is PersonalStartupRefusal.EXECUTABLE_SYMLINK:
-        write_stderr(
-            "kora: KORA_PERSONAL_CODEX points to a symlink. "
-            "Use realpath and pass the resolved path to the executable.\n"
-        )
+        hint = "Use realpath and pass the resolved path to the executable."
+        fields["hint"] = hint
+        write_stderr(f"kora: KORA_PERSONAL_CODEX points to a symlink. {hint}\n")
+    diagnostics.logger(COMPONENT).emit(PERSONAL_STARTUP_REFUSED, **fields)
     return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)
 
 

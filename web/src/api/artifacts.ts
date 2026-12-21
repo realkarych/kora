@@ -1,7 +1,7 @@
 import { csrfToken, sessionRequest } from './currentSession'
 import {
   allowedBrowserOrigin, apiFailure, cursor, exactMatch, hasExactKeys, instant, isRecord, localFailure,
-  readResponse, runBudget, validJsonUnicode, validRunEventsScope, type ReadFailure,
+  nodePath, readResponse, runBudget, validJsonUnicode, validRunEventsScope, type ReadFailure,
 } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
 
@@ -119,6 +119,7 @@ export function pageFields(row: Record<string, unknown>, position: Position): ro
 
 export type Producer = { id: string; run_id: string; node_instance_id: string; attempt_id: string | null }
 export type Artifact = Producer & {
+  node_path?: string | null
   output_name: string
   type_name: string
   contract_digest: string
@@ -149,7 +150,9 @@ const detailKeys = [...summaryKeys, 'validation_result', 'digest_selection', 'pr
 const pageKeys = ['items', 'observed_at', 'next_cursor']
 
 function artifact(row: unknown, keys = summaryKeys): row is Artifact & Record<string, unknown> {
-  return isRecord(row) && hasExactKeys(row, keys) && identity(row.id, 'art_') && identity(row.run_id, 'run_')
+  return isRecord(row) && hasExactKeys(row, Object.hasOwn(row, 'node_path') ? [...keys, 'node_path'] : keys)
+    && (row.node_path == null || nodePath(row.node_path))
+    && identity(row.id, 'art_') && identity(row.run_id, 'run_')
     && identity(row.node_instance_id, 'node_') && (row.attempt_id === null || identity(row.attempt_id, 'att_'))
     && name(row.output_name) && name(row.type_name) && name(row.payload_state) && count(row.size)
     && digest(row.contract_digest) && digest(row.digest) && digest(row.payload_digest) && row.status === 'published'
@@ -171,17 +174,22 @@ export function readArtifacts(scope: RunScope, position: Position, after = ''): 
   })
 }
 
-function jsonText(value: unknown, depth = 1): string {
+function jsonText(value: unknown, depth = 1, pretty = false): string {
   if (value instanceof JsonNumber) return value.source
   if (!isRecord(value) && !Array.isArray(value)) return JSON.stringify(value)
   if (depth >= 32) throw new RunEventsFailure('schema')
-  if (Array.isArray(value)) return '[' + value.map((item: unknown) => jsonText(item, depth + 1)).join(',') + ']'
-  return '{' + Object.entries(value).map(([key, item]) => JSON.stringify(key) + ':' + jsonText(item, depth + 1)).join(',') + '}'
+  const array = Array.isArray(value)
+  const nested = (item: unknown) => jsonText(item, depth + 1, pretty)
+  const rows = array ? value.map(nested)
+    : Object.entries(value).map(([key, item]) => JSON.stringify(key) + (pretty ? ': ' : ':') + nested(item))
+  const line = pretty && rows.length ? '\n' + '  '.repeat(depth) : ''
+  const indent = line && line + '  '
+  return (array ? '[' : '{') + indent + rows.join(',' + indent) + line + (array ? ']' : '}')
 }
 
-export function objectText(value: unknown) {
+export function objectText(value: unknown, pretty = false) {
   if (!isRecord(value) || value instanceof JsonNumber) return null
-  return jsonText(value, 0)
+  return jsonText(value, 0, pretty)
 }
 
 function boundedJson(value: unknown) {

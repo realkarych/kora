@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { csrfToken } from './api/currentSession'
 import { readRunCost, type Cost, type CostRead, type CostTree, type Counts, type Price } from './api/runCost'
 import { tokenLabels } from './api/runResult'
+import { restoreFocus } from './runNavigation'
 import { HistoryTime } from './EventInspector'
 import { localMessages } from './historyFailure'
 import RunState from './RunState'
@@ -31,9 +32,22 @@ function Tokens({ counts }: { counts: Counts }) {
   })}</dl>
 }
 
+function waiting(cost: Cost, unsettled: boolean) {
+  return unsettled && !cost.models.length && cost.missing_report_attempts === 0
+}
+
+const pendingUsage = 'Waiting for attempt to start (no usage recorded yet)'
+
+function coverage(cost: Cost, unsettled: boolean) {
+  return waiting(cost, unsettled) ? pendingUsage : amount(cost) + ' · ' + cost.completeness + ' usage coverage'
+}
+
 function Breakdown({ cost }: { cost: Cost }) {
   return <>
-    {cost.observed_at && <p>Usage observed <CostTime timestamp={cost.observed_at} /></p>}
+    {cost.observed_at && <p>Oldest observation <CostTime timestamp={cost.observed_at} /></p>}
+    {cost.completeness === 'partial' && cost.pricing_status === 'not_billable' && cost.models.length > 0
+      && !cost.missing_report_attempts && !cost.attribution_gap_attempts && !cost.observation_gap_attempts
+      && <p>Subscription usage — tokens recorded without USD estimate</p>}
     {cost.missing_report_attempts > 0 && <p>Attempts missing reports · {cost.missing_report_attempts}</p>}
     {cost.attribution_gap_attempts > 0 && <p>Attempts with unattributed usage · {cost.attribution_gap_attempts}</p>}
     {cost.observation_gap_attempts > 0 && <p>Attempts with gaps in observations · {cost.observation_gap_attempts}</p>}
@@ -54,7 +68,7 @@ function AttemptCost({ item, selected = false }: { item: Attempt; selected?: boo
   return <div className="cost-attempt">
     <div className="cost-heading">
       <RunState state={item.status} attempt={item.node_path + ' #' + String(item.number)} />
-      <span>{amount(item.cost)} · {item.cost.completeness} usage coverage</span>
+      <span>{coverage(item.cost, item.unsettled)}</span>
     </div>
     {item.cancel_cause && <p>Cancellation requested · {item.cancel_cause}</p>}
     {item.unsettled && <p>Unsettled · resource release is unconfirmed.</p>}
@@ -70,16 +84,18 @@ function Ledger({ tree, target }: { tree: CostTree; target?: Target }) {
     return item ? <AttemptCost item={item} selected />
       : <p role="status">This attempt is missing from the run cost report.</p>
   }
+  const pending = waiting(tree.cost, tree.nodes.some(node => node.attempts.some(item => item.unsettled)))
   return <>
     <div className="cost-total">
-      <div><strong>Run total</strong><p>{amount(tree.cost)}</p><p>{tree.cost.completeness} usage coverage</p>
+      <div><strong>Run total</strong>{pending ? <p>{pendingUsage}</p>
+        : <><p>{amount(tree.cost)}</p><p>{tree.cost.completeness} usage coverage</p></>}
         <p>Read <CostTime timestamp={tree.cost.as_of} /></p></div>
-      <Tokens counts={tree.token_totals} />
+      {!pending && <Tokens counts={tree.token_totals} />}
     </div>
     <Breakdown cost={tree.cost} />
     {!tree.nodes.length && <p>No attempts recorded.</p>}
     {tree.nodes.map(node => <section key={node.node_path}>
-      <h3>Step {node.node_path} · {amount(node.cost)} · {node.cost.completeness} usage coverage</h3>
+      <h3>Step {node.node_path} · {coverage(node.cost, node.attempts.some(item => item.unsettled))}</h3>
       {node.attempts.map(item => <AttemptCost key={item.attempt_id} item={item} />)}
     </section>)}
   </>
@@ -140,13 +156,13 @@ export default function RunCost({ namespace, run, target, marker, expire, denied
   return <section className="run-cost" aria-label={target ? 'Attempt cost' : 'Run cost'}>
     <div className="cost-heading">
       {!target && <h2>Run cost</h2>}
-      <button type="button" ref={opener} aria-disabled={syncing || view === 'loading'} onClick={() => { void load() }}>
+      <button type="button" ref={opener} data-inspect={target ? undefined : 'Cost'} aria-disabled={syncing || view === 'loading'} onClick={() => { void load() }}>
         {view ? 'Refresh cost' : target ? 'Show attempt cost' : 'Show cost by attempt'}</button>
       {view && <button type="button" onClick={() => {
         pending.current?.abort()
         pending.current = null
         show(null)
-        opener.current?.focus()
+        restoreFocus(opener.current)
       }}>Hide cost</button>}
     </div>
     {view === 'loading' ? <p role="status">Reading recorded usage…</p>

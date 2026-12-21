@@ -16,7 +16,6 @@ from kora.api.errors import (
     definitive_error,
     dependency_unavailable,
     lock_timeout_error,
-    request_rejection,
 )
 from kora.api.exchange import current_exchange
 from kora.api.graph_deployment_route import (
@@ -159,7 +158,7 @@ class WebhookRoutes:
                         request, WebhookCommand(**target.model_dump(), action=action)
                     )
             except BodyRejected as rejected:
-                result = request_rejection(rejected.reason, request_id=request_id)
+                result = rejected.envelope(request_id)
             except InvalidDelivery:
                 result = definitive_error(
                     ApiErrorCode.WEBHOOK_AUTHENTICATION, request_id=request_id

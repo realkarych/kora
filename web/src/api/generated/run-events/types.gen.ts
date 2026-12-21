@@ -182,7 +182,7 @@ export type ErrorClass = 'harness_error' | 'command_failed' | 'timeout' | 'event
 /**
  * ExecutionFailureReason
  */
-export type ExecutionFailureReason = 'worker_shutdown' | 'nonzero_exit' | 'invalid_topic' | 'unknown_message_id' | 'duplicate_message_id' | 'missing_message_id';
+export type ExecutionFailureReason = 'worker_shutdown' | 'nonzero_exit' | 'invalid_topic' | 'unknown_message_id' | 'duplicate_message_id' | 'missing_message_id' | 'unknown_candidate_id' | 'duplicate_candidate_id';
 
 /**
  * LaunchableGraph
@@ -272,7 +272,7 @@ export type ParameterDetails = {
 /**
  * ParameterRule
  */
-export type ParameterRule = 'schema' | 'type' | 'required' | 'additionalProperties' | 'minProperties' | 'maxProperties' | 'minItems' | 'maxItems' | 'uniqueItems' | 'minLength' | 'maxLength' | 'minimum' | 'maximum' | 'exclusiveMinimum' | 'exclusiveMaximum' | 'multipleOf' | 'enum' | 'const' | 'anyOf' | 'oneOf' | 'invalid_id' | 'duplicate_message_id' | 'duplicate_item_id' | 'invalid_text' | 'byte_limit';
+export type ParameterRule = 'schema' | 'type' | 'required' | 'additionalProperties' | 'minProperties' | 'maxProperties' | 'minItems' | 'maxItems' | 'uniqueItems' | 'minLength' | 'maxLength' | 'minimum' | 'maximum' | 'exclusiveMinimum' | 'exclusiveMaximum' | 'multipleOf' | 'enum' | 'const' | 'anyOf' | 'oneOf' | 'invalid_id' | 'duplicate_message_id' | 'duplicate_item_id' | 'invalid_text' | 'byte_limit' | 'number_precision' | 'number_range' | 'invalid_cursor' | 'invalid_limit' | 'unsupported_option' | 'invalid_timezone';
 
 /**
  * ReadProjectionDetails

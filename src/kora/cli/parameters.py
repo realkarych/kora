@@ -1,7 +1,10 @@
 import json
+from functools import partial
 from typing import cast
 
+from kora.client.parameters import numeric_message, parameter_path
 from kora.ir.json import JsonObject
+from kora.ir.vcs_ref_json import NumericParameterError as NumericLiteralError
 from kora.ir.vcs_ref_json import (
     canonical_bytes,
     parameter_float,
@@ -11,6 +14,25 @@ from kora.ir.vcs_ref_json import (
 
 MAX_BYTES = 4_194_304
 MAX_DEPTH = 32
+
+
+class NumericParameterError(ValueError):
+    def __init__(self, key: str, error: NumericLiteralError) -> None:
+        super().__init__(str(error))
+        path = parameter_path("params", key)
+        self.message = numeric_message(path, error.rule)
+        self.details = {
+            "field_path": path,
+            "rule": error.rule.value,
+            "expected": error.expected,
+        }
+
+
+def _float(key: str, token: str) -> float:
+    try:
+        return parameter_float(token)
+    except NumericLiteralError as error:
+        raise NumericParameterError(key, error) from None
 
 
 def _integer(text: str) -> int:
@@ -49,7 +71,7 @@ def trigger_parameters(arguments: tuple[str, ...]) -> JsonObject:
             value,
             object_pairs_hook=unique_object,
             parse_int=_integer,
-            parse_float=parameter_float,
+            parse_float=partial(_float, key),
             parse_constant=refuse_constant,
         )
     _depth(document, 0)

@@ -34,6 +34,7 @@ from kora.client.documents import MAX_DOCUMENT_BYTES, NAMESPACE
 from kora.client.errors import (
     ApiError,
     ApiErrorFields,
+    CertificateVerificationError,
     ClientError,
     Correlation,
     Failure,
@@ -468,6 +469,17 @@ def direct_origin(value: str) -> httpx.URL:
         return httpx.URL(value)
     except (ValueError, httpx.InvalidURL):
         raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT) from None
+
+
+def _certificate_failure(error: BaseException) -> bool:
+    for _ in range(8):
+        if isinstance(error, ssl.SSLCertVerificationError):
+            return True
+        cause = error.__cause__ or error.__context__
+        if cause is None:
+            return False
+        error = cause
+    return False
 
 
 def verified_context(bundle: Path | None) -> ssl.SSLContext:
@@ -1792,7 +1804,16 @@ class KoraClient:
             raise exchange.failure(Failure.RESPONSE_LIMIT) from None
         except (AsgiResponseIncomplete, RequestUploadStreamIncomplete):
             raise exchange.failure(Failure.STREAM) from None
-        except httpcore.ConnectError:
+        except (
+            httpcore.ConnectError,
+            httpx.ConnectError,
+            ssl.SSLCertVerificationError,
+        ) as error:
+            if _certificate_failure(error):
+                failure = exchange.failure(Failure.TLS)
+                raise CertificateVerificationError(
+                    failure.outcome, failure.correlation
+                ) from None
             reason = Failure.TLS if exchange.tls_failed else Failure.CONNECTION
             raise exchange.failure(reason) from None
         except httpcore.PoolTimeout:

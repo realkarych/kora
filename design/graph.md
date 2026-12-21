@@ -8,6 +8,8 @@ ADR-0006 separates graph authoring from execution. The [example](../examples/wal
 
 **Every Python graph has a 1,024-token preflight limit**, including [candidate-selection graphs](#check-candidate-measurements). Source files can contain at most 64 KiB and nest delimiters up to 16 levels deep. The compiler counts Python tokens across the whole file, including names, punctuation, literals, indentation changes and logical line endings. Comments and blank lines do not count. If you see `DSL016` for exceeding the limit, [shorten verbose schemas](#keep-schemas-compact) while keeping input validation.
 
+A `DSL016` size diagnostic gives the measured byte or token count and the limit. If you already use `BaseModel`, trim unused fields and move long descriptions out of the schema. Assign even a single `node.agent(...)` call to a local variable. For `DSL003` on a parameter binding, use `inputs={"data": "$params"}`. The key must be `data` even when the object contains a field such as `tickets`. For `DSL011`, compare your keyword spelling with the supported names in the diagnostic hint.
+
 ### Try the compiler
 
 From the repository root on macOS or Linux with `uv` installed, compile [examples/walking-skeleton/graph.py](../examples/walking-skeleton/graph.py) (`--no-install-project` skips the native SQLite build):
@@ -116,7 +118,7 @@ The [report process](../src/kora/standalone/report_process.py) classifies valida
 
 ### Choose a report from a typed answer
 
-The [request matcher](../examples/match-request/graph.py) asks an agent to identify possible duplicate tickets. Supply a request and 1 to 1,000 candidate objects with unique IDs. The example uses the following input.
+The [request matcher](../examples/match-request/graph.py) asks an agent to identify possible duplicate tickets. Pass `request` and `items` as separate graph parameters. `items` is an array of 1 to 1,000 objects. Each requires a unique string `id` matching `[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}`. Include fields such as `text` to give the agent material to compare. The example uses the following input.
 
 ```json
 {
@@ -127,6 +129,15 @@ The [request matcher](../examples/match-request/graph.py) asks an agent to ident
   ]
 }
 ```
+
+For either graph, pass the array as one JSON value. Substitute `compare_matches` for `match_request` to compare two agents.
+
+```sh
+kora trigger match_request --param 'request="My parcel has not arrived"' \
+  --param 'items=[{"id":"A","text":"Missing order"},{"id":"B","text":"Missing receipt"}]'
+```
+
+The agent supplies `suggestions` to the review command through `match.summary`. This command input is an object such as `{"ids":["A","B"]}` or `{"ids":[]}`. Only `request` and `items` are needed at trigger time. The comparison command uses the same answer shape for `left` and `right`.
 
 The author chooses the prompt, schema, node names and CEL predicate. The summary must require an `ids` array of strings. Bind the complete summary by keyword after `branch(...)`. The compiler adds a direct control dependency on the branch to both named commands. A separate data edge supplies each command with the exact same summary. The [IR check](../src/kora/ir/feedback.py) verifies both edges on submitted documents, including the unselected path.
 

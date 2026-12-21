@@ -170,6 +170,7 @@ async def test_read_artifact_page_filters_published_and_paginates(
         )
 
     assert [item.id for item in page_one] == published
+    assert all(item.node_path == "step" for item in page_one)
     assert [item.id for item in page_two] == [published[2]]
     assert foreign == ()
 
@@ -236,6 +237,7 @@ async def test_read_artifact_detail_preview_precedence_and_redaction(
         )
 
     assert both is not None
+    assert both.summary.node_path == "step"
     assert both.preview_source == "inline"
     assert both.preview == {"source": "inline"}
     assert both.preview_truncated is False
@@ -447,6 +449,7 @@ async def test_read_artifact_lineage_traversal_pagination_and_isolation(
         for edge in upstream_page_two
     ] == [("beta", up_one)]
     assert [edge.artifact_version_id for edge in downstream_page_one] == expected_down
+    assert all(edge.artifact.node_path == "step" for edge in downstream_page_one)
     assert [edge.artifact_version_id for edge in downstream_page_two] == [
         expected_down[1]
     ]

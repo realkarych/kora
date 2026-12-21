@@ -104,8 +104,9 @@ TRIGGER_SCHEMA: dict[str, object] = {
 TRIGGER_DESCRIPTION = (
     "Start a deployed graph with validated parameters. Returns at once the accepted "
     "pending run or a saved overlap skip; a refusal is a tool error with the "
-    "API error object."
+    "API error object. API003 validation failures do not consume the idempotency key."
 )
+RESULT_HINT = 'Read events with kora_runs using mode="events", namespace and run_id.'
 OPTIONAL = frozenset(
     {"graph_version", "idempotency_key", "allow_unenforced_secrets", "params"}
 )
@@ -237,9 +238,10 @@ class OperatingTools:
                     name=RUNS_TOOL,
                     description=(
                         "Use mode list to find namespace runs newest first. "
-                        "Use mode events with a required run_id to read a page "
-                        "of saved events. Graph, target, status and time filters "
-                        "apply only to list mode."
+                        'Use mode="events" with run_id to read saved events. '
+                        "Graph, target, status and time filters apply only to list. "
+                        "With only run_id, call kora_session to discover namespace. "
+                        "Check kora_cost for unsettled attempts to verify closure."
                     ),
                     input_schema=runs_schema(),
                 ),
@@ -267,7 +269,8 @@ class OperatingTools:
                 ),
                 types.Tool(
                     name=RESULT_TOOL,
-                    description="Read a successful run's saved JSON output and usage.",
+                    description="Read a successful run's saved JSON output and usage. "
+                    + RESULT_HINT,
                     input_schema=ResultArguments.model_json_schema(),
                 ),
                 types.Tool(
@@ -738,7 +741,10 @@ class OperatingTools:
             result = await request
         except ApiError as error:
             self.finished(tool, "api_error", error.code)
-            return tool_result(error.body, is_error=True)
+            result_error = tool_result(error.body, is_error=True)
+            if tool == RESULT_TOOL and error.code == "API002":
+                result_error.content.append(types.TextContent(text=RESULT_HINT))
+            return result_error
         except ClientError as error:
             self.finished(tool, "client_error", error.code)
             return tool_result(cast("JsonObject", error.envelope()), is_error=True)

@@ -86,6 +86,9 @@ async def test_mcp_deploy_without_files(
         "kora_compile",
         "kora_set_default",
     ]
+    assert "local file path" in str(tools[0]["description"])
+    assert "compiled IR document" in str(tools[1]["description"])
+    assert "kora_deploy" in str(tools[1]["description"])
     assert published.get("isError") is not True
     assert cast("str", published_content["graph_version_id"]).startswith("gv_")
     assert published_content["reused"] is False

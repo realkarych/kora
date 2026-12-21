@@ -132,7 +132,19 @@ def _parameter_issue(error: ValidationError) -> ParameterIssue:
                 and len(path) + len(missing) < 256
             ):
                 path += "." + missing
-    return ParameterIssue(path, rule, _expectation(rule, error.validator_value))
+    expected = _expectation(rule, error.validator_value)
+    if rule is ParameterRule.ADDITIONAL_PROPERTIES:
+        schema_object = cast("dict[str, View]", error.schema)
+        properties = schema_object.get("properties")
+        if isinstance(properties, dict) and properties:
+            names = "allowed properties: " + ", ".join(sorted(properties))
+            if (
+                len(names) <= MAX_EXPECTED_LENGTH
+                and names.isascii()
+                and names.isprintable()
+            ):
+                expected = names
+    return ParameterIssue(path, rule, expected)
 
 
 def boolean_decision(

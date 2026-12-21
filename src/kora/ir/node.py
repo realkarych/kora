@@ -15,6 +15,8 @@ class ExecutionFailureReason(StrEnum):
     UNKNOWN_MESSAGE_ID = "unknown_message_id"
     DUPLICATE_MESSAGE_ID = "duplicate_message_id"
     MISSING_MESSAGE_ID = "missing_message_id"
+    UNKNOWN_CANDIDATE_ID = "unknown_candidate_id"
+    DUPLICATE_CANDIDATE_ID = "duplicate_candidate_id"
 
 
 class ErrorClass(StrEnum):

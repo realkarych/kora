@@ -28,9 +28,10 @@ FINISHED = CATALOG.register(
 def _summary(result: CancelledRun | RunCancellationPreview) -> str:
     if isinstance(result, CancelledRun):
         receipt = result.response
+        noun = "attempt" if receipt.outstanding_attempts == 1 else "attempts"
         return (
             f"{receipt.run_id} {receipt.status} "
-            f"({receipt.outstanding_attempts} outstanding attempts)"
+            f"({receipt.outstanding_attempts} outstanding {noun})"
         )
     page = result.response
     eligibility = "cancellable" if page.cancellable else "cannot cancel"

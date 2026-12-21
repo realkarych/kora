@@ -207,9 +207,14 @@ async def test_kora_open_link_failure_uses_fixed_output(
     assert len(requests) == int(trusted)
     assert result.code == 1
     assert result.stdout == b""
-    assert [
-        line for line in result.stderr.splitlines() if not line.startswith(b"{")
-    ] == [b"kora: could not obtain a browser sign-in link."]
+    if trusted:
+        assert result.stderr == b"kora: could not obtain a browser sign-in link.\n"
+    else:
+        assert result.stderr == (
+            b"kora: CLT001: TLS certificate verification failed. Check KORA_CA_BUNDLE. "
+            b"Kora ignores SSL_CERT_FILE.\n"
+        )
+    assert str(bundle).encode() not in result.stderr
     assert endpoint.url.encode() not in result.stderr
     assert CREDENTIAL.encode() not in result.stderr
 

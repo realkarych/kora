@@ -1,4 +1,4 @@
-.run-inspections, .inspection-controls {
+.run-inspections, .inspection-controls, .inspection-switch {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -29,7 +29,14 @@ body:has(.inspection[open]) { overflow: hidden; }
   font: 14px/20px var(--font-sans);
 }
 
+.run-timeline dialog.inspection[open]:has(.inspection-head code) { height: auto; max-height: min(48rem, 100dvh - 24px); }
 .inspection::backdrop { background: rgb(8 13 20 / 48%); }
+.inspection-body .inspection-switch { gap: 4px; margin-bottom: 12px; }
+.inspection-body .inspection-switch button { border-color: transparent; padding-inline: 5px; color: var(--accent); font-weight: 600; }
+.inspection-body .inspection-switch button:hover { text-decoration: underline; }
+.inspection-head > div { min-width: 0; }
+.inspection-head .inspection-close { flex-shrink: 0; }
+.inspection-caption > span { white-space: nowrap; }
 .inspection-head {
   display: flex;
   align-items: center;
@@ -75,6 +82,7 @@ body:has(.inspection[open]) { overflow: hidden; }
 }
 
 .inspection-body dd { margin: 0; }
+.inspection-body [role="alert"] { color: var(--danger); }
 .inspection-body [role="alert"] code { display: inline; }
 .inspection-body pre {
   margin: 8px 0;

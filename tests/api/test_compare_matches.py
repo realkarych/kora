@@ -324,7 +324,7 @@ async def test_single_slot_recovers_after_bad_agent_and_rejected_comparison(
         if len(started) == 1:
             return '{"ids":[1]}', (str(held), 2)
         if len(started) == 4:
-            return '{"ids":["foreign"]}', None
+            return '{"ids":["Z99"]}', None
         return ANSWERS[name], None
 
     database = Database(settings, observe_sqlite_serving=True)
@@ -400,6 +400,7 @@ async def test_single_slot_recovers_after_bad_agent_and_rejected_comparison(
                 assert cost.token_totals.input_tokens == 100
                 assert cost.cost.usd_estimate is None
                 assert all(len(node.attempts) == 1 for node in cost.nodes)
+            history = (await client.list_run_events("default", runs[1])).response
             recovered = (await client.get_run_result("default", runs[2])).response
             async with database.read_transaction() as reader:
                 states = {
@@ -419,6 +420,16 @@ async def test_single_slot_recovers_after_bad_agent_and_rejected_comparison(
     assert states[runs[0][4:], started[1]] == ("succeeded", 1)
     assert states[runs[0][4:], "compare"] == ("upstream_failed", 0)
     assert states[runs[1][4:], "compare"] == ("failed", 1)
+    assert [
+        (item.kind, item.reason)
+        for item in history.items
+        if item.kind.endswith(".failed")
+    ] == [
+        ("run.failed", "unknown_candidate_id"),
+        ("node.failed", "unknown_candidate_id"),
+        ("attempt.failed", "unknown_candidate_id"),
+    ]
+    assert "Z99" not in history.model_dump_json()
     assert states[runs[2][4:], "compare"] == ("succeeded", 1)
     assert recovered.output == {
         "both": ["B", "A"],

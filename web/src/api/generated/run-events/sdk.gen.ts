@@ -21,28 +21,52 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
 /**
  * Current Session
  */
-export const readCurrentSession = <ThrowOnError extends boolean = false>(options?: Options<ReadCurrentSessionData, ThrowOnError>): RequestResult<ReadCurrentSessionResponses, ReadCurrentSessionErrors, ThrowOnError> => (options?.client ?? client).get<ReadCurrentSessionResponses, ReadCurrentSessionErrors, ThrowOnError>({ url: '/api/v1/auth/current-session', ...options });
+export const readCurrentSession = <ThrowOnError extends boolean = false>(options?: Options<ReadCurrentSessionData, ThrowOnError>): RequestResult<ReadCurrentSessionResponses, ReadCurrentSessionErrors, ThrowOnError> => (options?.client ?? client).get<ReadCurrentSessionResponses, ReadCurrentSessionErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-kora_session',
+            type: 'apiKey'
+        }],
+    url: '/api/v1/auth/current-session',
+    ...options
+});
 
 /**
  * Page
  */
-export const listLaunchableGraphs = <ThrowOnError extends boolean = false>(options: Options<ListLaunchableGraphsData, ThrowOnError>): RequestResult<ListLaunchableGraphsResponses, ListLaunchableGraphsErrors, ThrowOnError> => (options.client ?? client).get<ListLaunchableGraphsResponses, ListLaunchableGraphsErrors, ThrowOnError>({ url: '/api/v1/namespaces/{ns}/launchable-graphs', ...options });
+export const listLaunchableGraphs = <ThrowOnError extends boolean = false>(options: Options<ListLaunchableGraphsData, ThrowOnError>): RequestResult<ListLaunchableGraphsResponses, ListLaunchableGraphsErrors, ThrowOnError> => (options.client ?? client).get<ListLaunchableGraphsResponses, ListLaunchableGraphsErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }],
+    url: '/api/v1/namespaces/{ns}/launchable-graphs',
+    ...options
+});
 
 /**
  * Details
  */
-export const getLaunchableGraph = <ThrowOnError extends boolean = false>(options: Options<GetLaunchableGraphData, ThrowOnError>): RequestResult<GetLaunchableGraphResponses, GetLaunchableGraphErrors, ThrowOnError> => (options.client ?? client).get<GetLaunchableGraphResponses, GetLaunchableGraphErrors, ThrowOnError>({ url: '/api/v1/namespaces/{ns}/launchable-graphs/{graph}', ...options });
+export const getLaunchableGraph = <ThrowOnError extends boolean = false>(options: Options<GetLaunchableGraphData, ThrowOnError>): RequestResult<GetLaunchableGraphResponses, GetLaunchableGraphErrors, ThrowOnError> => (options.client ?? client).get<GetLaunchableGraphResponses, GetLaunchableGraphErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }],
+    url: '/api/v1/namespaces/{ns}/launchable-graphs/{graph}',
+    ...options
+});
 
 /**
  * Runeventroute
  *
  * RunEventRoute(database: kora.db.connection.Database, clock: kora.protocols.time.Clock)
  */
-export const listRunEvents = <ThrowOnError extends boolean = false>(options: Options<ListRunEventsData, ThrowOnError>): RequestResult<ListRunEventsResponses, ListRunEventsErrors, ThrowOnError> => (options.client ?? client).get<ListRunEventsResponses, ListRunEventsErrors, ThrowOnError>({ url: '/api/v1/namespaces/{ns}/runs/{run}/events', ...options });
+export const listRunEvents = <ThrowOnError extends boolean = false>(options: Options<ListRunEventsData, ThrowOnError>): RequestResult<ListRunEventsResponses, ListRunEventsErrors, ThrowOnError> => (options.client ?? client).get<ListRunEventsResponses, ListRunEventsErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }],
+    url: '/api/v1/namespaces/{ns}/runs/{run}/events',
+    ...options
+});
 
 /**
  * Runinputsroute
  *
  * RunInputsRoute(database: kora.db.connection.Database)
  */
-export const getRunInputs = <ThrowOnError extends boolean = false>(options: Options<GetRunInputsData, ThrowOnError>): RequestResult<GetRunInputsResponses, GetRunInputsErrors, ThrowOnError> => (options.client ?? client).get<GetRunInputsResponses, GetRunInputsErrors, ThrowOnError>({ url: '/api/v1/namespaces/{ns}/runs/{run}/inputs', ...options });
+export const getRunInputs = <ThrowOnError extends boolean = false>(options: Options<GetRunInputsData, ThrowOnError>): RequestResult<GetRunInputsResponses, GetRunInputsErrors, ThrowOnError> => (options.client ?? client).get<GetRunInputsResponses, GetRunInputsErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }],
+    url: '/api/v1/namespaces/{ns}/runs/{run}/inputs',
+    ...options
+});

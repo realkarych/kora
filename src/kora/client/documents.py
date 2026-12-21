@@ -26,9 +26,10 @@ class DocumentProblem(StrEnum):
 
 
 class GraphDocumentError(ValueError):
-    def __init__(self, problem: DocumentProblem) -> None:
+    def __init__(self, problem: DocumentProblem, *, missing: bool = False) -> None:
         super().__init__(problem.value)
         self.problem = problem
+        self.missing = missing
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +74,8 @@ def _decode(data: bytes, yaml: bool) -> object:
 def _parsed(path: Path, yaml: bool) -> object:
     try:
         data = _regular_file_bytes(path)
+    except FileNotFoundError:
+        raise GraphDocumentError(DocumentProblem.UNREADABLE, missing=True) from None
     except (OSError, ValueError):
         raise GraphDocumentError(DocumentProblem.UNREADABLE) from None
     if len(data) > MAX_DOCUMENT_BYTES:

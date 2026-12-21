@@ -1,9 +1,10 @@
 import { useLayoutEffect, useRef, useState } from 'react'
+import { restoreFocus } from './runNavigation'
 import { validRunEventsScope } from './api/runEvents'
 
 type Props = {
   namespace: string
-  run: string
+  run?: string
   busy: boolean
   visit: (run: string, offset: number) => boolean
 }
@@ -23,7 +24,7 @@ export default function RunDestination({ namespace, run, busy, visit }: Props) {
   return <RunIdForm namespace={namespace} run={run} busy={busy} submitRun={id => visit(id, offset.current)}
     cancel={() => {
       setEditing(false)
-      queueMicrotask(() => { opener.current?.focus() })
+      queueMicrotask(() => { restoreFocus(opener.current) })
     }} />
 }
 

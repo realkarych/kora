@@ -16,6 +16,7 @@ from kora.api.exchange import COMPONENT, current_exchange
 from kora.api.responses import error_response
 from kora.api.run_event_query import CanonicalId
 from kora.api.run_event_route import (
+    NODE_PATH,
     READ_BUDGET,
     bounded_run_read,
 )
@@ -272,11 +273,20 @@ def _public_id(prefix: str, value: str | None) -> str | None:
 
 
 def _summary_model(record: ArtifactSummaryRecord) -> ArtifactSummary:
+    try:
+        path = (
+            NODE_PATH.validate_python(record.node_path)
+            if record.node_path is not None
+            else None
+        )
+    except ValidationError:
+        path = None
     return ArtifactSummary.model_validate(
         {
             "id": "art_" + record.id,
             "run_id": "run_" + record.run_id,
             "node_instance_id": "node_" + record.node_instance_id,
+            "node_path": path,
             "attempt_id": _public_id("att_", record.attempt_id),
             "output_name": record.output_name,
             "type_name": record.type_name,

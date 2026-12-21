@@ -18,7 +18,15 @@ from tests.api.deployment_cases import (
 )
 from tests.api.support import api_capture, application, deployment_services
 from tests.cli.process import kora
-from tests.client.support import closed_origin, running_app
+from tests.client.support import (
+    Reader,
+    Writer,
+    closed_origin,
+    peer,
+    read_request,
+    reply,
+    running_app,
+)
 from tests.engine.graph_output_cases import child
 from tests.engine.start_cases import start_rows
 from tests.mcp.session import start
@@ -85,13 +93,57 @@ async def test_operating_stdio_refuses_lossy_number_tokens_before_transport() ->
     assert all(result["isError"] is True for result in results)
     assert all("structuredContent" not in result for result in results)
     assert all(
-        "Invalid numeric parameter." in str(result["content"]) for result in results
+        "params.nested[1]" in str(result["content"])
+        and "precision" in str(result["content"])
+        for result in results
     )
+    rules = ["number_precision"] * 5 + ["number_range"] * 3
+    for result, rule in zip(results, rules * 2, strict=True):
+        assert rule in str(result["content"])
     assert child(following, "result")["tools"]
     assert code == 0
     assert b"mcp.tool.finished" not in stderr
     assert b"private-number" not in stderr
     assert "private-number" not in str(results)
+    assert all(token not in str(results) for token in tokens)
+
+
+@pytest.mark.asyncio
+async def test_numeric_refusal_stops_at_first_unsafe_key() -> None:
+    session = await start(
+        {"KORA_URL": closed_origin(), "KORA_MCP_TOKEN": "token"}, "operating"
+    )
+    message = {
+        "jsonrpc": "2.0",
+        "id": session.sequence + 1,
+        "method": "tools/call",
+        "params": {
+            "name": "kora_trigger",
+            "arguments": {
+                "namespace": "default",
+                "graph": "report",
+                "params": {"items": [{"private-key": {"secret": "number-token"}}]},
+            },
+        },
+    }
+    line = json.dumps(message).replace('"number-token"', "1e400")
+    stdin = session.process.stdin
+    assert stdin is not None
+
+    try:
+        stdin.write(line.encode() + b"\n")
+        await stdin.drain()
+        response = await session.response(session.sequence + 1)
+    finally:
+        code, stderr = await session.close()
+
+    assert code == 0
+    result = child(response, "result")
+    assert result["isError"] is True
+    assert "params.items[0]: number_range" in str(result["content"])
+    for text in ("private-key", "secret", "1e400"):
+        assert text not in str(result)
+        assert text.encode() not in stderr
 
 
 @pytest.mark.asyncio
@@ -124,7 +176,11 @@ async def test_operating_tools_publish_plain_object_schemas() -> None:
     assert schema["additionalProperties"] is False
     assert child(schema, "properties", "mode")["enum"] == ["events", "list"]
     assert "run_id" in child(schema, "properties")
-    assert "run_id" in str(runs["description"])
+    for phrase in ('mode="events"', "run_id", "kora_session", "kora_cost", "unsettled"):
+        assert phrase in str(runs["description"])
+    descriptions = {str(tool["name"]): str(tool["description"]) for tool in tools}
+    assert "API003" in descriptions["kora_trigger"]
+    assert "kora_runs" in descriptions["kora_result"]
     assert child(missing_id, "result")["isError"] is True
 
 
@@ -269,3 +325,47 @@ async def test_mcp_trigger(
     ]
     assert token.encode() not in stderr
     assert b"mcp-start" not in stderr
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["run_failed", "run_in_progress", "run_cancelled"])
+async def test_result_conflict_names_the_events_tool_and_retains_api_details(
+    reason: str,
+) -> None:
+    document: JsonObject = {
+        "error": {
+            "code": "API002",
+            "message": "Operation conflicts with current state.",
+            "details": {"reason": reason, "next_action": "check_runs_or_events"},
+            "request_id": "req_saved",
+            "location": None,
+            "retryable": reason == "run_in_progress",
+        }
+    }
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        await read_request(reader)
+        reply(writer, json.dumps(document).encode(), b"HTTP/1.1 409 Conflict")
+
+    async with peer(handle) as api:
+        session = await start(
+            {"KORA_URL": api.url, "KORA_MCP_TOKEN": "token"}, "operating"
+        )
+        try:
+            response = await session.request(
+                "tools/call",
+                {
+                    "name": "kora_result",
+                    "arguments": {"namespace": "default", "run_id": "run_" + "1" * 26},
+                },
+            )
+        finally:
+            code, _ = await session.close()
+
+    result = child(response, "result")
+    assert code == 0
+    assert result["isError"] is True
+    assert result["structuredContent"] == document
+    assert 'kora_runs using mode="events"' in str(result["content"])
+    assert "run_id" in str(result["content"])
+    assert "kora_events" not in str(result["content"])

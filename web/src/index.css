@@ -212,6 +212,13 @@ body:has(.run-timeline) { background: light-dark(#fff, #0f1115); color-scheme: l
 }
 .run-timeline dialog[open] { position: sticky; top: 0; border-left: 1px solid var(--fill-gray); }
 .inspector-content { padding: 12px 24px 24px; }
+.inspector-heading, .account-dialog .session-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--canvas);
+}
+#event-inspector, .account-dialog { scroll-padding-top: 56px; }
 .inspector-heading { display: flex; justify-content: space-between; align-items: center; }
 .inspector-heading button { width: 40px; padding: 0; border-color: transparent; font-size: 22px; }
 .inspector-content h3 { margin: 24px 0 8px; font-size: 14px; line-height: 20px; }
@@ -382,6 +389,8 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   padding-block: 20px;
   border-block: 1px solid var(--fill-gray);
 }
+.run-summary[data-output="false"] { grid-template-columns: minmax(0, 1fr); row-gap: 16px; }
+.run-summary[data-output="false"] .run-steps { padding-left: 0; border: 0; }
 .run-output:only-child { grid-column: 1 / -1; }
 .result-status, .output-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .result-status { min-height: 24px; }
@@ -512,6 +521,15 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   white-space: pre-wrap;
   font: 12px/18px var(--font-mono);
 }
+.default-version {
+  display: inline-block;
+  padding: 2px 8px;
+  margin-bottom: 8px;
+  border-radius: 4px;
+  background: var(--fill-gray);
+  color: var(--accent);
+}
+.graph-parameters .parameter [role="alert"] { margin: 6px 0 0; }
 .graph-parameters h3 { margin: 0 0 4px; font-size: 16px; line-height: 24px; }
 .graph-parameters p { color: var(--muted); max-width: 72ch; white-space: pre-line; }
 .parameter { margin: 24px 0 0; }

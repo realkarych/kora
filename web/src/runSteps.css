@@ -35,7 +35,10 @@
 .run-graph > strong { font-size: 16px; line-height: 24px; }
 .run-graph > code { color: var(--muted); }
 .run-graph > button { color: var(--accent); font-weight: 600; }
-.run-timeline .step-path { color: var(--text); font-weight: 600; font-size: 14px; }
+.run-graph .refreshing[data-visible="false"] { visibility: hidden; }
+.run-graph .refreshing { color: var(--muted); font-size: 13px; }
+.copy-json { display: flex; gap: 12px; align-items: center; margin-block: 8px; }
+.run-timeline .step-path { max-width: 100%; min-width: 0; overflow-wrap: break-word; color: var(--text); font-weight: 600; font-size: 14px; }
 .event-reason, .event-targets { display: block; color: var(--muted); line-height: 20px; }
 .run-timeline :is(.event-reason, .event-targets) code { display: inline; color: var(--text); }
 

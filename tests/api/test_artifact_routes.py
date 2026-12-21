@@ -7,7 +7,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from pydantic import ValidationError
-from sqlalchemy import insert
+from sqlalchemy import insert, update
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -28,7 +28,7 @@ from kora.cli.artifacts import (
 from kora.conformance.capture import Capture
 from kora.db.artifact_reads import METADATA_JSON_MAX_BYTES, PREVIEW_MAX_BYTES
 from kora.db.connection import Database
-from kora.db.tables import artifact_lineage, artifact_version
+from kora.db.tables import artifact_lineage, artifact_version, node_instance
 from kora.db.types import JsonValue
 from kora.models.artifacts import (
     ArtifactDetail,
@@ -313,6 +313,7 @@ async def test_run_artifacts_route_paginates_and_scopes_cursors(
     ]
     assert page_one.items[0].run_id == f"run_{primary.run_id}"
     assert page_one.items[0].node_instance_id == f"node_{primary.node_id}"
+    assert page_one.items[0].node_path == "step"
     assert page_one.items[0].attempt_id == f"att_{primary.attempt_id}"
     assert page_two_res.status_code == 200
     assert page_two_res.headers["cache-control"] == "no-store"
@@ -327,6 +328,39 @@ async def test_run_artifacts_route_paginates_and_scopes_cursors(
     assert duplicate_res.status_code == 422
     assert foreign_res.status_code == 404
     assert forbidden_res.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [("parent@2.check", "parent@2.check"), ("private/path", None), ("x" * 1025, None)],
+)
+async def test_artifacts_only_expose_safe_producer_paths(
+    database: Database, api_capture: Capture, path: str, expected: str | None
+) -> None:
+    seeded = await _seed_run(database, "default")
+    artifact = await _insert_artifact(database, seeded)
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(node_instance)
+            .where(node_instance.c.id == seeded.node_id)
+            .values(node_path=path)
+        )
+    app = _build_app(
+        database, _principal(seeded.namespace_id, transcripts=False), api_capture
+    )
+    base = "/api/v1/namespaces/default"
+
+    async with _client(app) as client:
+        page = await client.get(f"{base}/runs/run_{seeded.run_id}/artifacts")
+        detail = await client.get(f"{base}/artifacts/art_{artifact}")
+
+    assert page.status_code == detail.status_code == 200
+    assert (
+        page.json()["items"][0]["node_path"] == detail.json()["node_path"] == expected
+    )
+    if expected is None:
+        assert path not in page.text + detail.text + str(api_capture.finish())
 
 
 @pytest.mark.asyncio
@@ -393,6 +427,7 @@ async def test_artifact_detail_route_enforces_transcripts_and_bounds(
     assert full_res.status_code == 200
     assert full_res.headers["cache-control"] == "no-store"
     full = ArtifactDetail.model_validate_json(full_res.content)
+    assert full.node_path == redacted.node_path == "step"
     assert full.preview_source == "inline"
     assert full.preview == {"answer": "hello"}
     assert full.preview_truncated is False
@@ -528,6 +563,7 @@ async def test_artifact_lineage_route_traverses_and_validates(
     assert up_page_one_res.headers["cache-control"] == "no-store"
     assert [edge.input_name for edge in up_page_one.items] == ["in_a"]
     assert up_page_one.items[0].artifact.id == f"art_{up_one}"
+    assert up_page_one.items[0].artifact.node_path == "step"
     assert up_page_two_res.status_code == 200
     up_page_two = LineagePage.model_validate_json(up_page_two_res.content)
     assert [edge.input_name for edge in up_page_two.items] == ["in_b"]

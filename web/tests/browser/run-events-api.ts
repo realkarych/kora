@@ -283,7 +283,10 @@ async function exactPageShape(): Promise<void> {
     id: 'event_01JCE8H63M86YBS2P0NN4R3JDK',
     actor: { kind: 'user', owner: 'person', token_id: 'token' },
   }
-  const valid = { ...graph, items: [token, systemEvent], observed_at: observedAt, next_cursor: null }
+  const failures = ['unknown_candidate_id', 'duplicate_candidate_id'].map((reason, index) => ({
+    ...systemEvent, kind: 'attempt.failed', reason, id: 'event_01JCE8H63M86YBS2P0NN4R3JD' + String(9 - index),
+  }))
+  const valid = { ...graph, items: [token, systemEvent, ...failures], observed_at: observedAt, next_cursor: null }
   const extra = { unexpected: wireContent }
   const pages = [
     { ...valid, ...extra },

@@ -119,6 +119,14 @@ async def test_session_discovers_pins_and_reopens_a_run(
 
     entry = {"graph": "report", "graph_version_id": version, "number": 1}
     assert schema.status_code == 200
+    assert schema.json()["components"]["securitySchemes"]["SessionCookie"] == {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": csrf_name.replace("csrf", "session"),
+    }
+    assert schema.json()["paths"]["/api/v1/auth/current-session"]["get"][
+        "security"
+    ] == [{"BearerAuth": []}, {"SessionCookie": []}]
     assert all(not path.startswith("/console/") for path in schema.json()["paths"])
     assert listing.json()["items"] == [entry]
     assert listing.json()["next_cursor"]
@@ -255,6 +263,12 @@ async def test_only_a_current_session_can_submit_a_pinned_request(
     assert all(r.status_code == 403 for r in (*refused, wrong_site, mixed))
     assert lossy.status_code == 422
     assert lossy.json()["error"]["code"] == "API003"
+    assert lossy.json()["error"]["details"] == {
+        "field_path": "params.count",
+        "rule": "number_precision",
+        "expected": "number preserving integer precision",
+    }
+    assert "9007199254740993" not in lossy.text
     assert all(r.status_code == 422 for r in invalid_requests)
     assert expired.status_code == logout.status_code == 401
     assert not any(rows.values())

@@ -6,7 +6,6 @@ import pytest
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
-from kora.models.errors import ApiErrorEnvelope
 from kora.models.runs import AcceptedRun
 from tests.api.deployment_cases import (
     HARNESS,
@@ -106,12 +105,14 @@ async def test_cli_trigger(
     accepted = AcceptedRun.model_validate_json(machine.stdout)
     assert (deployed.code, machine.code, human.code) == (0, 0, 0)
     assert human.stdout.decode().strip() == (
-        f"accepted run {accepted.run_id} (graph version {accepted.graph_version_id})"
+        f"accepted run {accepted.run_id} (graph version {accepted.graph_version_id})\n"
+        f"Next: kora events {accepted.run_id}  |  kora result {accepted.run_id}"
     )
     records = {str(record["event"]): record for record in human.records()}
     assert records["cli.trigger.finished"]["outcome"] == "ok"
     assert changed.code == 1
-    assert ApiErrorEnvelope.model_validate_json(changed.stdout).error.code == "API004"
+    assert changed.stdout == b""
+    assert changed.stderr.startswith(b"kora: API004: ")
     assert preferred.code == 0
     assert AcceptedRun.model_validate_json(preferred.stdout).run_id != accepted.run_id
     assert dotted.code == 1

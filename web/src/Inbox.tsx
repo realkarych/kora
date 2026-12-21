@@ -12,9 +12,11 @@ type Props = {
   namespace: string; marker: string; expire: () => void; close: () => void; initial?: Question; checking?: boolean
 }
 
-export function JsonEvidence({ title, json, disclosures }: {
-  title: string; json: string; disclosures?: ReadonlyMap<string, boolean>
+export function JsonEvidence({ title, json, disclosures, copy }: {
+  title: string; json: string; copy?: boolean; disclosures?: ReadonlyMap<string, boolean>
 }) {
+  const [copied, setCopied] = useState<{ json: string; message: string } | null>(null)
+  if (copied && copied.json !== json) setCopied(null)
   const region = useRef<HTMLPreElement>(null)
   const toggle = useRef<HTMLButtonElement>(null)
   const key = 'expand-' + title
@@ -39,6 +41,16 @@ export function JsonEvidence({ title, json, disclosures }: {
       {json.replace(/[\p{Bidi_Control}\p{Zl}\p{Zp}]/gu,
         character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'))}
     </pre>
+    {copy && <div className="copy-json">
+      <button type="button" onClick={() => {
+        const fallback = 'Select the JSON and copy it manually.'
+        const browser: { clipboard?: Partial<Clipboard> | null } = navigator
+        if (!browser.clipboard?.writeText) { setCopied({ json, message: fallback }); return }
+        void browser.clipboard.writeText(region.current?.textContent ?? '').then(
+          () => { setCopied({ json, message: 'Copied' }) }, () => { setCopied({ json, message: fallback }) })
+      }}>Copy</button>
+      <span aria-live="polite">{copied?.message}</span>
+    </div>}
     {(clipped || expanded) && <div className="json-overflow">
       <p id={id + 'cue'}>{expanded ? 'Showing the full JSON.' : 'More JSON continues below. Scroll this region or expand it.'}</p>
       <button ref={toggle} type="button" aria-controls={id + 'json'} aria-expanded={expanded} data-focus={key}

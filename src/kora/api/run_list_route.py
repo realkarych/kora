@@ -4,15 +4,24 @@ from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from typing import Literal
-from urllib.parse import parse_qsl
 
 from pydantic import TypeAdapter, ValidationError
 from starlette.requests import Request
 from starlette.responses import Response
 
 from kora.api.exchange import COMPONENT, current_exchange
-from kora.api.run_event_query import CanonicalId
-from kora.api.run_event_route import READ_BUDGET, bounded_run_read, refusal
+from kora.api.run_event_query import (
+    INVALID_CURSOR,
+    CanonicalId,
+    InvalidPageParameter,
+    page_parameters,
+)
+from kora.api.run_event_route import (
+    READ_BUDGET,
+    bounded_run_read,
+    page_refusal,
+    refusal,
+)
 from kora.db.connection import (
     Database,
     DatabaseSnapshotFailure,
@@ -75,34 +84,27 @@ class RunListPosition(WireRecord):
 def page_selector(
     raw: bytes, namespace: str
 ) -> tuple[RunListFilters, tuple[datetime, str] | None]:
-    if len(raw) > 3 * (CURSOR_BYTES + 512):
-        raise ValueError
-    pairs = parse_qsl(
-        raw.decode("ascii"),
-        strict_parsing=True,
-        keep_blank_values=True,
-        encoding="ascii",
-        errors="strict",
-        max_num_fields=len(RunListQuery.model_fields),
+    values = page_parameters(
+        raw, 3 * (CURSOR_BYTES + 512), len(RunListQuery.model_fields), events=False
     )
-    values = dict(pairs)
-    if len(pairs) != len(values):
-        raise ValueError
     query = RunListQuery.from_parameters(values)
     filters = RunListFilters.model_validate(query.model_dump(exclude={"cursor"}))
     cursor = query.cursor
     if cursor is None:
         return filters, None
-    data = base64.b64decode(
-        cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True
-    )
-    position = RunListPosition.model_validate_json(data)
+    try:
+        data = base64.b64decode(
+            cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True
+        )
+        position = RunListPosition.model_validate_json(data)
+    except ValueError:
+        raise InvalidPageParameter(INVALID_CURSOR) from None
     if (
         position.namespace != namespace
         or position.filters != filters
         or position.encode() != cursor
     ):
-        raise ValueError
+        raise InvalidPageParameter(INVALID_CURSOR)
     return filters, (position.created_at, position.run_id)
 
 
@@ -177,6 +179,8 @@ class RunListRoute:
                     query, after = page_selector(
                         request.scope.get("query_string", b""), namespace
                     )
+                except InvalidPageParameter as error:
+                    return page_refusal(error.issue), 0
                 except ValueError:
                     return refusal(ApiErrorCode.VALIDATION), 0
                 observed_at = self.clock.now()

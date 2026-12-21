@@ -123,6 +123,17 @@ class ClientError(Exception):
         }
 
 
+class CertificateVerificationError(ClientError):
+    def __init__(self, outcome: Outcome, correlation: Correlation) -> None:
+        super().__init__(Failure.TLS, outcome, correlation)
+
+    def __str__(self) -> str:
+        return (
+            "TLS certificate verification failed. Check KORA_CA_BUNDLE. "
+            "Kora ignores SSL_CERT_FILE."
+        )
+
+
 LocalValidationReason = Literal[
     "diagnostics_limit",
     "diagnostic_count_limit",

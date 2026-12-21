@@ -81,6 +81,23 @@ async function appearance(page: Page, directory: string) {
 
   assert.deepEqual(counts, ['Unknown', '256', 'Unknown', '143', '34'])
   assert.match(await usage.innerText(), /partial coverage/u)
+  assert.match(await usage.innerText(), /Subscription usage — tokens recorded without USD estimate/u)
+  await page.setViewportSize({ width: 320, height: 420 })
+  await usage.locator('summary').focus()
+  await page.keyboard.press('Tab')
+  const step = steps.first().getByRole('button')
+  assert(await step.evaluate(button => document.activeElement === button))
+
+  await page.setViewportSize({ width: 1280, height: 420 })
+  await page.keyboard.press('Enter')
+  await page.getByRole('dialog', { name: 'Node instance' }).waitFor()
+  await page.keyboard.press('Escape')
+
+  assert(await step.evaluate(button => {
+    const rect = button.getBoundingClientRect()
+    return document.activeElement === button && rect.top >= 0 && rect.bottom <= innerHeight
+      && rect.left >= 0 && rect.right <= innerWidth
+  }))
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 }
 
@@ -128,7 +145,7 @@ async function overflow(page: Page, summary: Locator) {
 function refusal(status: number, code: string, details: Record<string, string> = {}) {
   return { status, json: { error: {
     code, message: status === 401 ? 'Authentication is required.' : 'private error details',
-    location: null, details, request_id: 'req_synthetic', retryable: false,
+    location: null, details, request_id: 'req_synthetic', retryable: details.reason === 'run_in_progress',
   } } }
 }
 
@@ -277,13 +294,15 @@ export async function runResultChecks(directory: string) {
     assert.equal(await summary.getByText(/Run succeeded/u).count(), 0)
     assert.equal(await summary.getByText('report', { exact: true }).count(), 0)
 
+    finished = true
     await summary.getByRole('button', { name: 'Check for result' }).press('Enter')
     await output.waitFor()
 
     assert.match(await output.innerText(), /9007199254740993/u)
     assert(await summary.evaluate(element => document.activeElement === element))
 
-    finished = true
+    assert.equal(await summary.getByText(/Waiting/u).count(), 0)
+    assert.equal(await page.locator('.history-list').getByText('run.succeeded').count(), 1)
     const oversized = { ...saved, output: { large: 'x'.repeat(1024 * 1024) } }
     const expectedAborts = [held]
     for (const invalid of [single, oversized,
@@ -309,9 +328,9 @@ export async function runResultChecks(directory: string) {
     }
 
     const conflicts = [
-      ['run_in_progress', 'The run is still in progress. No result has been saved yet. Check Runs or events for updates.'],
-      ['run_failed', 'The run failed without saving a result. Check Runs or events for details.'],
-      ['run_cancelled', 'The run was cancelled without saving a result. Check Runs or events for details.'],
+      ['run_in_progress', 'The run is still in progress. No result has been saved yet. Check again after the next update.'],
+      ['run_failed', 'The run failed without saving a result. Choose Show run inputs or Show run artifacts if available.'],
+      ['run_cancelled', 'The run was cancelled without saving a result. Choose Show run inputs or Show run artifacts if available.'],
       ['read_projection_too_large', 'The saved result exceeded the read limit.'],
     ] as const
     for (const [reason, message] of conflicts) {
@@ -319,9 +338,21 @@ export async function runResultChecks(directory: string) {
         ? { reason, run_id: first } : { reason, next_action: 'check_runs_or_events' }
       respond = route => route.fulfill(refusal(409, 'API002', details))
 
-      await summary.getByRole('button', { name: 'Retry result' }).click()
-      const failure = summary.locator('p').filter({ hasText: 'API002' })
+      if (reason === 'run_cancelled' || reason === 'read_projection_too_large') {
+        await reload.click()
+      } else {
+        const sync = page.waitForRequest(origin + path + first + '/events?limit=20')
+        await summary.getByRole('button', { name: 'Retry result' }).click()
+        await sync
+      }
+      const failure = summary.locator('p').filter({ hasText: message })
       await failure.waitFor()
+
+      if (reason === 'run_failed' || reason === 'run_cancelled') {
+        assert.equal(await summary.getByRole('button', { name: 'Retry result' }).count(), 0)
+      } else if (reason === 'run_in_progress') {
+        assert.equal(await failure.getAttribute('role'), 'status')
+      }
 
       assert.equal(await failure.innerText(), `API002 ${message} Request req_synthetic`)
       assert.equal(await output.count(), 0)

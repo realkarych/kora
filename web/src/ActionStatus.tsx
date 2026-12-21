@@ -40,7 +40,7 @@ function Draft({ item }: { item: Action }) {
 export default function ActionStatus(scope: RunScope) {
   const [cursors, setCursors] = useState<string[]>([])
   const initial = readActions(scope, { limit: 100, cursors: [] })
-  return <RunPanel scope={scope} label="Show external actions" title="Draft pull requests"
+  return <RunPanel scope={scope} shortcut="Actions" label="Show external actions" title="Draft pull requests"
     initial={initial} reset={() => { setCursors([]) }}>
     {(page, load) => <>
       <code>{scope.run}</code>

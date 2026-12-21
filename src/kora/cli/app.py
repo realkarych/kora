@@ -75,6 +75,10 @@ def show_version(value: bool) -> None:
 def build_app() -> typer.Typer:
     app = typer.Typer(
         name=PROGRAM_NAME,
+        help=(
+            "For a personal API, set KORA_PERSONAL_CODEX to the real executable "
+            "and run kora api from a private working directory. See kora api --help."
+        ),
         add_completion=False,
         pretty_exceptions_enable=False,
         rich_markup_mode=None,

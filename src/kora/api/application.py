@@ -1,9 +1,10 @@
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
-from typing import Literal
+from typing import Literal, cast
 
 from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect, Request
@@ -18,7 +19,11 @@ from kora.api.artifact_routes import (
 )
 from kora.api.authentication import authenticate_route, request_info
 from kora.api.bound_inbox import BoundInboxRoutes
-from kora.api.console_routes import BROWSER_HEADERS, ConsoleRoutes, console_error
+from kora.api.console_routes import (
+    BROWSER_HEADERS,
+    ConsoleRoutes,
+    console_error,
+)
 from kora.api.console_session_page import register_session_page, take_session_query
 from kora.api.errors import RequestRejection, definitive_error, request_rejection
 from kora.api.exchange import ApiExchange, current_exchange, method_of
@@ -96,6 +101,46 @@ from kora.protocols.history import GrantHistoryPage
 from kora.protocols.identity import Identifier
 from kora.protocols.time import Clock
 from kora.protocols.worker_heartbeats import HeartbeatResponse, WorkerHeartbeat
+
+
+class KoraAPI(FastAPI):
+    session_cookie: str | None = None
+
+    def openapi(self) -> dict[str, object]:
+        previous = self.openapi_schema
+        document = super().openapi()
+        if document is previous:
+            return document
+        components = cast("dict[str, object]", document["components"])
+        paths = cast("dict[str, dict[str, dict[str, object]]]", document["paths"])
+        schemes = {"BearerAuth": {"type": "http", "scheme": "bearer"}}
+        if self.session_cookie is not None:
+            schemes["SessionCookie"] = {
+                "type": "apiKey",
+                "in": "cookie",
+                "name": self.session_cookie,
+            }
+        components["securitySchemes"] = schemes
+        for route in self.routes:
+            if not isinstance(route, APIRoute) or not route.include_in_schema:
+                continue
+            security: list[dict[str, list[str]]] = []
+            if (
+                route.path in PROTECTED_ROUTES
+                or route.path == RouteName.CURRENT_SESSION
+            ):
+                security.append({"BearerAuth": []})
+            if self.session_cookie is not None and route.path in (
+                RouteName.CURRENT_SESSION,
+                RouteName.CONSOLE_LOGOUT,
+                RouteName.TEAM_TOKENS,
+                RouteName.REVOKE_TEAM_CREDENTIAL,
+            ):
+                security.append({"SessionCookie": []})
+            if security:
+                for method in route.methods or ():
+                    paths[route.path_format][method.lower()]["security"] = security
+        return document
 
 
 class AgentTransition(WireRecord):
@@ -548,7 +593,7 @@ def create_application(
             if team is not None:
                 team.close()
 
-    framework = FastAPI(
+    framework = KoraAPI(
         lifespan=lifespan,
         title="kora",
         version="1",
@@ -583,6 +628,7 @@ def create_application(
     framework.add_api_route(
         RouteName.SCHEMA.value, schema, methods=["GET"], include_in_schema=False
     )
+    framework.router.responses[422] = {"model": ApiErrorEnvelope}
     if deployment is not None:
         framework.add_api_route(
             RouteName.GRAPH_VERSIONS.value,
@@ -595,7 +641,11 @@ def create_application(
                 200: {
                     "model": DeployResponse,
                     "description": "An equal version exists.",
-                }
+                },
+                **{
+                    status: {"model": ApiErrorEnvelope}
+                    for status in (401, 403, 500, 503)
+                },
             },
             openapi_extra={
                 "requestBody": {
@@ -625,7 +675,11 @@ def create_application(
                 200: {
                     "model": AcceptedRun | SkippedRun,
                     "description": "A saved outcome or an overlap skip.",
-                }
+                },
+                **{
+                    status: {"model": ApiErrorEnvelope}
+                    for status in (401, 403, 404, 409, 500, 503)
+                },
             },
             openapi_extra={
                 "parameters": [
@@ -725,6 +779,10 @@ def create_application(
             methods=["POST"],
             operation_id="register_worker",
             response_model=RegisteredWorker,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 409, 500, 503)
+            },
         )
     if worker_claims is not None:
 
@@ -737,6 +795,10 @@ def create_application(
             methods=["POST"],
             operation_id="claim_worker",
             response_model=WorkerClaimResponse,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 409, 500, 503)
+            },
         )
     if run_list is not None:
         properties = RunListQuery.model_json_schema()["properties"]
@@ -916,6 +978,10 @@ def create_application(
             methods=["GET"],
             operation_id="grant_history",
             response_model=GrantHistoryPage,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 404, 409, 500, 503)
+            },
             openapi_extra={
                 "parameters": [
                     {
@@ -941,6 +1007,10 @@ def create_application(
             methods=["POST"],
             operation_id="report_usage",
             response_model=AcceptedUsageReport,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 404, 409, 500, 503)
+            },
         )
     if worker_heartbeat is not None:
 
@@ -953,6 +1023,10 @@ def create_application(
             methods=["POST"],
             operation_id="heartbeat_attempt",
             response_model=HeartbeatResponse,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 404, 409, 500, 503)
+            },
         )
     if agent_transition is not None:
 
@@ -967,6 +1041,7 @@ def create_application(
             include_in_schema=False,
         )
     if console is not None:
+        framework.session_cookie = console.cookies.session
         register_session_page(
             framework,
             console.database,

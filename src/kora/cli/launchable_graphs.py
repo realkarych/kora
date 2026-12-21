@@ -1,4 +1,5 @@
 import json
+import shlex
 from collections.abc import Mapping
 
 import typer
@@ -55,17 +56,23 @@ def launchable_command(
         ns = read_namespace(environment, namespace)
         if isinstance(result, GraphDetails):
             details = result.response
-            if graph_version is not None:
-                return (
-                    f"{details.graph} v{details.number} {details.graph_version_id}\n"
-                    f"Input schema\n{json.dumps(details.params_schema, indent=2)}"
+            required = details.params_schema.get("required")
+            params = ""
+            if isinstance(required, list):
+                params = "".join(
+                    f" --param {shlex.quote(key)}=<JSON>"
+                    for key in required
+                    if isinstance(key, str) and key.isprintable() and "=" not in key
                 )
+            guidance = "Add --param KEY=JSON for each input."
+            if params:
+                guidance = "Replace <JSON> with a JSON value for each required input."
             return (
-                f"{details.graph} v{details.number}\n"
+                f"{details.graph} v{details.number} {details.graph_version_id}\n"
                 f"Input schema\n{json.dumps(details.params_schema, indent=2)}\n"
                 f"kora trigger {details.graph} --namespace {ns} "
-                f"--graph-version {details.graph_version_id}\n"
-                "Add --param KEY=JSON for each input."
+                f"--graph-version {details.graph_version_id}{params}\n"
+                f"{guidance}"
             )
         lines = [
             f"{item.graph} v{item.number} {item.graph_version_id}"

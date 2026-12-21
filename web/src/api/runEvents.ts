@@ -19,7 +19,7 @@ const reasons = new Set<string>([
   'attempt_failed', 'approval_rejected', 'approval_expired', 'candidate_moved', 'wait_expired', 'stalled',
   'provider_limited', 'protected_path_modified', 'secret_leak', 'integrity_error', 'infrastructure',
   'cancelled', 'config_error', 'worker_shutdown', 'nonzero_exit', 'invalid_topic', 'unknown_message_id',
-  'duplicate_message_id', 'missing_message_id',
+  'duplicate_message_id', 'missing_message_id', 'unknown_candidate_id', 'duplicate_candidate_id',
 ] satisfies NonNullable<RunEvent['reason']>[])
 const systemActorKeys = ['kind', 'component']
 const tokenActorKeys = ['kind', 'owner', 'token_id']
@@ -151,11 +151,15 @@ function eventActor(value: unknown): value is RunEvent['actor'] {
       && hasExactKeys(value, tokenActorKeys))
 }
 
+export function nodePath(value: unknown): value is string {
+  return typeof value === 'string'
+    && exactMatch(/^[a-z][a-z0-9_]{0,63}(?:@[1-9][0-9]{0,2}\.[a-z][a-z0-9_]{0,63})?$/u, value)
+}
+
 function eventRow(value: unknown, run: string): value is RunEvent {
   if (!isRecord(value) || !hasExactKeys(value, [...rowKeys, ...detailKeys.filter(key => Object.hasOwn(value, key))])) return false
   const { id, kind, at, actor, run_id, node_instance_id, attempt_id, node_path, selected_targets, reason } = value
-  if (node_path != null && (typeof node_path !== 'string'
-    || !exactMatch(/^[a-z][a-z0-9_]{0,63}(?:@[1-9][0-9]{0,2}\.[a-z][a-z0-9_]{0,63})?$/u, node_path))) return false
+  if (node_path != null && !nodePath(node_path)) return false
   if (reason != null && (typeof reason !== 'string' || !reasons.has(reason))) return false
   if (selected_targets != null && (kind !== 'branch.selected' || !Array.isArray(selected_targets)
     || selected_targets.length > 64 || !selected_targets.every((target: unknown) => target === '$fail_attempt'

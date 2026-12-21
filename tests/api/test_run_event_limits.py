@@ -38,6 +38,21 @@ from tests.plugins.authentication.support import AuthorityClock
 
 __all__ = ["api_capture"]
 
+CURSOR_ERROR = {
+    "field_path": "cursor",
+    "rule": "invalid_cursor",
+    "expected": "cursor from the same query",
+}
+LIMIT_ERROR = {
+    "field_path": "limit",
+    "rule": "invalid_limit",
+    "expected": "integer from 1 to 100",
+}
+FOLLOW_ERROR = {
+    "field_path": "follow",
+    "rule": "unsupported_option",
+    "expected": "omit follow",
+}
 PAYLOAD_CANARY = "private-finite-timeline-payload"
 SELECTOR_CANARY = "private-finite-timeline-selector"
 CORRELATION_CANARY = "private-finite-client-correlation"
@@ -229,21 +244,32 @@ async def test_run_event_refusals_bind_cursor_scope_and_keep_diagnostics_private
         )
         other_run = await client.get(_route("default", neighbor), headers=headers)
         other_namespace = await client.get(target, headers=other)
-        invalid_paths = [
-            source + f"?cursor={SELECTOR_CANARY}%21",
-            source + "?cursor=e30",
-            source + "?cursor=" + "A" * (CURSOR_BYTES + 1),
-            source + f"?limit=1&cursor={_cursor_with_namespace(position, foreign)}",
-            source + f"?limit=2&{cursor}",
-            source + "?limit=101",
-            source + "?limit=1&limit=1",
-            source + "?cursor=",
-            source + f"?{SELECTOR_CANARY}=1",
-            source + "?follow=true",
-            _route("default", neighbor) + f"?limit=1&{cursor}",
+        invalid_paths: list[tuple[str, dict[str, str]]] = [
+            (source + f"?cursor={SELECTOR_CANARY}%21", CURSOR_ERROR),
+            (source + "?cursor=e30", CURSOR_ERROR),
+            (source + "?cursor=" + "A" * (CURSOR_BYTES + 1), CURSOR_ERROR),
+            (
+                source + f"?limit=1&cursor={_cursor_with_namespace(position, foreign)}",
+                CURSOR_ERROR,
+            ),
+            (source + f"?limit=2&{cursor}", CURSOR_ERROR),
+            (source + "?limit=101", LIMIT_ERROR),
+            (source + "?limit=1&limit=1", {}),
+            (source + "?cursor=", CURSOR_ERROR),
+            (source + f"?{SELECTOR_CANARY}=1", {}),
+            (source + "?follow=true", FOLLOW_ERROR),
+            (_route("default", neighbor) + f"?limit=1&{cursor}", CURSOR_ERROR),
         ]
-        invalid = [await client.get(path, headers=headers) for path in invalid_paths]
-        invalid.append(await client.get(target + f"?limit=1&{cursor}", headers=other))
+        invalid = [
+            (await client.get(path, headers=headers), details)
+            for path, details in invalid_paths
+        ]
+        invalid.append(
+            (
+                await client.get(target + f"?limit=1&{cursor}", headers=other),
+                CURSOR_ERROR,
+            )
+        )
         missing = await client.get(
             _route("default", ABSENT_RUN) + "?" + unsupported, headers=headers
         )
@@ -271,21 +297,21 @@ async def test_run_event_refusals_bind_cursor_scope_and_keep_diagnostics_private
     [latest] = RunEventPage.model_validate_json(first.content).items
     [next_event] = RunEventPage.model_validate_json(continuation.content).items
     assert next_event.id < latest.id
-    refusals = [
+    refusals: list[tuple[httpx.Response, int, str, str, dict[str, str]]] = [
         *(
-            (response, 422, "API003", "Request validation failed.")
-            for response in invalid
+            (response, 422, "API003", "Request validation failed.", details)
+            for response, details in invalid
         ),
-        (missing, 404, "API001", "Object not found."),
-        (outside, 404, "API001", "Object not found."),
-        (denied_scope, 403, "API005", "Operation is forbidden."),
-        (service, 403, "API005", "Operation is forbidden."),
-        (cookie_only, 401, "API009", "Authentication is required."),
-        (duplicate, 401, "API009", "Authentication is required."),
+        (missing, 404, "API001", "Object not found.", {}),
+        (outside, 404, "API001", "Object not found.", {}),
+        (denied_scope, 403, "API005", "Operation is forbidden.", {}),
+        (service, 403, "API005", "Operation is forbidden.", {}),
+        (cookie_only, 401, "API009", "Authentication is required.", {}),
+        (duplicate, 401, "API009", "Authentication is required.", {}),
     ]
     records = api_capture.finish()
-    for response, status, code, message in refusals:
-        _assert_fixed_refusal(response, status, code, message)
+    for response, status, code, message, details in refusals:
+        _assert_fixed_refusal(response, status, code, message, details)
         identity = response.headers["x-request-id"]
         [completed] = [
             row
@@ -303,7 +329,7 @@ async def test_run_event_refusals_bind_cursor_scope_and_keep_diagnostics_private
         row
         for row in records
         if row["event"] == "api.run_events.finished"
-        and row["request_id"] == invalid[0].headers["x-request-id"]
+        and row["request_id"] == invalid[0][0].headers["x-request-id"]
     ]
     assert (finished["code"], finished["rows"], finished["bytes"]) == ("API003", 0, 0)
     encoded = json.dumps(records) + "".join(response.text for response, *_ in refusals)
@@ -320,7 +346,11 @@ async def test_run_event_refusals_bind_cursor_scope_and_keep_diagnostics_private
 
 
 def _assert_fixed_refusal(
-    response: httpx.Response, status: int, code: str, message: str
+    response: httpx.Response,
+    status: int,
+    code: str,
+    message: str,
+    details: dict[str, str],
 ) -> None:
     error = ApiErrorEnvelope.model_validate_json(response.content).error
     assert response.status_code == status
@@ -330,7 +360,7 @@ def _assert_fixed_refusal(
     assert error.code == code
     assert error.message == message
     assert not error.retryable
-    assert error.details.model_dump() == {}
+    assert error.details.model_dump() == details
 
 
 @pytest.mark.asyncio
@@ -408,7 +438,9 @@ async def test_run_event_response_survives_a_failed_diagnostic_sink(
     assert finite.status_code == 200
     [row] = RunEventPage.model_validate_json(finite.content).items
     assert row.id == identity
-    _assert_fixed_refusal(refused, 422, "API003", "Request validation failed.")
+    _assert_fixed_refusal(
+        refused, 422, "API003", "Request validation failed.", FOLLOW_ERROR
+    )
     assert ledger.outstanding == database.units_in_flight() == 0
     assert diagnostics.snapshot().sink_failed
     assert not diagnostics.writer_is_alive()

@@ -3,6 +3,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from fastapi import FastAPI
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
@@ -14,14 +15,15 @@ from kora.api.errors import (
     definitive_error,
     dependency_unavailable,
     internal_error,
-    request_rejection,
+    parameter_error,
 )
 from kora.api.exchange import current_exchange
 from kora.api.graph_deployment_limits import MAX_REQUEST_BYTES
 from kora.api.graph_deployment_route import (
     BodyRejected,
     authorized_namespace,
-    read_json_body,
+    decode_json_body,
+    read_bytes,
 )
 from kora.api.graph_services import GraphServices
 from kora.api.responses import error_response
@@ -34,12 +36,33 @@ from kora.engine.authorization import NamespaceOperation, permits
 from kora.engine.graph_accounts import GraphAccountRejected
 from kora.engine.start_facts import ManualStartFacts
 from kora.engine.start_records import prepare_manual_start_request
+from kora.engine.weekly import InvalidTimezone
+from kora.ir.parameter_issue import ParameterIssue, ParameterRule
 from kora.ir.vcs_ref_json import parameter_float
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.graphs import GRAPH_VERSION_PREFIX
 from kora.models.schedules import Action, ScheduleResponse, Weekly, WeeklyRequest
 from kora.protocols.authentication import Authenticator
 from kora.protocols.time import Clock
+
+INVALID_TIMEZONE = ParameterIssue(
+    "timezone", ParameterRule.INVALID_TIMEZONE, "valid IANA timezone"
+)
+
+
+async def _weekly_request(request: Request) -> WeeklyRequest:
+    parsed = decode_json_body(
+        await read_bytes(request, MAX_REQUEST_BYTES), parse_float=parameter_float
+    )
+    try:
+        return WeeklyRequest.model_validate(parsed)
+    except ValidationError as error:
+        if any(
+            issue["loc"] == ("timezone",)
+            for issue in error.errors(include_input=False, include_context=False)
+        ):
+            raise BodyRejected(RequestRejection.PARAMETERS, INVALID_TIMEZONE) from None
+        raise BodyRejected(RequestRejection.FRAMEWORK_SHAPE) from None
 
 
 @dataclass(frozen=True)
@@ -73,9 +96,7 @@ class ScheduleRoutes:
         if action == "set":
             if self.team and self.services.team_execution is None:
                 return forbidden
-            body = await read_json_body(
-                request, WeeklyRequest, MAX_REQUEST_BYTES, parse_float=parameter_float
-            )
+            body = await _weekly_request(request)
         deadline = asyncio.get_running_loop().time() + START_READ_SECONDS
         try:
             async with asyncio.timeout_at(deadline):
@@ -142,6 +163,8 @@ class ScheduleRoutes:
                     request_digest=start.identity.request_digest,
                 )
                 spec.next_after(self.clock.now())
+            except InvalidTimezone:
+                return parameter_error(INVALID_TIMEZONE, request_id=request_id)
             except ValueError:
                 raise BodyRejected(RequestRejection.PARAMETERS) from None
             result = await validate_start(
@@ -183,9 +206,7 @@ class ScheduleRoutes:
             try:
                 result = await self.run(request, ns, graph, action)
             except BodyRejected as rejected:
-                result = request_rejection(
-                    rejected.reason, request_id=current_exchange().request_id
-                )
+                result = rejected.envelope(current_exchange().request_id)
             if isinstance(result, ApiErrorEnvelope):
                 return error_response(result, method=request.method)
             return JSONResponse(result.model_dump(mode="json"))

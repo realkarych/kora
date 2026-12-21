@@ -316,7 +316,7 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   assert.equal(await feedback.inputValue(), draft)
   assert(await page.getByRole('button', { name: 'Reject' }).isEnabled())
   await page.unroute(result)
-  const timeline = page.getByRole('button', { name: /Inspect node for/u }).first()
+  const timeline = page.getByRole('button', { name: /Inspect step for/u }).first()
   const releaseReview = await hold(page, question, review)
   const rechecking = page.waitForRequest(question)
   await timeline.focus()

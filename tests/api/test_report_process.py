@@ -105,6 +105,10 @@ async def test_report_file_is_read_after_recording_process_closure(
         (PAYLOAD.replace(b'"id":', b'"id":"other","id":'), "invalid_report_input"),
         (b"{", "invalid_report_input"),
         (
+            b'{"data":{"items":[{"id":"a"}]},"suggestions":{"ids":["Z99"]}}',
+            "unknown_candidate_id",
+        ),
+        (
             b'{"data":{"items":[{"id":"a"}]},"matches":{"ids":["b"]}}',
             "unknown_candidate_id",
         ),
@@ -138,6 +142,8 @@ async def test_child_rejects_invalid_json_and_still_closes(
         "unknown_message_id": ExecutionFailureReason.UNKNOWN_MESSAGE_ID,
         "duplicate_message_id": ExecutionFailureReason.DUPLICATE_MESSAGE_ID,
         "missing_message_id": ExecutionFailureReason.MISSING_MESSAGE_ID,
+        "unknown_candidate_id": ExecutionFailureReason.UNKNOWN_CANDIDATE_ID,
+        "duplicate_candidate_id": ExecutionFailureReason.DUPLICATE_CANDIDATE_ID,
     }.get(reason)
     assert closure.evidence is not None
     assert isinstance(closure.evidence.runtime, NormalCompletionQuiescence)

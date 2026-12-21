@@ -6,6 +6,8 @@ from kora.api.errors import definitive_error
 from kora.models.errors import ApiErrorCode
 from tests.cli.process import kora
 from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
+from tests.engine.approval_cost_support import coverage
+from tests.ir.test_cost_models import NOW, TOKENS, model_payload, run_payload
 from tests.support.observability import ProcessResult
 
 RUN = "run_" + "1" * 26
@@ -117,7 +119,8 @@ async def test_events_show_only_present_node_and_attempt_ids() -> None:
             SET_DEFAULT,
             ApiErrorCode.CONFLICT,
             b"HTTP/1.1 409 Conflict",
-            b"Check the active default with kora launchable-graphs before retrying.\n",
+            b"Check the current default with kora launchable-graphs "
+            b"feedback before retrying.\n",
         ),
         (SET_DEFAULT, ApiErrorCode.NOT_FOUND, b"HTTP/1.1 404 Not Found", b""),
         (["result", RUN], ApiErrorCode.CONFLICT, b"HTTP/1.1 409 Conflict", b""),
@@ -132,8 +135,9 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr(
     human, machine = await cli_outputs(command, body, status)
 
     assert human.code == machine.code == 1
-    assert human.stdout == machine.stdout == body + b"\n"
-    assert human.stderr == hint
+    assert human.stdout == b""
+    assert machine.stdout == body + b"\n"
+    assert human.stderr == f"kora: {code}: {error.error.message}\n".encode() + hint
     assert machine.stderr == b""
 
 
@@ -141,10 +145,18 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr(
 @pytest.mark.parametrize(
     ("command", "phrases"),
     [
+        ([], ["KORA_PERSONAL_CODEX", "working directory"]),
         (["deploy"], ["without external command files"]),
+        (["api"], ["KORA_PERSONAL_CODEX", "working directory"]),
+        (["doctor"], ["--state-root", "personal API"]),
+        (["schedule"], ["--param KEY=JSON"]),
+        (["cancel"], ["private", "public events"]),
+        (["mcp"], ["KORA_MCP_TOKEN", "kora_session"]),
+        (["inputs"], ["16 KiB", "32 levels"]),
         (
             ["trigger"],
             [
+                "API003",
                 "--idempotency-key",
                 "original pending receipt",
                 "kora runs or kora events",
@@ -165,3 +177,416 @@ async def test_operator_help(command: list[str], phrases: list[str]) -> None:
     help_text = " ".join(result.stdout.decode().split())
     for phrase in phrases:
         assert phrase in help_text
+    if not command:
+        assert "..." not in help_text.split("Commands:")[-1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reason", "phrase", "steps"),
+    [
+        ("run_in_progress", "still in progress", ("events", "result")),
+        ("run_failed", "Run failed", ("events", "artifacts", "inputs")),
+        ("run_cancelled", "was cancelled", ("events",)),
+    ],
+)
+async def test_result_conflicts_offer_status_specific_next_steps(
+    reason: str, phrase: str, steps: tuple[str, ...]
+) -> None:
+    error = definitive_error(ApiErrorCode.CONFLICT, request_id="req_saved")
+    record = error.model_dump(mode="json")
+    record["error"]["retryable"] = reason == "run_in_progress"
+    record["error"]["details"] = {
+        "reason": reason,
+        "next_action": "check_runs_or_events",
+    }
+    body = json.dumps(record).encode()
+
+    human, machine = await cli_outputs(["result", RUN], body, b"HTTP/1.1 409 Conflict")
+
+    assert human.code == machine.code == 1
+    assert machine.stdout == body + b"\n"
+    assert human.stdout == machine.stderr == b""
+    message = human.stderr.decode()
+    assert "API002" in message
+    assert phrase in message
+    assert f"reason: {reason}" in message
+    assert "next_action: check_runs_or_events" in message
+    assert all(f"kora {step} {RUN}" in message for step in steps)
+
+
+@pytest.mark.asyncio
+async def test_human_parameter_error_escapes_untrusted_text() -> None:
+    error = definitive_error(ApiErrorCode.VALIDATION, request_id="req_saved")
+    record = error.model_dump(mode="json")
+    record["error"]["details"] = {
+        "field_path": "params.items",
+        "rule": "type",
+        "expected": "array\x1b[31m\u202e",
+        "private": "payload marker",
+    }
+    body = json.dumps(record).encode()
+
+    human, machine = await cli_outputs(
+        ["trigger", "report"], body, b"HTTP/1.1 422 Invalid"
+    )
+
+    assert human.stdout == machine.stderr == b""
+    assert machine.stdout == body + b"\n"
+    assert b"field_path: params.items" in human.stderr
+    assert b"rule: type" in human.stderr
+    assert rb"expected: array\u001b[31m\u202e" in human.stderr
+    assert b"payload marker" not in human.stderr
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["inputs", "result"])
+async def test_human_content_keeps_unicode_and_escapes_controls(command: str) -> None:
+    text = "Привет 😭🛒\x00\x1b\x7f\x9b\u2028\u2029\u202e\u2067"
+    content = {"text": text}
+    document: dict[str, object] = {"run_id": RUN, "graph_version_id": "gv_" + "2" * 26}
+    if command == "inputs":
+        document.update(
+            graph="report", graph_version_number=1, truncated=False, params=content
+        )
+    else:
+        document.update(
+            node_path="report",
+            attempt_id="att_" + "3" * 26,
+            status="succeeded",
+            output=content,
+            usage=[],
+            usage_coverage=coverage().model_dump(mode="json"),
+        )
+
+    human, machine = await cli_outputs([command, RUN], json.dumps(document).encode())
+
+    assert human.code == machine.code == 0
+    assert json.loads(machine.stdout) == document
+    assert json.loads(human.stdout) == content
+    assert "Привет 😭🛒" in human.stdout.decode()
+    assert all(control not in human.stdout.decode() for control in text[-8:])
+    assert human.stderr == machine.stderr == b""
+
+
+@pytest.mark.asyncio
+async def test_follow_refused_before_client_setup() -> None:
+    command = ["events", RUN, "--follow"]
+
+    human = await kora(command, {})
+    machine = await kora([*command, "--json"], {})
+
+    assert human.code == machine.code == 1
+    assert b"--follow is not supported" in human.stderr
+    assert b"kora events <run_id>" in human.stderr
+    assert json.loads(machine.stdout)["error"]["code"] == "API003"
+    assert json.loads(machine.stdout)["error"]["details"] == {
+        "field_path": "follow",
+        "rule": "unsupported_option",
+        "expected": "omit follow",
+    }
+    assert human.stdout == machine.stderr == b""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [True, False])
+async def test_launch_suggestion_includes_required_inputs_and_version(
+    pinned: bool,
+) -> None:
+    version = "gv_" + "3" * 26
+    document = {
+        "graph": "report",
+        "number": 2,
+        "graph_version_id": version,
+        "params_schema": {"required": ["items", "request"]},
+    }
+    command = ["launchable-graphs", "report"]
+    if pinned:
+        command.extend(["--graph-version", version])
+
+    human, machine = await cli_outputs(command, json.dumps(document).encode())
+
+    assert human.code == machine.code == 0
+    assert json.loads(machine.stdout) == document
+    assert (
+        f"kora trigger report --namespace default --graph-version {version} "
+        "--param items=<JSON> --param request=<JSON>"
+    ) in human.stdout.decode()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("option", ["--day", "--time", "--timezone", "--graph-version"])
+async def test_schedule_invalid_flag_without_value_disclosure(option: str) -> None:
+    fields = {
+        "--day": "fri",
+        "--time": "08:00",
+        "--timezone": "UTC",
+        "--graph-version": "gv_" + "2" * 26,
+    }
+    fields[option] = "private-value"
+    arguments = [part for pair in fields.items() for part in pair]
+
+    result = await kora(
+        ["schedule", "set", "report", "--namespace", "default", *arguments], {}
+    )
+
+    assert result.code == 2
+    assert f"invalid {option}" in result.stderr.decode()
+    assert b"private-value" not in result.stderr
+
+
+@pytest.mark.asyncio
+async def test_lineage_usage_names_direction_inline() -> None:
+    command = ["lineage", "art_" + "2" * 26]
+
+    missing = await kora(command, {})
+    help_text = await kora([*command, "--help"], {})
+
+    assert missing.code == 2
+    assert (
+        b"Missing option '--direction'. Choose from: upstream, downstream"
+        in missing.stderr
+    )
+    assert (
+        b"--direction DIRECTION  upstream or downstream  [required]" in help_text.stdout
+    )
+
+
+@pytest.mark.asyncio
+async def test_cost_of_unstarted_attempt_does_not_claim_complete_zero() -> None:
+    document = cost_document(run_payload(), "created", unsettled=True)
+    body = json.dumps(document, default=str).encode()
+
+    human, machine = await cli_outputs(["cost", RUN], body)
+
+    assert human.code == machine.code == 0
+    assert json.loads(machine.stdout) == json.loads(body)
+    assert b"No attempts have started yet" in human.stdout
+    assert b"cost not yet recorded" in human.stdout
+    assert b"USD 0" not in human.stdout
+    assert b"\n  Step classify" in human.stdout
+    assert b"\n    classify #1 created, unsettled" in human.stdout
+
+
+@pytest.mark.asyncio
+async def test_subscription_cost_explains_partial_coverage_and_observation() -> None:
+    pricing: dict[str, object] = {
+        "pricing_status": "not_billable",
+        "completeness": "partial",
+        "usd_estimate": None,
+        "known_usd_estimate": None,
+    }
+    row = model_payload(**pricing, billing_classes=["subscription"], input_tokens=2)
+    cost = run_payload(**pricing, models=[row], observed_at=NOW)
+    document = cost_document(cost, "succeeded", unsettled=False)
+    body = json.dumps(document, default=str).encode()
+
+    human, machine = await cli_outputs(["cost", RUN], body)
+
+    assert human.code == machine.code == 0
+    assert json.loads(machine.stdout) == json.loads(body)
+    assert (
+        "partial (subscription — tokens recorded, no USD estimate)"
+        in human.stdout.decode()
+    )
+    assert b"Observed (oldest):" in human.stdout
+
+
+def cost_document(
+    cost: dict[str, object], status: str, *, unsettled: bool
+) -> dict[str, object]:
+    totals: dict[str, object] = dict.fromkeys(TOKENS, 0)
+    totals.update(unknown_token_fields=[], input_tokens=0 if unsettled else 2)
+    attempt = {
+        "node_instance_id": "node_" + "2" * 26,
+        "node_path": "classify",
+        "attempt_id": "att_" + "3" * 26,
+        "number": 1,
+        "status": status,
+        "cancel_cause": None,
+        "unsettled": unsettled,
+        "cost": cost,
+    }
+    return {
+        "run_id": RUN,
+        "cost": cost,
+        "token_totals": totals,
+        "nodes": [{"node_path": "classify", "cost": cost, "attempts": [attempt]}],
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("count", "noun"), [(1, "attempt"), (2, "attempts")])
+async def test_cancel_receipt_agrees_with_outstanding_count(
+    count: int, noun: str
+) -> None:
+    document = {
+        "run_id": RUN,
+        "status": "cancellation_requested",
+        "outstanding_attempts": count,
+    }
+    command = ["cancel", RUN, "--revision", "a" * 64]
+
+    human, machine = await cli_outputs(command, json.dumps(document).encode())
+
+    assert human.code == machine.code == 0
+    assert json.loads(machine.stdout) == document
+    assert f"({count} outstanding {noun})" in human.stdout.decode()
+
+
+@pytest.mark.asyncio
+async def test_webhook_set_names_the_signing_key() -> None:
+    identity = "3" * 26
+    document = {"items": [{"name": "orders", "binding_id": identity, "paused": False}]}
+
+    human, machine = await cli_outputs(
+        ["webhook", "set", "feedback", "orders"], json.dumps(document).encode()
+    )
+
+    assert human.code == machine.code == 0
+    assert json.loads(machine.stdout) == document
+    assert f"WEBHOOK_{identity}" in human.stdout.decode()
+    assert b"KORA_API_WEBHOOK_SECRETS" in human.stdout
+
+
+def artifact_summary(identity: str, at: str, source: str | None) -> dict[str, object]:
+    return {
+        "id": identity,
+        "run_id": RUN,
+        "node_instance_id": "node_" + "2" * 26,
+        "node_path": "report@2.summarize" if source else None,
+        "attempt_id": "att_" + "3" * 26,
+        "output_name": "summary",
+        "type_name": "StructuredOutput" if source else "AgentSession",
+        "contract_digest": "1" * 64,
+        "digest": "2" * 64,
+        "payload_digest": "3" * 64,
+        "size": 12,
+        "status": "published",
+        "payload_state": "present",
+        "worker_id": None,
+        "image_digest": None,
+        "created_at": at,
+        "updated_at": at,
+    }
+
+
+@pytest.mark.asyncio
+async def test_lineage_escapes_controls_in_every_edge_label() -> None:
+    anchor = "art_" + "1" * 26
+    peer_id = "art_" + "2" * 26
+    at = "2026-12-18T09:00:00.000000Z"
+    artifact = artifact_summary(peer_id, at, "inline")
+    artifact.update(output_name="output\x1b", type_name="type\u202e")
+    edge = {
+        "artifact_version_id": anchor,
+        "consumed_artifact_version_id": peer_id,
+        "input_name": "input\n",
+        "relation": "relation\x7f",
+        "artifact": artifact,
+        "created_at": at,
+    }
+    page = {
+        "artifact_id": anchor,
+        "direction": "upstream",
+        "items": [edge],
+        "next_cursor": None,
+        "observed_at": at,
+    }
+
+    human, machine = await cli_outputs(
+        ["lineage", anchor, "--direction", "upstream"], json.dumps(page).encode()
+    )
+
+    assert human.code == machine.code == 0
+    assert human.stderr == machine.stderr == b""
+    assert json.loads(machine.stdout) == page
+    assert human.stdout.decode().splitlines() == [
+        f"{anchor} <- {peer_id} "
+        r"[input\u000a] (relation\u007f) output\u001b type\u202e"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "preview", "expected"),
+    [
+        ("inline", "Привет 🛒\x7f\u202e", "Привет 🛒\\u007f\\u202e"),
+        ("inline", None, "Preview (inline)  null"),
+        (None, None, "Preview: not recorded for AgentSession artifacts"),
+    ],
+)
+async def test_artifact_preview_precedes_digests_and_distinguishes_null(
+    source: str | None, preview: str | None, expected: str
+) -> None:
+    identity = "art_" + "2" * 26
+    at = "2026-12-18T09:00:00.000000Z"
+    document: dict[str, object] = {
+        **artifact_summary(identity, at, source),
+        "validation_result": {},
+        "digest_selection": {},
+        "preview_source": source,
+        "preview": preview,
+        "preview_truncated": False,
+        "preview_redacted": False,
+    }
+
+    human, machine = await cli_outputs(
+        ["artifact", identity], json.dumps(document).encode()
+    )
+
+    assert human.code == machine.code == 0
+    assert json.loads(machine.stdout) == document
+    text = human.stdout.decode()
+    assert human.stderr == machine.stderr == b""
+    assert ("Step  report@2.summarize\nNode  node_" in text) is bool(source)
+    assert "Step  None" not in text
+    assert text.index(expected) < text.index("Digest")
+    assert "\u202e" not in text
+    assert "\x7f" not in text
+
+
+@pytest.mark.asyncio
+async def test_truncated_input_explains_both_limits() -> None:
+    document = {
+        "run_id": RUN,
+        "graph_version_id": "gv_" + "2" * 26,
+        "graph": "report",
+        "graph_version_number": 1,
+        "truncated": True,
+        "params": None,
+    }
+
+    human, machine = await cli_outputs(["inputs", RUN], json.dumps(document).encode())
+
+    assert human.code == machine.code == 0
+    assert json.loads(machine.stdout) == document
+    assert b"16 KiB or 32-level preview limit" in human.stdout
+    assert b"full saved inputs" in human.stdout
+
+
+@pytest.mark.asyncio
+async def test_personal_runs_omit_absent_target_and_account() -> None:
+    at = "2026-12-18T09:00:00.000000Z"
+    item = {
+        "run_id": RUN,
+        "graph": "report",
+        "graph_version_id": "gv_" + "2" * 26,
+        "status": "pending",
+        "target_key": None,
+        "initiator": {"kind": "user", "owner": "personal"},
+        "graph_account_id": None,
+        "graph_account_revision": None,
+        "created_at": at,
+        "started_at": None,
+        "finished_at": None,
+    }
+    document = {"items": [item], "observed_at": at, "next_cursor": None}
+
+    human, machine = await cli_outputs(["runs"], json.dumps(document).encode())
+
+    assert human.code == machine.code == 0
+    assert json.loads(machine.stdout) == document
+    assert b"initiator user personal" in human.stdout
+    assert b"target" not in human.stdout
+    assert b"account" not in human.stdout

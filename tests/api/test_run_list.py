@@ -164,6 +164,15 @@ async def test_discovery_projects_only_pinned_identity_across_releases(
         item.initiator is item.graph_account_id is item.graph_account_revision is None
     )
     assert all(response.status_code == 422 for response in mismatches)
+    assert all(
+        response.json()["error"]["details"]
+        == {
+            "field_path": "cursor",
+            "rule": "invalid_cursor",
+            "expected": "cursor from the same query",
+        }
+        for response in mismatches
+    )
     rows = RunListPage.model_validate_json(all_runs.content).items
     assert len(rows) == 5
     assert sum(row.target_key is None for row in rows) == 1
@@ -204,6 +213,7 @@ async def test_run_page_bounds_and_bad_filters(
         "until=2026-02-30T00:00:00Z",
         "since=2026-10-20T12:00:00-01:00",
         f"since={UNTIL}&until={SINCE}",
+        "follow=true",
         "cursor=not_a_cursor",
         "cursor=" + "a" * 8193,
     ]
@@ -225,6 +235,23 @@ async def test_run_page_bounds_and_bad_filters(
     assert last.json()["next_cursor"] is None
     assert all(response.status_code == 422 for response in [*bad, body])
     assert all(response.headers["cache-control"] == "no-store" for response in bad)
+    for response in bad[:3]:
+        assert response.json()["error"]["details"] == {
+            "field_path": "limit",
+            "rule": "invalid_limit",
+            "expected": "integer from 1 to 100",
+        }
+    assert bad[-3].json()["error"]["details"] == {
+        "field_path": "follow",
+        "rule": "unsupported_option",
+        "expected": "omit follow",
+    }
+    for response in bad[-2:]:
+        assert response.json()["error"]["details"] == {
+            "field_path": "cursor",
+            "rule": "invalid_cursor",
+            "expected": "cursor from the same query",
+        }
     assert database.units_in_flight() == 0
 
 
