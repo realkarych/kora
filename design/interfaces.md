@@ -115,7 +115,7 @@ kora open run_ID
 
 Use `--json` on either discovery command for the API response. The operating MCP tool `kora_launchable_graphs` takes `namespace` for the list and also `graph` for details. Pass the details' `graph_version_id` as `graph_version` to `kora_trigger`. A later deployment or rollback can change the next lookup. Pinning the version preserves the schema you inspected.
 
-Supply a fresh `idempotency_key` (`--idempotency-key` in the CLI) for each intended start. If the response is lost, check the run state before retrying. Use the same key and arguments to recover the receipt. Without a key, a retry can create another run. The CLI warns about uncertain delivery in human-readable output.
+Supply a fresh `idempotency_key` (`--idempotency-key` in the CLI) for each intended start. If the response is lost, check the run state before retrying. Replaying an accepted start with the same key and arguments returns the original receipt with `status: pending`, even after the run finishes. Check `kora runs` or `kora events run_ID` for the current state. Without a key, a retry can create another run. The CLI warns about uncertain delivery in human-readable output.
 
 Omit `graph_version` to use the default. The [MCP tool](../tests/client/test_graph_receipts.py) rejects explicit `null` for `graph_version` or `idempotency_key` before sending a request. Values inside `params` follow the graph's schema.
 
@@ -211,9 +211,11 @@ Use the [structured error models](../src/kora/models/errors.py). Retain the mach
 
 Apply namespace checks to every read, including later pages. Bind cursors to their request scope and stable position. Limit requested rows, bytes, work and in-flight reads. Reject an invalid position explicitly. A list or event envelope does not authorize fetching the transcript, credentials or raw artifact body.
 
-The CLI and MCP reject an entire [event page](../tests/client/test_event_identity.py) if any row identifies a different run. Both return `CLT003` without printing the unrelated events.
+Public [run events](../src/kora/models/run_events.py) expose only envelope metadata (event ID, kind, time, actor, run ID and any node instance and attempt IDs). They omit payload fields such as branch targets and cancellation reasons. The CLI and MCP reject an entire [event page](../tests/client/test_event_identity.py) if any row identifies a different run. Both return `CLT003` without printing the unrelated events.
 
-Installations with a result reader expose the saved JSON output of a successful run through `kora result run_ID --json` and `kora_result`. Both return the run, graph version, node path, internal attempt ID, status, output, usage and coverage. Usage rows have an empty `source`. Reads are limited to five seconds and 1 MiB. An absent result and a run outside the requested namespace both return 404.
+Installations with a result reader expose the saved JSON output of a successful run through `kora result run_ID --json` and `kora_result`. Both return the run, graph version, node path, internal attempt ID, status, output, usage and coverage. The result's `attempt_id` is the raw internal ID. Prefix it with `att_` to match the attempt in events, cost and artifacts. Usage rows have an empty `source`. Reads are limited to five seconds and 1 MiB.
+
+Reading a saved result requires the namespace's `transcripts` grant. A missing result or a run outside the requested namespace returns HTTP 404 (`API001`). Expect this response while a run is pending or running and after it fails or is cancelled. Check `kora runs` or `kora events run_ID` for the outcome.
 
 For a [personal comparison](execution.md#personal-comparison), the result identifies the command attempt. It includes the observed usage rows of the left agent followed by those of the right agent. Coverage takes the weaker completeness and retains both kinds of gap. The report observation uses the command attempt ID with a `report-` prefix and sequence zero when at least one observation exists. Its time is the older of the two observation times or unknown if either is missing. Use `cost` to inspect each attempt, including failed work.
 
@@ -343,6 +345,8 @@ KORA_PERSONAL_CODEX="$codex" KORA_API_CONSOLE=1 \
 ```
 
 In the CLI terminal keep the existing `KORA_TOKEN` and `KORA_NAMESPACE`, set `KORA_URL=https://127.0.0.1:8000` and run `"$base/app/bin/kora" open run_ID`. If needed, set `KORA_CA_BUNDLE` to the issuing CA file for the CLI. The browser verifies the certificate independently.
+
+To protect the one-time sign-in link, `kora open` invokes a fixed system opener, `/usr/bin/open` on macOS or `/usr/bin/xdg-open` on Linux. Kora ignores `BROWSER` and never searches `PATH` to select the opener. The opener itself inherits `PATH` for desktop integration.
 
 ## Notifications
 

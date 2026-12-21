@@ -53,6 +53,12 @@ def result_command(
         as_json,
         lambda result: json.dumps(result.response.output),
         lambda result: result.document,
+        api_hints={
+            "API001": (
+                "Check the run status with kora runs or kora events. "
+                "Saved results require a successful run and transcript access."
+            )
+        },
     )
 
 
@@ -62,7 +68,12 @@ def _summary(result: ListedRunEvents) -> str:
         actor = event.actor
         author = actor.component if isinstance(actor, SystemEventActor) else actor.owner
         kind = event.kind.encode("unicode_escape").decode("ascii")
-        lines.append(f"{instant_wire(event.at)} {event.id} {kind} {author}")
+        fields = [instant_wire(event.at), event.id, kind, author]
+        if event.node_instance_id is not None:
+            fields.append(event.node_instance_id)
+        if event.attempt_id is not None:
+            fields.append(event.attempt_id)
+        lines.append(" ".join(fields))
     if result.response.next_cursor is not None:
         lines.append(f"Next cursor {result.response.next_cursor}")
     return "\n".join(lines) if lines else "No events."

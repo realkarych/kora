@@ -116,6 +116,49 @@ These are Kora's architectural guarantees across shipped and target layers (see 
 
 ## Try Kora
 
+### Personal CLI quickstart
+
+On an Apple silicon Mac, start in a trusted checkout with `uv`, the [build prerequisites](design/verification.md#run-the-feedback-graph-on-a-mac) and [Codex 0.179.0 signed in with ChatGPT](design/verification.md#codex-with-a-chatgpt-subscription). A run uses your subscription. For a fresh installation, set `codex` to the absolute path of the executable itself and keep the service running in this terminal.
+
+```sh
+base="$HOME/.local/share/kora"
+codex=/absolute/path/to/codex-aarch64-apple-darwin
+scripts/install_personal.sh "$base/app"
+(
+  set -euC
+  umask 077
+  mkdir -m 700 "$base/personal"
+  cd "$base/personal"
+  KORA_PERSONAL_CODEX="$codex" exec "$base/app/bin/kora" api --port 8000 >credentials
+)
+```
+
+When the service logs `api.serving_bound`, open a second terminal in the checkout. Protect the credentials file because Kora prints the tokens only on first startup. Start your own `graph.py` from the [feedback example](examples/feedback/graph.py).
+
+```sh
+base="$HOME/.local/share/kora"
+export PATH="$base/app/bin:$PATH" KORA_URL=http://127.0.0.1:8000 KORA_NAMESPACE=default
+export KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' "$base/personal/credentials")"
+mkdir "$HOME/my-kora-graph" &&
+  cp examples/feedback/graph.py "$HOME/my-kora-graph/graph.py" &&
+  cd "$HOME/my-kora-graph"
+```
+
+In `graph.py`, rename the function from `feedback` to `support_topics`. Edit the prompt to classify missing parcels as delivery issues. Keep the four message IDs and the two allowed topics in the output schema.
+
+```sh
+kora compile graph.py --format json >graph.json
+kora deploy graph.json
+kora launchable-graphs support_topics
+kora trigger support_topics --param 'M1="My parcel is missing."' --param 'M2="I was charged twice."' \
+  --param 'M3="Where is my invoice?"' --param 'M4="My shipment is late."'
+kora runs --graph support_topics
+```
+
+Replace `run_ID` with the ID from the trigger receipt. Check `kora events run_ID` until the run finishes. After `run.succeeded`, use `kora result run_ID --json` to check that M1 and M4 are `delivery` and M2 and M3 are `billing`.
+
+### More examples
+
 - [Run a local Codex workflow on macOS](design/verification.md#run-the-feedback-graph-on-a-mac) (or explore [`examples/weekly-report/graph.py`](examples/weekly-report/graph.py) and [`examples/match-request/graph.py`](examples/match-request/graph.py)) and inspect saved outputs and usage with `kora result run_ID --json` after restart.
 - [Publish a reviewed Git commit](design/interfaces.md#publish-a-graph-from-git) as a versioned graph release, and [switch the default version](design/interfaces.md#switch-the-default-version) to roll back future starts while active runs keep their pinned release.
 - [Check isolated team storage on Linux](design/verification.md#isolated-team-storage-on-linux) with `bash deploy/team/check.sh` against PostgreSQL and a versioned S3 bucket.
