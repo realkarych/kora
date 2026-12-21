@@ -74,6 +74,7 @@ class CostAttempt(CostLifecycle):
             and not self.domain_recorded
             and not self.worker_recorded
             and not self.has_usage
+            and self.coverage is None
         ):
             return False
         return super().unsettled

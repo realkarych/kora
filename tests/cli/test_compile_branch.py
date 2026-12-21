@@ -115,13 +115,18 @@ def test_direct_ir_cannot_bypass_the_branch_or_change_the_command(
 def test_branch_requires_terminal_targets_and_a_final_branch(tmp_path: Path) -> None:
     incomplete = tmp_path / "incomplete.py"
     extended = tmp_path / "extended.py"
+    inserted = tmp_path / "inserted.py"
     source = EXAMPLE.read_text()
     function_line = source[: source.index("def match_request")].count("\n") + 1
-    incomplete.write_text(source.split("    branch(", 1)[0])
-    extended.write_text(source + "    link >> review\n")
+    prefix, branch = source.split("    branch(", 1)
+    statement = "    link >> review\n"
+    incomplete.write_text(prefix)
+    extended.write_text(source + statement)
+    inserted.write_text(prefix + statement + "    branch(" + branch)
 
     missing = compile_graph(incomplete)
     extra = compile_graph(extended)
+    before = compile_graph(inserted)
 
     assert isinstance(missing, CompileFindings)
     (required,) = missing.diagnostics.errors
@@ -136,3 +141,9 @@ def test_branch_requires_terminal_targets_and_a_final_branch(tmp_path: Path) -> 
     assert trailing.location.line == len(source.splitlines()) + 1
     assert "after branch(...)" in trailing.message
     assert "terminal steps" in trailing.message
+    assert isinstance(before, CompileFindings)
+    (unexpected,) = before.diagnostics.errors
+    assert unexpected.code == "DSL016"
+    assert unexpected.location is not None
+    assert unexpected.location.line == len(prefix.splitlines()) + 1
+    assert "before branch(...)" in unexpected.message

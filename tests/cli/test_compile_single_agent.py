@@ -166,14 +166,24 @@ def test_agent_output_requires_summary_key(tmp_path: Path, key: str) -> None:
 
 def test_schema_call_is_never_executed(tmp_path: Path) -> None:
     marker = tmp_path / "marker"
-    path = tmp_path / "graph.py"
     action = f'open("{marker}", "w")'
-    path.write_text(EXAMPLE.read_text().replace('"object"', action))
+    params, output = EXAMPLE.read_text().split("output_schema=")
+    sources = (
+        params.replace('"object"', action, 1) + "output_schema=" + output,
+        params + "output_schema=" + output.replace('"object"', action, 1),
+    )
+    path = tmp_path / "graph.py"
+    for source in sources:
+        path.write_text(source)
+        line = source[: source.index(action)].count("\n") + 1
 
-    result = compile_graph(path)
+        result = compile_graph(path)
 
-    assert isinstance(result, CompileFindings)
-    assert not marker.exists()
+        assert isinstance(result, CompileFindings)
+        (error,) = result.diagnostics.errors
+        assert error.location is not None
+        assert error.location.line == line
+        assert not marker.exists()
 
 
 @pytest.mark.parametrize(

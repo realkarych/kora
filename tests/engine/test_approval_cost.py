@@ -47,6 +47,7 @@ def test_only_unclaimed_cancellations_without_usage_settle_before_start() -> Non
         {"worker_recorded": True},
         {"domain_recorded": True},
         {"has_usage": True},
+        {"coverage": coverage()},
     )
 
     attempts = [

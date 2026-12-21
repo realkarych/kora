@@ -4,6 +4,7 @@ from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
 from io import StringIO
+from itertools import pairwise
 from typing import TypeGuard, cast
 
 from pydantic import TypeAdapter, ValidationError
@@ -546,10 +547,8 @@ def feedback_report(
     )
 
 
-def branch_statement(
-    statement: ast.stmt, reports: tuple[Report, ...], binding: str, producer: Agent
-) -> ReportBranch:
-    if not (
+def branch_calls(statement: ast.stmt) -> tuple[ast.Call, ast.Call] | None:
+    if (
         isinstance(statement, ast.Expr)
         and isinstance(statement.value, ast.Call)
         and isinstance(statement.value.func, ast.Call)
@@ -557,11 +556,19 @@ def branch_statement(
         and len(statement.value.func.args) == 2
         and len(statement.value.keywords) == 1
     ):
+        return statement.value.func, statement.value
+    return None
+
+
+def branch_statement(
+    statement: ast.stmt, reports: tuple[Report, ...], binding: str, producer: Agent
+) -> ReportBranch:
+    calls = branch_calls(statement)
+    if calls is None:
         raise SourceRefusal(
             "Declare a branch with one named input.", statement.lineno, "DSL003"
         )
-    bound = statement.value
-    call = statement.value.func
+    call, bound = calls
     targets = fields(call, {"then", "else_"})
     name = ir_literal(call.args[0], NODE_ID)
     if name in {producer.name, *(report.name for report in reports)}:
@@ -642,11 +649,13 @@ def parameter_graph(
             function.lineno,
         )
     if branching and len(function.body) > 4:
-        raise SourceRefusal(
-            "No statements are allowed after branch(...). Branch targets must be "
-            "terminal steps.",
-            function.body[4].lineno,
-        )
+        for statement, following in pairwise(function.body):
+            if branch_calls(statement) is not None:
+                raise SourceRefusal(
+                    "No statements are allowed after branch(...). Branch targets "
+                    "must be terminal steps.",
+                    following.lineno,
+                )
     graph = fields(decorator, {"namespace", "runtime"}, "DSL016", optional=("params",))
     fixed_value(graph["runtime"], "local")
     params: JsonObject = (
@@ -705,6 +714,11 @@ def parameter_graph(
             if second.name == first.name:
                 raise SourceRefusal("Node IDs must be distinct.", second.line, "DSL002")
             reports = (*reports, second)
+            if len(function.body) > 4:
+                raise SourceRefusal(
+                    "Only one agent and two commands may appear before branch(...).",
+                    function.body[3].lineno,
+                )
             branch = branch_statement(function.body[3], reports, binding, producer)
     return ParameterGraph(
         ir_value(function.name, NODE_ID, function.lineno),
