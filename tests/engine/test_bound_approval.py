@@ -39,12 +39,14 @@ from kora.engine.bound_approval import (
     open_bound_approval,
     read_bound_approval,
     resolve_bound_approval,
+    snapshot_bound_approval,
     verify_approved_head,
 )
 from kora.engine.expiry_context import ExpiryContext
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.inbox import pending as pending_unbound_inbox
 from kora.engine.locks import TransitionLocks
+from kora.ir.cost import RunCost
 from kora.ir.json import JsonObjectField
 from kora.ir.node import ErrorClass
 from kora.ir.vcs_ref import VcsRef
@@ -1347,9 +1349,14 @@ async def test_read_bound_approval_fails_closed_on_corrupt_or_oversized_error(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["node", "gates", "gates_during_read"])
+@pytest.mark.parametrize("change", ["node", "gates"])
+@pytest.mark.parametrize("during_read", [False, True])
 async def test_pending_head_cannot_use_another_review(
-    database: Database, tmp_path: Path, kora_capture: Capture, change: str
+    database: Database,
+    tmp_path: Path,
+    kora_capture: Capture,
+    change: str,
+    during_read: bool,
 ) -> None:
     world = make_world(tmp_path, kora_capture)
     case = await seed_bound_case(database)
@@ -1369,7 +1376,7 @@ async def test_pending_head_cannot_use_another_review(
                 .where(approval_request.c.id == opened.approval_id)
                 .values(bound_digests=changed_digests)
             )
-            if change == "gates_during_read":
+            if during_read:
                 changed = opened.observation.model_dump(mode="json")
                 changed["gate_digests"] = changed_digests
                 changed["current"]["gate_digests"] = changed_digests
@@ -1377,12 +1384,12 @@ async def test_pending_head_cannot_use_another_review(
 
     class Reader(ObservingReader):
         async def head_sha(self, ref: VcsRef, ctx: ProtocolContext) -> str:
-            if change == "gates_during_read":
+            if during_read:
                 await change_review()
             return await super().head_sha(ref, ctx)
 
     spy = Reader(world.provider, database)
-    if change != "gates_during_read":
+    if not during_read:
         await change_review()
 
     with pytest.raises(BoundApprovalConflict):
@@ -1408,7 +1415,63 @@ async def test_pending_head_cannot_use_another_review(
         )
 
     assert observed is None
-    assert spy.calls == (1 if change == "gates_during_read" else 0)
+    assert spy.calls == (1 if during_read else 0)
+    assert database.units_in_flight() == 0
+    assert database.writer_is_free()
+
+
+@pytest.mark.asyncio
+async def test_legacy_cost_does_not_invent_a_review_estimate(
+    database: Database, tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    opened = await open_case_approval(database, case, make_spec(case, world))
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(approval_request)
+            .where(approval_request.c.id == opened.approval_id)
+            .values(
+                run_cost_version=None,
+                run_cost={"version": 1, "arbitrary": "historical"},
+            )
+        )
+
+    async with database.read_transaction() as reader:
+        record = await read_bound_approval(
+            reader, case.scope.namespace_id, opened.approval_id
+        )
+
+    assert record is not None
+    assert record.cost is None
+    assert record.item.cost_digest is None
+
+
+@pytest.mark.asyncio
+async def test_oversized_legacy_cost_cannot_be_reviewed_or_approved(
+    database: Database, tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    opened = await open_case_approval(database, case, make_spec(case, world))
+    namespace = case.scope.namespace_id
+    async with database.transaction() as writer:
+        record = await read_bound_approval(writer, namespace, opened.approval_id)
+        assert record is not None
+        await writer.execute(
+            update(approval_request)
+            .where(approval_request.c.id == opened.approval_id)
+            .values(run_cost_version=None, run_cost={"old": "x" * RunCost.byte_limit})
+        )
+
+    async with database.read_transaction() as reader:
+        with pytest.raises(BoundApprovalInvalid, match="cost snapshot"):
+            await read_bound_approval(reader, namespace, opened.approval_id)
+    with pytest.raises(BoundApprovalInvalid, match="cost snapshot"):
+        await snapshot_bound_approval(
+            database, namespace, opened.approval_id, record.revision, case.clock.now
+        )
+
     assert database.units_in_flight() == 0
     assert database.writer_is_free()
 

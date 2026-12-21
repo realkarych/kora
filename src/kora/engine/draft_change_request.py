@@ -415,7 +415,10 @@ def _approval_refusal_reason(loaded: _LoadedApproval) -> str | None:
         or response.get("decision") != "approve"
         or type(response.get("version")) is not int
         or response["version"] not in (1, 2)
-        or (response["version"] == 2 and response.get("revision") != loaded.revision)
+        or (
+            (response["version"] == 2 or "revision" in response)
+            and (loaded.revision is None or response.get("revision") != loaded.revision)
+        )
     ):
         return "approval_response_invalid"
     return None

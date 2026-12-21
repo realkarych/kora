@@ -59,11 +59,11 @@ async def test_bound_clients_refuse_an_inconsistent_review(change: str) -> None:
     if change != "extra":
         snapshot = RunCost.model_validate(cost)
         item["cost_digest"] = sha256(snapshot.model_dump_json().encode()).hexdigest()
+    if change == "commit":
+        item["target_ref"] = {**example(), "commit": OTHER}
     revision = BoundApprovalItem.model_validate(item).revision()
     if change == "changed":
         cost["as_of"] = "2026-12-19T09:00:00Z"
-    if change == "commit":
-        item["target_ref"] = {**example(), "commit": OTHER}
     response: JsonObject = {
         "item": item,
         "revision": revision,
@@ -80,7 +80,9 @@ async def test_bound_clients_refuse_an_inconsistent_review(change: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["status", "order", "cursor", "repeated", "ref"])
+@pytest.mark.parametrize(
+    "change", ["status", "order", "cursor", "empty", "repeated", "ref"]
+)
 async def test_bound_inbox_checks_status_and_keyset_page(change: str) -> None:
     item = approval()
     if change == "status":
@@ -89,8 +91,10 @@ async def test_bound_inbox_checks_status_and_keyset_page(change: str) -> None:
         item["target_ref"] = {**example(), "commit": OTHER}
     body: JsonObject = {
         "items": [{**item, "id": NEXT}, item] if change == "order" else [item],
-        "next_cursor": NEXT if change == "cursor" else None,
+        "next_cursor": NEXT if change in ("cursor", "empty") else None,
     }
+    if change == "empty":
+        body["items"] = []
 
     async def handle(reader: Reader, writer: Writer) -> None:
         await read_request(reader)

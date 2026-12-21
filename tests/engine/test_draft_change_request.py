@@ -1296,6 +1296,12 @@ async def test_dispatch_refuses_degenerate_approver(
             "approval_evaluation_error",
         ),
         (None, {"version": 1, "decision": "reject"}, "approval_response_invalid"),
+        (
+            None,
+            {**APPROVED_RESPONSE, "revision": "a" * 64},
+            "approval_response_invalid",
+        ),
+        (None, {"version": 2, "decision": "approve"}, "approval_response_invalid"),
         (None, {}, "approval_response_invalid"),
         (None, "approve", "approval_response_invalid"),
         (None, None, "approval_response_invalid"),

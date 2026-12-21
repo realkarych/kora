@@ -1222,18 +1222,20 @@ def _parse_json_dict(raw: object, *, max_bytes: int, label: str) -> JsonObject:
 def _parse_optional_cost(
     raw: object, version: object
 ) -> tuple[RunCost | None, str | None]:
-    if version is None:
-        return None, None
-    if raw is None:
+    if not isinstance(raw, str):
         raise BoundApprovalInvalid(
             "bound approval cost snapshot is missing or oversized"
         )
-    if version != 1:
+    if version is not None and version != 1:
         raise BoundApprovalInvalid("run_cost_version is unsupported")
     try:
-        payload: object = parse_json(raw) if isinstance(raw, str) else raw
+        payload = parse_json(raw)
+        if version is None:
+            if len(canonical_json(payload).encode("utf-8")) > RunCost.byte_limit:
+                raise ValueError
+            return None, None
         cost = RunCost.model_validate(payload)
-    except (ValidationError, ValueError):
+    except (ValidationError, ValueError, RecursionError):
         raise BoundApprovalInvalid("bound approval cost snapshot is invalid") from None
     digest = sha256(cost.model_dump_json().encode("utf-8")).hexdigest()
     return cost, digest
