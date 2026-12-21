@@ -95,6 +95,13 @@ def write_source(path: Path, source: bytes) -> Path:
     return path
 
 
+def write_over_token_limit(path: Path) -> Path:
+    source = EXAMPLE.read_bytes().replace(
+        b'["printf", "checked"]', b"[" + b'"private-arg",' * 128 + b"]"
+    )
+    return write_source(path, source)
+
+
 async def saved_documents(database: Database) -> list[JsonObject]:
     documents: list[JsonObject] = []
     async with database.read_transaction() as reader:
@@ -667,10 +674,7 @@ async def test_cli_compile_enforces_source_byte_and_token_limits(
     maximum = original.ljust(SOURCE_LIMIT, b" ")
     within = write_source(tmp_path / "within.py", maximum)
     oversized = write_source(tmp_path / "oversized.py", maximum + b" ")
-    wide = write_source(
-        tmp_path / "wide.py",
-        original.replace(b'["printf", "checked"]', b"[" + b'"arg",' * 128 + b"]"),
-    )
+    wide = write_over_token_limit(tmp_path / "wide.py")
 
     allowed = await compile_json(within)
     byte_refusal = await compile_json(oversized)
@@ -681,8 +685,16 @@ async def test_cli_compile_enforces_source_byte_and_token_limits(
         assert result.code != 0
         assert result.stdout == b""
         assert [item.code for item in findings_from(result).errors] == ["DSL016"]
-    assert "64 KiB limit" in findings_from(byte_refusal).errors[0].message
-    assert "256-token limit" in findings_from(token_refusal).errors[0].message
+    (byte_error,) = findings_from(byte_refusal).errors
+    (token_error,) = findings_from(token_refusal).errors
+    assert "64 KiB limit" in byte_error.message
+    assert byte_error.hint is None
+    assert "256-token limit" in token_error.message
+    assert token_error.hint == (
+        "Replace verbose JSON Schema dicts in params and output_schema with Pydantic "
+        "BaseModel subclasses. Punctuation and literals count as tokens. Comments "
+        "and blank lines do not."
+    )
 
 
 @pytest.mark.asyncio

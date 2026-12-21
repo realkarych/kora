@@ -224,9 +224,15 @@ def test_token_limits_keep_256_for_existing_forms_and_cap_candidates_at_1024(
     candidate_result = compile_graph(wide_candidate)
 
     assert isinstance(skeleton_result, CompileFindings)
-    assert "256-token limit" in skeleton_result.diagnostics.errors[0].message
     assert isinstance(candidate_result, CompileFindings)
-    assert "1024-token limit" in candidate_result.diagnostics.errors[0].message
+    (skeleton_error,) = skeleton_result.diagnostics.errors
+    (candidate_error,) = candidate_result.diagnostics.errors
+    assert skeleton_error.code == candidate_error.code == "DSL016"
+    assert "256-token limit" in skeleton_error.message
+    assert "1024-token limit" in candidate_error.message
+    assert candidate_error.hint is not None
+    assert "BaseModel" in candidate_error.hint
+    assert candidate_error.hint == skeleton_error.hint
 
 
 @pytest.mark.parametrize(

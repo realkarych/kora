@@ -6,6 +6,8 @@ Version the graph, test cases and checks together in Git. Supply task data at ru
 
 ADR-0006 separates graph authoring from execution. The [example](../examples/walking-skeleton/graph.py) declares an agent, a command and an approval. The `>>` operator expresses dependency order. Use the [compiler command](#try-the-compiler) to inspect the JSON result. The example checks wiring only. Its command prints a value and proves nothing about the agent's summary.
 
+**Python graphs have a 256-token preflight limit.** Only [candidate-selection graphs](#check-candidate-measurements) allow up to 1,024 tokens. The compiler counts Python tokens across the whole file, including names, punctuation, literals, indentation changes and logical line endings. Comments and blank lines do not count. If you see `DSL016` for exceeding the limit, [shorten verbose schemas](#keep-schemas-compact) while keeping input validation.
+
 ### Try the compiler
 
 From the repository root on macOS or Linux with `uv` installed, compile [examples/walking-skeleton/graph.py](../examples/walking-skeleton/graph.py) (`--no-install-project` skips the native SQLite build):
@@ -24,9 +26,48 @@ The [feedback example](../examples/feedback/graph.py) uses a single named Codex 
 
 In the [team review example](../examples/review/graph.py), bind the agent call to a variable and end the function with `node.human_input("review", result=_classify, question="Accept the classifications for this report?")`. Give the step a distinct name and a nonblank, printable question of up to 512 characters. The compiler binds the question to the agent's summary. The team installation accepts this exact two-step form with an Inbox channel, one-hour timeout and failure on expiry. Personal execution and the command approval example have separate admission rules.
 
-The local Codex forms accept an optional literal JSON schema object in `@graph(params=...)`. An explicit root type must allow an object. Omitting it preserves the original open object schema. The [weekly report](../examples/weekly-report/graph.py) declares its required `messages` array and describes each entry. Readers can [inspect the saved input schema](interfaces.md#start-a-published-graph) before starting a run. Keep all schema text, examples and defaults safe for namespace readers. Supply private values at run time.
+### Keep schemas compact
 
-Local Python graphs may also declare Pydantic `BaseModel` subclasses (importing `BaseModel`, optional `Field` and `ConfigDict` from `pydantic`, and optional `Literal` and `Optional` from `typing`) and pass the class name to `params=` or `output_schema=`. The compiler parses these classes statically without executing submitted Python and lowers them into the same validated Draft 2020-12 JSON Schema subset, inlining nested models with cycle detection, depth limits and an expanded-node budget, closing objects with `"additionalProperties": false` (for default `BaseModel`, `extra="forbid"` and `extra="ignore"`), stripping auto-generated titles and sorting object keys and `required` lists alphabetically. Hand-written dict schemas preserve author key order, so a model schema matches a dict schema whose keys and `required` list are already sorted. Recursive models, `Any`, untyped `dict`, non-JSON types, private `_`-prefixed fields, `pattern`, `extra="allow"`, other `model_config` keys and model instances are refused. The `kora.dsl.lower_pydantic_schema` helper exposes the same lowering for live `BaseModel` subclasses.
+For a personal Codex graph, pass Pydantic `BaseModel` subclasses to `params` and `output_schema`. The compiler generates the JSON Schema keys, required field lists and object constraints for you. The class declarations count toward the token limit, but the generated schema does not. Keep `params` so Kora can validate input before a run.
+
+Save this example as `graph.py` and run `kora compile graph.py --format json`. If you used the source checkout above, run `PYTHONPATH=src uv run --no-sync python -m kora compile graph.py --format json`. The compiled input schema requires a nonempty `message` string and rejects extra fields. The output schema restricts `topic` to two choices.
+
+```python
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from kora import graph, node
+from kora.artifacts import StructuredOutput
+
+
+class Ticket(BaseModel):
+    message: str = Field(min_length=1)
+
+
+class Classification(BaseModel):
+    topic: Literal["delivery", "billing"]
+
+
+@graph(namespace="default", runtime="local", params=Ticket)
+def feedback() -> None:
+    _classify = node.agent(
+        "triage",
+        harness="codex",
+        prompt="Classify the customer message as delivery or billing.",
+        inputs={"data": "$params"},
+        output={"summary": StructuredOutput},
+        output_schema=Classification,
+    )
+```
+
+The local Codex forms also accept a literal JSON schema object in `@graph(params=...)`. An explicit root type must allow an object. Omitting `params` preserves the original open object schema. The [weekly report](../examples/weekly-report/graph.py) declares its required `messages` array and describes each entry. Readers can [inspect the saved input schema](interfaces.md#start-a-published-graph) before starting a run. Keep all schema text, examples and defaults safe for namespace readers. Supply private values at run time.
+
+Import `BaseModel` and any needed `Field` or `ConfigDict` from `pydantic`. Import `Literal` and `Optional` from `typing` as needed. Pass the class name to the graph or agent. The compiler parses the classes without executing submitted Python and generates the same validated Draft 2020-12 JSON Schema subset as for literal schemas.
+
+The compiler inlines nested models with cycle detection, depth limits and an expanded-node budget. It sets `"additionalProperties": false` for the default `BaseModel`, `extra="forbid"` and `extra="ignore"`. It strips auto-generated titles and sorts object keys and `required` lists alphabetically. Hand-written dict schemas preserve author key order, so a model schema matches a dict schema whose keys and `required` list are already sorted.
+
+The compiler refuses recursive models, `Any`, untyped `dict`, non-JSON types, private `_`-prefixed fields, `pattern`, `extra="allow"`, other `model_config` keys and model instances. The `kora.dsl.lower_pydantic_schema` helper exposes the same lowering for live `BaseModel` subclasses.
 
 For a manual start, Kora decodes the prepared request and [validates the original parameter values](../src/kora/engine/graph_parameter_evaluation.py) against the saved schema profile. The [parameter tests](../tests/engine/test_graph_parameter_evaluation.py) cover missing values, schema references and resource limits.
 
