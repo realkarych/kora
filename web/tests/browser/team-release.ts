@@ -115,7 +115,9 @@ async function launch(page: Page, origin: string, version: string, params: Recor
   return run
 }
 
-async function inspectArtifact(page: Page, origin: string, run: string, redacted: boolean) {
+type Preview = { kind: 'inline'; answer: Record<string, unknown> } | { kind: 'redacted' } | { kind: 'session' }
+
+async function inspectArtifact(page: Page, origin: string, run: string, expected: Preview) {
   stage = 'artifact-list'
   const dialog = page.getByRole('dialog')
   const base = origin + '/console/api/v1/namespaces/default/'
@@ -123,8 +125,9 @@ async function inspectArtifact(page: Page, origin: string, run: string, redacted
     page.waitForResponse(base + 'runs/' + run + '/artifacts?limit=100'),
     page.getByRole('button', { name: 'Show run artifacts' }).press('Enter'),
   ])
-  const row = dialog.getByRole('button', { name: /summary · StructuredOutput/u })
-  const id = text(await row.locator('code').first().textContent())
+  const session = expected.kind === 'session'
+  const row = dialog.getByRole('button', { name: session ? /session · AgentSession/u : /summary · StructuredOutput/u })
+  const id = text(await row.getByText(/^art_/u).textContent())
 
   assert.equal(list.status(), 200)
   assert.equal(await list.request().headerValue('authorization'), null)
@@ -135,20 +138,36 @@ async function inspectArtifact(page: Page, origin: string, run: string, redacted
     row.press('Enter'),
   ])
   const detail = record(await response.json())
-  const message = redacted ? 'Preview redacted. Transcript access is required.' : 'No preview was recorded.'
-  await dialog.getByText(message, { exact: true }).waitFor()
+  const preview = dialog.locator('pre[aria-label="JSON preview"]')
 
   assert.equal(response.status(), 200)
   assert.equal(await response.request().headerValue('authorization'), null)
   assert.equal(detail.id, id)
   assert.equal(detail.run_id, run)
   assert.equal(detail.status, 'published')
-  assert.equal(detail.preview_redacted, redacted)
-  assert.equal(detail.preview_source, null)
-  assert.equal(detail.preview, null)
-  assert.equal(await dialog.locator('pre[aria-label="JSON preview"]').count(), 0)
-  assert.deepEqual(await dialog.locator('dl').first().locator('code').allTextContents(),
-    [detail.contract_digest, detail.digest, detail.payload_digest])
+  assert.equal(detail.type_name, session ? 'AgentSession' : 'StructuredOutput')
+  assert.equal(detail.preview_redacted, expected.kind === 'redacted')
+  assert.equal(detail.preview_truncated, false)
+  stage = 'artifact-preview'
+  if (expected.kind === 'inline') {
+    assert.equal(detail.preview_source, 'inline')
+    assert.deepEqual(detail.preview, expected.answer)
+    await dialog.getByText('Inline · Complete', { exact: true }).waitFor()
+    assert.deepEqual(JSON.parse(await preview.innerText()), expected.answer)
+  } else {
+    assert.equal(detail.preview_source, null)
+    assert.equal(detail.preview, null)
+    if (session) {
+      await dialog.getByText(/^(No preview was recorded|Inline previews are not recorded for AgentSession artifacts)\.$/u).waitFor()
+    } else {
+      await dialog.getByText('Preview redacted. Transcript access is required.', { exact: true }).waitFor()
+    }
+    assert.equal(await preview.count(), 0)
+  }
+  stage = 'artifact-digests'
+  const digests = dialog.locator('dl').filter({ has: page.getByText('Contract', { exact: true }) })
+  assert.deepEqual(await digests.locator('dt:visible, dd code:visible').allInnerTexts(),
+    ['Contract', detail.contract_digest, 'Artifact', detail.digest, 'Payload', detail.payload_digest])
   await page.keyboard.press('Escape')
   await dialog.waitFor({ state: 'detached' })
   return text(detail.digest)
@@ -177,10 +196,14 @@ async function inspect(page: Page, origin: string, data: Record<string, unknown>
   assert.deepEqual(result.output, data.answer)
   await page.getByRole('heading', { name: 'Output JSON' }).waitFor()
   assert.deepEqual(JSON.parse(await page.locator('pre[aria-label="Output JSON"]').innerText()), data.answer)
-  await page.getByText('Run identifiers', { exact: true }).press('Enter')
-  await page.getByText(version, { exact: true }).waitFor()
-  await page.getByText(text(result.attempt_id), { exact: true }).waitFor()
-  const artifact = await inspectArtifact(page, origin, run, false)
+  stage = 'identifiers'
+  const summary = page.getByText('Run identifiers', { exact: true })
+  await summary.press('Enter')
+  const identifiers = page.locator('details[open]').filter({ has: summary })
+  assert.deepEqual(await identifiers.locator('dt:visible, dd:visible').allInnerTexts(),
+    ['Graph version', version, 'Final attempt', text(result.attempt_id)])
+  const artifact = await inspectArtifact(page, origin, run, { kind: 'inline', answer: record(data.answer) })
+  await inspectArtifact(page, origin, run, { kind: 'session' })
   stage = 'external-actions'
   await page.getByRole('button', { name: 'Show external actions' }).press('Enter')
   await page.getByText('No draft PR actions recorded on this page.').waitFor()
@@ -228,7 +251,7 @@ async function checkDenied(page: Page, origin: string, run: string) {
     },
   })
   assert.equal(requests, 1)
-  const artifact = await inspectArtifact(page, origin, run, true)
+  const artifact = await inspectArtifact(page, origin, run, { kind: 'redacted' })
   send('denied', { artifact })
 }
 
