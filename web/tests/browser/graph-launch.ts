@@ -203,14 +203,16 @@ export async function graphLaunchChecks(output: string) {
     assert.equal(await extra.getAttribute('aria-describedby'), 'parameter-help input-error')
     assert.equal(await field.getAttribute('aria-invalid'), 'false')
     await extra.fill('{"count":9007199254740993}')
-    await send.click()
+    await send.press('Enter')
     await page.getByRole('table', { name: 'Feedback report' }).waitFor()
 
     assert.equal(page.url(), origin + run)
+    assert(await page.getByRole('heading', { level: 1, name: 'Run history' })
+      .evaluate(el => el === document.activeElement && el.matches(':focus-visible')))
     assert.equal(submissions.length, 1)
     assert.equal(submissions[0]?.body, `{"graph_version":"${graph.graph_version_id}","params":{"messages":${messages},"count":9007199254740993}}`)
     assert.equal(submissions[0].key?.length, 36)
-    assert(await page.evaluate(() => !localStorage.length && !sessionStorage.length && history.state === null))
+    assert(await page.evaluate(() => !localStorage.length && !sessionStorage.length && typeof history.state === 'string'))
     diagnostics.check()
 
     await page.goBack()

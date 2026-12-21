@@ -115,6 +115,7 @@ body:has(.run-timeline) { background: light-dark(#fff, #0f1115); color-scheme: l
 .run-timeline button:hover { background: var(--fill-gray); }
 .run-timeline button:disabled, .run-timeline button[aria-disabled="true"] { cursor: wait; }
 .run-timeline :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.run-timeline :is(a[href], button, summary, input, select, textarea, [tabindex]) { scroll-margin-block: 8px; }
 
 .run-brand {
   display: flex;
@@ -591,3 +592,16 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   .review-decision { border-top: 1px solid var(--line-gray); }
 }
 .inbox p code, .inbox h3 code { display: inline; }
+
+.json-evidence { min-width: 0; }
+.run-timeline .json-evidence pre[data-expanded] { max-height: none; }
+.json-evidence[data-clipped] pre { border-bottom: 2px dashed var(--line-gray); }
+.run-timeline .json-overflow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: -4px 0 12px;
+}
+.run-timeline .json-overflow p { flex: 1 1 14rem; min-width: 0; margin: 0; color: var(--muted); font-size: 13px; }
+.run-timeline .json-overflow button { flex: none; }

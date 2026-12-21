@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { csrfToken } from './api/currentSession'
 import { request, type Action, type Review, type View } from './api/inbox'
@@ -13,8 +13,30 @@ type Props = {
 }
 
 export function JsonEvidence({ title, json }: { title: string; json: string }) {
-  return <pre role="region" tabIndex={0} aria-label={title}>{json.replace(/[\p{Bidi_Control}\p{Zl}\p{Zp}]/gu,
-    character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'))}</pre>
+  const region = useRef<HTMLPreElement>(null)
+  const [expanded, expand] = useState(false)
+  const [overflow, measure] = useState(false)
+  const id = useId()
+  useLayoutEffect(() => {
+    const element = region.current
+    if (!element) return
+    const observer = new ResizeObserver(() => { measure(element.scrollHeight > element.clientHeight + 1) })
+    observer.observe(element)
+    return () => { observer.disconnect() }
+  }, [json, expanded])
+  const clipped = overflow && !expanded
+  return <div className="json-evidence" data-clipped={clipped || undefined}>
+    <pre ref={region} id={id + 'json'} role="region" tabIndex={0} aria-label={title}
+      aria-describedby={clipped ? id + 'cue' : undefined} data-expanded={expanded || undefined}>
+      {json.replace(/[\p{Bidi_Control}\p{Zl}\p{Zp}]/gu,
+        character => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'))}
+    </pre>
+    {(clipped || expanded) && <div className="json-overflow">
+      <p id={id + 'cue'}>{expanded ? 'Showing the full JSON.' : 'More JSON continues below. Scroll this region or expand it.'}</p>
+      <button type="button" aria-controls={id + 'json'} aria-expanded={expanded} data-focus={'expand-' + title}
+        onClick={() => { expand(!expanded) }}>{expanded ? 'Collapse JSON' : 'Expand full JSON'}</button>
+    </div>}
+  </div>
 }
 
 function Deadline({ deadline, now }: { deadline: string; now: number }) {

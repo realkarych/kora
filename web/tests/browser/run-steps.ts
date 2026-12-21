@@ -145,6 +145,58 @@ async function inspectSteps(page: Page, width: number, directory: string) {
   assert.equal(page.url(), origin + address)
 }
 
+async function claimedSteps(page: Page, show: (events: typeof latest) => void) {
+  const steps = page.locator('.run-steps li')
+  const claim = page.locator('.run-steps').getByText('Attempt claimed', { exact: true })
+  const sibling = node.slice(0, -1) + 'A'
+  show([row(9, 'attempt.claimed', node, retry), queued, row(6, 'node.queued', peer, unrelated),
+    row(5, 'attempt.claimed', peer, unrelated), row(4, 'attempt.claimed', sibling, first),
+    row(3, 'node.queued', sibling, retry)])
+
+  await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+  await claim.waitFor()
+
+  assert.equal(await claim.count(), 1)
+  assert.deepEqual(await steps.locator('code').allTextContents(), [node, peer, sibling])
+  assert.equal(await steps.first().locator('.step-claim').count(), 1)
+  assert.equal(await steps.getByText('Queued · waiting on system').count(), 3)
+  assert.equal(await steps.locator('[data-state="queued"]').count(), 3)
+  for (const width of [1280, 320]) {
+    await page.setViewportSize({ width, height: 900 })
+
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  }
+}
+
+async function focusClearance(page: Page, account: Locator) {
+  const steps = page.locator('.run-steps')
+  const pairs = [
+    [account, page.getByRole('button', { name: 'Reload latest' }), 'top'],
+    [steps.getByRole('button', { name: 'Inspect step ' + peer }), steps.getByRole('button', { name: 'Inspect step ' + node }), 'bottom'],
+  ] as const
+  await page.setViewportSize({ width: 320, height: 400 })
+  for (const [previous, control, edge] of pairs) {
+    const bounds = await control.evaluate(el => {
+      const rect = el.getBoundingClientRect()
+      return { top: rect.top + window.scrollY, bottom: rect.bottom + window.scrollY }
+    })
+    const offset = edge === 'top' ? bounds.top - 1 : bounds.bottom - 399
+    await previous.focus()
+    await page.evaluate(position => { window.scrollTo(0, position) }, offset)
+    assert(await control.evaluate((el, side) => {
+      const rect = el.getBoundingClientRect()
+      return side === 'top' ? rect.top >= 0 && rect.top < 4 : rect.bottom > innerHeight - 4 && rect.bottom <= innerHeight
+    }, edge))
+
+    await page.keyboard.press('Tab')
+
+    assert(await control.evaluate(el => {
+      const rect = el.getBoundingClientRect()
+      return el === document.activeElement && el.matches(':focus-visible') && rect.top >= 4 && rect.bottom <= innerHeight - 4
+    }))
+  }
+}
+
 async function inspectCost(page: Page, directory: string, account: Locator) {
   const url = origin + events + run + '/cost'
   const tree = costReport(run, first, retry)
@@ -438,6 +490,7 @@ export async function runStepChecks(directory: string) {
 
     assert.equal(await page.locator('[data-shape="person"]').count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Review in Inbox' }).count(), 0)
+    await claimedSteps(page, events => { items = events })
     reviewer = false
     items = latest
     reads.length = 0
@@ -445,6 +498,8 @@ export async function runStepChecks(directory: string) {
     await page.getByText(/need transcript access/u).waitFor()
     await page.evaluate(async () => { await document.fonts.ready })
     assert.equal(await page.locator('.run-steps').getByText('Queued · waiting on system').count(), 2)
+    assert.equal(await page.locator('.run-steps .step-claim').count(), 0)
+    await focusClearance(page, account)
     for (const width of [1280, 320]) await inspectSteps(page, width, directory)
 
     assert.deepEqual(reads, ['?limit=20'])

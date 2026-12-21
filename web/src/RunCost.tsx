@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { csrfToken } from './api/currentSession'
 import { readRunCost, type Cost, type CostRead, type CostTree, type Counts, type Price } from './api/runCost'
 import { tokenLabels } from './api/runResult'
+import { HistoryTime } from './EventInspector'
 import { localMessages } from './historyFailure'
 import RunState from './RunState'
 import './runCost.css'
@@ -17,6 +18,10 @@ function amount(row: Price) {
   return 'USD unknown'
 }
 
+function CostTime({ timestamp }: { timestamp: string }) {
+  return <HistoryTime timestamp={timestamp.length === 20 ? timestamp.replace(/Z$/u, '.000000Z') : timestamp} />
+}
+
 function Tokens({ counts }: { counts: Counts }) {
   return <dl>{(Object.keys(tokenLabels) as (keyof typeof tokenLabels)[]).map(key => {
     const value = counts[key].toLocaleString('en-US')
@@ -28,7 +33,7 @@ function Tokens({ counts }: { counts: Counts }) {
 
 function Breakdown({ cost }: { cost: Cost }) {
   return <>
-    {cost.observed_at && <p>Usage observed <time>{cost.observed_at}</time></p>}
+    {cost.observed_at && <p>Usage observed <CostTime timestamp={cost.observed_at} /></p>}
     {cost.missing_report_attempts > 0 && <p>Attempts missing reports · {cost.missing_report_attempts}</p>}
     {cost.attribution_gap_attempts > 0 && <p>Attempts with unattributed usage · {cost.attribution_gap_attempts}</p>}
     {cost.observation_gap_attempts > 0 && <p>Attempts with gaps in observations · {cost.observation_gap_attempts}</p>}
@@ -53,7 +58,7 @@ function AttemptCost({ item, selected = false }: { item: Attempt; selected?: boo
     </div>
     {item.cancel_cause && <p>Cancellation requested · {item.cancel_cause}</p>}
     {item.unsettled && <p>Unsettled · resource release is unconfirmed.</p>}
-    {selected ? <p>Read <time>{item.cost.as_of}</time></p> : <code>{item.attempt_id}</code>}
+    {selected ? <p>Read <CostTime timestamp={item.cost.as_of} /></p> : <code>{item.attempt_id}</code>}
     <Breakdown cost={item.cost} />
   </div>
 }
@@ -68,7 +73,7 @@ function Ledger({ tree, target }: { tree: CostTree; target?: Target }) {
   return <>
     <div className="cost-total">
       <div><strong>Run total</strong><p>{amount(tree.cost)}</p><p>{tree.cost.completeness} usage coverage</p>
-        <p>Read <time>{tree.cost.as_of}</time></p></div>
+        <p>Read <CostTime timestamp={tree.cost.as_of} /></p></div>
       <Tokens counts={tree.token_totals} />
     </div>
     <Breakdown cost={tree.cost} />

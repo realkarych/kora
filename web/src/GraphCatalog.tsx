@@ -5,7 +5,9 @@ import { graphRequest, type Browse, type GraphView, type Submission } from './ap
 import { localMessages } from './historyFailure'
 import GraphParameters, { type Draft } from './GraphParameters'
 
-type Props = { namespace: string; marker: string; expire: () => void; close: () => void }
+type Props = {
+  namespace: string; marker: string; expire: () => void; close: () => void; visit: (run: string) => boolean
+}
 type Failure = Extract<GraphView, { kind: 'api-error' | 'client-error' }>
 type Outcome = { kind: 'pending' } | { kind: 'unknown'; retry: Submission; failure: Failure }
   | { kind: 'skipped' } | { kind: 'unconfirmed' } | Extract<Failure, { kind: 'api-error' }>
@@ -32,7 +34,7 @@ function FailureMessage({ failure, starting }: { failure: Failure; starting: boo
   </div>
 }
 
-export default function GraphCatalog({ namespace, marker, expire, close }: Props) {
+export default function GraphCatalog({ namespace, marker, expire, close, visit }: Props) {
   const [position, setPosition] = useState<string | null>(null)
   const [selected, setSelected] = useState<LaunchableGraph | null>(null)
   const [view, setView] = useState<GraphView | { kind: 'refused'; failure: Failure } | null>(null)
@@ -109,7 +111,7 @@ export default function GraphCatalog({ namespace, marker, expire, close }: Props
     if (request.current !== controller || !current()) return
     request.current = null
     if (result.kind === 'accepted') {
-      window.location.assign(`/console/runs/${namespace}/${result.run}`)
+      if (!visit(result.run)) window.location.assign(`/console/runs/${namespace}/${result.run}`)
     } else if (result.kind === 'api-error' && result.status === 401) {
       expire()
     } else if (result.kind === 'client-error' || (result.kind === 'api-error' && result.status >= 500)) {
