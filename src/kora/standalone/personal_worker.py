@@ -11,7 +11,6 @@ from kora.client.errors import ApiError, ClientError
 from kora.db.completion import complete
 from kora.ir import ErrorClass
 from kora.ir.node import ExecutionFailureReason
-from kora.models.errors import ApiErrorCode
 from kora.models.first_agent import FirstAgentInstallation, prepare_personal_request
 from kora.models.worker_claims import WorkerClaim
 from kora.models.worker_usage import UsageReport
@@ -42,6 +41,8 @@ from kora.standalone.report_result import ReportResult, UnavailableReport
 from kora.standalone.worker_cancellation import (
     cancelled_completion,
     cancelled_grant,
+    heartbeat_lock_timeout,
+    report_closure,
     retire_refused_seal,
     retire_unstarted,
 )
@@ -160,14 +161,7 @@ class PersonalWorker:
         try:
             lease = await client.heartbeat_attempt(attempt, heartbeat)
         except ApiError as error:
-            detail = error.body.get("error")
-            if (
-                error.status == 409
-                and error.code == ApiErrorCode.CONFLICT
-                and isinstance(detail, dict)
-                and detail.get("retryable") is True
-                and detail.get("details") == {"reason": "lock_timeout"}
-            ):
+            if heartbeat_lock_timeout(error):
                 self.recovery.push_async_callback(
                     self._close_unstarted, client, claim, payload, closure, error
                 )
@@ -332,15 +326,7 @@ class PersonalWorker:
             )
         if closure.evidence is None:
             raise AgentExecutionRefused()
-        closed = await client.heartbeat_attempt(
-            attempt,
-            WorkerHeartbeat(
-                lease_epoch=grant.lease_epoch,
-                dispatcher_id=grant.dispatcher_id,
-                evidence=closure.evidence,
-                grant_history_complete=claim.grant_history,
-            ),
-        )
+        closed = await report_closure(client, claim, closure.evidence)
         if cancelled_grant(claim, closed):
             self.channel.retire(claim)
             return

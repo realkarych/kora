@@ -8,7 +8,7 @@ from kora.db.completion import complete
 from kora.models.errors import ApiErrorCode
 from kora.models.worker_claims import WorkerClaim
 from kora.plugins.harness.codex.personal_closure import PersonalClosure
-from kora.protocols.evidence import ClosureEvidence
+from kora.protocols.evidence import ClosureEvidence, EvidenceScope
 from kora.protocols.time import Clock
 from kora.protocols.worker_heartbeats import HeartbeatResponse, WorkerHeartbeat
 
@@ -77,18 +77,42 @@ async def retire_refused_seal(
     return await retire_unstarted(client, claim, lease, worker, clock)
 
 
+def heartbeat_lock_timeout(error: ApiError) -> bool:
+    detail = error.body.get("error")
+    return (
+        error.status == 409
+        and error.code == ApiErrorCode.CONFLICT
+        and isinstance(detail, dict)
+        and detail.get("retryable") is True
+        and detail.get("details") == {"reason": "lock_timeout"}
+    )
+
+
+async def report_closure(
+    client: KoraClient, claim: WorkerClaim, evidence: ClosureEvidence
+) -> HeartbeatResponse:
+    body = WorkerHeartbeat(
+        lease_epoch=claim.lease_epoch,
+        dispatcher_id=claim.dispatcher_id,
+        evidence=evidence,
+        grant_history_complete=claim.grant_history,
+    )
+    try:
+        return await client.heartbeat_attempt(claim.attempt_id, body)
+    except ApiError as error:
+        if (
+            evidence.runtime is None
+            or evidence.runtime.scope == EvidenceScope.NO_RUNNER_STARTED
+            or not heartbeat_lock_timeout(error)
+        ):
+            raise
+    return await client.heartbeat_attempt(claim.attempt_id, body)
+
+
 async def confirm_cancellation(
     client: KoraClient, claim: WorkerClaim, evidence: ClosureEvidence
 ) -> None:
-    closed = await client.heartbeat_attempt(
-        claim.attempt_id,
-        WorkerHeartbeat(
-            lease_epoch=claim.lease_epoch,
-            dispatcher_id=claim.dispatcher_id,
-            evidence=evidence,
-            grant_history_complete=claim.grant_history,
-        ),
-    )
+    closed = await report_closure(client, claim, evidence)
     if not cancelled_grant(claim, closed):
         raise AgentExecutionRefused()
 

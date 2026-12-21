@@ -42,11 +42,11 @@ from kora.protocols.evidence import (
 )
 from kora.protocols.identity import Identifier, ProcessIdentity
 from kora.protocols.time import Clock, SystemClock
-from kora.protocols.worker_heartbeats import WorkerHeartbeat
 from kora.standalone.worker_cancellation import (
     cancelled_completion,
     cancelled_grant,
     check_grant,
+    report_closure,
     retire_refused_seal,
     retire_unstarted,
 )
@@ -496,15 +496,7 @@ class TeamHttpWorkerLoop:
                 ),
             )
 
-        closed = await self.control.heartbeat_attempt(
-            attempt_id,
-            WorkerHeartbeat(
-                lease_epoch=grant.lease_epoch,
-                dispatcher_id=grant.dispatcher_id,
-                evidence=outcome.closure,
-                grant_history_complete=claim.grant_history,
-            ),
-        )
+        closed = await report_closure(self.control, claim, outcome.closure)
         if cancelled_grant(claim, closed):
             return None
         if (

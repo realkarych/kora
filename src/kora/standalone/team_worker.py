@@ -25,7 +25,6 @@ from kora.protocols.harness import SessionResult
 from kora.protocols.history import GrantHistorySnapshot
 from kora.protocols.identity import GrantBinding
 from kora.protocols.time import Clock
-from kora.protocols.worker_heartbeats import WorkerHeartbeat
 from kora.standalone.personal_exchange import (
     PersonalChannel,
     PersonalClient,
@@ -37,6 +36,7 @@ from kora.standalone.worker_cancellation import (
     cancelled_grant,
     check_grant,
     confirm_cancellation,
+    report_closure,
     retire_refused_seal,
     retire_unstarted,
 )
@@ -268,15 +268,7 @@ class TeamWorker:
                 coverage=result.usage_coverage,
             ),
         )
-        closed = await self.client.heartbeat_attempt(
-            attempt,
-            WorkerHeartbeat(
-                lease_epoch=grant.lease_epoch,
-                dispatcher_id=grant.dispatcher_id,
-                evidence=turn.closure,
-                grant_history_complete=claim.grant_history,
-            ),
-        )
+        closed = await report_closure(self.client, claim, turn.closure)
         if cancelled_grant(claim, closed):
             self.channel.retire(claim)
             return
