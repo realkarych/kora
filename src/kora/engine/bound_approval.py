@@ -317,6 +317,7 @@ class _PendingSnapshot:
     approval_id: str
     bound_commit_sha: str
     target_ref: VcsRef
+    gate_digests: dict[str, str]
 
 
 def is_commit_sha(value: object) -> TypeGuard[str]:
@@ -357,16 +358,24 @@ def _bounded_form_document(form: JsonObject) -> JsonObject:
     return validated
 
 
-def _parse_observation(raw: object) -> PendingHeadObservation:
+def _parse_observation(
+    raw: object, bound_sha: str, bound_digests: dict[str, str]
+) -> PendingHeadObservation:
     if raw is None:
         raise BoundApprovalInvalid("pending_head observation is missing or oversized")
     try:
         payload: object = parse_json(raw) if isinstance(raw, str) else raw
         parsed = PendingHeadObservation.model_validate(payload)
         bounded_observation_document(parsed)
-        return parsed
     except (ValidationError, ValueError):
         raise BoundApprovalInvalid("pending_head observation is invalid") from None
+    if parsed.bound_commit_sha != bound_sha:
+        raise BoundApprovalConflict(
+            "observation bound_commit_sha does not match approval request"
+        )
+    if parsed.gate_digests != bound_digests:
+        raise BoundApprovalConflict("gate digests disagree with the approval request")
+    return parsed
 
 
 def _backoff_delay(failures: int) -> timedelta:
@@ -602,10 +611,14 @@ async def _load_bound_row(
         object,
         object,
         object,
+        object,
     ]
     | None
 ):
     req, timer, node, parent = approval_request.c, wait.c, node_instance.c, run.c
+    digests_text, _ = payload_projection(
+        connection, req.bound_digests, MAX_BOUND_DIGESTS_BYTES
+    )
     observation_text, _ = payload_projection(
         connection, timer.observation, MAX_OBSERVATION_BYTES
     )
@@ -625,6 +638,8 @@ async def _load_bound_row(
             req.delivery,
             observation_text,
             parent.status,
+            digests_text,
+            req.bound_digests.is_not(None),
         )
         .select_from(
             approval_request.join(wait, req.wait_id == timer.id)
@@ -635,12 +650,15 @@ async def _load_bound_row(
             parent.namespace_id == namespace_id,
             req.id == approval_id,
             timer.kind == WAIT_KIND_APPROVAL,
+            timer.node_instance_id == node.id,
         )
         .limit(1)
     )
     row = (await connection.execute(statement)).one_or_none()
     if row is None:
         return None
+    if row[14] is None and row[15]:
+        raise BoundApprovalInvalid("bound_digests is oversized")
     return (
         str(row[0]),
         str(row[1]),
@@ -656,6 +674,7 @@ async def _load_bound_row(
         row[11],
         row[12],
         row[13],
+        row[14],
     )
 
 
@@ -747,6 +766,7 @@ async def _snapshot_pending_head(
             _,
             raw_observation,
             run_status,
+            raw_digests,
         ) = loaded
         if bound_sha is None:
             raise BoundApprovalInvalid("approval request is not commit-bound")
@@ -757,11 +777,9 @@ async def _snapshot_pending_head(
             or run_status != "running"
         ):
             return None, _noop(req_id, wait_id, req_status, node_status)
-        observation = _parse_observation(raw_observation)
-        if observation.bound_commit_sha != bound_sha:
-            raise BoundApprovalConflict(
-                "observation bound_commit_sha does not match approval request"
-            )
+        observation = _parse_observation(
+            raw_observation, bound_sha, _parse_optional_digests(raw_digests)
+        )
         if observation.current is None:
             return None, _noop(
                 req_id,
@@ -792,6 +810,7 @@ async def _snapshot_pending_head(
                 approval_id=req_id,
                 bound_commit_sha=bound_sha,
                 target_ref=observation.current.ref,
+                gate_digests=observation.gate_digests,
             ),
             None,
         )
@@ -981,7 +1000,7 @@ async def observe_pending_head(
         (
             req_id,
             wait_id,
-            _,
+            node_id,
             _,
             run_id,
             graph_id,
@@ -993,11 +1012,14 @@ async def observe_pending_head(
             current_delivery,
             raw_observation,
             run_status,
+            raw_digests,
         ) = loaded
-        if (run_id, graph_id, version_id) != (
+        if (run_id, graph_id, version_id, node_id, wait_id) != (
             snapshot.run_id,
             snapshot.scope.graph_id,
             snapshot.scope.version_id,
+            snapshot.node_id,
+            snapshot.wait_id,
         ):
             raise BoundApprovalConflict("bound approval scope changed during check")
         if (
@@ -1009,11 +1031,13 @@ async def observe_pending_head(
             return _noop(req_id, wait_id, req_status, node_status)
         if bound_sha != snapshot.bound_commit_sha:
             raise BoundApprovalConflict("bound_commit_sha changed during check")
-        observation = _parse_observation(raw_observation)
-        if observation.bound_commit_sha != snapshot.bound_commit_sha:
-            raise BoundApprovalConflict(
-                "observation bound_commit_sha does not match approval request"
-            )
+        observation = _parse_observation(
+            raw_observation,
+            snapshot.bound_commit_sha,
+            _parse_optional_digests(raw_digests),
+        )
+        if observation.gate_digests != snapshot.gate_digests:
+            raise BoundApprovalConflict("gate digests changed during check")
         if observation.current is None:
             return _noop(
                 req_id,
@@ -1198,8 +1222,12 @@ def _parse_json_dict(raw: object, *, max_bytes: int, label: str) -> JsonObject:
 def _parse_optional_cost(
     raw: object, version: object
 ) -> tuple[RunCost | None, str | None]:
-    if raw is None or version is None:
+    if version is None:
         return None, None
+    if raw is None:
+        raise BoundApprovalInvalid(
+            "bound approval cost snapshot is missing or oversized"
+        )
     if version != 1:
         raise BoundApprovalInvalid("run_cost_version is unsupported")
     try:
@@ -1285,19 +1313,19 @@ def _build_bound_record(
         wait_status,
         node_status,
         run_status,
+        digests_present,
+        observation_present,
     ) = row
     if not isinstance(bound_sha, str) or not is_commit_sha(bound_sha):
         raise BoundApprovalInvalid("approval request is not commit-bound")
+    if raw_digests is None and digests_present:
+        raise BoundApprovalInvalid("bound_digests is oversized")
     bound_digests = _parse_optional_digests(raw_digests)
     form = _parse_json_dict(raw_form, max_bytes=MAX_FORM_BYTES, label="form")
     cost, cost_digest = _parse_optional_cost(raw_cost, cost_version)
     target_ref: VcsRef | None = None
-    if raw_observation is not None:
-        observation = _parse_observation(raw_observation)
-        if observation.bound_commit_sha != bound_sha:
-            raise BoundApprovalConflict(
-                "observation bound_commit_sha does not match approval request"
-            )
+    if observation_present:
+        observation = _parse_observation(raw_observation, bound_sha, bound_digests)
         if observation.current is not None:
             target_ref = observation.current.ref
     parsed_error = _parse_optional_error(raw_error, present=bool(error_present))
@@ -1385,6 +1413,8 @@ def _bound_record_statement(
                 timer.status,
                 node.status,
                 parent.status,
+                req.bound_digests.is_not(None),
+                timer.observation.is_not(None),
             )
             .select_from(
                 approval_request.join(wait, req.wait_id == timer.id)
@@ -1395,6 +1425,7 @@ def _bound_record_statement(
                 parent.namespace_id == namespace_id,
                 req.bound_commit_sha.is_not(None),
                 timer.kind == WAIT_KIND_APPROVAL,
+                timer.node_instance_id == node.id,
             )
         ),
     )
@@ -1618,11 +1649,9 @@ async def resolve_bound_approval(
             error_class=None if error is None else error.error_class,
             reason=None if error is None else error.reason,
         )
-    observation = _parse_observation(raw_observation)
-    if observation.bound_commit_sha != record.item.bound_commit_sha:
-        raise BoundApprovalConflict(
-            "observation bound_commit_sha does not match approval request"
-        )
+    observation = _parse_observation(
+        raw_observation, record.item.bound_commit_sha, record.item.bound_digests
+    )
     now = normalise_timestamp(context.clock())
     if record.item.deadline is not None and now >= record.item.deadline:
         closed_observation = PendingHeadObservation(
@@ -1724,6 +1753,7 @@ async def resolve_bound_approval(
                 approval_id=record.item.id,
                 bound_commit_sha=record.item.bound_commit_sha,
                 target_ref=active_target_ref,
+                gate_digests=observation.gate_digests,
             ),
             observation,
             current_delivery,
@@ -1759,6 +1789,7 @@ async def resolve_bound_approval(
                 approval_id=record.item.id,
                 bound_commit_sha=record.item.bound_commit_sha,
                 target_ref=active_target_ref,
+                gate_digests=observation.gate_digests,
             ),
             observation,
             current_delivery,

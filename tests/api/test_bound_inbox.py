@@ -924,3 +924,45 @@ async def test_bound_inbox_rejected_with_private_registration(
         )
 
     assert private.fenced is False
+
+
+@pytest.mark.asyncio
+async def test_bound_inbox_refuses_gate_drift_with_the_same_commit(
+    database: Database, tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    await _seed_tokens(database, case)
+    opened = await open_case_approval(database, case, make_spec(case, world))
+    fixture = _build_app(database, case, kora_capture, world.provider, world.context)
+    async with (
+        lifespan(fixture.app),
+        KoraClient(BASE_URL, REVIEWER_CREDENTIAL, asgi_app=fixture.app) as client,
+    ):
+        review = await client.get_bound_inbox_item("default", opened.approval_id)
+        answer = BoundInboxAnswer(revision=review.response.revision, decision="approve")
+        changed = opened.observation.model_dump(mode="json")
+        changed["gate_digests"]["checks"] = "c" * 64
+        changed["current"]["gate_digests"]["checks"] = "c" * 64
+        async with database.transaction() as writer:
+            await writer.execute(
+                wait.update()
+                .where(wait.c.id == opened.wait_id)
+                .values(observation=changed)
+            )
+
+        with pytest.raises(ApiError) as failure:
+            await client.respond_bound_inbox("default", opened.approval_id, answer)
+        async with database.read_transaction() as reader:
+            state = (
+                await reader.execute(
+                    select(
+                        approval_request.c.status, approval_request.c.response
+                    ).where(approval_request.c.id == opened.approval_id)
+                )
+            ).one()
+
+    assert failure.value.code == "API006"
+    assert fixture.reader is not None
+    assert fixture.reader.calls == 0
+    assert state == ("pending", None)

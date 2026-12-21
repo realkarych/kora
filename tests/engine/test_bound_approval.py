@@ -1344,3 +1344,117 @@ async def test_read_bound_approval_fails_closed_on_corrupt_or_oversized_error(
             )
 
     assert opened.approval_id != ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["node", "gates", "gates_during_read"])
+async def test_pending_head_cannot_use_another_review(
+    database: Database, tmp_path: Path, kora_capture: Capture, change: str
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    opened = await open_case_approval(database, case, make_spec(case, world))
+    changed_digests = {"tests": GATE_DIGEST_A}
+
+    async def change_review() -> None:
+        async with database.transaction() as writer:
+            timer = update(wait).where(wait.c.id == opened.wait_id)
+            if change == "node":
+                seed = Seeder(writer, case.clock, case.identifiers)
+                other = await seed.node(case.run_id, "other", status="waiting")
+                await writer.execute(timer.values(node_instance_id=other))
+                return
+            await writer.execute(
+                update(approval_request)
+                .where(approval_request.c.id == opened.approval_id)
+                .values(bound_digests=changed_digests)
+            )
+            if change == "gates_during_read":
+                changed = opened.observation.model_dump(mode="json")
+                changed["gate_digests"] = changed_digests
+                changed["current"]["gate_digests"] = changed_digests
+                await writer.execute(timer.values(observation=changed))
+
+    class Reader(ObservingReader):
+        async def head_sha(self, ref: VcsRef, ctx: ProtocolContext) -> str:
+            if change == "gates_during_read":
+                await change_review()
+            return await super().head_sha(ref, ctx)
+
+    spy = Reader(world.provider, database)
+    if change != "gates_during_read":
+        await change_review()
+
+    with pytest.raises(BoundApprovalConflict):
+        await observe_pending_head(
+            database,
+            case.scope.namespace_id,
+            opened.approval_id,
+            spy,
+            world.context(),
+            case.clock.now,
+            case.identifiers,
+        )
+    async with database.read_transaction() as reader:
+        if change == "node":
+            record = await read_bound_approval(
+                reader, case.scope.namespace_id, opened.approval_id
+            )
+            assert record is None
+        observed = await reader.scalar(
+            select(approval_request.c.observed_head_sha).where(
+                approval_request.c.id == opened.approval_id
+            )
+        )
+
+    assert observed is None
+    assert spy.calls == (1 if change == "gates_during_read" else 0)
+    assert database.units_in_flight() == 0
+    assert database.writer_is_free()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["bound_digests", "observation"])
+async def test_oversized_review_evidence_is_not_treated_as_absent(
+    database: Database, tmp_path: Path, kora_capture: Capture, change: str
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    opened = await open_case_approval(
+        database, case, make_spec(case, world, gate_digests={})
+    )
+    oversized = {"checks": "x" * (MAX_OBSERVATION_BYTES * 8)}
+    async with database.transaction() as writer:
+        if change == "bound_digests":
+            await writer.execute(
+                update(approval_request)
+                .where(approval_request.c.id == opened.approval_id)
+                .values(bound_digests=oversized)
+            )
+        else:
+            await writer.execute(
+                update(wait)
+                .where(wait.c.id == opened.wait_id)
+                .values(observation=oversized)
+            )
+    spy = ObservingReader(world.provider, database)
+
+    async with database.read_transaction() as reader:
+        with pytest.raises(BoundApprovalInvalid, match=change):
+            await read_bound_approval(
+                reader, case.scope.namespace_id, opened.approval_id
+            )
+    with pytest.raises(BoundApprovalInvalid, match=change):
+        await observe_pending_head(
+            database,
+            case.scope.namespace_id,
+            opened.approval_id,
+            spy,
+            world.context(),
+            case.clock.now,
+            case.identifiers,
+        )
+
+    assert spy.calls == 0
+    assert database.units_in_flight() == 0
+    assert database.writer_is_free()

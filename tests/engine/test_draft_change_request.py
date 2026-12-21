@@ -25,6 +25,7 @@ from kora.engine.bound_approval import (
     ObservationBackoff,
     PendingHeadObservation,
     open_bound_approval,
+    read_bound_approval,
 )
 from kora.engine.draft_change_request import (
     DraftChangeRequestConflict,
@@ -2123,3 +2124,80 @@ async def test_cancelled_contender_cannot_release_an_identical_live_marker(
         assert saved.draft_action.status == "created"
         assert requests.create_calls == [dispatch]
         assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change", ["form", "gates", "during_check", "during_legacy_check"]
+)
+async def test_dispatch_rechecks_the_reviewed_facts_before_creating_a_draft(
+    database: Database, tmp_path: Path, change: str
+) -> None:
+    with _github_harness(tmp_path, ChangeRequestCase.CREATE) as harness:
+        seeded = await _seed_approved(database, harness.published, clear_current=True)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        selector = approval_request.c.id == seeded.approval_id
+        while_checking = change in ("during_check", "during_legacy_check")
+        async with database.transaction() as writer:
+            record = await read_bound_approval(
+                writer, seeded.scope.namespace_id, seeded.approval_id
+            )
+            assert record is not None
+            response = {
+                "version": 2,
+                "decision": "approve",
+                "revision": record.revision,
+            }
+            if change in ("gates", "during_legacy_check"):
+                response = APPROVED_RESPONSE
+            if change == "gates":
+                await writer.execute(
+                    update(approval_request)
+                    .where(selector)
+                    .values(bound_digests={"checks": "b" * 64})
+                )
+            await writer.execute(
+                update(approval_request).where(selector).values(response=response)
+            )
+
+        async def edit_form() -> None:
+            async with database.transaction() as writer:
+                await writer.execute(
+                    update(approval_request)
+                    .where(selector)
+                    .values(form={"question": "Different action"})
+                )
+
+        class Reader(FakeHeadReader):
+            async def head_sha(self, ref: VcsRef, ctx: ProtocolContext) -> str:
+                if while_checking:
+                    await edit_form()
+                return await super().head_sha(ref, ctx)
+
+        head = Reader()
+        if change == "form":
+            await edit_form()
+
+        async def issue() -> DraftChangeRequestOutcome:
+            return await dispatch_draft_change_request(
+                database,
+                seeded.scope.namespace_id,
+                seeded.approval_id,
+                head,
+                harness.provider,
+                dispatch,
+                harness.context,
+                harness.create_context,
+            )
+
+        if while_checking:
+            with pytest.raises(DraftChangeRequestConflict):
+                await issue()
+        else:
+            result = await issue()
+            assert result.status == "refused"
+        saved = await _observation(database, seeded)
+
+        assert head.calls == (1 if while_checking else 0)
+        assert harness.server.posts == 0
+        assert saved.draft_action is None

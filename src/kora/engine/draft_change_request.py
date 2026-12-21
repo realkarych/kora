@@ -24,12 +24,14 @@ from kora.engine.bound_approval import (
     WAIT_KIND_APPROVAL,
     WAIT_STATUS_CANCELLED,
     ApprovedHeadInvalid,
+    BoundApprovalError,
     BoundApprovalInvalid,
     DraftActionObservation,
     HeadReader,
     PendingHeadObservation,
     bounded_observation_document,
     is_commit_sha,
+    read_bound_approval,
     verify_approved_head,
 )
 from kora.engine.locks import TransitionLocks
@@ -120,6 +122,7 @@ class _DispatchSnapshot:
     bound_commit_sha: str
     target_ref: VcsRef
     observation: PendingHeadObservation
+    revision: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +142,7 @@ class _LoadedApproval:
     response: object
     approver: object
     raw_observation: object
+    revision: str | None
 
 
 def _emit(status: DraftChangeRequestStatus, reason: str, draft_confirmed: bool) -> None:
@@ -337,6 +341,14 @@ async def _load_dispatch_row(
     row = (await connection.execute(statement)).one_or_none()
     if row is None:
         return None
+    revision = None
+    if row[4] == APPROVAL_STATUS_APPROVED:
+        try:
+            record = await read_bound_approval(connection, namespace_id, approval_id)
+            if record is not None:
+                revision = record.revision
+        except (BoundApprovalError, ValidationError):
+            revision = None
     return _LoadedApproval(
         approval_id=str(row[0]),
         wait_id=str(row[1]),
@@ -353,6 +365,7 @@ async def _load_dispatch_row(
         response=row[12],
         approver=row[13],
         raw_observation=row[14],
+        revision=revision,
     )
 
 
@@ -397,7 +410,13 @@ def _approval_refusal_reason(loaded: _LoadedApproval) -> str | None:
     if approver is None or not approver:
         return "approval_response_invalid"
     response = _parse_bounded_json_object(loaded.response, MAX_RESPONSE_BYTES)
-    if response is None or response.get("decision") != "approve":
+    if (
+        response is None
+        or response.get("decision") != "approve"
+        or type(response.get("version")) is not int
+        or response["version"] not in (1, 2)
+        or (response["version"] == 2 and response.get("revision") != loaded.revision)
+    ):
         return "approval_response_invalid"
     return None
 
@@ -443,7 +462,7 @@ async def _snapshot_approved(
             refusal,
             bound_commit_sha=loaded.bound_commit_sha,
         )
-    if observation is None:
+    if observation is None or loaded.revision is None:
         return None, _refused(
             loaded.approval_id,
             loaded.wait_id,
@@ -495,6 +514,7 @@ async def _snapshot_approved(
             bound_commit_sha=loaded.bound_commit_sha,
             target_ref=target_ref,
             observation=observation,
+            revision=loaded.revision,
         ),
         None,
     )
@@ -806,6 +826,7 @@ async def _save_action(
             or loaded.run_id != snapshot.run_id
             or loaded.wait_id != snapshot.wait_id
             or loaded.node_id != snapshot.node_id
+            or loaded.revision != snapshot.revision
             or loaded.bound_commit_sha != snapshot.bound_commit_sha
             or _approval_refusal_reason(loaded) is not None
             or _read_observation(loaded.raw_observation) != snapshot.observation
