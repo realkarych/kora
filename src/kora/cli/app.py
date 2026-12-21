@@ -1,5 +1,8 @@
+import fcntl
+import io
 import os
 from importlib.metadata import PackageNotFoundError, version
+from typing import TextIO
 
 import typer
 
@@ -57,6 +60,18 @@ def write_stderr(text: str) -> None:
             view = view[written:]
     except OSError:
         return
+
+
+def credential_output_available(output: TextIO | None) -> bool:
+    if output is None or output.closed or not output.writable():
+        return False
+    try:
+        mode = fcntl.fcntl(output.fileno(), fcntl.F_GETFL) & os.O_ACCMODE
+    except io.UnsupportedOperation:
+        return True
+    except OSError:
+        return False
+    return mode in (os.O_WRONLY, os.O_RDWR)
 
 
 def kora_version() -> str:

@@ -31,7 +31,7 @@ from kora.cli import (
     THREAD_FAILED,
     build_app,
 )
-from kora.cli.app import STDERR_DESCRIPTOR, write_stderr
+from kora.cli.app import STDERR_DESCRIPTOR, credential_output_available, write_stderr
 from kora.cli.conformance import CONFORMANCE_FINISHED, CommandResult
 from kora.cli.doctor import (
     DOCTOR_CHECK_FINISHED,
@@ -245,7 +245,10 @@ def build_database_app(environment: Mapping[str, str]) -> typer.Typer:
 
     @database_app.command(
         name="issue-worker-token",
-        help="Issue or rotate a single namespace-scoped worker token.",
+        help=(
+            "Issue or rotate a single namespace-scoped worker token. "
+            "Protect stdout because the token is printed only once."
+        ),
     )
     def issue_worker_token_command(
         worker_id: str = typer.Option(..., "--worker-id"),
@@ -272,6 +275,12 @@ def build_database_app(environment: Mapping[str, str]) -> typer.Typer:
                 f"{DATABASE_CONFIGURATION_PREFIX}: {error.variable}: {error.reason}\n"
             )
             raise typer.Exit(EXIT_CONFIGURATION) from None
+
+        if not credential_output_available(sys.stdout):
+            write_stderr(
+                "kora: redirect stdout to a private file for the worker token.\n"
+            )
+            raise typer.Exit(EXIT_CONFIGURATION)
 
         async def run() -> WorkerTokenIssuance:
             database = Database(settings)

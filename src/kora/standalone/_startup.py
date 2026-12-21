@@ -1,6 +1,5 @@
 import asyncio
 import fcntl
-import io
 import os
 import stat
 from collections.abc import Generator
@@ -12,6 +11,7 @@ from sqlalchemy import URL
 from sqlalchemy.exc import DBAPIError
 
 from kora.api.serving import sqlite_schema_ready_for_serving
+from kora.cli.app import credential_output_available
 from kora.db.bootstrap import (
     BootstrapOutcome,
     BootstrapResult,
@@ -58,16 +58,6 @@ class GroupLeaderRequired(StartupRefused):
 
 def _refuse_credential() -> str:
     raise CredentialOutputRequired
-
-
-def _can_write(output: TextIO | None) -> bool:
-    if output is None or output.closed or not output.writable():
-        return False
-    try:
-        descriptor = output.fileno()
-    except io.UnsupportedOperation:
-        return True
-    return fcntl.fcntl(descriptor, fcntl.F_GETFL) & os.O_ACCMODE != os.O_RDONLY
 
 
 def existing_database(path: Path) -> bool:
@@ -155,7 +145,7 @@ def prepare_local_state(
 ) -> DatabaseSettings:
     try:
         settings, exists = prepare_directory(parent)
-        writable = _can_write(output)
+        writable = credential_output_available(output)
         if not writable and not exists:
             raise CredentialOutputRequired
         result = asyncio.run(
