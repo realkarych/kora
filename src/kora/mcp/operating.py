@@ -254,8 +254,9 @@ class OperatingTools:
                         "Preview a run cancellation. Continue with cursor. "
                         "To confirm, pass preview=false and the exact revision. "
                         "Running attempts may still require verified cleanup. "
-                        "API006 means the run changed since preview or is already "
-                        "terminal (cancellable=false)."
+                        "API006 means the preview is stale or the run is ineligible. "
+                        "If cancellable=false, the run has finished or cannot be "
+                        "cancelled right now. Preview again before retrying."
                     ),
                     input_schema=CancelArguments.model_json_schema(),
                 ),

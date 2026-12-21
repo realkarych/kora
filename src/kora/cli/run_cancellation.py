@@ -15,6 +15,7 @@ from kora.client.transport import CancelledRun, RunCancellationPreview
 from kora.models.run_cancellation import CancellationCursor, CancelRunRequest
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 
+PREVIEW_HINT = "Preview the run again with kora cancel --preview."
 FINISHED = CATALOG.register(
     EventSpec(
         "cli.cancel.finished",
@@ -35,7 +36,7 @@ def _summary(result: CancelledRun | RunCancellationPreview) -> str:
             f"({receipt.outstanding_attempts} outstanding {noun})"
         )
     page = result.response
-    eligibility = "cancellable" if page.cancellable else "cannot cancel"
+    eligibility = "cancellable" if page.cancellable else "not cancellable"
     lines = [
         f"{page.run_id} {page.run_status} ({eligibility})",
         f"Affected nodes {page.affected_nodes}, attempts {page.affected_attempts}",
@@ -46,6 +47,8 @@ def _summary(result: CancelledRun | RunCancellationPreview) -> str:
     ]
     if page.next_cursor:
         lines.append(f"Next page --preview --cursor {page.next_cursor}")
+    if not page.cancellable:
+        lines.append(PREVIEW_HINT)
     return "\n".join(lines)
 
 
@@ -100,8 +103,8 @@ def cancel_command(
         _summary,
         lambda result: result.document,
         api_hints={
-            "API006": "Preview the run again with kora cancel --preview. "
-            "Runs that already succeeded or failed cannot be cancelled."
+            "API006": "The preview is stale or the run is not cancellable. "
+            + PREVIEW_HINT
         },
         unknown_hint="Check the run with --preview before retrying.",
     )

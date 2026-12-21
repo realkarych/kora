@@ -128,6 +128,7 @@ async def test_pending_cancel_cli_mcp_preview_and_duplicate_apply(
                 },
             )
             retry = await kora(["cancel", run_id, "--reason", "second", "--json"], env)
+            final = await kora(["cancel", run_id, "--preview"], env)
             repeated = await remote.post(
                 path, json={"revision": preview.revision}, headers=authorization()
             )
@@ -143,6 +144,9 @@ async def test_pending_cancel_cli_mcp_preview_and_duplicate_apply(
         page.headers["cache-control"] == repeated.headers["cache-control"] == "no-store"
     )
     assert cli.code == retry.code == code == 0
+    assert final.code == 0
+    assert b"cancelled (not cancellable)" in final.stdout
+    assert b"Preview the run again with kora cancel --preview." in final.stdout
     assert (
         page.json()
         == json.loads(cli.stdout)

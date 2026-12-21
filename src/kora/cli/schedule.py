@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from typing import NoReturn
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import typer
@@ -50,6 +51,18 @@ def summary(result: ScheduleResult, action: str) -> str:
     return text
 
 
+def _invalid_timezone(as_json: bool) -> NoReturn:
+    invalid_argument(
+        "invalid --timezone (expected an IANA time zone)",
+        as_json,
+        details={
+            "field_path": "timezone",
+            "rule": "invalid_timezone",
+            "expected": "valid IANA timezone",
+        },
+    )
+
+
 def schedule_command(
     environment: Mapping[str, str],
     diagnostics: ProcessDiagnostics,
@@ -92,6 +105,8 @@ def schedule_command(
                 for issue in error.errors(include_input=False, include_context=False)
                 if issue["loc"]
             }
+            if "timezone" in invalid:
+                _invalid_timezone(as_json)
             flags = [
                 "--" + name.replace("_", "-") for name in fields if name in invalid
             ]
@@ -105,15 +120,7 @@ def schedule_command(
             try:
                 ZoneInfo(command.timezone)
             except (ZoneInfoNotFoundError, OSError, ValueError):
-                invalid_argument(
-                    "invalid --timezone (expected an IANA time zone)",
-                    as_json,
-                    details={
-                        "field_path": "timezone",
-                        "rule": "invalid_timezone",
-                        "expected": "valid IANA timezone",
-                    },
-                )
+                _invalid_timezone(as_json)
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         async with settings.client(diagnostics) as client:
             return await client.schedule(command)

@@ -208,20 +208,19 @@ async def test_trigger_and_schedule_report_safe_json_usage_errors() -> None:
         "fri",
         "--time",
         "09:00",
-        "--timezone",
-        "Europe/Nowhere",
         "--json",
     ]
+    timezones = ("Europe/Nowhere", "", "private" + "x" * 122)
     params = ["--param", "first=1", "--param", "private=unquoted"]
 
     trigger = await kora(["trigger", "report", *params, "--json"], {})
-    scheduled = await kora([*schedule, *params], {})
-    zone = await kora(schedule, {})
+    scheduled = await kora([*schedule, "--timezone", "Europe/Nowhere", *params], {})
+    zones = [await kora([*schedule, "--timezone", zone], {}) for zone in timezones]
     version = await kora(
         ["trigger", "report", "--graph-version", "private", "--json"], {}
     )
 
-    for result in (trigger, scheduled, zone, version):
+    for result in (trigger, scheduled, *zones, version):
         assert (result.code, result.stderr) == (2, b"")
         assert json.loads(result.stdout)["error"]["code"] == "API003"
         for secret in (b"private", b"unquoted", b"Nowhere"):
@@ -235,5 +234,10 @@ async def test_trigger_and_schedule_report_safe_json_usage_errors() -> None:
         }
         assert "--param #2" in error["message"]
         assert """--param 'KEY="value"'""" in error["message"]
-    assert json.loads(zone.stdout)["error"]["details"]["rule"] == "invalid_timezone"
+    for result in zones:
+        assert json.loads(result.stdout)["error"]["details"] == {
+            "field_path": "timezone",
+            "rule": "invalid_timezone",
+            "expected": "valid IANA timezone",
+        }
     assert json.loads(version.stdout)["error"]["details"]["rule"] == "invalid_version"

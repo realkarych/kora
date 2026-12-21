@@ -133,8 +133,8 @@ async def test_events_show_only_present_node_and_attempt_ids() -> None:
             ["cancel", RUN, "--preview"],
             ApiErrorCode.APPROVAL_STALE,
             b"HTTP/1.1 409 Conflict",
-            b"Preview the run again with kora cancel --preview. "
-            b"Runs that already succeeded or failed cannot be cancelled.\n",
+            b"The preview is stale or the run is not cancellable. "
+            b"Preview the run again with kora cancel --preview.\n",
         ),
         (
             ["inbox"],
@@ -630,6 +630,7 @@ def test_invalid_list_options_are_reported_before_client_setup(
         (["runs", "--limit", "101"], "limit"),
         (["runs", "--limit", "private-value"], "limit"),
         (["runs", "--cursor", "private/value"], "cursor"),
+        (["session", "--cursor", "private/value"], "cursor"),
         (["events", RUN, "--limit", "0"], "limit"),
         (["artifacts", RUN, "--cursor", "private/value"], "cursor"),
         (

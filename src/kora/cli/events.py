@@ -63,6 +63,8 @@ def session_command(
     cursor: str | None,
     as_json: bool,
 ) -> None:
+    check_page(None, None, cursor, as_json)
+
     async def call() -> CurrentSession:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         async with settings.client(diagnostics) as client:

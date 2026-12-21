@@ -1867,8 +1867,12 @@ class KoraClient:
             raise self._api_error(value, content, status, exchange)
         try:
             decoded = decode(value)
-            if isinstance(decoded, TriggeredRun):
-                return replace(decoded, replayed=status == 200)
+            if (
+                status == 200
+                and isinstance(decoded, TriggeredRun)
+                and isinstance(decoded.response, AcceptedRun)
+            ):
+                return replace(decoded, replayed=True)
             return decoded
         except (ValueError, KeyError, TypeError):
             raise exchange.failure(Failure.SCHEMA) from None

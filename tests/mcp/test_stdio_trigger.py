@@ -180,7 +180,8 @@ async def test_operating_tools_publish_plain_object_schemas() -> None:
         assert phrase in str(runs["description"])
     descriptions = {str(tool["name"]): str(tool["description"]) for tool in tools}
     assert "API003" in descriptions["kora_trigger"]
-    assert "API006" in descriptions["kora_cancel"]
+    for phrase in ("API006", "stale", "cancellable=false", "Preview again"):
+        assert phrase in descriptions["kora_cancel"]
     assert "paused=true" in descriptions["kora_schedule"]
     for name in ("kora_inbox", "kora_respond"):
         assert "kora serve-team" in descriptions[name]
