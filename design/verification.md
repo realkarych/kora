@@ -341,6 +341,8 @@ On Linux and macOS with Python 3.11, the two installed conformance jobs share a 
 
 The [local runtime partition](../tests/scaffold_evidence.py) assigns each launcher test to one of five macOS jobs or two Linux jobs. When rebalancing, compare the full test IDs and JUnit timings across jobs and allow time for setup and cleanup.
 
+On Linux, `local-runtime` prepares the full host fixtures, including the NFS mount used by the state root and socket directory checks. The `local-runtime-2` tests only need the 16 MiB tmpfs for disk exhaustion. This job mounts it without installing an NFS server. Both jobs still check unit collisions and tear down their fixtures.
+
 On macOS, job 1 uses its existing Pi installation for the supervisor HTTP and policy failures (`http-401`, `http-429`, `http-500`, `error`, `timeout` and `invalid`). Job 5 runs the other supervisor cases and all installed sequence tests. Job 3 checks the copied SDK before activation and before key delivery. Job 2 runs the doctor checks for substituted files.
 
 On Linux, job 1 runs all of these supervisor, SDK and doctor checks with the native Pi tools. Job 2 runs the launcher, bound native launch and Claude launcher tests alongside the installed Pi read, sequence and harness suite modules. These three Pi modules share one core wheel build in one pytest session. Each of the three installs its own copy in a separate environment. Temporary test wheelhouses calculate the compatible tags once and store dependencies without compression after checking the lock, file sizes and hashes. Allow additional scratch space for these copies. Release builds keep their own packaging settings.
