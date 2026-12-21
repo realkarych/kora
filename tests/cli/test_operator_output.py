@@ -112,9 +112,8 @@ async def test_events_show_only_present_node_and_attempt_ids() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("command", "code", "status", "hint"),
-    [
+async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None:
+    cases: list[tuple[list[str], ApiErrorCode, bytes, bytes]] = [
         (
             ["result", RUN],
             ApiErrorCode.NOT_FOUND,
@@ -145,21 +144,18 @@ async def test_events_show_only_present_node_and_attempt_ids() -> None:
         ),
         (SET_DEFAULT, ApiErrorCode.NOT_FOUND, b"HTTP/1.1 404 Not Found", b""),
         (["result", RUN], ApiErrorCode.CONFLICT, b"HTTP/1.1 409 Conflict", b""),
-    ],
-)
-async def test_api_hints_are_command_specific_and_only_on_human_stderr(
-    command: list[str], code: ApiErrorCode, status: bytes, hint: bytes
-) -> None:
-    error = definitive_error(code, request_id="req_saved")
-    body = error.model_dump_json(indent=2).encode()
+    ]
+    for command, code, status, hint in cases:
+        error = definitive_error(code, request_id="req_saved")
+        body = error.model_dump_json(indent=2).encode()
 
-    human, machine = await cli_outputs(command, body, status)
+        human, machine = await cli_outputs(command, body, status)
 
-    assert human.code == machine.code == 1
-    assert human.stdout == b""
-    assert machine.stdout == body + b"\n"
-    assert human.stderr == f"kora: {code}: {error.error.message}\n".encode() + hint
-    assert machine.stderr == b""
+        assert human.code == machine.code == 1
+        assert human.stdout == b""
+        assert machine.stdout == body + b"\n"
+        assert human.stderr == f"kora: {code}: {error.error.message}\n".encode() + hint
+        assert machine.stderr == b""
 
 
 @pytest.mark.asyncio
@@ -375,11 +371,15 @@ async def test_lineage_usage_names_direction_inline() -> None:
 
 
 @pytest.mark.asyncio
-async def test_cost_of_unstarted_attempt_does_not_claim_complete_zero() -> None:
+async def test_unsettled_cost_distinguishes_unstarted_attempts_from_subtotals() -> None:
     document = cost_document(run_payload(), "created", unsettled=True)
     body = json.dumps(document, default=str).encode()
+    cost = run_payload(models=[model_payload()], observed_at=NOW)
+    running = cost_document(cost, "running", unsettled=True)
+    running_body = json.dumps(running, default=str).encode()
 
     human, machine = await cli_outputs(["cost", RUN], body)
+    subtotal, raw = await cli_outputs(["cost", RUN], running_body)
 
     assert human.code == machine.code == 0
     assert json.loads(machine.stdout) == json.loads(body)
@@ -388,6 +388,9 @@ async def test_cost_of_unstarted_attempt_does_not_claim_complete_zero() -> None:
     assert b"USD 0" not in human.stdout
     assert b"\n  Step classify" in human.stdout
     assert b"\n    classify #1 created, unsettled" in human.stdout
+    assert subtotal.code == raw.code == 0
+    assert json.loads(raw.stdout) == json.loads(running_body)
+    assert subtotal.stdout.count(b"(in progress; unsettled)") == 3
 
 
 @pytest.mark.asyncio
@@ -662,16 +665,3 @@ def test_invalid_list_options_are_reported_before_client_setup(
     assert output.out == ""
     assert "invalid --limit" in output.err
     assert "private" not in output.err
-
-
-@pytest.mark.asyncio
-async def test_unsettled_cost_marks_existing_subtotals() -> None:
-    cost = run_payload(models=[model_payload()], observed_at=NOW)
-    document = cost_document(cost, "running", unsettled=True)
-    body = json.dumps(document, default=str).encode()
-
-    human, machine = await cli_outputs(["cost", RUN], body)
-
-    assert human.code == machine.code == 0
-    assert json.loads(machine.stdout) == json.loads(body)
-    assert human.stdout.count(b"(in progress; unsettled)") == 3
