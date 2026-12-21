@@ -73,9 +73,11 @@ The compiler inlines nested models with cycle detection, depth limits and an exp
 
 The compiler refuses recursive models, `Any`, untyped `dict`, non-JSON types, private `_`-prefixed fields, `pattern`, `extra="allow"`, other `model_config` keys and model instances. The `kora.dsl.lower_pydantic_schema` helper exposes the same lowering for live `BaseModel` subclasses.
 
-Use `Field(...)` for a required field or `Field(default="value")` for a default. Supplying both gives `DSL016` at the declaration. Choose field names that do not override protected `BaseModel` methods such as `model_validate` and `model_dump`.
+Avoid naming models after built-in types such as `str`, `int`, `float`, `bool` or `list`. After `class str(BaseModel)`, Python resolves a later `item: str` to that model. The static compiler still emits a string field.
 
-Bounds and multiples must fit the field's numeric type, including on optional fields. Use whole numbers for an `int`. Prefer integer literals for large integer bounds because Pydantic limits conversions from floating point. Lengths must fit an unsigned 64-bit integer.
+Use `Field(...)` for a required field or `Field(default="value")` for a default. Combining any positional argument with `default=` gives `DSL016`. Choose field names that do not override protected `BaseModel` methods such as `model_validate` and `model_dump`.
+
+For `gt`, `ge`, `lt`, `le` and `multiple_of`, use integer literals for large bounds on an `int`. A floating-point literal on an `int` must be a whole number with magnitude below 2⁶³. Constraints on a `float` must fit a finite double. These rules also apply to optional fields. `multiple_of` must be positive. For strings and lists, `min_length` and `max_length` accept integers from 0 through 2⁶⁴ − 1.
 
 For a manual start, Kora decodes the prepared request and [validates the original parameter values](../src/kora/engine/graph_parameter_evaluation.py) against the saved schema profile. The [parameter tests](../tests/engine/test_graph_parameter_evaluation.py) cover missing values, schema references and resource limits.
 
