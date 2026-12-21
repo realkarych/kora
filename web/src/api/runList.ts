@@ -1,4 +1,4 @@
-import { csrfToken } from './currentSession'
+import { csrfToken, sessionRequest } from './currentSession'
 import { allowedBrowserOrigin, apiFailure, cursor, exactMatch, hasExactKeys, instant, isRecord, localFailure,
   namespacePattern, readResponse, runBudget, validJsonUnicode, validRunEventsScope } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
@@ -80,8 +80,7 @@ export async function consoleRequest<T>(ns: string, marker: string, signal: Abor
     }
     const response = await readResponse(async () => {
       const wire = await window.fetch('/console/api/v1/namespaces/' + ns + '/' + path, {
-        method: body === undefined ? 'GET' : 'POST', body, headers, credentials: 'same-origin', mode: 'same-origin',
-        redirect: 'error', cache: 'no-store', signal: budget.signal,
+        ...sessionRequest(body === undefined ? 'GET' : 'POST'), body, headers, signal: budget.signal,
       })
       status = wire.status
       if (status === 401 || status === 403) {

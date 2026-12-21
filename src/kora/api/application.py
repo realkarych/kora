@@ -1,4 +1,3 @@
-import re
 from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager, contextmanager
 from typing import Literal
@@ -486,11 +485,9 @@ def create_application(
         raise ValueError("Team authentication requires explicit team routes.")
     if webhook_keys is not None and (
         console is None
+        or not console.loopback_https
         or deployment is None
         or console.database is not deployment.database
-        or not re.fullmatch(
-            r"https://127\.0\.0\.1(?::[1-9][0-9]{0,4})?", console.origin
-        )
     ):
         raise ValueError("Webhooks require the local HTTPS console and graph services.")
     private = worker_registration.private if worker_registration is not None else None

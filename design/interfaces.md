@@ -103,7 +103,7 @@ A new release C becomes the default. Reusing A or B leaves the default unchanged
 
 ### Start a published graph
 
-With `KORA_URL`, `KORA_TOKEN` and `KORA_NAMESPACE` set, inspect the graph before starting it. For the [weekly report](../examples/weekly-report/graph.py), replace `gv_ID` with the `graph_version_id` from the details and `run_ID` with the accepted receipt's `run_id`. The final step uses the [HTTPS console](#open-a-saved-run-on-a-personal-mac).
+With `KORA_URL`, `KORA_TOKEN` and `KORA_NAMESPACE` set, inspect the graph before starting it. For the [weekly report](../examples/weekly-report/graph.py), replace `gv_ID` with the `graph_version_id` from the details and `run_ID` with the accepted receipt's `run_id`. The final step uses the [console](#open-a-saved-run-on-a-personal-mac).
 
 ```sh
 kora launchable-graphs
@@ -189,7 +189,7 @@ Invalid authentication returns 401 (`API007`). Paused bindings and lost permissi
 
 ### Graph access from the console
 
-When both the console and graph services are enabled, the [HTTPS console](../src/kora/api/console_routes.py) serves the same list, details and manual start under `/console/api/v1/namespaces/{ns}`. These session routes stay outside OpenAPI. They require same-origin requests with a live session, reject Authorization headers and disable caching. The public routes still require bearer authentication.
+When both the console and graph services are enabled, the [console](../src/kora/api/console_routes.py) serves the same list, details and manual start under `/console/api/v1/namespaces/{ns}`. These session routes stay outside OpenAPI. They require same-origin requests with a live session, reject Authorization headers and disable caching. The public routes still require bearer authentication.
 
 The details response adds an advisory `X-Kora-Start` header. Only `request` enables the form. A missing grant returns `denied`. An unconfirmed team execution profile returns `unavailable`. A signed-in operator can use a direct OIDC session or a console link from the CLI. The browser never needs the bearer token.
 
@@ -223,7 +223,7 @@ Reading a saved result requires the namespace's `transcripts` grant. A missing r
 
 For a [personal comparison](execution.md#personal-comparison), the result identifies the command attempt. It includes the observed usage rows of the left agent followed by those of the right agent. Coverage takes the weaker completeness and retains both kinds of gap. The report observation uses the command attempt ID with a `report-` prefix and sequence zero when at least one observation exists. Its time is the older of the two observation times or unknown if either is missing. Use `cost` to inspect each attempt, including failed work.
 
-When the HTTPS console and the result reader are both enabled, the browser uses `GET /console/api/v1/namespaces/{ns}/runs/{run}/result` with no query parameters. This same-origin route shares the HTTP result handler, limits and `RunResult` response. It stays outside OpenAPI. Each read requires a live [console session](trust.md#namespace-roles) and current `transcripts` access to the named namespace. The public API still requires a bearer token.
+When the console and the result reader are both enabled, the browser uses `GET /console/api/v1/namespaces/{ns}/runs/{run}/result` with no query parameters. This same-origin route shares the HTTP result handler, limits and `RunResult` response. It stays outside OpenAPI. Each read requires a live [console session](trust.md#namespace-roles) and current `transcripts` access to the named namespace. The public API still requires a bearer token.
 
 The [API](../src/kora/models/run_result.py) and [console](../web/src/api/runResult.ts) reject saved results whose `output` exceeds [16 levels](../src/kora/ir/json.py). The console checks both the run page and the result in an Inbox review. The `output` object counts as level one. Each nested object or array adds one level.
 
@@ -258,7 +258,7 @@ Both endpoints prohibit caching. The personal console and team OIDC primary expo
 
 ### Inspect recorded run cost
 
-Use `GET /api/v1/namespaces/{ns}/runs/{run}/cost`, `kora cost run_ID --namespace default --json` or the operating MCP tool `kora_cost` with `namespace` and `run_id`. Omit `--json` for a readable summary. Like history, this read requires a current personal namespace grant or team Viewer. It accepts no query parameters. The HTTPS console uses the same handler under `/console/api/v1` with a same-origin session and no Authorization header. The browser route stays outside OpenAPI. Responses forbid caching.
+Use `GET /api/v1/namespaces/{ns}/runs/{run}/cost`, `kora cost run_ID --namespace default --json` or the operating MCP tool `kora_cost` with `namespace` and `run_id`. Omit `--json` for a readable summary. Like history, this read requires a current personal namespace grant or team Viewer. It accepts no query parameters. The console uses the same handler under `/console/api/v1` with a same-origin session and no Authorization header. The browser route stays outside OpenAPI. Responses forbid caching.
 
 The [response](../src/kora/models/run_cost.py) contains `run_id`, `token_totals`, `cost` and `nodes`. Every level has a [RunCost](data.md#cost-of-one-useful-result) with per-model sums. Step totals combine numeric fan-out indices. Each attempt retains its original path, node and attempt IDs, number, status, cancellation cause and unsettled flag. Read the run total directly. The tree describes the same usage at different levels. It contains no report sources, prompts or output.
 
@@ -305,7 +305,7 @@ Artifact detail always includes all four preview fields. Interpret the flags and
 | Over the preview limit | `false` | `true` | `inline` or `derived_payload` | `null` |
 | Complete | `false` | `false` | `inline` or `derived_payload` | JSON value |
 
-The HTTPS console mirrors each configured reader under `/console/api/v1/namespaces/{ns}` using the same database, handlers, limits and cursor scope. These GET routes stay outside OpenAPI, require a same-origin request with a live session and reject any `Authorization` header. The public routes require a bearer token. When all three readers are mounted, both console documents include `<meta name="kora-artifacts" content="enabled" />`. This internal hint describes route availability only. Each request checks current access.
+The console mirrors each configured reader under `/console/api/v1/namespaces/{ns}` using the same database, handlers, limits and cursor scope. These GET routes stay outside OpenAPI, require a same-origin request with a live session and reject any `Authorization` header. The public routes require a bearer token. When all three readers are mounted, both console documents include `<meta name="kora-artifacts" content="enabled" />`. This internal hint describes route availability only. Each request checks current access.
 
 With OIDC enabled, `kora serve-team` mounts both sets of artifact routes on the user-facing primary listener. Dedicated worker listeners and the worker-only primary expose neither set. Large payload downloads remain deferred.
 
@@ -341,7 +341,20 @@ When a `ReadsHeads` VCS reader is configured, `POST .../respond` reads `head_sha
 
 ### Open a saved run on a personal Mac
 
-The [personal installation](verification.md#run-the-feedback-graph-on-a-mac) defaults to loopback HTTP with the console disabled. To enable the console, restart in the same state directory with a certificate for `127.0.0.1` that your browser trusts and its matching private key. Use a fixed port matching the HTTPS origin.
+The [personal Mac service](verification.md#create-a-personal-graph-through-mcp) enables the console by default when you start `kora api` with `KORA_PERSONAL_CODEX` and no TLS or webhook settings. Loopback HTTP needs no certificate. Set `KORA_API_CONSOLE=0` at startup to serve only the API.
+
+In the operator terminal, keep the private `KORA_TOKEN` from the first start. Use the port reported by `api.serving_bound`, including when you started with `--port 0`. For the default port, run the following commands.
+
+```sh
+export KORA_URL=http://127.0.0.1:8000 KORA_NAMESPACE=default
+"$base/app/bin/kora" open
+```
+
+Use `"$base/app/bin/kora" open run_ID` to go directly to a saved run. The CLI sends the bearer token to `POST /api/v1/auth/login-links` and passes a [single-use link](trust.md#namespace-roles) on that exact origin to the browser. HTTP requires the literal address `127.0.0.1` and an explicit port. Leave `KORA_CA_BUNDLE` unset. Avoid port 80 because browsers omit the default port from the origin.
+
+Safari can omit `Sec-Fetch-User` when macOS opens the link. Kora accepts that omission only on personal loopback HTTP with the exact [navigation headers](trust.md#namespace-roles) for a direct document load. A present value must be `?1`. Personal and team HTTPS links always require `Sec-Fetch-User: ?1`. Kora refuses requests with `Purpose` or `Sec-Purpose`.
+
+For HTTPS, restart in the same state directory with a browser-trusted certificate for `127.0.0.1`, its matching private key and a fixed port. Setting any TLS variable or `KORA_API_WEBHOOK_SECRETS` requires the complete HTTPS configuration below. Kora refuses incomplete settings without falling back to HTTP.
 
 ```sh
 KORA_PERSONAL_CODEX="$codex" KORA_API_CONSOLE=1 \

@@ -23,7 +23,7 @@ from kora.standalone.console import InstalledConsole
 from tests.api.deployment_cases import HARNESS, preparer
 from tests.api.run_read_support import VIEWER_CREDENTIAL, authorization, token
 from tests.api.support import RequestIds, api_capture, deployment_services, lifespan
-from tests.api.test_console_sessions import LOGOUT, ORIGIN, SAME_ORIGIN
+from tests.api.test_console_sessions import HTTP_ORIGIN, LOGOUT, ORIGIN, SAME_ORIGIN
 from tests.api.test_launchable_graphs import PATH, PRIVATE, SCHEMA, publish
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import Seeder
@@ -38,8 +38,15 @@ PARAMS = {"name": "private-graph-input"}
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("origin", "csrf_name"), [(ORIGIN, CSRF), (HTTP_ORIGIN, "kora_csrf")]
+)
 async def test_session_discovers_pins_and_reopens_a_run(
-    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+    database: Database,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    origin: str,
+    csrf_name: str,
 ) -> None:
     ledger = ConnectionLedger(database)
     async with database.transaction() as writer:
@@ -47,7 +54,7 @@ async def test_session_discovers_pins_and_reopens_a_run(
     identity = await token(database, ns)
     clock = AuthorityClock()
     auth = StaticTokenAuthenticator({}, database)
-    console = InstalledConsole(ORIGIN, ConsoleAssets(b"document", {}))
+    console = InstalledConsole(origin, ConsoleAssets(b"document", {}))
     app = create_application(
         auth,
         api_capture.diagnostics,
@@ -61,7 +68,7 @@ async def test_session_discovers_pins_and_reopens_a_run(
         lifespan(app),
         KoraClient("http://127.0.0.1", VIEWER_CREDENTIAL, asgi_app=app) as author,
         httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url=ORIGIN, trust_env=False
+            transport=httpx.ASGITransport(app=app), base_url=origin, trust_env=False
         ) as browser,
     ):
         version = await publish(author)
@@ -73,8 +80,8 @@ async def test_session_discovers_pins_and_reopens_a_run(
         assert login.status_code == 303
         headers = {
             **SAME_ORIGIN,
-            "origin": ORIGIN,
-            "x-csrf-token": browser.cookies[CSRF],
+            "origin": origin,
+            "x-csrf-token": browser.cookies[csrf_name],
             "idempotency-key": "one",
         }
         body = {"graph_version": version, "params": PARAMS}
@@ -145,15 +152,22 @@ async def test_session_discovers_pins_and_reopens_a_run(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("origin", "csrf_name"), [(ORIGIN, CSRF), (HTTP_ORIGIN, "kora_csrf")]
+)
 async def test_only_a_current_session_can_submit_a_pinned_request(
-    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+    database: Database,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    origin: str,
+    csrf_name: str,
 ) -> None:
     async with database.transaction() as writer:
         ns = await Seeder(writer).namespace()
     await token(database, ns)
     clock = AuthorityClock()
     auth = StaticTokenAuthenticator({}, database)
-    console = InstalledConsole(ORIGIN, ConsoleAssets(b"document", {}))
+    console = InstalledConsole(origin, ConsoleAssets(b"document", {}))
     app = create_application(
         auth,
         api_capture.diagnostics,
@@ -166,7 +180,7 @@ async def test_only_a_current_session_can_submit_a_pinned_request(
         lifespan(app),
         KoraClient("http://127.0.0.1", VIEWER_CREDENTIAL, asgi_app=app) as author,
         httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url=ORIGIN, trust_env=False
+            transport=httpx.ASGITransport(app=app), base_url=origin, trust_env=False
         ) as browser,
     ):
         body = {"graph_version": await publish(author), "params": PARAMS}
@@ -177,8 +191,8 @@ async def test_only_a_current_session_can_submit_a_pinned_request(
         await browser.get(link.json()["url"], headers=REDEMPTION)
         headers = {
             **SAME_ORIGIN,
-            "origin": ORIGIN,
-            "x-csrf-token": browser.cookies[CSRF],
+            "origin": origin,
+            "x-csrf-token": browser.cookies[csrf_name],
             "idempotency-key": "private-key",
         }
         invalid = [

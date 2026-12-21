@@ -23,9 +23,22 @@ The [authorization checks](../src/kora/engine/authorization.py) implement these 
 
 The installed [static token provider](../src/kora/plugins/authentication/) retains the [personal grants and flags](../src/kora/protocols/authentication.py) from ADR-0011. A personal namespace grant permits publication, default version selection, manual starts and history reads. Results also require `transcripts` in that namespace. Neither `approve` nor `platform` substitutes for a missing grant.
 
-[Console login links](../src/kora/api/console_routes.py) expire quickly and work once. Browser sessions retain the caller's access limits, support logout and reject unauthorized cross-site changes.
+[Console login links](../src/kora/api/console_routes.py) work once and expire after 60 seconds. The bearer token stays with the CLI. The session retains the original access limits. Redemption requires exactly one of each navigation header with `Sec-Fetch-Site: none`, `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`. Reject any `Purpose` or `Sec-Purpose` header, including prefetch and prerender requests, before reserving the link.
 
-The [personal HTTPS console](interfaces.md#open-a-saved-run-on-a-personal-mac) uses the same login link and secure session cookies. The bearer token stays with the CLI. A run link selects a page and grants no access by itself. Each result request rechecks the original credential, owner, namespace grant including `transcripts`, and run membership. Event history alone does not authorize reading saved output. Logout, expiry or server restart ends the session. Result responses forbid caching.
+Personal and team HTTPS links also require exactly one `Sec-Fetch-User: ?1`. Only personal loopback HTTP links may omit this header because Safari can omit it when macOS opens a URL. In that case Kora has no separate signal of user activation. If the header is present, reject duplicates and any value other than `?1`.
+
+The [personal Mac console](interfaces.md#open-a-saved-run-on-a-personal-mac) permits HTTP only on `127.0.0.1` with an explicit port. Check the scheme and exact Host against the local socket, including its assigned port. Never derive the login link from client headers. This mode assumes a trusted personal machine. Cookies are shared across ports on the same host, so another local HTTP service on `127.0.0.1` could receive them. Keep the listener private and use HTTPS when local services are untrusted.
+
+| Console | Session cookie | CSRF cookie | Attributes on both |
+| --- | --- | --- | --- |
+| Personal loopback HTTP | `kora_session` | `kora_csrf` | Host only, `Path=/`, `SameSite=Lax`, without `Secure` |
+| Personal HTTPS and team OIDC | `__Host-kora_session` | `__Host-kora_csrf` | Host only, `Path=/`, `SameSite=Strict`, `Secure` |
+
+Only the session cookie is `HttpOnly`. Reject duplicate values. Console API requests under `/console/api/v1/` require a same-origin session and reject `Authorization`. All console mutations, including logout, reject `Authorization` and require the exact Origin and an `X-CSRF-Token` header matching both the readable cookie and the session secret. Keep the content security policy and `Cache-Control: no-store` on both transports. Team sign-in and webhook delivery always require HTTPS.
+
+Console responses set `Referrer-Policy: no-referrer`. On personal loopback HTTP only, the browser client sets `strict-origin` on same-origin POST and DELETE requests so WebKit sends the exact Origin. The referrer includes only the origin, without the page path or query. The client blocks redirects. The server rejects a missing or `null` Origin on mutations.
+
+A run link selects a page and grants no access by itself. Each result request rechecks the original credential, owner, namespace grant including `transcripts`, and run membership. Event history alone does not authorize reading saved output. Logout, expiry or server restart ends the session. Result responses forbid caching.
 
 ### Schedule permissions
 

@@ -1,4 +1,4 @@
-import { csrfToken } from './currentSession'
+import { csrfToken, sessionRequest } from './currentSession'
 import type { LaunchableGraph, LaunchableGraphDetails, LaunchableGraphs } from './generated/run-events'
 import {
   apiFailure, allowedBrowserOrigin, cursor, exactMatch, hasExactKeys, isRecord, localFailure,
@@ -103,8 +103,7 @@ export async function graphRequest(namespace: string, action: Browse | Submissio
     let access: string | null = null
     const response = await readResponse(async () => {
       const wire = await window.fetch(url, {
-        headers, credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store',
-        signal: budget.signal, method: action.kind === 'start' ? 'POST' : 'GET',
+        ...sessionRequest(action.kind === 'start' ? 'POST' : 'GET'), headers, signal: budget.signal,
         body: action.kind === 'start' ? action.body : undefined,
       })
       access = wire.headers.get('X-Kora-Start')

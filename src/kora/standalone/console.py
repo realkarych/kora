@@ -19,16 +19,18 @@ from kora.protocols.time import Clock
 
 @dataclass(frozen=True, slots=True)
 class InstalledConsole:
-    origin: str
+    origin: str | None
     assets: ConsoleAssets
 
     @classmethod
-    def load(cls, origin: str) -> "InstalledConsole":
+    def load(cls, origin: str | None) -> "InstalledConsole":
         try:
             assets = load_console_assets(Path(__file__).parents[1] / "api" / "static")
         except ConsoleAssetError:
             raise ServingFailure(ServingRefusal.CONSOLE_CONFIGURATION) from None
-        return cls(origin.removesuffix(":443"), assets)
+        if origin is not None and origin.startswith("https://"):
+            origin = origin.removesuffix(":443")
+        return cls(origin, assets)
 
     def routes(
         self, database: Database, clock: Clock, authentication: StaticTokenAuthenticator

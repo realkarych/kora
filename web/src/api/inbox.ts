@@ -1,4 +1,4 @@
-import { csrfToken } from './currentSession'
+import { csrfToken, sessionRequest } from './currentSession'
 import { apiFailure, allowedBrowserOrigin, exactMatch, hasExactKeys, instant, isRecord, localFailure, namespacePattern,
   readResponse, runBudget, validJsonUnicode, validRunEventsScope, type ReadFailure } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
@@ -120,8 +120,7 @@ export async function request(ns: string, action: Action, marker: string, signal
       headers.set('X-CSRF-Token', marker)
     }
     const response = await readResponse(() => window.fetch(`/console/api/v1/namespaces/${ns}/inbox${path}`, {
-      headers, credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store',
-      signal: budget.signal, method: submit ? 'POST' : 'GET',
+      ...sessionRequest(submit ? 'POST' : 'GET'), headers, signal: budget.signal,
       body: submit ? JSON.stringify({ revision: action.revision, decision: action.decision, comments: action.comments }) : undefined,
     }).then(wire => {
       status = wire.status

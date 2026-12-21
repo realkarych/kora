@@ -80,10 +80,22 @@ export async function sessionPage(position: string | null, signal: AbortSignal):
 }
 
 export function csrfToken(): string | undefined {
+  const secure = window.location.protocol === 'https:'
+  if (!secure && !allowedBrowserOrigin(window.location.origin)) return undefined
+  const prefix = secure ? '__Host-kora_csrf=' : 'kora_csrf='
   const tokens = document.cookie.split(';').map(cookie => cookie.trim())
-    .filter(cookie => cookie.startsWith('__Host-kora_csrf='))
-  const token = tokens[0]?.slice('__Host-kora_csrf='.length)
+    .filter(cookie => cookie.startsWith(prefix))
+  const token = tokens[0]?.slice(prefix.length)
   return tokens.length === 1 && token?.length === 64 ? token : undefined
+}
+
+export function sessionRequest(method: 'GET' | 'POST' | 'DELETE'): RequestInit {
+  const localMutation = method !== 'GET' && window.location.protocol === 'http:'
+    && allowedBrowserOrigin(window.location.origin)
+  return {
+    method, credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store',
+    ...(localMutation && { referrerPolicy: 'strict-origin' }),
+  }
 }
 
 export async function endSession(controller: AbortController, marker: string): Promise<boolean> {
@@ -92,12 +104,8 @@ export async function endSession(controller: AbortController, marker: string): P
   const timer = window.setTimeout(() => { controller.abort() }, 15_000)
   try {
     const response = await window.fetch('/api/v1/auth/session', {
-      method: 'DELETE',
+      ...sessionRequest('DELETE'),
       headers: { 'X-CSRF-Token': token },
-      credentials: 'same-origin',
-      mode: 'same-origin',
-      redirect: 'error',
-      cache: 'no-store',
       signal: controller.signal,
     })
     await response.body?.cancel()

@@ -23,7 +23,7 @@ from kora.db.connection import Database
 from kora.db.tables import artifact_version, attempt, usage_record
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
-from kora.models.console import LoginSelection
+from kora.models.console import LOGIN_LINK_PATH, LoginSelection, SessionSelection
 from kora.models.graphs import DeployRequest, OpaqueObject
 from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.worker_claims import WorkerClaim
@@ -40,13 +40,13 @@ from kora.standalone.personal_service import (
     PersonalStartupRefusal,
     classify_executable_error,
     executable_refusal,
-    personal_https,
+    personal_console,
     serve_personal,
 )
 from kora.standalone.personal_worker import PersonalWorker
 from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture, lifespan, storage_dir
-from tests.api.test_console_sessions import SAME_ORIGIN
+from tests.api.test_console_sessions import CURRENT_SESSION, LOGOUT, SAME_ORIGIN
 from tests.api.test_packaging import https_environment, unused_loopback_port
 from tests.cli.test_compile_command import compile_json
 from tests.client.support import write_tls_material
@@ -55,7 +55,7 @@ from tests.plugins.harness.codex.test_personal import server
 __all__ = ["api_capture", "preparer", "storage_dir"]
 
 
-def test_personal_console_requires_explicit_complete_loopback_tls(
+def test_personal_console_requires_complete_tls_for_https_and_webhooks(
     tmp_path: Path,
 ) -> None:
     port = 8480
@@ -77,7 +77,22 @@ def test_personal_console_requires_explicit_complete_loopback_tls(
             ServingRefusal.CONSOLE_CONFIGURATION,
         ),
         ({**enabled, "KORA_API_CONSOLE": "0"}, ServingRefusal.CONSOLE_CONFIGURATION),
-        ({**default, "KORA_API_CONSOLE": "1"}, ServingRefusal.TLS_CONFIGURATION),
+        ({**default, "KORA_API_CONSOLE": ""}, ServingRefusal.CONSOLE_CONFIGURATION),
+        (
+            {
+                **default,
+                "KORA_API_CONSOLE": "1",
+                "KORA_API_WEBHOOK_SECRETS": str(tmp_path),
+            },
+            ServingRefusal.TLS_CONFIGURATION,
+        ),
+        *[
+            (
+                {**default, "KORA_API_CONSOLE": "1", name: value},
+                ServingRefusal.TLS_CONFIGURATION,
+            )
+            for name, value in tls.items()
+        ],
         ({**enabled, "KORA_API_TLS_KEY_FILE": ""}, ServingRefusal.TLS_CONFIGURATION),
         (
             {**enabled, "KORA_API_HTTPS_ORIGIN": "https://localhost:8480"},
@@ -91,16 +106,104 @@ def test_personal_console_requires_explicit_complete_loopback_tls(
         ({**enabled, "KORA_API_UNKNOWN": ""}, ServingRefusal.WORKER_CONFIGURATION),
     ]
 
-    ordinary = personal_https(default, port)
+    disabled = personal_console({**default, "KORA_API_CONSOLE": "0"}, port)
     for environment, expected in invalid:
         with pytest.raises(ServingFailure) as refused:
-            personal_https(environment, port)
+            personal_console(environment, port)
         assert refused.value.reason is expected
     with pytest.raises(ServingFailure) as mismatch:
-        personal_https(enabled, port + 1)
+        personal_console(enabled, port + 1)
+    with pytest.raises(ServingFailure) as ephemeral:
+        personal_console(enabled, 0)
 
-    assert ordinary is None
+    assert disabled is None
     assert mismatch.value.reason is ServingRefusal.TLS_CONFIGURATION
+    assert ephemeral.value.reason is ServingRefusal.TLS_CONFIGURATION
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_personal_http_console_uses_the_bound_loopback_port(
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+    explicit: bool,
+) -> None:
+    port = unused_loopback_port() if explicit else 0
+    environment = {"KORA_PERSONAL_CODEX": "/unused"}
+    if explicit:
+        environment["KORA_API_CONSOLE"] = "1"
+    clock = SystemClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential is not None
+    database = Database(settings, observe_sqlite_serving=True)
+    try:
+        service = PersonalService(
+            database, storage_dir / "unused", clock, api_capture.diagnostics
+        )
+        profile = personal_console(environment, port)
+        assert profile is not None
+        console = InstalledConsole(profile.origin, ConsoleAssets(b"document", {}))
+        server = ApiServer(
+            service.application(preparer, console),
+            port,
+            api_capture.diagnostics.logger(COMPONENT),
+            worker_startup=True,
+            tls_context=profile.tls_context,
+        )
+        server.config.load()
+        server.lifespan = server.config.lifespan_class(server.config)
+        await server.startup()
+        try:
+            [listener] = server.servers
+            [bound] = listener.sockets
+            host, actual = bound.getsockname()
+            origin = f"http://{host}:{actual}"
+            other = f"127.0.0.1:{1 if actual != 1 else 2}"
+            async with (
+                KoraClient(origin, issued.cli_credential) as operator,
+                httpx.AsyncClient(base_url=origin, trust_env=False) as browser,
+            ):
+                selection = SessionSelection(destination="session")
+                spoofed = {
+                    "host": other,
+                    "authorization": "Bearer " + issued.cli_credential,
+                }
+
+                refused = await browser.post(
+                    LOGIN_LINK_PATH, json=selection.model_dump(), headers=spoofed
+                )
+                with pytest.raises(ValueError, match="HTTPS"):
+                    service.application(preparer, console, webhook_secrets=storage_dir)
+                link = await operator.issue_console_login_link(selection)
+                login = await browser.get(link, headers=REDEMPTION)
+                current = await browser.get(CURRENT_SESSION, headers=SAME_ORIGIN)
+                csrf = browser.cookies["kora_csrf"]
+                headers = {"origin": origin, "x-csrf-token": csrf}
+                wrong_port = await browser.delete(
+                    LOGOUT, headers=headers | {"origin": "http://" + other}
+                )
+                logout = await browser.delete(LOGOUT, headers=headers)
+                stale = await browser.get(CURRENT_SESSION, headers=SAME_ORIGIN)
+        finally:
+            await server.shutdown()
+            await server.drain()
+    finally:
+        await database.close_sqlite_serving()
+
+    assert profile.tls_context is None
+    assert host == "127.0.0.1"
+    assert actual > 0
+    assert not explicit or actual == port
+    assert refused.status_code == wrong_port.status_code == 403
+    assert link.startswith(origin + LOGOUT + "/")
+    assert login.status_code == 303
+    assert login.headers["location"] == "/console/session"
+    assert current.status_code == 200
+    assert logout.status_code == 204
+    assert not browser.cookies
+    assert stale.status_code == 401
 
 
 @pytest.mark.parametrize(
@@ -278,7 +381,7 @@ def test_serve_personal_emits_bounded_refusal_without_leaking_paths(
         api_capture.diagnostics,
         log,
         preparer,
-        https=None,
+        console_settings=None,
     )
     records = api_capture.finish()
     output = capfd.readouterr()
@@ -317,9 +420,11 @@ async def console_results(
     material = write_tls_material(service.root.parent)
     port = unused_loopback_port()
     environment = {**https_environment(material, port), "KORA_API_CONSOLE": "1"}
-    https = personal_https(environment, port)
-    assert https is not None
-    tls, origin = https
+    profile = personal_console(environment, port)
+    assert profile is not None
+    assert profile.origin is not None
+    tls, origin = profile.tls_context, profile.origin
+    assert tls is not None
     console = InstalledConsole(origin, ConsoleAssets(b"document", {}))
     server = ApiServer(
         service.application(preparer, console),
@@ -348,6 +453,10 @@ async def console_results(
             foreign = await browser.get(
                 "/console" + path, headers={"sec-fetch-site": "same-site"}
             )
+            mixed = await browser.get(
+                "/console" + path,
+                headers=SAME_ORIGIN | {"authorization": "Bearer " + credential},
+            )
             responses = [
                 await browser.get(
                     f"/console/api/v1/namespaces/default/runs/{run}/result",
@@ -361,7 +470,7 @@ async def console_results(
 
     assert anonymous.status_code == canonical.status_code == 401
     assert login.status_code == 303
-    assert foreign.status_code == 403
+    assert foreign.status_code == mixed.status_code == 403
     return responses
 
 
