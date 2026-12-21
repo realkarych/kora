@@ -22,7 +22,7 @@ function Producer({ who }: { who: Target['pushed_by'] }) {
     <code>{printable(who.provider_instance)} / {printable(who.stable_id)}</code></>
 }
 
-function Diff({ target }: { target: Target }) {
+function Diff({ target, disclosures }: { target: Target; disclosures?: ReadonlyMap<string, boolean> }) {
   const { repo, branch, commit: head, base_commit: base, changed_paths: paths, diff_stat: stat } = target
   const github = /^[\w-]+\/[\w.-]+$/u.test(repo) && !/\/\.{1,2}$/u.test(repo)
   const root = 'https://github.com/' + repo
@@ -40,14 +40,16 @@ function Diff({ target }: { target: Target }) {
     <p className="bound-links">{compare ? <a data-focus="compare" rel="noreferrer noopener" target="_blank" href={target.compare_url}>Compare these commits on GitHub</a>
       : 'No verified comparison link available.'}
       {single && <a data-focus="commit" rel="noreferrer noopener" target="_blank" href={target.commit_url}>Open commit on GitHub</a>}</p>
-    {stat ? <JsonEvidence title="Diff stat" json={stat} /> : <p>No diff statistics supplied.</p>}
+    {stat ? <JsonEvidence title="Diff stat" json={stat} disclosures={disclosures} /> : <p>No diff statistics supplied.</p>}
     {paths.length ? <details data-disclosure="paths" open={paths.length <= 8}><summary data-focus="paths">Changed paths ({paths.length})</summary>
-      <JsonEvidence title="Changed paths" json={paths.join('\n')} />
+      <JsonEvidence title="Changed paths" json={paths.join('\n')} disclosures={disclosures} />
     </details> : <p>No changed paths supplied.</p>}
   </>
 }
 
-export default function BoundEvidence({ review, children }: { review: Review; children: ReactNode }) {
+export default function BoundEvidence({ review, children, disclosures }: {
+  review: Review; children: ReactNode; disclosures?: ReadonlyMap<string, boolean>
+}) {
   const { item, cost, revision, raw } = review
   const digests = Object.entries(item.bound_digests)
   const moved = item.error?.reason === 'candidate_moved'
@@ -67,7 +69,7 @@ export default function BoundEvidence({ review, children }: { review: Review; ch
           <dt>{moved ? 'Original bound commit' : 'Bound commit'}</dt><dd><code>{item.bound_commit_sha}</code></dd>
           <dt>Last observed head</dt><dd>{item.observed_head_sha ? <code>{item.observed_head_sha}</code> : 'No observation recorded.'}</dd>
         </dl>
-        {item.target_ref ? <Diff target={item.target_ref} /> : <p>No target reference or diff available for this request.</p>}
+        {item.target_ref ? <Diff target={item.target_ref} disclosures={disclosures} /> : <p>No target reference or diff available for this request.</p>}
         <h3>Bound evidence</h3>
         {digests.length ? <>
           <p>SHA-256 digests identify evidence. Check results and alternatives are not included.</p>
@@ -95,10 +97,11 @@ export default function BoundEvidence({ review, children }: { review: Review; ch
             <dt>Revision</dt><dd><code>{revision}</code></dd>
             {item.cost_digest && <><dt>Cost SHA-256</dt><dd><code>{item.cost_digest}</code></dd></>}
           </dl>
-          {cost && <JsonEvidence title="Cost snapshot" json={JSON.stringify(cost, null, 2)} />}
+          {cost && <JsonEvidence title="Cost snapshot" json={JSON.stringify(cost, null, 2)} disclosures={disclosures} />}
         </details>
         <h3>{raw ? 'Original review JSON' : 'Request form'}</h3>
-        <JsonEvidence title={raw ? 'Original review JSON' : 'Request form'} json={raw ?? JSON.stringify(item.form, null, 2)} />
+        <JsonEvidence title={raw ? 'Original review JSON' : 'Request form'} json={raw ?? JSON.stringify(item.form, null, 2)}
+          disclosures={disclosures} />
         {children}
       </div>
     </div>

@@ -63,7 +63,9 @@ async def read_bytes(request: Request, max_bytes: int) -> bytes:
     return bytes(body)
 
 
-def decode_json_body(body: bytes) -> object:
+def decode_json_body(
+    body: bytes, *, parse_float: Callable[[str], float] = finite_float
+) -> object:
     try:
         text = body.decode("utf-8")
     except UnicodeDecodeError:
@@ -73,15 +75,23 @@ def decode_json_body(body: bytes) -> object:
             text,
             object_pairs_hook=unique_object,
             parse_constant=refuse_constant,
-            parse_float=finite_float,
+            parse_float=parse_float,
         )
     except (ValueError, RecursionError):
         raise BodyRejected(RequestRejection.MALFORMED_JSON) from None
     return parsed
 
 
-async def read_json_body(request: Request, model: type[Body], max_bytes: int) -> Body:
-    parsed = decode_json_body(await read_bytes(request, max_bytes))
+async def read_json_body(
+    request: Request,
+    model: type[Body],
+    max_bytes: int,
+    *,
+    parse_float: Callable[[str], float] = finite_float,
+) -> Body:
+    parsed = decode_json_body(
+        await read_bytes(request, max_bytes), parse_float=parse_float
+    )
     try:
         return model.model_validate(parsed)
     except ValidationError:

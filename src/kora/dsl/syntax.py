@@ -342,21 +342,24 @@ def agent(
     call: ast.Call, config: dict[str, ast.expr], *, commit_reference: bool
 ) -> Agent:
     output = config["output"]
-    output_name = "change" if commit_reference else "summary"
-    output_type = "VcsRef" if commit_reference else "StructuredOutput"
-    if not declares_output(output, output_name, output_type):
-        if commit_reference:
+    if commit_reference:
+        if not declares_output(output, "change", "VcsRef"):
             raise SourceRefusal(
                 "Declare the agent change as VcsRef.", output.lineno, "DSL003"
             )
-        raise SourceRefusal(
-            "Declare the agent summary as StructuredOutput.", output.lineno
-        )
-    if commit_reference:
         fixed_value(config["harness"], "claude")
         trust = config["trust_repo_config"]
         if not isinstance(trust, ast.Constant) or trust.value is not False:
             raise SourceRefusal("Set trust_repo_config to False.", trust.lineno)
+    elif (
+        isinstance(output, ast.Dict)
+        and any(isinstance(key, ast.Name) for key in output.keys)
+    ) or not declares_output(output, "summary", "StructuredOutput"):
+        raise SourceRefusal(
+            'The agent output key must be named "summary". '
+            'Use output={"summary": StructuredOutput}.',
+            output.lineno,
+        )
     return Agent(
         ir_literal(call.args[0], NODE_ID),
         ir_literal(config["harness"], HARNESS_NAME),

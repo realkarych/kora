@@ -225,6 +225,7 @@ def test_personal_startup_distinguishes_executable_refusal_categories(
 def test_serve_personal_emits_bounded_refusal_without_leaking_paths(
     tmp_path: Path,
     api_capture: Capture,
+    capfd: pytest.CaptureFixture[str],
     preparer: DeploymentPreparer,
     case: str,
     expected: PersonalStartupRefusal,
@@ -259,6 +260,15 @@ def test_serve_personal_emits_bounded_refusal_without_leaking_paths(
         if sys.platform == "darwin"
         else PersonalStartupRefusal.UNSUPPORTED_PLATFORM
     )
+    expected_stderr = (
+        (
+            "kora: KORA_PERSONAL_CODEX points to a symlink. "
+            "Use realpath and pass the resolved path to the executable.\n"
+        )
+        if sys.platform == "darwin"
+        and expected is PersonalStartupRefusal.EXECUTABLE_SYMLINK
+        else ""
+    )
     log = api_capture.diagnostics.logger(COMPONENT)
 
     code = serve_personal(
@@ -271,6 +281,7 @@ def test_serve_personal_emits_bounded_refusal_without_leaking_paths(
         https=None,
     )
     records = api_capture.finish()
+    output = capfd.readouterr()
     encoded = json.dumps(records)
     standalone_events = [
         record
@@ -288,6 +299,8 @@ def test_serve_personal_emits_bounded_refusal_without_leaking_paths(
     assert standalone_events[0]["reason"] == expected_reason.value
     assert len(api_events) == 1
     assert api_events[0]["reason"] == "worker_configuration"
+    assert output.out == ""
+    assert output.err == expected_stderr
     assert "private-path-sentinel" not in encoded
     assert str(tmp_path) not in encoded
     assert "Too many levels of symbolic links" not in encoded

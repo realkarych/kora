@@ -4,7 +4,7 @@ from typing import cast
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import (
     canonical_bytes,
-    finite_float,
+    parameter_float,
     refuse_constant,
     unique_object,
 )
@@ -49,7 +49,7 @@ def trigger_parameters(arguments: tuple[str, ...]) -> JsonObject:
             value,
             object_pairs_hook=unique_object,
             parse_int=_integer,
-            parse_float=finite_float,
+            parse_float=parameter_float,
             parse_constant=refuse_constant,
         )
     _depth(document, 0)

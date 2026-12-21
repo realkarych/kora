@@ -49,6 +49,8 @@ The [receipt key](../src/kora/engine/webhook_start.py) contains the prefix `webh
 
 Graphs inherit namespace retention defaults (ADR-0007). By default, transcripts and artifact payloads expire 30 days after the run finishes. Keep run metadata, provenance, usage and reference-only artifacts such as `VcsRef` indefinitely. Cleanup deletes expired payloads while retaining their records.
 
+When [publishing agent and command outputs](../src/kora/engine/agent_records.py), verify the size and SHA-256 digest of each payload against its storage reference. For a `StructuredOutput` summary or report, store the complete JSON value in `artifact_version.inline` if it fits the [preview limits](interfaces.md#inspect-artifacts-and-lineage) and the database can represent it. Leave the column empty for other outputs. Treat the copy as payload content and clear it with the payload during cleanup. The [detail reader](../src/kora/db/artifact_reads.py) only selects preview content while the payload state is `present` and the caller has result access.
+
 The [artifact documents](../knowledge/specs/artifacts/) include machine-readable revisions, schemas, examples and comparison vectors. Use them with the [artifact type providers](../src/kora/plugins/artifact_type/).
 
 | Value | Use |
@@ -111,6 +113,8 @@ ADR-0010 records usage per attempt and model. Include discarded alternatives, fa
 The [run cost reader](../src/kora/db/run_cost.py) joins all physical attempts in the selected run to their retained model rows in one read snapshot. A replacement report occupies the same attempt and model slot. The [API](../src/kora/api/run_cost_route.py) applies the existing [accounting rules](../src/kora/engine/approval_cost_totals.py) independently to the run, each step and each attempt. Add no live counters, result usage or approval snapshots. A later read can reflect a late report or a corrected estimate. Prices come from the saved estimates.
 
 Read `token_totals` as five separate counts. Output already includes reasoning. An entry in `unknown_token_fields` marks a lower bound, including zero when nothing is known. Missing reports and coverage gaps make every run count a lower bound. An empty ledger has known zero cost. A started agent without a report has unavailable coverage. A subscription alone is `not_billable` with no USD amount. With some priced rows and some missing, unpriced or subscription usage, `known_usd_estimate` is a subtotal and `usd_estimate` stays null. Coverage is independent of pricing. An unsettled execution with priced rows can have a numeric estimate and partial coverage. `observed_at` gives the oldest covered observation time and is null for an empty ledger or a missing report.
+
+The [local Codex harness](../src/kora/plugins/harness/codex/usage_events.py) reports `completeness=partial` even when `observation_gap_attempts` and `attribution_gap_attempts` are zero. Zero means Kora detected no missing observations or attribution problems. The token snapshots from Codex cannot establish whether they cover all usage for the turn.
 
 A dollar estimate is a soft limit. Account for reporting delay and the configured overshoot allowance. A disconnected worker can delay updates indefinitely. Mark the last known total as partial and show its observation time. Keep the namespace's accounting date in its configured time zone. When estimating daily usage, assign attempts to their start date. Distinguish budget warnings from enforceable time and event limits.
 

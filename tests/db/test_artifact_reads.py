@@ -258,6 +258,33 @@ async def test_read_artifact_detail_preview_precedence_and_redaction(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["expiring", "expired", "missing"])
+async def test_unavailable_payload_keeps_metadata_without_previews(
+    database: Database, state: str
+) -> None:
+    primary = await _seed_run(database, "primary")
+    identifier = await _insert_artifact(
+        database,
+        primary,
+        payload_state=state,
+        inline={"text": "private"},
+        derived_payload={"fallback": "private"},
+    )
+
+    async with database.read_transaction() as reader:
+        detail = await read_artifact_detail(
+            reader, primary.namespace_id, identifier, include_preview=True
+        )
+
+    assert detail is not None
+    assert detail.summary.payload_state == state
+    assert detail.preview is None
+    assert detail.preview_source is None
+    assert detail.preview_truncated is False
+    assert detail.preview_redacted is False
+
+
+@pytest.mark.asyncio
 async def test_read_artifact_detail_bounds_preview_and_metadata(
     database: Database,
 ) -> None:
@@ -286,6 +313,7 @@ async def test_read_artifact_detail_bounds_preview_and_metadata(
     invalid_nested: JsonValue = "x"
     for _ in range(40):
         invalid_nested = [invalid_nested]
+    deep_preview_id = await _insert_artifact(database, primary, inline=invalid_nested)
     deep_meta_id = await _insert_artifact(
         database, primary, digest_selection=invalid_nested
     )
@@ -299,6 +327,9 @@ async def test_read_artifact_detail_bounds_preview_and_metadata(
         )
         huge_preview = await read_artifact_detail(
             connection, primary.namespace_id, huge_preview_id, include_preview=True
+        )
+        deep_preview = await read_artifact_detail(
+            connection, primary.namespace_id, deep_preview_id, include_preview=True
         )
         redacted_huge = await read_artifact_detail(
             connection, primary.namespace_id, huge_preview_id, include_preview=False
@@ -324,6 +355,10 @@ async def test_read_artifact_detail_bounds_preview_and_metadata(
     assert huge_preview.preview_source == "inline"
     assert huge_preview.preview is None
     assert huge_preview.preview_truncated is True
+    assert deep_preview is not None
+    assert deep_preview.preview_source == "inline"
+    assert deep_preview.preview is None
+    assert deep_preview.preview_truncated is True
     assert redacted_huge is not None
     assert redacted_huge.preview_redacted is True
     assert redacted_huge.preview_truncated is False

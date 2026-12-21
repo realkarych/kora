@@ -34,6 +34,7 @@ from kora.engine.authorization import NamespaceOperation, permits
 from kora.engine.graph_accounts import GraphAccountRejected
 from kora.engine.start_facts import ManualStartFacts
 from kora.engine.start_records import prepare_manual_start_request
+from kora.ir.vcs_ref_json import parameter_float
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.graphs import GRAPH_VERSION_PREFIX
 from kora.models.schedules import Action, ScheduleResponse, Weekly, WeeklyRequest
@@ -72,7 +73,9 @@ class ScheduleRoutes:
         if action == "set":
             if self.team and self.services.team_execution is None:
                 return forbidden
-            body = await read_json_body(request, WeeklyRequest, MAX_REQUEST_BYTES)
+            body = await read_json_body(
+                request, WeeklyRequest, MAX_REQUEST_BYTES, parse_float=parameter_float
+            )
         deadline = asyncio.get_running_loop().time() + START_READ_SECONDS
         try:
             async with asyncio.timeout_at(deadline):

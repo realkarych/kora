@@ -44,6 +44,19 @@ function valid(text: string, object = false) {
   }
 }
 
+function jsonError(text: string, fallback: string) {
+  let quoted = false
+  for (let index = 0; index < text.length; index++) {
+    const character = text[index]
+    if (quoted && text.charCodeAt(index) < 32) {
+      return 'Escape control characters inside JSON strings. Use \\n for line breaks and \\t for tabs.'
+    }
+    if (character === '"') quoted = !quoted
+    else if (quoted && character === '\\' && text.charCodeAt(index + 1) >= 32) index++
+  }
+  return fallback
+}
+
 export default function GraphParameters({ details, draft, change, submit, locked, canStart }: Props) {
   const [error, setError] = useState<{ name: string | null; message: string } | null>(null)
   const form = useRef<HTMLFormElement>(null)
@@ -62,7 +75,7 @@ export default function GraphParameters({ details, draft, change, submit, locked
       const text = draft.get(field.name) ?? ''
       if (!text.trim() && !field.required) continue
       if (!valid(text)) {
-        setError({ name: field.name, message: 'Enter a JSON value for this parameter. Put strings in double quotes.' })
+        setError({ name: field.name, message: jsonError(text, 'Enter a JSON value for this parameter. Put strings in double quotes.') })
         return
       }
       entries.push(`${JSON.stringify(field.name)}:${text}`)
@@ -70,7 +83,7 @@ export default function GraphParameters({ details, draft, change, submit, locked
     const other = draft.get(null)?.trim()
     if (other) {
       if (!valid(other, true)) {
-        setError({ name: null, message: 'Enter one JSON object with unique keys.' })
+        setError({ name: null, message: jsonError(other, 'Enter one JSON object with unique keys.') })
         return
       }
       const contents = other.slice(1, -1).trim()

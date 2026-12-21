@@ -36,6 +36,90 @@ def parameter_graph(schema: JsonObject, predicate: str | None = None) -> JsonObj
 
 
 @pytest.mark.asyncio
+async def test_lossy_float_cannot_create_or_replay_a_trigger_receipt(
+    database: Database,
+    evaluator: Evaluator,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+) -> None:
+    headers, namespace_id = await user(database)
+    ir = parameter_graph({"properties": {"count": {"type": "integer"}}})
+    await deployed(database, evaluator, namespace_id, ir)
+    app = application(
+        database, api_capture, deployment_services(database, preparer, HARNESS)
+    )
+    request_headers = keyed(headers, "precision")
+    lossy = b'{"params":{"count":9007199254740993.0}}'
+    exact = b'{"params":{"count":9007199254740992.0}}'
+    changed = b'{"params":{"count":9007199254740993}}'
+
+    async with client_for(app) as client:
+        refused = await client.post(RUNS, content=lossy, headers=request_headers)
+        before = await start_rows(database)
+        accepted = await client.post(RUNS, content=exact, headers=request_headers)
+        collision = await client.post(RUNS, content=lossy, headers=request_headers)
+        replay = await client.post(RUNS, content=exact, headers=request_headers)
+        conflict = await client.post(RUNS, content=changed, headers=request_headers)
+    rows = await start_rows(database)
+
+    assert not any(before.values())
+    for response in (refused, collision):
+        assert response.status_code == 422
+        assert error_of(response).error.code == "API003"
+        assert error_of(response).error.details.model_dump() == {}
+    assert (accepted.status_code, replay.status_code) == (201, 200)
+    assert accepted.json() == replay.json()
+    assert (conflict.status_code, error_of(conflict).error.code) == (409, "API004")
+    assert len(rows["run"]) == len(rows["receipt"]) == 1
+    assert rows["run_inputs"][0]["params"] == b'{"count":9007199254740992.0}'
+    assert "9007199254740993" not in str(api_capture.finish())
+
+
+@pytest.mark.asyncio
+async def test_trigger_refuses_integer_rounding_in_nested_untyped_parameters(
+    database: Database,
+    evaluator: Evaluator,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+) -> None:
+    headers, namespace_id = await user(database)
+    await deployed(database, evaluator, namespace_id, parameter_graph({}))
+    app = application(
+        database, api_capture, deployment_services(database, preparer, HARNESS)
+    )
+    tokens = (
+        b"-9007199254740993.0",
+        b"9007199254740992.5",
+        b"9.007199254740993e15",
+        b"1e25",
+        b"1000000000000000128.0",
+        b"1.0000000000000001",
+        b"0.99999999999999999",
+        b"-1e-400",
+        b"1e400",
+        b"1e-" + b"9" * 100_000,
+        b"1." + b"0" * 100_000 + b"1",
+    )
+
+    async with client_for(app) as client:
+        responses = [
+            await client.post(
+                RUNS,
+                content=b'{"params":{"nested":[' + token + b"]}}",
+                headers=keyed(headers, "nested"),
+            )
+            for token in tokens
+        ]
+    rows = await start_rows(database)
+
+    for response in responses:
+        assert response.status_code == 422
+        assert error_of(response).error.code == "API003"
+    assert not any(rows.values())
+    assert not preparer.busy
+
+
+@pytest.mark.asyncio
 async def test_trigger_parameters_keep_original_values_and_typed_projection(
     database: Database, preparer: DeploymentPreparer, api_capture: Capture
 ) -> None:

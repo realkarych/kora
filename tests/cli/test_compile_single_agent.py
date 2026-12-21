@@ -124,6 +124,22 @@ def test_invalid_single_agent_is_refused(tmp_path: Path, old: str, new: str) -> 
     assert result.diagnostics.errors
 
 
+@pytest.mark.parametrize("key", ['"decision"', "decision"])
+def test_agent_output_requires_summary_key(tmp_path: Path, key: str) -> None:
+    path = tmp_path / "graph.py"
+    path.write_text(EXAMPLE.read_text().replace('"summary":', f"{key}:"))
+
+    result = compile_graph(path)
+
+    assert isinstance(result, CompileFindings)
+    [error] = result.diagnostics.errors
+    assert error.code == "DSL016"
+    assert (
+        error.message == 'The agent output key must be named "summary". '
+        'Use output={"summary": StructuredOutput}.'
+    )
+
+
 def test_schema_call_is_never_executed(tmp_path: Path) -> None:
     marker = tmp_path / "marker"
     path = tmp_path / "graph.py"

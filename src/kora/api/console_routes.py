@@ -46,6 +46,7 @@ from kora.api.run_result_route import RunResultRoute
 from kora.api.run_trigger_route import TriggerHandler
 from kora.db.connection import Database
 from kora.engine.start_acceptance import BrowserStart
+from kora.ir.vcs_ref_json import parameter_float
 from kora.models.console import (
     CODE_PATTERN,
     CurrentSessionPage,
@@ -335,7 +336,12 @@ class ConsoleRoutes:
             ):
                 return console_error(request, ApiErrorCode.VALIDATION)
             try:
-                body = await read_json_body(request, TriggerRequest, MAX_REQUEST_BYTES)
+                body = await read_json_body(
+                    request,
+                    TriggerRequest,
+                    MAX_REQUEST_BYTES,
+                    parse_float=parameter_float,
+                )
             except BodyRejected:
                 return console_error(request, ApiErrorCode.VALIDATION)
             if body.graph_version is None or body.allow_unenforced_secrets:

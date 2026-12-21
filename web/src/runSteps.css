@@ -7,6 +7,14 @@
 }
 
 .inspect-step span { margin-left: 4px; }
+.run-steps .step-claim {
+  padding: 0 8px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  color: var(--accent);
+  font-size: 12px;
+  line-height: 18px;
+}
 .run-steps .inspect-step:hover { text-decoration: underline; text-underline-offset: 4px; }
 .run-steps .inspect-step:disabled { visibility: hidden; }
 

@@ -41,8 +41,12 @@ from kora.standalone.personal_exchange import PersonalClient
 from kora.standalone.personal_service import PersonalService
 from kora.standalone.personal_worker import PersonalWorker
 from tests.api.deployment_cases import preparer
+from tests.api.run_read_support import VIEWER_CREDENTIAL, token
 from tests.api.support import api_capture, lifespan, storage_dir
+from tests.cli.process import kora
 from tests.cli.test_compile_command import compile_json
+from tests.client.support import running_app
+from tests.mcp.session import start as start_mcp
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.harness.codex.test_personal import server
 
@@ -134,6 +138,53 @@ def recorded_service(
     )
 
 
+async def _check_previews(
+    origin: str,
+    credential: str,
+    mcp_credential: str,
+    expected: dict[str, object],
+    *,
+    redacted: bool,
+) -> None:
+    env = {"KORA_URL": origin, "KORA_TOKEN": credential, "KORA_NAMESPACE": "default"}
+    session = await start_mcp(
+        {"KORA_URL": origin, "KORA_MCP_TOKEN": mcp_credential}, "operating"
+    )
+    try:
+        async with KoraClient(origin, credential) as client:
+            for artifact_id, value in expected.items():
+                detail = await client.get_artifact("default", artifact_id)
+                cli = await kora(["artifact", artifact_id, "--json"], env)
+                reply = await session.request(
+                    "tools/call",
+                    {
+                        "name": "kora_artifact",
+                        "arguments": {
+                            "namespace": "default",
+                            "artifact_id": artifact_id,
+                        },
+                    },
+                )
+
+                result = reply["result"]
+                assert isinstance(result, dict)
+                assert cli.code == 0
+                assert (
+                    json.loads(cli.stdout)
+                    == detail.document
+                    == result["structuredContent"]
+                )
+                assert detail.response.preview_redacted is redacted
+                assert detail.response.preview_truncated is False
+                assert detail.response.preview_source == (
+                    None if redacted else "inline"
+                )
+                assert detail.response.preview == (None if redacted else value)
+    finally:
+        code, _ = await session.close()
+    assert code == 0
+
+
 @pytest.mark.asyncio
 async def test_weekly_report_runs_the_command_and_returns_only_final_results(
     storage_dir: Path,
@@ -145,6 +196,7 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
     settings, exists = prepare_directory(storage_dir)
     issued = await prepare_database(settings, exists, clock)
     assert issued.cli_credential is not None
+    assert issued.mcp_credential is not None
     compiled = await compile_json(Path("examples/weekly-report/graph.py").resolve())
     assert compiled.code == 0
     ir = ObjectReader(compiled.stdout.decode(), allow_whitespace=True).object()
@@ -235,7 +287,7 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
     statuses: list[dict[str, str]] = []
     try:
         async with (
-            lifespan(app),
+            running_app(app) as origin,
             KoraClient(
                 "http://127.0.0.1", issued.cli_credential, asgi_app=app
             ) as operator,
@@ -326,6 +378,7 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
                 finally:
                     service.stop()
 
+            previews: dict[str, object] = {}
             for index, run_id in enumerate(runs):
                 async with database.read_transaction() as connection:
                     statuses.append(
@@ -341,6 +394,22 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
                     status = await connection.scalar(
                         select(run.c.status).where(run.c.id == run_id[4:])
                     )
+                artifacts = (
+                    await operator.list_run_artifacts("default", run_id)
+                ).response.items
+                by_name = {item.output_name: item for item in artifacts}
+                if index in (0, 2):
+                    previews[by_name["summary"].id] = {"groups": groups[index]}
+                if index == 0:
+                    previews[by_name["report"].id] = expected[index]
+                    for name in ("session", "result"):
+                        detail = await operator.get_artifact(
+                            "default", by_name[name].id
+                        )
+                        assert detail.response.preview_source is None
+                        assert detail.response.preview is None
+                        assert detail.response.preview_truncated is False
+                        assert detail.response.preview_redacted is False
                 if index >= len(expected):
                     assert status == "failed"
                     with pytest.raises(ApiError) as failure:
@@ -366,10 +435,6 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
                 ) == (50, 20, 30, 10, 4)
                 assert result.usage_coverage.completeness == "partial"
                 assert not usage.source
-                artifacts = (
-                    await operator.list_run_artifacts("default", run_id)
-                ).response.items
-                by_name = {item.output_name: item for item in artifacts}
                 assert set(by_name) == {"summary", "session", "report", "result"}
                 upstream = (
                     await operator.get_artifact_lineage(
@@ -389,6 +454,18 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
                     (edge.input_name, edge.relation, edge.artifact_version_id)
                     for edge in downstream
                 ] == [("groups", "consumed", by_name["report"].id)]
+
+            await token(database, triage.namespace_id, transcripts=False)
+            await _check_previews(
+                origin,
+                issued.cli_credential,
+                issued.mcp_credential,
+                previews,
+                redacted=False,
+            )
+            await _check_previews(
+                origin, VIEWER_CREDENTIAL, VIEWER_CREDENTIAL, previews, redacted=True
+            )
 
             async with database.transaction() as writer:
                 other = await writer.scalar(

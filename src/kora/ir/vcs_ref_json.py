@@ -1,6 +1,7 @@
 import json
 import math
 import re
+from decimal import Decimal
 from enum import Enum
 from typing import Never, cast
 
@@ -8,6 +9,7 @@ from kora.ir.json import JsonObject, JsonValue
 
 MAX_JSON_BYTES: int = 1_048_576
 MAX_JSON_DEPTH: int = 16
+MAX_PARAMETER_FLOAT_CHARS = 1024
 INVALID_SCALAR: re.Pattern[str] = re.compile(r"[\u0000\ud800-\udfff]")
 _SHORT_CONTROLS: str = "\b\f\n\r\t"
 _LONG_CONTROLS: tuple[str, ...] = tuple(
@@ -69,6 +71,22 @@ def finite_float(token: str) -> float:
     value = float(token)
     if not math.isfinite(value):
         raise ValueError("nonfinite JSON number")
+    return value
+
+
+def parameter_float(token: str) -> float:
+    if len(token) > MAX_PARAMETER_FLOAT_CHARS:
+        raise ValueError("parameter number is too long")
+    value = finite_float(token)
+    if not value.is_integer():
+        return value
+    if value == 0:
+        if token.lower().partition("e")[0].strip("-0."):
+            raise ValueError("parameter number underflows to zero")
+        return value
+    integer = int(value)
+    if Decimal(token) != integer or Decimal(repr(value)) != integer:
+        raise ValueError("parameter number loses integer precision")
     return value
 
 
