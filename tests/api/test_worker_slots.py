@@ -447,77 +447,27 @@ async def test_personal_worker_reuses_slot_after_unstarted_and_closed_cancellati
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cancelled", [False, True])
-async def test_attempt_cancellation_takes_precedence_over_monitor_failure(
-    storage_dir: Path, api_capture: Capture, cancelled: bool
+async def test_attempt_stop_cancellation_and_monitor_drain(
+    storage_dir: Path, api_capture: Capture
 ) -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    drain_events: list[str] = []
+
     class FailedMonitor(PersonalClient):
         async def heartbeat_attempt(
             self, attempt_id: str, heartbeat: WorkerHeartbeat
         ) -> HeartbeatResponse:
             raise RuntimeError("monitor failed")
 
-    class Worker(PersonalWorker):
-        async def run_attempt(self, client: PersonalClient) -> None:
-            heartbeat = WorkerHeartbeat(lease_epoch=1, dispatcher_id="dispatcher")
-            async with (
-                asyncio.timeout(5),
-                self._attempt_stop(client, "attempt", heartbeat) as stop,
-            ):
-                await stop.wait()
-                if cancelled:
-                    raise asyncio.CancelledError("attempt cancelled")
-
-    class Service(TargetService):
-        def worker(self, recovery: AsyncExitStack) -> Worker:
-            process = self.process_identity().process
-            assert process is not None
-            return Worker(
-                self.executable,
-                storage_dir,
-                self._installation(),
-                registration(process.identity),
-                PersonalChannel(),
-                self.clock,
-                self.stop_requested,
-                recovery,
-            )
-
-    settings, _ = prepare_directory(storage_dir)
-    database = Database(settings)
-    failure = asyncio.CancelledError if cancelled else RuntimeError
-    async with AsyncExitStack() as recovery:
-        recovery.push_async_callback(database.close)
-        service = Service(
-            database, storage_dir / "unused", SystemClock(), api_capture.diagnostics
-        )
-        worker = service.worker(recovery)
-        client = await recovery.enter_async_context(
-            FailedMonitor("http://127.0.0.1", "unused")
-        )
-
-        with pytest.raises(failure) as raised:
-            await worker.run_attempt(client)
-
-    assert str(raised.value) == ("attempt cancelled" if cancelled else "monitor failed")
-
-
-@pytest.mark.asyncio
-async def test_attempt_stop_waits_for_in_flight_monitor_heartbeat_before_exit(
-    storage_dir: Path, api_capture: Capture
-) -> None:
-    started = asyncio.Event()
-    release = asyncio.Event()
-    events: list[str] = []
-
     class SlowMonitor(PersonalClient):
         async def heartbeat_attempt(
             self, attempt_id: str, heartbeat: WorkerHeartbeat
         ) -> HeartbeatResponse:
-            events.append("heartbeat_start")
+            drain_events.append("heartbeat_start")
             started.set()
             await release.wait()
-            events.append("heartbeat_end")
+            drain_events.append("heartbeat_end")
             return HeartbeatResponse.model_validate(
                 {
                     "lease_until": "2026-12-21T21:00:00Z",
@@ -529,12 +479,22 @@ async def test_attempt_stop_waits_for_in_flight_monitor_heartbeat_before_exit(
             )
 
     class Worker(PersonalWorker):
-        async def run_attempt(self, client: PersonalClient) -> None:
+        async def run_failure(self, client: PersonalClient, cancelled: bool) -> None:
+            heartbeat = WorkerHeartbeat(lease_epoch=1, dispatcher_id="dispatcher")
+            async with (
+                asyncio.timeout(5),
+                self._attempt_stop(client, "attempt", heartbeat) as stop,
+            ):
+                await stop.wait()
+                if cancelled:
+                    raise asyncio.CancelledError("attempt cancelled")
+
+        async def run_drain(self, client: PersonalClient) -> None:
             heartbeat = WorkerHeartbeat(lease_epoch=1, dispatcher_id="dispatcher")
             async with self._attempt_stop(client, "attempt", heartbeat):
                 await started.wait()
                 asyncio.get_running_loop().call_later(0.05, release.set)
-            events.append("context_exited")
+            drain_events.append("context_exited")
 
     class Service(TargetService):
         def worker(self, recovery: AsyncExitStack) -> Worker:
@@ -559,14 +519,23 @@ async def test_attempt_stop_waits_for_in_flight_monitor_heartbeat_before_exit(
             database, storage_dir / "unused", SystemClock(), api_capture.diagnostics
         )
         worker = service.worker(recovery)
-        client = await recovery.enter_async_context(
+        failed_client = await recovery.enter_async_context(
+            FailedMonitor("http://127.0.0.1", "unused")
+        )
+        slow_client = await recovery.enter_async_context(
             SlowMonitor("http://127.0.0.1", "unused")
         )
 
+        with pytest.raises(RuntimeError) as monitor_error:
+            await worker.run_failure(failed_client, False)
+        with pytest.raises(asyncio.CancelledError) as cancelled_error:
+            await worker.run_failure(failed_client, True)
         async with asyncio.timeout(5):
-            await worker.run_attempt(client)
+            await worker.run_drain(slow_client)
 
-    assert events == ["heartbeat_start", "heartbeat_end", "context_exited"]
+    assert str(monitor_error.value) == "monitor failed"
+    assert str(cancelled_error.value) == "attempt cancelled"
+    assert drain_events == ["heartbeat_start", "heartbeat_end", "context_exited"]
 
 
 @pytest.mark.asyncio
