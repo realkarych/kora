@@ -202,7 +202,9 @@ ULID_KEY: re.Pattern[str] = re.compile(r"[0-7][0-9A-HJKMNP-TV-Z]{25}")
 JSON_DEPTH: int = 64
 HTTP_LOOPBACK: re.Pattern[str] = re.compile(r"127\.0\.0\.1(?::[0-9]+)?")
 TOKEN: re.Pattern[str] = re.compile(r"[a-zA-Z0-9._~+/\-]+=*")
-REQUEST_ID: re.Pattern[str] = re.compile(r"req_[a-zA-Z0-9_-]{1,252}")
+REQUEST_ID: re.Pattern[str] = re.compile(
+    r"req_[a-zA-Z0-9_-]{1,252}|[0-9a-f]{32}|" + ULID_KEY.pattern
+)
 API_STATUSES: dict[str, int] = {
     code.value: status for code, status in HTTP_STATUSES.items()
 }

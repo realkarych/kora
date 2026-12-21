@@ -29,6 +29,7 @@ from kora.db.tables import artifact_version, attempt, namespace
 from kora.engine.agent_records import AgentArtifact
 from kora.ir import ErrorClass
 from kora.ir.json import JsonObject
+from kora.models.errors import ApiErrorEnvelope
 from kora.models.first_agent import prepare_team_request
 from kora.models.graphs import OpaqueObject
 from kora.models.run_result import RunResult
@@ -413,6 +414,9 @@ async def test_http_worker_rejects_user_token_and_missing_or_unknown_bearer(
 
         assert api_user_err.value.status == 403
         assert api_user_err.value.code == "API005"
+        envelope = ApiErrorEnvelope.model_validate_json(api_user_err.value.content)
+        assert api_user_err.value.correlation.request_id == envelope.error.request_id
+        assert api_user_err.value.correlation.replayed_request_id is None
         assert api_user_err.value.__context__ is None
         assert api_user_err.value.__cause__ is None
         assert api_user_token not in str(api_user_err.value)

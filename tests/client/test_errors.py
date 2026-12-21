@@ -35,6 +35,8 @@ AUTH_REFUSAL: bytes = (
 )
 AUTH_STATUS: bytes = b"HTTP/1.1 401 Unauthorized"
 CORRELATION_HEADER: bytes = b"X-Request-ID: req_current"
+ULID_REQUEST: str = "01JRE93GCNKCT91A6ET332JZ2Y"
+HEX_REQUEST: str = "53185de5935241ff857f9a492da7a31d"
 INVALID_PREFIX: bytes = (
     b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nX-Request-ID: req_partial\r\n\r\n{"
 )
@@ -61,6 +63,41 @@ async def test_client_preserves_api_error_payload_and_additive_fields(
     assert refusal.value.content == body
     assert refusal.value.correlation.request_id == "req_current"
     assert refusal.value.correlation.replayed_request_id == "req_saved"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("current", "saved", "credential", "expected", "replayed"),
+    [
+        (ULID_REQUEST, HEX_REQUEST, CREDENTIAL, ULID_REQUEST, HEX_REQUEST),
+        (HEX_REQUEST, ULID_REQUEST, CREDENTIAL, HEX_REQUEST, ULID_REQUEST),
+        ("81JRE93GCNKCT91A6ET332JZ2Y", "req_saved", CREDENTIAL, None, None),
+        ("01JRE93GCNKCT91A6ET332JZ2I", "req_saved", CREDENTIAL, None, None),
+        (ULID_REQUEST, "req_saved", "JRE93GCN", None, None),
+        ("req_current", "a" * 32, "a" * 32, "req_current", None),
+    ],
+    ids=["ulid", "hex", "overflow", "alphabet", "header-token", "body-token"],
+)
+async def test_client_keeps_only_safe_server_request_ids(
+    current: str,
+    saved: str,
+    credential: str,
+    expected: str | None,
+    replayed: str | None,
+) -> None:
+    body = ERROR_BODY.replace(b"req_saved", saved.encode())
+    header = b"X-Request-ID: " + current.encode()
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        await read_request(reader)
+        reply(writer, body, ERROR_STATUS, (header,))
+
+    async with peer(handle) as origin, KoraClient(origin.url, credential) as client:
+        with pytest.raises(ApiError) as refusal:
+            await client.openapi()
+
+    assert refusal.value.correlation.request_id == expected
+    assert refusal.value.correlation.replayed_request_id == replayed
 
 
 @pytest.mark.asyncio
