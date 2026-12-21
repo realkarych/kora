@@ -34,7 +34,8 @@ class SourceRefusal(ValueError):
 
 
 def local_source_label(path: Path) -> str:
-    return path.name if SAFE_BASENAME.fullmatch(path.name) else SOURCE_LABEL
+    name = path.name
+    return name if ".." not in name and SAFE_BASENAME.fullmatch(name) else SOURCE_LABEL
 
 
 def read_source(path: Path) -> bytes:

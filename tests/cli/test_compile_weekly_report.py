@@ -162,8 +162,68 @@ def test_direct_ir_cannot_change_the_report_command(
     assert "IR028" in {error.code for error in findings.errors}
 
 
+@pytest.mark.parametrize("topic", ["billing", "delivery"])
+def test_compile_single_topic_report_model(tmp_path: Path, topic: str) -> None:
+    path = tmp_path / "graph.py"
+    path.write_text(
+        f"""from typing import Literal
+
+from pydantic import BaseModel
+
+from kora import graph, node
+from kora.artifacts import StructuredOutput
+
+
+class Group(BaseModel):
+    topic: Literal["{topic}"]
+    message_ids: list[str]
+
+
+class Report(BaseModel):
+    groups: list[Group]
+
+
+@graph(namespace="default", runtime="local")
+def weekly_report() -> None:
+    classify = node.agent(
+        "triage",
+        harness="codex",
+        prompt="Group messages about {topic}.",
+        inputs={{"data": "$params"}},
+        output={{"summary": StructuredOutput}},
+        output_schema=Report,
+    )
+    _rank = node.command(
+        "rank",
+        cmd=["python", "-m", "kora.standalone.feedback_report"],
+        inputs={{"data": "$params", "groups": classify.summary}},
+        output={{"report": StructuredOutput}},
+        output_file="report.json",
+    )
+"""
+    )
+
+    compiled = compile_graph(path)
+
+    assert isinstance(compiled, CompiledGraph)
+    schema = child(
+        compiled.document, "graph", "nodes", "triage", "config", "output_schema"
+    )
+    field = child(schema, "properties", "groups", "items", "properties", "topic")
+    assert field == {"type": "string", "const": topic}
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("constraint", ['"enum": ["billing", "latency"],', ""])
+@pytest.mark.parametrize(
+    "constraint",
+    [
+        '"enum": ["billing", "latency"],',
+        '"const": "latency",',
+        '"const": "billing", "enum": ["billing", "latency"],',
+        '"const": "billing", "enum": ["delivery"],',
+        "",
+    ],
+)
 async def test_compile_rejects_incompatible_feedback_topics(
     tmp_path: Path, constraint: str
 ) -> None:
@@ -192,7 +252,14 @@ async def test_compile_rejects_incompatible_feedback_topics(
     "topic",
     [
         {"type": "string"},
+        {"const": "latency"},
+        {"const": None},
+        {"const": "billing", "enum": ["billing", "latency"]},
+        {"const": "billing", "enum": ["delivery"]},
+        {"const": "latency", "enum": ["delivery", "billing"]},
+        {"const": "billing", "enum": None},
         {"enum": []},
+        {"enum": ["billing", "billing"]},
         {"enum": ["billing", "latency"]},
         {"enum": ["delivery", None]},
         {"enum": ["delivery", {"other": True}]},
@@ -217,13 +284,24 @@ def test_direct_ir_rejects_incompatible_feedback_topics(
     )
 
 
-@pytest.mark.parametrize("topic", ["billing", "delivery"])
+@pytest.mark.parametrize(
+    "constraint",
+    [
+        {"enum": ["billing"]},
+        {"enum": ["delivery"]},
+        {"const": "billing"},
+        {"const": "delivery"},
+        {"const": "billing", "enum": ["delivery", "billing"]},
+    ],
+)
 def test_report_allows_a_subset_of_supported_topics(
-    report_ir: JsonObject, topic: str
+    report_ir: JsonObject, constraint: JsonObject
 ) -> None:
     schema = child(report_ir, "graph", "nodes", "triage", "config", "output_schema")
-    field = child(schema, "properties", "groups", "items", "properties", "topic")
-    field["enum"] = [topic]
+    child(schema, "properties", "groups", "items", "properties")["topic"] = {
+        "type": "string",
+        **constraint,
+    }
     document = GraphDocument.model_validate(report_ir)
 
     checked = check_deployment_document(document, PERSONAL, DEFAULT_POLICY)

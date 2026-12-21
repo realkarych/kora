@@ -648,7 +648,14 @@ def test_cli_compile_refuses_outside_the_early_grammar(
 
 @pytest.mark.parametrize(
     "name",
-    ["unsafe\nname.py", "file:private.py", "dir\\private.py", "a" * 126 + ".py"],
+    [
+        "unsafe\nname.py",
+        "file:private.py",
+        "dir\\private.py",
+        "a" * 126 + ".py",
+        "..py",
+        "a..b.py",
+    ],
 )
 @pytest.mark.asyncio
 async def test_cli_compile_uses_synthetic_label_for_unsafe_names(

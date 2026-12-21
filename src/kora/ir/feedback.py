@@ -91,11 +91,18 @@ def _valid_group_topics(item: JsonValue) -> bool:
     topic = _required_property(item, "topic")
     if topic is None or topic.get("type", "string") != "string":
         return False
-    choices = topic.get("enum")
+    const = topic.get("const")
+    if "const" in topic and (type(const) is not str or const not in FEEDBACK_TOPICS):
+        return False
+    if "enum" not in topic:
+        return "const" in topic
+    choices = topic["enum"]
     return (
         isinstance(choices, list)
         and bool(choices)
-        and all(choice in FEEDBACK_TOPICS for choice in choices)
+        and all(type(choice) is str and choice in FEEDBACK_TOPICS for choice in choices)
+        and len(set(choices)) == len(choices)
+        and ("const" not in topic or const in choices)
     )
 
 
