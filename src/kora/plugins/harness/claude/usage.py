@@ -199,6 +199,20 @@ class ClaudeUsage:
 
     def delta(self, usage: object, scope: object = None) -> None:
         counts, known = usage_counts(usage, DELTA_COUNTS)
+        details = cast("dict[object, object]", usage).get("output_tokens_details")
+        if details is not None:
+            if not isinstance(details, dict):
+                refused()
+            fields = cast("dict[object, object]", details)
+            if "thinking_tokens" in fields:
+                thinking = token_count(fields["thinking_tokens"])
+                if thinking > counts["output_tokens"] or (
+                    "reasoning_tokens" in known
+                    and counts["reasoning_tokens"] != thinking
+                ):
+                    refused()
+                counts["reasoning_tokens"] = thinking
+                known |= frozenset[TokenField]({"reasoning_tokens"})
         identity = optional_identifier(scope)
         call = self.open.get(identity)
         if call is None:

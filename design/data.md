@@ -118,6 +118,8 @@ Read `token_totals` as five separate counts. Output already includes reasoning. 
 
 The [local Codex harness](../src/kora/plugins/harness/codex/usage_events.py) reports `completeness=partial` even when `observation_gap_attempts` and `attribution_gap_attempts` are zero. Zero means Kora detected no missing observations or attribution problems. The token snapshots from Codex cannot establish whether they cover all usage for the turn.
 
+The [Claude harness](../src/kora/plugins/harness/claude/usage.py) reads `output_tokens_details.thinking_tokens` on each call’s last `message_delta`. It counts these tokens as part of output. If the delta also supplies `reasoning_tokens`, both values must agree. A final per-model total keeps the reasoning count only when every call reported it and the per-call input, cache and output sums match the model total.
+
 A dollar estimate is a soft limit. Account for reporting delay and the configured overshoot allowance. A disconnected worker can delay updates indefinitely. Mark the last known total as partial and show its observation time. Keep the namespace's accounting date in its configured time zone. When estimating daily usage, assign attempts to their start date. Distinguish budget warnings from enforceable time and event limits.
 
 Snapshot the usage that was available at approval time and show its coverage. Later reports can improve totals without silently rewriting what the reviewer saw. Preserve the distinction between an empty history, a known zero, an unsettled execution and a provider that supplies no monetary rate. See [approval cost tests](../tests/engine/test_approval_cost.py).
