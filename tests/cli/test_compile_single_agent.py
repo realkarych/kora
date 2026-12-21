@@ -31,7 +31,7 @@ async def test_compile_feedback_graph() -> None:
     assert graph["triggers"] == [{"kind": "manual"}]
     assert list(child(graph, "nodes")) == ["triage"]
     agent = child(graph, "nodes", "triage")
-    assert agent["source"] == {"file": "graph.py", "line": 8}
+    assert agent["source"] == {"file": "<source>", "line": 8}
     assert agent["kind"] == "agent"
     assert agent["inputs"] == {"data": {"type": "StructuredOutput", "from": "$params"}}
     assert agent["outputs"] == {

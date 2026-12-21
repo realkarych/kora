@@ -24,9 +24,9 @@ from kora.runner.filesystem import (
     read_private_file,
 )
 from kora.runner.processes import GatedProcess, ProcessError, start_gated
-from kora.standalone.feedback_report import MAX_INPUT_BYTES
+from kora.standalone.feedback_report import MAX_INPUT_BYTES, ReportFailure
 
-_REVISION = "05a18bc939a205004cb9e4587d58fd2fdd7f648aaa747188eee762bbdb2f25df"
+_REVISION = "2d8b78d0bffc3f99a431e445ec6c974105160a5606c2814056c966f92463b9a7"
 _MODULE = Path(__file__).with_name("feedback_report.py")
 _MAX_SCRIPT_BYTES = 65536
 _MAX_REPORT_BYTES = 256 * 1024
@@ -37,7 +37,11 @@ class ReportProcessError(Exception):
 
 
 class ReportInvalid(ReportProcessError):
-    pass
+    def __init__(
+        self, failure: ReportFailure = ReportFailure.INVALID_REPORT_INPUT
+    ) -> None:
+        self.reason = failure.reason
+        super().__init__(self.reason)
 
 
 def report_revision() -> str:
@@ -103,10 +107,12 @@ async def _settle(
         return
     if retirement is not None:
         raise ReportProcessError()
-    if code == 65:
-        raise ReportInvalid()
     if code:
-        raise ReportProcessError()
+        try:
+            failure = ReportFailure(code)
+        except ValueError:
+            raise ReportProcessError() from None
+        raise ReportInvalid(failure)
 
 
 async def _drive(

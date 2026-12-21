@@ -6,7 +6,7 @@ Version the graph, test cases and checks together in Git. Supply task data at ru
 
 ADR-0006 separates graph authoring from execution. The [example](../examples/walking-skeleton/graph.py) declares an agent, a command and an approval. The `>>` operator expresses dependency order. Use the [compiler command](#try-the-compiler) to inspect the JSON result. The example checks wiring only. Its command prints a value and proves nothing about the agent's summary.
 
-**Python graphs have a 256-token preflight limit.** Only [candidate-selection graphs](#check-candidate-measurements) allow up to 1,024 tokens. The compiler counts Python tokens across the whole file, including names, punctuation, literals, indentation changes and logical line endings. Comments and blank lines do not count. If you see `DSL016` for exceeding the limit, [shorten verbose schemas](#keep-schemas-compact) while keeping input validation.
+**Every Python graph has a 1,024-token preflight limit**, including [candidate-selection graphs](#check-candidate-measurements). Source files can contain at most 64 KiB and nest delimiters up to 16 levels deep. The compiler counts Python tokens across the whole file, including names, punctuation, literals, indentation changes and logical line endings. Comments and blank lines do not count. If you see `DSL016` for exceeding the limit, [shorten verbose schemas](#keep-schemas-compact) while keeping input validation.
 
 ### Try the compiler
 
@@ -19,6 +19,8 @@ PYTHONPATH=src uv run --no-sync python -m kora compile \
 ```
 
 Expect JSON with three nodes named `agent`, `gate` and `approve`. Compilation parses the file statically and does not run an agent.
+
+Compiled graph and node locations use `<source>` for `source.file` and retain the original line numbers. Identical source bytes produce the same IR under different file names. Only local `kora compile` and `kora_compile` diagnostics show the input basename, such as `bad.py`, without directories. They fall back to `<source>` if the name exceeds 128 bytes, contains consecutive dots (`..`) or includes characters outside ASCII letters, digits, dots, underscores and hyphens.
 
 The [Python parser](../src/kora/dsl/syntax.py) lowers supported syntax into intermediate representation (IR). The compiler emits JSON. The [deployment clients](interfaces.md#publish-a-graph-from-git) also read compiled YAML locally. The control plane independently validates the JSON it receives and never imports submitted Python. The approval chain requires `repo`, `rev`, local execution and Git.
 
@@ -95,7 +97,22 @@ Two parallel candidates belong to one run when they compete for one decision. A 
 
 Declare the producing node and type of each input. Reject unknown references, cycles, incompatible types and paths that require unavailable outputs. Validate configuration after inheritance, including the selected provider capabilities. A node may narrow the enclosing tool policy. A graph cannot turn an unsupported restriction into an advisory setting.
 
-The [weekly report](../examples/weekly-report/graph.py) binds the command's `data` to `$params` and its `groups` to the agent's `summary`. Submit a `messages` array of objects with unique message `id`, `customer_id` and nonempty `text`. The example covers delivery and billing. The agent returns one group per observed topic. Python rejects unknown, repeated and missing IDs, looks up customers in the original messages and sorts by distinct customers descending, then by topic. Each count includes the matching IDs in input order. A valid ID proves membership in the batch. Checking the chosen topic still requires an independent reference.
+The [weekly report](../examples/weekly-report/graph.py) binds the command's `data` to `$params` and its `groups` to the agent's `summary`. Submit a `messages` array of objects with unique message `id`, `customer_id` and nonempty `text`. The built-in `feedback_report` command in `groups` mode supports only `billing` and `delivery`. The agent returns one group per observed topic. Python rejects unknown, repeated and missing IDs, looks up customers in the original messages and sorts by distinct customers descending, then by topic. Each count includes the matching IDs in input order. A valid ID proves membership in the batch. Checking the chosen topic still requires an independent reference.
+
+Compilation and deployment check the agent’s `output_schema` before an agent runs. Require a `groups` array whose `items` are objects with a required `topic` property. Use `const` for one supported topic or a nonempty `enum` of distinct supported topics. For example, Pydantic’s `Literal["billing"]` produces `{"const": "billing", "type": "string"}`. If both keywords appear, the `enum` must include the `const` value and every entry must be supported. Apply the same constraints to any `prefixItems` entries. An unrestricted string or an extra topic such as `latency` fails with `IR028`. This rule applies only to the grouping command. Standalone agents, request matching and comparisons use their own schemas.
+
+The [report process](../src/kora/standalone/report_process.py) classifies validation failures by exit status. It returns a fixed reason to the caller without printing message text, IDs or submitted topics. The worker treats these failures as invalid artifacts.
+
+| Exit status | Reason | Meaning |
+| --- | --- | --- |
+| 65 | `invalid_report_input` | Invalid JSON, shape, size or field format |
+| 66 | `invalid_topic` | Unsupported topic |
+| 67 | `unknown_message_id` | Group references an ID outside the batch |
+| 68 | `duplicate_message_id` | Message ID occurs twice in the input or assignment |
+| 69 | `missing_message_id` | A message has no group |
+| 70 | `duplicate_topic` | Multiple groups use the same topic |
+| 71 | `unknown_candidate_id` | Selection references an ID outside the candidate list |
+| 72 | `duplicate_candidate_id` | Candidate ID repeats in the input or within one answer |
 
 ### Choose a report from a typed answer
 
@@ -135,7 +152,7 @@ Run `uv run --no-sync python -I examples/sql_orders/compare.py` from a trusted c
 
 Pass `--json` to emit the same snapshot, baseline, per-candidate comparisons and winner as canonical JSON. Pass `--select` with a bounded JSON array (at most 64 KiB) of candidate comparison objects on stdin to run `select_winner` with strict schema, baseline and qualification re-checks and deterministic tie-breaking by measured bytes, SQL digest and query name. The script exits with status 1 if no query qualifies and 2 if the check fails.
 
-The [SQL orders graph](../examples/sql_orders/graph.py) models the flagship workflow with Pydantic `BaseModel` schemas for `params` and candidate `output_schema`, two parallel `VcsRef` candidate agents (`trust_repo_config=False`), per-candidate benchmark commands running `compare.py --json` against each candidate's `VcsRef` checkout, a selector command running `compare.py --select` on the base revision, and a bound VCS approval gate with `draft=True` (lowered to `runtime.approval_channels.vcs.draft: true`) over the winning `inputs.winner.change` reference and the selector and benchmark gate digests. Candidate-selection graphs use a bounded 1,024-token DSL preflight cap while all earlier graph forms keep the 256-token limit. The compiler and authored IR checks validate this graph without weakening deployment checks: first-slice CLI, personal Codex and team Codex installations continue to refuse bound VCS approval until the bound-approval API/scheduler and draft PR runtime capabilities are enabled.
+The [SQL orders graph](../examples/sql_orders/graph.py) models the flagship workflow with Pydantic `BaseModel` schemas for `params` and candidate `output_schema`, two parallel `VcsRef` candidate agents (`trust_repo_config=False`), per-candidate benchmark commands running `compare.py --json` against each candidate's `VcsRef` checkout, a selector command running `compare.py --select` on the base revision, and a bound VCS approval gate with `draft=True` (lowered to `runtime.approval_channels.vcs.draft: true`) over the winning `inputs.winner.change` reference and the selector and benchmark gate digests. The compiler and authored IR checks validate this graph without weakening deployment checks: first-slice CLI, personal Codex and team Codex installations continue to refuse bound VCS approval until the bound-approval API/scheduler and draft PR runtime capabilities are enabled.
 
 The example identifies the snapshot and each SQL text by SHA-256. Among exact matches saving at least 20%, tie-breaking follows measured bytes, SQL digest and query name. The [SQL design fixture](../knowledge/specs/examples/sql-optimization.ir.yaml) uses a separate CPU benchmark.
 
