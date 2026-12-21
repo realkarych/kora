@@ -22,6 +22,8 @@ type Scope = { namespace: string; run: string }
 type Failure = ReturnType<typeof historyFailure>
 type DisplayedPage = { page: ListRunEventsResponse; cursor: string | null }
 type Inspection = Selection & { stepId?: string }
+const changedStep = 'The selected step or attempt has changed. Inspect the step again.'
+const missingEvent = 'The selected event or its attempt is no longer on this page.'
 type Origin = Readonly<{ usage: boolean; cursor: string | null; selection: Inspection & { attempt: string }; offset: number }>
 type View =
   | { kind: 'loading'; displayed?: DisplayedPage; revalidating?: boolean; quiet?: boolean; label?: string; reload?: boolean; retry?: boolean }
@@ -109,7 +111,8 @@ export default function RunTimeline({
   const [revision, revise] = useState(0)
   const [usage, setUsage] = useState(false)
   const [uncertainCancellation, setUncertainCancellation] = useState(false)
-  const [selection, select] = useState<Inspection | null>(null)
+  const [inspection, select] = useState<Inspection | 'step-changed' | 'event-missing' | null>(null)
+  const selection = typeof inspection === 'string' ? null : inspection
   const [origin, follow] = useState<Origin | null>(null)
   const returning = useRef<Origin | null>(null)
   const moving = useRef<{ previous: string | null; revalidating: boolean } | null>(null)
@@ -231,12 +234,17 @@ export default function RunTimeline({
         select(confirmed)
         if (confirmed) restoring.current = target
         else restore.current = true
-        const missing = target.selection.stepId ? 'The selected step or attempt has changed. Inspect the step again.'
-          : 'The selected event or its attempt is no longer on this page.'
+        const missing = target.selection.stepId ? changedStep : missingEvent
         setView({ kind: 'ready', displayed: { page: result.page, cursor }, checkingAccess: revalidate, missing: confirmed ? undefined : missing })
       } else {
         const position = restoring.current
-        select(current => checkedSelection(result.page, position?.selection ?? current))
+        select(current => {
+          if (typeof current === 'string') return current
+          const before: Inspection | null = position?.selection ?? current
+          const confirmed = checkedSelection(result.page, before)
+          if (before && !confirmed) return before.stepId ? 'step-changed' : 'event-missing'
+          return confirmed
+        })
         setView({ kind: 'ready', displayed: { page: result.page, cursor }, checkingAccess: revalidate })
       }
     } else if (result.kind !== 'cancelled') {
@@ -403,6 +411,7 @@ export default function RunTimeline({
       {destination}
     </div>}
     {page && <div className="page-freshness" aria-live={source || origin ? 'off' : 'polite'}>{freshness()}</div>}
+    {inspection === 'step-changed' && <p className="review-prompt" role="status">{changedStep}</p>}
     {page && keepSummary && <RunSummary key={page.graph_version_id} graphVersion={page.graph_version_id}
       historical={historical} namespace={namespace} run={run}
       revision={revision} busy={busy} syncResult={syncResult} usage={usage}
@@ -438,7 +447,8 @@ export default function RunTimeline({
       <div className="history-notice" role="status" aria-atomic="true">
         {view.kind === 'failed' ? <Notice failure={view} />
           : view.kind === 'unlisted' ? 'This namespace is no longer in your session.'
-            : busy ? view.label : view.missing ?? (page?.items.length === 0 ? 'No events yet.' : null)}
+            : busy ? view.label : view.missing ?? (inspection === 'event-missing' ? missingEvent
+              : page?.items.length === 0 ? 'No events yet.' : null)}
       </div>
       {retry && <button type="button" ref={retryButton} aria-disabled={busy}
         onClick={() => { if (!busy) void load(requested.current) }}>Retry page</button>}

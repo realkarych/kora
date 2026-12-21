@@ -84,6 +84,8 @@ On a narrow screen, **Filters** opens the form above the first run. Applying val
 
 ### Reading a known run
 
+If a background update replaces the step being inspected, Kora closes the stale inspector and announces the change. Focus returns to the same node's **Inspect step** button if it is still available. The operator can then choose an attempt from the refreshed events.
+
 Use **Cost and actions** or **Events** to move keyboard focus past a long report or list of steps. When the latest page identifies a pending review, the console places it before the step list. The approval control still requires a fresh question read.
 
 After `kora open`, find the namespace on **Your session** and choose **Open run by ID** in its row. The namespace name still opens published graphs. Paste the exact run ID into the field for that namespace. Changing rows, changing pages or refreshing access discards the draft. Cancel or press Escape to return to the button.

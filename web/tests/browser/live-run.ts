@@ -6,6 +6,39 @@ import { events, saved } from './run-result.ts'
 export async function liveRunChecks() {
   await journey('disabled', async (page, diagnostics) => {
     const run = saved.run_id
+    const active = events(run, false)
+    const [newest, step, started] = active.items
+    assert(newest && step && started)
+    let items = [step, started]
+    const inspect = page.getByRole('button', { name: 'Inspect step ' + String(step.node_instance_id), exact: true })
+    const changed = page.getByText(/The selected step or attempt has changed/u)
+    await page.route(origin + root + 'runs/' + run + '/events?**', route => route.fulfill({ json: { ...active, items } }))
+    await page.clock.install({ time: 1000 })
+    await page.clock.pauseAt(5000)
+    await page.goto(origin + '/console/runs/default/' + run)
+    await page.clock.runFor(10)
+    await inspect.press('Enter')
+    await page.getByRole('button', { name: /Inspect attempt/u }).press('Enter')
+    await page.getByRole('dialog', { name: 'Attempt', exact: true }).waitFor()
+
+    items = [{ ...newest, kind: 'node.queued', node_instance_id: step.node_instance_id }, ...items]
+    await page.clock.runFor(2500)
+    await changed.waitFor()
+
+    assert.equal(await page.getByRole('dialog').count(), 0)
+    assert(await inspect.evaluate(button => button === document.activeElement))
+    assert.equal(await changed.getAttribute('role'), 'status')
+
+    await inspect.press('Enter')
+    await page.getByRole('dialog', { name: 'Node instance' }).waitFor()
+
+    assert.equal(await changed.count(), 0)
+    assert.equal(await page.getByRole('dialog').locator('.inspected-id').textContent(), step.node_instance_id)
+    diagnostics.check()
+  })
+
+  await journey('disabled', async (page, diagnostics) => {
+    const run = saved.run_id
     const path = origin + root + 'runs/' + run
     const active = events(run, false)
     const button = (name: string) => page.getByRole('button', { name, exact: true })

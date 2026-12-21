@@ -125,7 +125,7 @@ function Steps({ events, result, inspectStep, inspecting }: StepProps & { result
         const active = activeAttempt(events, event)
         const state = active ?? event.kind.slice('node.'.length)
         const final = result && event.attempt_id === result.attempt_id
-        const stepId = 'step-' + event.id
+        const stepId = 'step-' + node
         return <li key={node}>
           <RunState state={state} review={reviewRequested(events, event)}><EventKind event={event} /></RunState>
           {active && <span className="step-claim">{active === 'running' ? 'Attempt claimed' : 'Attempt closing'}</span>}
@@ -316,7 +316,7 @@ function RunReview({ namespace, run, graphVersion, marker, expire, access, id }:
       restoreFocus(opener.current)
     }} />
   return access === 'reviewer' && <div className="review-prompt">
-    <strong>One step is waiting for review</strong>
+    <strong>A step is waiting for review</strong>
     <button ref={opener} type="button" onClick={() => {
       offset.current = window.scrollY
       open(true)
