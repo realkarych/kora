@@ -1,4 +1,5 @@
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -317,6 +318,7 @@ async def test_single_slot_recovers_after_bad_agent_and_rejected_comparison(
     held.mkdir()
     started: list[str] = []
     runs: list[str] = []
+    unknown_id = "Z-99"
 
     def reply(prompt: str) -> tuple[str, tuple[str, int] | None]:
         name = next(key for key in ANSWERS if f"same {key}." in prompt)
@@ -324,7 +326,7 @@ async def test_single_slot_recovers_after_bad_agent_and_rejected_comparison(
         if len(started) == 1:
             return '{"ids":[1]}', (str(held), 2)
         if len(started) == 4:
-            return '{"ids":["Z99"]}', None
+            return json.dumps({"ids": [unknown_id]}), None
         return ANSWERS[name], None
 
     database = Database(settings, observe_sqlite_serving=True)
@@ -429,7 +431,7 @@ async def test_single_slot_recovers_after_bad_agent_and_rejected_comparison(
         ("node.failed", "unknown_candidate_id"),
         ("attempt.failed", "unknown_candidate_id"),
     ]
-    assert "Z99" not in history.model_dump_json()
+    assert unknown_id not in history.model_dump_json()
     assert states[runs[2][4:], "compare"] == ("succeeded", 1)
     assert recovered.output == {
         "both": ["B", "A"],
