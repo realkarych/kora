@@ -209,6 +209,8 @@ export default function RunArtifacts(scope: Props) {
   const [selection, select] = useState<Selection>(first)
   const [path, setPath] = useState<Frame[]>([])
   const latest = path.at(-1)
+  const run = selection.kind === 'list' ? scope.run : selection.producer.run_id
+  const local = run === scope.run
   const title = selection.kind === 'detail' ? 'Artifact details' : selection.kind === 'lineage'
     ? selection.direction === 'upstream' ? 'Upstream artifacts' : 'Downstream artifacts'
     : scope.attempt ? 'Attempt artifacts' : 'Run artifacts'
@@ -221,7 +223,7 @@ export default function RunArtifacts(scope: Props) {
     load(read(scope, next))
   }
 
-  return <RunPanel scope={scope} title={title} shortcut={scope.attempt ? undefined : 'Artifacts'}
+  return <RunPanel scope={scope} title={title} shortcut={scope.attempt || !local ? undefined : 'Artifacts'}
     label={scope.attempt ? 'Show attempt artifacts' : 'Show run artifacts'}
     initial={read(scope, first)} reset={() => { select(first); setPath([]) }}
     smaller={selection.kind !== 'detail' && selection.position.limit > 10 ? load => { restart(10, load) } : undefined}
@@ -239,8 +241,7 @@ export default function RunArtifacts(scope: Props) {
         select(next)
         load(read(scope, next))
       }
-      const run = selection.kind === 'list' ? scope.run : selection.producer.run_id
-      const origin = run !== scope.run && <p className="artifact-origin">
+      const origin = !local && <p className="artifact-origin">
         <strong>Produced in another run</strong>
         <a href={`/console/runs/${scope.namespace}/${run}`}>Open run <code>{run}</code></a>
       </p>
@@ -275,8 +276,9 @@ export default function RunArtifacts(scope: Props) {
           }}>Next page</button>}
         </div>
         <p className="inspection-caption"><span>Page {position.cursors.length + 1} · Observed</span> <HistoryTime timestamp={screen.page.observed_at} /></p>
-        {!rows.length && selection.kind === 'lineage' && selection.direction === 'upstream'
-          && <p>Run inputs are available under “Show run inputs”.</p>}
+        {local && !scope.attempt && !rows.length && !cursor && !position.cursors.length
+          && selection.kind === 'lineage' && selection.direction === 'upstream'
+          && <p>Run inputs are available with transcript access. Choose Inputs to inspect them.</p>}
         {rows.length ? <ul className="artifact-list" role="list">{rows.map(row => {
           const edge = 'artifact' in row ? row : undefined
           const item = 'artifact' in row ? row.artifact : row

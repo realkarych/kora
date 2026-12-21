@@ -124,7 +124,7 @@ The artifact list and **Producer** section show the producing step’s path when
 
 Choose **Upstream** to find the inputs consumed by this version or **Downstream** to find outputs that consumed it. Follow a related artifact to its own producer, which can belong to another run in this namespace. **Back** rereads the previous selection and restores focus and scroll position when the row remains. The inspector remembers up to 16 steps. Escape closes the artifact view and returns to its opener.
 
-If an artifact came from a different run, the detail and lineage views identify the producing run above the evidence. Choose **Open run** to inspect that run's inputs, version and cost. Following an artifact alone keeps the original run open. An empty page describes only that page.
+If an artifact came from a different run, the detail and lineage views identify the producing run above the evidence and hide shortcuts for the original run. Choose **Open run** to inspect the producer's inputs, version and cost. Following an artifact alone keeps the original run open. An empty page describes only that page.
 
 ### Checking draft pull requests
 

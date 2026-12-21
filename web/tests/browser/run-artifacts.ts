@@ -81,6 +81,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   let list = [source]
   let next: string | null = null
   let emptyEdges = false
+  let edgeCursor: string | null = null
   let edge = upstream
   let actions: unknown[] = [item]
   let tooLarge = false
@@ -138,7 +139,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     if (pathname === base + 'artifacts/' + source.id + '/lineage') {
       const direction = new URLSearchParams(search).get('direction')
       const downstream = { ...upstream, artifact_version_id: peer.id, consumed_artifact_version_id: source.id }
-      return route.fulfill({ json: { ...envelope, artifact_id: source.id, direction,
+      return route.fulfill({ json: { ...envelope, artifact_id: source.id, direction, next_cursor: edgeCursor,
         items: emptyEdges ? [] : [direction === 'upstream' ? edge : downstream] } })
     }
     if (pathname === path + 'actions') {
@@ -193,6 +194,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     [source.contract_digest, source.digest, source.payload_digest])
   await appearance(page, directory, 'artifact')
   const producer = dialog.getByRole('link', { name: 'Open run ' + peer.run_id })
+  const switches = dialog.getByRole('group', { name: 'Switch inspection' })
   for (const direction of ['Upstream', 'Downstream']) {
     await press(page, direction)
     const row = dialog.getByRole('button', { name: /messages/u })
@@ -202,12 +204,14 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     assert.equal(await preview.innerText(), 'null')
     assert.equal(await dialog.getByText('Step', { exact: true }).count(), 0)
     assert.equal(await producer.getAttribute('href'), '/console/runs/default/' + peer.run_id)
+    assert.equal(await switches.count(), 0)
 
     await press(page, 'Upstream')
     await dialog.getByText('No related artifacts on this page.').waitFor()
 
     assert.equal(await producer.getAttribute('href'), '/console/runs/default/' + peer.run_id)
-    assert.equal(await dialog.getByText(/Show run inputs/u).count(), 0)
+    assert.equal(await switches.count(), 0)
+    assert.equal(await dialog.getByText(/Run inputs are available/u).count(), 0)
     if (direction === 'Upstream') await appearance(page, directory, 'lineage-producer')
 
     await press(page, '← Back')
@@ -218,19 +222,34 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     await row.waitFor()
 
     assert.equal(await producer.count(), 0)
+    assert(await switches.getByRole('button', { name: 'Show run inputs' }).isVisible())
     assert(await row.evaluate(element => element === document.activeElement))
     await press(page, '← Back')
     await preview.waitFor()
     assert(await button(page, direction).evaluate(element => element === document.activeElement))
   }
 
+  edgeCursor = 'later'
+  await press(page, 'Upstream')
+  await button(page, 'Next page').waitFor()
   emptyEdges = true
+  edgeCursor = null
+
+  await press(page, 'Next page')
+  await dialog.getByText('No related artifacts on this page.').waitFor()
+
+  assert.equal(await dialog.getByText(/Run inputs are available/u).count(), 0)
+  assert(await button(page, 'First page').isVisible())
+  await press(page, '← Back')
+  await preview.waitFor()
+
   await press(page, 'Upstream')
   await dialog.getByText(/Run inputs are available/u).waitFor()
   await press(page, '← Back')
   await preview.waitFor()
 
   emptyEdges = false
+
   await press(page, 'Upstream')
   await dialog.getByRole('button', { name: /messages/u }).press('Enter')
   await producer.press('Enter')
