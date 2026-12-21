@@ -22,6 +22,7 @@
 }
 .run-filters label { font-weight: bold; }
 .filter-control { flex: 1 1 9rem; min-width: 0; }
+.filter-control:has(select) { flex-basis: auto; min-width: min(9rem, 100%); }
 .filter-control:has([type="datetime-local"]) { flex-basis: 14rem; }
 .run-filters > div:last-child { align-self: flex-start; margin-top: 26px; }
 .run-list :is(input, select) {
@@ -37,6 +38,7 @@
   border: 1px solid var(--line-gray);
   border-radius: 5px;
 }
+.run-list select { height: max(44px, 2em); }
 .run-list button { min-height: 44px; }
 .run-list button[type="submit"] { color: var(--canvas); background: var(--text); margin-right: 8px; }
 .run-list button[type="submit"]:hover { background: var(--text); text-decoration: underline; }

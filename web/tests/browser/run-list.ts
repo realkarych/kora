@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { Locator, Page, Route } from 'playwright'
 import { webRoot } from './build.ts'
 import { Ownership, checkCleanup } from './ownership.ts'
-import { contextFor, Diagnostics } from './page.ts'
+import { checkNativeSelect, contextFor, Diagnostics } from './page.ts'
 import { chooseRun } from './session-run.ts'
 import { events, saved } from './run-result.ts'
 
@@ -285,6 +285,9 @@ export async function runListChecks(output: string) {
     const target = button('Target history for ' + run.target_key).first()
     await checkRecheck(page, page.getByText(previous.graph_version_id), button('Refresh runs'), target)
     const statusFilter = page.getByRole('combobox', { name: 'Status' })
+    await page.setViewportSize({ width: 375, height: 900 })
+    await checkNativeSelect(statusFilter, 44)
+    await page.setViewportSize({ width: 320, height: 900 })
     await statusFilter.focus()
 
     await statusFilter.evaluate(element => {

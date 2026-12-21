@@ -63,7 +63,7 @@ body:has(.inspection[open]) { overflow: hidden; }
 .inspection-body .inspection-back { margin-bottom: 12px; border-color: transparent; color: var(--accent); }
 .inspection-caption, .inspection dt, .artifact-row > span, .artifact-row strong span { color: var(--muted); }
 .inspection-body select {
-  min-height: 40px;
+  height: max(40px, 2em);
   margin-inline: 4px 8px;
   padding: 6px 8px;
   background: var(--canvas);
@@ -145,5 +145,6 @@ body:has(.inspection[open]) { overflow: hidden; }
   .inspection-body { padding: 16px; }
   .inspection-body dl:not(.impact) { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .inspection-body dd + dt { margin-top: 10px; }
-  .inspection-body .inspection-controls > button, .inspection-body select { min-height: 44px; }
+  .inspection-body .inspection-controls > button { min-height: 44px; }
+  .inspection-body select { height: max(44px, 2em); }
 }

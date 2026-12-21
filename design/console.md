@@ -186,6 +186,8 @@ Always pair color with a shape and a state word. Preserve the underlying reason.
 
 Use IBM Plex Sans for interface facts, Mono for commands, IDs and revisions, and Serif for model prose. Retain a textual distinction between evidence and narrative even when fonts fail. Support light and dark appearances, keyboard navigation, visible focus and readable contrast. Keyboard focus scrolls controls clear of the viewport edges so their outlines stay visible. Consult the [stylesheet](../web/src/index.css) for active tokens and the [browser suite](../web/tests/browser/) for current behavior.
 
+**Status** and **Per page** use native selection menus that grow with the text and keep the full option and arrow visible. The status filter is at least 44 CSS pixels tall. The artifact page size menu is at least 40 CSS pixels tall, increasing to 44 on narrow screens.
+
 Distinguish a cancellation request from confirmed resource release. Mark stale data while reconnecting. Distinguish access loss, a failed read and a missing artifact.
 
 ## Inbox

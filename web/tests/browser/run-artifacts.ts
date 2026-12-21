@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Browser, Page, Route } from 'playwright'
 import { webRoot } from './build.ts'
-import { contextFor, Diagnostics } from './page.ts'
+import { checkNativeSelect, contextFor, Diagnostics } from './page.ts'
 
 const origin = 'https://127.0.0.1:44443'
 const assets = join(webRoot, '../src/kora/api/static')
@@ -57,6 +57,9 @@ async function appearance(page: Page, directory: string, name: string) {
     for (const width of [1280, 768, 375, 320]) {
       await page.setViewportSize({ width, height: 900 })
 
+      if (name === 'artifact-list') {
+        await checkNativeSelect(dialog.getByRole('combobox', { name: 'Per page' }), width <= 650 ? 44 : 40)
+      }
       assert(await dialog.evaluate(element => [element, ...element.querySelectorAll('.inspection-body, pre, code')]
         .every(node => node.scrollWidth <= node.clientWidth)))
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))

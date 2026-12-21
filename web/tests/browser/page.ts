@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import type { Browser, BrowserContext, Page } from 'playwright'
+import type { Browser, BrowserContext, Locator, Page } from 'playwright'
 
 export class Diagnostics {
   readonly events: { kind: string; detail: string }[] = []
@@ -46,6 +46,33 @@ export async function contextFor(browser: Browser, origin: string, diagnostics: 
     })
   })
   return context
+}
+
+export async function checkNativeSelect(control: Locator, minimumHeight: number): Promise<void> {
+  const sizes = await control.evaluate(element => {
+    if (!(element instanceof HTMLSelectElement)) throw new Error('Expected a native select')
+    const normal = element.getBoundingClientRect()
+    const appearance = getComputedStyle(element).appearance
+
+    element.style.fontSize = '28px'
+    const enlarged = element.getBoundingClientRect()
+    const fits = document.documentElement.scrollWidth <= innerWidth
+    element.style.width = 'max-content'
+    const naturalWidth = element.getBoundingClientRect().width
+    element.style.removeProperty('width')
+    element.style.removeProperty('font-size')
+
+    return {
+      height: normal.height, appearance,
+      enlargedHeight: enlarged.height, enlargedWidth: enlarged.width, naturalWidth, fits,
+    }
+  })
+
+  assert.notEqual(sizes.appearance, 'none')
+  assert(sizes.height >= minimumHeight)
+  assert(sizes.enlargedHeight > sizes.height)
+  assert(sizes.enlargedWidth >= sizes.naturalWidth)
+  assert(sizes.fits)
 }
 
 export async function ready(page: Page): Promise<void> {
