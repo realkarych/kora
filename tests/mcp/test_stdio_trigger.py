@@ -27,6 +27,74 @@ __all__ = ["api_capture", "preparer"]
 
 
 @pytest.mark.asyncio
+async def test_operating_stdio_refuses_lossy_number_tokens_before_transport() -> None:
+    session = await start(
+        {
+            "KORA_URL": closed_origin(),
+            "KORA_MCP_TOKEN": "token",
+            "KORA_LOG_LEVEL": "DEBUG",
+        },
+        "operating",
+    )
+    target: JsonObject = {
+        "namespace": "default",
+        "graph": "report",
+        "params": {"nested": ["private-number", "number-token"]},
+    }
+    weekly: JsonObject = {
+        **target,
+        "action": "set",
+        "graph_version": "gv_" + "0" * 26,
+        "day": "fri",
+        "time": "09:00",
+        "timezone": "UTC",
+    }
+    tokens = (
+        "9007199254740993.0",
+        "9007199254740992.5",
+        "-9.007199254740993e15",
+        "1.0000000000000001",
+        "1e25",
+        "1e400",
+        "1e-" + "9" * 10_000,
+        "9" * 10_000 + ".0",
+    )
+    results: list[JsonObject] = []
+    stdin = session.process.stdin
+    assert stdin is not None
+
+    try:
+        for tool, arguments in (("kora_trigger", target), ("kora_schedule", weekly)):
+            for token in tokens:
+                session.sequence += 1
+                message = {
+                    "jsonrpc": "2.0",
+                    "id": session.sequence,
+                    "method": "tools/call",
+                    "params": {"name": tool, "arguments": arguments},
+                }
+                line = json.dumps(message).replace('"number-token"', token)
+                stdin.write(line.encode() + b"\n")
+                await stdin.drain()
+                reply = await session.response(session.sequence)
+                results.append(child(reply, "result"))
+        following = await session.request("tools/list", {})
+    finally:
+        code, stderr = await session.close()
+
+    assert all(result["isError"] is True for result in results)
+    assert all("structuredContent" not in result for result in results)
+    assert all(
+        "Invalid numeric parameter." in str(result["content"]) for result in results
+    )
+    assert child(following, "result")["tools"]
+    assert code == 0
+    assert b"mcp.tool.finished" not in stderr
+    assert b"private-number" not in stderr
+    assert "private-number" not in str(results)
+
+
+@pytest.mark.asyncio
 async def test_operating_tools_publish_plain_object_schemas() -> None:
     session = await start(
         {"KORA_URL": closed_origin(), "KORA_MCP_TOKEN": "token"}, "operating"
@@ -82,7 +150,11 @@ async def test_mcp_trigger(
 
     parameter_arguments: JsonObject = dict(arguments)
     parameter_arguments["idempotency_key"] = "mcp-params"
-    parameter_arguments["params"] = {"number": -0.0, "text": "private-params\x00"}
+    parameter_arguments["params"] = {
+        "number": -0.0,
+        "text": "private-params\x00",
+        "values": [9007199254740993, 9007199254740992.0, 0.1, 1.0, 1.5],
+    }
 
     async with running_app(app) as origin:
         deployed = await kora(
@@ -110,6 +182,13 @@ async def test_mcp_trigger(
             "tools/call",
             {"name": "kora_trigger", "arguments": arguments | {"unknown": {}}},
         )
+        lossy = await session.request(
+            "tools/call",
+            {
+                "name": "kora_trigger",
+                "arguments": {**parameter_arguments, "params": {"number": 1e25}},
+            },
+        )
         parameterized = await session.request(
             "tools/call",
             {
@@ -126,10 +205,16 @@ async def test_mcp_trigger(
     refused = cast("JsonObject", unknown["result"])
     content = cast("JsonObject", accepted["structuredContent"])
     parameter_result = cast("JsonObject", parameterized["result"])
+    assert child(lossy, "result")["isError"] is True
+    assert "structuredContent" not in child(lossy, "result")
     assert parameter_result.get("isError") is not True
     rows = await start_rows(database)
     assert any(
-        row["params"] == b'{"number":-0.0,"text":"private-params\\u0000"}'
+        row["params"]
+        == (
+            b'{"number":-0.0,"text":"private-params\\u0000",'
+            b'"values":[9007199254740993,9007199254740992.0,0.1,1.0,1.5]}'
+        )
         for row in rows["run_inputs"]
     )
     assert b"private-params" not in stderr

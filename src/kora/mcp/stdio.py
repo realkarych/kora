@@ -1,9 +1,13 @@
 import asyncio
-from collections.abc import Callable
+import json
+import os
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import cast
 
-from anyio import CapacityLimiter, to_thread
+from anyio import AsyncFile, CapacityLimiter, to_thread
 from anyio.lowlevel import checkpoint_if_cancelled
 from mcp import MCPError, types
 from mcp.server import Server, ServerRequestContext
@@ -24,8 +28,9 @@ from kora.client.errors import (
 from kora.client.settings import ClientSettings
 from kora.dsl import CompiledGraph, CompileFindings, CompileIncomplete, compile_graph
 from kora.ir.diagnostic_collection import DiagnosticCollectionError
-from kora.ir.json import JsonObject
-from kora.mcp.operating import OperatingTools
+from kora.ir.json import JsonObject, JsonValue
+from kora.ir.vcs_ref_json import parameter_float
+from kora.mcp.operating import SCHEDULE_TOOL, TRIGGER_TOOL, OperatingTools
 from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_error
 from kora.models.launchable_graphs import SetDefaultCommand
 from kora.observability import ProcessDiagnostics
@@ -234,6 +239,61 @@ SERVER_NAMES: dict[str, str] = {
 }
 
 
+_parameter_numbers_valid = ContextVar("parameter_numbers_valid", default=False)
+
+
+class _OperatingInput(AsyncFile[str]):
+    async def readline(self) -> str:
+        line = await super().readline()
+        valid = True
+
+        def check_number(token: str) -> None:
+            nonlocal valid
+            if valid:
+                try:
+                    parameter_float(token)
+                except ValueError:
+                    valid = False
+
+        try:
+            request: JsonValue = json.loads(
+                line, parse_float=check_number, parse_constant=check_number
+            )
+        except (ValueError, RecursionError):
+            _parameter_numbers_valid.set(False)
+            return line
+        _parameter_numbers_valid.set(valid)
+        if (
+            not valid
+            and isinstance(request, dict)
+            and request.get("method") == "tools/call"
+        ):
+            params = request.get("params")
+            if isinstance(params, dict) and params.get("name") in (
+                TRIGGER_TOOL,
+                SCHEDULE_TOOL,
+            ):
+                params.pop("arguments", None)
+                return json.dumps(request)
+        return line
+
+
+@contextmanager
+def _server_input(server_name: str) -> Generator[AsyncFile[str] | None]:
+    if server_name == "authoring":
+        yield None
+        return
+    with (
+        os.fdopen(os.dup(0), "r", encoding="utf-8", errors="replace") as wire,
+        open(os.devnull, "rb") as empty,
+    ):
+        os.dup2(empty.fileno(), 0)
+        try:
+            yield _OperatingInput(wire)
+        finally:
+            os.dup2(wire.fileno(), 0)
+
+
 async def serve_stdio(
     server_name: str, settings: ClientSettings, diagnostics: ProcessDiagnostics
 ) -> None:
@@ -242,12 +302,25 @@ async def serve_stdio(
             server = create_authoring_server(client, diagnostics)
         else:
             tools = OperatingTools(client, diagnostics)
+
+            async def call_tool(
+                context: ServerRequestContext[object],
+                params: types.CallToolRequestParams,
+            ) -> types.CallToolResult:
+                if (
+                    params.name in (TRIGGER_TOOL, SCHEDULE_TOOL)
+                    and not _parameter_numbers_valid.get()
+                ):
+                    return usage_error("Invalid numeric parameter.")
+                return await tools.call_tool(context, params)
+
             server = Server(
                 SERVER_NAMES[server_name],
                 on_list_tools=tools.list_tools,
-                on_call_tool=tools.call_tool,
+                on_call_tool=call_tool,
             )
-        async with stdio_server() as (read_stream, write_stream):
-            await server.run(
-                read_stream, write_stream, server.create_initialization_options()
-            )
+        with _server_input(server_name) as stdin:
+            async with stdio_server(stdin=stdin) as (read_stream, write_stream):
+                await server.run(
+                    read_stream, write_stream, server.create_initialization_options()
+                )

@@ -57,6 +57,7 @@ from kora.engine.start_records import (
 )
 from kora.engine.team_execution import TeamExecution
 from kora.ir.deployment_checks import DeploymentSelection
+from kora.ir.vcs_ref_json import parameter_float
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.graphs import GRAPH_VERSION_PREFIX
 from kora.models.runs import RUN_PREFIX, AcceptedRun, SkippedRun, TriggerRequest
@@ -216,7 +217,9 @@ async def _trigger(
         return request_rejection(key, request_id=request_id)
     if body is None:
         try:
-            body = await read_json_body(request, TriggerRequest, MAX_REQUEST_BYTES)
+            body = await read_json_body(
+                request, TriggerRequest, MAX_REQUEST_BYTES, parse_float=parameter_float
+            )
         except BodyRejected as rejected:
             return request_rejection(rejected.reason, request_id=request_id)
 

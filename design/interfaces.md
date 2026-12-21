@@ -201,6 +201,10 @@ A request key identifies a delivery. A target key identifies the thing being wor
 
 Before starting work or returning a receipt, check the caller or configured trigger against the namespace and graph permissions. Resolve the [execution account](trust.md#graph-service-accounts) from the graph. Bind each request key to its inputs, selected graph version and run. Reject conflicting uses of the same key.
 
+For manual starts, weekly schedules and signed webhooks, send large whole numbers as JSON integers. For example, `9007199254740993` stays exact. A number with a decimal point or exponent uses a finite double. If it converts to a whole number, both the double and its saved JSON spelling must preserve the original value. This rejects `9007199254740993.0`, fractions that round to an integer and nonzero numbers that underflow to zero. Exact values such as `1.0` and `-0.0` retain their floating-point representation. Floating-point tokens are limited to 1,024 characters.
+
+The API returns 422 (`API003`) for invalid numbers before saving a schedule or creating or replaying a receipt. The CLI and operating MCP server reject these inputs locally. Correct the input and retry with the same unused key or delivery ID.
+
 A new start [rechecks the prepared version](../tests/engine/test_start_acceptance.py) under the writer locks. An unpinned start must still select the same default. The version must still belong to the graph, be active and match the execution contract digest used for preparation. PostgreSQL holds a shared row lock through commit. SQLite serializes writers. A matching authorized receipt is replayed before these checks, even if the version has since been retired.
 
 Apply overlap and backlog limits to interactive submissions, schedules and webhooks. Each target has its own run.

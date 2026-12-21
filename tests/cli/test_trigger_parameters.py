@@ -4,12 +4,14 @@ from typing import cast
 import pytest
 
 from kora.cli.parameters import trigger_parameters
+from tests.cli.process import kora
 
 
 def test_trigger_parameter_grammar_preserves_original_values() -> None:
     arguments = (
         'literal.key={"text":"a=b\\u0000é","values":[1,1.0,-0.0,true,null]}',
         "integer=9007199254740993",
+        "numbers=[0.1,1.5,9007199254740992.0,9.007199254740994e15]",
     )
 
     result = trigger_parameters(arguments)
@@ -22,6 +24,11 @@ def test_trigger_parameter_grammar_preserves_original_values() -> None:
     assert math.copysign(1, cast(float, values[2])) == -1
     assert values[3:] == [True, None]
     assert result["integer"] == 9_007_199_254_740_993
+    assert type(result["integer"]) is int
+    numbers = result["numbers"]
+    assert numbers == [0.1, 1.5, 9_007_199_254_740_992.0, 9_007_199_254_740_994.0]
+    assert isinstance(numbers, list)
+    assert all(type(n) is float for n in numbers)
 
 
 @pytest.mark.parametrize(
@@ -34,6 +41,13 @@ def test_trigger_parameter_grammar_preserves_original_values() -> None:
         ('x={"a":1,"a":2}',),
         ("x=NaN",),
         ("x=1e999",),
+        ("x=9007199254740993.0",),
+        ("x=-9007199254740993.0",),
+        ("x=9007199254740992.5",),
+        ('x={"counts":[9.007199254740993e15]}',),
+        ("x=1e25",),
+        ("x=1.0000000000000001",),
+        ("x=1e-400",),
         ("x=9223372036854775808",),
         ('x="\\ud800"',),
         ("x=" + "[" * 33 + "0" + "]" * 33,),
@@ -44,3 +58,45 @@ def test_trigger_parameter_grammar_refuses_before_transport(
 ) -> None:
     with pytest.raises((ValueError, RecursionError)):
         trigger_parameters(arguments)
+
+
+def test_float_token_limit_and_extreme_exponents_preserve_exact_zero() -> None:
+    maximum = "1." + "0" * 1022
+    exponent = "9" * 1000
+
+    parsed = trigger_parameters(("count=" + maximum, "zero=-0e+" + exponent))
+    with pytest.raises(ValueError, match="too long"):
+        trigger_parameters(("count=" + maximum + "0",))
+    with pytest.raises(ValueError, match="underflows"):
+        trigger_parameters(("tiny=1e-" + exponent,))
+
+    assert parsed["count"] == 1.0
+    assert type(parsed["count"]) is float
+    assert math.copysign(1, cast(float, parsed["zero"])) == -1
+
+
+@pytest.mark.asyncio
+async def test_lossy_trigger_and_schedule_arguments_fail_before_client_setup() -> None:
+    common = ["--namespace", "default", "--json", "--param", "x=9007199254740993.0"]
+    schedule = [
+        "schedule",
+        "set",
+        "report",
+        "--graph-version",
+        "gv_" + "0" * 26,
+        "--day",
+        "fri",
+        "--time",
+        "09:00",
+        "--timezone",
+        "UTC",
+    ]
+
+    trigger = await kora(["trigger", "report", *common], {})
+    scheduled = await kora([*schedule, *common], {})
+
+    assert (trigger.code, trigger.stdout) == (2, b"")
+    assert (scheduled.code, scheduled.stdout) == (2, b"")
+    assert b"invalid trigger arguments" in trigger.stderr
+    assert b"invalid schedule arguments" in scheduled.stderr
+    assert b"9007199254740993" not in trigger.stderr + scheduled.stderr

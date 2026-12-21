@@ -27,6 +27,7 @@ from kora.engine.start_records import (
     prepare_manual_start_request,
 )
 from kora.engine.webhook_start import WebhookStart, webhook_key
+from kora.ir.vcs_ref_json import parameter_float
 from kora.models.errors import ApiErrorEnvelope
 from kora.models.webhooks import WebhookTarget
 from kora.observability import ProcessDiagnostics
@@ -37,7 +38,9 @@ from kora.protocols.time import Clock
 def start_request(spec: WebhookSpec, payload: bytes) -> PreparedManualStartRequest:
     try:
         return prepare_manual_start_request(
-            spec.namespace_id, spec.graph_id, decode_json_body(payload)
+            spec.namespace_id,
+            spec.graph_id,
+            decode_json_body(payload, parse_float=parameter_float),
         )
     except StartRecordRejected:
         raise BodyRejected(RequestRejection.PARAMETERS) from None
