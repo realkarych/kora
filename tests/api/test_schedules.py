@@ -50,6 +50,48 @@ def schedule(version: str) -> JsonObject:
 
 
 @pytest.mark.asyncio
+async def test_lossy_parameters_cannot_create_or_replace_weekly_inputs(
+    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+) -> None:
+    await seed_case(database, "default")
+    clock = AuthorityClock(DUE - timedelta(minutes=1))
+    services = deployment_services(database, preparer, HARNESS)
+    app = create_application(
+        StaticTokenAuthenticator({}, database),
+        api_capture.diagnostics,
+        clock,
+        RequestIds(),
+        services,
+    )
+    async with KoraClient("http://127.0.0.1", CREDENTIAL, asgi_app=app) as client:
+        version = await publish(client)
+    headers = authorization(CREDENTIAL)
+    settings = schedule(version)
+    settings["params"] = {"name": PRIVATE, "count": 9007199254740993}
+    lossy = json.dumps(settings).replace("9007199254740993", "9007199254740992.5")
+
+    async with client_for(app) as http:
+        refused = await http.put(SET, headers=headers, content=lossy)
+        empty = await http.get(PATH, headers=headers)
+        accepted = await http.put(SET, headers=headers, json=settings)
+        replacement = await http.put(SET, headers=headers, content=lossy)
+        clock.moment = DUE
+        fired = await WeeklyRunner(services, clock).tick()
+        rows = await start_rows(database)
+
+    for response in (refused, replacement):
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "API003"
+    assert empty.json() == {"items": []}
+    assert accepted.status_code == 200
+    assert fired
+    [inputs] = rows["run_inputs"]
+    assert (
+        inputs["params"] == b'{"count":9007199254740993,"name":"private-weekly-input"}'
+    )
+
+
+@pytest.mark.asyncio
 async def test_schedule_pins_input_and_version_and_restarts_once(
     database: Database, preparer: DeploymentPreparer, api_capture: Capture
 ) -> None:

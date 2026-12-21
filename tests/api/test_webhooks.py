@@ -145,6 +145,39 @@ async def hooks(
 
 
 @pytest.mark.asyncio
+async def test_signed_lossy_float_does_not_consume_or_replay_delivery(
+    hooks: Hooks,
+) -> None:
+    lossy = b'{"name":"report","items":[9.007199254740993e15]}'
+    exact = b'{"name":"report","items":[9007199254740992.0]}'
+    async with hooks.open() as http:
+        await hooks.configure(http)
+        invalid = signed(hooks.clock, lossy)
+        corrected = signed(hooks.clock, exact)
+
+        unsigned = await http.post(HOOK, content=lossy, headers=corrected)
+        refused = await http.post(HOOK, content=lossy, headers=invalid)
+        before = await start_rows(hooks.database)
+        first = await http.post(HOOK, content=exact, headers=corrected)
+        collision = await http.post(HOOK, content=lossy, headers=invalid)
+        replay = await http.post(HOOK, content=exact, headers=corrected)
+        rows = await start_rows(hooks.database)
+
+    assert unsigned.status_code == 401
+    assert not any(before.values())
+    for response in (refused, collision):
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "API003"
+    assert (first.status_code, replay.status_code) == (201, 200)
+    assert replay.json() == first.json()
+    assert len(rows["run"]) == len(rows["receipt"]) == 1
+    assert (
+        rows["run_inputs"][0]["params"]
+        == b'{"items":[9007199254740992.0],"name":"report"}'
+    )
+
+
+@pytest.mark.asyncio
 async def test_delivery_tracks_default_and_preserves_receipts_across_restart(
     hooks: Hooks,
 ) -> None:

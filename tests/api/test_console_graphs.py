@@ -203,6 +203,13 @@ async def test_only_a_current_session_can_submit_a_pinned_request(
         public_start = await browser.post(
             START.removeprefix("/console"), json=body, headers=headers
         )
+        lossy = await browser.post(
+            START,
+            content=json.dumps(body).replace(
+                '"name":', '"count": 9007199254740993.0, "name":'
+            ),
+            headers=headers | {"content-type": "application/json"},
+        )
         invalid_requests = [
             await browser.post(START + "?key=x", json=body, headers=headers),
             await browser.post(START, json={"params": PARAMS}, headers=headers),
@@ -232,6 +239,8 @@ async def test_only_a_current_session_can_submit_a_pinned_request(
         anonymous.status_code == public.status_code == public_start.status_code == 401
     )
     assert all(r.status_code == 403 for r in (*refused, wrong_site, mixed))
+    assert lossy.status_code == 422
+    assert lossy.json()["error"]["code"] == "API003"
     assert all(r.status_code == 422 for r in invalid_requests)
     assert expired.status_code == logout.status_code == 401
     assert not any(rows.values())
