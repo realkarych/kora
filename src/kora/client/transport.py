@@ -143,7 +143,12 @@ from kora.protocols.history import (
     GrantHistoryPage,
     GrantHistorySnapshot,
 )
-from kora.protocols.inbox import BoundApprovalFilter, BoundInboxAnswer, InboxAnswer
+from kora.protocols.inbox import (
+    BoundApprovalFilter,
+    BoundApprovalItem,
+    BoundInboxAnswer,
+    InboxAnswer,
+)
 from kora.protocols.worker_claim_wire import MAX_CLAIM_BYTES
 from kora.protocols.worker_heartbeats import (
     HeartbeatResponse,
@@ -387,6 +392,11 @@ class SavedArtifactDetail:
 class ListedArtifactLineage:
     response: LineagePage
     document: JsonObject
+
+
+def _check_bound_target(item: BoundApprovalItem) -> None:
+    if item.target_ref is not None and item.target_ref.commit != item.bound_commit_sha:
+        raise ValueError("The target does not match the reviewed commit.")
 
 
 def validate_run_target(namespace: str, run_id: str) -> None:
@@ -779,12 +789,28 @@ class KoraClient:
             ):
                 raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
             query.append(("status", status))
+
+        def decode(value: JsonObject) -> BoundInboxPageResult:
+            page = BoundInboxPage.model_validate(value)
+            selected = "pending" if status is None else status
+            previous = cursor
+            for item in page.items:
+                _check_bound_target(item)
+                if (selected != "all" and item.status != selected) or (
+                    previous is not None and item.id <= previous
+                ):
+                    raise ValueError("The approval page does not match the query.")
+                previous = item.id
+            if page.next_cursor is not None and (
+                not page.items or page.next_cursor != previous
+            ):
+                raise ValueError("Invalid approval page boundary.")
+            return BoundInboxPageResult(page, value)
+
         return await self._request_json(
             "GET",
             BOUND_INBOX_PATH.format(ns=namespace),
-            lambda value: BoundInboxPageResult(
-                BoundInboxPage.model_validate(value), value
-            ),
+            decode,
             response_limit=2 * 1024 * 1024,
             query=tuple(query),
         )
@@ -799,7 +825,17 @@ class KoraClient:
 
         def decode(value: JsonObject) -> BoundInboxReviewResult:
             review = BoundInboxReview.model_validate(value)
-            if review.item.id != item or review.item.revision() != review.revision:
+            _check_bound_target(review.item)
+            digest = (
+                None
+                if review.cost is None
+                else sha256(review.cost.model_dump_json().encode()).hexdigest()
+            )
+            if (
+                review.item.id != item
+                or review.item.revision() != review.revision
+                or review.item.cost_digest != digest
+            ):
                 raise ValueError("mismatched bound review")
             return BoundInboxReviewResult(review, value)
 
@@ -823,6 +859,7 @@ class KoraClient:
             if (
                 receipt.id != item
                 or receipt.decision != answer.decision
+                or receipt.observed_head_sha not in (None, receipt.bound_commit_sha)
                 or (receipt.status == "approved") != (answer.decision == "approve")
                 or (receipt.node_status == "succeeded")
                 != (answer.decision == "approve")
