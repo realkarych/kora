@@ -280,6 +280,11 @@ async def test_follow_refused_before_client_setup() -> None:
     assert b"--follow is not supported" in human.stderr
     assert b"kora events <run_id>" in human.stderr
     assert json.loads(machine.stdout)["error"]["code"] == "API003"
+    assert json.loads(machine.stdout)["error"]["details"] == {
+        "field_path": "follow",
+        "rule": "unsupported_option",
+        "expected": "omit follow",
+    }
     assert human.stdout == machine.stderr == b""
 
 

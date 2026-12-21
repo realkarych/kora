@@ -195,6 +195,11 @@ def events_command(
             "--follow is not supported yet. Poll with kora events <run_id>.",
             as_json,
             exit_code=1,
+            details={
+                "field_path": "follow",
+                "rule": "unsupported_option",
+                "expected": "omit follow",
+            },
         )
 
     async def call() -> ListedRunEvents:

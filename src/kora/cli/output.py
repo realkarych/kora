@@ -53,7 +53,13 @@ def api_message(error: ApiError, hints: Mapping[str, str] | None) -> str:
     return "\n".join(lines)
 
 
-def invalid_argument(message: str, as_json: bool, *, exit_code: int = 2) -> NoReturn:
+def invalid_argument(
+    message: str,
+    as_json: bool,
+    *,
+    exit_code: int = 2,
+    details: dict[str, str] | None = None,
+) -> NoReturn:
     if as_json:
         error: dict[str, object] = {
             "origin": "client",
@@ -61,7 +67,7 @@ def invalid_argument(message: str, as_json: bool, *, exit_code: int = 2) -> NoRe
             "message": message,
             "location": None,
             "retryable": False,
-            "details": {},
+            "details": details or {},
             "request_id": None,
         }
         typer.echo(json.dumps({"error": error}))
