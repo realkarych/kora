@@ -1,0 +1,63 @@
+import { useState } from 'react'
+import { readActions, type Action } from './api/actionStatus'
+import type { RunScope } from './api/artifacts'
+import { HistoryTime } from './EventInspector'
+import { RunPanel } from './RunArtifacts'
+
+const labels = {
+  pending_dispatch: 'Pending dispatch',
+  created: 'Created',
+  observed: 'Observed',
+  refused: 'Refused',
+  unknown: 'Unknown outcome',
+  reconciled: 'Reconciled',
+}
+
+function Draft({ item }: { item: Action }) {
+  return <li>
+    <h3><code>{item.step}</code></h3>
+    <strong className="draft-state" data-outcome={item.status}>
+      <span aria-hidden="true">{item.confirmed_draft ? '✓' : item.status === 'refused' ? '×'
+        : item.status === 'unknown' ? '◇' : '–'}</span> {labels[item.status]}
+    </strong>
+    <p>{item.confirmed_draft ? 'Draft confirmed at observation.' : 'No confirmed draft.'}</p>
+    {item.url ? <a href={item.url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
+      Open draft PR #{item.number} on GitHub</a> : <p>No verified PR link available.</p>}
+    <dl>
+      <dt>Recorded</dt><dd><HistoryTime timestamp={item.observed_at} /></dd>
+      {item.reason && <><dt>Reason</dt><dd><code>{item.reason}</code></dd></>}
+      {item.error_class && <><dt>Error</dt><dd><code>{item.error_class}</code></dd></>}
+      {item.external_id && <><dt>Repository ID</dt><dd><code>{item.external_id}</code></dd></>}
+      {item.number && <><dt>PR number</dt><dd>{item.number}</dd></>}
+      <dt>Approved commit</dt><dd><code>{item.bound_commit_sha}</code></dd>
+      <dt>Observed head</dt><dd><code>{item.observed_head_sha ?? 'Not recorded'}</code></dd>
+      <dt>Approval</dt><dd><code>{item.approval_id}</code></dd>
+      <dt>Node</dt><dd><code>{item.node_instance_id}</code></dd>
+    </dl>
+  </li>
+}
+
+export default function ActionStatus(scope: RunScope) {
+  const [cursors, setCursors] = useState<string[]>([])
+  const initial = readActions(scope, { limit: 100, cursors: [] })
+  return <RunPanel scope={scope} label="Show external actions" title="Draft pull requests"
+    initial={initial} reset={() => { setCursors([]) }}>
+    {(page, load) => <>
+      <code>{scope.run}</code>
+      <p className="inspection-caption">Recorded actions as of <HistoryTime timestamp={page.observed_at} />. This view does not contact GitHub.</p>
+      <div className="inspection-controls">
+        <button type="button" onClick={() => { setCursors([]); load(initial) }}>
+          {cursors.length ? 'First page' : 'Refresh actions'}</button>
+        {page.next_cursor && <button type="button" onClick={() => {
+          if (!page.next_cursor) return
+          const next = [...cursors, page.next_cursor]
+          setCursors(next)
+          load(readActions(scope, { limit: 100, cursors: next }, page.items.at(-1)?.approval_id))
+        }}>Next page</button>}
+      </div>
+      {page.items.length ? <ul className="draft-list" role="list">
+        {page.items.map(item => <Draft key={item.approval_id} item={item} />)}
+      </ul> : <p role="status">No draft PR actions recorded on this page.</p>}
+    </>}
+  </RunPanel>
+}

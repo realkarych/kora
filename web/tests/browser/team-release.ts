@@ -115,6 +115,45 @@ async function launch(page: Page, origin: string, version: string, params: Recor
   return run
 }
 
+async function inspectArtifact(page: Page, origin: string, run: string, redacted: boolean) {
+  stage = 'artifact-list'
+  const dialog = page.getByRole('dialog')
+  const base = origin + '/console/api/v1/namespaces/default/'
+  const [list] = await Promise.all([
+    page.waitForResponse(base + 'runs/' + run + '/artifacts?limit=100'),
+    page.getByRole('button', { name: 'Show run artifacts' }).press('Enter'),
+  ])
+  const row = dialog.getByRole('button', { name: /summary · StructuredOutput/u })
+  const id = text(await row.locator('code').first().textContent())
+
+  assert.equal(list.status(), 200)
+  assert.equal(await list.request().headerValue('authorization'), null)
+  assert.match(id, /^art_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u)
+  stage = 'artifact-detail'
+  const [response] = await Promise.all([
+    page.waitForResponse(base + 'artifacts/' + id),
+    row.press('Enter'),
+  ])
+  const detail = record(await response.json())
+  const message = redacted ? 'Preview redacted. Transcript access is required.' : 'No preview was recorded.'
+  await dialog.getByText(message, { exact: true }).waitFor()
+
+  assert.equal(response.status(), 200)
+  assert.equal(await response.request().headerValue('authorization'), null)
+  assert.equal(detail.id, id)
+  assert.equal(detail.run_id, run)
+  assert.equal(detail.status, 'published')
+  assert.equal(detail.preview_redacted, redacted)
+  assert.equal(detail.preview_source, null)
+  assert.equal(detail.preview, null)
+  assert.equal(await dialog.locator('pre[aria-label="JSON preview"]').count(), 0)
+  assert.deepEqual(await dialog.locator('dl').first().locator('code').allTextContents(),
+    [detail.contract_digest, detail.digest, detail.payload_digest])
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'detached' })
+  return text(detail.digest)
+}
+
 async function inspect(page: Page, origin: string, data: Record<string, unknown>) {
   const version = text(data.selected)
   if (data.run !== null) await openVersion(page, 1, text(data.restored))
@@ -129,6 +168,7 @@ async function inspect(page: Page, origin: string, data: Record<string, unknown>
   assert.equal(response.status(), 200)
   assert.equal(await response.request().headerValue('authorization'), null)
   const result = record(await response.json())
+  const digest = createHash('sha256').update(await response.body()).digest('hex')
 
   stage = 'output'
   assert.equal(result.run_id, run)
@@ -140,7 +180,25 @@ async function inspect(page: Page, origin: string, data: Record<string, unknown>
   await page.getByText('Run identifiers', { exact: true }).press('Enter')
   await page.getByText(version, { exact: true }).waitFor()
   await page.getByText(text(result.attempt_id), { exact: true }).waitFor()
-  send('result', { run, digest: createHash('sha256').update(await response.body()).digest('hex') })
+  const artifact = await inspectArtifact(page, origin, run, false)
+  stage = 'external-actions'
+  await page.getByRole('button', { name: 'Show external actions' }).press('Enter')
+  await page.getByText('No draft PR actions recorded on this page.').waitFor()
+  await page.keyboard.press('Escape')
+  if (data.run !== null) {
+    stage = 'reopened-draft'
+    await page.goto(origin + '/console/runs/default/' + text(data.draft_run))
+    await page.getByRole('button', { name: 'Show external actions' }).press('Enter')
+    const dialog = page.getByRole('dialog')
+    const link = dialog.getByRole('link', { name: 'Open draft PR #42 on GitHub' })
+
+    assert.equal(await link.getAttribute('href'), 'https://github.com/acme/repo/pull/42')
+    assert.equal(await link.getAttribute('rel'), 'noopener noreferrer')
+    assert.match(await dialog.innerText(), /Created/u)
+    assert.deepEqual(await dialog.getByText('a'.repeat(40), { exact: true }).allTextContents(), ['a'.repeat(40), 'a'.repeat(40)])
+    await page.keyboard.press('Escape')
+  }
+  send('result', { run, artifact, digest })
 }
 
 async function checkDenied(page: Page, origin: string, run: string) {
@@ -170,7 +228,8 @@ async function checkDenied(page: Page, origin: string, run: string) {
     },
   })
   assert.equal(requests, 1)
-  send('denied')
+  const artifact = await inspectArtifact(page, origin, run, true)
+  send('denied', { artifact })
 }
 
 async function visit(browser: Browser, origin: string, action: (page: Page) => Promise<void>) {

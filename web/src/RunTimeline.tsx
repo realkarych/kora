@@ -3,6 +3,10 @@ import { flushSync } from 'react-dom'
 import type { ListRunEventsResponse, RunEvent } from './api/generated/run-events'
 import EventInspector, { Actor, AttemptHistory, EventKind, HistoryTime } from './EventInspector'
 import RunCost from './RunCost'
+import RunArtifacts from './RunArtifacts'
+import RunCancellation from './RunCancellation'
+import ActionStatus from './ActionStatus'
+import './artifacts.css'
 import RunDestination from './RunDestination'
 import RunSummary, { type ResultAccess } from './RunSummary'
 import type { RunNavigation, Selection } from './runNavigation'
@@ -281,6 +285,10 @@ export default function RunTimeline({
       return visit(target, offset)
     }} />
 
+  const scope = { namespace, run, marker, expire }
+  const inspectable = view.kind === 'ready' && !stale && !suspended && !origin
+    && access !== 'checking' && access !== 'unavailable'
+  const artifacts = inspectable && document.querySelector('meta[name="kora-artifacts"]')?.getAttribute('content') === 'enabled'
   const cost = view.kind === 'ready' && !stale && !suspended && !origin && <RunCost
     key={selection?.attempt}
     target={selection?.attempt ? { attempt: selection.attempt, node: selection.node } : undefined}
@@ -312,6 +320,11 @@ export default function RunTimeline({
       access={busy || interrupted ? 'refreshing' : access} marker={marker} expire={expire}
       inspecting={!inspectingStep && (!!source || !!origin)} />}
     {!source && cost}
+    {!source && inspectable && <div className="run-inspections" role="group" aria-label="Run inspection">
+      {artifacts && <RunArtifacts {...scope} />}
+      <ActionStatus {...scope} />
+      <RunCancellation {...scope} />
+    </div>}
     <div className={initial ? 'timeline-loading' : !page ? 'history-failure' : undefined}>
       {!initial && <div className={page ? 'timeline-observed' : undefined}>
         <h2 ref={heading} tabIndex={-1}>Events</h2>
@@ -342,6 +355,8 @@ export default function RunTimeline({
       </div>
       {!suspended && source && selection && <EventInspector key={source.id} source={source} events={page.items}
         stepId={selection.stepId} freshness={freshness()} cost={cost}
+        artifacts={artifacts && selection.attempt && <RunArtifacts key={selection.attempt}
+          {...scope} attempt={selection.attempt} node={selection.node} />}
         attempt={selection.attempt} busy={busy} close={close} follow={startFollowing}
         choose={attempt => { select({ ...selection, attempt }) }}>
         {destination}

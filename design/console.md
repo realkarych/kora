@@ -62,6 +62,26 @@ Choose **Show cost by attempt** on the run page, including for a failed run. The
 
 A cancellation cause records a cancellation request. An unsettled attempt can still need cleanup, even on a cancelled run. Neither the run event nor the cost report certifies physical resource release. A missing report, an interrupted read and a denied read have separate recovery messages. Inbox and cost errors show validated codes and safe request IDs when available. An unreadable error body cannot override a 401 or 403. Losing run access clears run history, while a refusal limited to Inbox leaves permitted history visible.
 
+### Tracing published artifacts
+
+On a run, choose **Show run artifacts**. In the attempt inspector, **Show attempt artifacts** filters the same [published metadata](interfaces.md#inspect-artifacts-and-lineage) by attempt ID and by node instance when known. Even an empty filtered page can have a next page. The server advertises these readers with the `kora-artifacts` marker. Each read checks current access independently of the saved result.
+
+Open an output to compare the contract, artifact and payload SHA-256 digests. Check its producer, validation result and digest selection. A redacted preview requires transcript access. An absent preview has no source. A truncated preview omits the content. A complete inline or derived preview can contain the literal JSON value `null`. The keyboard-scrollable JSON regions display inert text, escape directional controls and preserve numeric precision. The inspector offers no raw download.
+
+Choose **Upstream** to find the inputs consumed by this version or **Downstream** to find outputs that consumed it. Follow a related artifact to its own producer, which can belong to another run in this namespace. **Back** rereads the previous selection and restores focus and scroll position when the row remains. The inspector remembers up to 16 steps. Escape closes the artifact view and returns to its opener.
+
+### Checking draft pull requests
+
+Choose **Show external actions** to read [recorded outcomes](interfaces.md#inspect-external-actions), including after a restart. Pending dispatch means an approved request has no recorded outcome yet. An unknown outcome leaves creation uncertain. A refusal includes its reason. Created, observed and reconciled drafts show the approved commit and matching observed head. Reconciliation confirms a previously uncertain outcome. Only a verified GitHub link matching the PR number is available to open. Refreshing reads Kora's records without contacting GitHub.
+
+### Cancelling a run
+
+Choose **Preview cancellation** to review the whole run, including when reading an earlier event page. Check the exact number of unfinished nodes, new stop requests and outstanding attempts. The last count includes attempts already stopping. Review up to 50 affected IDs per page. **Confirm run cancellation** submits the displayed revision. A changed revision requires a new preview. If delivery is uncertain, check a fresh preview before acting again.
+
+A cancellation request stops new work and closes waits. Completed work and published artifacts remain. **Cancellation requested** means attempts still need cleanup. Refresh the preview to check for zero outstanding attempts, then reload the timeline for the latest events. A refusal can reflect missing operator rights and leaves the signed-in session available.
+
+The [run inspectors](../web/src/RunArtifacts.tsx) fetch only when opened. Rechecking access, leaving the run or signing out closes them and aborts pending requests. Reopen to check the latest state. The server checks the session and CSRF token when applying cancellation.
+
 ## Navigation and actions
 
 | View | Primary question | Content and next action |

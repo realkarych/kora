@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { join } from 'node:path'
 import type { Page, Request, Route } from 'playwright'
+import { runArtifactChecks } from './run-artifacts.ts'
 import { runCostChecks } from './run-cost.ts'
 import { webRoot } from './build.ts'
 import { checkCleanup, Ownership } from './ownership.ts'
@@ -105,6 +106,7 @@ export async function runResultChecks(directory: string) {
   let respond = (route: Route) => route.fulfill({ json: saved })
   try {
     const browser = await owner.startBrowser()
+    await runArtifactChecks(browser, directory)
     const context = await contextFor(browser, origin, diagnostics)
     const page = await context.newPage()
     const failed: Request[] = []

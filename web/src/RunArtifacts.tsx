@@ -1,0 +1,232 @@
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  readArtifact, readArtifacts, readLineage, type Artifact, type Detail, type Direction, type Edge,
+  type Inspection, type InspectionFailure, type Page, type Position, type Producer, type RunScope, type Task,
+} from './api/artifacts'
+import { csrfToken } from './api/currentSession'
+import { HistoryTime } from './EventInspector'
+import ArtifactDetail, { ArtifactName } from './ArtifactDetail'
+import { localMessages } from './historyFailure'
+
+type ReturnPoint = { id: string; scroll: number }
+type Load<T> = (task: Task<T>, restore?: ReturnPoint) => void
+type PanelProps<T> = {
+  scope: RunScope
+  label: string
+  title: string
+  initial: Task<T>
+  smaller?: (load: Load<T>) => void
+  reset?: () => void
+  back?: (load: Load<T>) => void
+  applying?: boolean
+  children: (value: T, load: Load<T>) => ReactNode
+}
+
+function message({ status, code }: InspectionFailure, applying?: boolean) {
+  if (status === 403) return 'Access denied. Check your namespace permissions.'
+  if (status === 409 && applying !== undefined) return 'The run changed or can no longer be cancelled. Preview again.'
+  if (applying) return 'Cancellation could not be confirmed. Preview again to check the run before making another request.'
+  if (status === 404) return 'Unavailable. The requested record may be missing or unpublished.'
+  if (status === 422) return 'Invalid page or selection. Start again from the first page.'
+  if (status === 409) return 'The read exceeded a limit. Try fewer items or refresh later.'
+  if (code === 'CLT001' || code === 'CLT002' || code === 'CLT003' || code === 'CLT004') return localMessages[code]
+  return 'Could not read this record. Try again later.'
+}
+
+export function RunPanel<T>({ scope, label, title, initial, smaller, reset, back, applying, children }: PanelProps<T>) {
+  const [view, show] = useState<Inspection<T> | 'loading' | null>(null)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
+  const opener = useRef<HTMLButtonElement>(null)
+  const body = useRef<HTMLDivElement>(null)
+  const [request, setRequest] = useState<{ task: Task<T>; restore?: ReturnPoint } | null>(null)
+  const { marker, expire } = scope
+
+  useLayoutEffect(() => {
+    if (!request) return
+    if (marker !== csrfToken()) { expire(); return }
+    const controller = new AbortController()
+    void request.task(controller.signal).then(result => {
+      if (controller.signal.aborted) return
+      if (marker !== csrfToken() || (result.kind === 'failed' && result.status === 401)) {
+        expire()
+        return
+      }
+      show(result)
+    })
+    return () => { controller.abort() }
+  }, [request, marker, expire])
+
+  useLayoutEffect(() => {
+    const panel = dialog.current
+    if (!panel || !view) return
+    if (!panel.open) panel.showModal()
+    const point = view !== 'loading' && view.kind === 'ready' && request?.restore
+    const target = point && document.getElementById(point.id)
+    if (point && target && panel.contains(target) && body.current) {
+      body.current.scrollTop = point.scroll
+      target.focus({ preventScroll: true })
+    } else {
+      if (body.current) body.current.scrollTop = 0
+      if (document.activeElement !== panel.querySelector('.inspection-close')) heading.current?.focus({ preventScroll: true })
+    }
+  }, [request, view])
+
+  const load: Load<T> = (task, restore) => {
+    setRequest({ task, restore })
+    show('loading')
+  }
+  function start() {
+    reset?.()
+    load(initial)
+  }
+  function close() {
+    if (applying && view === 'loading') return
+    setRequest(null)
+    dialog.current?.close()
+    show(null)
+    reset?.()
+    opener.current?.focus({ preventScroll: true })
+  }
+  return <>
+    <button type="button" ref={opener} aria-haspopup="dialog" onClick={start}>{label}</button>
+    {view && <dialog ref={dialog} className="inspection" aria-labelledby="inspection-title"
+      onCancel={event => { event.preventDefault(); event.stopPropagation(); close() }}>
+      <div className="inspection-head">
+        <h2 tabIndex={-1} id="inspection-title" ref={heading}>{title}</h2>
+        <button type="button" className="inspection-close" aria-disabled={applying && view === 'loading'}
+          aria-label="Close inspection" onClick={close}>×</button>
+      </div>
+      <div className="inspection-body" ref={body}>
+        {back && <button type="button" className="inspection-back" onClick={() => { back(load) }}>← Back</button>}
+        {view === 'loading' ? <p role="status">{applying ? 'Requesting cancellation…' : 'Loading…'}</p>
+          : view.kind === 'failed' ? <>
+            <p role="alert"><code>{view.code}</code> {message(view, applying)}
+              {view.requestId && <> Request <code>{view.requestId}</code></>}
+              {view.errorRequestId && view.errorRequestId !== view.requestId && <> Error request <code>{view.errorRequestId}</code></>}
+            </p>
+            <div className="inspection-controls">
+              <button type="button" onClick={start}>{applying === undefined ? 'Retry from first page' : 'Preview again'}</button>
+              {view.status === 409 && smaller && <button type="button" onClick={() => { smaller(load) }}>Try 10 per page</button>}
+            </div>
+          </> : children(view.value, load)}
+      </div>
+    </dialog>}
+  </>
+}
+
+type List = { kind: 'list'; position: Position; after?: string }
+type Lineage = { kind: 'lineage'; producer: Producer; direction: Direction; position: Position; after?: Edge }
+type Selection = List | Lineage | { kind: 'detail'; producer: Producer }
+type Screen = { kind: 'list'; page: Page<Artifact> } | { kind: 'lineage'; page: Page<Edge> } | { kind: 'detail'; item: Detail }
+type Frame = ReturnPoint & { selection: Selection }
+const first: List = { kind: 'list', position: { limit: 100, cursors: [] } }
+
+function read(scope: RunScope, selection: Selection): Task<Screen> {
+  return async signal => {
+    if (selection.kind === 'detail') {
+      const detail = await readArtifact(scope, selection.producer)(signal)
+      return detail.kind === 'failed' ? detail : { kind: 'ready', value: { kind: 'detail', item: detail.value } }
+    }
+    if (selection.kind === 'list') {
+      const list = await readArtifacts(scope, selection.position, selection.after)(signal)
+      return list.kind === 'failed' ? list : { kind: 'ready', value: { kind: 'list', page: list.value } }
+    }
+    const edges = await readLineage(scope, selection.producer.id, selection.direction, selection.position, selection.after)(signal)
+    return edges.kind === 'failed' ? edges : { kind: 'ready', value: { kind: 'lineage', page: edges.value } }
+  }
+}
+
+function producer({ id, run_id, node_instance_id, attempt_id }: Producer): Producer {
+  return { id, run_id, node_instance_id, attempt_id }
+}
+
+function ArtifactRow({ item, edge, open }: { item: Artifact; edge?: Edge; open: (id: string) => void }) {
+  const id = edge ? 'peer-' + encodeURIComponent(edge.input_name) + '-' + item.id : item.id
+  return <li>
+    <button type="button" id={id} className="artifact-row" onClick={() => { open(id) }}>
+      {edge && <span><ArtifactName value={edge.relation} /> · Input <ArtifactName value={edge.input_name} /></span>}
+      <strong><ArtifactName value={item.output_name} /> <span>· <ArtifactName value={item.type_name} /></span></strong>
+      <code>{item.id}</code>
+      {edge && <code>{item.run_id}</code>}
+      <code>{item.node_instance_id}</code>
+      <code>{item.attempt_id ?? 'No attempt recorded'}</code>
+      <span>Published · {item.size} bytes · <ArtifactName value={item.payload_state} /></span>
+      <span aria-hidden="true">→</span>
+    </button>
+  </li>
+}
+
+type Props = RunScope & { attempt?: string; node?: string | null }
+
+export default function RunArtifacts(scope: Props) {
+  const [selection, select] = useState<Selection>(first)
+  const [path, setPath] = useState<Frame[]>([])
+  const latest = path.at(-1)
+  const title = selection.kind === 'detail' ? 'Artifact details' : selection.kind === 'lineage'
+    ? selection.direction === 'upstream' ? 'Upstream artifacts' : 'Downstream artifacts'
+    : scope.attempt ? 'Attempt artifacts' : 'Run artifacts'
+
+  function restart(limit: number, load: Load<Screen>) {
+    const position = { limit, cursors: [] }
+    const next: Selection = selection.kind === 'lineage'
+      ? { ...selection, after: undefined, position } : { kind: 'list', position }
+    select(next)
+    load(read(scope, next))
+  }
+
+  return <RunPanel scope={scope} title={title} label={scope.attempt ? 'Show attempt artifacts' : 'Show run artifacts'}
+    initial={read(scope, first)} reset={() => { select(first); setPath([]) }}
+    smaller={selection.kind !== 'detail' && selection.position.limit > 10 ? load => { restart(10, load) } : undefined}
+    back={latest && (load => {
+      setPath(path.slice(0, -1))
+      select(latest.selection)
+      load(read(scope, latest.selection), latest)
+    })}>
+    {(screen, load) => {
+      function go(next: Selection, id?: string) {
+        if (id) {
+          const scroll = document.getElementById(id)?.closest('.inspection-body')?.scrollTop ?? 0
+          setPath([...path.slice(-15), { id, scroll, selection }])
+        }
+        select(next)
+        load(read(scope, next))
+      }
+      if (screen.kind === 'detail') return <ArtifactDetail item={screen.item} follow={direction => {
+        go({ kind: 'lineage', producer: producer(screen.item), direction, position: first.position }, direction)
+      }} />
+      if (selection.kind === 'detail') return null
+      const { position } = selection
+      const cursor = screen.page.next_cursor
+      const rows = screen.kind === 'list' ? screen.page.items.filter(item => !scope.attempt
+        || (item.attempt_id === scope.attempt && (!scope.node || item.node_instance_id === scope.node)))
+        : screen.page.items
+      return <>
+        <code>{selection.kind === 'lineage' ? selection.producer.id : scope.attempt ?? scope.run}</code>
+        <div className="inspection-controls">
+          <label>Per page <select value={position.limit} onChange={event => { restart(Number(event.target.value), load) }}>
+            {[10, 25, 50, 100].map(limit => <option key={limit}>{limit}</option>)}
+          </select></label>
+          <button type="button" onClick={() => { restart(position.limit, load) }}>
+            {position.cursors.length ? 'First page' : 'Refresh'}</button>
+          {cursor && <button type="button" onClick={() => {
+            const position = { ...selection.position, cursors: [...selection.position.cursors, cursor] }
+            if (selection.kind === 'list' && screen.kind === 'list') {
+              go({ kind: 'list', position, after: screen.page.items.at(-1)?.id ?? selection.after })
+            } else if (selection.kind === 'lineage' && screen.kind === 'lineage') {
+              go({ ...selection, position, after: screen.page.items.at(-1) ?? selection.after })
+            }
+          }}>Next page</button>}
+        </div>
+        <p className="inspection-caption">Page {position.cursors.length + 1} · Observed <HistoryTime timestamp={screen.page.observed_at} /></p>
+        {rows.length ? <ul className="artifact-list" role="list">{rows.map(row => {
+          const edge = 'artifact' in row ? row : undefined
+          const item = 'artifact' in row ? row.artifact : row
+          return <ArtifactRow key={JSON.stringify([edge?.input_name, item.id])} item={item} edge={edge}
+            open={id => { go({ kind: 'detail', producer: producer(item) }, id) }} />
+        })}</ul> : <p role="status">{selection.kind === 'lineage' ? 'No related artifacts on this page.'
+          : scope.attempt ? 'No artifacts for this attempt on this page.' : 'No published artifacts on this page.'}</p>}
+      </>
+    }}
+  </RunPanel>
+}

@@ -16,14 +16,14 @@ import pytest
 import uvicorn
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from httpx import AsyncClient
-from sqlalchemy import select, update
+from sqlalchemy import insert, select, update
 
 from kora.api import console_assets
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.team_routes import TokenReceipt
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
-from kora.db.tables import graph
+from kora.db.tables import approval_request, graph, wait
 from kora.db.team_authentication import TeamDirectory
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject, parse_json_object
@@ -37,10 +37,12 @@ from kora.standalone.team_service import TeamService
 from kora.standalone.team_worker import CancelledTurn, TeamTurn, TeamWorker
 from tests.api.console_browser_children import adopt_fixture_children, run_node
 from tests.api.console_browser_fixture import browser_environment, send_json
+from tests.api.test_action_status import SHA, save_created_action
 from tests.api.test_console_sessions import LOGOUT
 from tests.cli.process import kora
 from tests.cli.test_compile_command import compile_json
 from tests.client.support import BOUND, ReadyServer, TlsMaterial, write_tls_material
+from tests.db.seed import Seeder
 from tests.plugins.authentication.test_oidc import SUBJECT, issued
 from tests.plugins.vcs.git_support import git
 from tests.team_authorization.test_git_release import EXAMPLES, SOURCE, commit, extract
@@ -258,6 +260,50 @@ class Launch:
 class Saved:
     run: str
     digest: str
+    artifact: str
+
+
+async def recorded_draft(service: TeamService) -> str:
+    async with service.database.transaction() as writer:
+        seed = Seeder(writer)
+        pipeline = await seed.graph(service.namespace_id, "draft_history")
+        version = await seed.graph_version(pipeline)
+        stopped = await seed.run(
+            service.namespace_id,
+            pipeline,
+            version,
+            status="failed",
+            needs_scheduling=False,
+        )
+        node = await seed.node(stopped, "review", status="succeeded")
+        timer, approval = seed.new_id(), seed.new_id()
+        await writer.execute(
+            insert(wait).values(
+                id=timer,
+                node_instance_id=node,
+                kind="approval",
+                status="resolved",
+                observation={"bound_commit_sha": SHA},
+                **seed.stamps(),
+            )
+        )
+        await writer.execute(
+            insert(approval_request).values(
+                id=approval,
+                node_instance_id=node,
+                wait_id=timer,
+                channel="inbox",
+                status="approved",
+                bound_commit_sha=SHA,
+                observed_head_sha=SHA,
+                form={},
+                run_cost={},
+                response={},
+                **seed.stamps(),
+            )
+        )
+    await save_created_action(service.database, [approval])
+    return "run_" + stopped
 
 
 async def visit(
@@ -267,6 +313,7 @@ async def visit(
     *,
     selected: str,
     restored: str,
+    draft_run: str | None = None,
 ) -> Saved:
     node = shutil.which("node")
     assert node is not None
@@ -312,6 +359,7 @@ async def visit(
                 "input": dict(PARAMS),
                 "answer": dict(ANSWER),
                 "run": action.run if isinstance(action, Saved) else None,
+                "draft_run": draft_run,
             },
         )
         await login("colleague")
@@ -329,10 +377,14 @@ async def visit(
         assert re.fullmatch("run_[0-9A-HJKMNP-TV-Z]{26}", run)
         assert isinstance(digest, str)
         assert re.fullmatch("[a-f0-9]{64}", digest)
-        observed.append(Saved(run, digest))
+        artifact = evidence.get("artifact")
+        assert isinstance(artifact, str)
+        assert re.fullmatch("[a-f0-9]{64}", artifact)
+        observed.append(Saved(run, digest, artifact))
         if isinstance(action, Saved):
             await login(SUBJECT)
-            await receive("denied")
+            denied = await receive("denied")
+            assert denied.get("artifact") == artifact
         await receive("closed")
         assert await reader.readline() == b""
 
@@ -402,6 +454,7 @@ async def test_team_publishes_and_runs_in_chromium(
             selected=second.graph_version_id,
             restored=first.graph_version_id,
         )
+    draft_run = await recorded_draft(service)
     await service.database.close()
     database = Database(service.database.settings)
     try:
@@ -417,6 +470,7 @@ async def test_team_publishes_and_runs_in_chromium(
                 reopened,
                 storage_dir / "read",
                 saved,
+                draft_run=draft_run,
                 selected=second.graph_version_id,
                 restored=first.graph_version_id,
             )

@@ -1,0 +1,92 @@
+import {
+  count, identity, pageFields, query, requestInspection, type Page, type Position, type RunScope, type Task,
+} from './artifacts'
+import { exactMatch, hasExactKeys, instant, isRecord } from './runEvents'
+
+export type Action = {
+  approval_id: string
+  node_instance_id: string
+  step: string
+  bound_commit_sha: string
+  observed_head_sha: string | null
+  action_kind: 'draft_change_request'
+  status: 'pending_dispatch' | 'created' | 'observed' | 'refused' | 'unknown' | 'reconciled'
+  confirmed_draft: boolean | null
+  external_id: string | null
+  number: number | null
+  url: string | null
+  reason: string | null
+  error_class: string | null
+  observed_at: string
+}
+
+const fields = ['approval_id', 'node_instance_id', 'step', 'bound_commit_sha', 'observed_head_sha', 'action_kind',
+  'status', 'confirmed_draft', 'external_id', 'number', 'url', 'reason', 'error_class', 'observed_at']
+const reasons = [
+  'draft_created', 'draft_observed', 'preexisting_draft', 'reconciled_after_unknown', 'candidate_moved',
+  'vcs_ref_missing', 'invalid_head_sha', 'invalid_bound_commit', 'identity_mismatch', 'change_request_not_open',
+  'draft_not_confirmed', 'preexisting_not_draft', 'create_not_acknowledged', 'precreate_conflict',
+  'create_conflict', 'reconcile_conflict', 'created_base_mismatch', 'created_repository_mismatch',
+  'observed_base_mismatch', 'observed_repository_mismatch', 'preexisting_base_mismatch',
+  'preexisting_repository_mismatch', 'reconciled_base_mismatch', 'reconciled_repository_mismatch',
+  'precreate_unresolved', 'precreate_timeout', 'head_check_timeout', 'create_timeout', 'create_outcome_unknown',
+  'vcs_error', 'vcs_remote_unreachable',
+]
+const errors = [
+  'harness_error', 'command_failed', 'timeout', 'events_exhausted', 'budget_exhausted', 'artifact_invalid',
+  'attempt_failed', 'approval_rejected', 'approval_expired', 'candidate_moved', 'wait_expired', 'stalled',
+  'provider_limited', 'protected_path_modified', 'secret_leak', 'integrity_error', 'infrastructure',
+  'cancelled', 'config_error',
+]
+
+function commit(value: unknown) {
+  return typeof value === 'string' && exactMatch(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u, value)
+}
+
+function verifiedLink(url: unknown, number: unknown) {
+  if (typeof url !== 'string' || url.length > 256) return false
+  const match = /^https:\/\/github\.com\/[\w-]{1,100}\/([\w.-]{1,100})\/pull\/([1-9]\d{0,9})$/u.exec(url)
+  return match?.[0] === url && match[1] !== '.' && match[1] !== '..' && Number(match[2]) === number
+}
+
+function validAction(row: unknown): row is Action {
+  if (!isRecord(row) || !hasExactKeys(row, fields) || !identity(row.approval_id, '')
+    || !identity(row.node_instance_id, 'node_') || typeof row.step !== 'string' || !exactMatch(/^[!-~]{1,2048}$/u, row.step)
+    || !commit(row.bound_commit_sha) || (row.observed_head_sha !== null && !commit(row.observed_head_sha))
+    || row.action_kind !== 'draft_change_request' || !instant(row.observed_at)
+    || (row.reason !== null && (typeof row.reason !== 'string' || !reasons.includes(row.reason)))
+    || (row.error_class !== null && (typeof row.error_class !== 'string' || !errors.includes(row.error_class)))
+    || (row.external_id !== null && (typeof row.external_id !== 'string' || !exactMatch(/^[1-9]\d{0,18}$/u, row.external_id)))
+    || (row.number !== null && (!count(row.number) || !row.number || row.number > 2147483647))) return false
+  switch (row.status) {
+    case 'created':
+    case 'observed':
+    case 'reconciled':
+      return row.confirmed_draft === true && row.bound_commit_sha === row.observed_head_sha
+        && row.external_id !== null && row.number !== null && row.error_class === null
+        && (row.url === null || verifiedLink(row.url, row.number))
+    case 'refused':
+      return row.confirmed_draft === false && row.reason !== null && row.url === null
+    case 'pending_dispatch':
+      return [row.confirmed_draft, row.external_id, row.number, row.reason, row.error_class, row.url].every(v => v === null)
+    case 'unknown':
+      return row.confirmed_draft === null && row.url === null
+    default:
+      return false
+  }
+}
+
+export function readActions(scope: RunScope, position: Position, after = ''): Task<Page<Action>> {
+  return requestInspection(scope, 'runs/' + scope.run + '/actions?' + query(position), row => {
+    if (!isRecord(row) || !hasExactKeys(row, ['run_id', 'items', 'observed_at', 'next_cursor'])
+      || row.run_id !== scope.run || !pageFields(row, position)) return null
+    const items: Action[] = []
+    let previous = after
+    for (const item of row.items) {
+      if (!validAction(item) || item.approval_id <= previous) return null
+      previous = item.approval_id
+      items.push(item)
+    }
+    return { ...row, items }
+  })
+}
