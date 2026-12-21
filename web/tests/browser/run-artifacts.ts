@@ -304,6 +304,53 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     await escape(page)
   }
 
+  const winner = { ...source, node_path: 'select_winner', output_name: 'winner' }
+  const joined = { query: 'NEW_JOIN', bytes_read: 54, rows: 54, missing: 13, extra: 0, qualifies: false,
+    baseline_bytes_read: 100, snapshot: 'c'.repeat(64), revision: 'a'.repeat(64) }
+  const filtered = { ...joined, query: 'EARLIER_FILTER', revision, bytes_read: 72, rows: 67, missing: 0, qualifies: true }
+  const selection = { candidates: [joined, filtered], winner: filtered }
+  const comparison = dialog.getByRole('table', { name: 'Reported comparison' })
+  const inspect = async (report: unknown) => {
+    read = route => route.fulfill({ json: { ...detail, ...winner, preview: report } })
+    await press(page, 'Show run artifacts')
+    await dialog.getByRole('button', { name: /winner · StructuredOutput/u }).press('Enter')
+    await preview.waitFor()
+  }
+  list = [winner]
+
+  await inspect(selection)
+
+  assert.equal(await comparison.count(), 1)
+  assert.deepEqual(await comparison.getByRole('columnheader').allTextContents(), ['Query', 'NEW_JOIN', 'EARLIER_FILTER'])
+  assert.deepEqual(await comparison.getByRole('row', { name: /Qualifies/u }).getByRole('cell').allTextContents(), ['No', 'Yes'])
+  assert.deepEqual(await comparison.getByRole('row', { name: /Missing rows/u }).getByRole('cell').allTextContents(), ['13', '0'])
+  assert.deepEqual(await comparison.getByRole('row', { name: /Bytes read/u }).getByRole('cell').allTextContents(), ['54', '72'])
+  assert.deepEqual(await comparison.getByRole('row', { name: /Selected/u }).getByRole('cell').allTextContents(), ['No', 'Yes'])
+  assert.equal(await preview.textContent(), JSON.stringify(selection))
+  await appearance(page, directory, 'selection')
+  await escape(page)
+
+  await inspect({ candidates: [joined, { ...filtered, qualifies: false, missing: 1 }], winner: null })
+
+  assert.deepEqual(await comparison.getByRole('row', { name: /Selected/u }).getByRole('cell').allTextContents(), ['No', 'No'])
+  await escape(page)
+
+  for (const report of [
+    { ...selection, candidates: [{ ...joined, missing: Number.MAX_SAFE_INTEGER + 1 }, filtered] },
+    { ...selection, candidates: [{ ...joined, query: '<img>' }, filtered] },
+    { ...selection, candidates: [{ ...joined, query: filtered.query }, filtered] },
+    { ...selection, candidates: [{ ...joined, snapshot: revision }, filtered] },
+    { ...selection, winner: { ...filtered, bytes_read: 71 } },
+    { ...selection, candidates: [joined, filtered, filtered] },
+  ]) {
+    await inspect(report)
+
+    assert.equal(await comparison.count(), 0)
+    assert.equal(await preview.textContent(), JSON.stringify(report))
+    assert.equal(await dialog.locator('img').count(), 0)
+    await escape(page)
+  }
+
   const raw = '['.repeat(31) + '9007199254740993,"<img>\u202e"' + ']'.repeat(31)
   read = route => route.fulfill({ contentType: 'application/json', body: JSON.stringify(detail).replace('"preview":null', '"preview":' + raw) })
   list = [source]

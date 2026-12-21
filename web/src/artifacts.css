@@ -82,6 +82,19 @@ body:has(.inspection[open]) { overflow: hidden; }
 }
 
 .inspection-body dd { margin: 0; }
+.recorded-comparison {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.recorded-comparison caption { text-align: left; margin: 10px 0 8px; font-size: 16px; font-weight: bold; }
+.recorded-comparison th, .recorded-comparison td { text-align: right; padding: 6px; border-bottom: 1px solid var(--line-gray); }
+.recorded-comparison thead { background: var(--fill-gray); font-size: 13px; }
+.recorded-comparison th:first-child { text-align: left; width: 35%; }
+.recorded-comparison tbody th { font-weight: 400; }
+.recorded-comparison [data-difference="true"] { color: var(--danger); font-weight: bold; }
 .inspection-body [role="alert"] { color: var(--danger); }
 .inspection-body [role="alert"] code { display: inline; }
 .inspection-body pre {
