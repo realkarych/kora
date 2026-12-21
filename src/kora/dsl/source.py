@@ -15,7 +15,11 @@ BLANK_OR_COMMENT = re.compile(r"^[ \t\f]*(?:#|$)")
 
 class SourceRefusal(ValueError):
     def __init__(
-        self, message: str, line: int | None = None, code: str = "DSL016"
+        self,
+        message: str,
+        line: int | None = None,
+        code: str = "DSL016",
+        hint: str | None = None,
     ) -> None:
         super().__init__(message)
         self.diagnostic: Diagnostic = Diagnostic(
@@ -24,6 +28,7 @@ class SourceRefusal(ValueError):
             location=SourceLocation(file=SOURCE_LABEL, line=line)
             if line and line > 0
             else None,
+            hint=hint,
         )
 
 

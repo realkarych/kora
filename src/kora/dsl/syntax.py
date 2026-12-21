@@ -30,6 +30,11 @@ from kora.ir.text import PLACEHOLDERS, utf8_length
 
 MAX_TOKENS = 256
 MAX_CANDIDATE_TOKENS = 1024
+PREFLIGHT_LIMIT_HINT = (
+    "Replace verbose JSON Schema dicts in params and output_schema with Pydantic "
+    "BaseModel subclasses. Punctuation and literals count as tokens. Comments "
+    "and blank lines do not."
+)
 MAX_NESTING = 16
 OPENERS = {"(": ")", "[": "]", "{": "}"}
 CLOSERS = frozenset(OPENERS.values())
@@ -172,7 +177,11 @@ def preflight(source: str) -> int | None:
             if count == MAX_TOKENS + 1:
                 overflow_line = line
             if count > MAX_CANDIDATE_TOKENS:
-                raise SourceRefusal("Python source exceeds the 1024-token limit.", line)
+                raise SourceRefusal(
+                    "Python source exceeds the 1024-token limit.",
+                    line,
+                    hint=PREFLIGHT_LIMIT_HINT,
+                )
             if kind == tokenize.STRING:
                 if not spelling.startswith(("'", '"')) or "\\" in spelling:
                     raise SourceRefusal(
@@ -1379,7 +1388,11 @@ def graph_function(
             "Use only the supported unaliased Python DSL imports.", statement.lineno
         )
     if not candidate_mode and overflow_line is not None:
-        raise SourceRefusal("Python source exceeds the 256-token limit.", overflow_line)
+        raise SourceRefusal(
+            "Python source exceeds the 256-token limit.",
+            overflow_line,
+            hint=PREFLIGHT_LIMIT_HINT,
+        )
     if required:
         raise SourceRefusal("Declare one graph function after the imports.")
     if not isinstance(trailing, ast.FunctionDef):

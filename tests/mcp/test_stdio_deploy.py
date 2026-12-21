@@ -36,6 +36,7 @@ from tests.cli.test_compile_command import (
     compile_json,
     findings_from,
     live_claude_verifier,
+    write_over_token_limit,
 )
 from tests.client.support import closed_origin, running_app
 from tests.mcp.compile_peer import GatedCompiler
@@ -242,6 +243,7 @@ async def test_mcp_compile_matches_cli_and_recovers_after_refusal(
     deep.write_bytes(
         original.replace(b'"checked"', b"(" * 50 + b'"checked"' + b")" * 50)
     )
+    wide = write_over_token_limit(tmp_path / "private-wide.py")
     relative = Path(os.path.relpath(EXAMPLE))
     credential = "private-mcp-credential"
     session = await start(
@@ -254,11 +256,13 @@ async def test_mcp_compile_matches_cli_and_recovers_after_refusal(
 
     first = await session.compile(relative)
     refused = await session.compile(deep)
+    token_refusal = await session.compile(wide)
     format_error = await session.compile(relative, PRIVATE_FORMAT)
     recovered = await session.compile(EXAMPLE)
     code, stderr = await session.close()
     cli_success = await compile_json(EXAMPLE)
     cli_refusal = await compile_json(deep)
+    cli_token_refusal = await compile_json(wide)
 
     assert code == cli_success.code == 0
     assert first.get("isError") is not True
@@ -272,6 +276,15 @@ async def test_mcp_compile_matches_cli_and_recovers_after_refusal(
     (finding,) = mcp_findings.errors
     assert finding.code == "DSL016"
     assert "nesting limit" in finding.message
+    assert finding.hint is None
+    assert token_refusal["isError"] is True
+    token_findings = ValidationDetails.model_validate(
+        token_refusal["structuredContent"]
+    )
+    assert token_findings == findings_from(cli_token_refusal)
+    (token_error,) = token_findings.errors
+    assert token_error.hint is not None
+    assert "BaseModel" in token_error.hint
     assert format_error["isError"] is True
     assert PRIVATE_FORMAT not in json.dumps(format_error)
     assert all(response["jsonrpc"] == "2.0" for response in session.lines)
@@ -279,9 +292,10 @@ async def test_mcp_compile_matches_cli_and_recovers_after_refusal(
     completed = [
         record for record in events if record.get("event") == "mcp.tool.finished"
     ]
-    assert [record["tool"] for record in completed] == ["kora_compile"] * 4
+    assert [record["tool"] for record in completed] == ["kora_compile"] * 5
     assert [record["outcome"] for record in completed] == [
         "ok",
+        "invalid",
         "invalid",
         "usage_error",
         "ok",
