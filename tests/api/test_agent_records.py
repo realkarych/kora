@@ -1,4 +1,5 @@
 import asyncio
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
@@ -625,12 +626,8 @@ async def test_model_binding_survives_missing_counts(
     assert saved.usage_coverage.completeness == "unavailable"
 
 
-@pytest.mark.asyncio
-async def test_failed_turn_cannot_be_read_as_a_saved_success(
-    case: Case, database: Database, api_capture: Capture
-) -> None:
+async def failed_turn(case: Case, api_capture: Capture) -> Case:
     claim, result = case.claim, case.result
-    await case.finish()
     context = replace(
         context_for(api_capture),
         namespace_id=claim.namespace_id,
@@ -638,7 +635,7 @@ async def test_failed_turn_cannot_be_read_as_a_saved_success(
         attempt_id=claim.attempt_id,
         request_digest=case.descriptor.digest,
     )
-    changed = dict(result.session)
+    changed = deepcopy(result.session)
     child(changed, "metadata")["stop_reason"] = "failed"
     binding = source_digest(
         claim.attempt_id,
@@ -648,7 +645,7 @@ async def test_failed_turn_cannot_be_read_as_a_saved_success(
         case.artifacts[0].digest,
         sha256(encode_snapshot(changed)).hexdigest(),
     )
-    _, session = await case.records.storage.save(
+    artifacts = await case.records.storage.save(
         context,
         claim,
         result.summary,
@@ -656,6 +653,39 @@ async def test_failed_turn_cannot_be_read_as_a_saved_success(
         model=result.model,
         source_binding_digest=binding,
     )
+    return replace(
+        case,
+        artifacts=artifacts,
+        result=replace(result, session=changed, source_binding_digest=binding),
+    )
+
+
+@pytest.mark.asyncio
+async def test_failed_turn_cannot_publish_even_with_matching_digests(
+    case: Case, database: Database, api_capture: Capture
+) -> None:
+    await case.execution.seal(case.claim, case.principal, case.descriptor)
+    changed = await failed_turn(case, api_capture)
+    async with database.transaction() as writer:
+        await TransitionLocks(writer).acquire_run(case.claim.run_id)
+        await case.save_usage(writer)
+
+        with pytest.raises(RunResultUnavailable):
+            await changed.publish(writer)
+        count = await writer.scalar(select(func.count()).select_from(artifact_version))
+
+    assert count == 0
+    assert database.units_in_flight() == 0
+    assert database.writer_is_free()
+
+
+@pytest.mark.asyncio
+async def test_failed_turn_cannot_be_read_as_a_saved_success(
+    case: Case, database: Database, api_capture: Capture
+) -> None:
+    await case.finish()
+    changed = await failed_turn(case, api_capture)
+    claim, session = changed.claim, changed.artifacts[1]
     async with database.transaction() as writer:
         validation = await writer.scalar(
             select(artifact_version.c.validation_result).limit(1)
@@ -666,7 +696,7 @@ async def test_failed_turn_cannot_be_read_as_a_saved_success(
                 validation_result={
                     **validation,
                     "session_digest": session.digest,
-                    "source_binding_digest": binding,
+                    "source_binding_digest": changed.result.source_binding_digest,
                 }
             )
         )

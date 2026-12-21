@@ -2,6 +2,7 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -1086,7 +1087,9 @@ async def test_late_completion_recognizes_only_the_exact_cancelled_grant(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["failed", "turns", "incomplete", "denied"])
+@pytest.mark.parametrize(
+    "change", ["failed", "turns", "harness", "incomplete", "denied"]
+)
 async def test_http_success_requires_a_completed_tool_free_turn(
     case: TeamCase, change: str
 ) -> None:
@@ -1095,11 +1098,13 @@ async def test_http_success_requires_a_completed_tool_free_turn(
         async with TeamHttpWorkerClient(harness.origin, BEARER) as worker_client:
             await worker_client.seal(attempt_id, harness.seal_request())
             result = await _run_turn_and_report(case, harness)
-            session = dict(result.session)
+            session = deepcopy(dict(result.session))
             if change == "failed":
                 child(session, "metadata")["stop_reason"] = "failed"
             elif change == "turns":
                 child(session, "metadata")["turns"] = 2
+            elif change == "harness":
+                child(session, "metadata")["harness"] = "claude_code"
             elif change == "incomplete":
                 child(session, "denials")["complete"] = False
             else:
