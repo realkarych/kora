@@ -260,6 +260,15 @@ def test_serve_personal_emits_bounded_refusal_without_leaking_paths(
         if sys.platform == "darwin"
         else PersonalStartupRefusal.UNSUPPORTED_PLATFORM
     )
+    expected_stderr = (
+        (
+            "kora: KORA_PERSONAL_CODEX points to a symlink. "
+            "Use realpath and pass the resolved path to the executable.\n"
+        )
+        if sys.platform == "darwin"
+        and expected is PersonalStartupRefusal.EXECUTABLE_SYMLINK
+        else ""
+    )
     log = api_capture.diagnostics.logger(COMPONENT)
 
     code = serve_personal(
@@ -291,13 +300,7 @@ def test_serve_personal_emits_bounded_refusal_without_leaking_paths(
     assert len(api_events) == 1
     assert api_events[0]["reason"] == "worker_configuration"
     assert output.out == ""
-    if expected_reason is PersonalStartupRefusal.EXECUTABLE_SYMLINK:
-        assert output.err == (
-            "kora: KORA_PERSONAL_CODEX points to a symlink. "
-            "Use realpath and pass the resolved path to the executable.\n"
-        )
-    else:
-        assert output.err == ""
+    assert output.err == expected_stderr
     assert "private-path-sentinel" not in encoded
     assert str(tmp_path) not in encoded
     assert "Too many levels of symbolic links" not in encoded
