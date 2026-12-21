@@ -155,10 +155,13 @@ export async function runListChecks(output: string) {
     await checkKeyboardFocus(first)
     held = true
 
-    await recheck()
-    await page.keyboard.press('Shift+Tab')
-    await checkKeyboardFocus(opener)
-    release.abort()
+    try {
+      await recheck()
+      await page.keyboard.press('Shift+Tab')
+      await checkKeyboardFocus(opener)
+    } finally {
+      release.abort()
+    }
     await first.waitFor()
 
     await checkKeyboardFocus(opener)

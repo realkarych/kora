@@ -287,6 +287,7 @@ export async function liveRunChecks() {
     assert(await cleanup.isVisible())
     assert.equal(await page.getByRole('button', { name: 'Preview cancellation' }).count(), 0)
     assert.deepEqual(methods, ['GET', 'GET', 'GET', 'GET'])
+    const history = items.slice(0, 16)
     items = active.items.slice(1)
     remaining = null
     await page.route(path + '/cancel', (route, request) => {
@@ -305,6 +306,36 @@ export async function liveRunChecks() {
 
     await checkKeyboardFocus(cleanup)
     assert.deepEqual(methods, ['GET', 'GET', 'GET', 'GET', 'GET', 'POST'])
+
+    const preview = page.getByRole('button', { name: 'Preview cancellation' })
+    const heading = page.getByRole('heading', { name: 'Events', exact: true })
+    const event = history[10]
+    assert(event)
+    const reading = page.locator('.history-list').getByText(event.id, { exact: true })
+    await page.setViewportSize({ width: 320, height: 480 })
+    for (const kind of ['run.failed', 'run.cancelled']) {
+      items = [...history, ...active.items.slice(1)]
+      await page.reload()
+      await page.clock.runFor(10)
+      await preview.waitFor()
+      await page.getByRole('button', { name: 'Events', exact: true }).press('Enter')
+      await page.keyboard.press('Shift+Tab')
+      await checkKeyboardFocus(preview)
+      if (kind === 'run.cancelled') {
+        await reading.evaluate(element => { element.scrollIntoView({ block: 'center' }) })
+        assert(await preview.evaluate(element => element === document.activeElement && element.getBoundingClientRect().bottom < 0))
+      }
+
+      items = [{ ...latest, id: 'event_03' + '0'.repeat(24), kind }, ...items]
+      await page.clock.runFor(2500)
+      await page.locator('.history-list').getByText(kind).waitFor()
+
+      if (kind === 'run.failed') await checkKeyboardFocus(heading)
+      else assert(await reading.evaluate(element => {
+        const rect = element.getBoundingClientRect()
+        return rect.top >= 0 && rect.bottom <= innerHeight
+      }))
+    }
     diagnostics.check()
   })
   await journey('disabled', async (page, diagnostics) => {

@@ -11,7 +11,7 @@ import ActionStatus from './ActionStatus'
 import './artifacts.css'
 import RunDestination from './RunDestination'
 import RunSummary, { type ResultAccess } from './RunSummary'
-import { restoreFocus, type RunNavigation, type Selection } from './runNavigation'
+import { inView, restoreFocus, type RunNavigation, type Selection } from './runNavigation'
 import { historyFailure } from './historyFailure'
 import { csrfToken } from './api/currentSession'
 import { readBrowserRunEvents } from './api/runEvents'
@@ -230,7 +230,7 @@ export default function RunTimeline({
     restore.current = active && active === retryButton.current ? 'history' : null
     if (result.kind === 'page') {
       const finished = terminal(result.page.items)
-      if (finished && active?.id === 'preview-cancellation') restore.current = 'cancellation'
+      if (finished && active?.id === 'preview-cancellation' && inView(active)) restore.current = 'cancellation'
       if (finished) setObservedEnd(finished)
       if (action === 'read' || (finished && action !== 'result')) revise(value => value + 1)
       if (result.page.next_cursor === null && active && active === earlier.current) latest.current?.focus()

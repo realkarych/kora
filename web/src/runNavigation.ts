@@ -20,7 +20,7 @@ function focusKey(element: Element) {
     ?? (element.matches('pre') ? element.getAttribute('aria-label') : null)
 }
 
-function inView(element: Element) {
+export function inView(element: Element) {
   const bounds = element.getBoundingClientRect()
   return bounds.height > 0 && bounds.top >= 0 && bounds.bottom <= window.innerHeight
 }
