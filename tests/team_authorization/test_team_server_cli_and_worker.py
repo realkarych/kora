@@ -20,6 +20,8 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from fastapi import FastAPI
+from fastapi.routing import APIRoute
 from sqlalchemy import update
 from starlette.types import ASGIApp
 from typer.testing import CliRunner
@@ -27,10 +29,14 @@ from typer.testing import CliRunner
 from kora.__main__ import compose_application
 from kora.api.agent_execution import AgentExecution
 from kora.api.application import create_application
+from kora.api.console_assets import ConsoleAssets
+from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.graph_services import GraphServices, deployment_selection
+from kora.api.routes import RouteName
 from kora.api.serving import ApiServer, ServingSignals
 from kora.api.team_admin_routes import INSTANCE_ADMIN_ENV
+from kora.api.team_routes import TeamRoutes
 from kora.api.worker_agent_http import WorkerAgentHttpRoute
 from kora.client import KoraClient
 from kora.client.team_http_worker import WORKER_AUTH_VARIABLE, TeamHttpWorkerClient
@@ -56,6 +62,7 @@ from kora.models.team_http_worker import (
 )
 from kora.models.worker_claims import WorkerClaim
 from kora.observability import ProcessDiagnostics
+from kora.plugins.authentication.oidc_identity import OidcClient
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal_result import (
@@ -63,6 +70,9 @@ from kora.plugins.harness.codex.personal_result import (
     prepare_codex_artifacts,
 )
 from kora.protocols.identity import ProcessIdentity
+from kora.protocols.worker_heartbeats import HeartbeatResponse, WorkerHeartbeat
+from kora.standalone.agent_artifacts import AgentArtifacts
+from kora.standalone.team_authentication import team_routes
 from kora.standalone.team_http_worker_loop import (
     EXIT_CONFIGURATION as WORKER_EXIT_CONFIG,
 )
@@ -106,10 +116,12 @@ from kora.standalone.team_storage import (
     open_team_artifacts,
     read_team_storage_settings,
 )
+from kora.standalone.team_worker import TeamTurn
 from tests.api.claim_support import BEARER
 from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture, lifespan, storage_dir
 from tests.api.test_console_sessions import ORIGIN
+from tests.db.seed import Seeder
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.test_oidc import ISSUER, SUBJECT, client, signer
 from tests.team_authorization.test_team_worker import ANSWER, TeamCase, case
@@ -234,6 +246,7 @@ class _FixtureExecutor:
     team_case: TeamCase
     stop_during_run: asyncio.Event | None = None
     called: int = 0
+    registry: Path | None = None
 
     async def execute(
         self,
@@ -259,6 +272,7 @@ class _FixtureExecutor:
             stop=stop,
             authorize=noop,
         )
+        assert isinstance(turn, TeamTurn)
         prepared = prepare_codex_artifacts(
             turn.session,
             model=turn.model,
@@ -645,7 +659,20 @@ async def test_team_worker_authority_current_tracks_revocation(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "timing",
+    [
+        "normal",
+        "before_launch",
+        "before_seal",
+        "after_seal",
+        "after_heartbeat",
+        "no_registry",
+        "no_registry_before_seal",
+    ],
+)
 async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
+    timing: str,
     case: TeamCase,
     tmp_path: Path,
     preparer: DeploymentPreparer,
@@ -700,7 +727,38 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
         apps.controller.activate()
         tls_context = build_team_tls_context(bound_settings)
         worker_env = {WORKER_AUTH_VARIABLE: case.credential.token}
-        executor = _FixtureExecutor(case)
+        no_registry = timing in ("no_registry", "no_registry_before_seal")
+        executor = _FixtureExecutor(
+            case, registry=None if no_registry else tmp_path / "registry"
+        )
+        path = f"/api/v1/namespaces/default/runs/{run_id}/cancel"
+        receipts: list[str] = []
+
+        async def cancel() -> None:
+            page = await browser.get(path + "-preview", headers=operator)
+            response = await browser.post(
+                path, headers=operator, json={"revision": page.json()["revision"]}
+            )
+            receipts.append(response.json()["status"])
+
+        class Control(KoraClient):
+            heartbeats = 0
+
+            async def heartbeat_attempt(
+                self, attempt_id: str, heartbeat: WorkerHeartbeat
+            ) -> HeartbeatResponse:
+                self.heartbeats += 1
+                if timing == "after_seal" and self.heartbeats == 2:
+                    await cancel()
+                response = await super().heartbeat_attempt(attempt_id, heartbeat)
+                if not receipts and (
+                    timing in ("before_seal", "no_registry_before_seal")
+                    and self.heartbeats == 1
+                    or timing == "after_heartbeat"
+                    and heartbeat.evidence is not None
+                ):
+                    await cancel()
+                return response
 
         async with (
             running_tls_server(
@@ -709,7 +767,7 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
             TeamHttpWorkerClient.from_environment(
                 origin, worker_env, ca_bundle=tls.ca_bundle
             ) as worker_http,
-            KoraClient(
+            Control(
                 origin,
                 case.credential.token,
                 ca_bundle=tls.ca_bundle,
@@ -736,17 +794,49 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
                 clock=case.service.clock,
                 identifiers=case.service.identifiers,
             )
-            completed = await loop.execute_claim(claim_response)
+            if timing in ("before_launch", "no_registry"):
+                await cancel()
+            first = await loop.execute_claim(claim_response)
+            completed = first
+            current = await browser.get(path + "-preview", headers=operator)
+            if timing in (
+                "before_launch",
+                "before_seal",
+                "after_seal",
+                "after_heartbeat",
+            ):
+                run_id = await case.start(browser, operator, version, key="next")
+                async with asyncio.timeout(30):
+                    following = await loop.claim()
+                    while following is None:
+                        following = await loop.claim()
+                    claim_response = following
+                    completed = await loop.execute_claim(following)
+
             result_response = await browser.get(
                 f"/api/v1/namespaces/default/runs/{run_id}/result",
                 headers=viewer,
             )
 
+        assert not loop.stop.is_set()
+        if timing != "normal":
+            assert first is None
+            assert receipts == [
+                "cancelled" if timing == "after_heartbeat" else "cancellation_requested"
+            ]
+            assert current.json()["run_status"] == "cancelled"
+            assert current.json()["outstanding_attempts"] == int(no_registry)
+        if no_registry:
+            assert executor.called == 0
+            assert result_response.status_code == 404
+            apps.controller.drain()
+            assert apps.controller.confirmed() is False
+            return
         assert completed is not None
         assert completed.accepted == "complete"
         assert completed.attempt_id == claim_response.attempt_id
         assert completed.outcome == "succeeded"
-        assert executor.called == 1
+        assert executor.called == (2 if timing == "after_heartbeat" else 1)
         assert result_response.status_code == 200
         saved = RunResult.model_validate_json(result_response.content)
         assert saved.output == ANSWER
@@ -1048,6 +1138,78 @@ def test_worker_agent_route_requires_matching_deployment_team_execution(
     asyncio.run(database.close())
 
 
+def artifact_routes(app: ApiExchange) -> set[tuple[str, str, bool]]:
+    framework = app.application
+    assert isinstance(framework, FastAPI)
+    return {
+        (method, route.path, route.include_in_schema)
+        for route in framework.routes
+        if isinstance(route, APIRoute) and "/artifacts" in route.path
+        for method in route.methods or ()
+    }
+
+
+@pytest.mark.asyncio
+async def test_serve_team_artifacts_only_mount_on_oidc_primary(
+    database: Database,
+    api_capture: Capture,
+    client: OidcClient,
+    preparer: DeploymentPreparer,
+    tmp_path: Path,
+) -> None:
+    async with database.transaction() as writer:
+        namespace_id = await Seeder(writer).namespace()
+    clock = AuthorityClock()
+    env = _base_server_env(tmp_path, _write_tls_material(tmp_path), 8480)
+    settings = read_team_server_settings(env, port=8480, worker_port=8481)
+    artifacts = AgentArtifacts(tmp_path / "artifacts")
+    async with httpx.AsyncClient(trust_env=False) as transport:
+        team = team_routes(
+            settings.origin,
+            ConsoleAssets(b"<html><head></head></html>", {}),
+            database,
+            clock,
+            replace(
+                client, redirect_uri=settings.origin + RouteName.OIDC_CALLBACK.value
+            ),
+            transport,
+        )
+
+        split = build_team_server_apps(
+            settings,
+            database,
+            namespace_id,
+            artifacts,
+            clock,
+            api_capture.diagnostics,
+            preparer,
+            team=team,
+        )
+        workers = build_team_server_apps(
+            replace(settings, worker_port=None),
+            database,
+            namespace_id,
+            artifacts,
+            clock,
+            api_capture.diagnostics,
+            preparer,
+        )
+
+    assert artifact_routes(split.primary) == {
+        ("GET", prefix + path, prefix == "")
+        for prefix in ("", "/console")
+        for path in (
+            "/api/v1/namespaces/{ns}/runs/{run}/artifacts",
+            "/api/v1/namespaces/{ns}/artifacts/{art}",
+            "/api/v1/namespaces/{ns}/artifacts/{art}/lineage",
+        )
+    }
+    assert split.worker is not None
+    assert not artifact_routes(split.worker)
+    assert workers.worker is None
+    assert not artifact_routes(workers.primary)
+
+
 @pytest.mark.asyncio
 async def test_serve_team_worker_port_bind_failure_returns_exit_70(
     tmp_path: Path,
@@ -1055,11 +1217,6 @@ async def test_serve_team_worker_port_bind_failure_returns_exit_70(
     client: object,
 ) -> None:
     from kora.__main__ import serving_deployment_preparer
-    from kora.api.console_assets import ConsoleAssets
-    from kora.api.routes import RouteName
-    from kora.api.team_routes import TeamRoutes
-    from kora.plugins.authentication.oidc_identity import OidcClient
-    from kora.standalone.team_authentication import team_routes
 
     assert isinstance(client, OidcClient)
     oidc_client = client
@@ -1161,3 +1318,67 @@ def test_team_server_and_worker_import_cleanly_without_obstore() -> None:
     )
 
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.asyncio
+async def test_action_reads_only_on_team_user_listener(
+    tmp_path: Path,
+    database: Database,
+    api_capture: Capture,
+    client: object,
+    preparer: DeploymentPreparer,
+) -> None:
+    from fastapi import FastAPI
+    from fastapi.routing import APIRoute
+
+    from kora.api.console_assets import ConsoleAssets
+    from kora.api.routes import RouteName
+    from kora.plugins.authentication.oidc_identity import OidcClient
+    from kora.standalone.agent_artifacts import AgentArtifacts
+    from kora.standalone.team_authentication import team_routes
+    from tests.db.seed import Seeder
+
+    assert isinstance(client, OidcClient)
+    tls = _write_tls_material(tmp_path)
+    env = _base_server_env(tmp_path, tls, 8443)
+    settings = read_team_server_settings(
+        env, host="127.0.0.1", port=8443, worker_port=8444
+    )
+    clock = AuthorityClock()
+    async with database.transaction() as writer:
+        namespace_id = await Seeder(writer).namespace()
+    async with httpx.AsyncClient(trust_env=False) as transport:
+        team = team_routes(
+            settings.origin,
+            ConsoleAssets(b"doc", {}),
+            database,
+            clock,
+            replace(
+                client, redirect_uri=settings.origin + RouteName.OIDC_CALLBACK.value
+            ),
+            transport,
+        )
+
+        apps = build_team_server_apps(
+            settings,
+            database,
+            namespace_id,
+            AgentArtifacts(tmp_path / "storage"),
+            clock,
+            api_capture.diagnostics,
+            preparer,
+            team=team,
+        )
+
+    assert apps.worker is not None
+    for exchange, expected in (
+        (apps.primary, {RouteName.RUN_ACTIONS, RouteName.CONSOLE_ACTIONS}),
+        (apps.worker, set[RouteName]()),
+    ):
+        framework = exchange.application
+        assert isinstance(framework, FastAPI)
+        assert {
+            route.path
+            for route in framework.routes
+            if isinstance(route, APIRoute) and route.path.endswith("/actions")
+        } == expected

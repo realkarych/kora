@@ -5,7 +5,14 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Annotated, Final, Literal, Protocol, Self, TypeGuard, cast
 
-from pydantic import Field, StrictInt, StrictStr, ValidationError, model_validator
+from pydantic import (
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+    model_validator,
+)
 from sqlalchemy import Select, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -42,6 +49,13 @@ from kora.ir.vcs_ref import VcsRef
 from kora.protocols.authentication import Principal
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.common import ProtocolContext
+from kora.protocols.draft_action import (
+    ActionReason,
+    PullNumber,
+    PullUrl,
+    RepositoryId,
+    safe_draft_url,
+)
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.identity import Identifier, Instant, Sha256
 from kora.protocols.inbox import (
@@ -143,6 +157,81 @@ class ObservationBackoff(BoundaryModel):
     last_error_code: ErrorCode | None = None
 
 
+class DraftActionObservation(BoundaryModel):
+    approval_id: Identifier
+    bound_commit_sha: CommitSha
+    intent_digest: Sha256
+    create_attempted: StrictBool
+    create_in_progress: StrictBool = False
+    acknowledged_create: StrictBool
+    status: Literal["created", "observed", "refused", "unknown", "reconciled"]
+    observed_head_sha: CommitSha | None
+    external_id: RepositoryId | None
+    number: PullNumber | None
+    url: PullUrl | None
+    reason: ActionReason
+    error_class: ErrorClass | None
+    observed_at: Instant
+
+    @model_validator(mode="after")
+    def validate_outcome(self) -> Self:
+        if self.acknowledged_create and not self.create_attempted:
+            raise ValueError("unexpected create acknowledgement")
+        if self.create_in_progress and (
+            self.status != "unknown"
+            or self.reason != "create_outcome_unknown"
+            or self.acknowledged_create
+        ):
+            raise ValueError("inconsistent outstanding create")
+        if self.status == "unknown":
+            if (
+                self.external_id is not None
+                or self.number is not None
+                or self.error_class is not None
+            ):
+                raise ValueError("unexpected evidence for unknown dispatch")
+            if self.create_attempted:
+                if (
+                    self.reason
+                    not in (
+                        "create_outcome_unknown",
+                        "create_timeout",
+                        "vcs_error",
+                        "vcs_remote_unreachable",
+                    )
+                    or self.observed_head_sha != self.bound_commit_sha
+                ):
+                    raise ValueError("inconsistent create evidence")
+            elif self.reason == "head_check_timeout":
+                if self.observed_head_sha is not None:
+                    raise ValueError("unexpected head for timed out check")
+            elif self.reason == "precreate_timeout":
+                if self.observed_head_sha != self.bound_commit_sha:
+                    raise ValueError("missing verified head for precreate timeout")
+            elif (
+                self.reason != "precreate_unresolved"
+                or self.observed_head_sha not in (None, self.bound_commit_sha)
+            ):
+                raise ValueError("missing evidence of precreate failure")
+        if self.status == "created" and not self.acknowledged_create:
+            raise ValueError("missing create acknowledgement")
+        if self.status == "reconciled" and not self.create_attempted:
+            raise ValueError("missing dispatch")
+        if self.status in ("created", "observed", "reconciled"):
+            if (
+                self.observed_head_sha != self.bound_commit_sha
+                or self.number is None
+                or self.external_id is None
+                or self.error_class is not None
+            ):
+                raise ValueError("inconsistent draft evidence")
+        elif self.url is not None:
+            raise ValueError("unconfirmed draft link")
+        if self.url is not None and safe_draft_url(self.url, self.number) is None:
+            raise ValueError("invalid draft link")
+        return self
+
+
 class PendingHeadObservation(BoundaryModel):
     version: Literal[1] = 1
     current: PendingHeadTarget | None = None
@@ -151,10 +240,18 @@ class PendingHeadObservation(BoundaryModel):
     last_observed_at: Instant | None = None
     last_observed_head_sha: CommitSha | None = None
     backoff: ObservationBackoff = Field(default_factory=ObservationBackoff)
+    draft_action: DraftActionObservation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_consistency(self) -> Self:
         _check_gate_digests_bounds(self.gate_digests)
+        if (
+            self.draft_action is not None
+            and self.draft_action.bound_commit_sha != self.bound_commit_sha
+        ):
+            raise ValueError("draft action must match the approved commit")
         if self.current is not None and (
             self.current.bound_commit_sha != self.bound_commit_sha
             or self.current.gate_digests != self.gate_digests
@@ -242,7 +339,7 @@ def _canonical_json_size(value: JsonObject) -> int:
     return len(canonical_json(value).encode("utf-8"))
 
 
-def _bounded_observation_document(observation: PendingHeadObservation) -> JsonObject:
+def bounded_observation_document(observation: PendingHeadObservation) -> JsonObject:
     document = cast(JsonObject, observation.model_dump(mode="json"))
     if _canonical_json_size(document) > MAX_OBSERVATION_BYTES:
         raise BoundApprovalInvalid("pending_head observation exceeds maximum byte size")
@@ -266,7 +363,7 @@ def _parse_observation(raw: object) -> PendingHeadObservation:
     try:
         payload: object = parse_json(raw) if isinstance(raw, str) else raw
         parsed = PendingHeadObservation.model_validate(payload)
-        _bounded_observation_document(parsed)
+        bounded_observation_document(parsed)
         return parsed
     except (ValidationError, ValueError):
         raise BoundApprovalInvalid("pending_head observation is invalid") from None
@@ -363,7 +460,7 @@ async def open_bound_approval(
     connection = context.connection
     form = _bounded_form_document(spec.form)
     observation = _build_initial_observation(spec)
-    observation_doc = _bounded_observation_document(observation)
+    observation_doc = bounded_observation_document(observation)
     sorted_digests = cast(JsonObject, _sorted_gate_digests(spec.gate_digests))
     wake_at = None if spec.wake_at is None else normalise_timestamp(spec.wake_at)
     node_row = (
@@ -750,7 +847,7 @@ async def _invalidate_pending_head(
         ),
         backoff=ObservationBackoff(),
     )
-    observation_doc = _bounded_observation_document(updated_observation)
+    observation_doc = bounded_observation_document(updated_observation)
     await connection.execute(
         update(approval_request)
         .where(approval_request.c.id == snapshot.approval_id)
@@ -972,7 +1069,7 @@ async def observe_pending_head(
                 update(wait)
                 .where(wait.c.id == snapshot.wait_id)
                 .values(
-                    observation=_bounded_observation_document(updated_observation),
+                    observation=bounded_observation_document(updated_observation),
                     updated_at=now,
                 )
             )
@@ -1012,7 +1109,7 @@ async def observe_pending_head(
             update(wait)
             .where(wait.c.id == snapshot.wait_id)
             .values(
-                observation=_bounded_observation_document(updated_observation),
+                observation=bounded_observation_document(updated_observation),
                 updated_at=now,
             )
         )
@@ -1550,7 +1647,7 @@ async def resolve_bound_approval(
             .where(wait.c.id == record.wait_id)
             .values(
                 status=WAIT_STATUS_EXPIRED,
-                observation=_bounded_observation_document(closed_observation),
+                observation=bounded_observation_document(closed_observation),
                 updated_at=now,
             )
         )
@@ -1747,7 +1844,7 @@ async def resolve_bound_approval(
         .where(wait.c.id == record.wait_id)
         .values(
             status=WAIT_STATUS_RESOLVED,
-            observation=_bounded_observation_document(closed_observation),
+            observation=bounded_observation_document(closed_observation),
             updated_at=now,
         )
     )

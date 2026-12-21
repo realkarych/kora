@@ -30,10 +30,14 @@ from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.worker_claim_poll import WorkerClaimPoll
 from kora.ir.json import parse_json_object
 from kora.plugins.authentication.oidc_identity import OidcClient
+from kora.standalone.agent_artifacts import AgentArtifacts
 from kora.standalone.team_authentication import team_routes
+from kora.standalone.team_server import TeamServerSettings, build_team_server_apps
 from kora.standalone.team_service import TeamService
+from kora.standalone.team_storage import TeamStorageSettings
 from tests.api.deployment_cases import LOCAL_CAPABILITIES, preparer
 from tests.api.support import RequestIds, api_capture, storage_dir
+from tests.api.test_console_bound_inbox import BoundConsole, bound_console
 from tests.api.test_console_sessions import ORIGIN
 from tests.db.seed import Seeder
 from tests.plugins.authentication.support import AuthorityClock
@@ -47,7 +51,14 @@ from tests.support.parity import (
 )
 from tests.team_authorization.test_team_browser import CALLBACK
 
-__all__ = ["api_capture", "client", "preparer", "signer", "storage_dir"]
+__all__ = [
+    "api_capture",
+    "bound_console",
+    "client",
+    "preparer",
+    "signer",
+    "storage_dir",
+]
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2] / "src"
 HEALTH_OPERATIONS: frozenset[tuple[str, str]] = frozenset({("GET", "/healthz")})
@@ -94,8 +105,12 @@ STATIC_PARITY_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/v1/namespaces/{}/graphs/{}/triggers/weekly/resume"),
         ("GET", "/api/v1/namespaces/{}/launchable-graphs"),
         ("GET", "/api/v1/namespaces/{}/launchable-graphs/{}"),
+        ("GET", "/api/v1/namespaces/{}/runs"),
         ("GET", "/api/v1/namespaces/{}/runs/{}/events"),
+        ("GET", "/api/v1/namespaces/{}/runs/{}/cancel-preview"),
+        ("POST", "/api/v1/namespaces/{}/runs/{}/cancel"),
         ("GET", "/api/v1/namespaces/{}/runs/{}/cost"),
+        ("GET", "/api/v1/namespaces/{}/runs/{}/actions"),
         ("GET", "/api/v1/namespaces/{}/runs/{}/result"),
         ("GET", "/api/v1/namespaces/{}/runs/{}/artifacts"),
         ("GET", "/api/v1/namespaces/{}/artifacts/{}"),
@@ -112,9 +127,16 @@ HIDDEN_TEAM_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/console/session"),
         ("GET", "/console/runs/{}/{}"),
         ("GET", "/assets/{}"),
+        ("GET", "/console/api/v1/namespaces/{}/runs"),
         ("GET", "/console/api/v1/namespaces/{}/runs/{}/events"),
+        ("GET", "/console/api/v1/namespaces/{}/runs/{}/cancel-preview"),
+        ("POST", "/console/api/v1/namespaces/{}/runs/{}/cancel"),
         ("GET", "/console/api/v1/namespaces/{}/runs/{}/cost"),
+        ("GET", "/console/api/v1/namespaces/{}/runs/{}/actions"),
         ("GET", "/console/api/v1/namespaces/{}/runs/{}/result"),
+        ("GET", "/console/api/v1/namespaces/{}/runs/{}/artifacts"),
+        ("GET", "/console/api/v1/namespaces/{}/artifacts/{}"),
+        ("GET", "/console/api/v1/namespaces/{}/artifacts/{}/lineage"),
         ("GET", "/console/api/v1/namespaces/{}/launchable-graphs"),
         ("GET", "/console/api/v1/namespaces/{}/launchable-graphs/{}"),
         ("POST", "/console/api/v1/namespaces/{}/graphs/{}/runs"),
@@ -433,6 +455,86 @@ async def test_team_openapi_excludes_worker_routes_and_classifies_every_operatio
     assert all("/workers" not in path and "/attempts" not in path for path in all_paths)
     operation_ids = _operation_ids(paths)
     assert len(operation_ids) == len(set(operation_ids))
+    assert uncovered_operations(paths, SOURCE_ROOT) == EXPECTED_STATIC_PARITY_GAPS
+
+
+@pytest.mark.asyncio
+async def test_serve_team_exposes_run_list_only_on_oidc_primary(
+    database: Database,
+    api_capture: Capture,
+    client: OidcClient,
+    preparer: DeploymentPreparer,
+    storage_dir: Path,
+) -> None:
+    async with database.transaction() as writer:
+        namespace_id = await Seeder(writer).namespace()
+    clock = AuthorityClock()
+    settings = TeamServerSettings(
+        database=database.settings,
+        namespace_name="default",
+        storage=TeamStorageSettings(storage_dir),
+        instance_admins=frozenset(),
+        host="127.0.0.1",
+        port=8480,
+        origin=ORIGIN,
+        worker_port=8481,
+        tls_cert_file=storage_dir / "cert",
+        tls_key_file=storage_dir / "key",
+    )
+    async with AsyncClient(trust_env=False) as transport:
+        team = team_routes(
+            ORIGIN,
+            ConsoleAssets(b"doc", {}),
+            database,
+            clock,
+            replace(client, redirect_uri=ORIGIN + CALLBACK),
+            transport,
+        )
+
+        apps = build_team_server_apps(
+            settings,
+            database,
+            namespace_id,
+            AgentArtifacts(storage_dir / "artifacts"),
+            clock,
+            api_capture.diagnostics,
+            preparer,
+            team=team,
+        )
+
+    assert apps.worker is not None
+    assert isinstance(apps.primary.application, FastAPI)
+    assert isinstance(apps.worker.application, FastAPI)
+    public, hidden = _route_inventory(apps.primary.application)
+    worker_public, worker_hidden = _route_inventory(apps.worker.application)
+    runs = ("GET", "/api/v1/namespaces/{}/runs")
+    mirror = ("GET", "/console/api/v1/namespaces/{}/runs")
+    assert runs in public
+    assert mirror in hidden
+    assert not {runs, mirror}.intersection(worker_public + worker_hidden)
+
+
+@pytest.mark.asyncio
+async def test_optional_bound_routes_only_expose_bearer_operations(
+    bound_console: BoundConsole,
+) -> None:
+    framework = bound_console.application(bound_console.routes).application
+    assert isinstance(framework, FastAPI)
+    expected = {
+        ("GET", "/api/v1/namespaces/{}/inbox/bound"),
+        ("GET", "/api/v1/namespaces/{}/inbox/bound/{}"),
+        ("POST", "/api/v1/namespaces/{}/inbox/bound/{}/respond"),
+    }
+
+    public, hidden = _route_inventory(framework)
+    paths = parse_json_object(framework.openapi())["paths"]
+
+    assert isinstance(paths, dict)
+    assert set(public) == schema_operations(paths)
+    assert {(m, p) for m, p in public if "/inbox/bound" in p} == expected
+    assert {(m, p) for m, p in hidden if "/inbox/bound" in p} == {
+        (m, "/console" + p) for m, p in expected
+    }
     assert uncovered_operations(paths, SOURCE_ROOT) == EXPECTED_STATIC_PARITY_GAPS
 
 

@@ -1028,6 +1028,7 @@ def serve_sqlite_api(
     from kora.api.installed_worker import installed_worker_profile
     from kora.api.run_cost_route import RunCostRoute
     from kora.api.run_event_route import RunEventRoute
+    from kora.api.run_list_route import RunListRoute
     from kora.api.serving import (
         ServingFailure,
         ServingRefusal,
@@ -1130,6 +1131,7 @@ def serve_sqlite_api(
             clock,
             new_instance_id,
             deployment,
+            run_list=RunListRoute(database, clock),
             run_cost=RunCostRoute(database, clock),
             run_events=RunEventRoute(database, clock),
             console=console.routes(database, clock, authentication)
@@ -1663,6 +1665,34 @@ def compose_application(
             environment, diagnostics, namespace, action, graph, trigger_name, as_json
         )
 
+    @app.command(name="cancel", help="Cancel a run or preview the affected work.")
+    def cancel(
+        run: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        preview: bool = typer.Option(
+            False, "--preview", help="Inspect without cancelling."
+        ),
+        cursor: str | None = typer.Option(None, "--cursor", help="Continue a preview."),
+        revision: str | None = typer.Option(
+            None, "--revision", help="Require this preview revision."
+        ),
+        reason: str | None = typer.Option(None, "--reason"),
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.run_cancellation import cancel_command
+
+        cancel_command(
+            environment,
+            diagnostics,
+            run,
+            namespace,
+            preview,
+            cursor,
+            revision,
+            reason,
+            as_json,
+        )
+
     @app.command(name="cost", help="Inspect saved costs by attempt and model.")
     def cost(
         run: str,
@@ -1685,6 +1715,40 @@ def compose_application(
 
         result_command(environment, diagnostics, run, namespace, as_json)
 
+    @app.command(name="runs", help="List namespace runs, newest first.")
+    def runs(
+        namespace: str | None = typer.Option(None, "--namespace"),
+        graph: str | None = typer.Option(None, "--graph"),
+        target: str | None = typer.Option(None, "--target"),
+        status: str | None = typer.Option(None, "--status"),
+        since: str | None = typer.Option(
+            None, "--since", help="Created at or after this UTC timestamp."
+        ),
+        until: str | None = typer.Option(
+            None, "--until", help="Created before this UTC timestamp."
+        ),
+        limit: str | None = typer.Option(
+            None, "--limit", help="Page size from 1 to 100 (default 50)."
+        ),
+        cursor: str | None = typer.Option(None, "--cursor"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.run_list import runs_command
+
+        runs_command(
+            environment,
+            diagnostics,
+            namespace,
+            graph,
+            target,
+            status,
+            since,
+            until,
+            limit,
+            cursor,
+            as_json,
+        )
+
     @app.command(name="events", help="Read a finite page of saved run events.")
     def events(
         run: str,
@@ -1700,6 +1764,20 @@ def compose_application(
 
         events_command(
             environment, diagnostics, run, namespace, limit, cursor, follow, as_json
+        )
+
+    @app.command(name="actions", help="List external action status for a run.")
+    def actions(
+        run: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        limit: str | None = typer.Option(None, "--limit"),
+        cursor: str | None = typer.Option(None, "--cursor"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.action_status import actions_command
+
+        actions_command(
+            environment, diagnostics, run, namespace, limit, cursor, as_json
         )
 
     @app.command(name="artifacts", help="List published artifact metadata for a run.")

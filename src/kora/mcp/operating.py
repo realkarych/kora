@@ -3,7 +3,7 @@ from typing import Literal, cast
 
 from mcp import types
 from mcp.server import ServerRequestContext
-from pydantic import StrictInt, StrictStr, ValidationError
+from pydantic import StrictBool, StrictInt, StrictStr, ValidationError
 
 from kora.client import ApiError, ClientError, KoraClient
 from kora.client.transport import (
@@ -12,12 +12,16 @@ from kora.client.transport import (
     BoundInboxPageResult,
     BoundInboxReceiptResult,
     BoundInboxReviewResult,
+    CancelledRun,
     GraphDetails,
     GraphListing,
     InboxResult,
+    ListedActions,
     ListedArtifactLineage,
     ListedArtifacts,
     ListedRunEvents,
+    ListedRuns,
+    RunCancellationPreview,
     SavedArtifactDetail,
     SavedRunCost,
     SavedRunResult,
@@ -27,8 +31,15 @@ from kora.client.transport import (
 )
 from kora.ir.json import JsonObject
 from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_error
+from kora.models.action_status import ActionsQuery
 from kora.models.artifacts import LineageDirection
 from kora.models.errors import WireRecord
+from kora.models.run_cancellation import (
+    CancellationCursor,
+    CancellationReason,
+    CancelRunRequest,
+)
+from kora.models.run_list import RunListQuery
 from kora.models.runs import TriggerRequest
 from kora.models.schedules import ScheduleCommand
 from kora.models.team_admin import (
@@ -39,6 +50,7 @@ from kora.models.team_admin import (
 )
 from kora.models.webhooks import WebhookCommand
 from kora.observability import ProcessDiagnostics
+from kora.protocols.identity import Sha256
 from kora.protocols.inbox import (
     BoundApprovalFilter,
     BoundInboxAnswer,
@@ -54,8 +66,10 @@ ADMIN_TOKENS_TOOL = "kora_admin_tokens"
 TRIGGER_TOOL = "kora_trigger"
 WEBHOOK_TOOL = "kora_webhook"
 RUNS_TOOL = "kora_runs"
+CANCEL_TOOL = "kora_cancel"
 COST_TOOL = "kora_cost"
 RESULT_TOOL = "kora_result"
+ACTIONS_TOOL = "kora_actions"
 ARTIFACTS_TOOL = "kora_artifacts"
 ARTIFACT_TOOL = "kora_artifact"
 LINEAGE_TOOL = "kora_lineage"
@@ -127,13 +141,45 @@ class ResultArguments(WireRecord):
     run_id: StrictStr
 
 
+class CancelArguments(ResultArguments):
+    preview: StrictBool = True
+    revision: Sha256 | None = None
+    reason: CancellationReason | None = None
+    cursor: CancellationCursor | None = None
+
+
 class EventArguments(ResultArguments):
     mode: Literal["events"]
     limit: StrictInt | None = None
     cursor: StrictStr | None = None
 
 
-class ArtifactsArguments(ResultArguments):
+class RunListArguments(RunListQuery):
+    mode: Literal["list"]
+    namespace: StrictStr
+
+
+def runs_schema() -> dict[str, object]:
+    events = EventArguments.model_json_schema()
+    listing = RunListArguments.model_json_schema()
+    return {
+        "type": "object",
+        "properties": {
+            **listing["properties"],
+            **events["properties"],
+            "mode": {"type": "string", "enum": ["events", "list"]},
+        },
+        "required": ["namespace", "mode"],
+        "additionalProperties": False,
+    }
+
+
+class ActionArguments(ActionsQuery):
+    namespace: StrictStr
+    run_id: StrictStr
+
+
+class RunPageArguments(ResultArguments):
     limit: StrictInt | None = None
     cursor: StrictStr | None = None
 
@@ -171,8 +217,22 @@ class OperatingTools:
                 ),
                 types.Tool(
                     name=RUNS_TOOL,
-                    description="Read one finite page of a run’s saved events.",
-                    input_schema=EventArguments.model_json_schema(),
+                    description=(
+                        "Use mode list to find namespace runs newest first. "
+                        "Use mode events with a required run_id to read a page "
+                        "of saved events. Graph, target, status and time filters "
+                        "apply only to list mode."
+                    ),
+                    input_schema=runs_schema(),
+                ),
+                types.Tool(
+                    name=CANCEL_TOOL,
+                    description=(
+                        "Preview a run cancellation. Continue with cursor. "
+                        "To confirm, pass preview=false and the exact revision. "
+                        "Running attempts may still require verified cleanup."
+                    ),
+                    input_schema=CancelArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name=COST_TOOL,
@@ -185,11 +245,18 @@ class OperatingTools:
                     input_schema=ResultArguments.model_json_schema(),
                 ),
                 types.Tool(
+                    name=ACTIONS_TOOL,
+                    description=(
+                        "List one finite page of external action status for a run."
+                    ),
+                    input_schema=ActionArguments.model_json_schema(),
+                ),
+                types.Tool(
                     name=ARTIFACTS_TOOL,
                     description=(
                         "List one finite page of published artifact metadata for a run."
                     ),
-                    input_schema=ArtifactsArguments.model_json_schema(),
+                    input_schema=RunPageArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name=ARTIFACT_TOOL,
@@ -420,6 +487,36 @@ class OperatingTools:
                     cursor=selected.cursor,
                 ),
             )
+        if params.name == CANCEL_TOOL:
+            try:
+                cancel = CancelArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error(
+                    "Pass a namespace, run ID and valid cancellation options."
+                )
+            if cancel.preview:
+                if cancel.reason is not None or cancel.revision is not None:
+                    return usage_error(
+                        "Reason and revision apply only when cancelling."
+                    )
+                return await self.invoke(
+                    CANCEL_TOOL,
+                    self.client.preview_run_cancellation(
+                        cancel.namespace, cancel.run_id, cursor=cancel.cursor
+                    ),
+                )
+            if cancel.cursor is not None or cancel.revision is None:
+                return usage_error(
+                    "Cancel with the exact preview revision and no cursor."
+                )
+            return await self.invoke(
+                CANCEL_TOOL,
+                self.client.cancel_run(
+                    cancel.namespace,
+                    cancel.run_id,
+                    CancelRunRequest(revision=cancel.revision, reason=cancel.reason),
+                ),
+            )
         if params.name in (COST_TOOL, RESULT_TOOL):
             try:
                 target = ResultArguments.model_validate(arguments)
@@ -434,9 +531,28 @@ class OperatingTools:
                 RESULT_TOOL,
                 self.client.get_run_result(target.namespace, target.run_id),
             )
+        if params.name == ACTIONS_TOOL:
+            try:
+                actions = ActionArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error(
+                    "Call kora_actions with a namespace, run ID and optional "
+                    "page selectors."
+                )
+            return await self.invoke(
+                ACTIONS_TOOL,
+                self.client.list_run_actions(
+                    actions.namespace,
+                    actions.run_id,
+                    limit=str(actions.limit)
+                    if "limit" in actions.model_fields_set
+                    else None,
+                    cursor=actions.cursor,
+                ),
+            )
         if params.name == ARTIFACTS_TOOL:
             try:
-                listing = ArtifactsArguments.model_validate(arguments)
+                listing = RunPageArguments.model_validate(arguments)
             except ValidationError:
                 return usage_error(
                     "Call kora_artifacts with a namespace, run ID and optional "
@@ -478,6 +594,26 @@ class OperatingTools:
                     direction=traversal.direction,
                     limit=None if traversal.limit is None else str(traversal.limit),
                     cursor=traversal.cursor,
+                ),
+            )
+        if params.name == RUNS_TOOL and arguments.get("mode") == "list":
+            try:
+                listing = RunListArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error("Invalid namespace run list arguments.")
+            return await self.invoke(
+                RUNS_TOOL,
+                self.client.list_runs(
+                    listing.namespace,
+                    graph=listing.graph,
+                    target=listing.target,
+                    status=listing.status,
+                    since=listing.since,
+                    until=listing.until,
+                    limit=listing.limit
+                    if "limit" in listing.model_fields_set
+                    else None,
+                    cursor=listing.cursor,
                 ),
             )
         if params.name == RUNS_TOOL:
@@ -530,10 +666,14 @@ class OperatingTools:
         tool: str,
         request: Awaitable[
             ListedRunEvents
+            | ListedRuns
+            | ListedActions
             | ListedArtifacts
             | SavedArtifactDetail
             | ListedArtifactLineage
             | TriggeredRun
+            | CancelledRun
+            | RunCancellationPreview
             | SavedRunCost
             | SavedRunResult
             | InboxResult

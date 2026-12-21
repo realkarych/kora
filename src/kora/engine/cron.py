@@ -165,11 +165,11 @@ class CronOccurrence:
         run_id, event_id = self.identifiers.new(), self.identifiers.new()
         locks = TransitionLocks(writer)
         await locks.acquire_run(run_id)
-        available = team is None or await team.available_for(
-            writer, due.namespace_id, lock=True
-        )
         await locks.acquire_scopes(
             manual_start_scopes(due.namespace_id, due.graph_id), deadline=deadline
+        )
+        available = team is None or await team.available_for(
+            writer, due.namespace_id, lock=True
         )
         now = self.clock()
         if now < due.fire_at or now >= next_fire:

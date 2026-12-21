@@ -3,7 +3,9 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Protocol
 
+from pydantic import ValidationError
 from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.run_result_route import RunResultUnavailable
@@ -13,6 +15,7 @@ from kora.db.claim_sources_v1 import SOURCE_FIELDS
 from kora.db.connection import (
     WRITER_ENTRY_NATIVE_ERRORS,
     Database,
+    DatabaseSnapshotRejected,
     DatabaseWriterRejected,
     Dialect,
 )
@@ -22,7 +25,7 @@ from kora.db.first_claim_basis import (
 )
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.transactions import writer_transaction
-from kora.engine.agent_completion import finish_agent
+from kora.engine.agent_completion import cancelled_completion_matches, finish_agent
 from kora.engine.agent_records import AgentArtifact
 from kora.engine.branch_selection import BranchInputs
 from kora.engine.claim_context import ClaimTarget
@@ -47,6 +50,7 @@ from kora.engine.locks import LockError, TransitionLocks
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import ClaimPollLimits
 from kora.ir import ErrorClass
+from kora.models.team_http_worker import WorkerAgentBinding
 from kora.models.worker_claims import WorkerClaim
 from kora.observability.errors import raise_safe
 from kora.protocols.authentication import Principal
@@ -114,6 +118,43 @@ class AgentExecution:
         self.limits = limits
         self.records = records
         self.team = team
+
+    async def cancelled_completion(
+        self, principal: Principal, attempt_id: str, binding: WorkerAgentBinding
+    ) -> bool:
+        team = self.team
+        if principal.kind != "service" or principal.owner != binding.worker_id:
+            return False
+        namespaces: tuple[str, ...] = tuple(
+            item.namespace_id for item in principal.namespaces
+        )
+        if team is not None:
+            if (
+                team.worker_id != binding.worker_id
+                or team.incarnation_id != binding.incarnation_id
+                or team.execution_domain_id != binding.execution_domain_id
+                or team.namespace_id is None
+                or team.namespace_id not in namespaces
+            ):
+                return False
+            namespaces = (team.namespace_id,)
+        try:
+            deadline = asyncio.get_running_loop().time() + self.limits.read_seconds
+            async with self.db.read_snapshot(deadline=deadline) as reader:
+                return await cancelled_completion_matches(
+                    reader,
+                    principal,
+                    attempt_id,
+                    namespaces,
+                    worker_id=binding.worker_id,
+                    incarnation_id=binding.incarnation_id,
+                    execution_domain_id=binding.execution_domain_id,
+                    lease_epoch=binding.lease_epoch,
+                    dispatcher_id=binding.dispatcher_id,
+                    request_digest=binding.request_digest,
+                )
+        except (DatabaseSnapshotRejected, SQLAlchemyError, ValidationError):
+            return False
 
     def _confirm(self) -> None:
         if self.team is None or self.team.confirmed() is not True:
@@ -193,6 +234,9 @@ class AgentExecution:
                 body = WorkerHeartbeat(
                     lease_epoch=claim.lease_epoch, dispatcher_id=claim.dispatcher_id
                 )
+                await locks.acquire_scopes(
+                    authority.capacity_scopes(principal.runtime), deadline=deadline
+                )
                 current = await heartbeat_context(
                     writer,
                     claim.attempt_id,
@@ -204,10 +248,6 @@ class AgentExecution:
                     run_id=claim.run_id,
                 )
                 _check_identity(claim, current)
-                await locks.acquire_scopes(
-                    authority.capacity_scopes(current.attempt.runtime),
-                    deadline=deadline,
-                )
                 if current.sealed != sealed or not await first_claim_basis_available(
                     writer
                 ):

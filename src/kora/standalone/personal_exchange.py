@@ -6,7 +6,7 @@ from starlette.responses import JSONResponse, Response
 
 from kora.api.agent_execution import AgentExecution, AgentExecutionRefused
 from kora.api.application import AgentTransition
-from kora.api.errors import definitive_error
+from kora.api.errors import cancelled_grant_error, definitive_error
 from kora.api.exchange import current_exchange
 from kora.api.responses import error_response
 from kora.api.run_result_route import RunResultUnavailable
@@ -25,6 +25,7 @@ from kora.models.first_agent import (
     prepare_personal_request,
     prepare_team_request,
 )
+from kora.models.team_http_worker import WorkerAgentBinding
 from kora.models.worker_claims import WorkerClaim, WorkerClaimRequest, decoded_claim
 from kora.observability import ComponentLogger
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
@@ -54,6 +55,21 @@ class TurnDelivery:
 class PersonalChannel:
     delivery: TurnDelivery | None = None
     report: ReportRequest | UnavailableReport | None = None
+    claim: WorkerClaim | None = None
+    descriptor: ClaimRequestDescriptor | None = None
+
+    def retire(self, claim: WorkerClaim) -> None:
+        if (
+            self.claim is None
+            or self.claim.attempt_id != claim.attempt_id
+            or self.claim.current_grant != claim.current_grant
+            or self.claim.grant_history != claim.grant_history
+        ):
+            raise AgentExecutionRefused()
+        self.report = None
+        self.delivery = None
+        self.descriptor = None
+        self.claim = None
 
 
 class PersonalClient(KoraClient):
@@ -98,8 +114,6 @@ class PersonalClaims(WorkerClaimsRoute):
         self.principal = principal
         self.clock = clock
         self.log = log
-        self.claim: WorkerClaim | None = None
-        self.descriptor: ClaimRequestDescriptor | None = None
 
     def refuse(self) -> Response:
         return error_response(
@@ -114,27 +128,31 @@ class PersonalClaims(WorkerClaimsRoute):
         if (
             exchange.principal != self.principal
             or exchange.embedded_claim is None
-            or self.claim is not None
+            or self.channel.claim is not None
         ):
             return self.refuse()
         response = await super().__call__(worker_id, body)
         if response.status_code == 200:
-            self.claim = decoded_claim(
+            self.channel.claim = decoded_claim(
                 ObjectReader(bytes(response.body).decode()).object()
             ).claim
             if (
-                self.claim is not None
+                self.channel.claim is not None
                 and self.execution.team is None
-                and self.claim.execution_context.kind == "command"
+                and self.channel.claim.execution_context.kind == "command"
             ):
                 try:
-                    self.channel.report = await self.records.prepare_report(self.claim)
+                    self.channel.report = await self.records.prepare_report(
+                        self.channel.claim
+                    )
                 except RunResultUnavailable:
-                    self.channel.report = UnavailableReport(self.claim.attempt_id)
+                    self.channel.report = UnavailableReport(
+                        self.channel.claim.attempt_id
+                    )
         return response
 
     async def transition(self, attempt: str, body: AgentTransition) -> Response:
-        claim = self.claim
+        claim = self.channel.claim
         if (
             claim is None
             or claim.attempt_id != attempt
@@ -170,7 +188,7 @@ class PersonalClaims(WorkerClaimsRoute):
                         claim, self.installation, version=CODEX_VERSION
                     ).payload
                 if (
-                    self.descriptor is not None
+                    self.channel.descriptor is not None
                     or sha256(payload).hexdigest() != body.request_digest
                 ):
                     return self.refuse()
@@ -178,12 +196,12 @@ class PersonalClaims(WorkerClaimsRoute):
                 if descriptor.digest != digest:
                     return self.refuse()
                 await self.execution.seal(claim, self.principal, descriptor)
-                self.descriptor = descriptor
+                self.channel.descriptor = descriptor
             else:
                 delivery = self.channel.delivery
                 if (
-                    self.descriptor is None
-                    or self.descriptor.digest != digest
+                    self.channel.descriptor is None
+                    or self.channel.descriptor.digest != digest
                     or delivery is None
                     or delivery.attempt_id != attempt
                     or delivery.request_digest != digest
@@ -235,13 +253,34 @@ class PersonalClaims(WorkerClaimsRoute):
                         error = ErrorClass.ARTIFACT_INVALID
                     except KoraProtocolError:
                         error = ErrorClass.INFRASTRUCTURE
-                await self.execution.complete(
-                    claim, self.principal, self.descriptor, artifacts, source, error
-                )
-                self.channel.report = None
-                self.channel.delivery = None
-                self.descriptor = None
-                self.claim = None
+                try:
+                    await self.execution.complete(
+                        claim,
+                        self.principal,
+                        self.channel.descriptor,
+                        artifacts,
+                        source,
+                        error,
+                    )
+                except AgentExecutionRefused:
+                    grant = claim.current_grant
+                    binding = WorkerAgentBinding(
+                        worker_id=grant.worker_id,
+                        incarnation_id=grant.incarnation_id,
+                        execution_domain_id=grant.execution_domain_id,
+                        dispatcher_id=grant.dispatcher_id,
+                        lease_epoch=grant.lease_epoch,
+                        request_digest=body.request_digest,
+                    )
+                    if not await self.execution.cancelled_completion(
+                        self.principal, attempt, binding
+                    ):
+                        raise
+                    return error_response(
+                        cancelled_grant_error(request_id=current_exchange().request_id),
+                        method="POST",
+                    )
+                self.channel.retire(claim)
         except (
             AgentArtifactError,
             AgentExecutionRefused,

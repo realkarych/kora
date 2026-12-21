@@ -12,7 +12,7 @@ For the MVP, an authorized agent can take the [weekly report](../examples/weekly
 
 The API checks the user's authorized agent session on each request. Inside a graph, agent nodes receive typed inputs and their configured tools. They have no access to Kora's management API, MCP server or operator credentials. The [graph service account](trust.md#graph-service-accounts) governs the work inside each run. A step that requires a person's decision still waits for that person.
 
-The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), run events, costs, saved results, [artifact metadata and lineage](#inspect-artifacts-and-lineage) and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
+The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), [run discovery](#find-runs), run events, [run cancellation](#cancel-a-run), costs, saved results, [external action status](#inspect-external-actions), [artifact metadata and lineage](#inspect-artifacts-and-lineage) and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
 
 ## Trace a request
 
@@ -27,8 +27,12 @@ Use the [route declarations](../src/kora/api/routes.py) and the registered appli
 | Find graphs | `GET /api/v1/namespaces/{ns}/launchable-graphs` | List the active default version of each compatible graph in name order |
 | Inspect inputs | `GET /api/v1/namespaces/{ns}/launchable-graphs/{graph}` | Return the current version, its number and its parameter schema |
 | Start one run | `/api/v1/namespaces/{ns}/graphs/{graph}/runs` | Resolve an authorized version and record the start receipt |
+| Find runs | `GET /api/v1/namespaces/{ns}/runs` | List runs across releases in descending creation time and run ID order |
 | Follow history | `/api/v1/namespaces/{ns}/runs/{run}/events` | Return only authorized, ordered and bounded events |
+| Preview cancellation | `GET /api/v1/namespaces/{ns}/runs/{run}/cancel-preview` | Return exact impact counts, a page of IDs and the revision to confirm |
+| Cancel a run | `POST /api/v1/namespaces/{ns}/runs/{run}/cancel` | Recheck authority and revision under the run lock and report outstanding work |
 | Read a saved result | `GET /api/v1/namespaces/{ns}/runs/{run}/result` | Require a personal token with the namespace's current `transcripts` grant |
+| Inspect external actions | `GET /api/v1/namespaces/{ns}/runs/{run}/actions` | Read the latest recorded draft request status for each approved commit binding |
 | List run artifacts | `GET /api/v1/namespaces/{ns}/runs/{run}/artifacts` | Page through published artifact summaries in ID order with current read access |
 | Inspect an artifact | `GET /api/v1/namespaces/{ns}/artifacts/{art}` | Return metadata and, only with result access, a bounded JSON preview |
 | Traverse lineage | `GET /api/v1/namespaces/{ns}/artifacts/{art}/lineage` | Page through upstream or downstream edges between published artifacts in the same namespace |
@@ -217,6 +221,35 @@ When the HTTPS console and the result reader are both enabled, the browser uses 
 
 The [API](../src/kora/models/run_result.py) and [console](../web/src/api/runResult.ts) reject saved results whose `output` exceeds [16 levels](../src/kora/ir/json.py). The console checks both the run page and the result in an Inbox review. The `output` object counts as level one. Each nested object or array adds one level.
 
+### Find runs
+
+Use `kora runs --namespace default --graph weekly_report --status succeeded --limit 10 --json`, Python `await client.list_runs("default", graph="weekly_report", status="succeeded", limit=10)` or operating MCP `kora_runs` with `mode="list"` and the same namespace and filters. The existing `mode="events"` requires a run ID.
+
+The [list](../src/kora/models/run_list.py) accepts optional `graph`, `target` and `status` exact matches. Status is `pending`, `running`, `succeeded`, `failed` or `cancelled`. Use `target` alone to find runs across graphs and versions. A target identifier has up to 256 ASCII characters in segments separated by `/` or `:`. Each starts with a letter or digit and may also contain dots, underscores and hyphens. Use only nonsecret identifiers. `since` includes the lower creation time and `until` excludes the upper time. Supply UTC timestamps such as `2026-10-20T12:00:00Z` with up to six fractional digits and either `Z` or `+00:00`. CLI options use the same names with `--`.
+
+Each page has `items`, `observed_at` and `next_cursor`. Pass a non-null continuation as `cursor` with the same namespace, filters and `limit` (1–100, default 50). Each request takes a fresh snapshot and resumes strictly after the last creation time and run ID in descending order. Each summary gives the graph, pinned version ID, run ID, status, target key and creation, start and finish times. The creation event supplies the initiator's kind and owner. The pinned graph account ID and revision are separate. Missing evidence and unsupported target keys are null. Inputs, credentials, prompts and transcripts are excluded.
+
+The public read requires a bearer token. The hidden `GET /console/api/v1/namespaces/{ns}/runs` mirror requires a same-origin live session and rejects Authorization headers. Both recheck namespace read access (team Viewer) on every page, forbid caching and enforce a five-second read deadline and a 1 MiB response limit. The team worker listener exposes neither route.
+
+### Cancel a run
+
+Use a current personal namespace grant or both Viewer and Operator in team mode. Preview and apply require the same access. The operation covers the whole run. It preserves completed work, published artifacts and usage.
+
+| Action | CLI | Operating MCP |
+| --- | --- | --- |
+| Inspect impact | `kora cancel run_ID --namespace default --preview --json` | `kora_cancel(namespace="default", run_id="run_ID", preview=true)` |
+| Confirm that preview | `kora cancel run_ID --namespace default --revision SHA --reason "Superseded" --json` | `kora_cancel(namespace="default", run_id="run_ID", preview=false, revision=SHA, reason="Superseded")` |
+
+The CLI also accepts `kora cancel run_ID` as an explicit request to cancel the current state. It fetches a fresh preview once and submits that revision. Supply `--revision` to bind the action to a previously reviewed preview. MCP defaults to preview and requires the exact revision for apply. The Python client provides `preview_run_cancellation(namespace, run_id, cursor=...)` and `cancel_run(namespace, run_id, CancelRunRequest(revision=..., reason=...))`.
+
+The [preview](../src/kora/models/run_cancellation.py) reports `run_status`, `cancellable`, exact totals for unfinished nodes (`affected_nodes`) and active attempts that would receive a new stop request (`affected_attempts`). It also counts all nonterminal attempts as `outstanding_attempts`, including those already stopping. Each page contains up to 50 identities, ordered by node ID and then attempt ID in separate `node_ids` and `attempt_ids` arrays. Pass `next_cursor` back as the only GET query parameter `cursor`, CLI `--cursor` or MCP `cursor`. A null cursor ends the list. The SHA-256 revision covers the operator, namespace, run, target, pinned graph version, execution state and open waits across all pages. A changed revision invalidates the cursor.
+
+POST accepts a JSON object of at most 16 KiB containing the 64 lowercase hexadecimal digits of `revision` and an optional `reason` of 1–2,048 characters. Kora records the operator, revision and reason in the cancellation event. Keep secrets out of the reason. The API returns 403 for lost permission and 409 (`API006`) for stale or ineligible work, including a run, wrapper or attempt deadline reached before commit. Wait for timeout processing and preview again to cancel any remaining work. Inspect a fresh preview before deciding again.
+
+A successful POST returns `run_id`, `status` and `outstanding_attempts`. A pending run with no nodes settles immediately as `cancelled`. An active run stops scheduling, cancels unfinished nodes and closes open waits. Its logical status becomes `cancelled`. The receipt says `cancellation_requested` while physical attempts still hold capacity. A request does not guarantee immediate interruption. After uncertain delivery, preview again. Applying again to an already cancelled run returns its current cleanup status without another event or a changed reason. Unverified work remains charged across restarts. See [execution and recovery](execution.md#operator-cancellation).
+
+Both endpoints prohibit caching. The personal console and team OIDC primary expose the same handlers under `/console/api/v1` outside OpenAPI. They require a live same-origin session and reject Authorization headers. POST also checks the exact Origin and session CSRF token. Worker listeners expose neither operation.
+
 ### Inspect recorded run cost
 
 Use `GET /api/v1/namespaces/{ns}/runs/{run}/cost`, `kora cost run_ID --namespace default --json` or the operating MCP tool `kora_cost` with `namespace` and `run_id`. Omit `--json` for a readable summary. Like history, this read requires a current personal namespace grant or team Viewer. It accepts no query parameters. The HTTPS console uses the same handler under `/console/api/v1` with a same-origin session and no Authorization header. The browser route stays outside OpenAPI. Responses forbid caching.
@@ -224,6 +257,22 @@ Use `GET /api/v1/namespaces/{ns}/runs/{run}/cost`, `kora cost run_ID --namespace
 The [response](../src/kora/models/run_cost.py) contains `run_id`, `token_totals`, `cost` and `nodes`. Every level has a [RunCost](data.md#cost-of-one-useful-result) with per-model sums. Step totals combine numeric fan-out indices. Each attempt retains its original path, node and attempt IDs, number, status, cancellation cause and unsettled flag. Read the run total directly. The tree describes the same usage at different levels. It contains no report sources, prompts or output.
 
 A run outside the selected namespace returns 404. Reads have five seconds, 2,048 joined rows and 1 MiB of JSON. An attempt without model rows occupies one row. Exceeding the bounds returns a conflict. Invalid or unsupported legacy accounting data fails the read. The [offline tests](../tests/api/test_run_cost.py) reopen both metadata databases after a failed attempt, successful retry and discarded alternative, compare the clients and revoke access.
+
+### Inspect external actions
+
+Use `GET /api/v1/namespaces/{ns}/runs/{run}/actions`, `KoraClient.list_run_actions(namespace, run_id, limit=..., cursor=...)`, `kora actions run_ID [--namespace NS] [--limit N] [--cursor C] [--json]` or the operating MCP tool `kora_actions` with `namespace`, `run_id` and optional `limit` and `cursor`. Reading a page never contacts the provider or initiates publication.
+
+A current namespace read grant or team Viewer role is required. A run outside the selected namespace returns 404. The hidden `GET /console/api/v1/namespaces/{ns}/runs/{run}/actions` route requires a same-origin request and a live console session. It rejects Authorization headers and stays outside OpenAPI. Both paths return `Cache-Control: no-store`. The team worker listener exposes neither path.
+
+The [page](../src/kora/models/action_status.py) includes `run_id`, `observed_at`, `items` and `next_cursor`. Each read has five seconds and 1 MiB of JSON. Request 1–100 items (default 100) in ascending approval ID order. Continue with the returned cursor, same namespace, run and page size. Each page uses a fresh snapshot. Start again at the first page to refresh earlier actions.
+
+Each resolved, approved commit binding has one `draft_change_request` item, including on stopped runs. The item identifies the approval, node instance, step path, bound commit, last observed head and time of observation. `pending_dispatch` means the approval has no recorded dispatch outcome. Its timestamp and head come from the approval. Older approvals may lack dispatch evidence even if a draft exists. A pending or invalidated approval remains in the bound Inbox. Approval forms, comments, transcripts, credentials and provider response bodies are excluded.
+
+The [dispatcher](../src/kora/engine/draft_change_request.py) records the latest outcome in the optional `draft_action` field of the resolved wait observation. The original approval and its revision remain intact. `created` means the provider acknowledged creation, `observed` means it reported a matching draft, and `reconciled` means historical lookup confirmed it after an uncertain create. All three require an open draft on the approved commit. The repository ID (`external_id`) and PR `number` identify the change. Only a validated HTTPS GitHub pull link matching that number can appear as `url`.
+
+A `refused` dispatch has `confirmed_draft: false` and a bounded reason such as `candidate_moved`. Confirmation is null while pending or `unknown`. Only an active run can start a create. A retry can start one only when the recorded evidence establishes a failure before creation. Inconsistent observations block dispatch.
+
+Before calling create, the dispatcher commits an `unknown` marker under the run lock. While the creator is outstanding, another caller leaves it unknown because historical results may describe an older PR. Cancellation during the marker commit waits for the write and releases only the marker that caller successfully recorded. Cancellation during the final save waits for the outcome to persist. If the process dies with an outstanding marker, the status stays unknown. Historical lookup alone cannot distinguish that attempt from an older PR. Once a possible create has returned without confirmation, retries can only use historical lookup for the same intent, even after the run stops. No provider call holds a database transaction. The [SQL exercise](../tests/e2e/test_flagship_sql_orders.py) reopens the database before and after reconciliation and checks that the provider received a single create request.
 
 ### Inspect artifacts and lineage
 
@@ -236,10 +285,21 @@ All three endpoints forbid caching, recheck current namespace grants on every re
 | HTTP under `/api/v1/namespaces/{ns}` | CLI | Operating MCP | Access and bounds |
 | --- | --- | --- | --- |
 | `GET /runs/{run}/artifacts` | `kora artifacts run_ID [--namespace NS] [--limit N] [--cursor C] [--json]` | `kora_artifacts` (`namespace`, `run_id`, optional `limit`, `cursor`) | Requires read access (Viewer in team mode). `limit` 1–100 (default 100), scoped keyset cursor in ascending artifact ID order. Metadata only. |
-| `GET /artifacts/{art}` | `kora artifact art_ID [--namespace NS] [--json]` | `kora_artifact` (`namespace`, `artifact_id`) | Requires read access; accepts no query parameters. `validation_result` and `digest_selection` are bounded at 16 KiB each. Inline or derived JSON previews are bounded at 16 KiB (depth 32) and included only with result (`transcripts`) access; otherwise `preview_redacted` is `true` and preview fields are omitted. |
+| `GET /artifacts/{art}` | `kora artifact art_ID [--namespace NS] [--json]` | `kora_artifact` (`namespace`, `artifact_id`) | Requires read access and accepts no query parameters. Each of `validation_result`, `digest_selection` and the JSON preview has a 16 KiB limit and maximum depth of 32. Viewing the preview requires result (`transcripts`) access. |
 | `GET /artifacts/{art}/lineage` | `kora lineage art_ID --direction upstream\|downstream [--namespace NS] [--limit N] [--cursor C] [--json]` | `kora_lineage` (`namespace`, `artifact_id`, `direction`, optional `limit`, `cursor`) | Requires read access. `direction` is required (`upstream` or `downstream`). `limit` 1–100 (default 100), scoped keyset cursor in ascending `(input_name, peer_artifact_id)` order. Returns edges only when both anchor and peer are published in the requested namespace. |
 
-Large payload streaming downloads are deferred and not part of these metadata and bounded-preview endpoints.
+Artifact detail always includes all four preview fields. Interpret the flags and source together, since a complete JSON value can itself be `null`.
+
+| Preview state | `preview_redacted` | `preview_truncated` | `preview_source` | `preview` |
+| --- | --- | --- | --- | --- |
+| No result access | `true` | `false` | `null` | `null` |
+| No source | `false` | `false` | `null` | `null` |
+| Over the preview limit | `false` | `true` | `inline` or `derived_payload` | `null` |
+| Complete | `false` | `false` | `inline` or `derived_payload` | JSON value |
+
+The HTTPS console mirrors each configured reader under `/console/api/v1/namespaces/{ns}` using the same database, handlers, limits and cursor scope. These GET routes stay outside OpenAPI, require a same-origin request with a live session and reject any `Authorization` header. The public routes require a bearer token. When all three readers are mounted, both console documents include `<meta name="kora-artifacts" content="enabled" />`. This internal hint describes route availability only. Each request checks current access.
+
+With OIDC enabled, `kora serve-team` mounts both sets of artifact routes on the user-facing primary listener. Dedicated worker listeners and the worker-only primary expose neither set. Large payload downloads remain deferred.
 
 ### Review a team result
 
@@ -266,6 +326,8 @@ Commit-bound approvals (with `bound_commit_sha` and optional `gate_digests`) use
 | `GET /api/v1/namespaces/{ns}/inbox/bound` | `kora bound-inbox --namespace default [--status pending\|approved\|rejected\|expired\|invalidated\|all] [--cursor ID] --json` | `kora_bound_inbox(namespace="default", status=..., cursor=...)` | Up to 25 commit-bound approvals in ID order (`pending` by default) |
 | `GET /api/v1/namespaces/{ns}/inbox/bound/{item}` | `kora bound-inbox ID --namespace default --json` | `kora_bound_inbox(namespace="default", item=ID)` | Approval item, canonical `revision`, `cost`, `observed_head_sha`, `target_ref` and any invalidation `error` (`error_class` and `reason`) |
 | `POST /api/v1/namespaces/{ns}/inbox/bound/{item}/respond` | `kora bound-respond ID --namespace default --revision SHA --decision approve\|reject [--comments TEXT] --json` | `kora_bound_respond(namespace="default", item=ID, revision=SHA, decision="approve", comments=...)` | Approval ID, `decision`, terminal approval `status`, `node_status`, `bound_commit_sha` and `observed_head_sha` |
+
+A team application that mounts the bound Inbox adds `<meta name="kora-bound-inbox" content="enabled" />` to console pages independently of the v1 `X-Kora-Inbox` hint. The hidden paths prefix the table above with `/console`. Reads require a live same-origin session with Viewer, transcripts and approve together. All three paths reject `Authorization`. The console mounts POST only with a `ReadsHeads` reader and its context. Submission requires the exact Origin and matching CSRF cookie, header and session secret. Kora rechecks the reviewer under lock and guards the session through commit. Direct OIDC sessions retain their audit ID. CLI-link sessions also require a live token.
 
 When a `ReadsHeads` VCS reader is configured, `POST .../respond` reads `head_sha` outside database transactions before acquiring the run writer lock. A moved head (`candidate_moved`) or missing reference (`artifact_invalid` / `vcs_ref_missing`) durably sets `approval_request.status = "invalidated"`, cancels the wait, fails the waiting node, marks the run for scheduling and returns HTTP 409 (`API006`). An unreachable VCS returns HTTP 503 (`API011`) without approving. The request limit is 16 KiB, response limit is 2 MiB and responses send `Cache-Control: no-store`.
 

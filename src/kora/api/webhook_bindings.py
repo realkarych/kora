@@ -82,6 +82,9 @@ class WebhookChange:
     ) -> WebhookResponse | None:
         ns, graph_id = self.namespace_id, self.graph_id
         action, profile = self.command.action, self.profile
+        await TransitionLocks(writer).acquire_scopes(
+            manual_start_scopes(ns, graph_id), deadline=deadline
+        )
         if (
             self.team
             and action != "pause"
@@ -91,9 +94,6 @@ class WebhookChange:
             )
         ):
             raise GraphAccountRejected()
-        await TransitionLocks(writer).acquire_scopes(
-            manual_start_scopes(ns, graph_id), deadline=deadline
-        )
         operator = await current_operator(
             writer,
             ns,

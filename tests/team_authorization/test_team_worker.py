@@ -13,7 +13,7 @@ import pytest
 import pytest_asyncio
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from httpx import AsyncClient
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import func, insert, select, text, update
 
 from kora.api.agent_execution import AgentExecutionRefused
 from kora.api.console_assets import ConsoleAssets
@@ -35,6 +35,7 @@ from kora.db.tables import run as runs
 from kora.db.tables import worker as workers
 from kora.db.team_authentication import TeamDirectory
 from kora.engine.graph_accounts import GraphAccounts
+from kora.engine.locks import Scope, ScopeKind, TransitionLocks
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
 from kora.models.first_agent import (
@@ -72,16 +73,22 @@ from kora.runner.usage import UsageLedger
 from kora.standalone._worker_credential import WorkerCredential
 from kora.standalone.team_authentication import team_routes
 from kora.standalone.team_service import TeamService
-from kora.standalone.team_worker import TeamTurn, TeamWorker
+from kora.standalone.team_worker import (
+    CancelledTurn,
+    DispatchCancelled,
+    TeamTurn,
+    TeamWorker,
+)
 from tests.api.claim_support import BEARER
 from tests.api.deployment_cases import preparer
 from tests.api.scheduler_claim_support import service_identity
 from tests.api.support import api_capture, lifespan, storage_dir
 from tests.api.test_console_sessions import ORIGIN
 from tests.api.test_graph_default import pause_default_change
+from tests.api.worker_cancellation import CancelAtHeartbeat
 from tests.api.worker_support import registration
 from tests.cli.test_compile_command import compile_json
-from tests.db.closing import ConnectionLedger
+from tests.db.closing import ConnectionLedger, until
 from tests.db.seed import START, Seeder
 from tests.db.test_graph_physical_lifetime import wait_for_postgres_lock
 from tests.engine.graph_output_cases import child
@@ -121,6 +128,7 @@ class RecordedSupervisor:
     after_turn: Callable[[], Awaitable[None]] | None = None
     scope: EvidenceScope = EvidenceScope.LEADER_GROUP_ENV_SWEEP
     personal: bool = False
+    registry: Path | None = None
 
     def confirmed(
         self, installation: FirstAgentInstallation, registration: WorkerRegistration
@@ -129,6 +137,36 @@ class RecordedSupervisor:
             self.active
             and self.worker == registration
             and self.installation == installation
+        )
+
+    def closure(
+        self, grant: GrantBinding, history: GrantHistorySnapshot
+    ) -> ClosureEvidence:
+        return ClosureEvidence(
+            runtime=NormalCompletionQuiescence(
+                kind="normal_completion",
+                attempt_id=history.attempt_id,
+                execution_domain_id=grant.execution_domain_id,
+                record_ref="recorded",
+                observed_at=START,
+                scope=self.scope,
+            ),
+            dispatchers=(
+                DispatcherClosure(
+                    quiescence=DispatcherQuiescence(
+                        attempt_id=history.attempt_id,
+                        execution_domain_id=grant.execution_domain_id,
+                        dispatcher_id=grant.dispatcher_id,
+                        worker_incarnation_id=grant.incarnation_id,
+                        lease_generation=grant.lease_epoch,
+                        closed_at=START,
+                        evidence_ref="recorded",
+                    ),
+                    provenance="registry_acknowledgement",
+                    process=None,
+                ),
+            ),
+            publication=None,
         )
 
     async def run(
@@ -140,10 +178,13 @@ class RecordedSupervisor:
         deadline: float,
         stop: asyncio.Event,
         authorize: Callable[[], Awaitable[None]],
-    ) -> TeamTurn:
+    ) -> TeamTurn | CancelledTurn:
         if self.before_turn is not None:
             await self.before_turn()
-        await authorize()
+        try:
+            await authorize()
+        except DispatchCancelled:
+            return CancelledTurn(self.closure(grant, history))
         self.turns += 1
         request = ObjectReader(payload.decode(), allow_whitespace=True).object()
         config = request["config"]
@@ -212,32 +253,7 @@ class RecordedSupervisor:
             unconfirmed_calls=UnconfirmedSample(items=(), total=0),
             policy_bypass=False,
         )
-        closure = ClosureEvidence(
-            runtime=NormalCompletionQuiescence(
-                kind="normal_completion",
-                attempt_id=history.attempt_id,
-                execution_domain_id=grant.execution_domain_id,
-                record_ref="recorded",
-                observed_at=START,
-                scope=self.scope,
-            ),
-            dispatchers=(
-                DispatcherClosure(
-                    quiescence=DispatcherQuiescence(
-                        attempt_id=history.attempt_id,
-                        execution_domain_id=grant.execution_domain_id,
-                        dispatcher_id=grant.dispatcher_id,
-                        worker_incarnation_id=grant.incarnation_id,
-                        lease_generation=grant.lease_epoch,
-                        closed_at=START,
-                        evidence_ref="recorded",
-                    ),
-                    provenance="registry_acknowledgement",
-                    process=None,
-                ),
-            ),
-            publication=None,
-        )
+        closure = self.closure(grant, history)
         if self.after_turn is not None:
             await self.after_turn()
         return TeamTurn(
@@ -364,7 +380,9 @@ async def case(
         vcs=provider("git"),
         harness=provider(CODEX_VERSION),
     )
-    runner = RecordedSupervisor(registered, installation, ANSWER)
+    runner = RecordedSupervisor(
+        registered, installation, ANSWER, registry=storage_dir / "registry"
+    )
     compiled = await compile_json(Path("examples/feedback/graph.py").resolve())
     ir = ObjectReader(compiled.stdout.decode(), allow_whitespace=True).object()
     transport = create_autospec(AsyncClient, instance=True)
@@ -591,6 +609,195 @@ async def test_team_service_rejects_a_foreign_grant_and_a_personal_database(
             pytest.fail("A personal installation was admitted.")
 
     assert case.runner.turns == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "timing",
+    [
+        "before_launch",
+        "before_seal",
+        "before_dispatch",
+        "before_heartbeat",
+        "after_heartbeat",
+    ],
+)
+async def test_operator_cancel_keeps_usage_and_waits_for_worker_closure(
+    case: TeamCase, timing: str
+) -> None:
+    database = case.service.database
+    async with case.open() as (worker, browser):
+        operator = await case.login(browser, SUBJECT)
+        _, version = await case.publish(browser, operator)
+        run_id = await case.start(browser, operator, version)
+        path = f"/api/v1/namespaces/default/runs/{run_id}/cancel"
+        receipts: list[str] = []
+        states: list[str] = []
+
+        async def cancel() -> None:
+            page = await browser.get(path + "-preview", headers=operator)
+            response = await browser.post(
+                path, headers=operator, json={"revision": page.json()["revision"]}
+            )
+            receipts.append(response.json()["status"])
+            async with database.read_transaction() as reader:
+                states.append(str(await reader.scalar(select(attempt.c.status))))
+
+        if timing in ("before_seal", "after_heartbeat"):
+            worker = replace(
+                worker,
+                client=CancelAtHeartbeat(
+                    worker.client,
+                    cancel,
+                    "before_seal" if timing == "before_seal" else "after_closure",
+                ),
+            )
+        elif timing == "before_dispatch":
+            case.runner.before_turn = cancel
+        elif timing == "before_heartbeat":
+            case.runner.after_turn = cancel
+
+        async with asyncio.timeout(30):
+            claim = await worker.next_claim()
+            if timing == "before_launch":
+                await cancel()
+            await worker.execute(claim)
+        case.runner.after_turn = None
+        case.runner.before_turn = None
+        retired = (
+            worker.channel.claim,
+            worker.channel.descriptor,
+            worker.channel.delivery,
+            worker.channel.report,
+        )
+        after = await browser.get(path + "-preview", headers=operator)
+        async with database.read_transaction() as reader:
+            state, dispatcher_open, request, recovery = (
+                await reader.execute(
+                    select(
+                        attempt.c.status,
+                        attempt.c.current_dispatcher_open,
+                        attempt.c.execution_request,
+                        attempt.c.recovery,
+                    )
+                )
+            ).one()
+            publications = await reader.scalar(
+                select(func.count()).select_from(artifact_version)
+            )
+            usage = await reader.scalar(select(func.count()).select_from(usage_record))
+
+        next_run = await case.start(browser, operator, version, key="second")
+        async with asyncio.timeout(30):
+            await worker.run_once()
+        async with database.read_transaction() as reader:
+            second = await reader.scalar(
+                select(runs.c.status).where(runs.c.id == next_run[4:])
+            )
+
+        assert receipts == [
+            "cancelled" if timing == "after_heartbeat" else "cancellation_requested"
+        ]
+        assert states == ["cancelled" if timing == "after_heartbeat" else "claimed"]
+        assert state == after.json()["run_status"] == "cancelled"
+        assert after.json()["outstanding_attempts"] == 0
+        assert dispatcher_open is False
+        if timing in ("before_launch", "before_seal"):
+            assert request is None
+            assert recovery["worker"]["termination"]["scope"] == "no_runner_started"
+        else:
+            assert request is not None
+            assert recovery["worker"]["normal_completion"]["scope"] == case.runner.scope
+            assert recovery["worker"]["termination"] is None
+        assert usage == int(timing in ("before_heartbeat", "after_heartbeat"))
+        assert publications == 0
+        assert retired == (None, None, None, None)
+        assert second == "succeeded"
+        assert case.runner.turns == 1 + int(
+            timing in ("before_heartbeat", "after_heartbeat")
+        )
+        assert not worker.stop.is_set()
+
+
+@pytest.mark.asyncio
+async def test_team_start_waits_for_capacity_before_pinning_the_worker(
+    case: TeamCase,
+) -> None:
+    database = case.service.database
+    ready = asyncio.Event()
+    resume = asyncio.Event()
+    async with case.open() as (worker, browser):
+        operator = await case.login(browser, SUBJECT)
+        _, version = await case.publish(browser, operator)
+        run_id = await case.start(browser, operator, version)
+        path = f"/api/v1/namespaces/default/runs/{run_id}/cancel"
+        claim = await worker.next_claim()
+
+        async def cancel() -> None:
+            page = await browser.get(path + "-preview", headers=operator)
+            response = await browser.post(
+                path, headers=operator, json={"revision": page.json()["revision"]}
+            )
+            response.raise_for_status()
+            ready.set()
+            await resume.wait()
+
+        worker = replace(
+            worker, client=CancelAtHeartbeat(worker.client, cancel, "before_closure")
+        )
+        blocked = text(
+            "SELECT count(DISTINCT pid) >= :expected FROM pg_locks "
+            "WHERE NOT granted AND locktype = 'advisory' AND classid = :scope "
+            "AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+        )
+
+        async with asyncio.timeout(30), asyncio.TaskGroup() as tasks:
+            tasks.create_task(worker.execute(claim))
+            await ready.wait()
+            async with database.transaction() as writer:
+                locks = TransitionLocks(writer)
+                await locks.acquire_run(case.service.identifiers.new())
+                await locks.acquire_scopes((Scope(ScopeKind.GLOBAL),))
+                second = tasks.create_task(
+                    case.start(browser, operator, version, key="concurrent")
+                )
+
+                async def wait_for_capacity_waiters(expected: int) -> None:
+                    if database.dialect is Dialect.POSTGRESQL:
+                        while not await writer.scalar(
+                            blocked,
+                            {"expected": expected, "scope": int(ScopeKind.GLOBAL)},
+                        ):
+                            pass
+                    else:
+                        await until(lambda: database.units_in_flight() >= expected + 1)
+
+                await wait_for_capacity_waiters(1)
+                resume.set()
+                await wait_for_capacity_waiters(2)
+                writable = await writer.scalar(
+                    select(workers.c.id)
+                    .where(workers.c.id == worker.registration.name)
+                    .with_for_update(skip_locked=True)
+                )
+        async with asyncio.timeout(30):
+            await worker.run_once()
+        async with database.read_transaction() as reader:
+            original = (
+                await reader.execute(
+                    select(attempt.c.status, attempt.c.current_dispatcher_open).where(
+                        attempt.c.id == claim.attempt_id
+                    )
+                )
+            ).one()
+            following = await reader.scalar(
+                select(runs.c.status).where(runs.c.id == second.result()[4:])
+            )
+
+        assert writable == worker.registration.name
+        assert original == ("cancelled", False)
+        assert following == "succeeded"
+        assert not worker.stop.is_set()
 
 
 @pytest.mark.asyncio

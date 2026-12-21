@@ -54,7 +54,8 @@ from kora.protocols.errors import KoraProtocolError
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.protocols.worker_heartbeats import WorkerHeartbeat
 from kora.standalone.team_service import TeamService
-from kora.standalone.team_worker import TeamWorker
+from kora.standalone.team_worker import TeamTurn, TeamWorker
+from kora.standalone.worker_cancellation import cancelled_completion
 from tests.api.claim_support import BEARER
 from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture, lifespan, storage_dir
@@ -266,6 +267,7 @@ async def _run_turn_and_report(
         stop=harness.worker.stop,
         authorize=authorize,
     )
+    assert isinstance(turn, TeamTurn)
     duration_ms = (case.service.clock.monotonic_ns() - started) // 1_000_000
     await harness.worker.client.report_usage(
         attempt_id,
@@ -1019,3 +1021,55 @@ async def test_http_worker_client_redacts_secrets_and_enforces_response_bounds()
     assert oversized.value.reason is Failure.RESPONSE_LIMIT
     assert oversized.value.__context__ is None
     assert oversized.value.__cause__ is None
+
+
+@pytest.mark.asyncio
+async def test_late_completion_recognizes_only_the_exact_cancelled_grant(
+    case: TeamCase,
+) -> None:
+    async with (
+        _open_harness(case) as harness,
+        TeamHttpWorkerClient(harness.origin, BEARER) as worker,
+    ):
+        attempt_id = harness.claim.attempt_id
+        await worker.seal(attempt_id, harness.seal_request())
+        result = await _run_turn_and_report(case, harness)
+        headers = {"authorization": "Bearer " + harness.user_token}
+        path = f"/api/v1/namespaces/default/runs/{harness.run_id}/cancel"
+        page = await harness.browser.get(path + "-preview", headers=headers)
+        expected = harness.complete_request(result=result)
+        wrong = (
+            harness.complete_request(result=result, request_digest="0" * 64),
+            harness.complete_request(
+                result=result, lease_epoch=harness.claim.lease_epoch + 1
+            ),
+            expected.model_copy(
+                update={"dispatcher_id": case.service.identifiers.new()}
+            ),
+            expected.model_copy(
+                update={"incarnation_id": case.service.identifiers.new()}
+            ),
+        )
+
+        with pytest.raises(ApiError) as conflict:
+            await worker.complete(attempt_id, wrong[0])
+        receipt = await harness.browser.post(
+            path, headers=headers, json={"revision": page.json()["revision"]}
+        )
+        mismatches: list[ApiError] = []
+        for request in wrong:
+            with pytest.raises(ApiError) as rejected:
+                await worker.complete(attempt_id, request)
+            mismatches.append(rejected.value)
+        with pytest.raises(ApiError) as late:
+            await worker.complete(attempt_id, expected)
+        async with case.service.database.read_transaction() as reader:
+            count = await reader.scalar(
+                select(func.count()).select_from(artifact_version)
+            )
+
+    assert receipt.json()["status"] == "cancelled"
+    assert not cancelled_completion(conflict.value)
+    assert all(not cancelled_completion(error) for error in mismatches)
+    assert cancelled_completion(late.value)
+    assert count == 0

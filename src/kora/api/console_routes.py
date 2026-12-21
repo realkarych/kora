@@ -11,6 +11,12 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.types import Scope
 
+from kora.api.action_status import RunActionsRoute
+from kora.api.artifact_routes import (
+    ArtifactDetailRoute,
+    ArtifactLineageRoute,
+    RunArtifactsRoute,
+)
 from kora.api.authentication import authenticate_personal_or_service, request_info
 from kora.api.console_assets import ConsoleAssets
 from kora.api.console_session_page import SessionAccess, read_session_page
@@ -35,6 +41,7 @@ from kora.api.responses import error_response
 from kora.api.routes import CONSOLE_ROUTES, RouteName
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
+from kora.api.run_list_route import RunListRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.run_trigger_route import TriggerHandler
 from kora.db.connection import Database
@@ -73,12 +80,18 @@ BROWSER_HEADERS = (
 )
 
 
-def auth_mode_document(html: bytes, *, oidc: bool) -> bytes:
+def auth_mode_document(
+    html: bytes, *, oidc: bool, artifacts: bool = False, bound_inbox: bool = False
+) -> bytes:
     mode = b"oidc" if oidc else b"local"
     marker = html.lower().find(b"</head>")
     if marker == -1:
         return html
     tag = b'<meta name="kora-auth-mode" content="' + mode + b'" />\n  '
+    if artifacts:
+        tag += b'<meta name="kora-artifacts" content="enabled" />\n  '
+    if bound_inbox:
+        tag += b'<meta name="kora-bound-inbox" content="enabled" />\n  '
     return html[:marker] + tag + html[marker:]
 
 
@@ -147,7 +160,29 @@ class ConsoleRoutes:
         run_result: RunResultRoute | None,
         inbox: str | None = None,
         run_cost: RunCostRoute | None = None,
+        run_actions: RunActionsRoute | None = None,
+        run_artifacts: RunArtifactsRoute | None = None,
+        artifact_detail: ArtifactDetailRoute | None = None,
+        artifact_lineage: ArtifactLineageRoute | None = None,
+        run_list: RunListRoute | None = None,
+        bound_inbox: bool = False,
     ) -> None:
+        readers = (run_artifacts, artifact_detail, artifact_lineage)
+        if any(
+            reader is not None and reader.database is not self.database
+            for reader in readers
+        ):
+            raise ValueError("Console and artifacts must use the same database.")
+        document = auth_mode_document(
+            self.assets.html,
+            oidc=self.authenticate_browser is not None,
+            artifacts=all(reader is not None for reader in readers),
+            bound_inbox=bound_inbox,
+        )
+
+        async def page() -> Response:
+            return Response(document, media_type="text/html")
+
         async def current_session(request: Request) -> Response:
             if not self.same_origin(request):
                 return console_error(request, ApiErrorCode.FORBIDDEN)
@@ -207,8 +242,8 @@ class ConsoleRoutes:
             (RouteName.REDEEM_LOGIN, self.redeem, 303, True),
             (RouteName.CONSOLE_LOGOUT, self.logout, 204, True),
             (RouteName.CONSOLE_ROOT, self.root, 303, False),
-            (RouteName.SESSION_PAGE, self.page, 200, False),
-            (RouteName.CONSOLE_PAGE, self.page, 200, False),
+            (RouteName.SESSION_PAGE, page, 200, False),
+            (RouteName.CONSOLE_PAGE, page, 200, False),
             (RouteName.CONSOLE_ASSET, self.asset, 200, False),
         ):
             issuing = name is RouteName.LOGIN_LINKS
@@ -221,17 +256,40 @@ class ConsoleRoutes:
                 response_model=LoginLinkReceipt if issuing else None,
                 openapi_extra={"requestBody": request_body} if issuing else None,
             )
+        if run_list is not None:
+            if run_list.database is not self.database:
+                raise ValueError("Console and run list must use the same database.")
+
+            async def runs(ns: str, request: Request) -> Response:
+                if not self.prepare_read(request):
+                    return console_error(request, ApiErrorCode.FORBIDDEN)
+                return await run_list(ns, request)
+
+            framework.add_api_route(
+                RouteName.CONSOLE_RUN_LIST.value,
+                runs,
+                methods=list(CONSOLE_ROUTES[RouteName.CONSOLE_RUN_LIST]),
+                include_in_schema=False,
+            )
+        if run_actions is not None and run_actions.database is not self.database:
+            raise ValueError("Console and actions must use the same database.")
         if run_cost is not None and run_cost.database is not self.database:
             raise ValueError("Console and cost must use the same database.")
         for name, route in (
             (RouteName.CONSOLE_EVENTS, run_events),
             (RouteName.CONSOLE_COST, run_cost),
+            (RouteName.CONSOLE_ACTIONS, run_actions),
             (RouteName.CONSOLE_RESULT, run_result),
+            (RouteName.CONSOLE_RUN_ARTIFACTS, run_artifacts),
+            (RouteName.CONSOLE_ARTIFACT_DETAIL, artifact_detail),
+            (RouteName.CONSOLE_ARTIFACT_LINEAGE, artifact_lineage),
         ):
             if route is not None:
                 framework.add_api_route(
                     name.value,
-                    self.run_read(route),
+                    self.artifact_read(route)
+                    if isinstance(route, (ArtifactDetailRoute, ArtifactLineageRoute))
+                    else self.run_read(route),
                     methods=list(CONSOLE_ROUTES[name]),
                     include_in_schema=False,
                 )
@@ -243,12 +301,12 @@ class ConsoleRoutes:
             raise ValueError("Console and graphs must use the same database.")
 
         async def page(ns: str, request: Request) -> Response:
-            if not self.prepare_graph_read(request):
+            if not self.prepare_read(request):
                 return console_error(request, ApiErrorCode.FORBIDDEN)
             return await graphs.page(ns, request)
 
         async def details(ns: str, graph: str, request: Request) -> Response:
-            if not self.prepare_graph_read(request):
+            if not self.prepare_read(request):
                 return console_error(request, ApiErrorCode.FORBIDDEN)
             response = await graphs.details(ns, graph, request)
             if response.status_code == 200:
@@ -313,8 +371,12 @@ class ConsoleRoutes:
                 include_in_schema=False,
             )
 
-    def prepare_graph_read(self, request: Request) -> bool:
-        if not self.same_origin(request) or "authorization" in request.headers:
+    def prepare_read(
+        self, request: Request, *, allow_authorization: bool = False
+    ) -> bool:
+        if not self.same_origin(request) or (
+            not allow_authorization and "authorization" in request.headers
+        ):
             return False
         current_exchange().authorize_run_read = partial(self.authorize_read, request)
         return True
@@ -443,14 +505,6 @@ class ConsoleRoutes:
     async def root(self) -> RedirectResponse:
         return RedirectResponse(RouteName.SESSION_PAGE.value, status_code=303)
 
-    async def page(self) -> Response:
-        return Response(
-            auth_mode_document(
-                self.assets.html, oidc=self.authenticate_browser is not None
-            ),
-            media_type="text/html",
-        )
-
     async def asset(self, asset: str) -> Response:
         media_type, body = self.assets.files[f"assets/{asset}"]
         return Response(body, media_type=media_type)
@@ -496,19 +550,54 @@ class ConsoleRoutes:
         ] and request.headers.getlist("origin") in ([], [self.origin])
 
     def run_read(
-        self, route: RunEventRoute | RunResultRoute | RunCostRoute
+        self,
+        route: RunEventRoute
+        | RunResultRoute
+        | RunCostRoute
+        | RunActionsRoute
+        | RunArtifactsRoute,
     ) -> Callable[[str, str, Request], Awaitable[Response]]:
         async def read(ns: str, run: str, request: Request) -> Response:
-            if not self.same_origin(request) or (
-                isinstance(route, RunCostRoute) and "authorization" in request.headers
+            if not self.prepare_read(
+                request,
+                allow_authorization=isinstance(route, (RunEventRoute, RunResultRoute)),
             ):
                 return console_error(request, ApiErrorCode.FORBIDDEN)
-            current_exchange().authorize_run_read = partial(
-                self.authorize_read, request
-            )
             return await route(ns, run, request)
 
         return read
+
+    def artifact_read(
+        self, route: ArtifactDetailRoute | ArtifactLineageRoute
+    ) -> Callable[[str, str, Request], Awaitable[Response]]:
+        async def read(ns: str, art: str, request: Request) -> Response:
+            if not self.prepare_read(request):
+                return console_error(request, ApiErrorCode.FORBIDDEN)
+            return await route(ns, art, request)
+
+        return read
+
+    async def cancellation_session(
+        self, request: Request
+    ) -> tuple[Callable[[], bool], bool] | Response:
+        if not self.same_origin(request) or "authorization" in request.headers:
+            return console_error(request, ApiErrorCode.FORBIDDEN)
+        active = (
+            self.mutation_session(request)
+            if request.method == "POST"
+            else self.session(request)
+        )
+        if isinstance(active, Response):
+            return active
+        access = await self.authorize_session(request)
+        if isinstance(access, Response):
+            return access
+        if active is None or active[1] is not access[0]:
+            return console_error(request, ApiErrorCode.UNAUTHENTICATED)
+        key, session = active
+        return lambda: self.sessions.current(key) is session, isinstance(
+            session.credential, BrowserIdentity
+        )
 
     async def authorize_read(self, request: Request) -> Response | None:
         access = await self.authorize_session(request)

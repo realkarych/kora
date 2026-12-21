@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 
+from kora.api.action_status import RunActionsRoute
 from kora.api.application import create_application
 from kora.api.artifact_routes import (
     ArtifactDetailRoute,
@@ -11,6 +12,7 @@ from kora.api.artifact_routes import (
     RunArtifactsRoute,
 )
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.run_list_route import RunListRoute
 from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
@@ -88,7 +90,7 @@ async def test_parity_operations_are_reachable(
 
 
 @pytest.mark.asyncio
-async def test_artifact_and_lineage_operations_are_in_parity(
+async def test_run_list_action_artifact_and_lineage_operations_are_in_parity(
     api_capture: Capture, database: Database, preparer: DeploymentPreparer
 ) -> None:
     clock = AuthorityClock()
@@ -98,6 +100,8 @@ async def test_artifact_and_lineage_operations_are_in_parity(
         clock,
         RequestIds(),
         deployment_services(database, preparer, HARNESS),
+        run_list=RunListRoute(database, clock),
+        run_actions=RunActionsRoute(database, clock),
         run_artifacts=RunArtifactsRoute(database, clock),
         artifact_detail=ArtifactDetailRoute(database),
         artifact_lineage=ArtifactLineageRoute(database, clock),
@@ -116,6 +120,8 @@ async def test_artifact_and_lineage_operations_are_in_parity(
     paths = schema["paths"]
     assert isinstance(paths, dict)
     operations = schema_operations(paths)
+    assert ("GET", "/api/v1/namespaces/{}/runs") in operations
+    assert ("GET", "/api/v1/namespaces/{}/runs/{}/actions") in operations
     assert ("GET", "/api/v1/namespaces/{}/runs/{}/artifacts") in operations
     assert ("GET", "/api/v1/namespaces/{}/artifacts/{}") in operations
     assert ("GET", "/api/v1/namespaces/{}/artifacts/{}/lineage") in operations
@@ -187,6 +193,12 @@ def test_client_operations_resolves_inbox_and_keeps_other_methods_honest() -> No
 
     operations = client_operations(SOURCE_ROOT)
 
+    assert operations["preview_run_cancellation"] == {
+        ("GET", "/api/v1/namespaces/{}/runs/{}/cancel-preview")
+    }
+    assert operations["cancel_run"] == {
+        ("POST", "/api/v1/namespaces/{}/runs/{}/cancel")
+    }
     assert operations["inbox"] == expected_inbox
     assert operations["schedule"] == expected_schedule
     assert operations["deploy"] == {DEPLOY}

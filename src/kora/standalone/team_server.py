@@ -14,8 +14,14 @@ from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.api.action_status import RunActionsRoute
 from kora.api.agent_execution import AgentExecution
 from kora.api.application import create_application
+from kora.api.artifact_routes import (
+    ArtifactDetailRoute,
+    ArtifactLineageRoute,
+    RunArtifactsRoute,
+)
 from kora.api.console_assets import ConsoleAssetError, load_console_assets
 from kora.api.exchange import COMPONENT, ApiExchange
 from kora.api.graph_deployment_limits import READ
@@ -25,8 +31,10 @@ from kora.api.inbox import InboxRoutes
 from kora.api.installed_scheduler import installed_root_admission
 from kora.api.installed_worker import installed_worker_profile
 from kora.api.routes import RouteName
+from kora.api.run_cancellation import RunCancellationRoutes
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
+from kora.api.run_list_route import RunListRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.serving import (
     LOOPBACK,
@@ -733,9 +741,15 @@ def build_team_server_apps(
         clock,
         identifiers.new,
         deployment,
+        run_list=RunListRoute(database, clock),
+        run_cancellation=RunCancellationRoutes(database, identifiers, limits),
         run_cost=RunCostRoute(database, clock),
+        run_actions=RunActionsRoute(database, clock),
         run_events=RunEventRoute(database, clock),
         run_result=RunResultRoute(database, records.read),
+        run_artifacts=RunArtifactsRoute(database, clock),
+        artifact_detail=ArtifactDetailRoute(database),
+        artifact_lineage=ArtifactLineageRoute(database, clock),
         team=team,
         inbox=InboxRoutes(
             team.console,

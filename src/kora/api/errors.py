@@ -16,6 +16,8 @@ from kora.models.errors import (
     ApiErrorCode,
     ApiErrorEnvelope,
     BacklogDetails,
+    CancelledGrantEnvelope,
+    CancelledGrantError,
     ConflictDetails,
     EmptyDetails,
     LimitScope,
@@ -79,7 +81,9 @@ class ErrorMetadata:
     headers: tuple[tuple[str, str], ...]
 
 
-def error_metadata(envelope: ApiErrorEnvelope) -> ErrorMetadata:
+def error_metadata(
+    envelope: ApiErrorEnvelope | CancelledGrantEnvelope,
+) -> ErrorMetadata:
     code = envelope.error.code
     if code == ApiErrorCode.METHOD_NOT_ALLOWED:
         raise ValueError("Method refusal metadata requires the active handler catalog.")
@@ -185,6 +189,10 @@ def deployment_validation_error(
             request_id=request_id,
         )
     )
+
+
+def cancelled_grant_error(*, request_id: str) -> CancelledGrantEnvelope:
+    return CancelledGrantEnvelope(error=CancelledGrantError(request_id=request_id))
 
 
 def lock_timeout_error(*, request_id: str) -> ApiErrorEnvelope:

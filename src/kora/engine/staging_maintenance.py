@@ -399,8 +399,6 @@ class StagingMaintenance:
                         )
                     ):
                         return False
-                    if not review and attempt_id is None and observed_at is None:
-                        queued = await self._queued_team_attempt(writer, parent)
                     scopes = (
                         Scope(ScopeKind.GLOBAL),
                         Scope(ScopeKind.NAMESPACE, (scope.namespace_id,)),
@@ -408,6 +406,8 @@ class StagingMaintenance:
                         Scope(ScopeKind.RUNTIME, (self.runtime,)),
                     )
                     await locks.acquire_scopes(scopes, deadline=deadline)
+                    if not review and attempt_id is None and observed_at is None:
+                        queued = await self._queued_team_attempt(writer, parent)
                 if stopped():
                     return False
                 if cancelled_early:

@@ -18,12 +18,46 @@ from tests.api.deployment_cases import (
 )
 from tests.api.support import api_capture, application, deployment_services
 from tests.cli.process import kora
-from tests.client.support import running_app
+from tests.client.support import closed_origin, running_app
 from tests.engine.graph_output_cases import child
 from tests.engine.start_cases import start_rows
 from tests.mcp.session import start
 
 __all__ = ["api_capture", "preparer"]
+
+
+@pytest.mark.asyncio
+async def test_operating_tools_publish_plain_object_schemas() -> None:
+    session = await start(
+        {"KORA_URL": closed_origin(), "KORA_MCP_TOKEN": "token"}, "operating"
+    )
+
+    try:
+        listed = await session.request("tools/list", {})
+        missing_id = await session.request(
+            "tools/call",
+            {
+                "name": "kora_runs",
+                "arguments": {"mode": "events", "namespace": "default"},
+            },
+        )
+    finally:
+        code, _ = await session.close()
+
+    assert code == 0
+    tools = cast("list[JsonObject]", child(listed, "result")["tools"])
+    for tool in tools:
+        schema = child(tool, "inputSchema")
+        assert schema["type"] == "object"
+        assert not {"oneOf", "anyOf", "allOf"}.intersection(schema), tool["name"]
+    (runs,) = (tool for tool in tools if tool["name"] == "kora_runs")
+    schema = child(runs, "inputSchema")
+    assert schema["required"] == ["namespace", "mode"]
+    assert schema["additionalProperties"] is False
+    assert child(schema, "properties", "mode")["enum"] == ["events", "list"]
+    assert "run_id" in child(schema, "properties")
+    assert "run_id" in str(runs["description"])
+    assert child(missing_id, "result")["isError"] is True
 
 
 @pytest.mark.asyncio
@@ -103,8 +137,10 @@ async def test_mcp_trigger(
     assert [tool["name"] for tool in tools] == [
         "kora_trigger",
         "kora_runs",
+        "kora_cancel",
         "kora_cost",
         "kora_result",
+        "kora_actions",
         "kora_artifacts",
         "kora_artifact",
         "kora_lineage",

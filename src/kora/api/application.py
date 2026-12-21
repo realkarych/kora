@@ -11,6 +11,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from kora.api.action_status import RunActionsRoute
 from kora.api.artifact_routes import (
     ArtifactDetailRoute,
     ArtifactLineageRoute,
@@ -43,8 +44,10 @@ from kora.api.routes import (
     ActiveCatalog,
     RouteName,
 )
+from kora.api.run_cancellation import RunCancellationRoutes
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
+from kora.api.run_list_route import RunListRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.run_trigger_route import trigger_handler
 from kora.api.schedule_routes import ScheduleRoutes
@@ -60,6 +63,7 @@ from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.api.worker_usage_route import WorkerUsageRoute
 from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.worker_claim_poll import ClaimOverloaded
+from kora.models.action_status import ActionsQuery, ExternalActionPage
 from kora.models.artifacts import (
     ArtifactDetail,
     ArtifactPage,
@@ -76,6 +80,7 @@ from kora.models.launchable_graphs import (
 )
 from kora.models.run_cost import RunCostTree
 from kora.models.run_events import RunEventPage, RunEventsQuery
+from kora.models.run_list import RunListPage, RunListQuery
 from kora.models.run_result import RunResult
 from kora.models.runs import AcceptedRun, SkippedRun, TriggerRequest
 from kora.models.worker_claims import WorkerClaimRequest, WorkerClaimResponse
@@ -187,7 +192,11 @@ class ApiDispatch:
             if (
                 matched.name
                 in (
+                    RouteName.RUN_LIST,
+                    RouteName.CANCEL_PREVIEW,
+                    RouteName.CANCEL_RUN,
                     RouteName.RUN_COST,
+                    RouteName.RUN_ACTIONS,
                     RouteName.RUN_ARTIFACTS,
                     RouteName.ARTIFACT_DETAIL,
                     RouteName.ARTIFACT_LINEAGE,
@@ -268,7 +277,11 @@ class ApiDispatch:
                     *WEBHOOK_MANAGEMENT,
                     RouteName.LAUNCHABLE_GRAPH,
                     RouteName.RUN_EVENTS,
+                    RouteName.RUN_LIST,
+                    RouteName.CANCEL_PREVIEW,
+                    RouteName.CANCEL_RUN,
                     RouteName.RUN_COST,
+                    RouteName.RUN_ACTIONS,
                     RouteName.BOUND_INBOX,
                     RouteName.BOUND_REVIEW,
                     RouteName.BOUND_ANSWER,
@@ -371,7 +384,10 @@ def create_application(
     deployment: GraphServices | None = None,
     *,
     run_events: RunEventRoute | None = None,
+    run_list: RunListRoute | None = None,
+    run_cancellation: RunCancellationRoutes | None = None,
     run_cost: RunCostRoute | None = None,
+    run_actions: RunActionsRoute | None = None,
     run_result: RunResultRoute | None = None,
     run_artifacts: RunArtifactsRoute | None = None,
     artifact_detail: ArtifactDetailRoute | None = None,
@@ -398,9 +414,12 @@ def create_application(
     if (
         bound_inbox is not None
         and team is not None
-        and bound_inbox.database is not team.console.database
+        and (
+            bound_inbox.database is not team.console.database
+            or bound_inbox.clock is not clock
+        )
     ):
-        raise ValueError("Bound inbox must share the team database.")
+        raise ValueError("Bound inbox must share the team database and clock.")
     if team_admin is not None and (
         team is None
         or team_admin.database is not team.console.database
@@ -432,7 +451,10 @@ def create_application(
                 for route in (
                     deployment,
                     run_events,
+                    run_list,
+                    run_cancellation,
                     run_cost,
+                    run_actions,
                     run_result,
                     run_artifacts,
                     artifact_detail,
@@ -475,7 +497,10 @@ def create_application(
         value is not None
         for value in (
             deployment,
+            run_list,
+            run_cancellation,
             run_cost,
+            run_actions,
             run_result,
             run_artifacts,
             artifact_detail,
@@ -669,6 +694,29 @@ def create_application(
             operation_id="claim_worker",
             response_model=WorkerClaimResponse,
         )
+    if run_list is not None:
+        properties = RunListQuery.model_json_schema()["properties"]
+        framework.add_api_route(
+            RouteName.RUN_LIST.value,
+            run_list,
+            methods=["GET"],
+            operation_id="list_runs",
+            response_model=RunListPage,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 409, 422, 500, 503)
+            },
+            openapi_extra={
+                "parameters": [
+                    {
+                        "name": name,
+                        "in": "query",
+                        "schema": properties[name],
+                    }
+                    for name in RunListQuery.model_fields
+                ]
+            },
+        )
     if run_events is not None:
         properties = RunEventsQuery.model_json_schema()["properties"]
         framework.add_api_route(
@@ -692,6 +740,8 @@ def create_application(
                 ]
             },
         )
+    if run_cancellation is not None:
+        run_cancellation.register(framework, clock, console)
     if run_cost is not None:
         framework.add_api_route(
             RouteName.RUN_COST.value,
@@ -714,6 +764,29 @@ def create_application(
             responses={
                 status: {"model": ApiErrorEnvelope}
                 for status in (401, 403, 404, 409, 422, 500, 503)
+            },
+        )
+    if run_actions is not None:
+        properties = ActionsQuery.model_json_schema()["properties"]
+        framework.add_api_route(
+            RouteName.RUN_ACTIONS.value,
+            run_actions,
+            methods=["GET"],
+            operation_id="list_run_actions",
+            response_model=ExternalActionPage,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 404, 409, 422, 500, 503)
+            },
+            openapi_extra={
+                "parameters": [
+                    {
+                        "name": name,
+                        "in": "query",
+                        "schema": properties[name],
+                    }
+                    for name in ActionsQuery.model_fields
+                ]
             },
         )
     if run_artifacts is not None:
@@ -843,12 +916,18 @@ def create_application(
             run_events,
             run_result,
             inbox=inbox.namespace_id if inbox else None,
+            bound_inbox=team is not None and bound_inbox is not None,
+            run_list=run_list,
             run_cost=run_cost,
+            run_actions=run_actions,
+            run_artifacts=run_artifacts,
+            artifact_detail=artifact_detail,
+            artifact_lineage=artifact_lineage,
         )
     if team is not None:
         team.register(framework)
     if bound_inbox is not None:
-        bound_inbox.register(framework)
+        bound_inbox.register(framework, team.console if team is not None else None)
     if inbox is not None:
         inbox.register(framework)
     if team_admin is not None:

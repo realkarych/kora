@@ -13,6 +13,7 @@ from kora.db.connection import Database
 from kora.db.tables import attempt, attempt_dispatcher
 from kora.models.first_agent import prepare_personal_request
 from kora.models.graphs import DeployRequest, OpaqueObject
+from kora.models.run_cancellation import CancelRunRequest
 from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.worker_claims import WorkerClaim
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
@@ -23,6 +24,7 @@ from kora.standalone.personal_worker import PersonalWorker
 from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture, lifespan, storage_dir
 from tests.api.target_slots import TargetReplies, TargetService, target_graph
+from tests.api.worker_cancellation import CancelAtHeartbeat
 from tests.db.closing import ConnectionLedger
 from tests.scheduler.test_first_claim_scheduler import held_sql
 
@@ -349,3 +351,68 @@ async def test_poll_observes_completion_after_candidate_discovery(
 
     assert result["output"] == {"checked": "only"}
     assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_personal_worker_reuses_slot_after_unstarted_and_closed_cancellations(
+    storage_dir: Path, preparer: DeploymentPreparer, api_capture: Capture
+) -> None:
+    clock = SystemClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential is not None
+    deploy = await target_graph(storage_dir)
+    replies = TargetReplies(storage_dir, 1)
+    attempts: list[str] = []
+    receipts: list[str] = []
+
+    class Worker(PersonalWorker):
+        turn = staticmethod(replies.turn)
+
+        async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
+            attempts.append(claim.attempt_id)
+            run_id = "run_" + claim.run_id
+
+            async def cancel() -> None:
+                page = await operator.preview_run_cancellation("default", run_id)
+                receipt = await operator.cancel_run(
+                    "default", run_id, CancelRunRequest(revision=page.response.revision)
+                )
+                receipts.append(receipt.response.status)
+
+            if len(attempts) == 1:
+                await cancel()
+            elif len(attempts) == 2:
+                client = CancelAtHeartbeat(client, cancel)
+            await super().execute(client, claim)
+            if len(attempts) == 3:
+                service.stop()
+
+    class Service(TargetService):
+        worker_type = Worker
+
+    database = Database(settings, observe_sqlite_serving=True)
+    service = Service(database, storage_dir / "unused", clock, api_capture.diagnostics)
+    app = service.application(preparer)
+    try:
+        async with (
+            lifespan(app),
+            KoraClient(
+                "http://127.0.0.1", issued.cli_credential, asgi_app=app
+            ) as operator,
+        ):
+            await service.recover()
+            await submit_three(operator, deploy)
+
+            async with asyncio.timeout(45):
+                await service.run()
+            async with database.read_transaction() as reader:
+                states = dict(
+                    (await reader.execute(select(attempt.c.id, attempt.c.status))).all()
+                )
+    finally:
+        await database.close_sqlite_serving()
+
+    assert receipts == ["cancellation_requested", "cancelled"]
+    assert len(replies.started) == 2
+    assert [states[key] for key in attempts] == ["cancelled", "cancelled", "succeeded"]

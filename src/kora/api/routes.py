@@ -35,7 +35,13 @@ class RouteName(StrEnum):
     RESUME_WEBHOOK = WEBHOOK + "/resume"
     DELIVER_WEBHOOK = "/api/v1/hooks/{ns}/{graph}/{trigger_name}"
     RUN_EVENTS = "/api/v1/namespaces/{ns}/runs/{run}/events"
+    RUN_LIST = "/api/v1/namespaces/{ns}/runs"
+    CANCEL_PREVIEW = "/api/v1/namespaces/{ns}/runs/{run}/cancel-preview"
+    CANCEL_RUN = "/api/v1/namespaces/{ns}/runs/{run}/cancel"
+    CONSOLE_CANCEL_PREVIEW = "/console" + CANCEL_PREVIEW
+    CONSOLE_CANCEL_RUN = "/console" + CANCEL_RUN
     RUN_COST = "/api/v1/namespaces/{ns}/runs/{run}/cost"
+    RUN_ACTIONS = "/api/v1/namespaces/{ns}/runs/{run}/actions"
     BOUND_INBOX = "/api/v1/namespaces/{ns}/inbox/bound"
     BOUND_REVIEW = "/api/v1/namespaces/{ns}/inbox/bound/{item}"
     BOUND_ANSWER = "/api/v1/namespaces/{ns}/inbox/bound/{item}/respond"
@@ -45,6 +51,9 @@ class RouteName(StrEnum):
     INBOX = "/api/v1/namespaces/{ns}/inbox"
     REVIEW = "/api/v1/namespaces/{ns}/inbox/{item}"
     ANSWER = "/api/v1/namespaces/{ns}/inbox/{item}/respond"
+    CONSOLE_BOUND_INBOX = "/console" + BOUND_INBOX
+    CONSOLE_BOUND_REVIEW = "/console" + BOUND_REVIEW
+    CONSOLE_BOUND_ANSWER = "/console" + BOUND_ANSWER
     CONSOLE_INBOX = "/console/api/v1/namespaces/{ns}/inbox"
     CONSOLE_REVIEW = "/console/api/v1/namespaces/{ns}/inbox/{item}"
     CONSOLE_ANSWER = "/console/api/v1/namespaces/{ns}/inbox/{item}/respond"
@@ -62,8 +71,13 @@ class RouteName(StrEnum):
     CONSOLE_PAGE = "/console/runs/{ns}/{run}"
     CONSOLE_ASSET = "/assets/{asset}"
     CONSOLE_EVENTS = "/console/api/v1/namespaces/{ns}/runs/{run}/events"
+    CONSOLE_RUN_LIST = "/console/api/v1/namespaces/{ns}/runs"
     CONSOLE_COST = "/console/api/v1/namespaces/{ns}/runs/{run}/cost"
+    CONSOLE_ACTIONS = "/console/api/v1/namespaces/{ns}/runs/{run}/actions"
     CONSOLE_RESULT = "/console/api/v1/namespaces/{ns}/runs/{run}/result"
+    CONSOLE_RUN_ARTIFACTS = "/console/api/v1/namespaces/{ns}/runs/{run}/artifacts"
+    CONSOLE_ARTIFACT_DETAIL = "/console/api/v1/namespaces/{ns}/artifacts/{art}"
+    CONSOLE_ARTIFACT_LINEAGE = "/console/api/v1/namespaces/{ns}/artifacts/{art}/lineage"
     CONSOLE_GRAPHS = "/console/api/v1/namespaces/{ns}/launchable-graphs"
     CONSOLE_GRAPH = "/console/api/v1/namespaces/{ns}/launchable-graphs/{graph}"
     CONSOLE_START = "/console/api/v1/namespaces/{ns}/graphs/{graph}/runs"
@@ -100,11 +114,21 @@ CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
     RouteName.CONSOLE_PAGE: frozenset({"GET"}),
     RouteName.CONSOLE_ASSET: frozenset({"GET"}),
     RouteName.CONSOLE_EVENTS: frozenset({"GET"}),
+    RouteName.CONSOLE_RUN_LIST: frozenset({"GET"}),
+    RouteName.CONSOLE_CANCEL_PREVIEW: frozenset({"GET"}),
+    RouteName.CONSOLE_CANCEL_RUN: frozenset({"POST"}),
     RouteName.CONSOLE_COST: frozenset({"GET"}),
+    RouteName.CONSOLE_ACTIONS: frozenset({"GET"}),
+    RouteName.CONSOLE_BOUND_INBOX: frozenset({"GET"}),
+    RouteName.CONSOLE_BOUND_REVIEW: frozenset({"GET"}),
+    RouteName.CONSOLE_BOUND_ANSWER: frozenset({"POST"}),
     RouteName.CONSOLE_INBOX: frozenset({"GET"}),
     RouteName.CONSOLE_REVIEW: frozenset({"GET"}),
     RouteName.CONSOLE_ANSWER: frozenset({"POST"}),
     RouteName.CONSOLE_RESULT: frozenset({"GET"}),
+    RouteName.CONSOLE_RUN_ARTIFACTS: frozenset({"GET"}),
+    RouteName.CONSOLE_ARTIFACT_DETAIL: frozenset({"GET"}),
+    RouteName.CONSOLE_ARTIFACT_LINEAGE: frozenset({"GET"}),
     RouteName.CONSOLE_GRAPHS: frozenset({"GET"}),
     RouteName.CONSOLE_GRAPH: frozenset({"GET"}),
     RouteName.CONSOLE_START: frozenset({"POST"}),
@@ -128,7 +152,11 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.PAUSE_WEEKLY: frozenset({"POST"}),
     RouteName.RESUME_WEEKLY: frozenset({"POST"}),
     RouteName.RUN_EVENTS: frozenset({"GET"}),
+    RouteName.RUN_LIST: frozenset({"GET"}),
+    RouteName.CANCEL_PREVIEW: frozenset({"GET"}),
+    RouteName.CANCEL_RUN: frozenset({"POST"}),
     RouteName.RUN_COST: frozenset({"GET"}),
+    RouteName.RUN_ACTIONS: frozenset({"GET"}),
     RouteName.BOUND_INBOX: frozenset({"GET"}),
     RouteName.BOUND_REVIEW: frozenset({"GET"}),
     RouteName.BOUND_ANSWER: frozenset({"POST"}),
@@ -172,7 +200,11 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.RESUME_WEEKLY,
         *WEBHOOK_MANAGEMENT,
         RouteName.RUN_EVENTS,
+        RouteName.RUN_LIST,
+        RouteName.CANCEL_PREVIEW,
+        RouteName.CANCEL_RUN,
         RouteName.RUN_COST,
+        RouteName.RUN_ACTIONS,
         RouteName.BOUND_INBOX,
         RouteName.BOUND_REVIEW,
         RouteName.BOUND_ANSWER,
@@ -238,7 +270,18 @@ class ActiveCatalog:
 
     def match(self, scope: Scope) -> ActiveRoute | None:
         for route in self.routes:
-            matched, _ = route.route.matches(scope)
+            matched, child = route.route.matches(scope)
             if matched in (Match.FULL, Match.PARTIAL):
+                if (
+                    route.name
+                    in (
+                        RouteName.REVIEW,
+                        RouteName.CONSOLE_REVIEW,
+                        RouteName.ANSWER,
+                        RouteName.CONSOLE_ANSWER,
+                    )
+                    and child["path_params"]["item"] == "bound"
+                ):
+                    continue
                 return route
         return None

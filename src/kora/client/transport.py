@@ -59,6 +59,7 @@ from kora.ir.structured_output import (
     parse_structured_output,
     structured_output_digest,
 )
+from kora.models.action_status import ActionsQuery, ExternalActionPage
 from kora.models.artifacts import (
     ARTIFACT_DETAIL_BYTES,
     ARTIFACT_PAGE_BYTES,
@@ -91,8 +92,19 @@ from kora.models.launchable_graphs import (
     SetDefaultCommand,
 )
 from kora.models.request_uploads import RequestUploadRequest
+from kora.models.run_cancellation import (
+    CancellationCursor,
+    CancellationPreview,
+    CancellationReceipt,
+    CancelRunRequest,
+)
 from kora.models.run_cost import COST_BYTES, RunCostTree
-from kora.models.run_events import PAGE_BYTES, RunEventPage
+from kora.models.run_events import DEFAULT_LIMIT, PAGE_BYTES, RunEventPage
+from kora.models.run_list import (
+    RUN_LIST_BYTES,
+    RunListPage,
+    RunListQuery,
+)
 from kora.models.run_result import RESULT_BYTES, RunResult
 from kora.models.runs import AcceptedRun, SkippedRun, StartOutcome, TriggerRequest
 from kora.models.schedules import ScheduleCommand, ScheduleResponse
@@ -151,11 +163,16 @@ LAUNCHABLE_GRAPHS_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs"
 LAUNCHABLE_GRAPH_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs/{graph}"
 GRAPH_RUNS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
 RUN_EVENTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/events"
+CANCEL_PREVIEW_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cancel-preview"
+CANCEL_RUN_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cancel"
+CANCEL_CURSOR = TypeAdapter(CancellationCursor)
 RUN_COST_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cost"
 RUN_RESULT_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/result"
 BOUND_INBOX_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound"
 BOUND_REVIEW_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound/{item}"
 BOUND_ANSWER_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound/{item}/respond"
+RUN_LIST_PATH: str = "/api/v1/namespaces/{ns}/runs"
+RUN_ACTIONS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/actions"
 RUN_ARTIFACTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/artifacts"
 ARTIFACT_DETAIL_PATH: str = "/api/v1/namespaces/{ns}/artifacts/{art}"
 ARTIFACT_LINEAGE_PATH: str = "/api/v1/namespaces/{ns}/artifacts/{art}/lineage"
@@ -289,8 +306,26 @@ class GraphDetails:
 
 
 @dataclass(frozen=True, slots=True)
+class ListedRuns:
+    response: RunListPage
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
 class ListedRunEvents:
     response: RunEventPage
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class RunCancellationPreview:
+    response: CancellationPreview
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class CancelledRun:
+    response: CancellationReceipt
     document: JsonObject
 
 
@@ -308,6 +343,12 @@ class SavedRunResult:
 
 @dataclass(frozen=True, slots=True)
 class AdminResult:
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class ListedActions:
+    response: ExternalActionPage
     document: JsonObject
 
 
@@ -968,6 +1009,117 @@ class KoraClient:
             success=frozenset({201}),
         )
 
+    async def list_runs(
+        self,
+        namespace: str,
+        *,
+        graph: str | None = None,
+        target: str | None = None,
+        status: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        limit: str | int | None = None,
+        cursor: str | None = None,
+    ) -> ListedRuns:
+        """Read one namespace page in descending creation time and run ID order."""
+        if not NAMESPACE.fullmatch(namespace):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        filters = {
+            "graph": graph,
+            "target": target,
+            "status": status,
+            "since": since,
+            "until": until,
+            "cursor": cursor,
+        }
+        values = {key: value for key, value in filters.items() if value is not None}
+        try:
+            if limit is not None:
+                values["limit"] = str(limit)
+            query = RunListQuery.from_parameters(values)
+        except ValueError:
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT) from None
+
+        def decode(value: JsonObject) -> ListedRuns:
+            page = RunListPage.model_validate(value)
+            if len(page.items) > query.limit or (
+                page.next_cursor is not None
+                and (len(page.items) < query.limit or page.next_cursor == cursor)
+            ):
+                raise ValueError("Invalid run page boundary.")
+            if len({row.run_id for row in page.items}) != len(page.items) or any(
+                (a.created_at, a.run_id) <= (b.created_at, b.run_id)
+                for a, b in pairwise(page.items)
+            ):
+                raise ValueError("Invalid run page order.")
+            start, end = query.start, query.end
+            if any(
+                (graph is not None and item.graph != graph)
+                or (target is not None and item.target_key != target)
+                or (status is not None and item.status != status)
+                or (start is not None and item.created_at < start)
+                or (end is not None and item.created_at >= end)
+                for item in page.items
+            ):
+                raise ValueError("The run page does not match the request.")
+            return ListedRuns(page, value)
+
+        return await self._request_json(
+            "GET",
+            RUN_LIST_PATH.format(ns=namespace),
+            decode,
+            response_limit=RUN_LIST_BYTES,
+            query=tuple(values.items()),
+        )
+
+    async def preview_run_cancellation(
+        self, namespace: str, run_id: str, *, cursor: str | None = None
+    ) -> RunCancellationPreview:
+        validate_run_target(namespace, run_id)
+        if cursor is not None:
+            try:
+                CANCEL_CURSOR.validate_python(cursor)
+            except ValidationError:
+                raise ClientError(
+                    Failure.DESTINATION_POLICY, Outcome.NOT_SENT
+                ) from None
+
+        def decode(value: JsonObject) -> RunCancellationPreview:
+            response = CancellationPreview.model_validate(value)
+            position = (
+                f"{response.revision}.{response.offset}" if response.offset else None
+            )
+            if response.run_id != run_id or cursor != position:
+                raise ValueError("the cancellation preview identifies a different page")
+            return RunCancellationPreview(response, value)
+
+        return await self._request_json(
+            "GET",
+            CANCEL_PREVIEW_PATH.format(ns=namespace, run=run_id),
+            decode,
+            query=() if cursor is None else (("cursor", cursor),),
+            response_limit=16384,
+        )
+
+    async def cancel_run(
+        self, namespace: str, run_id: str, request: CancelRunRequest
+    ) -> CancelledRun:
+        validate_run_target(namespace, run_id)
+
+        def decode(value: JsonObject) -> CancelledRun:
+            response = CancellationReceipt.model_validate(value)
+            if response.run_id != run_id:
+                raise ValueError("the response identifies a different run")
+            return CancelledRun(response, value)
+
+        return await self._request_json(
+            "POST",
+            CANCEL_RUN_PATH.format(ns=namespace, run=run_id),
+            decode,
+            body=request.model_dump(mode="json", exclude_none=True),
+            response_limit=16384,
+        )
+
     async def get_run_cost(self, namespace: str, run_id: str) -> SavedRunCost:
         validate_run_target(namespace, run_id)
 
@@ -1002,6 +1154,43 @@ class KoraClient:
             ),
             decode,
             response_limit=RESULT_BYTES,
+        )
+
+    async def list_run_actions(
+        self,
+        namespace: str,
+        run_id: str,
+        *,
+        limit: str | None = None,
+        cursor: str | None = None,
+    ) -> ListedActions:
+        """Read one keyset-paginated page of external action status for a run."""
+        validate_run_target(namespace, run_id)
+        values = (("limit", limit), ("cursor", cursor))
+
+        def decode(value: JsonObject) -> ListedActions:
+            response = ExternalActionPage.model_validate(value)
+            if response.run_id != run_id:
+                raise ValueError("the response identifies a different run")
+            query = ActionsQuery(
+                limit=DEFAULT_LIMIT if limit is None else int(limit), cursor=cursor
+            )
+            count = len(response.items)
+            if count > query.limit or (
+                response.next_cursor is not None
+                and (count != query.limit or response.next_cursor == query.cursor)
+            ):
+                raise ValueError("invalid action page continuation")
+            return ListedActions(response, value)
+
+        return await self._request_json(
+            "GET",
+            RUN_ACTIONS_PATH.format(
+                ns=quote(namespace, safe=""), run=quote(run_id, safe="")
+            ),
+            decode,
+            response_limit=PAGE_BYTES,
+            query=tuple((name, value) for name, value in values if value is not None),
         )
 
     async def list_run_artifacts(

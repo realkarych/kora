@@ -95,6 +95,20 @@ class TeamDirectory:
         *,
         lock: bool,
     ) -> datetime | None:
+        return await self.access_expiry(
+            connection, owner, namespace_id, token_id, "review", lock=lock
+        )
+
+    async def access_expiry(
+        self,
+        connection: AsyncConnection,
+        owner: str,
+        namespace_id: str,
+        token_id: str | None,
+        access: Literal["review", "cancel"],
+        *,
+        lock: bool,
+    ) -> datetime | None:
         await self.require_schema(connection)
         person, grant, token = self.identity.c, self.membership.c, self.token.c
         source = self.identity.join(self.membership, grant.owner_id == person.id)
@@ -108,8 +122,9 @@ class TeamDirectory:
                 person.enabled.is_(True),
                 grant.namespace_id == namespace_id,
                 grant.viewer.is_(True),
-                grant.transcripts.is_(True),
-                grant.approve.is_(True),
+                grant.operator.is_(True)
+                if access == "cancel"
+                else grant.transcripts.is_(True) & grant.approve.is_(True),
             )
         )
         if token_id is not None:

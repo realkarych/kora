@@ -37,6 +37,7 @@ from kora.models.errors import ApiErrorEnvelope
 from kora.models.graphs import DeployResponse
 from kora.models.run_cost import RunCostTree
 from kora.models.run_events import RunEvent, RunEventPage
+from kora.models.run_list import RunListPage
 from kora.models.runs import AcceptedRun
 from kora.sqlite.driver import Connection as GuardedConnection
 from scripts.ci.mutation_process import ClosureFailure, Execution, Stop
@@ -828,6 +829,7 @@ async def test_installed_sqlite_api_serves_health_and_authenticated_schema(
     assert set(definition["paths"]) == {
         RouteName.HEALTH.value,
         RouteName.RUN_EVENTS.value,
+        RouteName.RUN_LIST.value,
         RouteName.RUN_COST.value,
     }
     assert "servers" not in definition
@@ -1761,6 +1763,12 @@ async def test_installed_sqlite_api_deploys_and_replays_manual_trigger(
             serving_installation, tmp_path, client_environment, start
         )
         outcome = AcceptedRun.model_validate_json(accepted.stdout)
+        listing = await installed_cli(
+            serving_installation,
+            tmp_path,
+            client_environment,
+            ["runs", "--graph", GRAPH, "--namespace", NAMESPACE, "--json"],
+        )
         cost = await installed_cli(
             serving_installation,
             tmp_path,
@@ -1799,6 +1807,7 @@ async def test_installed_sqlite_api_deploys_and_replays_manual_trigger(
         RouteName.LAUNCHABLE_GRAPHS.value,
         RouteName.LAUNCHABLE_GRAPH.value,
         RouteName.RUN_EVENTS.value,
+        RouteName.RUN_LIST.value,
         RouteName.RUN_COST.value,
     }
     assert wrong_namespace.status_code == 403
@@ -1815,6 +1824,12 @@ async def test_installed_sqlite_api_deploys_and_replays_manual_trigger(
         ApiErrorEnvelope.model_validate_json(refused_replay.stdout).error.code
         == "API005"
     )
+    assert listing.code == 0, listing.stderr
+    (summary,) = RunListPage.model_validate_json(listing.stdout).items
+    assert summary.run_id == outcome.run_id
+    assert summary.graph_version_id == outcome.graph_version_id
+    assert summary.initiator is not None
+    assert PRIVATE_PARAMETER.encode() not in listing.stdout
     assert cost.code == 0, cost.stderr
     empty = RunCostTree.model_validate_json(cost.stdout)
     assert empty.run_id == outcome.run_id
