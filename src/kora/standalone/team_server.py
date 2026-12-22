@@ -1,5 +1,7 @@
 import asyncio
 import ipaddress
+import os
+import re
 import signal
 import ssl
 from collections.abc import AsyncGenerator, Callable, Mapping
@@ -22,6 +24,7 @@ from kora.api.artifact_routes import (
     ArtifactLineageRoute,
     RunArtifactsRoute,
 )
+from kora.api.bound_inbox import BoundInboxRoutes
 from kora.api.console_assets import ConsoleAssetError, load_console_assets
 from kora.api.exchange import COMPONENT, ApiExchange
 from kora.api.graph_deployment_limits import READ
@@ -80,6 +83,7 @@ from kora.db.team_bootstrap import TeamBootstrapInputError, validate_namespace_n
 from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import WorkerClaimPoll
+from kora.ir.vcs_ref_json import decode_strict_json
 from kora.models.workers import WorkerName
 from kora.observability import (
     CATALOG,
@@ -91,6 +95,10 @@ from kora.observability import (
 )
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
+from kora.plugins.vcs.git import GitHeadReader
+from kora.protocols.activity import NoActivity
+from kora.protocols.common import ProtocolContext
+from kora.protocols.errors import KoraProtocolError
 from kora.protocols.identity import Identifier
 from kora.protocols.time import Clock
 from kora.scheduler.loop import Scheduler, first_claim_scheduler
@@ -118,6 +126,7 @@ TEAM_OIDC_CLIENT_ID_ENV: Final = "KORA_TEAM_OIDC_CLIENT_ID"
 TEAM_OIDC_AUTH_ENDPOINT_ENV: Final = "KORA_TEAM_OIDC_AUTH_ENDPOINT"
 TEAM_OIDC_EXCHANGE_ENDPOINT_ENV: Final = "KORA_TEAM_OIDC_TOKEN_ENDPOINT"
 TEAM_OIDC_PUBLIC_KEY_ENV: Final = "KORA_TEAM_OIDC_PUBLIC_KEY_FILE"
+TEAM_REVIEW_REPOSITORIES_ENV: Final = "KORA_TEAM_REVIEW_REPOSITORIES"
 
 DEFAULT_NAMESPACE: Final = "default"
 DEFAULT_RUNTIME: Final = "local"
@@ -203,6 +212,40 @@ class TeamServerSettings:
     worker_port: int | None = None
     oidc: TeamOidcSettings | None = None
     worker_binding: TeamWorkerBindingSettings | None = None
+    review_heads: GitHeadReader | None = None
+
+
+def _review_heads(
+    environment: Mapping[str, str], oidc: TeamOidcSettings | None
+) -> GitHeadReader | None:
+    raw = environment.get(TEAM_REVIEW_REPOSITORIES_ENV)
+    if raw is None:
+        return None
+    if oidc is None:
+        raise TeamServerConfigError("review_requires_oidc")
+    try:
+        document = decode_strict_json(raw.encode("utf-8"), 65_536, 1)
+    except UnicodeEncodeError:
+        raise TeamServerConfigError("invalid_review_repositories") from None
+    if not isinstance(document, dict) or not 1 <= len(document) <= 64:
+        raise TeamServerConfigError("invalid_review_repositories")
+    paths: dict[str, str] = {}
+    for name, path in document.items():
+        if (
+            len(name) > 255
+            or not all(
+                re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", part)
+                for part in name.split("/")
+            )
+            or not isinstance(path, str)
+            or len(path) > 4096
+        ):
+            raise TeamServerConfigError("invalid_review_repositories")
+        paths[name] = path
+    try:
+        return GitHeadReader.for_repositories(paths, os.get_exec_path(environment))
+    except KoraProtocolError:
+        raise TeamServerConfigError("invalid_review_repositories") from None
 
 
 def _validate_host(host: str) -> str:
@@ -442,6 +485,7 @@ def read_team_server_settings(
         worker_port=checked_worker_port,
         oidc=oidc,
         worker_binding=worker_binding,
+        review_heads=_review_heads(environment, oidc),
     )
 
 
@@ -736,6 +780,29 @@ def build_team_server_apps(
             namespace_id=namespace_id,
         )
 
+    bound_inbox = None
+    if settings.review_heads is not None:
+        bound_inbox = BoundInboxRoutes(
+            database,
+            clock,
+            identifiers,
+            limits,
+            vcs=settings.review_heads,
+            vcs_context=lambda: ProtocolContext(
+                namespace_id=namespace_id,
+                run_id=None,
+                attempt_id=None,
+                logger=diagnostics.logger("vcs.git"),
+                secrets=None,
+                secret_admission=None,
+                request_digest=None,
+                deadline=None,
+                clock=clock,
+                activity=NoActivity(),
+            ),
+            namespace_id=namespace_id,
+        )
+
     primary = create_application(
         team.authenticator,
         diagnostics,
@@ -753,6 +820,7 @@ def build_team_server_apps(
         artifact_detail=ArtifactDetailRoute(database),
         artifact_lineage=ArtifactLineageRoute(database, clock),
         team=team,
+        bound_inbox=bound_inbox,
         inbox=InboxRoutes(
             team.console,
             namespace_id,

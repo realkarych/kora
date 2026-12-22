@@ -10,7 +10,7 @@ import { inboxFocusChecks } from './inbox-focus.ts'
 import { checkCleanup, Ownership } from './ownership.ts'
 import { checkKeyboardFocus, contextFor, Diagnostics } from './page.ts'
 import { events, nestedOutput, saved } from './run-result.ts'
-import { checkSessionRow } from './session-run.ts'
+import { checkSessionReturn, checkSessionRow } from './session-run.ts'
 
 const origin = 'https://127.0.0.1:44443'
 const root = '/console/api/v1/namespaces/default/'
@@ -537,8 +537,12 @@ async function rejectionChecks(output: string) {
 
       if (exit === 'Runs') continue
       await button(exit).press('Enter')
-      await button('Discard and leave').press('Enter')
-      if (exit !== 'Back to graphs') await button('default').press('Enter')
+      const discard = button('Discard and leave')
+      if (exit === 'Back to graphs') await discard.press('Enter')
+      else await checkSessionReturn(page, async () => {
+        await discard.press('Enter')
+        await button('default').press('Enter')
+      })
       await button('weekly_report Version 7').press('Enter')
 
       assert.equal(await ticket.inputValue(), '')

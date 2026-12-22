@@ -3,9 +3,9 @@ import os
 import re
 import stat
 import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Annotated, Final, Literal, NoReturn, Self
+from typing import Annotated, Final, Generic, Literal, NoReturn, Self, TypeVar
 from urllib.parse import unquote
 
 from pydantic import Field, StringConstraints, model_validator
@@ -156,11 +156,22 @@ def pin_of(path: str) -> RemotePin:
     return RemotePin(status.st_dev, status.st_ino)
 
 
-class Remote:
-    def __init__(self, path: str, configuration: RemoteConfiguration) -> None:
+class PinnedRemote:
+    def __init__(self, path: str) -> None:
         self.path = path
-        self.configuration = configuration
         self.pin: RemotePin = pin_of(path)
+
+    def state(self) -> RemoteState:
+        try:
+            return "same" if pin_of(self.path) == self.pin else "changed"
+        except RemoteRefused:
+            return "missing"
+
+
+class Remote(PinnedRemote):
+    def __init__(self, path: str, configuration: RemoteConfiguration) -> None:
+        super().__init__(path)
+        self.configuration = configuration
 
     @property
     def principal(self) -> PrincipalRef:
@@ -173,12 +184,6 @@ class Remote:
                 "display_name": principal.display_name,
             }
         )
-
-    def state(self) -> RemoteState:
-        try:
-            return "same" if pin_of(self.path) == self.pin else "changed"
-        except RemoteRefused:
-            return "missing"
 
 
 def refusal(code: str, details: JsonObject | None = None) -> KoraProtocolError:
@@ -261,12 +266,41 @@ def local_events(component: str, provider: str) -> LocalEvents:
     )
 
 
-class LocalVcs:
+_Remote = TypeVar("_Remote", bound=PinnedRemote)
+
+
+class LocalRepositories(Generic[_Remote]):
     def __init__(
-        self, name: str, events: LocalEvents, remotes: dict[str, Remote]
+        self, name: str, events: LocalEvents, remotes: Mapping[str, _Remote]
     ) -> None:
         self.name: str = name
         self.events = events
+        self._remotes = remotes
+
+    def refuse(self, ctx: ProtocolContext, code: str) -> NoReturn:
+        ctx.logger.emit(self.events.refused, reason=code)
+        raise refusal(code)
+
+    def remote(self, repo: str, ctx: ProtocolContext) -> _Remote:
+        remote = self._remotes.get(repo)
+        if remote is None:
+            self.refuse(ctx, "vcs_repository_unknown")
+        self.require_same(remote, ctx)
+        return remote
+
+    def require_same(self, remote: _Remote, ctx: ProtocolContext) -> None:
+        state = remote.state()
+        if state == "missing":
+            self.refuse(ctx, "vcs_remote_unreachable")
+        if state == "changed":
+            self.refuse(ctx, "vcs_destination_changed")
+
+
+class LocalVcs(LocalRepositories[Remote]):
+    def __init__(
+        self, name: str, events: LocalEvents, remotes: dict[str, Remote]
+    ) -> None:
+        super().__init__(name, events, remotes)
         self.remotes = remotes
 
     def capabilities(self) -> VcsCapabilities:
@@ -278,24 +312,6 @@ class LocalVcs:
             reviewer_requests=False,
             plan_executors=frozenset({"runner", "worker_host"}),
         )
-
-    def refuse(self, ctx: ProtocolContext, code: str) -> NoReturn:
-        ctx.logger.emit(self.events.refused, reason=code)
-        raise refusal(code)
-
-    def remote(self, repo: str, ctx: ProtocolContext) -> Remote:
-        remote = self.remotes.get(repo)
-        if remote is None:
-            self.refuse(ctx, "vcs_repository_unknown")
-        self.require_same(remote, ctx)
-        return remote
-
-    def require_same(self, remote: Remote, ctx: ProtocolContext) -> None:
-        state = remote.state()
-        if state == "missing":
-            self.refuse(ctx, "vcs_remote_unreachable")
-        if state == "changed":
-            self.refuse(ctx, "vcs_destination_changed")
 
     async def acquire_credential(
         self, request: CredentialRequest, ctx: ProtocolContext

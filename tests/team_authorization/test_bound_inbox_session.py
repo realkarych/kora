@@ -1,7 +1,7 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import pytest
 from httpx import AsyncClient
@@ -11,8 +11,15 @@ from kora.api.console_routes import REDEMPTION, SESSION
 from kora.api.console_sessions import BrowserIdentity, Credential
 from kora.api.team_routes import TokenReceipt
 from kora.db.connection import Database
-from kora.db.tables import approval_request, team_membership, team_token
+from kora.db.tables import (
+    approval_request,
+    node_instance,
+    team_membership,
+    team_token,
+    wait,
+)
 from kora.engine.graph_accounts import GraphAccounts
+from kora.ir.json import JsonObject, parse_json_object
 from kora.ir.vcs_ref import VcsRef
 from kora.models.console import LOGIN_LINK_PATH
 from kora.models.inbox import BoundInboxPage, BoundInboxReceipt, BoundInboxReview
@@ -26,6 +33,7 @@ from tests.api.test_console_bound_inbox import (
     issue_cli,
 )
 from tests.api.test_console_sessions import LOGOUT, SAME_ORIGIN
+from tests.engine.graph_output_cases import child
 from tests.engine.test_bound_approval import (
     BarrierReader,
     delete_branch,
@@ -50,7 +58,19 @@ async def link_session(browser: AsyncClient) -> TokenReceipt:
     return token
 
 
-async def assert_pending(database: Database) -> None:
+@dataclass(frozen=True)
+class ReviewState:
+    request: tuple[object, ...]
+    writer_free: bool
+    in_flight: int
+
+    def assert_pending(self) -> None:
+        assert self.request == ("pending", None, None)
+        assert self.writer_free
+        assert self.in_flight == 0
+
+
+async def review_state(database: Database) -> ReviewState:
     async with database.read_transaction() as reader:
         state = (
             await reader.execute(
@@ -61,9 +81,13 @@ async def assert_pending(database: Database) -> None:
                 )
             )
         ).one()
-    assert state == ("pending", None, None)
-    assert database.writer_is_free()
-    assert database.units_in_flight() == 0
+    return ReviewState(
+        tuple(state), database.writer_is_free(), database.units_in_flight()
+    )
+
+
+async def assert_pending(database: Database) -> None:
+    (await review_state(database)).assert_pending()
 
 
 @pytest.mark.asyncio
@@ -399,3 +423,124 @@ async def test_stale_and_unavailable_heads(
                 assert item.error.error_class.value == (
                     "candidate_moved" if moved else "artifact_invalid"
                 )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["reader", "context"])
+async def test_bearer_cannot_answer_without_head_verification(
+    bound_console: BoundConsole, missing: str
+) -> None:
+    case = bound_console
+    routes = (
+        replace(case.routes, vcs=None)
+        if missing == "reader"
+        else replace(case.routes, vcs_context=None)
+    )
+    async with case.signed_in(case.application(routes)) as browser:
+        cli = await issue_cli(browser)
+        review = await case.open_review(browser)
+
+        response = await browser.post(
+            f"{PUBLIC}/{review.item.id}/respond",
+            headers={"authorization": "Bearer " + cli.token},
+            json={"decision": "approve", "revision": review.revision},
+        )
+
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "API011"
+        await assert_pending(case.database)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["ref", "observation", "error", "context", "gates"])
+async def test_invalid_pending_evidence_prevents_a_decision(
+    bound_console: BoundConsole, change: str
+) -> None:
+    case = bound_console
+    async with case.signed_in(case.application(case.routes)) as browser:
+        review = await case.open_review(browser)
+        async with case.database.transaction() as writer:
+            if change == "ref":
+                document = parse_json_object(
+                    await writer.scalar(select(wait.c.observation))
+                )
+                child(document, "current", "ref").pop("repo")
+                await writer.execute(update(wait).values(observation=document))
+            elif change == "observation":
+                await writer.execute(update(wait).values(observation=None))
+            elif change == "error":
+                await writer.execute(
+                    update(approval_request).values(
+                        evaluation_error={
+                            "error_class": "artifact_invalid",
+                            "reason": "vcs_ref_missing",
+                        }
+                    )
+                )
+            elif change == "context":
+                await writer.execute(
+                    update(approval_request).values(context_artifact_version_id=None)
+                )
+            else:
+                await writer.execute(
+                    update(approval_request).values(bound_digests=None)
+                )
+        detail = f"{BOUND}/{review.item.id}"
+
+        read = await browser.get(detail, headers=SAME_ORIGIN)
+        decision = await browser.post(
+            detail + "/respond",
+            headers=mutation(browser),
+            json={"decision": "approve", "revision": review.revision},
+        )
+
+        assert read.status_code == (422 if change == "ref" else 409)
+        assert decision.status_code == read.status_code
+        await assert_pending(case.database)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["branch", "checks", "context"])
+async def test_evidence_drift_while_reading_git_blocks_decision(
+    bound_console: BoundConsole, change: str
+) -> None:
+    case = bound_console
+    heads = BarrierReader(case.world.provider)
+    app = case.application(replace(case.routes, vcs=heads))
+    async with case.signed_in(app) as browser, asyncio.timeout(15):
+        review = await case.open_review(browser)
+        path = f"{BOUND}/{review.item.id}/respond"
+        body = {"revision": review.revision, "decision": "approve"}
+
+        task = asyncio.create_task(
+            browser.post(path, headers=mutation(browser), json=body)
+        )
+        try:
+            await heads.entered.wait()
+            in_flight = case.database.units_in_flight()
+            async with case.database.transaction() as writer:
+                document = parse_json_object(
+                    await writer.scalar(select(wait.c.observation))
+                )
+                if change == "branch":
+                    child(document, "current", "ref")["branch"] = "other"
+                elif change == "checks":
+                    checks: JsonObject = {"checks": "d" * 64}
+                    document["gate_digests"] = checks
+                    child(document, "current")["gate_digests"] = checks
+                    await writer.execute(
+                        update(approval_request).values(bound_digests=checks)
+                    )
+                else:
+                    await writer.execute(
+                        update(node_instance).values(consumed_versions={})
+                    )
+                await writer.execute(update(wait).values(observation=document))
+        finally:
+            heads.release.set()
+        response = await task
+
+        assert in_flight == 0
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "API006"
+        await assert_pending(case.database)
