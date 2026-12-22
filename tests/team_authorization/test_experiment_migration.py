@@ -9,13 +9,19 @@ from kora.api.evaluation_plan import checked_plan
 from kora.api.evaluation_report import compare
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.db import evaluations, tables
-from kora.db.connection import Database, DatabaseSettings
+from kora.db.connection import (
+    Database,
+    DatabaseSettings,
+    Dialect,
+    SqliteOrdinaryUpgradeRefused,
+)
 from kora.db.evaluations_v1 import EVALUATIONS_REVISION
 from kora.db.experiments_v1 import EXPERIMENTS_REVISION
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
 from kora.db.protection_v1 import PROTECTION_REVISION
 from kora.db.team_authentication import TeamDirectory
+from kora.db.team_authorization_schema import experiments_available
 from kora.engine.graph_accounts import GraphAccounts
 from kora.plugins.authentication.oidc_identity import OidcClient
 from tests.api.deployment_cases import preparer
@@ -110,8 +116,18 @@ async def test_experiment_upgrade_preserves_paired_evidence_and_outstanding_job(
             PROTECTION_REVISION,
             "^restore a compatible backup to downgrade team evaluations$",
         )
+        if before.dialect is Dialect.SQLITE:
+            with pytest.raises(SqliteOrdinaryUpgradeRefused):
+                async with before.migration_connection() as writer:
+                    await writer.run_sync(
+                        lambda sync: command.upgrade(
+                            alembic_config(sync), EXPERIMENTS_REVISION
+                        )
+                    )
+        assert not await database_is_at_head(before)
         async with before.read_snapshot() as reader:
             assert await reader.run_sync(current_revision) == EVALUATIONS_REVISION
+            assert not await reader.run_sync(experiments_available)
             assert await snapshot(reader) == expected
     finally:
         await before.close()
@@ -126,6 +142,8 @@ async def test_experiment_upgrade_preserves_paired_evidence_and_outstanding_job(
         )
         ready = await database_is_at_head(after)
         async with after.read_snapshot() as reader:
+            assert await reader.run_sync(current_revision) == EXPERIMENTS_REVISION
+            assert await reader.run_sync(experiments_available)
             actual = await snapshot(reader)
             job, plan = await checked_plan(reader, graph, proposal.plan_id[3:])
             pairs, scores, blockers, digest = await compare(
@@ -168,3 +186,20 @@ async def test_experiment_upgrade_preserves_paired_evidence_and_outstanding_job(
     assert pending.evidence is None
     assert parent
     assert parent.graph_version_id == plan.baseline.version[3:]
+
+
+@pytest.mark.asyncio
+async def test_experiment_table_damage_refuses_database_admission(
+    database: Database,
+) -> None:
+    async with database.transaction() as writer:
+        await writer.exec_driver_sql(
+            "ALTER TABLE experiment_ticket ADD COLUMN unexpected INTEGER"
+        )
+
+    ready = await database_is_at_head(database)
+    async with database.read_snapshot() as reader:
+        available = await reader.run_sync(experiments_available)
+
+    assert not ready
+    assert not available
