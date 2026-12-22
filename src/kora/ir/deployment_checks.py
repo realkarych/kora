@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 from pydantic import MISSING
 
+from kora.ir.agent_chain import agent_chain, literal_agent_config
 from kora.ir.agent_secrets import (
     NamespaceSecretPolicy,
     RuntimeEnforcement,
@@ -39,7 +40,6 @@ from kora.ir.root_previous_attempts import validate_root_previous_attempt_refs
 from kora.ir.secret_aliases import validate_secret_aliases
 from kora.ir.subgraph_interfaces import validate_subgraph_interfaces
 from kora.ir.target_parameter_types import validate_known_target_parameter_types
-from kora.ir.text import PLACEHOLDERS
 from kora.ir.tool_policies import validate_tool_policies
 from kora.ir.topology import AgentNode, HumanInputNode, Node
 from kora.ir.trigger_expressions import validate_sensor_trigger_expressions
@@ -214,6 +214,8 @@ def _literal_codex_graph(document: GraphDocument, *, team: bool = False) -> bool
         for name, node in graph.nodes.items()
         if isinstance(node, AgentNode)
     ]
+    if not team and agent_chain(graph) is not None:
+        return True
     if not team and report_join(graph) is not None:
         return all(_literal_agent(node) for _, node in agents)
     if len(agents) != 1 or (
@@ -240,34 +242,13 @@ def _literal_agent(node: AgentNode) -> bool:
     if node.inputs is MISSING or len(node.inputs) != 1:
         return False
     imported = next(iter(node.inputs.values()))
-    config = node.config
     return (
         imported.from_ == "$params"
         and imported.type == "StructuredOutput"
         and imported.path is MISSING
         and imported.output is MISSING
         and imported.optional is not True
-        and node.limits is MISSING
-        and node.retry is MISSING
-        and node.protected_paths is MISSING
-        and node.preset is MISSING
-        and config.harness == "codex"
-        and config.model_dump(mode="json", by_alias=True).keys()
-        == {"harness", "workspace", "output_schema", "prompt"}
-        and config.workspace.model_dump(mode="json", by_alias=True) == {"repo": "local"}
-        and config.output_schema is not MISSING
-        and config.output_schema.get("type") == "object"
-        and bool(config.prompt.strip())
-        and not any(marker in config.prompt for marker in PLACEHOLDERS)
-        and len(config.model_dump_json(by_alias=True).encode()) <= 65536
-        and {
-            name: value.model_dump(mode="json", by_alias=True)
-            for name, value in node.outputs.items()
-        }
-        == {
-            "summary": {"type": "StructuredOutput"},
-            "session": {"type": "AgentSession"},
-        }
+        and literal_agent_config(node)
     )
 
 
@@ -276,6 +257,15 @@ def installation_findings(
 ) -> DiagnosticCollection:
     checks = InstallationChecks(selection)
     graph = document.graph
+    if not selection.personal_codex and agent_chain(graph) is not None:
+        checks.collector.add(
+            Diagnostic(
+                code="IR028",
+                message="Sequential agents require the personal Codex installation.",
+                path=("graph", "nodes"),
+                hint=INSTALLATION_HINT,
+            )
+        )
     if not selection.personal_codex and report_join(graph) is not None:
         checks.collector.add(
             Diagnostic(

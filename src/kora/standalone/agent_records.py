@@ -17,19 +17,23 @@ from kora.engine.agent_records import (
     SavedAgentRecords,
     publish_agent_records,
     read_agent_records,
+    read_draft_source,
     read_report_records,
-    report_source,
+    summary_source,
 )
 from kora.engine.approval_cost_totals import weakest
 from kora.engine.attempt_inputs import AttemptInputsRejected
-from kora.engine.report_inputs import ReportSource
+from kora.engine.report_inputs import SummarySource
 from kora.engine.run_input_values import RunInputValueRejected
+from kora.ir.agent_chain import AgentChain
 from kora.ir.command_result import CommandResultValidationError
 from kora.ir.cost import UsageCoverage, UsageRow
+from kora.ir.feedback import ReportTarget
 from kora.ir.graph_json import GraphValueRejected
-from kora.ir.json import JsonObject, JsonShapeError
+from kora.ir.json import JsonObject, JsonShapeError, JsonValue
 from kora.ir.structured_output import same_descriptor
 from kora.ir.vcs_ref_json import canonical_bytes
+from kora.models.first_agent import MAX_CHAIN_INPUT_BYTES, PersonalDraft
 from kora.models.graphs import OpaqueObject
 from kora.models.run_result import RunResult
 from kora.models.worker_claims import WorkerClaim
@@ -43,8 +47,10 @@ from kora.plugins.storage.local import COMPONENT
 from kora.protocols.activity import NoActivity
 from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
+from kora.protocols.first_agent import FirstAgentMismatch
 from kora.protocols.inbox import InboxItem
 from kora.protocols.time import Clock
+from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.standalone.agent_artifacts import AgentArtifactError, AgentArtifacts
 from kora.standalone.feedback_report import FeedbackInvalid
 from kora.standalone.report_result import ReportRequest, command_receipt
@@ -118,7 +124,11 @@ class AgentRecords:
         )
 
     async def _check_input(
-        self, namespace_id: str, saved: SavedAgentRecords, params: JsonObject
+        self,
+        namespace_id: str,
+        saved: SavedAgentRecords,
+        params: JsonObject,
+        draft: PersonalDraft | None = None,
     ) -> None:
         summary = saved.artifacts[0]
         original = await self.storage.read_request(
@@ -127,6 +137,21 @@ class AgentRecords:
         graph = original.get("graph")
         rendered = original.get("rendered")
         config = original.get("config")
+        bindings: list[JsonValue] = [
+            {
+                "name": "data",
+                "source": "run_parameter",
+                "run_id": summary.run_id,
+                "path": [],
+            }
+        ]
+        if draft is not None:
+            bindings.append(draft.binding())
+        chain = saved.successor
+        if isinstance(chain, AgentChain):
+            expected = chain.producer_config if draft is None else chain.consumer_config
+            if not isinstance(config, dict) or canonical_bytes(config) != expected:
+                raise RunResultUnavailable()
         if (
             original.get("run_id") != summary.run_id
             or original.get("attempt_id") != summary.attempt_id
@@ -134,23 +159,19 @@ class AgentRecords:
             or not isinstance(graph, dict)
             or graph.get("version_id") != saved.target["graph_version_id"]
             or graph.get("contract_digest") != saved.target["execution_contract_digest"]
-            or original.get("input_bindings")
-            != [
-                {
-                    "name": "data",
-                    "source": "run_parameter",
-                    "run_id": summary.run_id,
-                    "path": [],
-                }
-            ]
+            or original.get("input_bindings") != bindings
             or original.get("render_profile") != "kora.literal-json.v1"
             or not isinstance(config, dict)
             or not isinstance(prompt := config.get("prompt"), str)
             or not isinstance(rendered, dict)
             or rendered.get("prompt")
-            != prompt
-            + "\n\nInput data (JSON)\n"
-            + canonical_bytes(params).decode("utf-8")
+            != (
+                draft.rendered(prompt, params)
+                if draft is not None
+                else prompt
+                + "\n\nInput data (JSON)\n"
+                + canonical_bytes(params).decode("utf-8")
+            )
         ):
             raise RunResultUnavailable()
 
@@ -158,7 +179,7 @@ class AgentRecords:
         self,
         namespace_id: str,
         records: tuple[SavedAgentRecords, ...],
-        source: ReportSource,
+        source: SummarySource,
     ) -> tuple[ReportRequest, tuple[UsageRow, ...]]:
         usage: list[UsageRow] = []
         summaries: dict[str, JsonObject] = {}
@@ -169,6 +190,49 @@ class AgentRecords:
             usage.extend(saved.usage(await self._load(namespace_id, session)))
             summaries[item.name] = await self._load(namespace_id, summary)
         return ReportRequest(source, summaries), tuple(usage)
+
+    async def _draft(
+        self, namespace_id: str, saved: SavedAgentRecords, source: SummarySource
+    ) -> tuple[PersonalDraft, tuple[UsageRow, ...]]:
+        summary, session = saved.artifacts
+        if summary.size > MAX_CHAIN_INPUT_BYTES:
+            raise RunResultUnavailable()
+        await self._check_input(namespace_id, saved, source.params)
+        usage = saved.usage(await self._load(namespace_id, session))
+        draft = PersonalDraft(
+            source.run_id,
+            source.graph_version_id,
+            source.node_path,
+            source.params,
+            source.inputs[0],
+            await self._load(namespace_id, summary),
+        )
+        draft.data(source.params)
+        return draft, usage
+
+    async def prepare_draft(
+        self, claim: WorkerClaim, descriptor: ClaimRequestDescriptor | None = None
+    ) -> tuple[PersonalDraft, SummarySource]:
+        try:
+            async with self.database.read_snapshot() as connection:
+                saved, source = await read_draft_source(
+                    connection, claim, self.rules, descriptor
+                )
+            if (
+                not isinstance(saved.successor, AgentChain)
+                or canonical_bytes(claim.resolved_config)
+                != saved.successor.consumer_config
+                or source.bindings() != claim.input_bindings
+                or source.graph_version_id != claim.execution_context.graph_version_id
+                or saved.target["execution_contract_digest"]
+                != claim.execution_context.execution_contract_digest
+                or canonical_bytes(source.params) != canonical_bytes(claim.params)
+            ):
+                raise RunResultUnavailable()
+            draft, _ = await self._draft(claim.namespace_id, saved, source)
+            return draft, source
+        except _READ_FAILURES:
+            raise_safe(RunResultUnavailable())
 
     async def prepare_report(self, claim: WorkerClaim) -> ReportRequest:
         if self.team_namespace is not None:
@@ -182,7 +246,9 @@ class AgentRecords:
                     self.rules,
                     running=True,
                 )
-                source = await report_source(
+                if not saved or not isinstance(saved[0].successor, ReportTarget):
+                    raise RunResultUnavailable()
+                source = await summary_source(
                     connection, claim.namespace_id, claim.run_id, saved
                 )
             request, _ = await self._report_request(claim.namespace_id, saved, source)
@@ -213,13 +279,18 @@ class AgentRecords:
                 if not records:
                     return None
                 saved = records[0]
-                if self.team_namespace is not None and saved.report_target is not None:
+                if self.team_namespace is not None and saved.successor is not None:
                     raise RunResultUnavailable()
+                draft_source = (
+                    await summary_source(connection, namespace_id, run_id, records[:1])
+                    if isinstance(saved.successor, AgentChain)
+                    else None
+                )
                 report = (
                     await read_report_records(
                         connection, namespace_id, run_id, records, self.rules
                     )
-                    if saved.report_target is not None
+                    if isinstance(saved.successor, ReportTarget)
                     else None
                 )
             summary, session = saved.artifacts
@@ -235,7 +306,17 @@ class AgentRecords:
             ):
                 raise RunResultUnavailable()
             if report is None:
-                usage = saved.usage(await self._load(namespace_id, session))
+                earlier: tuple[UsageRow, ...] = ()
+                if draft_source is not None:
+                    draft, earlier = await self._draft(
+                        namespace_id, saved, draft_source
+                    )
+                    saved = records[1]
+                    summary, session = saved.artifacts
+                    await self._check_input(
+                        namespace_id, saved, draft_source.params, draft
+                    )
+                usage = earlier + saved.usage(await self._load(namespace_id, session))
                 output = await self._load(namespace_id, summary)
                 node_path = required_text(saved.target["node_path"])
                 attempt_id = summary.attempt_id
@@ -280,7 +361,10 @@ def _coverage(records: tuple[SavedAgentRecords, ...], attempt_id: str) -> UsageC
         return left
     return UsageCoverage(
         version=1,
-        observation_id="report-" + attempt_id,
+        observation_id=(
+            "chain-" if isinstance(records[0].successor, AgentChain) else "report-"
+        )
+        + attempt_id,
         observation_sequence=0,
         completeness=weakest(left.completeness, right.completeness),
         observed_at=min(left.observed_at, right.observed_at)
@@ -294,6 +378,7 @@ def _coverage(records: tuple[SavedAgentRecords, ...], attempt_id: str) -> UsageC
 _READ_FAILURES = (
     AgentArtifactError,
     AgentRecordsRefused,
+    FirstAgentMismatch,
     KoraProtocolError,
     PersonalResultError,
     GraphValueRejected,

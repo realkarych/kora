@@ -1,0 +1,138 @@
+from pathlib import Path
+
+import pytest
+
+from kora.dsl.compiler import CompiledGraph, CompileFindings, compile_graph
+from kora.ir.agent_secrets import UNENFORCED
+from kora.ir.deployment_checks import (
+    DeploymentSelection,
+    check_authored_document,
+    check_deployment_document,
+)
+from kora.ir.document import GraphDocument
+from kora.ir.json import JsonObject
+from tests.api.deployment_cases import DEFAULT_POLICY
+from tests.engine.graph_output_cases import child
+
+EXAMPLE = Path(__file__).resolve().parents[2] / "examples/ci-triage/graph.py"
+PERSONAL = DeploymentSelection("codex", UNENFORCED, personal_codex=True)
+
+
+def compiled() -> JsonObject:
+    result = compile_graph(EXAMPLE)
+    assert isinstance(result, CompiledGraph)
+    return result.document
+
+
+def test_static_summary_reference_is_an_order_independent_typed_edge(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "example.py"
+    source.write_text(
+        EXAMPLE.read_text()
+        .replace("ci_triage", "another_job")
+        .replace('"triage"', '"produce"')
+        .replace('"check_evidence"', '"consume"')
+        .replace("first", "author")
+        .replace(
+            '"data": "$params", "draft": author.summary',
+            '"draft": author.summary, "data": "$params"',
+        )
+    )
+
+    result = compile_graph(source)
+
+    assert isinstance(result, CompiledGraph)
+    raw = result.document
+    nodes = child(raw, "graph", "nodes")
+    assert "depends_on" not in child(nodes, "consume")
+    assert child(nodes, "consume", "inputs") == {
+        "data": {"type": "StructuredOutput", "from": "$params"},
+        "draft": {"type": "StructuredOutput", "from": "produce", "output": "summary"},
+    }
+    nodes["produce"] = nodes.pop("produce")
+    document = GraphDocument.model_validate(raw)
+    assert check_deployment_document(document, PERSONAL, DEFAULT_POLICY).deployable
+    for installation in (
+        DeploymentSelection("codex", UNENFORCED),
+        DeploymentSelection("codex", UNENFORCED, team_codex=True),
+    ):
+        rejected = check_deployment_document(document, installation, DEFAULT_POLICY)
+        assert not rejected.deployable
+        assert "IR028" in {error.code for error in rejected.diagnostics.errors}
+
+
+@pytest.mark.parametrize(
+    "binding",
+    [
+        '"data": "$params"',
+        '"draft": first.summary',
+        '"data": "$params.log", "draft": first.summary',
+        '"data": "$params", "draft": first.session',
+        '"data": "$params", "draft": first.summary.cause',
+        '"data": "$params", "draft": other.summary',
+        '"data": "$params", "draft": _review.summary',
+        '"data": "$params", "draft": "first.summary"',
+        '"data": "$params", "draft": first.summary, "draft": first.summary',
+        '"data": "$params", "draft": first.summary, "tool": first.session',
+    ],
+)
+def test_compiler_rejects_other_input_bindings(tmp_path: Path, binding: str) -> None:
+    source = tmp_path / "example.py"
+    source.write_text(
+        EXAMPLE.read_text().replace(
+            '"data": "$params", "draft": first.summary', binding
+        )
+    )
+
+    result = compile_graph(source)
+
+    assert isinstance(result, CompileFindings)
+    assert result.diagnostics.errors[0].code == "DSL003"
+
+
+def test_static_compiler_does_not_execute_an_input_expression(tmp_path: Path) -> None:
+    source = tmp_path / "example.py"
+    marker = tmp_path / "marker"
+    source.write_text(
+        EXAMPLE.read_text().replace("first.summary", f"open({str(marker)!r}, 'w')")
+    )
+
+    result = compile_graph(source)
+
+    assert isinstance(result, CompileFindings)
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    ("path", "changes"),
+    [
+        (("inputs", "data"), {"path": "log"}),
+        (("inputs", "draft"), {"from": "unknown"}),
+        (("inputs", "draft"), {"from": "check_evidence"}),
+        (("inputs", "draft"), {"optional": True}),
+        (("inputs", "draft"), {"path": "cause"}),
+        (("inputs", "draft"), {"output": "session", "type": "AgentSession"}),
+        (("inputs", "draft"), {"type": "AgentSession"}),
+        (("config",), {"harness": "claude"}),
+        (("config",), {"prompt": "Evaluate {{ draft }}"}),
+        (("config",), {"trust_repo_config": True}),
+        (("config",), {"tool_policy": {"allow": ["*"]}}),
+        (("config",), {"workspace": {"repo": "elsewhere"}}),
+        ((), {"trigger_rule": "all_done"}),
+        ((), {"depends_on": ["triage"]}),
+    ],
+)
+def test_submitted_ir_cannot_weaken_the_required_data_dependency(
+    path: tuple[str, ...],
+    changes: JsonObject,
+) -> None:
+    raw = compiled()
+    child(raw, "graph", "nodes", "check_evidence", *path).update(changes)
+    document = GraphDocument.model_validate(raw)
+
+    authored = check_authored_document(document)
+    deployed = check_deployment_document(document, PERSONAL, DEFAULT_POLICY)
+
+    assert not authored.diagnostics.valid
+    assert not deployed.deployable

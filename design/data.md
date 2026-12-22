@@ -99,6 +99,8 @@ Revision [`run_list_0040`](../src/kora/db/migrations/versions/0040_run_list.py) 
 
 When a command node publishes its output artifacts in [`publish_agent_records`](../src/kora/engine/agent_records.py), it inserts `artifact_lineage` rows in the same transaction linking the published `report` artifact version to each consumed upstream artifact version with `relation = "consumed"` and its declared `input_name`.
 
+In a [two-agent chain](execution.md#sequential-personal-agents), the second agent publishes its `summary` and `session` in the same transaction as their lineage rows. Each row points to the exact version of the first agent’s `summary` and records `input_name = "draft"` and `relation = "consumed"`.
+
 On a personal Mac, [install the new release](../scripts/install_personal.sh) in a fresh application directory. Stop the service and back up the database and artifact store together. Keep the original state directory, artifact root and file permissions in place. Startup refuses an older schema. From the directory containing `.kora-data`, use the new executable to upgrade the existing database explicitly.
 
 ```sh

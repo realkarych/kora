@@ -10,6 +10,7 @@ from kora.dsl.source import (
     read_source,
 )
 from kora.dsl.syntax import CandidateGraph, GraphSyntax, ParameterGraph, graph_syntax
+from kora.ir.agent_chain import agent_inputs
 from kora.ir.deployment_checks import check_authored_document, merge_diagnostics
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
 from kora.ir.diagnostics import Diagnostic, SourceLocation
@@ -255,7 +256,7 @@ def lower(
             nodes[agent.name] = {
                 "kind": "agent",
                 "source": location(agent.line),
-                "inputs": {"data": {"type": "StructuredOutput", "from": "$params"}},
+                "inputs": agent_inputs(producer.draft),
                 "config": {
                     "harness": agent.harness,
                     "prompt": agent.prompt,

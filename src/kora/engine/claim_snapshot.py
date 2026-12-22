@@ -57,14 +57,16 @@ from kora.engine.graph_resource_references import (
     NativeGraphResourceTransport,
 )
 from kora.engine.graph_snapshot import GraphSnapshotLimits, acquire_graph_snapshot
+from kora.engine.graph_types import read_document
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT
 from kora.engine.run_input_reads import ReadRunInput
 from kora.engine.run_input_values import decode_run_input_value
 from kora.engine.start_records import MAX_PARAMS_BYTES
 from kora.engine.team_execution import TeamExecution, supported_attempt_policy
+from kora.ir.agent_chain import agent_chain
 from kora.ir.cost import PriceRevision
-from kora.ir.graph_json import ObjectReader
+from kora.ir.graph_json import ObjectReader, TextBudget
 from kora.ir.inbox import inbox_step
 from kora.ir.json import JsonObject
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
@@ -165,6 +167,7 @@ class PreparedClaimSnapshot:
     team: TeamExecution | None = None
     consumed: tuple[tuple[str, str], ...] = ()
     has_subgraph: bool = False
+    draft: bool = False
 
 
 async def claim_inputs_current(
@@ -176,7 +179,7 @@ async def claim_inputs_current(
     binding = snapshot.sources.binding
     body, run_id = binding.body, binding.run.run_id
     material = snapshot.material
-    if body is not None or snapshot.has_subgraph:
+    if body is not None or snapshot.has_subgraph or snapshot.draft:
         node = node_instance.c
         owner = (
             select(node.id)
@@ -189,7 +192,11 @@ async def claim_inputs_current(
                 node.subgraph_attempt == (body.number if body is not None else 1),
                 node.current_attempt_id == binding.attempt_id,
                 node.consumed_versions
-                == (dict(snapshot.consumed) if body is not None else {}),
+                == (
+                    dict(snapshot.consumed)
+                    if body is not None or snapshot.draft
+                    else {}
+                ),
                 attempt.c.id == binding.attempt_id,
                 attempt.c.input_bindings == snapshot.sources.values["input_bindings"],
                 select(graph_version.c.id)
@@ -206,10 +213,15 @@ async def claim_inputs_current(
             owner = owner.where(current_body(run_id, body))
         if not await connection.scalar(owner):
             return False
-        if cleanup:
+        if cleanup and not snapshot.draft:
             return True
     return await inputs_current(
-        connection, run_id, material.published_inputs, material.gate, body
+        connection,
+        run_id,
+        material.published_inputs,
+        material.gate,
+        body,
+        draft_contract=material.identity.contract_digest if snapshot.draft else None,
     )
 
 
@@ -433,8 +445,29 @@ def _prepare_claim_snapshot(
         for entry in inputs.entries
         if entry.artifact_version_id is not None
     )
+    draft = False
+    if (
+        binding.body is None
+        and len(nodes) == 2
+        and node.get("kind") == "agent"
+        and artifacts.keys() == {"draft"}
+    ):
+        document = read_document(
+            checked.canonical_ir, TextBudget(len(checked.canonical_ir))
+        )
+        chain = agent_chain(document.graph)
+        if chain is None or chain.path != binding.node_path:
+            raise ClaimSourcesRejected()
+        draft = True
     return PreparedClaimSnapshot(
-        material, policy, sources, policy_revision, team, consumed, has_subgraph
+        material,
+        policy,
+        sources,
+        policy_revision,
+        team,
+        consumed,
+        has_subgraph,
+        draft=draft,
     )
 
 

@@ -132,7 +132,14 @@ async def inputs_current(
     inputs: tuple[PublishedInput, ...],
     gate: BranchGate | None = None,
     body: BodyIteration | None = None,
+    *,
+    draft_contract: str | None = None,
 ) -> bool:
+    if draft_contract is not None:
+        if len(inputs) != 1 or not await draft_current(
+            connection, run_id, inputs[0].version_id, draft_contract
+        ):
+            return False
     branch_inputs = inputs
     if body is not None and gate is not None:
         if gate.branch_input is None:
@@ -177,3 +184,39 @@ async def inputs_current(
         ):
             return False
     return True
+
+
+async def draft_current(
+    connection: AsyncConnection, run_id: str, version: str, contract: str
+) -> bool:
+    summary = artifact_version.c
+    session = artifact_version.alias("session").c
+    validation = summary.validation_result
+    statement = (
+        select(1)
+        .where(
+            summary.id == version,
+            summary.run_id == run_id,
+            summary.output_name == "summary",
+            summary.type_name == "StructuredOutput",
+            summary.digest == summary.payload_digest,
+            validation["outcome"].as_string() == "valid",
+            validation["execution_contract_digest"].as_string() == contract,
+            validation["attempt_id"].as_string() == summary.attempt_id,
+            validation["worker_id"].as_string() == summary.worker_id,
+            validation["summary_digest"].as_string() == summary.digest,
+            validation["session_digest"].as_string() == session.digest,
+            session.node_instance_id == summary.node_instance_id,
+            session.attempt_id == summary.attempt_id,
+            session.run_id == run_id,
+            session.worker_id == summary.worker_id,
+            session.output_name == "session",
+            session.type_name == "AgentSession",
+            session.digest == session.payload_digest,
+            session.validation_result == validation,
+            session.status == "published",
+            session.payload_state == "present",
+        )
+        .limit(2)
+    )
+    return len((await connection.execute(statement)).all()) == 1

@@ -97,6 +97,7 @@ class ParameterAgent:
     binding: str
     agent: Agent
     output_schema: JsonObject
+    draft: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -635,29 +636,56 @@ def parameter_agent(
     statement: ast.stmt,
     reserved_names: frozenset[str],
     models: Mapping[str, ModelSpec],
+    draft: ParameterAgent | None = None,
 ) -> ParameterAgent:
     binding, source = assignment(statement, reserved_names)
     call = node_call(source, "agent", source.lineno)
     config = fields(call, {"harness", "prompt", "inputs", "output", "output_schema"})
     fixed_value(config["harness"], "codex")
     inputs = config["inputs"]
-    if not (
+    refs = (
+        {
+            literal(key, inputs.lineno): item
+            for key, item in zip(inputs.keys, inputs.values, strict=True)
+        }
+        if isinstance(inputs, ast.Dict)
+        else {}
+    )
+    if draft is None:
+        if not (
+            isinstance(inputs, ast.Dict)
+            and len(inputs.keys) == 1
+            and refs.keys() == {"data"}
+            and literal(refs["data"], inputs.lineno) == "$params"
+        ):
+            raise SourceRefusal(
+                "Bind input key 'data' to $params.",
+                inputs.lineno,
+                "DSL003",
+                hint='Use inputs={"data": "$params"}.',
+            )
+    elif not (
         isinstance(inputs, ast.Dict)
-        and len(inputs.keys) == 1
-        and literal(inputs.keys[0], inputs.lineno) == "data"
-        and literal(inputs.values[0], inputs.lineno) == "$params"
+        and len(inputs.keys) == 2
+        and refs.keys() == {"data", "draft"}
+        and literal(refs["data"], inputs.lineno) == "$params"
+        and isinstance(summary := refs["draft"], ast.Attribute)
+        and is_name(summary.value, draft.binding)
+        and summary.attr == "summary"
     ):
         raise SourceRefusal(
-            "Bind input key 'data' to $params.",
+            "Bind data to $params and draft to the first agent's whole summary.",
             inputs.lineno,
             "DSL003",
-            hint='Use inputs={"data": "$params"}.',
         )
     output_schema = schema_argument(
         config["output_schema"], models, include_dialect=True
     )
     return ParameterAgent(
-        binding, agent(call, config, commit_reference=False), output_schema
+        binding,
+        agent(call, config, commit_reference=False),
+        output_schema,
+        draft.agent.name if draft else None,
     )
 
 
@@ -722,14 +750,25 @@ def parameter_graph(
                 step.lineno,
             )
         review = InboxStep(producer.name, name, question)
-    elif len(function.body) == 3:
-        sibling = parameter_agent(function.body[1], reserved_names | {binding}, models)
+    elif len(function.body) == 3 or (
+        len(function.body) == 2
+        and isinstance(last, ast.Assign)
+        and is_node_call(last.value, "agent")
+    ):
+        chained = len(function.body) == 2
+        sibling = parameter_agent(
+            function.body[1],
+            reserved_names | {binding},
+            models,
+            draft=initial if chained else None,
+        )
         if sibling.agent.name == producer.name:
             raise SourceRefusal(
                 "Node IDs must be distinct.", sibling.agent.line, "DSL002"
             )
         agents = (initial, sibling)
-        join = joined_report(last, reserved_names, agents)
+        if not chained:
+            join = joined_report(last, reserved_names, agents)
     elif len(function.body) >= 2:
         first = feedback_report(function.body[1], reserved_names, initial)
         reports = (first,)

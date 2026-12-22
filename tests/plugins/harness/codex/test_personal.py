@@ -59,7 +59,7 @@ def request(method):
 def send(key):
     sys.stdout.write(responses[key])
     sys.stdout.flush()
-responses = json.loads(sys.argv[1])
+responses = json.loads(''.join(sys.argv[1:-1]))
 request("initialize")
 send("init")
 request("initialized")
@@ -84,14 +84,14 @@ if responses["barrier"]:
     while len(os.listdir(directory)) < parties:
         assert time.monotonic() < deadline
         time.sleep(0.01)
-if sys.argv[2] == "interrupt":
+if sys.argv[-1] == "interrupt":
     request("turn/interrupt")
     send("interrupt")
-elif sys.argv[2] == "interrupted":
+elif sys.argv[-1] == "interrupted":
     send("interrupted")
-elif sys.argv[2] in ("complete", "stuck"):
+elif sys.argv[-1] in ("complete", "stuck"):
     send("answer")
-    if sys.argv[2] == "stuck":
+    if sys.argv[-1] == "stuck":
         import signal
         signal.pause()
 assert not sys.stdin.read()
@@ -189,7 +189,9 @@ def server(
         "interrupt": reply(7, {})
         + completed(thread=THREAD_ID, status="interrupted").decode(),
     }
-    argv = (sys.executable, "-I", "-c", SERVER, json.dumps(responses), mode)
+    encoded = json.dumps(responses)
+    chunks = (encoded[index : index + 65536] for index in range(0, len(encoded), 65536))
+    argv = (sys.executable, "-I", "-c", SERVER, *chunks, mode)
     clock = SystemClock()
     descriptor = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY)
     try:

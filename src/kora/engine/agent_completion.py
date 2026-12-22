@@ -428,6 +428,10 @@ async def _advance_successor(
         "agent",
         "command",
     )
+    if not team and len(dependents) == 1 and dependents[0].kind == "agent":
+        if agent == dependents[0].path:
+            return False
+        kinds = ("agent",)
     if comparison:
         if agent not in readiness.nodes[-1].required_predecessors:
             raise AgentCompletionRefused()

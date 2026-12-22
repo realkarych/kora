@@ -155,6 +155,24 @@ The example reads the entire suggested ID list to count it. The CEL projection h
 
 This personal profile accepts one branch with a single boolean case and an explicit alternative. Both targets are terminal commands. Reuse the graph for another list by changing the parameters, task and predicate. The team profile accepts a single agent with an optional Inbox review and rejects these report branches.
 
+### Check a draft against the original evidence
+
+The personal [CI triage example](../examples/ci-triage/graph.py) asks one local Codex agent to diagnose a failed job and quote the log. A second agent compares that quote with the original log and suggests what to check next. Kora checks both answers against their own object schemas. A successful run can return `supported: false`. The assessment is still a model judgment.
+
+Bind the first call to a local variable such as `first` and use `inputs={"data": "$params"}`. On the second call use `inputs={"data": "$params", "draft": first.summary}`. The required `StructuredOutput` reference establishes execution order. Omit `>>`. The first step receives the original parameter object. The second receives one JSON object with the complete parameters under `data` and the complete first summary under `draft`. Only the graph can supply `draft`. Keep the combined canonical JSON within 64 KiB, including keys and punctuation.
+
+Use different node names and literal prompts. The [validator](../src/kora/ir/agent_chain.py) checks the two declarations and the reference independently of graph name and node order. It rejects optional inputs, field selection, session references, extra edges and extra steps. Both turns are tool-free. The team installation rejects this graph.
+
+From the checkout, with a configured personal service, the following commands spend subscription usage on up to two turns. The [offline test](../tests/api/test_agent_chain.py) uses synthetic replies.
+
+```sh
+kora compile examples/ci-triage/graph.py --format json >ci-triage.json
+kora deploy ci-triage.json
+kora trigger ci_triage --param 'job="unit"' --param 'log="E assert 503 == 200"'
+```
+
+Use the returned run ID with `kora events run_ID`. After success, `kora result run_ID --json` returns the second answer and both turns' recorded usage. Inspect each attempt with `kora cost run_ID` and each published version with `kora artifacts run_ID`. Use the second summary's artifact ID with `kora lineage art_ID --direction upstream` to find the exact draft it consumed. See [execution and recovery](execution.md#sequential-personal-agents).
+
 ### Compare two independent answers
 
 The personal [ticket comparison](../examples/compare-matches/graph.py) uses the same request and candidate format as the request matcher. One agent looks for a shared cause. The other looks for a shared symptom. Both receive the complete `$params` object as `data`. Each must return an object with exactly one field, `ids`, an array of strings. An empty array is valid.

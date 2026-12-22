@@ -33,6 +33,7 @@ from kora.engine.graph_types import read_document
 from kora.engine.readiness import ReadinessNode, graph_readiness
 from kora.engine.run_materialization import prepare_run_materialization
 from kora.ir import ErrorClass
+from kora.ir.deployment_checks import DeploymentSelection
 from kora.ir.graph_json import ObjectReader, TextBudget
 from kora.ir.json import JsonObject
 from tests.db.seed import FakeClock, Seeder
@@ -171,7 +172,13 @@ class JoinCase:
             self, source=replace(self.source, checked=checked, readiness=readiness)
         )
 
-    async def prepare(self, database: Database, path: str) -> PreparedAttemptAdmission:
+    async def prepare(
+        self,
+        database: Database,
+        path: str,
+        *,
+        installation: DeploymentSelection = LOCAL,
+    ) -> PreparedAttemptAdmission:
         source = self.source
         binding = replace(
             source.binding,
@@ -191,7 +198,7 @@ class JoinCase:
             source.price,
             source.policy,
             SELECTION,
-            LOCAL,
+            installation,
             published=published,
             sources=LIMITS,
             limits=PREPARATION_LIMITS,

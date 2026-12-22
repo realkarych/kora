@@ -123,6 +123,16 @@ class AdmissionProcessor:
                 )
             ):
                 raise ClaimWireRejected()
+        elif self.installation.personal_codex and node.kind == "agent" and inputs:
+            if (
+                len(source.readiness.nodes) != 2
+                or len(inputs) != 1
+                or inputs[0].name != "draft"
+                or inputs[0].optional
+                or inputs[0].output != "summary"
+                or node.predecessors != (inputs[0].producer,)
+            ):
+                raise ClaimWireRejected()
         elif self.installed and (node.kind != "agent" or node.predecessors or inputs):
             raise ClaimWireRejected()
         if not inputs:

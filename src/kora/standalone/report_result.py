@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from hashlib import sha256
 
-from kora.engine.report_inputs import ReportSource
+from kora.engine.report_inputs import SummarySource
 from kora.engine.run_input_values import RunInputValueRejected, decode_run_input_value
 from kora.ir.command_result import CommandResult
 from kora.ir.feedback import feedback_config
@@ -73,7 +73,7 @@ class UnavailableReport:
 
 @dataclass(frozen=True, slots=True, repr=False)
 class ReportRequest:
-    source: ReportSource
+    source: SummarySource
     summaries: dict[str, JsonObject]
 
     def sealed(self, claim: WorkerClaim, installation: FirstAgentInstallation) -> bytes:
@@ -100,7 +100,7 @@ class ReportRequest:
             )
         ):
             raise FirstAgentMismatch()
-        return source.request(claim.attempt_id, report_revision())
+        return source.report_request(claim.attempt_id, report_revision())
 
     def document(self) -> JsonObject:
         return {"data": self.source.params, **self.summaries}

@@ -71,6 +71,7 @@ class PreparedAttemptAdmission:
     published_inputs: tuple[PublishedInput, ...] = ()
     gate: BranchGate | None = None
     body_timeout: str | None = None
+    draft: bool = False
 
 
 class AttemptAdmissionState(StrEnum):
@@ -219,6 +220,9 @@ async def _dependencies_match(
         prepared.published_inputs,
         prepared.gate,
         prepared.binding.body,
+        draft_contract=prepared.pin.execution_contract_digest
+        if prepared.draft
+        else None,
     )
 
 
@@ -344,7 +348,7 @@ async def _admit(
                 for value in prepared.published_inputs
                 if entry.producer == value.producer and entry.output == value.output
             }
-            if binding.body
+            if binding.body or prepared.draft
             else {},
             current_attempt_id=binding.attempt_id,
             attempt_count=1,

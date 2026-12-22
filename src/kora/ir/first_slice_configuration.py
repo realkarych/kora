@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 from pydantic import MISSING
 
+from kora.ir.agent_chain import agent_chain
 from kora.ir.candidate_selection import candidate_selection_graph, draft_vcs_channel
 from kora.ir.config import AgentConfig, NodeLimits, Retry
 from kora.ir.declarations import IrSourceLocation
@@ -185,7 +186,7 @@ class ConfigurationChecks:
                 return
             self.ordering_checked = len(graph.nodes)
             return
-        if report_join(graph) is not None:
+        if agent_chain(graph) is not None or report_join(graph) is not None:
             self.ordering_checked = len(graph.nodes)
             return
         if candidate_selection_graph(graph) is not None:
@@ -208,7 +209,8 @@ class ConfigurationChecks:
             )
         ):
             self.refuse(
-                "Declare one agent, an agent with the feedback report command, "
+                "Declare one agent, two agents linked by draft, "
+                "an agent with the feedback report command, "
                 "a checked report branch, a two-agent comparison or an agent, "
                 "command and human-input chain.",
                 ("graph", "nodes"),

@@ -12,7 +12,11 @@ from kora.db.completion import complete
 from kora.ir import ErrorClass
 from kora.ir.node import ExecutionFailureReason
 from kora.models.errors import ApiErrorCode
-from kora.models.first_agent import FirstAgentInstallation, prepare_personal_request
+from kora.models.first_agent import (
+    FirstAgentInstallation,
+    UnavailableDraft,
+    prepare_personal_request,
+)
 from kora.models.worker_claims import WorkerClaim
 from kora.models.worker_usage import UsageReport
 from kora.models.workers import WorkerRegistration
@@ -139,7 +143,10 @@ class PersonalWorker:
             if report is not None:
                 raise AgentExecutionRefused()
             request = prepare_personal_request(
-                claim, self.installation, version=CODEX_VERSION
+                claim,
+                self.installation,
+                version=CODEX_VERSION,
+                draft=self.channel.draft,
             )
             payload = request.payload
         attempt = claim.attempt_id
@@ -189,7 +196,11 @@ class PersonalWorker:
         outcome: PersonalResult | ReportResult | ErrorClass
         sink = None
         reason = None
-        if isinstance(report, UnavailableReport):
+        if isinstance(self.channel.draft, UnavailableDraft):
+            await complete(asyncio.to_thread(closure.reserve))
+            await complete(asyncio.to_thread(closure.not_started, self.clock.now()))
+            outcome = ErrorClass.HARNESS_ERROR
+        elif isinstance(report, UnavailableReport):
             await complete(asyncio.to_thread(closure.reserve))
             await complete(asyncio.to_thread(closure.not_started, self.clock.now()))
             outcome = ErrorClass.ARTIFACT_INVALID
