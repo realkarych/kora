@@ -231,9 +231,10 @@ async def open_pilot(
             .where(directory.membership.c.namespace_id == service.namespace_id)
             .values(editor=True, transcripts=True)
         )
-    runner = replay(case)
+    runner = replay(case) if service.harness == "codex" else case.runner
+    source = SOURCE.replace('harness="codex"', f'harness="{service.harness}"')
     async with service.worker(
-        case.credential, runner.installation, runner.registration, runner
+        case.credential, case.runner.installation, case.runner.worker, runner
     ) as worker:
         bootstrap = await case.routes(service)
         async with (
@@ -246,7 +247,7 @@ async def open_pilot(
             maker = await case.login(http, "colleague")
             _, mcp = await pair(http)
             response = await http.post(
-                PATH + "/versions", json=document(tmp_path, SOURCE), headers=author
+                PATH + "/versions", json=document(tmp_path, source), headers=author
             )
             assert response.status_code == 201, response.text
         async with service.database.read_snapshot() as reader:
@@ -896,10 +897,11 @@ async def test_every_repeat_and_missing_price_block_release(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["pi"])
 async def test_recorded_profile_is_codex_only(case: TeamCase) -> None:
     service = case.service
     supervisor = replay(case)
-    service.selection = replace(service.selection, harness="pi")
+    assert service.harness == "pi"
 
     with pytest.raises(AgentExecutionRefused):
         async with service.worker(
@@ -912,3 +914,49 @@ async def test_recorded_profile_is_codex_only(case: TeamCase) -> None:
 
     assert service.execution is None
     assert service.evaluations is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["pi"])
+async def test_pi_candidate_stages_without_evaluation_routes(
+    case: TeamCase,
+    directory: TeamDirectory,
+    client: OidcClient,
+    preparer: DeploymentPreparer,
+    tmp_path: Path,
+) -> None:
+    async with open_pilot(case, directory, client, preparer, tmp_path) as pilot:
+        source = FIRST.replace('harness="codex"', 'harness="pi"')
+        staged = await pilot.browser.post(
+            STAGE,
+            headers=pilot.author,
+            json=document(tmp_path, source) | {"expected_revision": 1},
+        )
+        assert staged.status_code == 200
+        command = {
+            "action": "propose",
+            "key": "pi-plan",
+            "expected_revision": 1,
+            "candidate_id": staged.json()["candidate_id"],
+            "suite": SUITE.model_dump(mode="json"),
+            "rules": RULES.model_dump(mode="json"),
+        }
+
+        listing = await pilot.browser.get(EVAL, headers=pilot.maker)
+        proposal = await pilot.browser.post(EVAL, headers=pilot.author, json=command)
+        current = await pilot.browser.get(STAGE, headers=pilot.maker)
+        async with case.service.database.read_snapshot() as reader:
+            saved = await reader.scalar(
+                select(eval_plan.c.id).where(
+                    eval_plan.c.graph_id == pilot.settings.graph_id
+                )
+            )
+
+        assert listing.status_code == proposal.status_code == 404
+        assert current.json()["candidates"] == [staged.json()]
+        assert (
+            current.json()["default_version"] == pilot.settings.expected_graph_version
+        )
+        assert current.json()["mode"] == "protected"
+        assert saved is None
+        assert case.service.evaluations is None
