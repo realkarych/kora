@@ -66,16 +66,17 @@ function Connections({ layout, evidence, main }: Pick<Props, 'layout' | 'evidenc
   for (const { edge, secondary, path, label } of layout.wires) {
     if (main && secondary) continue
     const key = edge.source + '/' + edge.target
-    const chosen = label && evidence(edge.source)?.branch?.selected_targets?.includes(edge.target)
+    const chosen = edge.kinds.includes('branch') ? evidence(edge.source)?.branch?.selected_targets?.includes(edge.target) : undefined
     const skipped = chosen === false && evidence(edge.target)?.state === 'skipped'
     const status = chosen ? 'chosen' : skipped ? 'skipped' : secondary ? 'extra' : 'normal'
     const size = portSize(layout.nodes.get(edge.target)?.incoming.length ?? 0)
     const marker = id + status + '-' + String(size)
     markers.set(marker, { status, size })
     paths.push(<path key={key} d={path} data-wire={status} markerEnd={`url(#${marker})`} />)
-    if (label && (chosen || skipped)) {
+    const caption = chosen ? 'Chosen' : skipped ? 'Skipped' : edge.input
+    if (label && caption) {
       labels.push(<span key={key} className="edge-label" data-wire={status}
-        style={{ left: label.x, top: label.y }}>{chosen ? 'Chosen' : 'Skipped'}</span>)
+        style={{ left: label.x, top: label.y }}>{caption}</span>)
     }
   }
   return <>
@@ -96,9 +97,23 @@ function fitScale(width: number, height: number, layout: Layout, margin: number)
   return Math.min(1.06, Math.max(1, width - 56) / layout.width, available / extent)
 }
 
-function centered(layout: Layout, id: string) {
+function centered(layout: Layout, id: string, zoom = 1) {
   const item = layout.nodes.get(id)
-  return item && { zoom: 1, x: (layout.width - nodeWidth) / 2 - item.x, y: (layout.height - nodeHeight) / 2 - item.y }
+  return item && { zoom, x: ((layout.width - nodeWidth) / 2 - item.x) * zoom, y: ((layout.height - nodeHeight) / 2 - item.y) * zoom }
+}
+
+function openingView(layout: Layout, { selected, initialView }: Pick<Props, 'selected' | 'initialView'>,
+  bounds: { width: number; height: number }, fit: number) {
+  if (initialView) {
+    const zoom = initialView.zoom || fit
+    const center = selected && centered(layout, selected, zoom)
+    if (center && (Math.abs(center.x - initialView.x) * 2 + nodeWidth * zoom > bounds.width
+      || Math.abs(center.y - initialView.y) * 2 + nodeHeight * zoom > bounds.height)) return center
+    return initialView
+  }
+  if (layout.nodes.size <= 12 || fit >= .6) return initial
+  const target = selected ?? layout.nodes.keys().next().value
+  return target ? centered(layout, target) ?? initial : initial
 }
 
 function Viewport({ ref, initialView, layout, evidence, selected, choose }: Omit<Props, 'list'>) {
@@ -106,14 +121,16 @@ function Viewport({ ref, initialView, layout, evidence, selected, choose }: Omit
   const plot = useRef<HTMLDivElement>(null)
   const revealing = useRef<HTMLElement | null>(null)
   const [bounds, resize] = useState({ width: 0, height: 0 })
-  const [view, move] = useState(initialView ?? initial)
-  useImperativeHandle(ref, () => view, [view])
+  const [opening] = useState({ selected, initialView })
+  const [position, move] = useState<MapView>()
   const [main, simplify] = useState(false)
   const [full, expand] = useState(false)
   const [failed, warn] = useState(false)
   const drag = useRef<(Point & { pointer: number }) | null>(null)
   const margin = main ? layout.mainInset : layout.inset
   const fit = fitScale(bounds.width, bounds.height, layout, margin)
+  const view = position ?? openingView(layout, opening, bounds, fit)
+  useImperativeHandle(ref, () => view, [view])
   const scale = view.zoom || fit
   const percent = scale < .0001 ? '<0.01' : (100 * scale).toFixed(scale < .01 ? 2 : 0)
   const left = (bounds.width - layout.width * scale) / 2 + view.x
@@ -254,7 +271,7 @@ function Viewport({ ref, initialView, layout, evidence, selected, choose }: Omit
           }}><Icon name="expand" /></button>}
       </div>
       {failed ? <span role="status" className="wire-key">Full screen unavailable</span>
-        : layout.wires.some(wire => wire.label) && <div className="wire-key" aria-hidden="true">
+        : layout.wires.some(wire => wire.edge.kinds.includes('branch')) && <div className="wire-key" aria-hidden="true">
           <span>Chosen path</span><span>Skipped</span>
         </div>}
     </div>

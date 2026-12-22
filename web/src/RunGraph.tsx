@@ -33,7 +33,8 @@ function suggested(layout: Layout, evidence: Overlay) {
   let best = 0, selected: string | undefined
   for (const id of layout.nodes.keys()) {
     const data = evidence(id)
-    const priority = data?.state === 'failed' ? 5 : data?.review ? 4 : data?.state === 'running' ? 3
+    const active = data?.state === 'running' || data?.state === 'waiting'
+    const priority = data?.state === 'failed' ? 5 : data?.review ? 4 : active ? 3
       : data?.state && data.state !== 'skipped' ? 2 : data ? 1 : 0
     if (priority > best || (priority === best && priority === 2)) {
       selected = id
@@ -63,11 +64,11 @@ function Overview({ item, layout, evidence, choose, historical, paging, inspect,
   const others = incoming.filter(edge => edge !== route)
   const reason = latest && (eventReason(latest) ?? (latest.kind === 'node.failed' && latest.attempt_id
     ? data.events.find(event => event.attempt_id === latest.attempt_id && event.kind === 'attempt.failed')?.reason : null))
-  function relation(id: string, chosen?: boolean) {
+  function relation(id: string, chosen?: boolean, input?: string | null) {
     const other = layout.nodes.get(id)
     if (!other) return <p key={id} className="graph-action">Fail this attempt{chosen && ' · Chosen'}</p>
     return <button type="button" key={id} className="map-relation" onClick={() => { choose(id) }}>
-      <NodeKind kind={other.node.kind} /><span>{id}</span>
+      <NodeKind kind={other.node.kind} /><span>{input && <b>{input}: </b>}{id}</span>
       {chosen && <b>Chosen</b>}<Icon name="right" size={14} />
     </button>
   }
@@ -114,7 +115,7 @@ function Overview({ item, layout, evidence, choose, historical, paging, inspect,
     {node.body && <button type="button" onClick={() => { if (node.body) enter(node.body) }}>
       <Icon name="graph" /> Open {node.body}
     </button>}
-    {others.length > 0 && <section><h3>Depends on</h3>{others.map(edge => relation(edge.source))}</section>}
+    {others.length > 0 && <section><h3>Depends on</h3>{others.map(edge => relation(edge.source, false, edge.input))}</section>}
     {outgoing.length > 0 && <section><h3>Next steps</h3>
       {outgoing.map(edge => relation(edge.target, edge.kinds.includes('branch') && data?.branch?.selected_targets?.includes(edge.target)))}
     </section>}
@@ -173,11 +174,13 @@ export default function RunGraph({
 }: Props) {
   const [choice, change] = useState(initial?.body ?? '')
   const [selection, select] = useState<string | null | undefined>(initial?.selected)
+  const [mode, switchMode] = useState(initial?.mode)
+  const [narrow, resize] = useState(() => window.matchMedia('(max-width: 760px)').matches)
+  const list = mode ? mode === 'steps' : narrow
   const viewport = useRef<Viewport>(null)
   useImperativeHandle(ref, () => () => ({
-    version, body: choice, selected: selection, viewport: viewport.current ?? undefined,
-  }), [version, choice, selection])
-  const [list, switchMode] = useState(() => window.matchMedia('(max-width: 760px)').matches)
+    version, body: choice, selected: selection, mode, viewport: viewport.current ?? undefined,
+  }), [version, choice, selection, mode])
   const evidence = useMemo(() => stepEvidence(events, finished), [events, finished])
   const choices = useMemo(() => bodyChoices(definition, evidence), [definition, evidence])
   const current = choices.get(choice)
@@ -191,6 +194,18 @@ export default function RunGraph({
   const id = selection === undefined ? suggested(layout, lookup) : selection
   const item = id && layout.nodes.get(id)
   const opener = useRef<string | null>(null)
+  const restored = useRef(initial?.selected)
+
+  useLayoutEffect(() => {
+    const target = restored.current
+    if (!target) return
+    const frame = requestAnimationFrame(() => {
+      if (!document.querySelector('dialog[open]')) {
+        document.getElementById('map-' + target)?.scrollIntoView({ block: 'nearest' })
+      }
+    })
+    return () => { cancelAnimationFrame(frame) }
+  }, [])
 
   useLayoutEffect(() => {
     const query = window.matchMedia('(max-width: 760px)')
@@ -206,7 +221,7 @@ export default function RunGraph({
     const changed = () => {
       const active = document.activeElement
       const node = active?.matches('.map-node, .map-step') && active.id
-      flushSync(() => { switchMode(query.matches) })
+      flushSync(() => { resize(query.matches); switchMode(undefined) })
       if (node && !active?.isConnected && document.activeElement === document.body) {
         const replacement = document.getElementById(node)
         if (active === scrolledAway) replacement?.focus({ preventScroll: true })
@@ -260,8 +275,8 @@ export default function RunGraph({
   return <>
     <div className="graph-tabs" inert={paging}>
       <div role="group" aria-label="Graph view">
-        <button type="button" aria-pressed={!list} onClick={() => { switchMode(false) }}><Icon name="graph" />Graph</button>
-        <button type="button" aria-pressed={list} onClick={() => { switchMode(true) }}><Icon name="list" />Steps</button>
+        <button type="button" aria-pressed={!list} onClick={() => { switchMode('graph') }}><Icon name="graph" />Graph</button>
+        <button type="button" aria-pressed={list} onClick={() => { switchMode('steps') }}><Icon name="list" />Steps</button>
       </div>
       <span>{body.nodes.length} {body.nodes.length === 1 ? 'step' : 'steps'} · {body.edges.length} {body.edges.length === 1 ? 'link' : 'links'}</span>
       {partial && <span>States from this event page</span>}
