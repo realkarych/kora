@@ -41,15 +41,16 @@ class QuoteFacts(BoundaryModel):
     message: Annotated[StrictStr, Field(min_length=1, max_length=65536, repr=False)]
     matched: StrictBool
     positions: tuple[StrictInt, StrictInt] | tuple[()]
-    source: Literal["$params.message"] = "$params.message"
-    quote: Literal["classify.summary.quote"] = "classify.summary.quote"
+    source: Literal["$params.message"]
+    quote: Literal["classify.summary.quote"]
     source_digest: Sha256
     proof: QuoteBinding
 
     def verify(self, run_id: str, summary_id: str, answer: JsonObject) -> None:
         report = quote_report({"message": self.message}, answer, run_id[4:], summary_id)
         if (
-            self.source_digest != report["source_digest"]
+            self.proof.report_id == self.proof.receipt_id
+            or self.source_digest != report["source_digest"]
             or self.matched != report["matched"]
             or list(self.positions) != report["positions"]
             or self.proof.report_digest != digest(report)

@@ -167,6 +167,8 @@ The [offline example](../examples/support-topic/evals/README.md) uses a trusted 
 
 A [checked pair](evals.md#paired-staging-evaluations) uses the same routes with `rules.check` set to `support_topic.quote.v1`. Its observations include the typed topic and quote plus verified `evidence` on complete answers. A candidate can block release with `wrong_topic`, `unmatched_quote` or both. The API rereads the original sources at decision time.
 
+Reports contain one pair per case in suite order for each repeat, up to eight pairs. Clients check each completed answer against the checker and bind quote evidence to the original case message and the corresponding version’s prompt and execution contract. Topic-only answers omit evidence. Unavailable results retain their status without an answer or evidence.
+
 Use the following operations under `/api/v1/namespaces/{ns}/graphs/support_topic`. The OIDC Console uses the same operations under `/console/api/v1` with a live session, same-origin checks and CSRF protection. Responses use `no-store`.
 
 | HTTP | CLI | Operating MCP | Python client |

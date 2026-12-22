@@ -413,6 +413,8 @@ async def read_quote(
             "message": params["message"],
             "matched": matched,
             "positions": report["positions"],
+            "source": report["source"],
+            "quote": report["quote"],
             "source_digest": report["source_digest"],
             "proof": proof.binding,
         }

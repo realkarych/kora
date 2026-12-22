@@ -516,6 +516,7 @@ class AgentExecution:
                 reason=reason,
                 kind=claim.execution_context.kind,
                 personal_codex=self.team is None,
+                checked_reviews=self.team is not None and self.team.checked_reviews,
                 graph=(
                     GraphVersionPin(
                         current.run.graph_id,

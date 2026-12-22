@@ -10,7 +10,7 @@ const digest = 'a'.repeat(64)
 const environment = 'recorded_staging'
 const at = '2026-12-22T10:00:00.000000Z'
 const cost = { completeness: 'partial', pricing_status: 'unpriced', usd_estimate: null }
-const target = { deployment_digest: digest, prompt_digest: digest }
+const target = { deployment_digest: digest, prompt_digest: digest, contract_digest: digest }
 const baseline = { ...target, version: version.graph_version_id, number: 1 }
 const trial = { ...target, version: 'gv_' + plan.slice(3), number: 2 }
 const evidence = {
@@ -171,6 +171,19 @@ export async function evaluationChecks(output: string) {
 
     assert.deepEqual(await page.locator('.quote-source mark').allTextContents(), ['courier'])
     assert.equal(await page.getByRole('button', { name: 'Release candidate', exact: true }).count(), 0)
+
+    for (const field of ['prompt_digest', 'contract_digest'] as const) {
+      trial[field] = 'c'.repeat(64)
+      await page.getByRole('button', { name: 'Refresh evaluations' }).press('Enter')
+      await page.getByText(/Could not verify this evaluation/u).waitFor()
+
+      assert.equal(await page.locator('.quote-source').count(), 0)
+      assert.equal(await page.getByRole('link', { name: 'Open A run' }).count(), 0)
+
+      trial[field] = digest
+      await page.getByRole('button', { name: 'Refresh evaluations' }).press('Enter')
+      await page.getByText(/A candidate quote is absent/u).waitFor()
+    }
 
     quoted = false
     report.actions = ['stop']

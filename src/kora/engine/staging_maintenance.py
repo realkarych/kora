@@ -57,6 +57,7 @@ async def admit_staging_inventory(
     *,
     personal_codex: bool = False,
     checked_reviews: bool = False,
+    expected_nodes: dict[str, str] | None = None,
 ) -> bool:
     node = node_instance.c
     if personal_codex and checked_reviews:
@@ -177,18 +178,20 @@ async def admit_staging_inventory(
         permitted_waits,
         ~unsupported_wait.exists(),
     )
-    if checked_reviews:
-        permitted_nodes = or_(
-            *(
-                and_(node.node_path == name, node.kind == kind)
-                for name, kind in KINDS.items()
-            )
-        )
-        admitted = admitted.where(
-            ids.offset(len(KINDS) - 1).exists(),
-            ~select(1).where(node.run_id == run_id, ~permitted_nodes).exists(),
-        )
-    return await connection.scalar(admitted) is not None
+    if not checked_reviews:
+        return await connection.scalar(admitted) is not None
+    rows = await connection.execute(
+        select(node.node_path, node.kind)
+        .where(node.run_id == run_id, admitted.exists())
+        .limit(limit + 1)
+    )
+    actual = {path: kind for path, kind in rows}
+    if expected_nodes is not None and actual != expected_nodes:
+        return False
+    return actual == KINDS or sorted(actual.values()) in (
+        ["agent"],
+        ["agent", "human_input"],
+    )
 
 
 async def retire_scheduling_mark(context: ExpiryContext) -> None:

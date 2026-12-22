@@ -211,11 +211,15 @@ class Observation(WireRecord):
 
     @model_validator(mode="after")
     def checked_evidence(self) -> Self:
+        if (self.outcome in ("pass", "fail")) != (self.output is not None):
+            raise ValueError("Inconsistent evaluation outcome")
         if isinstance(self.output, QuotedClassification):
             if (
                 self.evidence is MISSING
                 or not self.run_id
                 or not self.summary_id
+                or not self.session_id
+                or not self.evidence_digest
                 or len(self.attempts) != 1
             ):
                 raise ValueError("Missing quote evidence")
@@ -264,6 +268,40 @@ class EvaluationReport(WireRecord):
     eligible: StrictBool
     actions: tuple[Action, ...] = Field(max_length=4)
     history: tuple[EvaluationReceipt, ...] = Field(max_length=7)
+
+    @model_validator(mode="after")
+    def bound_pairs(self) -> Self:
+        cases = self.plan.suite.cases
+        planned = len(cases) * self.plan.rules.repeats
+        if (
+            len(self.pairs) != planned
+            or self.scores.planned != planned
+            or self.plan.max_runs != 2 * planned
+        ):
+            raise ValueError("Inconsistent evaluation size")
+        quoted = self.plan.rules.check == "support_topic.quote.v1"
+        for index, pair in enumerate(self.pairs):
+            repeat, case_index = divmod(index, len(cases))
+            case = cases[case_index]
+            if pair.case_id != case.id or pair.repeat != repeat + 1:
+                raise ValueError("Unexpected evaluation pair")
+            for observation, target in (
+                (pair.baseline, self.plan.baseline),
+                (pair.candidate, self.plan.trial),
+            ):
+                if observation.output is None:
+                    continue
+                if isinstance(observation.output, QuotedClassification) != quoted:
+                    raise ValueError("Incompatible evaluation output")
+                evidence = observation.evidence
+                if quoted and (
+                    evidence is MISSING
+                    or evidence.message != case.params.message
+                    or evidence.proof.prompt_digest != target.prompt_digest
+                    or evidence.proof.execution_contract != target.contract_digest
+                ):
+                    raise ValueError("Unbound evaluation evidence")
+        return self
 
 
 class EvaluationSummary(WireRecord):

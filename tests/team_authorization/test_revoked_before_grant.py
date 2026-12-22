@@ -26,8 +26,9 @@ from kora.engine.claim_selection import prepare_selected_claim
 from kora.engine.claim_snapshot import prepare_claim_snapshot
 from kora.engine.graph_accounts import GraphAccounts
 from kora.engine.run_settlement import RunSettlementFailed
-from kora.engine.staging_maintenance import StagingMaintenance
+from kora.engine.staging_maintenance import StagingMaintenance, admit_staging_inventory
 from kora.engine.worker_registration import recover_registration
+from kora.ir.checked_review import KINDS
 from tests.api.claim_support import LIMITS, admit_expiry_run
 from tests.api.deployment_cases import evaluator
 from tests.db.closing import ConnectionLedger
@@ -100,6 +101,105 @@ async def queued(
         ),
     )
     assert database.units_in_flight() == ledger.outstanding == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["classifier", "inbox", "checked"])
+async def test_recorded_maintenance_settles_all_supported_queues(
+    database: Database, queued: Queued, shape: str
+) -> None:
+    team = queued.maintenance.team
+    assert team is not None
+    case = queued.case
+    run_id = case.binding.run.run_id
+
+    def supervisor_matches(supervisor: object) -> bool:
+        return supervisor is case
+
+    async def deny_trial(connection: AsyncConnection, identity: str) -> bool:
+        return False
+
+    recorded = replace(
+        team,
+        harness="codex",
+        recorded_profile="a" * 64,
+        recorded_supervisor=supervisor_matches,
+        recorded_claim=deny_trial,
+    )
+    assert recorded.checked_reviews
+    queued = replace(queued, maintenance=replace(queued.maintenance, team=recorded))
+    extra = {} if shape == "classifier" else {"review": "human_input"}
+    if shape == "checked":
+        extra.update(
+            quote_source="command",
+            route_quote="branch",
+            manual_source_verification="command",
+        )
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        await writer.execute(
+            update(node_instance)
+            .where(node_instance.c.run_id == run_id)
+            .values(node_path="classify")
+        )
+        for path, kind in extra.items():
+            values = seed.node_values(run_id, path, "pending", True)
+            await writer.execute(
+                insert(node_instance).values(**(values | {"kind": kind}))
+            )
+    await queued.revoke()
+
+    async with database.read_snapshot() as reader:
+        unrecorded = await admit_staging_inventory(reader, run_id)
+        as_checked = await admit_staging_inventory(
+            reader, run_id, checked_reviews=True, expected_nodes=KINDS
+        )
+    changed = await queued.settle()
+    repeated = await queued.settle()
+    saved = await state(database)
+
+    assert unrecorded is (shape != "checked")
+    assert as_checked is (shape == "checked")
+    assert changed
+    assert not repeated
+    assert saved["run"][0]["status"] == "cancelled"
+    assert not saved["run"][0]["needs_scheduling"]
+    assert saved["attempt"][0]["status"] == "cancelled"
+    assert {row["node_path"]: row["status"] for row in saved["node_instance"]} == {
+        path: "cancelled" for path in ("classify", *extra)
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"extra": "agent"},
+        {"extra": "command"},
+        {"extra": "branch"},
+        {
+            "substitution": "command",
+            "route_quote": "branch",
+            "manual_source_verification": "command",
+            "review": "human_input",
+        },
+    ],
+)
+async def test_recorded_inventory_refuses_unrelated_successor(
+    database: Database, queued: Queued, extra: dict[str, str]
+) -> None:
+    run_id = queued.case.binding.run.run_id
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        for path, kind in extra.items():
+            values = seed.node_values(run_id, path, "pending", True)
+            await writer.execute(
+                insert(node_instance).values(**(values | {"kind": kind}))
+            )
+
+        admitted = await admit_staging_inventory(writer, run_id, checked_reviews=True)
+
+        assert not admitted
 
 
 @pytest.mark.asyncio

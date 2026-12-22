@@ -6,21 +6,45 @@ from pathlib import Path
 
 import pytest
 from httpx import Response
-from pydantic import MISSING
+from pydantic import MISSING, ValidationError
 from sqlalchemy import select, update
 
+from kora.api.agent_execution import AgentExecution, AgentExecutionRefused
+from kora.api.exchange import COMPONENT
 from kora.api.graph_deployment_worker import DeploymentPreparer
-from kora.client import KoraClient
+from kora.client import ClientError, KoraClient
 from kora.db.tables import approval_request, artifact_version, run, run_inputs, wait
 from kora.db.team_authentication import TeamDirectory
 from kora.ir.vcs_ref_json import canonical_bytes
-from kora.models.evaluations import EvaluationRules, QuotedClassification
+from kora.models.evaluations import (
+    Classification,
+    EvaluationReport,
+    EvaluationRules,
+    Observation,
+    QuotedClassification,
+)
+from kora.models.first_agent import prepare_team_request
 from kora.models.inbox import InboxPage, InboxReview
+from kora.models.worker_usage import UsageReport
 from kora.plugins.authentication.oidc_identity import OidcClient
+from kora.plugins.harness.codex.personal_result import prepare_agent_artifacts
+from kora.protocols.activity import NoActivity
+from kora.protocols.common import ProtocolContext
 from kora.standalone.recorded_topics import RecordedTopics
+from kora.standalone.team_worker import TeamTurn
+from kora.standalone.worker_cancellation import report_closure
 from tests.api.deployment_cases import preparer
 from tests.api.support import storage_dir
 from tests.cli.process import kora
+from tests.client.support import (
+    CREDENTIAL,
+    Reader,
+    Writer,
+    peer,
+    read_request,
+    reply,
+)
+from tests.client.test_event_identity import assert_invalid_read
 from tests.engine.graph_output_cases import child
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.test_oidc import client, signer
@@ -107,6 +131,138 @@ async def start(pilot: Pilot, message: str, key: str) -> str:
     async with asyncio.timeout(15):
         await pilot.worker.run_once()
     return response.json()["run_id"]
+
+
+@pytest.mark.asyncio
+async def test_checked_completion_requires_current_recorded_profile(
+    case: TeamCase,
+    directory: TeamDirectory,
+    client: OidcClient,
+    preparer: DeploymentPreparer,
+    tmp_path: Path,
+) -> None:
+    service = case.service
+    async with open_pilot(
+        case,
+        directory,
+        client,
+        preparer,
+        tmp_path,
+        rules=RULES,
+        baseline=GRAPH,
+        recorded=recording(case),
+    ) as pilot:
+        worker = pilot.worker
+        started = await pilot.browser.post(
+            PATH + "/runs",
+            json={"params": {"message": MESSAGE}},
+            headers=pilot.author | {"idempotency-key": "complete"},
+        )
+        assert started.status_code == 201
+        async with asyncio.timeout(15):
+            claim = await worker.next_claim()
+        payload = prepare_team_request(
+            claim,
+            worker.installation,
+            version=worker.channel.version,
+            harness=worker.channel.harness,
+        ).payload
+        await worker.client.transition(claim.attempt_id, "seal", payload)
+        descriptor = worker.channel.descriptor
+        assert descriptor is not None
+        grant = claim.current_grant
+        turn = await worker.supervisor.run(
+            payload,
+            grant,
+            claim.grant_history,
+            deadline=asyncio.get_running_loop().time() + 15,
+            stop=worker.stop,
+            authorize=lambda: worker.dispatch(claim, descriptor.digest),
+        )
+        assert isinstance(turn, TeamTurn)
+        await report_closure(
+            worker.client,
+            claim,
+            turn.closure,
+            usage=UsageReport(
+                lease_epoch=grant.lease_epoch,
+                dispatcher_id=grant.dispatcher_id,
+                rows=turn.session.usage,
+                coverage=turn.session.usage_coverage,
+            ),
+        )
+        answer = prepare_agent_artifacts(
+            turn.session,
+            model=turn.model,
+            price=claim.price_table,
+            worker_id=grant.worker_id,
+            attempt_id=claim.attempt_id,
+            node_path=claim.node_path,
+            duration_ms=0,
+            request_digest=descriptor.digest,
+        )
+        context = ProtocolContext(
+            claim.namespace_id,
+            claim.run_id,
+            claim.attempt_id,
+            service.diagnostics.logger(COMPONENT),
+            None,
+            None,
+            descriptor.digest,
+            None,
+            service.clock,
+            NoActivity(),
+        )
+        artifacts = await service.records.storage.save(
+            context,
+            claim,
+            answer.summary,
+            answer.session,
+            model=answer.model,
+            source_binding_digest=answer.source_binding_digest,
+        )
+        unrecorded = replace(
+            worker.execution,
+            recorded_supervisor=None,
+            recorded_profile=None,
+            recorded_claim=None,
+        )
+        assert unrecorded.confirmed()
+        assert not unrecorded.checked_reviews
+        execution = AgentExecution(
+            service.database,
+            service.clock,
+            service.identifiers,
+            service.profile.limits,
+            service.records,
+            team=unrecorded,
+        )
+
+        with pytest.raises(AgentExecutionRefused):
+            await execution.complete(
+                claim,
+                case.credential.principal,
+                descriptor,
+                artifacts,
+                answer.source_binding_digest,
+                None,
+            )
+
+        async with service.database.read_snapshot() as reader:
+            assert await reader.scalar(select(artifact_version.c.id)) is None
+            assert await reader.scalar(select(approval_request.c.id)) is None
+        execution.team = worker.execution
+        await execution.complete(
+            claim,
+            case.credential.principal,
+            descriptor,
+            artifacts,
+            answer.source_binding_digest,
+            None,
+        )
+
+        async with service.database.read_snapshot() as reader:
+            assert await reader.scalar(select(approval_request.c.status)) == "pending"
 
 
 @pytest.mark.asyncio
@@ -278,6 +434,89 @@ async def drive(pilot: Pilot) -> None:
             await pilot.worker.run_once()
 
 
+def check_report_bindings(report: EvaluationReport) -> None:
+    first, second = report.pairs
+    answer = first.candidate
+    assert isinstance(answer.output, QuotedClassification)
+    evidence = answer.evidence
+    assert evidence is not MISSING
+    exact = report.plan.rules.model_copy(update={"check": "support_topic.exact.v1"})
+    missing = Observation(outcome="unavailable", run_id=answer.run_id)
+    incomplete = first.model_copy(update={"candidate": missing, "change": "incomplete"})
+    unavailable = report.model_copy(update={"pairs": (incomplete, second)})
+    invalid = {
+        "exact checker": report.model_copy(
+            update={"plan": report.plan.model_copy(update={"rules": exact})}
+        ),
+        "missing row": report.model_copy(update={"pairs": (first,)}),
+        "order": report.model_copy(update={"pairs": (second, first)}),
+        "repeat": report.model_copy(
+            update={"pairs": (first, second.model_copy(update={"repeat": 2}))}
+        ),
+        "capacity": report.model_copy(update={"pairs": (first, second) * 5}),
+        "runs": report.model_copy(
+            update={"plan": report.plan.model_copy(update={"max_runs": 6})}
+        ),
+        "total": report.model_copy(
+            update={"scores": report.scores.model_copy(update={"planned": 1})}
+        ),
+    }
+    bad_answers: dict[str, dict[str, object]] = {
+        "topic alone": {
+            "output": Classification(topic=answer.output.topic),
+            "evidence": MISSING,
+        },
+        "orphan proof": {"output": Classification(topic=answer.output.topic)},
+        "missing proof": {"evidence": MISSING},
+        "substituted quote": {
+            "output": answer.output.model_copy(update={"quote": "changed"})
+        },
+        "missing output": {"output": None, "evidence": MISSING},
+        "unexpected output": {"outcome": "unavailable"},
+        "run": {"run_id": None},
+        "attempt": {"attempts": ()},
+        "summary": {"summary_id": None},
+        "session": {"session_id": None},
+        "digest": {"evidence_digest": None},
+    }
+    for field, value in (
+        ("matched", not evidence.matched),
+        ("positions", (0, 1)),
+        ("message", "different"),
+    ):
+        bad_answers[field] = {"evidence": evidence.model_copy(update={field: value})}
+    for field, value in (
+        ("prompt_digest", "0" * 64),
+        ("execution_contract", "0" * 64),
+        ("receipt_id", evidence.proof.report_id),
+    ):
+        proof = evidence.proof.model_copy(update={field: value})
+        bad_answers[field] = {"evidence": evidence.model_copy(update={"proof": proof})}
+    for name, changes in bad_answers.items():
+        row = first.model_copy(update={"candidate": answer.model_copy(update=changes)})
+        invalid[name] = report.model_copy(update={"pairs": (row, second)})
+    for key, other in (("candidate", second.candidate), ("baseline", second.baseline)):
+        substituted = first.model_copy(update={key: other})
+        invalid[key] = report.model_copy(update={"pairs": (substituted, second)})
+
+    restored = EvaluationReport.model_validate_json(unavailable.model_dump_json())
+    accepted: list[str] = []
+    for label, altered in invalid.items():
+        try:
+            EvaluationReport.model_validate_json(altered.model_dump_json())
+        except ValidationError:
+            continue
+        accepted.append(label)
+
+    assert restored.pairs[0].candidate == missing
+    assert not accepted, ", ".join(accepted)
+    for field in ("source", "quote"):
+        raw = evidence.model_dump(mode="json")
+        del raw[field]
+        with pytest.raises(ValidationError):
+            type(evidence).model_validate(raw)
+
+
 @pytest.mark.asyncio
 async def test_checked_pairs(
     case: TeamCase,
@@ -331,6 +570,7 @@ async def test_checked_pairs(
         assert paid.evidence.matched
         assert paid.output == QuotedClassification(topic="billing", quote="paid")
         assert report.actions == ("reject",)
+        check_report_bindings(report)
         await pilot.submit(pilot.maker, command(proposal, "reject", report))
 
         proposal = await pilot.propose(FIXED, "repair")
@@ -339,6 +579,7 @@ async def test_checked_pairs(
         report = await pilot.finish(proposal)
 
         assert report.eligible, report.model_dump_json()
+        check_report_bindings(report)
         pair = report.pairs[1]
         assert isinstance(pair.baseline.output, QuotedClassification)
         assert isinstance(pair.candidate.output, QuotedClassification)
@@ -371,12 +612,12 @@ async def test_checked_clients(
     tmp_path: Path,
 ) -> None:
     replies = recording(case)
-    key, reply = replies.replies[0]
-    assert isinstance(reply, QuotedClassification)
+    key, recorded = replies.replies[0]
+    assert isinstance(recorded, QuotedClassification)
     changed = replace(
         replies,
         replies=(
-            (key, reply.model_copy(update={"quote": "late"})),
+            (key, recorded.model_copy(update={"quote": "late"})),
             *replies.replies[1:],
         ),
     )
@@ -464,3 +705,38 @@ async def test_checked_clients(
                 assert direct.response.report == report
                 assert rejected.status_code == 200
                 assert rejected.json()["run_status"] == "failed"
+
+    (pair,) = report.pairs
+    stripped = pair.baseline.model_copy(
+        update={"output": Classification(topic="delivery"), "evidence": MISSING}
+    )
+    altered = pair.model_copy(update={"baseline": stripped})
+    foreign = direct.response.model_copy(
+        update={"report": report.model_copy(update={"pairs": (altered,)})}
+    )
+    denied = direct.response.model_copy(
+        update={"can_read": False, "can_propose": False}
+    )
+
+    async def reject_report(body: bytes) -> None:
+        async def handle(reader: Reader, writer: Writer) -> None:
+            await read_request(reader)
+            reply(writer, body)
+
+        async with peer(handle) as api, KoraClient(api.url, CREDENTIAL) as transport:
+            with pytest.raises(ClientError) as failure:
+                await transport.evaluations(
+                    "default", "support_topic", plan=proposal.plan_id
+                )
+
+        assert failure.value.code == "CLT003"
+
+    await reject_report(foreign.model_dump_json().encode())
+    await reject_report(denied.model_dump_json().encode())
+    await assert_invalid_read(
+        foreign.model_dump(mode="json"),
+        ["eval", "reports", "support_topic", "--plan", proposal.plan_id, "--json"],
+        "kora_evaluations",
+        {"namespace": "default", "graph": "support_topic", "plan": proposal.plan_id},
+        private=report.report_digest,
+    )

@@ -47,7 +47,6 @@ from kora.engine.locks import (
 )
 from kora.engine.run_promotion_read import PromotionReadLimits
 from kora.engine.staging_maintenance import admit_staging_inventory
-from kora.ir.checked_review import KINDS
 from kora.ir.deployment_checks import DeploymentSelection
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import clear_exception_details, raise_safe
@@ -141,9 +140,11 @@ class AdmissionProcessor:
         ) or not await admit_staging_inventory(
             context.connection,
             run.run_id,
-            checked_reviews=self.installation.recorded_codex
-            and {item.path: item.kind for item in source.readiness.nodes} == KINDS,
             personal_codex=self.installation.personal,
+            checked_reviews=self.installation.recorded_codex,
+            expected_nodes={item.path: item.kind for item in source.readiness.nodes}
+            if self.installation.recorded_codex
+            else None,
         ):
             return False
         saved = await read_expiry_run(context)

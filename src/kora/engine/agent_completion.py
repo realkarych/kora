@@ -416,6 +416,7 @@ async def _advance_successor(
     attempt_id: str,
     inputs: BranchInputs | None,
     team: bool,
+    checked_reviews: bool,
 ) -> bool | BranchFailure:
     scope = authority.scope
     stored = await acquire_graph_version(
@@ -439,7 +440,9 @@ async def _advance_successor(
     review = (
         inbox_step(object_at(checked.values.ir, ["graph", "nodes"])) if team else None
     )
-    if team and len(readiness.nodes) == len(KINDS) and agent == "classify":
+    if team and len(readiness.nodes) == len(KINDS):
+        if not checked_reviews or agent != "classify":
+            raise AgentCompletionRefused()
         return await advance_review(
             authority,
             checked,
@@ -886,6 +889,7 @@ async def finish_agent(
     inputs: BranchInputs | None = None,
     structured_name: str | None = None,
     personal_codex: bool = True,
+    checked_reviews: bool = False,
 ) -> None:
     try:
         await record_attempt_completion(
@@ -909,6 +913,7 @@ async def finish_agent(
                 current.attempt.id,
                 inputs,
                 not personal_codex,
+                checked_reviews,
             )
             if isinstance(successor, BranchFailure):
                 failure = successor.reason
