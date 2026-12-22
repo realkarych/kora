@@ -6,6 +6,8 @@ ADR-0002 puts every public management operation, including administration, in th
 
 The authoring machine owns local paths. Compile a graph there, then submit its serialized definition. A remote service must not interpret a client path as a server path. Stdio tools may have local capabilities that an HTTP-mounted tool cannot have.
 
+For personal use, `kora up` starts or reuses a private loopback service. `kora down` stops it and preserves the database and credentials. `kora run graph.py` compiles the graph locally, deploys it, starts that exact version and waits for the saved result. The service checks each `/api/v1` request under the caller's credentials.
+
 ## Operating Kora through an agent
 
 For the MVP, an authorized agent can take the [weekly report](../examples/weekly-report/graph.py) from source to a scheduled run through the CLI or MCP. It writes and compiles the graph locally, publishes a version, runs it on last week's messages and checks the report. If the counts are wrong, it inspects the inputs and results, fixes the graph and tests a new version before scheduling it.
@@ -76,6 +78,8 @@ From a trusted checkout, set `REVIEWED_COMMIT` to the full lowercase ID from tha
 
 Keep the source, JSON and successful receipt together in private storage. The filename links the receipt to the commit on the author's side. The compiler records the file's SHA-256 in `meta.source_digest`. Kora does not verify the Git review or store the commit ID. Identical files in different commits can produce the same release.
 
+You can also run `kora deploy graph.py --json` directly. The CLI compiles the Python DSL statically on the authoring machine without executing the file. It sends the compiled definition only after compilation succeeds.
+
 Give your teammate the namespace, graph name, `number` and `graph_version_id` from this publication. With their own credentials, Viewer and Operator access, an enabled graph account and a confirmed team execution profile, they can inspect the release and start it.
 
 ```sh
@@ -130,7 +134,9 @@ Use `--json` on either discovery command for the API response. The operating MCP
 
 Supply a fresh `idempotency_key` (`--idempotency-key` in the CLI) for each intended start. If the response is lost, check the run state before retrying. Replaying an accepted start with the same key and arguments returns the original receipt with `status: pending`, even after the run finishes. Check `kora runs` or `kora events run_ID` for the current state. Without a key, a retry can create another run. The CLI warns about uncertain delivery in human-readable output.
 
-A validation refusal (HTTP 422, `API003`) does not consume the idempotency key. Correct the inputs and resubmit with the same key.
+Add `--wait` to `kora trigger` to wait for the accepted run or use `kora result run_ID --wait` to resume waiting. Like `kora run`, both commands poll run events for up to 120 seconds by default and fetch the result when the run finishes. Set `--timeout` to 1–600 seconds to change the wait. A timeout or Ctrl-C stops waiting without cancelling the run.
+
+A validation refusal (HTTP 422, `API003`) does not consume the idempotency key. For personal and team Codex runs, the canonical JSON encoding of `params` may use at most 65,536 bytes. Exceeding this limit returns `field_path="params"`, `rule="byte_limit"` and `expected="at most 65536 bytes"` in `error.details`. Correct the inputs and resubmit with the same key.
 
 An overlap skip returns HTTP 200. HTTP 201 means the server created a run. If a 201 response claims a skip, the CLI and MCP report `CLT003` and treat the outcome as unknown. Check the run list before retrying.
 
@@ -185,6 +191,8 @@ kora schedule resume weekly_report
 ```
 
 Each command accepts `--namespace` and `--json`. The operating MCP tool `kora_schedule` takes `namespace`, `graph` and `action`. For `set`, pass `graph_version`, `day` (`mon` through `sun`), `time` (24-hour `HH:MM`), `timezone` (IANA name) and optional `params` (defaults to `{}`). All four operations require a user bearer credential. See [schedule permissions](trust.md#schedule-permissions).
+
+If `kora schedule set` lacks required options, it lists the missing flags on stderr and exits with status 2, even with `--json`. With all four options present, `--json` reports an invalid value as `API003` on stdout without echoing the value.
 
 | Action | HTTP under `/api/v1/namespaces/{ns}/graphs/{graph}` | Effect |
 | --- | --- | --- |
@@ -271,7 +279,7 @@ When a graph rejects parameters, a caller with namespace read access receives HT
 
 Run and event pages report `invalid_cursor` for an invalid or mismatched cursor, `invalid_limit` for a page size outside 1–100 and `unsupported_option` for a follow request. Weekly schedules report `invalid_timezone` for an unknown IANA time zone. These 422 responses identify the option by name and omit the supplied value.
 
-Before reading client settings, the CLI checks that run and artifact IDs used in API paths contain 1–255 ASCII letters, digits, underscores or hyphens. For an invalid ID, the CLI exits with status 2 and explains the field requirements without printing the supplied value. With `--json`, it returns `API003` with `field_path`, `rule` and `expected` in `details`.
+Before reading client settings, the CLI validates run and artifact IDs used in API paths. A run ID must be `run_` followed by a 26-character uppercase ULID. An artifact ID must contain 1–255 ASCII letters, digits, underscores or hyphens. For an invalid ID, the CLI exits with status 2 and explains the field requirements without printing the supplied value. With `--json`, it returns `API003` with `field_path`, `rule` and `expected` in `details`.
 
 The CLI exits with status 2 for malformed `kora runs` filters and for malformed cursors on `cancel --preview`, `inbox` and `bound-inbox`. It checks these before connecting. For `launchable-graphs`, `session`, `events`, `actions`, `artifacts` and `lineage`, the API validates pagination. When the API rejects a page request with HTTP 422, the CLI exits with status 1 and preserves the `API003` response with `--json`.
 
@@ -280,6 +288,8 @@ Apply namespace checks to every read, including later pages. Bind cursors to the
 Read history with `kora events run_ID` or operating MCP `kora_runs` with `mode="events"`, `namespace` and `run_id`. If you have only the run ID, call `kora_session` with `{}` to find accessible namespaces. Select the run’s namespace and follow `next_cursor` with `cursor` for older events. Graph, target, time and status filters apply only to `mode="list"`.
 
 Each page includes `graph`, `graph_version_id` and `graph_version_number` from the run's pinned version. Public [run events](../src/kora/models/run_events.py) include the event ID, kind, time, actor, run ID and any node instance and attempt IDs. An event may also include the graph step's `node_path`, a `branch.selected` list of `selected_targets`, or an allowlisted `reason` such as `nonzero_exit`, `unknown_message_id` or `worker_shutdown`. A report that selects an unknown or repeated candidate records `unknown_candidate_id` or `duplicate_candidate_id` on the failed attempt, node and run. A service shutdown that interrupts a worker records `worker_shutdown` on those events. The projection excludes raw payloads, prompts, stderr and operator cancellation text. Cancellation reports `cancelled`.
+
+If a subgraph branch reads output bytes that differ from the published size or digest, the scheduler records `branch.output_rejected` with reason `integrity_error` once per branch instance. The branch stays pending until the scheduler can verify the output or execution stops. The event omits the output and its digest.
 
 The CLI and MCP reject an entire [event page](../tests/client/test_event_identity.py) if any row identifies a different run. Both return `CLT003` without printing the unrelated events.
 
@@ -347,7 +357,9 @@ The CLI also accepts `kora cancel run_ID` as an explicit request to cancel the c
 
 The [preview](../src/kora/models/run_cancellation.py) reports `run_status`, `cancellable`, exact totals for unfinished nodes (`affected_nodes`) and active attempts that would receive a new stop request (`affected_attempts`). It also counts all nonterminal attempts as `outstanding_attempts`, including those already stopping. Each page contains up to 50 identities, ordered by node ID and then attempt ID in separate `node_ids` and `attempt_ids` arrays. Pass `next_cursor` back as the only GET query parameter `cursor`, CLI `--cursor` or MCP `cursor`. A null cursor ends the list. The SHA-256 revision covers the operator, namespace, run, target, pinned graph version, execution state and open waits across all pages. A changed revision invalidates the cursor.
 
-POST accepts a JSON object of at most 16 KiB containing the 64 lowercase hexadecimal digits of `revision` and an optional `reason` of 1–2,048 characters. Kora records the operator, revision and reason in the cancellation event. Keep secrets out of the reason. The API returns 403 for lost permission and 409 (`API006`) for stale or ineligible work, including a run, wrapper or attempt deadline reached before commit. Wait for timeout processing and preview again to cancel any remaining work. Inspect a fresh preview before deciding again.
+POST accepts a JSON object of at most 16 KiB containing the 64 lowercase hexadecimal digits of `revision` and an optional `reason` of 1–2,048 characters. Kora records the operator, revision and reason in the cancellation event. Keep secrets out of the reason. The API returns 403 for lost permission and 409 (`API006`) for stale or ineligible work. A stale revision or a run, wrapper or attempt deadline reached before commit returns “Preview the run again before cancelling.” Wait for timeout processing before reviewing any remaining work.
+
+If the run has succeeded or failed, POST returns “The run has finished and can no longer be cancelled.” A stale preview cursor for any terminal run returns the same message. Both cancellation conflicts use `API006`, `retryable=false` and empty details.
 
 A successful POST returns `run_id`, `status` and `outstanding_attempts`. A pending run with no nodes settles immediately as `cancelled`. An active run stops scheduling, cancels unfinished nodes and closes open waits. Its logical status becomes `cancelled`. The receipt says `cancellation_requested` while physical attempts still hold capacity. The personal worker checks the grant about once a second while Codex or a report runs. A stop request interrupts that attempt. The worker reports observed usage and supplies closure evidence before releasing capacity. A request does not guarantee immediate interruption. After uncertain delivery, preview again. Applying again to an already cancelled run returns its current cleanup status without another event or a changed reason. Unverified work remains charged across restarts. See [execution and recovery](execution.md#operator-cancellation).
 
@@ -499,5 +511,7 @@ The worker listener provides registration, heartbeat and usage routes. Claims an
 `kora worker` validates decoupled HTTPS worker settings (`KORA_URL` with `https://`, `KORA_WORKER_TOKEN`, `KORA_WORKER_ID`, `KORA_WORKER_EXECUTION_DOMAIN_ID`, optional `KORA_WORKER_INCARNATION_ID`, `KORA_WORKER_RUNTIME`, and `KORA_CA_BUNDLE`) and rejects any database or S3/AWS credential variables (`KORA_DATABASE_URL`, `KORA_TEAM_S3_ACCESS_KEY_ID`, `KORA_TEAM_S3_SECRET_ACCESS_KEY`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`) in its environment. The underlying [`TeamHttpWorkerLoop`](../src/kora/standalone/team_http_worker_loop.py) registers, claims, heartbeats, reports usage, seals, and completes exclusively over verified HTTPS via `KoraClient` and `TeamHttpWorkerClient`.
 
 The installed CLI requires [Docker worker qualification](architecture.md#opting-in-to-a-docker-worker). Select `--runtime docker` or `KORA_WORKER_RUNTIME=docker` and supply `--docker-config /absolute/path/worker.json`. Without both, or if qualification fails, the worker exits with code `78` (`worker_runtime_unavailable`) before registration. The bundled Compose service omits this configuration. The opt-in covers registration, polling and candidate lifecycle. Stock `serve-team` admits only local work, and the Docker worker has no trusted session result or transfer channel.
+
+The Docker worker compares the worker incarnation with `runtime.incarnation_id` in the Docker configuration. If the worker incarnation is unset or differs, startup still reports `worker_runtime_unavailable`. The structured `team_worker_http.refused` diagnostic names `runtime.incarnation_id` in `mismatch` and omits both values.
 
 Container and Compose deployment assets for the decoupled stack live in [`deploy/team-server/`](../deploy/team-server/README.md).

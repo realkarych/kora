@@ -92,24 +92,40 @@ async def test_exit_and_downstream_after_restart(database: Database) -> None:
 async def test_mismatched_output_does_not_commit_a_route(database: Database) -> None:
     loop = await loop_case(database)
     await first_iteration(loop)
+    invalid = iter((b'{"left":true,"stop":true}', b'{"left":false,"stop":true}'))
 
     async def wrong_bytes(identity: str) -> bytes:
-        return b'{"left":true,"stop":true}'
+        return next(invalid)
 
     scheduler = replace(loop.scheduler, read_output=wrong_bytes)
 
-    changed = await scheduler.process(
-        loop.graph.promotion.run_id,
-        deadline=asyncio.get_running_loop().time() + 10,
-        stopped=lambda: False,
-    )
-    _, rows, _ = await loop.graph.promotion.snapshot(database)
+    changes = [
+        await scheduler.process(
+            loop.graph.promotion.run_id,
+            deadline=asyncio.get_running_loop().time() + 10,
+            stopped=lambda: False,
+        )
+        for _ in range(2)
+    ]
+    _, rows, events = await loop.graph.promotion.snapshot(database)
+    recovered = await loop.step()
+    _, restored, _ = await loop.graph.promotion.snapshot(database)
 
     nodes = {row["node_path"]: row for row in rows}
-    assert not changed
+    assert changes == [False, False]
     assert nodes["loop@1.exit"]["branch_selection"] is None
+    assert nodes["loop@1.exit"]["consumed_versions"] == {}
     assert nodes["loop@1.exit"]["status"] == "pending"
     assert nodes["loop"]["subgraph_attempt"] == 1
+    (rejected,) = [row for row in events if row["kind"] == "branch.output_rejected"]
+    assert rejected["node_instance_id"] == nodes["loop@1.exit"]["id"]
+    assert rejected["payload"] == {
+        "node_path": "loop@1.exit",
+        "reason": "integrity_error",
+    }
+    assert recovered
+    exit_node = next(row for row in restored if row["node_path"] == "loop@1.exit")
+    assert exit_node["branch_selection"] == []
 
 
 @pytest.mark.asyncio

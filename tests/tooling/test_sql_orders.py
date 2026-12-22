@@ -307,7 +307,9 @@ def test_select_winner_rejects_invalid_candidate_records(
         select_winner([bad])
 
 
-def test_select_winner_rejects_inconsistent_baselines_and_conflicts() -> None:
+def test_select_winner_rejects_inconsistent_baselines_and_conflicts(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     original, _, filtered = benchmark()
     valid = comparison_payload(original, Comparison(filtered, 0, 0, True))
     other_snapshot = {**valid, "snapshot": "0" * 64}
@@ -322,6 +324,14 @@ def test_select_winner_rejects_inconsistent_baselines_and_conflicts() -> None:
         select_winner([valid, conflict])
     with pytest.raises(ValueError, match="Candidate results must be a sequence"):
         select_winner("[]")
+    status = select_report(json.dumps([valid, other_snapshot]).encode())
+    output = capsys.readouterr()
+
+    assert status == 2
+    assert output.out == ""
+    assert output.err == (
+        "Order winner selection failed. Candidates use different snapshots.\n"
+    )
 
 
 @pytest.mark.parametrize(

@@ -9,6 +9,7 @@ import typer
 from pydantic import ValidationError
 
 from kora.cli.app import CLI_COMPONENT
+from kora.cli.filters import check_path_id
 from kora.cli.graphs import EXIT_CONFIGURATION, EXIT_FAILURE, EXIT_USAGE
 from kora.client import ApiError, ClientError
 from kora.client.errors import CertificateVerificationError
@@ -87,6 +88,8 @@ def open_console_command(
         typer.echo(f"kora: {message}", err=True)
         return typer.Exit(code)
 
+    if run is not None:
+        check_path_id("run_id", run, False)
     if run is None and namespace is not None:
         raise fail("selection", "--namespace requires a run.", EXIT_USAGE)
 

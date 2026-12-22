@@ -68,6 +68,7 @@ typedef struct {
   KoraFd *rollback;
   PyObject *observeMigration;
   int snapshotOnly;
+  char *boundPath;
 } KoraOpen;
 
 typedef struct {
@@ -83,11 +84,11 @@ typedef struct {
 static _Thread_local KoraUpgradeCheck *koraUpgradeCheck;
 
 static _Thread_local KoraOpen *koraOpen;
-static _Thread_local KoraOpen *koraMigrationIo;
+static _Thread_local KoraOpen *koraDirectoryIo;
 
-static KoraOpen *koraSwapMigrationIo(KoraOpen *scope) {
-  KoraOpen *previous = koraMigrationIo;
-  koraMigrationIo = scope && scope->migration ? scope : NULL;
+static KoraOpen *koraSwapDirectoryIo(KoraOpen *scope) {
+  KoraOpen *previous = koraDirectoryIo;
+  koraDirectoryIo = scope && (scope->migration || scope->boundPath) ? scope : NULL;
   return previous;
 }
 static atomic_int koraUnresolvedIdentity;

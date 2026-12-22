@@ -40,6 +40,8 @@ The Compose stack enforces three networks:
    docker compose --env-file .env run --rm --no-deps serve-team db issue-worker-token --worker-id worker-1 --namespace default --runtime local
    ```
 
+   `db bootstrap-team` grants namespace administration. Only instance admins can create new identities. Add the caller’s OIDC `issuer` and `subject` to the `KORA_TEAM_INSTANCE_ADMIN` JSON array in `.env` before starting `serve-team`, for example `[{"issuer":"<oidc-issuer>","subject":"<admin-subject>"}]`. A namespace admin without this entry receives HTTP 403 (`API005`) when creating an identity.
+
 5. Start the team server:
 
    ```sh

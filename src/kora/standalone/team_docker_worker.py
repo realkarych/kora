@@ -191,11 +191,12 @@ def open_docker_worker(
         installation = config.installation
         socket = Path(runtime.socket_path)
         state = Path(runtime.state_root)
+        if settings.runtime != "docker" or settings.worker_id != runtime.worker_id:
+            raise HttpWorkerConfigError(_UNAVAILABLE)
+        if settings.incarnation_id != runtime.incarnation_id:
+            raise HttpWorkerConfigError(_UNAVAILABLE, mismatch="runtime.incarnation_id")
         if (
-            settings.runtime != "docker"
-            or settings.worker_id != runtime.worker_id
-            or settings.incarnation_id != runtime.incarnation_id
-            or settings.execution_domain_id != runtime.execution_domain_id
+            settings.execution_domain_id != runtime.execution_domain_id
             or installation.execution_domain_id != runtime.execution_domain_id
             or installation.harness.implementation_version != CODEX_VERSION
             or runtime.lease_epoch != 1
@@ -232,6 +233,8 @@ def open_docker_worker(
             diagnostics,
             clock,
         )
+    except HttpWorkerConfigError:
+        raise
     except (
         ValueError,
         OSError,

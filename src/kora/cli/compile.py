@@ -13,7 +13,7 @@ from kora.client.errors import (
     local_validation_error,
     validation_findings,
 )
-from kora.dsl import CompileFindings, CompileIncomplete, compile_graph
+from kora.dsl import CompiledGraph, CompileFindings, CompileIncomplete, compile_graph
 from kora.ir.diagnostic_collection import DiagnosticCollectionError
 from kora.ir.json import JsonObject
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
@@ -51,25 +51,33 @@ def compile_command(
     if not path or output_format != "json":
         report_compile_argument(diagnostics, "path" if not path else "format")
         raise typer.Exit(EXIT_USAGE)
+    result = validated_graph(diagnostics, Path(path), as_json=False)
+    typer.echo(result.text.encode("utf-8"))
+
+
+def validated_graph(
+    diagnostics: ProcessDiagnostics, source: Path, *, as_json: bool
+) -> CompiledGraph:
     logger = diagnostics.logger(CLI_COMPONENT)
     try:
-        source = Path(path)
         result = compile_graph(source)
         if isinstance(result, CompileFindings):
             refusal = validation_findings(result.local_diagnostics(source))
             logger.emit(COMPILE_FINISHED, outcome="invalid", code="findings")
-            _echo_error(refusal)
+            typer.echo(json.dumps(refusal), err=not as_json)
             raise typer.Exit(EXIT_FAILURE)
-        artifact = result.text.encode("utf-8")
     except DiagnosticCollectionError:
         logger.emit(
             COMPILE_FINISHED, outcome="client_error", code=LOCAL_VALIDATION_CODE
         )
-        _echo_error(local_validation_error("diagnostic_count_limit"))
+        typer.echo(
+            json.dumps(local_validation_error("diagnostic_count_limit")),
+            err=not as_json,
+        )
         raise typer.Exit(EXIT_FAILURE) from None
     except CompileIncomplete:
         logger.emit(COMPILE_FINISHED, outcome="internal_error", code="internal_error")
         typer.echo(INTERNAL_FAILURE_MESSAGE.encode("utf-8"), err=True)
         raise typer.Exit(EXIT_SOFTWARE) from None
     logger.emit(COMPILE_FINISHED, outcome="ok", code="none")
-    typer.echo(artifact)
+    return result

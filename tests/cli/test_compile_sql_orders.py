@@ -22,16 +22,35 @@ WALKING_SKELETON = ROOT / "examples/walking-skeleton/graph.py"
 IR_SCHEMA = ROOT / "knowledge/specs/ir.schema.json"
 
 
-def test_compile_sql_orders_graph_matches_ir_and_pydantic_schemas() -> None:
+def test_compile_sql_orders_graph_matches_ir_and_pydantic_schemas(
+    tmp_path: Path,
+) -> None:
     schema = json.loads(IR_SCHEMA.read_text())
+    source = EXAMPLE.read_text()
+    gate = "Bind gate to the selector variable without an attribute."
+    workspace = "workspace=join_patch.change"
+    mismatch = "Bind workspace and change to the same candidate's .change output."
+    cases = (
+        ("gate=winner,", "gate=winner.result,", gate),
+        ("gate=winner,", "gate=winner.winner,", gate),
+        ("gate=winner,", "gate=unknown.result,", "Unknown producer."),
+        (workspace, "workspace=filter_patch.change", mismatch),
+        (workspace, "workspace=unknown.change", "Unknown producer."),
+    )
+    variants: list[Path] = []
+    for index, (old, new, _) in enumerate(cases):
+        path = tmp_path / f"variant_{index}.py"
+        path.write_text(source.replace(old, new, 1))
+        variants.append(path)
 
     compiled = compile_graph(EXAMPLE)
+    results = [compile_graph(path) for path in variants]
+
     assert isinstance(compiled, CompiledGraph)
     document = compiled.document
     graph = child(document, "graph")
     nodes = child(graph, "nodes")
     runtime = child(document, "runtime")
-
     jsonschema.validate(document, schema)
     assert graph["params"] == {
         "additionalProperties": False,
@@ -122,6 +141,13 @@ def test_compile_sql_orders_graph_matches_ir_and_pydantic_schemas() -> None:
         "vcs": "git",
         "approval_channels": {"vcs": {"provider": "github", "draft": True}},
     }
+    for (old, _, message), result in zip(cases, results, strict=True):
+        assert isinstance(result, CompileFindings)
+        (finding,) = result.diagnostics.errors
+        assert finding.code == "DSL003"
+        assert finding.message.startswith(message)
+        assert finding.location is not None
+        assert finding.location.line == source[: source.index(old)].count("\n") + 1
 
 
 @pytest.mark.parametrize(

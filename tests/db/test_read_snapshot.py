@@ -34,6 +34,7 @@ from kora.db.connection import (
 )
 from kora.db.tables import namespace
 from kora.observability import Level, LoggingSettings
+from kora.runner.filesystem import open_created_directory
 from kora.sqlite.driver import Connection as GuardedConnection
 from kora.sqlite.driver import NativeRetirement
 from tests.api.guarded_sqlite_prebind_child import (
@@ -256,6 +257,66 @@ def test_original_checkout_capacity_waits_for_native_retirement(
     assert not refused
     assert not held_main_descriptors(main)
     assert retried == (1,)
+
+
+def test_sqlite_sidecars_follow_the_open_directory_across_rename(
+    tmp_path: Path, sqlite_template: Path
+) -> None:
+    for mode in ("WAL", "DELETE"):
+        root = tmp_path / mode
+        moved = tmp_path / f"{mode}-original"
+        replacement = tmp_path / f"{mode}-replacement"
+        replacement.mkdir(mode=0o700)
+        path = root / "kora.db"
+        copy_sqlite_template(sqlite_template, replacement / path.name)
+        journal = "kora.db-journal"
+        if mode == "DELETE":
+            (replacement / journal).write_bytes(b"untouched")
+        slots = threading.BoundedSemaphore(1)
+        active = None
+        with closing(open_created_directory(root)) as owner:
+            copy_sqlite_template(sqlite_template, path)
+            with closing(sqlite3.connect(path)) as setup:
+                setup.execute(f"PRAGMA journal_mode={mode}").fetchone()
+            connection = open_sqlite_file(path, slots, directory=owner.descriptor)
+
+            with closing(connection):
+                if mode == "DELETE":
+                    connection.execute("BEGIN IMMEDIATE").close()
+                    connection.execute("CREATE TABLE pending (value INTEGER)").close()
+                root.rename(moved)
+                replacement.rename(root)
+                if mode == "WAL":
+                    active = connection.execute("PRAGMA journal_mode=WAL").fetchone()
+                    connection.execute("SELECT * FROM sqlite_schema").fetchall()
+                live = set(entry.name for entry in moved.iterdir())
+                other = set(entry.name for entry in root.iterdir())
+            closed = set(entry.name for entry in moved.iterdir())
+            (moved / path.name).rename(moved / "saved.db")
+            with (
+                closing(GuardedConnection()) as fallback,
+                pytest.raises(sqlite3.OperationalError, match="unable to open"),
+            ):
+                fallback.open(
+                    path,
+                    False,
+                    0,
+                    lambda fd, empty: not empty,
+                    directory=owner.descriptor,
+                )
+
+        assert connection.settled()
+        assert fallback.settled()
+        assert slots.acquire(blocking=False)
+        assert closed == {"kora.db"}
+        if mode == "WAL":
+            assert active == ("wal",)
+            assert live == {"kora.db", "kora.db-wal", "kora.db-shm"}
+            assert other == {"kora.db"}
+        else:
+            assert live == {"kora.db", journal}
+            assert not (moved / journal).exists()
+            assert (root / journal).read_bytes() == b"untouched"
 
 
 def test_live_shm_refuses_main_and_keeps_the_original_writer(

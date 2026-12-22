@@ -172,7 +172,7 @@ Expect three passing [phases](../tests/team_authorization/compose.py).
 
 1. Apply the database migrations, deploy the feedback graph, start a run and check the saved answer. Repeat each conditional copy of the request, summary and session. Remove the application container and staging volume, then remove both services while keeping their data volumes.
 2. Restart PostgreSQL alone. A fresh application must return HTTP 503 for the authorized result read while the object service is unavailable.
-3. Restart RustFS. A fresh application verifies the result, graph version and usage for the authorized colleague. Another namespace, missing transcript access and a revoked grant must return HTTP 403 without reading objects.
+3. Restart RustFS. A fresh application verifies the result, graph version and usage for the authorized colleague. A caller from another namespace must receive HTTP 404 (`API001`). Missing or revoked transcript access must return HTTP 403. None of these refusals may read objects.
 
 The exit handler removes only this project's containers, network, volumes and locally built image, then checks for remaining project resources. Pulled images and shared build caches stay in place. A forced kill or daemon loss can prevent cleanup. Use the printed project name to identify any leftovers before removing them.
 

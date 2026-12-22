@@ -1,0 +1,926 @@
+import asyncio
+import hashlib
+import json
+import os
+import shlex
+import signal
+import stat
+import subprocess
+import sys
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import pytest
+
+from kora.__main__ import main, personal_access
+from kora.api.errors import definitive_error
+from kora.client.personal import (
+    PersonalRuntime,
+    personal_security,
+    read_personal_profile,
+    state_root,
+    verify_service,
+)
+from kora.models.errors import ApiErrorCode
+from kora.models.run_result import RunResult
+from tests.api.support import storage_dir
+from tests.api.test_personal_authoring import ISSUE, SOURCE
+from tests.cli.process import collect_cli, kora
+from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
+from tests.support.observability import ProcessResult
+
+__all__ = ["storage_dir"]
+
+
+async def start_personal(
+    home: Path, interrupt: signal.Signals | None = None, *, mode: str = "up"
+) -> ProcessResult:
+    args = [mode] if interrupt is None else ["bootstrap", str(int(interrupt))]
+    return await collect_cli(
+        asyncio.create_task(
+            asyncio.create_subprocess_exec(
+                sys.executable,
+                "-m",
+                "tests.cli.personal_peer",
+                *args,
+                env={"HOME": str(home), "PATH": os.environ["PATH"]},
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        ),
+        60,
+    )
+
+
+@pytest.mark.asyncio
+async def test_personal_run_corrects_and_replays_one_pinned_start(
+    storage_dir: Path,
+    tmp_path: Path,
+) -> None:
+    directory = storage_dir / ".local/share/kora/personal"
+    graph = tmp_path / "graph.py"
+    graph.write_text(SOURCE, encoding="utf-8")
+    home = {"HOME": str(storage_dir)}
+    profile = {"KORA_STATE_DIR": str(directory)}
+    args = ["run", str(graph), "--json", "--idempotency-key", "issue-42"]
+    param = ["--param", "issue=" + json.dumps(ISSUE)]
+    credentials = directory / "credentials"
+    database = directory / ".kora-data/kora.db"
+    runtime = directory / "runtime.json"
+
+    first = await start_personal(storage_dir)
+    try:
+        metadata = runtime.read_bytes()
+        with personal_security(personal_access()), state_root(directory) as root:
+            verify_service(root, PersonalRuntime.model_validate_json(metadata))
+        changed = json.loads(metadata)
+        changed["identity"]["start_time"] += 1
+        runtime.write_text(json.dumps(changed))
+        try:
+            refused = await kora(["down"], profile)
+        finally:
+            runtime.write_bytes(metadata)
+        reused = await kora(["up", "--json"], home)
+        session = await kora(["session"], profile)
+        mode = stat.S_IMODE(runtime.stat().st_mode)
+        secrets = credentials.read_bytes()
+        deployed = await kora(
+            ["deploy", str(graph), "--state-dir", str(directory), "--json"], {}
+        )
+        missing = await kora(args, home)
+        corrected = await kora([*args, *param], home)
+        saved = RunResult.model_validate_json(corrected.stdout)
+        replayed = await kora([*args, *param], profile)
+        human = await kora(
+            [
+                "trigger",
+                "route_issue",
+                "--state-dir",
+                str(directory),
+                *args[3:],
+                "--graph-version",
+                saved.graph_version_id,
+                *param,
+            ],
+            {},
+        )
+        guidance = await kora(["run", str(graph)], home)
+        schema = await kora(
+            [
+                "launchable-graphs",
+                "route_issue",
+                "--namespace",
+                "default",
+                "--state-dir",
+                str(directory),
+            ],
+            {},
+        )
+        result = await kora(["result", saved.run_id, "--wait", "--json"], profile)
+        direct = await kora(["result", saved.run_id, "--json"], profile)
+        pinned = await kora(
+            [
+                "trigger",
+                "route_issue",
+                "--wait",
+                "--graph-version",
+                saved.graph_version_id,
+                *args[2:],
+                *param,
+            ],
+            profile,
+        )
+        events = await kora(
+            ["events", saved.run_id, "--state-dir", str(directory), "--json"], {}
+        )
+    finally:
+        stopped = await kora(["down", "--json"], home)
+    idle = await kora(["down", "--json"], profile)
+    log = (directory / "service.log").read_bytes()
+
+    assert refused.code == 78
+    assert b"Cannot verify" in refused.stderr
+    assert first.code == reused.code == deployed.code == session.code == 0
+    assert b"does not report start permission" in session.stdout
+    assert json.loads(first.stdout)["started"] is True
+    assert json.loads(reused.stdout) == {**json.loads(first.stdout), "started": False}
+    assert json.loads(first.stdout)["namespace"] == "default"
+    assert missing.code == 1
+    error = json.loads(missing.stdout)["error"]
+    assert error["code"] == "API003"
+    assert error["details"]["field_path"] == "params.issue"
+    assert corrected.code == replayed.code == events.code == result.code == 0
+    assert direct.code == pinned.code == human.code == schema.code == 0
+    selection = f"--namespace default --state-dir {shlex.quote(str(directory))}"
+    for command in ("events", "result"):
+        assert f"kora {command} {saved.run_id} {selection}".encode() in human.stdout
+    assert guidance.code == 1
+    assert f"kora launchable-graphs route_issue {selection}".encode() in guidance.stderr
+    assert corrected.stdout == replayed.stdout == result.stdout
+    assert direct.stdout == pinned.stdout == corrected.stdout
+    assert saved.graph_version_id == json.loads(deployed.stdout)["graph_version_id"]
+    assert saved.output == {"owner": "docs"}
+    assert any(
+        item["kind"] == "run.succeeded" for item in json.loads(events.stdout)["items"]
+    )
+    assert stopped.code == idle.code == 0
+    assert json.loads(stopped.stdout) == {"state_dir": str(directory), "stopped": True}
+    assert json.loads(idle.stdout) == {"state_dir": str(directory), "stopped": False}
+    assert not runtime.exists()
+    assert database.is_file()
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    assert stat.S_IMODE(database.parent.stat().st_mode) == 0o700
+    assert mode == stat.S_IMODE(credentials.stat().st_mode) == 0o600
+    assert secrets == credentials.read_bytes()
+    assert len(secrets.splitlines()) == 2
+    for line in secrets.splitlines():
+        assert line.partition(b"=")[2] not in log + refused.stderr
+    for response in (
+        first,
+        reused,
+        session,
+        missing,
+        corrected,
+        pinned,
+        direct,
+        replayed,
+        deployed,
+        result,
+        stopped,
+        idle,
+    ):
+        assert response.stderr == b""
+        for line in secrets.splitlines():
+            assert line.partition(b"=")[2] not in response.stdout
+
+
+RUN = "run_" + "1" * 26
+VERSION = "gv_" + "2" * 26
+ACCEPTED = json.dumps(
+    {
+        "outcome": "accepted",
+        "status": "pending",
+        "run_id": RUN,
+        "graph_version_id": VERSION,
+    }
+).encode()
+TRIGGER = ["trigger", "report", "--namespace", "team", "--wait"]
+
+
+def event_page(kind: str) -> bytes:
+    at = "2026-12-18T09:00:00.000000Z"
+    event = {
+        "at": at,
+        "actor": {"kind": "system", "component": "scheduler"},
+        "run_id": RUN,
+        "node_instance_id": None,
+        "attempt_id": None,
+        "id": "event_" + "3" * 26,
+        "kind": kind,
+    }
+    return json.dumps(
+        {
+            "graph": "report",
+            "graph_version_id": VERSION,
+            "graph_version_number": 1,
+            "items": [event],
+            "next_cursor": None,
+            "observed_at": at,
+        }
+    ).encode()
+
+
+@pytest.mark.asyncio
+async def test_wait_stops_on_failure_cancellation_or_skip() -> None:
+    requests: list[bytes] = []
+    skip = b'{"outcome":"skipped","run_id":null,"reason":"overlap"}'
+    conflict = definitive_error(ApiErrorCode.CONFLICT, request_id="req_saved")
+    record = conflict.model_dump(mode="json")
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        path = (await read_request(reader)).split()[1].rsplit(b"/", 1)[1]
+        requests.append(path)
+        if path == b"runs":
+            reply(writer, skip if kind == "skip" else ACCEPTED)
+        elif path == b"events":
+            reply(writer, event_page(kind))
+        else:
+            reply(writer, error, b"HTTP/1.1 409 Conflict")
+
+    async with peer(handle) as api:
+        env = {"KORA_URL": api.url, "KORA_TOKEN": CREDENTIAL}
+        for kind in ("run.failed", "run.cancelled"):
+            record["error"]["details"] = {
+                "reason": kind.replace(".", "_"),
+                "next_action": "check_runs_or_events",
+            }
+            error = json.dumps(record).encode()
+            requests.clear()
+
+            human = await kora(TRIGGER, env)
+            machine = await kora(
+                ["result", RUN, "--namespace", "team", "--wait", "--json"], env
+            )
+
+            assert requests == [b"runs", b"events", b"result", b"events", b"result"]
+            assert human.code == machine.code == 1
+            assert human.stdout == machine.stderr == b""
+            assert f"kora events {RUN} --namespace team".encode() in human.stderr
+            assert machine.stdout == error + b"\n"
+        kind = "skip"
+        requests.clear()
+
+        skipped = await kora([*TRIGGER, "--json"], env)
+
+    assert requests == [b"runs"]
+    assert skipped.code == 0
+    assert json.loads(skipped.stdout) == json.loads(skip)
+
+
+@pytest.mark.asyncio
+async def test_wait_preserves_run_on_deadline_and_keyboard_interrupt() -> None:
+    polling = asyncio.Event()
+    args = [*TRIGGER, "--timeout", "1"]
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        request = await read_request(reader)
+        if request.startswith(b"POST "):
+            reply(writer, ACCEPTED)
+        else:
+            assert b"/events " in request
+            polling.set()
+            reply(writer, event_page("run.started"))
+
+    async with peer(handle) as api:
+        env = {"KORA_URL": api.url, "KORA_TOKEN": CREDENTIAL}
+        human, machine = await asyncio.gather(
+            kora(args, env), kora([*args, "--json"], env)
+        )
+        polling.clear()
+        launched = asyncio.create_task(
+            asyncio.create_subprocess_exec(
+                sys.executable,
+                "-I",
+                "-m",
+                "kora",
+                *TRIGGER,
+                env=env,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        )
+        child = await launched
+        try:
+            await asyncio.wait_for(polling.wait(), 15)
+            child.send_signal(signal.SIGINT)
+            interrupted = await collect_cli(launched, 15)
+        finally:
+            if child.returncode is None:
+                child.kill()
+                await child.wait()
+
+    assert human.code == machine.code == 1
+    assert human.stdout == machine.stderr == interrupted.stdout == b""
+    assert interrupted.code == 130
+    assert RUN.encode() in interrupted.stderr
+    assert b"Traceback" not in interrupted.stderr
+    assert f"kora events {RUN} --namespace team".encode() in human.stderr
+    assert f"kora result {RUN} --namespace team".encode() in human.stderr
+    error = json.loads(machine.stdout)["error"]
+    assert error["code"] == "CLT002"
+    assert error["details"] == {
+        "reason": "wait_timeout",
+        "run_id": RUN,
+        "namespace": "team",
+    }
+
+
+def test_invalid_values_refused_before_transport(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    schedule = [
+        "schedule",
+        "set",
+        "report",
+        "--graph-version",
+        VERSION,
+        "--timezone",
+        "UTC",
+    ]
+    commands = [
+        [*schedule, "--day", "mon", "--time", "25:00"],
+        [*schedule, "--day", "private", "--time", "00:00"],
+        ["run", "graph.py", "--timeout", "601"],
+        ["trigger", "report", "--timeout", "120"],
+        ["result", RUN, "--timeout", "1"],
+        *[
+            [*TRIGGER, "--timeout", value]
+            for value in ("0", "-1", "nan", "inf", "private")
+        ],
+        *[
+            ["result", RUN, "--wait", "--timeout", value]
+            for value in ("0.9", "600.1", "-inf")
+        ],
+    ]
+    results: list[tuple[int, str, str]] = []
+
+    for command in commands:
+        code = main([*command, "--json"], {})
+        out, err = capsys.readouterr()
+        results.append((code, out, err))
+
+    for index, (code, out, err) in enumerate(results):
+        assert (code, err) == (2, "")
+        error = json.loads(out)["error"]
+        assert error["code"] == "API003"
+        assert "private" not in out
+        assert "25:00" not in out
+        if index < 2:
+            assert error["details"]["field_path"] == ("time", "day")[index]
+        else:
+            assert "--timeout" in error["message"]
+
+
+def test_private_state_and_explicit_credentials_fail_closed(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    private = tmp_path / "state"
+    private.mkdir(mode=0o700)
+    unsafe = tmp_path / "unsafe"
+    unsafe.mkdir(mode=0o700)
+    unsafe.chmod(0o755)
+    symlink = tmp_path / "link"
+    symlink.symlink_to(private)
+    data = private / ".kora-data"
+    data.mkdir(mode=0o700)
+    credentials = private / "credentials"
+    secret = CREDENTIAL
+    payload = f"KORA_TOKEN={secret}\nKORA_MCP_TOKEN=other\n"
+    credentials.write_text(payload)
+    credentials.chmod(0o600)
+    alias = tmp_path / "alias"
+    alias.hardlink_to(credentials)
+    runtime = private / "runtime.json"
+    runtime.symlink_to(credentials)
+    env = {"KORA_STATE_DIR": str(private)}
+    cases: list[tuple[list[str], dict[str, str], str]] = [
+        (["up"], {}, "HOME"),
+        (["down"], {}, "HOME"),
+        (["up", "--state-dir", str(unsafe)], {}, "0700"),
+        (["up", "--state-dir", str(symlink)], {}, "0700"),
+        (["down"], env, "0600"),
+        (["up", "--state-dir", str(symlink / "nested")], {}, "0700"),
+        (["run", "graph.py"], env, "kora up"),
+        (["run", "graph.py"], {**env, "KORA_URL": "http://127.0.0.1:1"}, "KORA_TOKEN"),
+        (["deploy", "graph.py"], {**env, "KORA_TOKEN": secret}, "KORA_URL"),
+        (["trigger", "feedback"], {"HOME": str(tmp_path)}, "KORA_URL"),
+    ]
+    results: list[tuple[int, str, str, str]] = []
+
+    for args, variables, hint in cases:
+        code = main(args, variables)
+        out, err = capfd.readouterr()
+        results.append((code, out, err, hint))
+    runtime.unlink()
+    hardlinked = main(["up", "--codex", os.path.realpath(sys.executable)], env)
+    hardlink_error = capfd.readouterr()
+    alias.unlink()
+    credentials.chmod(0o644)
+    exposed = main(["up", "--codex", os.path.realpath(sys.executable)], env)
+    exposed_error = capfd.readouterr()
+    unavailable = main(["up", "--codex", str(tmp_path / secret)], env)
+    unavailable_error = capfd.readouterr()
+
+    for code, out, err, hint in results:
+        assert (code, out) == (78, "")
+        assert hint in err
+        assert secret not in err
+    assert hardlinked == exposed == unavailable == 78
+    assert "0600" in hardlink_error.err
+    assert "0600" in exposed_error.err
+    assert "Codex" in unavailable_error.err
+    for failure in (hardlink_error, exposed_error, unavailable_error):
+        assert failure.out == ""
+        assert secret not in failure.err
+    assert credentials.read_text() == payload
+
+
+def test_static_deployment_refuses_author_execution_and_unsafe_documents(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env = {"KORA_URL": "http://127.0.0.1:1", "KORA_TOKEN": CREDENTIAL}
+    marker = tmp_path / "executed"
+    source = tmp_path / "graph.py"
+    source.write_text(f"open({str(marker)!r}, 'w').close()")
+    invalid = tmp_path / "private.json"
+    invalid.write_text('{"private":"content"}')
+    large = tmp_path / "large.json"
+    large.write_bytes(b"x" * (4 * 1024 * 1024 + 1))
+    documents = [
+        (invalid, "not_a_graph"),
+        (large, "too_large"),
+        (tmp_path / "missing", "unreadable"),
+    ]
+    results: list[tuple[int, str, str, str]] = []
+
+    compiled = main(["compile", str(source), "--format", "json"], env)
+    diagnostics = capsys.readouterr()
+    deployed = main(["deploy", str(source), "--json"], env)
+    rejected = capsys.readouterr()
+    for path, problem in documents:
+        code = main(["deploy", str(path), "--json"], env)
+        out, err = capsys.readouterr()
+        results.append((code, out, err, problem))
+
+    assert not marker.exists()
+    assert compiled == deployed == 1
+    assert diagnostics.out == rejected.err == ""
+    assert rejected.out == diagnostics.err
+    assert "DSL" in rejected.out
+    for code, out, err, problem in results:
+        assert (code, err) == (2, "")
+        assert json.loads(out)["error"]["details"] == {"problem": problem}
+        assert "private" not in out
+
+
+@pytest.mark.asyncio
+async def test_failed_start_releases_private_state(tmp_path: Path) -> None:
+    directory = tmp_path / "state"
+    home = tmp_path / "ignored"
+    credentials = home / ".local/share/kora/personal/credentials"
+    args = [
+        "up",
+        "--state-dir",
+        str(directory),
+        "--codex",
+        os.path.realpath(sys.executable),
+    ]
+
+    failure = await kora(args, {})
+    ignored = await start_personal(home, mode="fail-ignored")
+    left_credentials = credentials.exists()
+    retry = await start_personal(home, mode="retry-ignored")
+    stopped = await kora(["down", "--json"], {"HOME": str(home)})
+
+    assert failure.code == 78
+    assert b"startup failed" in failure.stderr
+    assert failure.stdout == b""
+    assert not (directory / "runtime.json").exists()
+    assert not (directory / "credentials").exists()
+    assert stat.S_IMODE((directory / "service.log").stat().st_mode) == 0o600
+    assert ignored.code == 78
+    assert b"startup failed" in ignored.stderr
+    assert ignored.stdout == b""
+    assert not left_credentials
+    assert retry.code == stopped.code == 0
+    assert json.loads(retry.stdout)["started"] is True
+    assert json.loads(stopped.stdout)["stopped"] is True
+    assert len(credentials.read_bytes().splitlines()) == 2
+
+
+@pytest.mark.asyncio
+async def test_personal_start_rejects_swapped_directories_before_bootstrap(
+    tmp_path: Path,
+) -> None:
+    modes = (
+        "swap-root",
+        "swap-data",
+        "swap-before-lock",
+        "swap-at-lock",
+        "swap-before-sqlite",
+    )
+    cases = [(tmp_path / mode, mode) for mode in modes]
+    retry_home = tmp_path / "swap-after-schema"
+    directory = retry_home / ".local/share/kora/personal"
+    data = directory / ".kora-data"
+    original_data = directory / "original"
+    credentials = directory / "credentials"
+    profile = {"KORA_STATE_DIR": str(directory)}
+
+    results = [await start_personal(home, mode=mode) for home, mode in cases]
+    refused = await start_personal(retry_home, mode="swap-after-schema")
+    log = (directory / "service.log").read_bytes()
+    issued = credentials.exists()
+    published = (directory / "runtime.json").exists()
+    closed = {entry.name for entry in original_data.iterdir()}
+    data.rmdir()
+    original_data.rename(data)
+    restarted = await start_personal(retry_home)
+    try:
+        session = await kora(["session", "--json"], profile)
+    finally:
+        stopped = await kora(["down", "--json"], profile)
+
+    assert refused.code == 78
+    assert refused.stdout == b""
+    assert b"startup failed" in refused.stderr
+    assert b"refused after schema read" in log
+    assert not issued
+    assert not published
+    assert closed == {"artifacts", "workspaces", "kora.db"}
+    assert restarted.code == session.code == stopped.code == 0
+    assert json.loads(restarted.stdout)["started"] is True
+    assert json.loads(session.stdout)["items"][0]["name"] == "default"
+    assert json.loads(stopped.stdout)["stopped"] is True
+    assert len(credentials.read_bytes().splitlines()) == 2
+    for (home, mode), result in zip(cases, results, strict=True):
+        root = home / ".local/share/kora/personal"
+        moved = root.with_name("original") if mode == "swap-root" else root / "original"
+        original = moved if mode == "swap-root" else root
+        assert moved.is_dir()
+        assert (original / "service.log").exists()
+        assert result.code == 78
+        assert b"startup failed" in result.stderr
+        assert result.stdout == b""
+        assert not list((root / ".kora-data").iterdir())
+        if mode == "swap-at-lock":
+            assert not list(moved.iterdir())
+        if mode == "swap-before-sqlite":
+            assert not (moved / "kora.db").exists()
+        for directory in (root, original):
+            assert not (directory / "credentials").exists()
+            assert not (directory / "runtime.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_personal_start_closes_descriptors_inherited_during_spawn(
+    tmp_path: Path,
+) -> None:
+    mode = "late-fd"
+
+    result = await start_personal(tmp_path, mode=mode)
+
+    assert result.code == 0
+    assert result.stderr == b""
+    assert result.stdout == b"False\n"
+
+
+@pytest.mark.asyncio
+async def test_run_pins_deployed_documents_and_honors_explicit_credentials(
+    tmp_path: Path,
+) -> None:
+    graph = {"namespace": "team", "id": "report"}
+    document = json.dumps({"graph": graph}, separators=(",", ":")).encode()
+    compiled = tmp_path / "graph.json"
+    compiled.write_bytes(document)
+    yaml = tmp_path / "graph.yaml"
+    yaml.write_text("graph: {namespace: team, id: report}\n")
+    deployed = json.dumps(
+        {
+            "graph_version_id": VERSION,
+            "number": 1,
+            "ir_digest": hashlib.sha256(document).hexdigest(),
+            "execution_contract_digest": "e" * 64,
+            "deployment_digest": "d" * 64,
+            "reused": True,
+            "warnings": [],
+        }
+    ).encode()
+    skipped = b'{"outcome":"skipped","run_id":null,"reason":"overlap"}'
+    requests: list[bytes] = []
+    options = [
+        "--param",
+        "count=2",
+        "--idempotency-key",
+        "start-1",
+        "--allow-unenforced-secrets",
+        "--json",
+    ]
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        raw = await read_request(reader)
+        requests.append(raw)
+        reply(writer, deployed if b"/versions " in raw else skipped)
+
+    async with peer(handle) as api:
+        env = {
+            "KORA_URL": api.url,
+            "KORA_TOKEN": CREDENTIAL,
+            "KORA_STATE_DIR": str(tmp_path / "absent"),
+        }
+
+        mismatch = await kora(
+            ["run", str(compiled), "--namespace", "other", *options], env
+        )
+        results = [
+            await kora(["run", str(path), *options], env) for path in (compiled, yaml)
+        ]
+
+    assert mismatch.code == 2
+    assert json.loads(mismatch.stdout)["error"]["code"] == "API003"
+    assert len(requests) == 4
+    for index, result in enumerate(results):
+        assert result.code == 0
+        assert json.loads(result.stdout) == json.loads(skipped)
+        deploy, trigger = requests[2 * index : 2 * index + 2]
+        assert deploy.startswith(
+            b"POST /api/v1/namespaces/team/graphs/report/versions "
+        )
+        assert trigger.startswith(b"POST /api/v1/namespaces/team/graphs/report/runs ")
+        assert b"idempotency-key: start-1\r\n" in trigger.lower()
+        assert json.loads(trigger.partition(b"\r\n\r\n")[2]) == {
+            "params": {"count": 2},
+            "graph_version": VERSION,
+            "allow_unenforced_secrets": True,
+        }
+
+
+@asynccontextmanager
+async def inspected_service(
+    directory: Path, *, pressure: bool = False
+) -> AsyncGenerator[PersonalRuntime, None]:
+    directory.mkdir(mode=0o700)
+    (directory / ".kora-data").mkdir(mode=0o700)
+    credentials = directory / "credentials"
+    credentials.write_text(f"KORA_TOKEN={CREDENTIAL}\nKORA_MCP_TOKEN=other\n")
+    credentials.chmod(0o600)
+    log = directory / "service.log"
+    log.touch(mode=0o600)
+    with log.open("r+b") as output:
+        child = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "tests.cli.personal_peer",
+            "pressure" if pressure else "inspect",
+            str(directory),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=output,
+            start_new_session=True,
+        )
+        try:
+            assert child.stdout is not None
+            ready = await asyncio.wait_for(child.stdout.readline(), 15)
+            yield PersonalRuntime.model_validate_json(ready)
+        finally:
+            assert child.stdin is not None
+            child.stdin.close()
+            await asyncio.wait_for(child.wait(), 10)
+            assert child.returncode == 0
+
+
+@pytest.mark.asyncio
+async def test_personal_access_refuses_mixed_and_stale_records(tmp_path: Path) -> None:
+    directory = tmp_path / "first"
+    runtime = directory / "runtime.json"
+    async with (
+        inspected_service(directory) as first,
+        inspected_service(tmp_path / "second") as second,
+    ):
+        current = first.model_dump()
+        other = second.model_dump()
+        stale = [
+            {**current, "identity": {**current["identity"], "start_time": 1}},
+            {**current, "identity": {**current["identity"], "boot_id": "stale"}},
+            {**current, "url": second.url},
+            {**other, "url": first.url},
+            other,
+        ]
+        runtime.touch(mode=0o600)
+        with personal_security(personal_access()), state_root(directory) as root:
+            for record in stale:
+                runtime.write_text(json.dumps(record))
+                mixed = PersonalRuntime.model_validate(record)
+
+                with pytest.raises(
+                    ValueError, match="Stale personal service|Personal service changed"
+                ):
+                    read_personal_profile(directory)
+                with pytest.raises(
+                    ValueError, match="Stale personal service|Personal service changed"
+                ):
+                    verify_service(root, mixed, stop=True)
+
+                assert runtime.is_file()
+            runtime.write_text(first.model_dump_json())
+
+            verified, token = read_personal_profile(directory)
+
+            assert verified == first
+            assert token == CREDENTIAL
+
+
+@pytest.mark.asyncio
+async def test_interrupted_up_reaps_the_unpublished_service(tmp_path: Path) -> None:
+    async def interrupt(directory: Path, number: signal.Signals) -> ProcessResult:
+        launch = asyncio.create_task(
+            asyncio.create_subprocess_exec(
+                sys.executable,
+                "-m",
+                "tests.cli.personal_peer",
+                "interrupt",
+                str(int(number)),
+                env={"PATH": os.environ["PATH"], "KORA_STATE_DIR": str(directory)},
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        )
+        return await collect_cli(launch, 20)
+
+    existing = tmp_path / "existing"
+    existing.mkdir(mode=0o700)
+    credentials = existing / "credentials"
+    saved = f"KORA_TOKEN={CREDENTIAL}\nKORA_MCP_TOKEN=other\n".encode()
+    credentials.touch(mode=0o600)
+    credentials.write_bytes(saved)
+    cases = [
+        (tmp_path / "first", signal.SIGTERM),
+        (tmp_path / "second", signal.SIGHUP),
+        (existing, signal.SIGTERM),
+    ]
+
+    results = [await interrupt(directory, number) for directory, number in cases]
+
+    for (directory, number), interrupted in zip(cases, results, strict=True):
+        assert interrupted.code == 128 + number
+        assert interrupted.stdout == b"reaped\n"
+        assert interrupted.stderr == b""
+        assert not (directory / "runtime.json").exists()
+        if directory == existing:
+            assert credentials.read_bytes() == saved
+        else:
+            assert not (directory / "credentials").exists()
+
+
+def test_private_profile_refuses_inherited_access_before_bootstrap(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    directory = tmp_path / "shared"
+    directory.mkdir(mode=0o700)
+    if sys.platform == "darwin":
+        subprocess.run(
+            [
+                "/bin/chmod",
+                "+a",
+                "everyone allow list,search,file_inherit,directory_inherit",
+                str(directory),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=5,
+        )
+    else:
+        directory.chmod(0o755)
+    args = [
+        "up",
+        "--state-dir",
+        str(directory),
+        "--codex",
+        os.path.realpath(sys.executable),
+    ]
+
+    refused = main(args, {})
+    output = capfd.readouterr()
+
+    assert refused == 78
+    assert "0700" in output.err
+    assert output.out == ""
+    assert not list(directory.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_accepted_wait_errors_retain_read_targets_and_direct_results() -> None:
+    forbidden = definitive_error(ApiErrorCode.FORBIDDEN, request_id="req_read")
+    refusal = forbidden.model_dump_json().encode()
+    args = ["result", RUN, "--namespace", "team", "--wait", "--json"]
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        request = await read_request(reader)
+        if request.startswith(b"POST "):
+            reply(writer, ACCEPTED)
+        elif b"/events " in request:
+            reply(writer, event_page("run.succeeded") if code == "API005" else b"{}")
+        else:
+            reply(writer, refusal, b"HTTP/1.1 403 Forbidden")
+
+    async with peer(handle) as api:
+        env = {"KORA_URL": api.url, "KORA_TOKEN": CREDENTIAL}
+
+        for code in ("API005", "CLT003"):
+            human = await kora(TRIGGER, env)
+            machine = await kora([*TRIGGER, "--json"], env)
+            direct = await kora(args, env)
+
+            assert human.code == machine.code == direct.code == 1
+            assert human.stdout == machine.stderr == direct.stderr == b""
+            assert b"may already" not in human.stderr
+            assert b"was accepted" in human.stderr
+            error = json.loads(machine.stdout)["error"]
+            assert error["code"] == code
+            assert error["details"]["run_id"] == RUN
+            assert error["details"]["namespace"] == "team"
+            for operation in ("events", "result"):
+                read = f"kora {operation} {RUN} --namespace team"
+                assert read in error["details"]["recovery_hint"]
+                assert read.encode() in human.stderr
+            if code == "API005":
+                assert error["request_id"] == "req_read"
+                assert direct.stdout == refusal + b"\n"
+            else:
+                assert error["details"]["outcome"] == "accepted"
+                assert "run_id" not in json.loads(direct.stdout)["error"]["details"]
+
+
+@pytest.mark.asyncio
+async def test_interrupted_first_bootstrap_preserves_the_committed_credentials(
+    tmp_path: Path,
+) -> None:
+    for number in (signal.SIGTERM, signal.SIGHUP, None):
+        mode = "swap-after-commit" if number is None else "bootstrap"
+        home = tmp_path / (mode if number is None else number.name)
+        directory = home / ".local/share/kora/personal"
+        data = directory / ".kora-data"
+        credentials = directory / "credentials"
+        profile = {"KORA_STATE_DIR": str(directory)}
+
+        interrupted = await start_personal(home, number, mode=mode)
+        issued = credentials.read_bytes()
+        published = (directory / "runtime.json").exists()
+        log = (directory / "service.log").read_bytes()
+        if number is None:
+            data.rmdir()
+            (directory / "original").rename(data)
+        restarted = await start_personal(home)
+        try:
+            session = await kora(["session", "--json"], profile)
+        finally:
+            stopped = await kora(["down", "--json"], profile)
+
+        if number is None:
+            assert interrupted.code == 78
+            assert interrupted.stdout == b""
+            assert b"startup failed" in interrupted.stderr
+            assert b"refused after credential flush" in log
+        else:
+            assert interrupted.code == 128 + number
+            assert interrupted.stdout == interrupted.stderr == b""
+        assert not published
+        assert restarted.code == session.code == stopped.code == 0
+        assert json.loads(restarted.stdout)["started"] is True
+        assert json.loads(session.stdout)["items"][0]["name"] == "default"
+        assert json.loads(stopped.stdout)["stopped"] is True
+        assert issued == credentials.read_bytes()
+        assert len(issued.splitlines()) == 2
+        for line in issued.splitlines():
+            if line.partition(b"=")[2] in log + interrupted.stderr:
+                raise AssertionError("personal credential present in diagnostics")
+        assert stat.S_IMODE(credentials.stat().st_mode) == 0o600
+
+
+@pytest.mark.asyncio
+async def test_control_resumes_verification_and_stop_after_descriptor_pressure(
+    tmp_path: Path,
+) -> None:
+    directory = tmp_path / "service"
+    async with inspected_service(directory, pressure=True) as runtime:
+        with personal_security(personal_access()), state_root(directory) as root:
+            metadata = directory / "runtime.json"
+            metadata.touch(mode=0o600)
+            metadata.write_text(runtime.model_dump_json())
+
+            service, token = read_personal_profile(directory)
+            verify_service(root, service, stop=True)
+
+            assert service == runtime
+            assert token == CREDENTIAL

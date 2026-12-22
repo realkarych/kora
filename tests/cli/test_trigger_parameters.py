@@ -149,6 +149,8 @@ async def test_overflow_names_only_a_safe_parameter() -> None:
 def test_parameter_syntax_reports_position_without_disclosing_input() -> None:
     cases = [
         ("private", "missing_separator"),
+        ('private=["value"', "invalid_json"),
+        ('private={"value":1', "invalid_json"),
         ("=private", "empty_key"),
         ("first=1", "duplicate_key"),
         ("private=9223372036854775808", "integer_range"),
@@ -168,6 +170,9 @@ def test_parameter_syntax_reports_position_without_disclosing_input() -> None:
         assert failure.details["rule"] == rule
         assert "private" not in failure.message
         assert "first" not in failure.message
+        if rule == "invalid_json":
+            assert "brackets" in failure.message
+            assert "quote" not in failure.message.lower()
 
 
 def test_numeric_paths_stop_at_unsafe_and_overlong_keys() -> None:

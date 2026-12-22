@@ -856,6 +856,7 @@ def open_sqlite_file(
     admit_catalog_main: Callable[[int], bool] | None = None,
     guarded_reader: _GuardedSqliteReader | None = None,
     custody: SQLitePhysicalWriter | None = None,
+    directory: int | None = None,
 ) -> NativeConnection:
     driver_version()
     if guarded_reader is not None:
@@ -888,6 +889,12 @@ def open_sqlite_file(
             guarded_reader.require_live()
         if custody is not None:
             return custody.admit(descriptor, empty)
+        if directory is not None:
+            named = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+            if not os.path.samestat(
+                named, os.fstat(descriptor)
+            ) or not os.path.samestat(path.parent.lstat(), os.fstat(directory)):
+                return False
         accepted = not empty or sqlite_empty_admitted(path, descriptor)
         return accepted and (
             admit_catalog_main is None or admit_catalog_main(descriptor)
@@ -912,12 +919,18 @@ def open_sqlite_file(
                 except FileNotFoundError:
                     if not sqlite_companions_absent(path):
                         raise SqliteOrdinaryUpgradeRefused from None
-            path.parent.mkdir(parents=True, exist_ok=True)
+            if directory is None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+        if directory is not None and not os.path.samestat(
+            path.parent.lstat(), os.fstat(directory)
+        ):
+            raise DatabaseConfigurationError("SQLite directory changed")
         connection.open(
             path,
             guarded_reader is not None,
             int(SQLITE_BUSY_TIMEOUT_SECONDS * 1000),
             admit,
+            directory=-1 if directory is None else directory,
             prepare=prepare,
             pool=id(slots) if guarded_reader is None and custody is None else 0,
             reuse_only=not reserved,
@@ -941,6 +954,7 @@ def sqlite_connector(
     catalog: SqliteCatalogAcquisition | None,
     guarded_reader: _GuardedSqliteReader | None = None,
     custody: SQLitePhysicalWriter | None = None,
+    directory: int | None = None,
 ) -> Callable[[], Awaitable[aiosqlite.Connection]]:
     slots = BoundedSemaphore(capacity)
     if custody is not None:
@@ -968,6 +982,7 @@ def sqlite_connector(
                 if catalog is not None and SQLITE_PREPARATION.get() is None
                 else None,
                 guarded_reader=guarded_reader,
+                directory=directory,
             )
             driver = _GuardedSqliteDriverConnection(opened, main)
             try:
@@ -1008,6 +1023,7 @@ def sqlite_engine(
     guarded_reader: _GuardedSqliteReader | None = None,
     custody: SQLitePhysicalWriter | None = None,
     catalog: SqliteCatalogAcquisition | None = None,
+    directory: int | None = None,
 ) -> AsyncEngine:
     capacity = 1 if writer or guarded_reader is not None else SQLITE_READERS
     connector = sqlite_connector(
@@ -1018,6 +1034,7 @@ def sqlite_engine(
         catalog=catalog,
         guarded_reader=guarded_reader,
         custody=custody,
+        directory=directory,
     )
     module = sqlite_driver_module()
     if writer:
@@ -1423,6 +1440,7 @@ class Database:
         require_sqlite_full_sync: bool = False,
         require_postgresql_wal_settings: bool = False,
         observe_sqlite_serving: bool = False,
+        sqlite_directory: int | None = None,
         _guarded_reader: _GuardedSqliteReader | None = None,
         _local_sqlite_writer: LocalSQLiteWriterScope | None = None,
         _private: PrivateSqliteOperations | None = None,
@@ -1495,6 +1513,7 @@ class Database:
                 if _local_sqlite_writer is None
                 else _local_sqlite_writer.physical,
                 catalog=catalog if _local_sqlite_writer is None else None,
+                directory=sqlite_directory,
             )
             self._reader = sqlite_engine(
                 settings,
@@ -1502,6 +1521,7 @@ class Database:
                 require_full_sync=require_sqlite_full_sync,
                 serving_lifetime=self._sqlite_serving,
                 catalog=catalog,
+                directory=sqlite_directory,
             )
             reader_capacity = SQLITE_READERS
         else:

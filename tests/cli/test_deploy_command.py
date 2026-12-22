@@ -305,8 +305,13 @@ def test_deploy_syntax_errors_report_only_numeric_positions(
         raw = capsys.readouterr()
 
         assert human == machine == 2
-        assert plain.out == raw.out == ""
+        assert plain.out == raw.err == ""
         if column is not None:
             assert position in plain.err
-        assert raw.err == f"kora: invalid graph document: {problem}{position}\n"
-        assert "private" not in plain.err + raw.err
+        error = json.loads(raw.out)["error"]
+        assert error["code"] == "API003"
+        assert error["details"] == {
+            "problem": problem,
+            **({} if column is None else {"line": 2, "column": column}),
+        }
+        assert "private" not in plain.err + raw.out

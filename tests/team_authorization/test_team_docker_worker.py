@@ -248,7 +248,7 @@ def test_invalid_docker_installation_cannot_register(
         path = tmp_path / "worker.json"
         raw = config.model_dump(mode="json")
         changes: dict[str, object] = {
-            "incarnation": {"incarnation_id": "other"},
+            "incarnation": {"incarnation_id": "sensitive-marker"},
             "worker": {"worker_id": "other"},
             "domain": {"execution_domain_id": "other"},
             "epoch": {"lease_epoch": 2},
@@ -276,15 +276,36 @@ def test_invalid_docker_installation_cannot_register(
         elif problem == "version":
             raw["installation"]["runtime"]["implementation_version"] = "other"
         path.write_text(json.dumps(raw))
+        errors: list[str] = []
+        code = None
 
         with pytest.raises(HttpWorkerConfigError) as refused:
             open_docker_worker(
                 path, settings, api_capture.diagnostics, AuthorityClock(), host=host
             )
+        if problem in ("incarnation", "missing_incarnation"):
+            code = run_worker_command(
+                environment,
+                api_capture.diagnostics,
+                errors.append,
+                docker_config=str(path),
+                docker_host=host,
+            )
+    records = api_capture.finish()
 
     assert refused.value.reason == "worker_runtime_unavailable"
     assert all(request.method == "GET" for request in state.requests)
-    assert "sensitive-marker" not in str(api_capture.finish())
+    if problem in ("incarnation", "missing_incarnation"):
+        assert code == 78
+        assert errors == ["kora: worker startup refused (worker_runtime_unavailable)\n"]
+        (refusal,) = [r for r in records if r["event"] == "team_worker_http.refused"]
+        assert refusal["reason"] == "worker_runtime_unavailable"
+        assert refusal["mismatch"] == "runtime.incarnation_id"
+        assert not state.requests
+    assert all(
+        marker not in str(records)
+        for marker in ("sensitive-marker", "inc-1", BEARER, str(path))
+    )
 
 
 def test_once_command_registers_and_claims_with_a_qualified_host(

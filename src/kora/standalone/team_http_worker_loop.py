@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 from types import FrameType
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Final, Literal, Protocol
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -83,7 +83,7 @@ WORKER_REFUSED: Final = CATALOG.register(
         _COMPONENT,
         Level.ERROR,
         "team HTTP worker refused startup or work",
-        {"reason": FieldKind.STRING},
+        {"reason": FieldKind.STRING, "mismatch": FieldKind.STRING},
     )
 )
 WORKER_STOPPED: Final = CATALOG.register(
@@ -115,9 +115,12 @@ class WorkerExecutionRefused(ValueError):
 class HttpWorkerConfigError(ValueError):
     """Raised when the decoupled HTTP worker configuration is invalid."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(
+        self, reason: str, *, mismatch: Literal["runtime.incarnation_id"] | None = None
+    ) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.mismatch = mismatch
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -690,7 +693,10 @@ def run_worker_command(
             )
         )
     except HttpWorkerConfigError as error:
-        log.emit(WORKER_REFUSED, reason=error.reason)
+        if error.mismatch is None:
+            log.emit(WORKER_REFUSED, reason=error.reason)
+        else:
+            log.emit(WORKER_REFUSED, reason=error.reason, mismatch=error.mismatch)
         stderr(f"kora: worker startup refused ({error.reason})\n")
         return EXIT_CONFIGURATION
     except (ApiError, ClientError, WorkerExecutionRefused, TimeoutError):

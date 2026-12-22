@@ -9,10 +9,12 @@ import typer
 from pydantic import ValidationError
 
 from kora.cli.app import CLI_COMPONENT
+from kora.cli.compile import validated_graph
 from kora.cli.filters import invalid_version
 from kora.cli.output import (
     ApiHint,
     api_message,
+    human_json,
     invalid_argument,
     namespace_option,
     safe_text,
@@ -22,17 +24,27 @@ from kora.cli.parameters import (
     ParameterSyntaxError,
     trigger_parameters,
 )
+from kora.cli.wait import (
+    AcceptedRunError,
+    RunTarget,
+    state_option,
+    wait_for_result,
+    wait_seconds,
+)
 from kora.client import ApiError, ClientError
 from kora.client.documents import (
     DocumentProblem,
+    GraphDeployment,
     GraphDocumentError,
+    graph_deployment,
     read_graph_deployment,
 )
 from kora.client.errors import Outcome
+from kora.client.personal import STATE_VARIABLE
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
+    NAMESPACE_VARIABLE,
     ClientConfigurationError,
-    ClientSettings,
     read_client_settings,
     read_namespace,
 )
@@ -40,6 +52,7 @@ from kora.client.transport import (
     IDEMPOTENCY_KEY,
     DeployedGraphVersion,
     GraphDefault,
+    SavedRunResult,
     TriggeredRun,
 )
 from kora.ir.json import JsonObject
@@ -95,12 +108,13 @@ def _stderr(text: str) -> None:
     typer.echo(text, err=True)
 
 
-async def _deploy(
-    settings: ClientSettings, path: Path, diagnostics: ProcessDiagnostics
-) -> DeployedGraphVersion:
-    deployment = read_graph_deployment(path)
-    async with settings.client(diagnostics) as client:
-        return await client.deploy(deployment.namespace, deployment.request)
+def _deployment(
+    path: Path, diagnostics: ProcessDiagnostics, as_json: bool
+) -> GraphDeployment:
+    if path.suffix.lower() == ".py":
+        compiled = validated_graph(diagnostics, path, as_json=as_json)
+        return graph_deployment(compiled.document)
+    return read_graph_deployment(path)
 
 
 def _summary(deployed: DeployedGraphVersion) -> str:
@@ -128,25 +142,49 @@ def report(
     try:
         result = asyncio.run(call())
     except ClientConfigurationError as error:
-        _stderr(f"{CONFIGURATION_PREFIX}: {error.variable}: {error.problem.value}")
+        if error.variable == STATE_VARIABLE:
+            _stderr(
+                "kora: unavailable or unsafe personal profile. "
+                "Run 'kora up' first, or set KORA_URL and KORA_TOKEN."
+            )
+        else:
+            _stderr(f"{CONFIGURATION_PREFIX}: {error.variable}: {error.problem.value}")
         raise typer.Exit(EXIT_CONFIGURATION) from None
     except GraphDocumentError as error:
         problem = error.problem.value
+        details: dict[str, object] = {"problem": problem}
         position = ""
         if error.position is not None:
             line, column = error.position
             position = f" (line {line}, column {column})"
+            details.update(line=line, column=column)
+        if as_json:
+            invalid_argument("invalid graph document", as_json, details=details)
         guidance = ""
-        if not as_json:
-            if error.missing:
-                problem = "file not found"
-            elif error.problem is DocumentProblem.NOT_JSON:
-                problem = "input is empty or not valid JSON"
-                guidance = ". Check kora compile output and stderr."
-            elif error.problem is DocumentProblem.NOT_YAML:
-                problem = "input is not valid YAML"
+        if error.missing:
+            problem = "file not found"
+        elif error.problem is DocumentProblem.NOT_JSON:
+            problem = "input is empty or not valid JSON"
+            guidance = ". Check kora compile output and stderr."
+        elif error.problem is DocumentProblem.NOT_YAML:
+            problem = "input is not valid YAML"
         _stderr(f"{DOCUMENT_PREFIX}: {problem}{position}{guidance}")
         raise typer.Exit(EXIT_USAGE) from None
+    except AcceptedRunError as failure:
+        error = failure.error
+        api = isinstance(error, ApiError)
+        logger.emit(
+            finished, outcome="api_error" if api else "client_error", code=error.code
+        )
+        if as_json:
+            typer.echo(json.dumps(failure.document()))
+        else:
+            if isinstance(error, ApiError):
+                _stderr(api_message(error, None))
+            else:
+                _stderr(f"kora: {error.code}: {error}")
+            _stderr(f"Run {failure.run.run_id} was accepted. {failure.run.recovery()}")
+        raise typer.Exit(EXIT_FAILURE) from None
     except ApiError as error:
         logger.emit(finished, outcome="api_error", code=error.code)
         if as_json:
@@ -177,7 +215,9 @@ def deploy_command(
 ) -> None:
     async def call() -> DeployedGraphVersion:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
-        return await _deploy(settings, path, diagnostics)
+        deployment = _deployment(path, diagnostics, as_json)
+        async with settings.client(diagnostics) as client:
+            return await client.deploy(deployment.namespace, deployment.request)
 
     report(
         diagnostics,
@@ -207,8 +247,7 @@ def set_default_command(
                 expected_graph_version=expected_graph_version,
             )
         except ValidationError:
-            _stderr("kora: invalid graph or version identifier")
-            raise typer.Exit(EXIT_USAGE) from None
+            invalid_argument("invalid graph or version identifier", as_json)
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         async with settings.client(diagnostics) as client:
             return await client.set_default(command)
@@ -226,7 +265,8 @@ def set_default_command(
         api_hints={
             "API002": (
                 "Check the current default with "
-                f"kora launchable-graphs {safe_text(graph)} "
+                f"kora launchable-graphs {safe_text(graph)}"
+                f"{namespace_option(namespace)} "
                 "before retrying."
             )
         },
@@ -235,21 +275,23 @@ def set_default_command(
 
 @dataclass(frozen=True, slots=True)
 class TriggerOptions:
-    graph: str
+    graph: str | Path
     namespace: str | None
     graph_version: str | None
     idempotency_key: str | None
     allow_unenforced_secrets: bool
     parameters: tuple[str, ...] = ()
+    wait: bool = False
+    timeout: str | None = None
 
 
-def _trigger_summary(triggered: TriggeredRun, namespace: str | None) -> str:
+def _trigger_summary(triggered: TriggeredRun, follow_up: str) -> str:
     response = triggered.response
     if isinstance(response, SkippedRun):
         return "skipped: an earlier run of the graph is still outstanding"
     action = "replayed" if triggered.replayed else "accepted"
     existing = ", existing run" if triggered.replayed else ""
-    run = f"{response.run_id}{namespace_option(namespace)}"
+    run = response.run_id + follow_up
     return (
         f"{action} run {response.run_id} "
         f"(graph version {response.graph_version_id}{existing})\n"
@@ -266,9 +308,14 @@ def trigger_command(
     options: TriggerOptions,
     as_json: bool,
 ) -> None:
+    seconds = wait_seconds(options.wait, options.timeout, as_json)
+    key = options.idempotency_key
+    if key is not None and IDEMPOTENCY_KEY.fullmatch(key) is None:
+        invalid_argument("invalid --idempotency-key", as_json)
     try:
+        params = OpaqueObject(trigger_parameters(options.parameters))
         request = TriggerRequest(
-            params=OpaqueObject(trigger_parameters(options.parameters)),
+            params=params,
             graph_version=options.graph_version,
             allow_unenforced_secrets=options.allow_unenforced_secrets,
         )
@@ -282,37 +329,78 @@ def trigger_command(
             invalid_version(as_json)
         invalid_argument("invalid trigger arguments", as_json)
     except (ValueError, RecursionError):
-        _stderr("kora: invalid trigger arguments")
-        raise typer.Exit(EXIT_USAGE) from None
-    key = options.idempotency_key
-    if key is not None and IDEMPOTENCY_KEY.fullmatch(key) is None:
-        _stderr("kora: invalid --idempotency-key")
-        raise typer.Exit(EXIT_USAGE)
+        invalid_argument("invalid trigger arguments", as_json)
 
-    async def call() -> TriggeredRun:
-        settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
-        namespace = read_namespace(environment, options.namespace)
-        async with settings.client(diagnostics) as client:
-            return await client.trigger(namespace, options.graph, request, key)
+    hints: dict[str, ApiHint] = {}
+    follow_up = ""
 
-    def validation_hint() -> str:
-        inspect = f"kora launchable-graphs {safe_text(options.graph)}"
-        inspect += namespace_option(options.namespace)
-        if options.graph_version is not None:
-            inspect += f" --graph-version {safe_text(options.graph_version)}"
-        return (
-            f"Check all required inputs with {inspect}. "
-            "Retry with the same --idempotency-key if supplied."
+    async def call() -> TriggeredRun | SavedRunResult:
+        nonlocal follow_up
+        target = options.graph
+        settings = read_client_settings(
+            environment,
+            CLI_CREDENTIAL_VARIABLE,
+            personal_default=isinstance(target, Path),
         )
+        start = request
+        async with settings.client(diagnostics) as client:
+            if isinstance(target, Path):
+                deployment = _deployment(target, diagnostics, as_json)
+                namespace = deployment.namespace
+                if options.namespace is not None or NAMESPACE_VARIABLE in environment:
+                    if read_namespace(environment, options.namespace) != namespace:
+                        invalid_argument(
+                            "namespace does not match the graph document", as_json
+                        )
+                graph = deployment.request.graph
+                deployed = await client.deploy(namespace, deployment.request)
+                start = TriggerRequest(
+                    params=params,
+                    graph_version=deployed.response.graph_version_id,
+                    allow_unenforced_secrets=options.allow_unenforced_secrets,
+                )
+            else:
+                graph = target
+                namespace = read_namespace(environment, options.namespace)
+
+            follow_up = namespace_option(namespace) + state_option(settings.state_dir)
+            inspect = f"kora launchable-graphs {safe_text(graph)}{follow_up}"
+            if start.graph_version is not None:
+                inspect += f" --graph-version {safe_text(start.graph_version)}"
+            hints["API003"] = (
+                f"Check the parameter schema with {inspect}. "
+                "Retry with the same --idempotency-key if supplied."
+            )
+            triggered = await client.trigger(namespace, graph, start, key)
+            receipt = triggered.response
+            if seconds is None or isinstance(receipt, SkippedRun):
+                return triggered
+            try:
+                return await wait_for_result(
+                    client,
+                    namespace,
+                    receipt.run_id,
+                    seconds,
+                    as_json,
+                    graph_version=receipt.graph_version_id,
+                    state_dir=settings.state_dir,
+                )
+            except (ApiError, ClientError) as error:
+                run = RunTarget(receipt.run_id, namespace, settings.state_dir)
+                raise AcceptedRunError(run, error) from None
 
     report(
         diagnostics,
         TRIGGER_FINISHED,
         call,
         as_json,
-        lambda triggered: _trigger_summary(triggered, options.namespace),
-        lambda triggered: triggered.document,
-        api_hints={"API003": validation_hint},
+        lambda result: (
+            _trigger_summary(result, follow_up)
+            if isinstance(result, TriggeredRun)
+            else human_json(result.response.output)
+        ),
+        lambda result: result.document,
+        api_hints=hints,
         unknown_hint="Kora may already have accepted this start. "
         + (
             "If you retry, use the same key and arguments."

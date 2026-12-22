@@ -114,6 +114,7 @@ NODE_PATH = TypeAdapter(EventNodePath)
 DEBUG_KINDS = frozenset(
     {
         "branch.selected",
+        "branch.output_rejected",
         "attempt.failed",
         "node.failed",
         "run.failed",

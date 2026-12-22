@@ -46,6 +46,7 @@ from kora.models.run_cancellation import (
     CancellationReason,
     CancelRunRequest,
 )
+from kora.models.run_events import RunIdentity
 from kora.models.run_list import RunListQuery
 from kora.models.runs import TriggerRequest
 from kora.models.schedules import ScheduleCommand
@@ -162,7 +163,7 @@ class EvalArguments(WireRecord):
 
 class ResultArguments(WireRecord):
     namespace: StrictStr
-    run_id: StrictStr
+    run_id: RunIdentity
 
 
 class CancelArguments(ResultArguments):
@@ -201,7 +202,7 @@ def runs_schema() -> dict[str, object]:
 
 class ActionArguments(ActionsQuery):
     namespace: StrictStr
-    run_id: StrictStr
+    run_id: RunIdentity
 
 
 class RunPageArguments(ResultArguments):
@@ -595,7 +596,7 @@ class OperatingTools:
                 cancel = CancelArguments.model_validate(arguments)
             except ValidationError:
                 return usage_error(
-                    "Pass a namespace, run ID and valid cancellation options."
+                    "Pass a namespace, valid run_id and cancellation options."
                 )
             if cancel.preview:
                 if cancel.reason is not None or cancel.revision is not None:
@@ -624,7 +625,9 @@ class OperatingTools:
             try:
                 target = ResultArguments.model_validate(arguments)
             except ValidationError:
-                return usage_error(f"Call {params.name} with a namespace and run ID.")
+                return usage_error(
+                    f"Call {params.name} with a namespace and valid run_id."
+                )
             if params.name == INPUTS_TOOL:
                 return await self.invoke(
                     INPUTS_TOOL,
@@ -644,7 +647,7 @@ class OperatingTools:
                 actions = ActionArguments.model_validate(arguments)
             except ValidationError:
                 return usage_error(
-                    "Call kora_actions with a namespace, run ID and optional "
+                    "Call kora_actions with a namespace, valid run_id and optional "
                     "page selectors."
                 )
             return await self.invoke(
@@ -663,7 +666,7 @@ class OperatingTools:
                 listing = RunPageArguments.model_validate(arguments)
             except ValidationError:
                 return usage_error(
-                    "Call kora_artifacts with a namespace, run ID and optional "
+                    "Call kora_artifacts with a namespace, valid run_id and optional "
                     "page selectors."
                 )
             return await self.invoke(
@@ -714,16 +717,15 @@ class OperatingTools:
                 if not LIST_FILTERS.isdisjoint(arguments):
                     return usage_error(
                         "kora_runs in events mode does not accept list filters "
-                        '(graph, target, status, since, until). Pass mode="events", '
-                        "namespace, run_id and optional limit or cursor. Try\n"
-                        '{"mode": "events", "namespace": "default", '
-                        '"run_id": "run_01J00000000000000000000000"}'
+                        "(graph, target, status, since, until). Remove these filters "
+                        'and keep your existing mode="events", namespace and run_id. '
+                        "You may also pass limit or cursor."
                     )
                 try:
                     events = EventArguments.model_validate(arguments)
                 except ValidationError:
                     return usage_error(
-                        "Call kora_runs in events mode with a namespace and run ID."
+                        "Use events mode with a namespace and valid run_id."
                     )
                 return await self.invoke(
                     RUNS_TOOL,

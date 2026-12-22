@@ -8,7 +8,7 @@ from sqlalchemy import insert, select, update
 
 from kora.db.dependency_reads import STATES, BodyIteration
 from kora.db.identifiers import is_identifier
-from kora.db.tables import artifact_version, attempt, node_instance
+from kora.db.tables import artifact_version, attempt, event, node_instance
 from kora.db.types import normalise_timestamp
 from kora.engine.attempt_publication import PublishedInput, published_input
 from kora.engine.branch_selection import BranchInputs, evaluate_branch
@@ -53,6 +53,7 @@ from kora.ir.document import GraphDocument
 from kora.ir.expression_fields import CheckedCelSite
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject, JsonValue
+from kora.ir.node import ErrorClass
 from kora.ir.structured_json import MAX_JSON_BYTES
 from kora.ir.topology import BranchNode, Subgraph, SubgraphNode
 
@@ -320,7 +321,23 @@ async def route(
             )
         )
     ):
-        raise ReadinessRejected()
+        rejected = select(event.c.id).where(
+            event.c.namespace_id == context.scope.namespace_id,
+            event.c.run_id == context.run_id,
+            event.c.node_instance_id == identity,
+            event.c.kind == "branch.output_rejected",
+        )
+        if not await context.connection.scalar(select(rejected.exists())):
+            await context.event(
+                "branch.output_rejected",
+                {
+                    "node_path": target.instance_path,
+                    "reason": ErrorClass.INTEGRITY_ERROR.value,
+                },
+                normalise_timestamp(context.clock()),
+                identity,
+            )
+        return Work(output=source.version_id)
     config = branch.config
     first, second = branch_targets(config)
     case = config.cases[0]

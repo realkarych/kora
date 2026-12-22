@@ -568,7 +568,15 @@ async def check_feedback_inputs(operator: KoraClient, version: str) -> None:
     }
     for error in refusals:
         assert (error.status, error.code) == (422, "API003")
-    assert too_large.value.status == 422
+    assert (too_large.value.status, too_large.value.code) == (422, "API003")
+    oversized_error = too_large.value.body["error"]
+    assert isinstance(oversized_error, dict)
+    assert oversized_error["details"] == {
+        "field_path": "params",
+        "rule": "byte_limit",
+        "expected": "at most 65536 bytes",
+    }
+    assert b"xxxxxxxx" not in too_large.value.content
     assert runs.items == ()
 
 

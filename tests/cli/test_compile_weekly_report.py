@@ -129,6 +129,15 @@ def test_report_source_rejects_substitution(tmp_path: Path, old: str, new: str) 
 
     assert isinstance(result, CompileFindings)
     assert result.diagnostics.errors
+    if old == "classify.summary":
+        (finding,) = result.diagnostics.errors
+        assert finding.code == "DSL003"
+        assert finding.message == (
+            "Unknown producer. Use a node variable assigned before this step."
+            if new == "another.summary"
+            else "Invalid producer output. Use .summary for this input."
+        )
+        assert new not in finding.model_dump_json()
 
 
 @pytest.mark.parametrize(

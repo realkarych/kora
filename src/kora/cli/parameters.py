@@ -127,13 +127,20 @@ def trigger_parameters(arguments: tuple[str, ...]) -> JsonObject:
                 "at most 32 levels",
                 "nesting exceeds 32 levels",
             ) from None
-        except ValueError:
+        except ValueError as error:
+            hint = "Check JSON delimiters, commas and brackets."
+            if (
+                isinstance(error, json.JSONDecodeError)
+                and error.msg == "Expecting value"
+                and not error.doc[: error.pos].strip()
+                and error.doc[error.pos : error.pos + 1].isalpha()
+            ):
+                hint = "Quote strings like --param 'KEY=\"value\"'."
             raise ParameterSyntaxError(
                 position,
                 "invalid_json",
                 "KEY=JSON value",
-                "value must be valid JSON (expected KEY=JSON; "
-                "quote strings like --param 'KEY=\"value\"')",
+                f"value must be valid JSON (expected KEY=JSON). {hint}",
             ) from None
     return document
 
