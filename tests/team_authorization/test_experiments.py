@@ -3,6 +3,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import timedelta
+from hashlib import sha256
 from pathlib import Path
 
 import httpx
@@ -21,8 +22,11 @@ from kora.client.transport import KoraClient
 from kora.db.experiments import SeriesRow, Store
 from kora.db.tables import event, experiment_ticket, run
 from kora.db.team_authentication import CandidateAccess, TeamDirectory
+from kora.db.types import canonical_json
+from kora.engine.cancellation import read_pending_state
 from kora.engine.graph_accounts import GraphAccounts
 from kora.ir.json import JsonObject
+from kora.models.errors import ApiErrorCode
 from kora.models.evaluations import (
     EvaluationReceipt,
     EvaluationReport,
@@ -973,3 +977,136 @@ async def test_account_revision_retires_only_the_settled_obsolete_series(
         await post(pilot, approved, status=409)
 
         assert expired == ExperimentView()
+
+
+async def pending_revision(pilot: Pilot, owner: str, run_id: str) -> str:
+    ns, graph = pilot.settings.namespace_id, pilot.settings.graph_id
+    async with pilot.case.service.database.read_snapshot() as reader:
+        state = await read_pending_state(reader, ns, graph, run_id[4:])
+        assert state
+        assert state.status == "pending"
+        assert not state.has_nodes
+        target, updated = (
+            await reader.execute(
+                select(run.c.target_key, run.c.updated_at).where(run.c.id == run_id[4:])
+            )
+        ).one()
+    fields = canonical_json(
+        [
+            "cancel",
+            True,
+            None,
+            owner,
+            ns,
+            run_id[4:],
+            graph,
+            target,
+            updated.isoformat(),
+            state.model_dump(mode="json"),
+            None,
+        ]
+    )
+    return sha256(fields.encode() + b"nodeattemptwait").hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_operator_cannot_cancel_an_assigned_baseline_ticket(
+    case: TeamCase,
+    directory: TeamDirectory,
+    client: OidcClient,
+    preparer: DeploymentPreparer,
+    tmp_path: Path,
+) -> None:
+    service = case.service
+    async with open_pilot(
+        case, directory, client, preparer, tmp_path, ONE, randomness=Draws(0)
+    ) as pilot:
+        proposal, report = await short_evaluation(pilot)
+        assert service.scheduler
+        service.scheduler.stop()
+        reviewer = await designate(pilot, directory)
+        opened = ExperimentReceipt.model_validate_json(
+            (await post(pilot, approve(proposal, report, reviewer))).content
+        )
+        ordinary = await pilot.browser.post(
+            PATH + "/runs",
+            headers=pilot.author | {"idempotency-key": "ordinary"},
+            json={"params": INPUT, "graph_version": proposal.baseline},
+        )
+        assert ordinary.status_code == 201, ordinary.text
+        standard = ordinary.json()["run_id"]
+        operator = report.plan.submitted_by
+        revision = await pending_revision(pilot, operator, standard)
+        normal = BASE + "/runs/" + standard
+        allowed = await pilot.browser.get(
+            normal + "/cancel-preview", headers=pilot.author
+        )
+        assert allowed.status_code == 200
+        assert allowed.json()["revision"] == revision
+        cancelled = await pilot.browser.post(
+            normal + "/cancel", headers=pilot.author, json={"revision": revision}
+        )
+        assert cancelled.status_code == 200
+        assert cancelled.json()["status"] == "cancelled"
+        request = delivery(opened, 1)
+        assigned = await post(pilot, request, operator=True)
+        receipt = ExperimentReceipt.model_validate_json(assigned.content)
+        assert receipt.arm == "A"
+        assert receipt.actor_id == operator
+        assert receipt.run_id
+        target = BASE + "/runs/" + receipt.run_id
+        current = await pending_revision(pilot, operator, receipt.run_id)
+
+        preview = await pilot.browser.get(
+            target + "/cancel-preview", headers=pilot.author
+        )
+        stale = await pilot.browser.post(
+            target + "/cancel", headers=pilot.author, json={"revision": revision}
+        )
+        apply = await pilot.browser.post(
+            target + "/cancel", headers=pilot.author, json={"revision": current}
+        )
+        session = pilot.team.console.sessions.start_team(operator)
+        assert session
+        pilot.browser.cookies.set(SESSION, session[0])
+        pilot.browser.cookies.set(CSRF, session[1].csrf)
+        console_preview = await pilot.browser.get(
+            "/console" + target + "/cancel-preview", headers=SAME_ORIGIN
+        )
+        console_apply = await pilot.browser.post(
+            "/console" + target + "/cancel",
+            headers=mutation(pilot.browser),
+            json={"revision": current},
+        )
+        pilot.browser.cookies.clear()
+        async with service.database.read_snapshot() as reader:
+            effects = await reader.scalar(
+                select(event.c.id).where(
+                    event.c.run_id == receipt.run_id[4:],
+                    event.c.kind == "run.cancellation_requested",
+                )
+            )
+
+        for response in (preview, stale, apply, console_preview, console_apply):
+            assert response.status_code == 404, response.text
+            assert set(response.json()) == {"error"}
+            assert response.json()["error"]["code"] == ApiErrorCode.NOT_FOUND
+        assert effects is None
+        assert await pending_revision(pilot, operator, receipt.run_id) == current
+        assert (await post(pilot, request, operator=True)).json() == assigned.json()
+
+        runner = service.evaluations
+        assert runner
+        await case.enable(report.plan.graph_id, False)
+
+        await ExperimentRunner(EvaluationRoutes(runner)).step()
+        async with service.database.read_snapshot() as reader:
+            reason = await reader.scalar(
+                select(event.c.payload).where(
+                    event.c.run_id == receipt.run_id[4:],
+                    event.c.kind == "run.cancellation_requested",
+                )
+            )
+
+        assert reason
+        assert reason["reason"] == "stale"

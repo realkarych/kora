@@ -161,7 +161,21 @@ class RunCancellation:
             ):
                 raise TeamAuthorityInvalid()
 
+        parent = run.c
+        visible = await connection.scalar(
+            select(parent.id).where(
+                parent.id == self.run_id,
+                parent.namespace_id == namespace,
+                parent.idempotency_key.is_(None)
+                | ~parent.idempotency_key.startswith("experiment "),
+                ~select(experiment_ticket.c.id)
+                .where(experiment_ticket.c.run_id == parent.id)
+                .exists(),
+            )
+        )
         check()
+        if visible is None:
+            raise RunMissing()
         if lock:
             writer_transaction(connection).before_commit(check)
         return namespace
