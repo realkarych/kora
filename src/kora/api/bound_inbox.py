@@ -33,7 +33,6 @@ from kora.engine.authorization import (
 from kora.engine.bound_approval import (
     CANDIDATE_MOVED_CODE,
     MISSING_REF_CODE,
-    UNREACHABLE_CODE,
     BoundApprovalConflict,
     BoundApprovalInvalid,
     BoundApprovalResolution,
@@ -177,6 +176,7 @@ class BoundInboxRoutes:
     limits: ClaimPollLimits
     vcs: HeadReader | None = None
     vcs_context: Callable[[], ProtocolContext] | None = None
+    namespace_id: str | None = None
 
     def register(self, app: FastAPI, console: ConsoleRoutes | None = None) -> None:
         """Register bearer routes and optional team browser adapters."""
@@ -337,7 +337,9 @@ class BoundInboxRoutes:
         token_id = None if direct else principal.token_id
         async with self.database.read_snapshot() as reader:
             namespace_id = await granted_namespace_id(reader, ns, allowed)
-            if namespace_id is None:
+            if namespace_id is None or (
+                self.namespace_id is not None and self.namespace_id != namespace_id
+            ):
                 return refusal(Code.FORBIDDEN)
             if not (
                 permits(principal, namespace_id, NamespaceOperation.APPROVE)
@@ -379,13 +381,13 @@ class BoundInboxRoutes:
             record = await read_bound_approval(reader, namespace_id, item)
             if record is None:
                 return refusal(Code.NOT_FOUND)
+            if principal.team_grants:
+                await GraphAccounts().require_current(
+                    reader, namespace_id, record.scope.graph_id, record.run_id
+                )
+            if expiry is not None and expiry <= self.clock.now():
+                return refusal(Code.FORBIDDEN)
             if not post:
-                if principal.team_grants:
-                    await GraphAccounts().require_current(
-                        reader, namespace_id, record.scope.graph_id, record.run_id
-                    )
-                if expiry is not None and expiry <= self.clock.now():
-                    return refusal(Code.FORBIDDEN)
                 return _json_response(
                     BoundInboxReview(
                         item=record.item,
@@ -422,25 +424,19 @@ class BoundInboxRoutes:
         expired_now = (
             snapshot.wake_at is not None and self.clock.now() >= snapshot.wake_at
         )
-        if session is not None and not expired_now and snapshot.target_ref is None:
-            return _stale_response()
-        if (
-            not expired_now
-            and snapshot.target_ref is not None
-            and self.vcs is not None
-            and self.vcs_context is not None
-        ):
+        if not expired_now:
+            if snapshot.target_ref is None:
+                return _stale_response()
+            if self.vcs is None or self.vcs_context is None:
+                return refusal(Code.UNAVAILABLE)
             try:
                 observed_head = await self.vcs.head_sha(
                     snapshot.target_ref, self.vcs_context()
                 )
             except KoraProtocolError as error:
-                if error.code == MISSING_REF_CODE:
-                    vcs_error = MISSING_REF_CODE
-                elif error.code == UNREACHABLE_CODE:
+                if error.code != MISSING_REF_CODE:
                     return refusal(Code.UNAVAILABLE)
-                else:
-                    return refusal(Code.UNAVAILABLE)
+                vcs_error = MISSING_REF_CODE
             if vcs_error is None and not is_commit_sha(observed_head):
                 return refusal(Code.UNAVAILABLE)
         if session is not None and not session.current():

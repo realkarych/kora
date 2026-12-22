@@ -13,7 +13,7 @@ from pydantic import (
     ValidationError,
     model_validator,
 )
-from sqlalchemy import Select, insert, select, update
+from sqlalchemy import Select, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.connection import Database
@@ -45,7 +45,7 @@ from kora.ir.cost import RunCost
 from kora.ir.json import JsonObjectField, parse_json_object
 from kora.ir.node import ErrorClass
 from kora.ir.scalars import NodeId
-from kora.ir.vcs_ref import VcsRef
+from kora.ir.vcs_ref import VcsRef, VcsRefValidationError
 from kora.protocols.authentication import Principal
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.common import ProtocolContext
@@ -367,7 +367,7 @@ def _parse_observation(
         payload: object = parse_json(raw) if isinstance(raw, str) else raw
         parsed = PendingHeadObservation.model_validate(payload)
         bounded_observation_document(parsed)
-    except (ValidationError, ValueError):
+    except (ValueError, VcsRefValidationError, RecursionError):
         raise BoundApprovalInvalid("pending_head observation is invalid") from None
     if parsed.bound_commit_sha != bound_sha:
         raise BoundApprovalConflict(
@@ -1214,7 +1214,7 @@ def _parse_json_dict(raw: object, *, max_bytes: int, label: str) -> JsonObject:
     try:
         payload: object = parse_json(raw) if isinstance(raw, str) else raw
         parsed = parse_json_object(payload, max_bytes=max_bytes)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise BoundApprovalInvalid(f"{label} is invalid") from None
     return parsed
 
@@ -1263,7 +1263,7 @@ def _parse_optional_error(
             error_class=ErrorClass(error_class),
             reason=reason,
         )
-    except (ValidationError, ValueError):
+    except (ValueError, RecursionError):
         raise BoundApprovalInvalid("evaluation_error is invalid") from None
 
 
@@ -1317,6 +1317,9 @@ def _build_bound_record(
         run_status,
         digests_present,
         observation_present,
+        context_present,
+        already_answered,
+        wait_error,
     ) = row
     if not isinstance(bound_sha, str) or not is_commit_sha(bound_sha):
         raise BoundApprovalInvalid("approval request is not commit-bound")
@@ -1326,20 +1329,35 @@ def _build_bound_record(
     form = _parse_json_dict(raw_form, max_bytes=MAX_FORM_BYTES, label="form")
     cost, cost_digest = _parse_optional_cost(raw_cost, cost_version)
     target_ref: VcsRef | None = None
+    observation = None
     if observation_present:
         observation = _parse_observation(raw_observation, bound_sha, bound_digests)
         if observation.current is not None:
             target_ref = observation.current.ref
     parsed_error = _parse_optional_error(raw_error, present=bool(error_present))
+    context_artifact = (
+        context_id
+        if isinstance(context_id, str) and is_identifier(context_id)
+        else None
+    )
+    if req_status == APPROVAL_STATUS_PENDING and (
+        not digests_present
+        or not context_present
+        or context_artifact is None
+        or target_ref is None
+        or observation is None
+        or observation.draft_action is not None
+        or parsed_error is not None
+        or wait_error
+        or already_answered
+        or observed_sha != observation.last_observed_head_sha
+        or observed_sha not in (None, bound_sha)
+    ):
+        raise BoundApprovalConflict("pending approval evidence is inconsistent")
     deadline = None if wake_at is None else normalise_timestamp(cast(datetime, wake_at))
     observed = (
         str(observed_sha)
         if isinstance(observed_sha, str) and is_commit_sha(observed_sha)
-        else None
-    )
-    context_artifact = (
-        str(context_id)
-        if isinstance(context_id, str) and is_identifier(context_id)
         else None
     )
     item = BoundApprovalItem(
@@ -1388,6 +1406,11 @@ def _bound_record_statement(
     error_text, _ = payload_projection(
         connection, req.evaluation_error, MAX_EVALUATION_ERROR_BYTES
     )
+    consumed_context = (
+        func.jsonb_extract_path_text(node.consumed_versions, "context")
+        if connection.dialect.name == POSTGRESQL
+        else func.json_extract(node.consumed_versions, "$.context")
+    )
     return cast(
         Select[tuple[object, ...]],
         (
@@ -1417,6 +1440,17 @@ def _bound_record_statement(
                 parent.status,
                 req.bound_digests.is_not(None),
                 timer.observation.is_not(None),
+                select(artifact_version.c.id)
+                .where(
+                    artifact_version.c.id == req.context_artifact_version_id,
+                    artifact_version.c.id == consumed_context,
+                    artifact_version.c.run_id == parent.id,
+                    artifact_version.c.status == "published",
+                    artifact_version.c.payload_state == "present",
+                )
+                .exists(),
+                req.approver.is_not(None) | req.response.is_not(None),
+                timer.evaluation_error.is_not(None),
             )
             .select_from(
                 approval_request.join(wait, req.wait_id == timer.id)
@@ -1731,6 +1765,11 @@ async def resolve_bound_approval(
     if expected_target_ref is not None and active_target_ref != expected_target_ref:
         raise BoundApprovalConflict("pending_head target ref changed during resolution")
     if reply is not None:
+        if expected_target_ref is None or not (
+            (vcs_error is None and observed_head_sha is not None)
+            or (vcs_error == MISSING_REF_CODE and observed_head_sha is None)
+        ):
+            raise BoundApprovalConflict("missing verification of the target ref")
         _, reply_answer, reply_active = reply
         if reply_answer.revision != record.revision or not reply_active():
             return BoundApprovalResolution(
@@ -1835,23 +1874,12 @@ async def resolve_bound_approval(
     approved = answer.decision == "approve"
     new_status: Literal["approved", "rejected"] = "approved" if approved else "rejected"
     new_node_status = "succeeded" if approved else "failed"
-    persisted_observed = (
-        observed_head_sha
-        if observed_head_sha is not None
-        else record.item.observed_head_sha
-    )
     closed_observation = PendingHeadObservation(
         current=None,
         bound_commit_sha=observation.bound_commit_sha,
         gate_digests=observation.gate_digests,
-        last_observed_at=(
-            now if observed_head_sha is not None else observation.last_observed_at
-        ),
-        last_observed_head_sha=(
-            observed_head_sha
-            if observed_head_sha is not None
-            else observation.last_observed_head_sha
-        ),
+        last_observed_at=now,
+        last_observed_head_sha=observed_head_sha,
         backoff=ObservationBackoff(),
     )
     actor: JsonObject = {
@@ -1867,7 +1895,7 @@ async def resolve_bound_approval(
             status=new_status,
             response=response_doc,
             approver=actor,
-            observed_head_sha=persisted_observed,
+            observed_head_sha=observed_head_sha,
             delivery=_closed_delivery(current_delivery, record.item.id),
             updated_at=now,
         )
@@ -1905,7 +1933,7 @@ async def resolve_bound_approval(
                 "wait_id": record.wait_id,
                 "status": new_status,
                 "bound_commit_sha": record.item.bound_commit_sha,
-                "observed_head_sha": persisted_observed,
+                "observed_head_sha": observed_head_sha,
             },
             at=now,
             created_at=now,
@@ -1928,5 +1956,5 @@ async def resolve_bound_approval(
         approval_status=new_status,
         node_status=new_node_status,
         bound_commit_sha=record.item.bound_commit_sha,
-        observed_head_sha=persisted_observed,
+        observed_head_sha=observed_head_sha,
     )

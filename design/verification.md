@@ -251,7 +251,17 @@ PATH="$app/bin:$PATH" KORA_TEST_DATABASES=sqlite,postgresql \
   "$app/bin/python" -I -m pytest tests/team_authorization/installed_bound_inbox.py
 ```
 
-This check serves the installed console from a fixture application that explicitly mounts the [commit-bound Inbox](console.md#commit-reviews). Stock `kora serve-team` currently mounts only the unbound Inbox. In [Chromium](../web/tests/browser/team-bound-inbox.ts), approving an unchanged head should record the reviewer, revision and feedback. If the candidate moves before approval, expect HTTP 409, an invalidated request showing both the original commit and the new head, and no recorded decision or approver.
+This check uses the installed console with the stock [team server composition](../src/kora/standalone/team_server.py), [local Git configuration](architecture.md#opting-in-to-commit-reviews) and signed synthetic OIDC replies. A [fixture](../tests/team_authorization/commit_review.py) creates a temporary bare repository and opens a trusted bound wait with synthetic upstream evidence. In [Chromium](../web/tests/browser/team-bound-inbox.ts), approving an unchanged head should record the reviewer, revision and feedback. If the candidate moves before approval, expect HTTP 409, an invalidated request showing both the original commit and the new head, and no recorded decision or approver.
+
+For local HTTPS, CLI, MCP and decision checks without Chromium, run
+
+```sh
+KORA_TEST_DATABASES=sqlite,postgresql uv run --no-sync pytest \
+  tests/team_authorization/test_team_commit_review.py tests/team_authorization/test_bound_inbox_session.py \
+  tests/api/test_bound_inbox.py tests/api/test_console_bound_inbox.py tests/engine/test_bound_approval.py
+```
+
+Check that v1 works with the opt-in absent, worker routes never advertise reviews and invalid configuration refuses startup. Compare the exact commit, check digests and revision across clients. Verify that rejecting a commit with no gates succeeds, a replay after restart cannot record a second decision and a stale revision cannot invalidate another review. Delete or move the branch and check durable invalidation. Remove the repository and restore it to check retry without a recorded decision. Revoke the reviewer or graph account while Git is in flight and check rollback and resource release. These checks use no external Git host, agent, publishing credentials or dispatch.
 
 ### Installed team Codex with local responses
 

@@ -2,70 +2,37 @@ import asyncio
 import json
 import re
 import shutil
-from dataclasses import replace
-from datetime import timedelta
+import sys
 from pathlib import Path
 
 import pytest
-from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from sqlalchemy import select
 
-from kora.api.exchange import ApiExchange
-from kora.api.graph_deployment_worker import DeploymentPreparer
-from kora.api.team_routes import TeamRoutes
+from kora.api import console_assets
 from kora.db.tables import approval_request
 from kora.ir.json import parse_json_object
-from kora.plugins.authentication.oidc_identity import OidcClient
-from kora.standalone.team_service import TeamService
 from tests.api.console_browser_children import adopt_fixture_children, run_node
 from tests.api.console_browser_fixture import browser_environment, send_json
-from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture, storage_dir
 from tests.api.test_console_bound_inbox import BoundConsole, bound_console
-from tests.client.support import write_tls_material
-from tests.engine.test_bound_approval import (
-    make_spec,
-    open_case_approval,
-    push_new_commit,
-)
+from tests.engine.test_bound_approval import push_new_commit
 from tests.plugins.authentication.test_oidc import SUBJECT, client, signer
-from tests.team_authorization.installed_browser import (
-    Console,
-    IdentityProvider,
-    serving,
+from tests.team_authorization.commit_review import (
+    ReviewInstallation,
+    review_installation,
 )
+from tests.team_authorization.installed_browser import Console
 from tests.team_authorization.test_team_browser import CODE
 
 __all__ = [
     "api_capture",
     "bound_console",
     "client",
-    "preparer",
+    "review_installation",
     "signer",
     "storage_dir",
 ]
 DRIVER = Path(__file__).resolve().parents[2] / "web/tests/browser/team-bound-inbox.ts"
-
-
-class BoundService(TeamService):
-    def __init__(self, case: BoundConsole, store: Path) -> None:
-        super().__init__(
-            case.database,
-            case.run.scope.namespace_id,
-            store,
-            case.clock,
-            case.capture.diagnostics,
-        )
-        self.case = case
-
-    async def application(
-        self,
-        preparer: DeploymentPreparer,
-        team: TeamRoutes,
-        *,
-        webhook_secrets: Path | None = None,
-    ) -> ApiExchange:
-        return replace(self.case, team=team).application(self.case.routes)
 
 
 async def visit(
@@ -128,25 +95,17 @@ async def visit(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("move", [False, True], ids=["approve", "invalidate"])
 async def test_bound_review_in_chromium(
-    bound_console: BoundConsole,
-    storage_dir: Path,
-    signer: RSAPrivateKey,
-    client: OidcClient,
-    preparer: DeploymentPreparer,
-    move: bool,
+    review_installation: ReviewInstallation, storage_dir: Path, move: bool
 ) -> None:
     adopt_fixture_children()
-    case = bound_console
-    service = BoundService(case, storage_dir / "store")
-    provider = IdentityProvider(client, signer)
-    tls = write_tls_material(storage_dir)
-    spec = make_spec(
-        case.run, case.world, wake_at=case.clock.now() + timedelta(minutes=5)
-    )
-    opened = await open_case_approval(case.database, case.run, spec)
+    package = Path(console_assets.__file__).resolve().parent
+    assert package.is_relative_to(Path(sys.prefix).resolve())
+    assets = console_assets.load_console_assets(package / "static")
+    case = review_installation.case
+    opened = await review_installation.open_wait()
     moved = push_new_commit(case.world, "new candidate") if move else None
 
-    async with serving(service, preparer, tls, provider) as console:
+    async with review_installation.serve(assets) as console:
         revision = await visit(
             console, storage_dir / "browser", case, opened.approval_id, moved
         )

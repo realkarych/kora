@@ -36,6 +36,21 @@ The [Docker lifecycle probe](verification.md#docker-supervisor-restart-on-linux)
 
 Concurrent [SQLite upgrades](../src/kora/db/migrations/__init__.py) of one absolute path on the same event loop take turns from the first catalog check through connection close. Waiting uses the SQLite busy timeout. Native database locks still govern other loops and processes.
 
+### Opting in to commit reviews
+
+On an OIDC-enabled team server, leave `KORA_TEAM_REVIEW_REPOSITORIES` unset for the default unbound Inbox only. To add **Commit reviews** for the configured namespace, install Git 2.43 or newer on the server's trusted `PATH` (and `prlimit` on Linux). Give the server read-only access to trusted local bare repositories. For example, with the [usual TLS, database, storage and OIDC settings](interfaces.md#team-server-and-decoupled-worker) already set, start the server with
+
+```sh
+export KORA_TEAM_REVIEW_REPOSITORIES='{"orders":"/srv/reviews/orders.git","core/app":"/srv/reviews/app.git"}'
+kora serve-team
+```
+
+Keys must exactly match the saved `VcsRef.repo`. Use 1 to 64 unique names in a JSON object of at most 65,536 UTF-8 bytes. Names have at most 255 ASCII characters. Each slash-separated segment starts with a letter or digit and can also contain dots, underscores and hyphens. Values are canonical absolute paths to existing bare repositories, with no symlinks, traversal, URLs or worktrees. A malformed mapping, unusable repository or missing Git tool refuses startup with `invalid_review_repositories`. Without OIDC, the opt-in fails with `review_requires_oidc`. Restart to change the mapping.
+
+The [server](../src/kora/standalone/team_server.py) mounts the existing [v2 Inbox](interfaces.md#review-a-commit-bound-approval) and its console adapters only on the user-facing listener. The browser discovers the queue through the existing page marker. The [read-only Git provider](../src/kora/plugins/vcs/git/provider.py) shares the branch lookup used by `GitVcs.head_sha`. It needs no worker binding. Keep each repository current outside Kora. Only its local branch head is checked, at decision time. See the [trust requirements](trust.md#approving-the-actual-result) and [verification steps](verification.md#team-inbox-in-chromium).
+
+This option serves existing, trusted commit-bound waits. It adds no way to submit Git candidates, insert checks, run unsupported graphs, publish a branch, dispatch a change request or open a pull request. A server without an upstream producer of these waits has an empty queue.
+
 ### Opting in to a Docker worker
 
 The installed [`runtime.docker` provider](../src/kora/plugins/runtime/docker/) exposes its configuration schema through `kora plugins list --json --schema`. Discovery never opens the Engine socket. To start the [Docker worker](../src/kora/standalone/team_docker_worker.py), select `--runtime docker` (or `KORA_WORKER_RUNTIME=docker`) and pass `--docker-config /absolute/path/worker.json`. Without both, or when qualification fails, the worker exits with code 78 and `worker_runtime_unavailable` before registration. HTTPS settings, CA validation and the credential exclusions in [the worker contract](trust.md) still apply. Neither HTTP client follows redirects or uses environment proxies.

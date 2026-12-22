@@ -1,8 +1,9 @@
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import replace
 from pathlib import Path
+from subprocess import TimeoutExpired
 from typing import Final
 
 from kora.executor.entry import Destinations, ReadsHeads
@@ -38,12 +39,16 @@ from kora.plugins.vcs.local import (
     DisplayText,
     LocalConfiguration,
     LocalEvents,
+    LocalRepositories,
     LocalVcs,
+    PinnedRemote,
     Remote,
+    RemoteRefused,
     configuration_refused,
     local_events,
     located_remote,
     refusal,
+    remote_path,
 )
 from kora.protocols.common import BoundaryModel, ProtocolContext
 from kora.protocols.deadlines import NANOSECONDS_PER_SECOND
@@ -91,6 +96,112 @@ CONFIG_SCHEMA: Final[JsonObject] = parse_json_object(
 )
 
 
+class GitHeadReader(LocalRepositories[PinnedRemote], ReadsHeads):
+    """Read branch heads from pinned local Git repositories."""
+
+    def __init__(
+        self, git: str, remotes: Mapping[str, PinnedRemote], launcher: StepLauncher
+    ) -> None:
+        super().__init__(PROVIDER_NAME, EVENTS, remotes)
+        self.git = git
+        self.launcher = launcher
+
+    @classmethod
+    def for_repositories(
+        cls, paths: Mapping[str, str], search_path: Sequence[str]
+    ) -> "GitHeadReader":
+        remotes: dict[str, PinnedRemote] = {}
+        try:
+            with tempfile.TemporaryDirectory(prefix="kora-git-") as home:
+                git = resolve_git_tools(search_path, Path(home)).git
+                for repo, path in paths.items():
+                    if not path.startswith("/") or remote_path(path) != path:
+                        configuration_refused("remote_form_refused")
+                    root = Path(path)
+                    if (
+                        (root / ".git").exists()
+                        or (root / "commondir").exists()
+                        or any(
+                            (root / entry).is_symlink()
+                            for entry in ("config", "HEAD", "objects", "refs")
+                        )
+                    ):
+                        configuration_refused("remote_path_aliased")
+                    remote = PinnedRemote(path)
+                    check_bare(path, git, Path(home))
+                    if remote.state() != "same":
+                        configuration_refused("remote_changed")
+                    remotes[repo] = remote
+        except (RemoteRefused, ToolRefused) as refused:
+            configuration_refused(refused.rule)
+        except (OSError, TimeoutExpired):
+            configuration_refused("git_unavailable")
+        return cls(git, remotes, ProcessLauncher())
+
+    async def head_sha(self, ref: VcsRef, ctx: ProtocolContext) -> str:
+        remote = self.remote(ref.repo, ctx)
+        if not is_branch(ref.branch):
+            self.refuse(ctx, "vcs_request_invalid")
+        name = f"refs/heads/{ref.branch}"
+        try:
+            with tempfile.TemporaryDirectory(prefix="kora-git-head-") as home:
+                environment = git_environment(
+                    self.git, home, trusted_options(f"{home}/hooks", ())
+                )
+                environment["GIT_CEILING_DIRECTORIES"] = str(Path(home).parent)
+                outcome = await self.launcher.run(
+                    LaunchSpec(
+                        argv=(
+                            self.git,
+                            "ls-remote",
+                            "--upload-pack=git upload-pack --strict",
+                            "--exit-code",
+                            "--refs",
+                            "--end-of-options",
+                            remote.path,
+                            name,
+                        ),
+                        cwd=Path(home),
+                        env=environment,
+                        stdin=None,
+                        timeout_ns=HEAD_TIMEOUT_NS,
+                        stdout_limit=HEAD_OUTPUT,
+                        stderr_limit=4096,
+                    )
+                )
+        except OSError:
+            self.refuse(ctx, "vcs_remote_unreachable")
+        self.require_same(remote, ctx)
+        if outcome.stdout_overflow:
+            self.refuse(ctx, "vcs_remote_unreachable")
+        if outcome.ending is Ending.EXITED and outcome.exit_code == MISSING_REF_EXIT:
+            ctx.logger.emit(self.events.head_read, outcome="missing")
+            raise refusal("vcs_ref_missing")
+        if not outcome.succeeded:
+            self.refuse(ctx, "vcs_remote_unreachable")
+        return self.parsed_head(outcome.stdout, name, ctx)
+
+    def parsed_head(self, output: bytes, name: str, ctx: ProtocolContext) -> str:
+        expected = name.encode("utf-8")
+        match = None
+        if not output:
+            self.refuse(ctx, "vcs_remote_unreachable")
+        for line in output.splitlines():
+            raw, _, ref = line.partition(b"\t")
+            sha = raw.decode("ascii", "replace")
+            if not is_object_id(sha) or not sha.strip("0"):
+                self.refuse(ctx, "vcs_remote_unreachable")
+            if ref == expected and match is None:
+                match = sha
+            elif not ref.endswith(b"/" + expected):
+                self.refuse(ctx, "vcs_remote_unreachable")
+        if match is None:
+            ctx.logger.emit(self.events.head_read, outcome="missing")
+            raise refusal("vcs_ref_missing")
+        ctx.logger.emit(self.events.head_read, outcome="found")
+        return match
+
+
 class GitVcs(LocalVcs, Destinations, InspectionSources, ReadsHeads):
     name: str = PROVIDER_NAME
     config_schema: JsonObject = CONFIG_SCHEMA
@@ -124,6 +235,7 @@ class GitVcs(LocalVcs, Destinations, InspectionSources, ReadsHeads):
                 for repo, remote in configuration.remotes.items()
             }
         super().__init__(PROVIDER_NAME, EVENTS, remotes)
+        self._heads = GitHeadReader(git, remotes, self.launcher)
         self.identity = CommitIdentity(identity.name, identity.email)
         self.sources = GitInspectionSources(self.git_tools, self.launcher)
         self.github = (
@@ -198,52 +310,7 @@ class GitVcs(LocalVcs, Destinations, InspectionSources, ReadsHeads):
         return self.sources.open(prepared_location)
 
     async def head_sha(self, ref: VcsRef, ctx: ProtocolContext) -> str:
-        remote = self.remote(ref.repo, ctx)
-        if not is_branch(ref.branch):
-            self.refuse(ctx, "vcs_request_invalid")
-        name = f"refs/heads/{ref.branch}"
-        home = tempfile.mkdtemp(prefix="kora-git-head-")
-        try:
-            outcome = await self.launcher.run(
-                LaunchSpec(
-                    argv=(
-                        self.git_tools.git,
-                        "ls-remote",
-                        "--exit-code",
-                        "--end-of-options",
-                        remote.path,
-                        name,
-                    ),
-                    cwd=Path(home),
-                    env=git_environment(
-                        self.git_tools.git, home, trusted_options(f"{home}/hooks", ())
-                    ),
-                    stdin=None,
-                    timeout_ns=HEAD_TIMEOUT_NS,
-                    stdout_limit=HEAD_OUTPUT,
-                    stderr_limit=4096,
-                )
-            )
-        finally:
-            Path(home).rmdir()
-        self.require_same(remote, ctx)
-        if outcome.ending is Ending.EXITED and outcome.exit_code == MISSING_REF_EXIT:
-            ctx.logger.emit(self.events.head_read, outcome="missing")
-            raise refusal("vcs_ref_missing")
-        if not outcome.succeeded or outcome.stdout_overflow:
-            self.refuse(ctx, "vcs_remote_unreachable")
-        return self.parsed_head(outcome.stdout, name, ctx)
-
-    def parsed_head(self, output: bytes, name: str, ctx: ProtocolContext) -> str:
-        matches = [
-            line.split(b"\t", 1)[0].decode("ascii", "replace")
-            for line in output.splitlines()
-            if line.split(b"\t", 1)[1:] == [name.encode("utf-8")]
-        ]
-        if len(matches) != 1 or not is_object_id(matches[0]):
-            self.refuse(ctx, "vcs_remote_unreachable")
-        ctx.logger.emit(self.events.head_read, outcome="found")
-        return matches[0]
+        return await self._heads.head_sha(ref, ctx)
 
 
 def create_provider(configuration: JsonObject) -> GitVcs:
