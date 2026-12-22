@@ -297,7 +297,7 @@ export type ParameterDetails = {
 /**
  * ParameterRule
  */
-export type ParameterRule = 'schema' | 'type' | 'required' | 'additionalProperties' | 'minProperties' | 'maxProperties' | 'minItems' | 'maxItems' | 'uniqueItems' | 'minLength' | 'maxLength' | 'minimum' | 'maximum' | 'exclusiveMinimum' | 'exclusiveMaximum' | 'multipleOf' | 'enum' | 'const' | 'anyOf' | 'oneOf' | 'invalid_id' | 'duplicate_message_id' | 'duplicate_item_id' | 'invalid_text' | 'byte_limit' | 'number_precision' | 'number_range' | 'invalid_cursor' | 'invalid_limit' | 'unsupported_option' | 'invalid_timezone';
+export type ParameterRule = 'schema' | 'type' | 'required' | 'additionalProperties' | 'minProperties' | 'maxProperties' | 'minItems' | 'maxItems' | 'uniqueItems' | 'minLength' | 'maxLength' | 'minimum' | 'maximum' | 'exclusiveMinimum' | 'exclusiveMaximum' | 'multipleOf' | 'enum' | 'const' | 'anyOf' | 'oneOf' | 'invalid_id' | 'duplicate_message_id' | 'duplicate_item_id' | 'invalid_text' | 'byte_limit' | 'number_precision' | 'number_range' | 'invalid_cursor' | 'invalid_limit' | 'invalid_timestamp' | 'invalid_interval' | 'unsupported_option' | 'invalid_timezone';
 
 /**
  * ReadProjectionDetails

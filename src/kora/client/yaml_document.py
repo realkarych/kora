@@ -23,6 +23,16 @@ from kora.ir.json import JsonObject, JsonValue
 from kora.ir.vcs_ref_json import finite_float
 
 
+class YamlDocumentError(ValueError):
+    def __init__(self, mark: object) -> None:
+        super().__init__("invalid YAML")
+        self.position: tuple[int, int] | None = None
+        line: object = getattr(mark, "line", None)
+        column: object = getattr(mark, "column", None)
+        if type(line) is int and type(column) is int and min(line, column) >= 0:
+            self.position = (line + 1, column + 1)
+
+
 class _Parser(Protocol):
     def parse(self, stream: str) -> Generator[Event, None, None]: ...
 
@@ -94,7 +104,7 @@ def _value(event: Event, events: Iterator[Event], resolver: _Resolver) -> JsonVa
             raise ValueError
         name = _value(key, events, resolver)
         if not isinstance(name, str) or name in fields:
-            raise ValueError
+            raise YamlDocumentError(getattr(key, "start_mark", None))
         fields[name] = _value(next(events), events, resolver)
     return fields
 
@@ -118,5 +128,7 @@ def read_yaml_document(text: str) -> JsonValue:
             ):
                 raise ValueError
             return document
-    except (AssertionError, OverflowError, StopIteration, YAMLError):
+    except YAMLError as error:
+        raise YamlDocumentError(getattr(error, "problem_mark", None)) from None
+    except (AssertionError, OverflowError, StopIteration):
         raise ValueError from None

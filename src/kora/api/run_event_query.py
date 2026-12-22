@@ -1,7 +1,7 @@
 import base64
 import re
 from typing import Annotated, Literal
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, unquote_plus
 
 from pydantic import Field, StrictStr
 
@@ -14,6 +14,7 @@ from kora.models.run_events import (
     EventLimit,
     RunEventsQuery,
 )
+from kora.models.run_list import RunListQuery
 
 CanonicalId = Annotated[StrictStr, Field(pattern=f"^{ULID_PATTERN}$")]
 RAW_QUERY_BYTES: int = 3 * (CURSOR_BYTES + len("limit=100&cursor=&follow=false"))
@@ -54,18 +55,29 @@ class InvalidPageParameter(ValueError):
         self.issue = issue
 
 
-def page_parameters(
-    raw: bytes, max_bytes: int, max_fields: int, *, events: bool
-) -> dict[str, str]:
+def page_parameters(raw: bytes, max_bytes: int, *, events: bool) -> dict[str, str]:
     if len(raw) > max_bytes:
         raise ValueError("invalid run page selector")
+    fields = RunEventsQuery.model_fields if events else RunListQuery.model_fields
+    query = raw.decode("ascii")
+    if not events:
+        seen: set[str] = set()
+        for pair in query.split("&", len(fields)):
+            key = unquote_plus(pair.partition("=")[0], errors="strict")
+            if key in seen and key in fields:
+                raise InvalidPageParameter(
+                    ParameterIssue(
+                        key, ParameterRule.UNSUPPORTED_OPTION, "supply only once"
+                    )
+                )
+            seen.add(key)
     pairs = parse_qsl(
-        raw.decode("ascii"),
+        query,
         keep_blank_values=True,
         strict_parsing=True,
-        encoding="ascii",
+        encoding="ascii" if events else "utf-8",
         errors="strict",
-        max_num_fields=max_fields,
+        max_num_fields=len(fields),
     )
     values = dict(pairs)
     if "follow" in values and (not events or values["follow"] != "false"):
@@ -86,7 +98,7 @@ def page_parameters(
 
 
 def parse_event_query(raw: bytes) -> RunEventsQuery:
-    values = page_parameters(raw, RAW_QUERY_BYTES, 3, events=True)
+    values = page_parameters(raw, RAW_QUERY_BYTES, events=True)
     if values.keys() - RunEventsQuery.model_fields.keys():
         raise ValueError("invalid run event page selector")
     return RunEventsQuery(

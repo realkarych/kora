@@ -2,6 +2,7 @@ import asyncio
 import base64
 import re
 from collections.abc import Callable, Iterator
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from functools import partial
 from typing import Literal
@@ -12,9 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.requests import Request
 from starlette.responses import Response
 
+from kora.api.authentication import authenticate_route
 from kora.api.exchange import COMPONENT, current_exchange
+from kora.api.graph_deployment_worker import PreparationReservation
 from kora.api.graph_services import GraphServices
 from kora.api.graph_topology import project_topology
+from kora.api.responses import error_response
 from kora.api.run_event_query import RAW_QUERY_BYTES, CanonicalId
 from kora.api.run_event_route import READ_BUDGET, bounded_run_read, refusal
 from kora.api.run_trigger_limits import START_PREPARATION
@@ -51,7 +55,7 @@ from kora.ir.deployment_checks import (
     approval_installation_findings,
     installation_findings,
 )
-from kora.models.errors import ApiErrorCode, WireRecord
+from kora.models.errors import ApiErrorCode, ApiErrorEnvelope, WireRecord
 from kora.models.graphs import GRAPH_VERSION_PREFIX, OpaqueObject
 from kora.models.launchable_graphs import (
     GRAPH_RESPONSE_BYTES,
@@ -64,6 +68,8 @@ from kora.models.launchable_graphs import (
 )
 from kora.models.run_events import EventLimit
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
+from kora.protocols.authentication import Authenticator, Principal
+from kora.protocols.time import Clock
 
 MAX_VERSION_CHECKS = 10
 RESPONSE_RESERVE_SECONDS = 0.25
@@ -240,6 +246,8 @@ async def describe(
 @dataclass(frozen=True, slots=True)
 class LaunchableGraphsRoute:
     services: GraphServices
+    authenticator: Authenticator
+    clock: Clock
 
     async def page(self, ns: str, request: Request) -> Response:
         return await bounded_run_read(
@@ -259,6 +267,29 @@ class LaunchableGraphsRoute:
             max_body=0,
         )
 
+    async def refresh_authority(
+        self, request: Request, previous: Principal
+    ) -> Principal | Response:
+        exchange = current_exchange()
+        if (authorize := exchange.authorize_run_read) is not None:
+            if (rejected := await authorize()) is not None:
+                return rejected
+            authority = exchange.principal
+        else:
+            authority = await authenticate_route(
+                request, self.authenticator, self.clock, "user", current_authority=True
+            )
+            if isinstance(authority, ApiErrorEnvelope):
+                return error_response(authority, method=request.method)
+        if (
+            authority is None
+            or authority.owner != previous.owner
+            or authority.token_id != previous.token_id
+        ):
+            return refusal(ApiErrorCode.FORBIDDEN)
+        exchange.principal = authority
+        return authority
+
     async def read(
         self,
         ns: str,
@@ -275,22 +306,24 @@ class LaunchableGraphsRoute:
             raise RuntimeError("a personal principal is required")
         try:
             snapshot_deadline = deadline - RESPONSE_RESERVE_SECONDS
-            async with self.services.database.read_snapshot(
-                deadline=snapshot_deadline
-            ) as connection:
+            raw = request.scope.get("query_string", b"")
+            denied = (
+                ApiErrorCode.NOT_FOUND
+                if name is not None and (raw or topology)
+                else ApiErrorCode.FORBIDDEN
+            )
+            async with AsyncExitStack() as stack:
+                connection = await stack.enter_async_context(
+                    self.services.database.read_snapshot(deadline=snapshot_deadline)
+                )
                 namespace = await granted_namespace_id(
                     connection,
                     ns,
                     authorized_namespace_ids(principal, NamespaceOperation.READ),
                 )
-                raw = request.scope.get("query_string", b"")
                 if namespace is None:
-                    if name is not None and (raw or topology):
-                        return refusal(ApiErrorCode.NOT_FOUND), 0
-                    return refusal(ApiErrorCode.FORBIDDEN), 0
+                    return refusal(denied), 0
                 scoped.set()
-                if body.done() and not body.result():
-                    return refusal(ApiErrorCode.VALIDATION), 0
                 version_id = None
                 try:
                     if name is None:
@@ -303,6 +336,34 @@ class LaunchableGraphsRoute:
                         limit, after = 1, None
                 except ValueError:
                     return refusal(ApiErrorCode.VALIDATION), 0
+                preparer = self.services.preparer
+                reopen = not body.done() or preparer.read_would_wait
+                if reopen:
+                    await stack.aclose()
+                async with asyncio.timeout_at(snapshot_deadline):
+                    if not await body:
+                        return refusal(ApiErrorCode.VALIDATION), 0
+                reservation = await stack.enter_async_context(
+                    preparer.reserve(read_deadline=snapshot_deadline)
+                )
+                if reservation is None:
+                    return refusal(ApiErrorCode.UNAVAILABLE), 0
+                if reopen:
+                    async with asyncio.timeout_at(snapshot_deadline):
+                        refreshed = await self.refresh_authority(request, principal)
+                    if isinstance(refreshed, Response):
+                        return refreshed, 0
+                    principal = refreshed
+                    connection = await stack.enter_async_context(
+                        self.services.database.read_snapshot(deadline=snapshot_deadline)
+                    )
+                    current = await granted_namespace_id(
+                        connection,
+                        ns,
+                        authorized_namespace_ids(principal, NamespaceOperation.READ),
+                    )
+                    if current != namespace:
+                        return refusal(denied), 0
                 entries = await read_graph_entries(
                     connection,
                     namespace,
@@ -330,7 +391,7 @@ class LaunchableGraphsRoute:
                         namespace, entry.graph_id, entry.version.version_id
                     )
                     details = await self.checked_details(
-                        connection, ns, scope, row, topology=topology
+                        reservation, connection, ns, scope, row, topology=topology
                     )
                     if details is ApiErrorCode.NOT_FOUND:
                         continue
@@ -369,6 +430,8 @@ class LaunchableGraphsRoute:
             return Response(page.model_dump_json(), media_type="application/json"), len(
                 items
             )
+        except TimeoutError:
+            return refusal(ApiErrorCode.CONFLICT, READ_BUDGET), 0
         except DatabaseSnapshotRejected as error:
             if error.reason is DatabaseSnapshotFailure.DEADLINE:
                 return refusal(ApiErrorCode.CONFLICT, READ_BUDGET), 0
@@ -382,6 +445,7 @@ class LaunchableGraphsRoute:
 
     async def checked_details(
         self,
+        reservation: PreparationReservation,
         connection: AsyncConnection,
         ns: str,
         scope: GraphResourceScope,
@@ -389,20 +453,17 @@ class LaunchableGraphsRoute:
         *,
         topology: bool = False,
     ) -> CheckedDetails | ApiErrorCode:
-        async with self.services.preparer.reserve() as reservation:
-            if reservation is None:
-                return ApiErrorCode.UNAVAILABLE
-            snapshot = await acquire_graph_snapshot(
-                connection, scope, START_PREPARATION.snapshot
+        snapshot = await acquire_graph_snapshot(
+            connection, scope, START_PREPARATION.snapshot
+        )
+        return await reservation.run(
+            partial(
+                describe,
+                self.services.selection,
+                ns,
+                row,
+                scope,
+                snapshot,
+                topology=topology,
             )
-            return await reservation.run(
-                partial(
-                    describe,
-                    self.services.selection,
-                    ns,
-                    row,
-                    scope,
-                    snapshot,
-                    topology=topology,
-                )
-            )
+        )

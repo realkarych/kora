@@ -132,7 +132,15 @@ class ReportBranch:
         }
 
 
-def report_branch(graph: Graph) -> ReportBranch | None:
+@dataclass(frozen=True, slots=True)
+class ReportBranchIssue:
+    owner: str
+    node: str
+    path: tuple[str, ...]
+    message: str
+
+
+def check_report_branch(graph: Graph) -> ReportBranch | ReportBranchIssue | None:
     nodes = graph.nodes
     if len(nodes) != 4:
         return None
@@ -142,66 +150,108 @@ def report_branch(graph: Graph) -> ReportBranch | None:
     branches = [
         (name, node) for name, node in nodes.items() if isinstance(node, BranchNode)
     ]
-    if len(agents) != 1 or len(branches) != 1:
+    commands = {name for name, node in nodes.items() if isinstance(node, CommandNode)}
+    if len(agents) != 1 or len(branches) != 1 or len(commands) != 2:
         return None
     agent, producer = agents[0]
     owner, branch = branches[0]
     config = branch.config
+    if producer.depends_on is not MISSING:
+        return ReportBranchIssue(
+            owner, agent, ("depends_on",), "The report agent must have no predecessors."
+        )
     if (
-        producer.depends_on is not MISSING
-        or producer.inputs is MISSING
+        producer.inputs is MISSING
         or set(producer.inputs) != {"data"}
         or producer.inputs["data"].model_dump(mode="json", by_alias=True)
         != {"type": "StructuredOutput", "from": "$params"}
-        or branch.inputs is MISSING
-        or len(branch.inputs) != 1
-        or len(config.cases) != 1
+    ):
+        return ReportBranchIssue(
+            owner, agent, ("inputs",), "Bind the report agent's data input to $params."
+        )
+    if branch.inputs is MISSING or len(branch.inputs) != 1:
+        return ReportBranchIssue(
+            owner, owner, ("inputs",), "Bind one branch input to the agent summary."
+        )
+    if (
+        len(config.cases) != 1
         or len(config.cases[0].to) != 1
         or config.else_ is MISSING
         or len(config.else_) != 1
+        or {config.cases[0].to[0], config.else_[0]} != commands
     ):
-        return None
+        return ReportBranchIssue(
+            owner,
+            owner,
+            ("config",),
+            "Route one case and its alternative to distinct report commands.",
+        )
     case = config.cases[0]
     route = ReportBranch(
         agent, owner, next(iter(branch.inputs)), case.when, case.to[0], config.else_[0]
     )
-    if (
-        route.positive == route.negative
-        or branch.model_dump(
-            mode="json", by_alias=True, exclude={"description", "source"}
+    declaration = branch.model_dump(
+        mode="json", by_alias=True, exclude={"description", "source"}
+    )
+    expected = route.declaration()
+    if declaration["inputs"] != expected["inputs"]:
+        return ReportBranchIssue(
+            owner,
+            owner,
+            ("inputs",),
+            "Bind the branch input to the complete agent summary.",
         )
-        != route.declaration()
-    ):
-        return None
+    if declaration != expected:
+        return ReportBranchIssue(
+            owner, owner, (), "Use only the branch input, case and alternative."
+        )
+    reports = tuple(
+        feedback_node(agent, mode, owner)
+        for mode in (ReportMode.SELECT, ReportMode.REVIEW)
+    )
     for target in (route.positive, route.negative):
-        node = nodes.get(target)
-        if not isinstance(node, CommandNode):
-            return None
-        declared = node.model_dump(
+        declared = nodes[target].model_dump(
             mode="json", by_alias=True, exclude={"description", "source"}
         )
-        if not any(
-            declared == feedback_node(agent, mode, owner)
-            for mode in (ReportMode.SELECT, ReportMode.REVIEW)
-        ):
-            return None
+        if declared in reports:
+            continue
+        if not any(declared.get("inputs") == report["inputs"] for report in reports):
+            return ReportBranchIssue(
+                owner,
+                target,
+                ("inputs",),
+                "Bind the branch target's data to $params and matches or suggestions "
+                "to the complete agent summary.",
+            )
+        if declared.get("depends_on") != [owner]:
+            return ReportBranchIssue(
+                owner,
+                target,
+                ("depends_on",),
+                "Make the branch the target's only control dependency.",
+            )
+        return ReportBranchIssue(
+            owner,
+            target,
+            (),
+            "Use the installed feedback report command as the branch target.",
+        )
     schema = producer.config.output_schema
-    if schema is MISSING or schema.get("type") != "object":
-        return None
-    required, properties = schema.get("required"), schema.get("properties")
-    if (
-        not isinstance(required, list)
-        or "ids" not in required
-        or not isinstance(properties, dict)
-    ):
-        return None
-    ids = properties.get("ids")
-    if not isinstance(ids, dict) or ids.get("type") != "array":
-        return None
-    items = ids.get("items")
+    ids = None if schema is MISSING else _required_property(schema, "ids")
+    items = ids.get("items") if ids is not None and ids.get("type") == "array" else None
     if not isinstance(items, dict) or items.get("type") != "string":
-        return None
+        return ReportBranchIssue(
+            owner,
+            agent,
+            ("config", "output_schema"),
+            "Require an ids array of strings in the report agent's summary.",
+        )
     return route
+
+
+def report_branch(graph: Graph) -> ReportBranch | None:
+    checked = check_report_branch(graph)
+    return checked if isinstance(checked, ReportBranch) else None
 
 
 @dataclass(frozen=True, slots=True)

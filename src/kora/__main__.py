@@ -6,7 +6,6 @@ import signal
 import socket
 import stat
 import sys
-import tempfile
 import threading
 import uuid
 from collections.abc import Callable, Coroutine, Mapping, Sequence
@@ -14,7 +13,6 @@ from contextlib import ExitStack, redirect_stdout
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from types import FrameType, TracebackType
 from typing import TYPE_CHECKING, Annotated, TypeVar, cast
@@ -49,7 +47,7 @@ if TYPE_CHECKING:
 
     from kora.api.graph_deployment_worker import DeploymentPreparer
     from kora.cli.doctor import CheckResult, DoctorReport
-    from kora.cli.plugins import PluginListing
+    from kora.cli.plugins import PluginDiscovery, PluginListing
     from kora.db.connection import Database, DatabaseSettings
     from kora.ir.json import JsonObject
     from kora.runner.channels import BoundedChannel
@@ -300,6 +298,8 @@ class InstalledPluginDiscovery:
         return self._process
 
     async def discover(self) -> "PluginListing":
+        import tempfile
+
         from kora.cli.plugins import ListingError
         from kora.runner.filesystem import (
             DirectoryAnchor,
@@ -815,6 +815,8 @@ def serve_mcp(
 
 
 def installed_versions(expected: Mapping[str, str]) -> bool:
+    from importlib.metadata import PackageNotFoundError, version
+
     try:
         return all(version(name) == required for name, required in expected.items())
     except PackageNotFoundError:
@@ -1366,13 +1368,39 @@ def doctor(
     raise typer.Exit(report.exit_code)
 
 
+def build_plugins_app(invocation: "PluginDiscovery") -> typer.Typer:
+    app = typer.Typer(
+        help="Inspect installed providers.",
+        add_completion=False,
+        pretty_exceptions_enable=False,
+        rich_markup_mode=None,
+    )
+
+    @app.command("list", help="List installed provider metadata without construction.")
+    def list_plugins(
+        as_json: Annotated[bool, typer.Option("--json")] = False,
+        schema: Annotated[bool, typer.Option("--schema")] = False,
+    ) -> None:
+        from kora.cli.plugins import ListingError
+
+        try:
+            result = asyncio.run(invocation.discover())
+        except ListingError as error:
+            typer.echo(f"kora: provider discovery failed: {error.reason}", err=True)
+            raise typer.Exit(1) from None
+        typer.echo(result.render(as_json=as_json, schema=schema))
+        if result.failures:
+            raise typer.Exit(1)
+
+    return app
+
+
 def compose_application(
     environment: Mapping[str, str],
     diagnostics: ProcessDiagnostics,
     doctor_settings: DoctorSettings | None = None,
 ) -> typer.Typer:
     from kora.cli.admin import build_admin_app
-    from kora.cli.plugins import build_plugins_app
 
     app = build_app()
     app.add_typer(build_database_app(environment), name=DATABASE_GROUP)

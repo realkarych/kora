@@ -9,7 +9,8 @@ from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollec
 from kora.ir.diagnostics import Diagnostic
 from kora.ir.document import GraphDocument
 from kora.ir.feedback import (
-    report_branch,
+    ReportBranchIssue,
+    check_report_branch,
     report_join,
     valid_feedback_node,
     valid_feedback_topics,
@@ -167,9 +168,21 @@ class ConfigurationChecks:
                 self.refuse(message, path + ("config", field), node.source, name)
 
     def topology(self, graph: Graph) -> None:
-        route = report_branch(graph)
+        route = check_report_branch(graph)
         if route is not None:
             self.branch = route.owner
+            if isinstance(route, ReportBranchIssue):
+                self.refuse(
+                    route.message,
+                    ("graph", "nodes", route.node, *route.path),
+                    graph.nodes[route.node].source,
+                    route.node,
+                    hint=(
+                        "Use one agent, a branch on its summary "
+                        "and two terminal report commands."
+                    ),
+                )
+                return
             self.ordering_checked = len(graph.nodes)
             return
         if report_join(graph) is not None:

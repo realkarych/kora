@@ -96,12 +96,15 @@ class GraphDefaultRoute:
                 number=entries[0].version.number,
             )
             scope = GraphResourceScope(namespace_id, graph_id, target)
-            checked = await self.catalog.checked_details(reader, ns, scope, selected)
-            if isinstance(checked, ApiErrorCode):
-                if checked is ApiErrorCode.UNAVAILABLE:
+            async with self.catalog.services.preparer.reserve() as reservation:
+                if reservation is None:
                     return dependency_unavailable(
                         DependencyRetryContext.PROVEN_PRE_EFFECT, request_id=request_id
                     )
+                checked = await self.catalog.checked_details(
+                    reservation, reader, ns, scope, selected
+                )
+            if isinstance(checked, ApiErrorCode):
                 if checked is ApiErrorCode.INTERNAL:
                     return internal_error(request_id=request_id)
                 return definitive_error(checked, request_id=request_id)

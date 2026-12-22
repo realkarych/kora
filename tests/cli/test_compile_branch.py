@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -110,12 +111,53 @@ def test_direct_ir_cannot_bypass_the_branch_or_change_the_command(
 
     assert not checked.deployable
     assert checked.diagnostics.errors
+    assert all(
+        error.path != ("graph", "nodes", "decide", "kind")
+        for error in checked.diagnostics.errors
+    )
+    if "inputs" in path or "depends_on" in change:
+        field = "inputs" if "inputs" in path else "depends_on"
+        assert any(
+            error.code == "IR028" and error.path == ("graph", "nodes", path[0], field)
+            for error in checked.diagnostics.errors
+        )
+
+
+def test_missing_branch_consumer_input_identifies_the_command(tmp_path: Path) -> None:
+    path = tmp_path / "graph.py"
+    path.write_text(EXAMPLE.read_text().replace('"review"', '"review_set"'))
+    compiled = compile_graph(path)
+    assert isinstance(compiled, CompiledGraph)
+    raw = compiled.document
+    consumer = child(raw, "graph", "nodes", "review_set")
+    del child(consumer, "inputs")["suggestions"]
+    document = GraphDocument.model_validate_json(json.dumps(raw))
+
+    checked = check_deployment_document(document, PERSONAL, DEFAULT_POLICY)
+
+    assert not checked.deployable
+    assert all(
+        error.path != ("graph", "nodes", "decide", "kind")
+        for error in checked.diagnostics.errors
+    )
+    (issue,) = [
+        error
+        for error in checked.diagnostics.errors
+        if error.code == "IR028" and error.node == "review_set"
+    ]
+    assert issue.path == ("graph", "nodes", "review_set", "inputs")
+    assert issue.location is not None
+    assert issue.location.line == child(consumer, "source")["line"]
+    assert "suggestions" in issue.message
+    assert "summary" in issue.message
 
 
 def test_branch_requires_terminal_targets_and_a_final_branch(tmp_path: Path) -> None:
     incomplete = tmp_path / "incomplete.py"
     extended = tmp_path / "extended.py"
     inserted = tmp_path / "inserted.py"
+    human = tmp_path / "human.py"
+    inline = tmp_path / "inline.py"
     source = EXAMPLE.read_text()
     function_line = source[: source.index("def match_request")].count("\n") + 1
     prefix, branch = source.split("    branch(", 1)
@@ -123,10 +165,15 @@ def test_branch_requires_terminal_targets_and_a_final_branch(tmp_path: Path) -> 
     incomplete.write_text(prefix)
     extended.write_text(source + statement)
     inserted.write_text(prefix + statement + "    branch(" + branch)
+    human.write_text(
+        source.replace("review = node.command", "review = node.human_input")
+    )
+    inline.write_text(source.replace("then=link", 'then=node.human_input("review")'))
 
     missing = compile_graph(incomplete)
     extra = compile_graph(extended)
     before = compile_graph(inserted)
+    unsupported = [compile_graph(path) for path in (human, inline)]
 
     assert isinstance(missing, CompileFindings)
     (required,) = missing.diagnostics.errors
@@ -147,3 +194,14 @@ def test_branch_requires_terminal_targets_and_a_final_branch(tmp_path: Path) -> 
     assert unexpected.location is not None
     assert unexpected.location.line == len(prefix.splitlines()) + 1
     assert "before branch(...)" in unexpected.message
+    for path, result in zip((human, inline), unsupported, strict=True):
+        assert isinstance(result, CompileFindings)
+        (finding,) = result.diagnostics.errors
+        assert finding.code == "DSL016"
+        assert "node.human_input" in finding.message
+        assert "branch" in finding.message
+        assert finding.location is not None
+        assert (
+            finding.location.line
+            == path.read_text().split("node.human_input")[0].count("\n") + 1
+        )

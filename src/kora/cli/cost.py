@@ -111,8 +111,12 @@ def _summary(saved: SavedRunCost) -> str:
         f"  Tokens  {_tokens(tree.token_totals)}",
         *_details(tree.cost, "  "),
     ]
-    if not tree.nodes:
-        lines.append("No attempts recorded.")
+    if not attempts:
+        lines.insert(
+            0,
+            "No attempts recorded. If the run is still pending or running, "
+            "zero is an interim estimate.",
+        )
     for node in tree.nodes:
         node_price = _price(
             node.cost, unsettled=any(item.unsettled for item in node.attempts)

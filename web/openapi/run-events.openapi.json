@@ -565,7 +565,7 @@
           },
           "field_path": {
             "maxLength": 256,
-            "pattern": "^(?:params(?:\\.[A-Za-z_][A-Za-z0-9_]{0,63}|\\[[0-9]{1,6}\\])*|cursor|limit|follow|timezone)$",
+            "pattern": "^(?:params(?:\\.[A-Za-z_][A-Za-z0-9_]{0,63}|\\[[0-9]{1,6}\\])*|cursor|limit|follow|timezone|graph|target|status|since|until)$",
             "title": "Field Path",
             "type": "string"
           },
@@ -611,6 +611,8 @@
           "number_range",
           "invalid_cursor",
           "invalid_limit",
+          "invalid_timestamp",
+          "invalid_interval",
           "unsupported_option",
           "invalid_timezone"
         ],

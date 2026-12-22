@@ -316,6 +316,35 @@ def fields(
     return result
 
 
+def check_graph_statements(function: ast.FunctionDef, *, branching: bool) -> None:
+    for statement in function.body:
+        if not isinstance(statement, ast.Assign | ast.Expr):
+            raise SourceRefusal(
+                "Control flow and other Python statements are unsupported in graph "
+                "definitions. Use only DSL assignments and expressions.",
+                statement.lineno,
+            )
+        for call in ast.walk(statement):
+            if (
+                not isinstance(call, ast.Call)
+                or not isinstance(call.func, ast.Attribute)
+                or not is_name(call.func.value, "node")
+            ):
+                continue
+            operation = call.func.attr
+            if operation not in ("agent", "command", "human_input"):
+                raise SourceRefusal(
+                    "Unsupported node.* operation. Check the node method name.",
+                    call.lineno,
+                )
+            if branching and operation == "human_input":
+                raise SourceRefusal(
+                    "node.human_input(...) is unsupported in a branch. "
+                    "Use terminal report commands for both targets.",
+                    call.lineno,
+                )
+
+
 def assignment(
     statement: ast.stmt, reserved_names: frozenset[str]
 ) -> tuple[str, ast.Call]:
@@ -333,8 +362,7 @@ def assignment(
             "Assign the node.agent(...) call to a variable.", statement.lineno
         )
     raise SourceRefusal(
-        "Declare the agent and command with distinct local assignments.",
-        statement.lineno,
+        "Assign each node call to a distinct local name.", statement.lineno
     )
 
 
@@ -356,9 +384,7 @@ def node_call(
     constructor = value.func if require_inputs else value
     if is_node_call(constructor, kind):
         return constructor
-    raise SourceRefusal(
-        "Declare the agent and command with distinct local assignments.", line
-    )
+    raise SourceRefusal(f"Use node.{kind}(...) with one positional node ID.", line)
 
 
 def declares_output(output: ast.expr, name: str, type_name: str) -> bool:
@@ -1544,6 +1570,7 @@ def graph_syntax(source: str) -> GraphSyntax | ParameterGraph | CandidateGraph:
         raise SourceRefusal(
             "Use the graph decorator with explicit keyword arguments.", decorator.lineno
         )
+    check_graph_statements(function, branching=branching)
     if branching or len(function.body) in (1, 2, 3):
         return parameter_graph(
             function, decorator, reserved_names, models, branching=branching

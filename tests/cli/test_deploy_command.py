@@ -10,6 +10,7 @@ from typing import Literal
 
 import pytest
 
+from kora.__main__ import main
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
@@ -277,3 +278,35 @@ async def test_deploy_distinguishes_absent_and_empty_files(tmp_path: Path) -> No
     assert b"input is empty or not valid JSON" in invalid.stderr
     assert b"kora compile" in invalid.stderr
     assert str(tmp_path).encode() not in missing.stderr + invalid.stderr
+
+
+def test_deploy_syntax_errors_report_only_numeric_positions(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env = {"KORA_URL": "http://127.0.0.1:8000", "KORA_TOKEN": "token"}
+    cases = [
+        ("json", '{"private_key": "private_value",\n  ]}', 3),
+        ("yaml", "private_key: [private_value,\n  }", 3),
+        ("yaml", "private_key: private_value\nprivate_key: other", 1),
+        ("yaml", '{"private_key": "private_value",\n  "private_key": 1}', 3),
+        ("yml", '{"private_key": "private_value",\n    "private_key": 1}', 5),
+        ("yaml", '{"private_key": NaN}', None),
+    ]
+    for suffix, body, column in cases:
+        path = tmp_path / f"private_path.{suffix}"
+        path.write_text(body, encoding="utf-8")
+        args = ["deploy", str(path)]
+        position = "" if column is None else f" (line 2, column {column})"
+        problem = "not_json" if suffix == "json" else "not_yaml"
+
+        human = main(args, env)
+        plain = capsys.readouterr()
+        machine = main([*args, "--json"], env)
+        raw = capsys.readouterr()
+
+        assert human == machine == 2
+        assert plain.out == raw.out == ""
+        if column is not None:
+            assert position in plain.err
+        assert raw.err == f"kora: invalid graph document: {problem}{position}\n"
+        assert "private" not in plain.err + raw.err

@@ -1,9 +1,15 @@
 import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from kora.__main__ import main
 from kora.api.errors import definitive_error
+from kora.cli.output import safe_text
+from kora.cli.parameters import trigger_parameters
 from kora.models.errors import ApiErrorCode
 from tests.cli.process import kora
 from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
@@ -30,11 +36,9 @@ async def cli_outputs(
         reply(writer, body, status)
 
     async with peer(handle) as api:
-        env = {
-            "KORA_URL": api.url,
-            "KORA_NAMESPACE": "default",
-            "KORA_TOKEN": CREDENTIAL,
-        }
+        env = {"KORA_URL": api.url, "KORA_TOKEN": CREDENTIAL}
+        if "--namespace" not in command:
+            env["KORA_NAMESPACE"] = "default"
         human = await kora(command, env)
         machine = await kora([*command, "--json"], env)
     return human, machine
@@ -133,7 +137,17 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
             ApiErrorCode.APPROVAL_STALE,
             b"HTTP/1.1 409 Conflict",
             b"The preview is stale or the run is not cancellable. "
-            b"Preview the run again with kora cancel --preview.\n",
+            + f"Preview the run again with kora cancel {RUN} --preview.\n".encode(),
+        ),
+        (
+            ["cancel", RUN, "--namespace", "team", "--revision", "a" * 64],
+            ApiErrorCode.APPROVAL_STALE,
+            b"HTTP/1.1 409 Conflict",
+            (
+                "The preview is stale or the run is not cancellable. "
+                f"Preview the run again with kora cancel {RUN} --preview "
+                "--namespace team.\n"
+            ).encode(),
         ),
         (
             ["inbox"],
@@ -261,17 +275,24 @@ async def test_human_parameter_error_escapes_untrusted_text() -> None:
         "private": "payload marker",
     }
     body = json.dumps(record).encode()
+    version = "gv_" + "1" * 26
+    command = ["trigger", "report", "--namespace", "team", "--graph-version", version]
 
-    human, machine = await cli_outputs(
-        ["trigger", "report"], body, b"HTTP/1.1 422 Invalid"
-    )
+    human, machine = await cli_outputs(command, body, b"HTTP/1.1 422 Invalid")
+    escaped = safe_text("\ud800\udcff\udfff")
 
+    assert escaped == r"\ud800\udcff\udfff"
     assert human.stdout == machine.stderr == b""
     assert machine.stdout == body + b"\n"
     assert b"field_path: params.items" in human.stderr
     assert b"rule: type" in human.stderr
     assert rb"expected: array\u001b[31m\u202e" in human.stderr
     assert b"payload marker" not in human.stderr
+    assert (
+        "all required inputs with kora launchable-graphs report "
+        f"--namespace team --graph-version {version}"
+    ) in human.stderr.decode()
+    assert b"same --idempotency-key" in human.stderr
 
 
 @pytest.mark.asyncio
@@ -348,6 +369,31 @@ async def test_launch_suggestion_includes_required_inputs_and_version(
         "--param 'items=<JSON>' --param 'request=<JSON>'"
     ) in human.stdout.decode()
     assert b"Replace <JSON> inside the quotes" in human.stdout
+    assert rb"write apostrophes as \u0027" in human.stdout
+    assert b'--param "KEY=$(cat value.json)"' in human.stdout
+
+
+def test_zsh_preserves_apostrophes_in_trigger_parameters(tmp_path: Path) -> None:
+    shell = "/bin/zsh" if sys.platform == "darwin" else shutil.which("zsh") or "/bin/sh"
+    messages = ["J'ai", "'VIP'"]
+    (tmp_path / "value.json").write_text(json.dumps(messages), encoding="utf-8")
+    script = (
+        r"""printf '%s\n' --param 'inline=["J\u0027ai","\u0027VIP\u0027"]' """
+        '--param "file=$(cat value.json)"'
+    )
+
+    process = subprocess.run(
+        [shell, "-f", "-c", script],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
+    flags = process.stdout.decode().splitlines()
+    params = trigger_parameters(tuple(flags[1::2]))
+
+    assert flags[::2] == ["--param", "--param"]
+    assert params == {"inline": messages, "file": messages}
 
 
 @pytest.mark.asyncio
@@ -392,13 +438,23 @@ async def test_lineage_usage_names_direction_inline() -> None:
 async def test_unsettled_cost_distinguishes_unstarted_attempts_from_subtotals() -> None:
     document = cost_document(run_payload(), "created", unsettled=True)
     body = json.dumps(document, default=str).encode()
+    empty = json.dumps({**document, "nodes": []}, default=str).encode()
     cost = run_payload(models=[model_payload()], observed_at=NOW)
     running = cost_document(cost, "running", unsettled=True)
     running_body = json.dumps(running, default=str).encode()
+    cancelled = cost_document(run_payload(), "cancelled", unsettled=False)
+    cancelled["token_totals"] = document["token_totals"]
+    settled = json.dumps(cancelled, default=str).encode()
 
+    pending, ledger = await cli_outputs(["cost", RUN], empty)
     human, machine = await cli_outputs(["cost", RUN], body)
     subtotal, raw = await cli_outputs(["cost", RUN], running_body)
+    final, saved = await cli_outputs(["cost", RUN], settled)
 
+    assert pending.code == ledger.code == 0
+    assert pending.stdout.startswith(b"No attempts recorded.")
+    assert pending.stdout.index(b"interim") < pending.stdout.index(b"estimated USD 0")
+    assert json.loads(ledger.stdout) == json.loads(empty)
     assert human.code == machine.code == 0
     assert json.loads(machine.stdout) == json.loads(body)
     assert b"No attempts have started yet" in human.stdout
@@ -409,6 +465,10 @@ async def test_unsettled_cost_distinguishes_unstarted_attempts_from_subtotals() 
     assert subtotal.code == raw.code == 0
     assert json.loads(raw.stdout) == json.loads(running_body)
     assert subtotal.stdout.count(b"(in progress; unsettled)") == 3
+    assert final.code == saved.code == 0
+    assert json.loads(saved.stdout) == json.loads(settled)
+    assert b"estimated USD 0, complete coverage" in final.stdout
+    assert b"interim" not in final.stdout
 
 
 @pytest.mark.asyncio
@@ -457,6 +517,78 @@ def cost_document(
         "token_totals": totals,
         "nodes": [{"node_path": "classify", "cost": cost, "attempts": [attempt]}],
     }
+
+
+@pytest.mark.asyncio
+async def test_cancellation_guidance_distinguishes_finished_and_waiting_runs() -> None:
+    page: dict[str, object] = {
+        "run_id": RUN,
+        "run_status": "succeeded",
+        "cancellable": False,
+        "revision": "a" * 64,
+        "affected_nodes": 0,
+        "affected_attempts": 0,
+        "outstanding_attempts": 0,
+        "offset": 0,
+        "node_ids": [],
+        "attempt_ids": [],
+        "next_cursor": None,
+    }
+
+    command = ["cancel", RUN, "--namespace", "team"]
+    preview = [*command, "--preview"]
+    waiting = {**page, "run_status": "running"}
+    error = definitive_error(ApiErrorCode.APPROVAL_STALE, request_id="req_saved")
+    record = error.model_dump(mode="json")
+    record["error"]["message"] = "Preview the run again before cancelling."
+    refusal = json.dumps(record, indent=2).encode()
+    receipt = {"run_id": RUN, "status": "cancelled", "outstanding_attempts": 0}
+
+    async def apply(status: str, *flags: str) -> ProcessResult:
+        body = json.dumps({**page, "run_status": status}).encode()
+
+        async def handle(reader: Reader, writer: Writer) -> None:
+            request = await read_request(reader)
+            if request.startswith(b"GET "):
+                reply(writer, body)
+            elif status == "cancelled":
+                reply(writer, json.dumps(receipt).encode())
+            else:
+                reply(writer, refusal, b"HTTP/1.1 409 Conflict")
+
+        async with peer(handle) as api:
+            env = {"KORA_URL": api.url, "KORA_TOKEN": CREDENTIAL}
+            return await kora([*command, *flags], env)
+
+    human, machine = await cli_outputs(preview, json.dumps(page).encode())
+    paused, raw = await cli_outputs(preview, json.dumps(waiting).encode())
+    succeeded = await apply("succeeded")
+    failed = await apply("failed")
+    deferred = await apply("running")
+    rejected = await apply("failed", "--json")
+    replay = await apply("cancelled", "--json")
+
+    assert human.code == machine.code == 0
+    assert b"has finished and can no longer be cancelled" in human.stdout
+    assert b"preview" not in human.stdout.lower()
+    assert json.loads(machine.stdout) == page
+    assert paused.code == raw.code == 0
+    assert b"Wait" in paused.stdout
+    assert f"kora cancel {RUN} --preview --namespace team" in paused.stdout.decode()
+    assert json.loads(raw.stdout) == waiting
+    assert deferred.code == 1
+    assert deferred.stderr == b"kora: API006: " + paused.stdout.splitlines(True)[-1]
+    for result in (succeeded, failed):
+        assert result.code == 1
+        assert result.stdout == b""
+        assert result.stderr == (
+            b"kora: API006: This run has finished and can no longer be cancelled.\n"
+        )
+    assert rejected.code == 1
+    assert rejected.stdout == refusal + b"\n"
+    assert rejected.stderr == b""
+    assert replay.code == 0
+    assert json.loads(replay.stdout) == receipt
 
 
 @pytest.mark.asyncio
@@ -538,10 +670,17 @@ async def test_lineage_escapes_controls_in_every_edge_label() -> None:
         "observed_at": at,
     }
 
-    human, machine = await cli_outputs(
-        ["lineage", anchor, "--direction", "upstream"], json.dumps(page).encode()
-    )
+    command = ["lineage", anchor, "--direction", "upstream"]
+    empty = {**page, "items": []}
 
+    human, machine = await cli_outputs(command, json.dumps(page).encode())
+    hint, raw = await cli_outputs(command, json.dumps(empty).encode())
+
+    assert hint.code == raw.code == 0
+    assert b"No lineage edges." in hint.stdout
+    assert b"kora inputs <run_id>" in hint.stdout
+    assert b"kora artifacts <run_id>" in hint.stdout
+    assert json.loads(raw.stdout) == empty
     assert human.code == machine.code == 0
     assert human.stderr == machine.stderr == b""
     assert json.loads(machine.stdout) == page

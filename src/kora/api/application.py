@@ -713,7 +713,7 @@ def create_application(
             },
         )
 
-        launchable = LaunchableGraphsRoute(deployment)
+        launchable = LaunchableGraphsRoute(deployment, authenticator, clock)
         GraphDefaultRoute(launchable, clock, team is not None, authenticator).register(
             framework
         )

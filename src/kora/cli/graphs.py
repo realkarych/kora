@@ -10,7 +10,13 @@ from pydantic import ValidationError
 
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.filters import invalid_version
-from kora.cli.output import api_message, invalid_argument, safe_text
+from kora.cli.output import (
+    ApiHint,
+    api_message,
+    invalid_argument,
+    namespace_option,
+    safe_text,
+)
 from kora.cli.parameters import (
     NumericParameterError,
     ParameterSyntaxError,
@@ -115,7 +121,8 @@ def report(
     document: Callable[[Result], JsonObject],
     *,
     unknown_hint: str | None = None,
-    api_hints: Mapping[str, str] | None = None,
+    api_hints: Mapping[str, ApiHint] | None = None,
+    api_overrides: Mapping[str, str] | None = None,
 ) -> None:
     logger = diagnostics.logger(CLI_COMPONENT)
     try:
@@ -125,20 +132,27 @@ def report(
         raise typer.Exit(EXIT_CONFIGURATION) from None
     except GraphDocumentError as error:
         problem = error.problem.value
+        position = ""
+        if error.position is not None:
+            line, column = error.position
+            position = f" (line {line}, column {column})"
+        guidance = ""
         if not as_json:
             if error.missing:
                 problem = "file not found"
             elif error.problem is DocumentProblem.NOT_JSON:
-                problem = (
-                    "input is empty or not valid JSON. "
-                    "Check kora compile output and stderr."
-                )
-        _stderr(f"{DOCUMENT_PREFIX}: {problem}")
+                problem = "input is empty or not valid JSON"
+                guidance = ". Check kora compile output and stderr."
+            elif error.problem is DocumentProblem.NOT_YAML:
+                problem = "input is not valid YAML"
+        _stderr(f"{DOCUMENT_PREFIX}: {problem}{position}{guidance}")
         raise typer.Exit(EXIT_USAGE) from None
     except ApiError as error:
         logger.emit(finished, outcome="api_error", code=error.code)
         if as_json:
             typer.echo(error.content.decode("utf-8"))
+        elif api_overrides and error.code in api_overrides:
+            _stderr(f"kora: {error.code}: {api_overrides[error.code]}")
         else:
             _stderr(api_message(error, api_hints))
         raise typer.Exit(EXIT_FAILURE) from None
@@ -229,16 +243,20 @@ class TriggerOptions:
     parameters: tuple[str, ...] = ()
 
 
-def _trigger_summary(triggered: TriggeredRun) -> str:
+def _trigger_summary(triggered: TriggeredRun, namespace: str | None) -> str:
     response = triggered.response
     if isinstance(response, SkippedRun):
         return "skipped: an earlier run of the graph is still outstanding"
     action = "replayed" if triggered.replayed else "accepted"
     existing = ", existing run" if triggered.replayed else ""
+    run = f"{response.run_id}{namespace_option(namespace)}"
     return (
         f"{action} run {response.run_id} "
         f"(graph version {response.graph_version_id}{existing})\n"
-        f"Next: kora events {response.run_id}  |  kora result {response.run_id}"
+        "Check progress\n"
+        f"  kora events {run}\n"
+        "Read the result after the run succeeds\n"
+        f"  kora result {run}"
     )
 
 
@@ -277,13 +295,24 @@ def trigger_command(
         async with settings.client(diagnostics) as client:
             return await client.trigger(namespace, options.graph, request, key)
 
+    def validation_hint() -> str:
+        inspect = f"kora launchable-graphs {safe_text(options.graph)}"
+        inspect += namespace_option(options.namespace)
+        if options.graph_version is not None:
+            inspect += f" --graph-version {safe_text(options.graph_version)}"
+        return (
+            f"Check all required inputs with {inspect}. "
+            "Retry with the same --idempotency-key if supplied."
+        )
+
     report(
         diagnostics,
         TRIGGER_FINISHED,
         call,
         as_json,
-        _trigger_summary,
+        lambda triggered: _trigger_summary(triggered, options.namespace),
         lambda triggered: triggered.document,
+        api_hints={"API003": validation_hint},
         unknown_hint="Kora may already have accepted this start. "
         + (
             "If you retry, use the same key and arguments."

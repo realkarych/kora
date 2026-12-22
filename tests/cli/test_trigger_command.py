@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -38,6 +39,7 @@ async def test_cli_trigger(
     ir = skeleton_ir()
     child(ir, "graph")["params"] = {}
     graph = write_graph(tmp_path, "skeleton.ir.json", ir)
+    malformed_operand = os.fsdecode(bytes([255]))
 
     async with running_app(app) as origin:
         environment = {"KORA_URL": origin, "KORA_TOKEN": token}
@@ -68,6 +70,11 @@ async def test_cli_trigger(
             ["trigger", "skeleton", "--idempotency-key", "cli-start"],
             environment | {"KORA_NAMESPACE": NAMESPACE, "KORA_LOG_LEVEL": "DEBUG"},
         )
+        scoped = await kora(
+            ["trigger", "skeleton", "--namespace", NAMESPACE]
+            + ["--idempotency-key", "cli-start"],
+            environment,
+        )
         repeated = await kora(
             ["trigger", "skeleton", "--idempotency-key", "cli-start", "--json"],
             environment | {"KORA_NAMESPACE": NAMESPACE},
@@ -87,6 +94,16 @@ async def test_cli_trigger(
         unconfigured = await kora(["trigger", "skeleton"], environment)
         invalid = await kora(
             ["trigger", "skeleton", "--namespace", "Not-A-Namespace"], environment
+        )
+        bad_namespace = await kora(
+            ["trigger", "skeleton", "--namespace", malformed_operand], environment
+        )
+        bad_graph = await kora(
+            ["trigger", malformed_operand, "--namespace", NAMESPACE], environment
+        )
+        bad_graph_json = await kora(
+            ["trigger", malformed_operand, "--namespace", NAMESPACE, "--json"],
+            environment,
         )
         bad_version = await kora(
             ["trigger", "skeleton", "--namespace", NAMESPACE]
@@ -109,10 +126,18 @@ async def test_cli_trigger(
     accepted = AcceptedRun.model_validate_json(machine.stdout)
     assert (deployed.code, machine.code, human.code) == (0, 0, 0)
     assert repeated.stdout == machine.stdout
+    assert scoped.code == 0
+    assert scoped.stdout.decode().splitlines()[2::2] == [
+        f"  kora events {accepted.run_id} --namespace {NAMESPACE}",
+        f"  kora result {accepted.run_id} --namespace {NAMESPACE}",
+    ]
     assert human.stdout.decode().strip() == (
         f"replayed run {accepted.run_id} "
         f"(graph version {accepted.graph_version_id}, existing run)\n"
-        f"Next: kora events {accepted.run_id}  |  kora result {accepted.run_id}"
+        "Check progress\n"
+        f"  kora events {accepted.run_id}\n"
+        "Read the result after the run succeeds\n"
+        f"  kora result {accepted.run_id}"
     )
     records = {str(record["event"]): record for record in human.records()}
     assert records["cli.trigger.finished"]["outcome"] == "ok"
@@ -128,6 +153,18 @@ async def test_cli_trigger(
     assert b"KORA_NAMESPACE: missing" in unconfigured.stderr
     assert (invalid.code, invalid.stdout) == (78, b"")
     assert b"--namespace: invalid" in invalid.stderr
+    assert (bad_namespace.code, bad_namespace.stdout) == (78, b"")
+    assert (
+        bad_namespace.stderr
+        == b"kora: invalid client configuration: --namespace: invalid\n"
+    )
+    assert (bad_graph.code, bad_graph.stdout) == (1, b"")
+    assert (
+        bad_graph.stderr
+        == b"kora: CLT001: The API connection could not be established.\n"
+    )
+    assert (bad_graph_json.code, bad_graph_json.stderr) == (1, b"")
+    assert bad_graph_json.stdout == dotted.stdout
     assert (bad_version.code, bad_version.stdout) == (2, b"")
     for private in (token.encode(), b"cli-start"):
         assert private not in human.stderr + machine.stderr + changed.stderr

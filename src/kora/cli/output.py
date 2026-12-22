@@ -1,6 +1,6 @@
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import NoReturn
 
 import typer
@@ -8,7 +8,10 @@ import typer
 from kora.client import ApiError
 from kora.observability.policy import truncate
 
-UNSAFE = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]")
+ApiHint = str | Callable[[], str]
+UNSAFE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]"
+)
 
 
 def _escape(match: re.Match[str]) -> str:
@@ -24,7 +27,11 @@ def safe_text(text: str) -> str:
     return truncate(UNSAFE.sub(_escape, text[:1024]))
 
 
-def api_message(error: ApiError, hints: Mapping[str, str] | None) -> str:
+def namespace_option(namespace: str | None) -> str:
+    return "" if namespace is None else f" --namespace {safe_text(namespace)}"
+
+
+def api_message(error: ApiError, hints: Mapping[str, ApiHint] | None) -> str:
     record = error.body.get("error")
     if not isinstance(record, dict):
         return f"kora: {error.code}: {error}"
@@ -49,7 +56,8 @@ def api_message(error: ApiError, hints: Mapping[str, str] | None) -> str:
                     if isinstance(code, str) and isinstance(message, str):
                         lines.append(f"  {safe_text(code)}: {safe_text(message)}")
     if hints and hint_key in hints:
-        lines.append(hints[hint_key])
+        hint = hints[hint_key]
+        lines.append(hint if isinstance(hint, str) else hint())
     return "\n".join(lines)
 
 

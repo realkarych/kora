@@ -153,6 +153,10 @@ async def test_operating_tool_schemas_and_run_filter_errors() -> None:
     )
     instant = "2026-11-05T00:00:00Z"
     cases: list[tuple[JsonObject, str]] = [
+        (
+            {"mode": "events", "graph": "private", "run_id": "private"},
+            "does not accept list filters",
+        ),
         ({"mode": "events", "graph": None}, "does not accept list filters"),
         ({"run_id": "private"}, "does not accept run_id"),
         ({"mode": "private"}, "mode='events' or mode='list'"),
@@ -193,6 +197,14 @@ async def test_operating_tool_schemas_and_run_filter_errors() -> None:
         assert result["isError"] is True
         assert expected in str(result["content"])
         assert "private" not in str(result)
+    hint = cast("list[JsonObject]", results[0]["content"])[0]["text"]
+    assert isinstance(hint, str)
+    assert 'mode="events"' in hint
+    assert json.loads(hint.splitlines()[-1]) == {
+        "mode": "events",
+        "namespace": "default",
+        "run_id": "run_01J00000000000000000000000",
+    }
     tools = cast("list[JsonObject]", child(listed, "result")["tools"])
     for tool in tools:
         schema = child(tool, "inputSchema")
@@ -208,7 +220,7 @@ async def test_operating_tool_schemas_and_run_filter_errors() -> None:
         assert phrase in str(runs["description"])
     descriptions = {str(tool["name"]): str(tool["description"]) for tool in tools}
     assert "API003" in descriptions["kora_trigger"]
-    for phrase in ("API006", "stale", "cancellable=false", "Preview again"):
+    for phrase in ("API006", "cancellable=false", "Preview again for a stale revision"):
         assert phrase in descriptions["kora_cancel"]
     assert "paused=true" in descriptions["kora_schedule"]
     for name in ("kora_inbox", "kora_respond"):
@@ -217,6 +229,49 @@ async def test_operating_tool_schemas_and_run_filter_errors() -> None:
         assert "approve=true" in descriptions[name]
     assert "kora_runs" in descriptions["kora_result"]
     assert child(missing_id, "result")["isError"] is True
+
+
+@pytest.mark.asyncio
+async def test_cancel_preview_explains_terminal_status_and_keeps_the_page() -> None:
+    run_id = "run_" + "1" * 26
+    page: dict[str, object] = {
+        "run_id": run_id,
+        "run_status": "failed",
+        "cancellable": False,
+        "revision": "a" * 64,
+        "affected_nodes": 0,
+        "affected_attempts": 0,
+        "outstanding_attempts": 0,
+        "offset": 0,
+        "node_ids": [],
+        "attempt_ids": [],
+        "next_cursor": None,
+    }
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        await read_request(reader)
+        reply(writer, json.dumps(page).encode())
+
+    async with peer(handle) as api:
+        session = await start(
+            {"KORA_URL": api.url, "KORA_MCP_TOKEN": "token"}, "operating"
+        )
+        try:
+            response = await session.request(
+                "tools/call",
+                {
+                    "name": "kora_cancel",
+                    "arguments": {"namespace": "default", "run_id": run_id},
+                },
+            )
+        finally:
+            code, _ = await session.close()
+
+    result = child(response, "result")
+    assert code == 0
+    assert result["structuredContent"] == page
+    assert "can no longer be cancelled" in str(result["content"])
+    assert "preview" not in str(result["content"]).lower()
 
 
 @pytest.mark.asyncio

@@ -5,6 +5,8 @@ from contextlib import asynccontextmanager
 from types import TracebackType
 from typing import Self, TypeVar
 
+from anyio import CancelScope, move_on_after
+
 from kora.api.graph_deployment import (
     DeploymentPreparation,
     DeploymentRefusal,
@@ -21,6 +23,8 @@ from kora.ir.json import JsonObject
 from kora.protocols.time import Clock
 
 THREAD_NAME = "kora-deploy-preparation"
+MAX_READ_WAITERS = 4
+WRITE_RETRY_SECONDS = 0.05
 T = TypeVar("T")
 
 
@@ -49,23 +53,23 @@ class PreparationReservation:
         self,
         worker: PreparationThread,
         evaluator: Evaluator,
-        slot: asyncio.Semaphore,
+        release: Callable[[], None],
     ) -> None:
         self._worker = worker
         self._evaluator = evaluator
-        self._slot = slot
+        self._release = release
         self._running = 0
         self._closed = False
 
     def _settled(self) -> None:
         self._running -= 1
         if self._closed and self._running == 0:
-            self._slot.release()
+            self._release()
 
     def close(self) -> None:
         self._closed = True
         if self._running == 0:
-            self._slot.release()
+            self._release()
 
     async def run(self, work: Callable[[Evaluator], Coroutine[None, None, T]]) -> T:
         if self._closed:
@@ -97,12 +101,34 @@ class DeploymentPreparer:
         self._parameter_binding = parameter_binding
         self._owner = owner
         self._slot = asyncio.Semaphore(1)
+        self._read_turn = asyncio.Lock()
+        self._write_retry: asyncio.Event | None = None
+        self._read_waiters: set[CancelScope] = set()
         self._worker: PreparationThread | None = None
         self._evaluator: Evaluator | None = None
 
     @property
     def busy(self) -> bool:
         return self._slot.locked()
+
+    @property
+    def _has_readers(self) -> bool:
+        return self._read_turn.locked() or bool(self._read_waiters)
+
+    @property
+    def read_would_wait(self) -> bool:
+        return self.busy or self._has_readers
+
+    def write_busy(self) -> bool:
+        if not self.busy:
+            return False
+        if self._has_readers and self._write_retry is None:
+            self._write_retry = asyncio.Event()
+        return True
+
+    @property
+    def waiting_reads(self) -> int:
+        return len(self._read_waiters)
 
     async def _open(self) -> Evaluator:
         return Evaluator(self._clock.now, self._owner)
@@ -132,6 +158,8 @@ class DeploymentPreparer:
         evaluator, self._evaluator = self._evaluator, None
         if worker is None:
             return
+        for waiter in self._read_waiters:
+            waiter.cancel()
         try:
             async with self.hold():
                 if evaluator is not None:
@@ -146,16 +174,68 @@ class DeploymentPreparer:
         async with self._slot:
             yield
 
+    def _release_read(self) -> None:
+        self._slot.release()
+        self._read_turn.release()
+        if not self._has_readers:
+            self._write_retry = None
+
+    async def _take_read_turn(self) -> None:
+        await self._read_turn.acquire()
+        try:
+            await self._slot.acquire()
+            if (retry := self._write_retry) is not None:
+                self._slot.release()
+                with move_on_after(WRITE_RETRY_SECONDS):
+                    await retry.wait()
+                if self._write_retry is retry:
+                    self._write_retry = None
+                await self._slot.acquire()
+        except asyncio.CancelledError:
+            self._read_turn.release()
+            raise
+
+    async def _acquire_read(self, deadline: float) -> bool:
+        if self.waiting_reads >= MAX_READ_WAITERS:
+            return False
+        with CancelScope(deadline=deadline) as waiter:
+            self._read_waiters.add(waiter)
+            try:
+                await self._take_read_turn()
+            finally:
+                self._read_waiters.remove(waiter)
+                if not self._has_readers:
+                    self._write_retry = None
+        if waiter.cancelled_caught:
+            return False
+        if self._worker is None or asyncio.get_running_loop().time() >= deadline:
+            self._release_read()
+            return False
+        return True
+
     @asynccontextmanager
-    async def reserve(self) -> AsyncGenerator[PreparationReservation | None]:
+    async def reserve(
+        self, *, read_deadline: float | None = None
+    ) -> AsyncGenerator[PreparationReservation | None]:
         worker, evaluator = self._worker, self._evaluator
         if worker is None or evaluator is None:
+            if read_deadline is not None:
+                yield None
+                return
             raise RuntimeError("The deployment preparer is not open.")
-        if self._slot.locked():
+        if read_deadline is None:
+            if self.write_busy():
+                yield None
+                return
+            await self._slot.acquire()
+            if self._write_retry is not None:
+                self._write_retry.set()
+                self._write_retry = None
+        elif not await self._acquire_read(read_deadline):
             yield None
             return
-        await self._slot.acquire()
-        reservation = PreparationReservation(worker, evaluator, self._slot)
+        release = self._slot.release if read_deadline is None else self._release_read
+        reservation = PreparationReservation(worker, evaluator, release)
         try:
             yield reservation
         finally:

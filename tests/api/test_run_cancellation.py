@@ -147,7 +147,8 @@ async def test_pending_cancel_cli_mcp_preview_and_duplicate_apply(
     assert cli.code == retry.code == code == 0
     assert final.code == 0
     assert b"cancelled (not cancellable)" in final.stdout
-    assert b"Preview the run again with kora cancel --preview." in final.stdout
+    assert b"This run has finished and can no longer be cancelled." in final.stdout
+    assert b"--preview" not in final.stdout
     assert (
         page.json()
         == json.loads(cli.stdout)
