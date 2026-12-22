@@ -133,11 +133,12 @@ async def _branch_source(
         data = inputs.summary
     else:
         staged = next(
-            (item for item in inputs.staged if item.version_id == source.version_id),
+            (item for item in inputs.staged if item.producer == producer),
             None,
         )
         if (
             staged is None
+            or staged.version_id != source.version_id
             or staged.attempt_id != required_text(row.attempt_id)
             or staged.storage_ref != required_text(row.storage_ref)
             or staged.size != row.size

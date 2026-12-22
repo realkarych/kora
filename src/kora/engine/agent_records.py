@@ -45,7 +45,7 @@ from kora.engine.attempt_inputs import (
     read_attempt_inputs,
     split_attempt_inputs,
 )
-from kora.engine.dependency_rules import DependencyOutcome
+from kora.engine.dependency_rules import UNFINISHED, DependencyOutcome
 from kora.engine.dependency_settlement import read_dependencies
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_types import read_document
@@ -56,7 +56,7 @@ from kora.engine.graph_version_identity import (
     read_graph_version_identity,
 )
 from kora.engine.readiness import ReadinessNode, graph_readiness
-from kora.engine.report_inputs import SummarySource, report_digest
+from kora.engine.report_inputs import BranchValue, SummarySource, report_digest
 from kora.engine.run_input_reads import ReadRunInput
 from kora.engine.run_input_values import RunInputValueRejected, decode_run_input_value
 from kora.ir.agent_chain import AgentChain, agent_chain
@@ -79,7 +79,12 @@ from kora.ir.json import (
     JsonValue,
     parse_value,
 )
-from kora.ir.personal_dag import MAX_NODES, dag_issue, general_graph
+from kora.ir.personal_dag import (
+    MAX_NODES,
+    dag_issue,
+    general_graph,
+    legacy_parameter,
+)
 from kora.ir.structured_json import MAX_JSON_BYTES
 from kora.ir.structured_output import same_descriptor
 from kora.ir.topology import AgentNode, CommandNode, Graph
@@ -112,6 +117,23 @@ class AgentArtifact:
     payload: bytes | None = None
     version_id: str | None = None
     draft_source: SummarySource | None = None
+
+    def branch_value(self, producer: str, data: bytes) -> BranchValue:
+        return BranchValue(
+            producer,
+            required_text(self.version_id),
+            self.attempt_id,
+            self.storage_ref,
+            self.size,
+            self.payload_digest,
+            data,
+        )
+
+
+class BranchSourcesPublished(Exception):
+    def __init__(self, sources: dict[str, AgentArtifact]) -> None:
+        super().__init__("branch inputs were published after staging")
+        self.sources = sources
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -1055,6 +1077,26 @@ async def publish_agent_records(
                 or not same_descriptor(bound.params, lineage_source.params)
             ):
                 raise AgentRecordsRefused()
+            for staged in bound.branch_values:
+                previous = snapshot.records.get(staged.producer)
+                if (
+                    previous is None
+                    or previous.artifacts[0].branch_value(
+                        staged.producer, staged.payload
+                    )
+                    != staged
+                ):
+                    raise AgentRecordsRefused()
+            published = (
+                bound.branch_pending & snapshot.branch_sources & snapshot.records.keys()
+            )
+            if published:
+                raise BranchSourcesPublished(
+                    {
+                        name: snapshot.records[name].artifacts[0]
+                        for name in sorted(published)
+                    }
+                )
             if publication.kind == "command":
                 _verify_report_source(
                     target, lineage_source, _digest(validation["script_revision"])
@@ -1170,6 +1212,7 @@ class DagPlan:
     graph: Graph
     version: CheckedGraphVersionIdentity
     nodes: tuple[ReadinessNode, ...]
+    legacy_parameter: str | None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -1181,26 +1224,13 @@ class DagRecords:
     branch_sources: frozenset[str]
 
 
-def _legacy_parameter(graph: Graph) -> str | None:
-    if len(graph.nodes) != 1:
-        return None
-    node = next(iter(graph.nodes.values()))
-    if (
-        not isinstance(node, AgentNode)
-        or "summary" not in node.outputs
-        or node.inputs is MISSING
-        or len(node.inputs) != 1
-    ):
-        return None
-    name, ref = next(iter(node.inputs.items()))
-    return name if ref.from_ == "$params" and ref.path is MISSING else None
-
-
 async def _dag_plan(
     connection: AsyncConnection,
     namespace_id: str,
     target: RowMapping,
     rules: AgentRecordRules,
+    *,
+    replay: bool = False,
 ) -> DagPlan | None:
     if rules.team_namespace is not None:
         return None
@@ -1208,14 +1238,26 @@ async def _dag_plan(
     graph = read_document(
         version.canonical_ir, TextBudget(rules.limits.max_encoded_bytes)
     ).graph
-    if not general_graph(graph) or agent_chain(graph) is not None:
+    parameter = legacy_parameter(graph)
+    if parameter is not None:
+        agent = next(
+            node for node in graph.nodes.values() if isinstance(node, AgentNode)
+        )
+        if len(graph.nodes) == 2:
+            if not replay:
+                return None
+        elif parameter == "data" and agent.trigger_rule is MISSING:
+            return None
+        elif not replay and dag_issue(graph) is not None:
+            return None
+    elif not general_graph(graph) or agent_chain(graph) is not None:
         return None
-    if dag_issue(graph) is not None:
+    elif dag_issue(graph) is not None:
         raise AgentRecordsRefused()
     pin = version.pin
     scope = GraphResourceScope(namespace_id, pin.graph_id, pin.version_id)
     readiness = graph_readiness(scope, pin, graph)
-    return DagPlan(graph, version, readiness.nodes)
+    return DagPlan(graph, version, readiness.nodes, parameter)
 
 
 async def read_dag(
@@ -1256,7 +1298,9 @@ async def read_dag(
             != descriptor
         ):
             raise AgentRecordsRefused()
-    plan = await _dag_plan(connection, namespace_id, target, rules)
+    plan = await _dag_plan(
+        connection, namespace_id, target, rules, replay=claim is None
+    )
     if plan is None:
         return None
     return await _dag_records(
@@ -1334,6 +1378,7 @@ async def _dag_records(
     sources: dict[str, SummarySource] = {}
     records: dict[str, SavedAgentRecords] = {}
     consumed: set[str] = set()
+    parameter = plan.legacy_parameter
     edges: set[tuple[str, str, str, str]] = set()
     for item in plan.nodes:
         name = item.path
@@ -1391,9 +1436,13 @@ async def _dag_records(
         inputs = read_attempt_inputs(
             payload(target, "input_bindings", _BINDING_BYTES), declared
         )
+        consumed_versions = payload(target, "consumed_versions", _BINDING_BYTES)
+        legacy_report = (
+            item.kind == "command" and parameter is not None and consumed_versions == {}
+        )
         if {entry.name: entry.artifact_version_id for entry in inputs.entries} != {
             key: versions.get(key) for key in declared
-        } or payload(target, "consumed_versions", _BINDING_BYTES) != versions:
+        } or consumed_versions != ({} if legacy_report else versions):
             raise AgentRecordsRefused()
         config = plan.graph.nodes[name].config.model_dump(mode="json", by_alias=True)
         source = SummarySource(
@@ -1402,7 +1451,7 @@ async def _dag_records(
             name,
             tuple(refs),
             parameters.value,
-            inputs.claim_map() | param_bindings,
+            None if legacy_report else inputs.claim_map() | param_bindings,
             config,
         )
         sources[name] = source
@@ -1412,12 +1461,14 @@ async def _dag_records(
         if pair is None:
             raise AgentRecordsRefused()
         if item.kind == "command":
+            if not legacy_report:
+                parameter = None
             _verify_report_source(
                 target,
                 source,
                 _digest(pair[0][0].validation_result.get("script_revision")),
             )
-        for artifact in pair[0]:
+        for artifact in pair[0][:1] if legacy_report else pair[0]:
             for ref in refs:
                 edges.add(
                     (
@@ -1481,12 +1532,13 @@ async def _dag_records(
         for item in plan.nodes
         if item.kind == "branch" and status[item.path] == "pending"
         for entry in item.inputs
-        if entry.producer in records
+        if entry.producer != active
+        and status[entry.producer] in ("succeeded", *UNFINISHED)
     )
     return DagRecords(
         sources,
         records,
         tuple(sorted(records.keys() - consumed)),
-        _legacy_parameter(plan.graph),
+        parameter,
         branch_sources,
     )

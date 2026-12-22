@@ -16,15 +16,19 @@ from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.client import KoraClient
 from kora.conformance.capture import MAX_CAPTURE_BYTES, Capture, captured
 from kora.db.connection import Database
-from kora.db.tables import node_instance, run
-from kora.db.transactions import writer_transaction
+from kora.db.tables import artifact_version, node_instance, run
+from kora.db.transactions import (
+    WriterTransaction,
+    WriterTransactionError,
+    writer_transaction,
+)
 from kora.dsl import CompiledGraph, CompileFindings, compile_graph
 from kora.engine.agent_records import AgentArtifact
-from kora.engine.report_inputs import SummarySource
+from kora.engine.report_inputs import BranchValue, SummarySource
 from kora.ir.agent_secrets import UNENFORCED
 from kora.ir.deployment_checks import DeploymentSelection, check_deployment_document
 from kora.ir.document import GraphDocument
-from kora.ir.json import JsonObject, JsonValue
+from kora.ir.json import JsonObject, JsonValue, parse_json_object
 from kora.ir.personal_dag import builtin_config
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.first_agent import (
@@ -218,6 +222,7 @@ async def running_scenario(
     *,
     records: type[AgentRecords] = AgentRecords,
     storage: type[AgentArtifacts] = AgentArtifacts,
+    slots: int = 1,
 ) -> AsyncGenerator[Scenario, None]:
     clock = SystemClock()
     settings, exists = prepare_directory(storage_dir)
@@ -234,7 +239,7 @@ async def running_scenario(
         return json.dumps(answers[name]), None
 
     service = recorded_service(
-        storage_dir, database, clock, api_capture, reply, [], delivered
+        storage_dir, database, clock, api_capture, reply, [], delivered, slots=slots
     )
     service.records = records(
         database, storage(service.root / "artifacts"), clock, service.identifiers
@@ -1421,6 +1426,7 @@ async def test_reopen_legacy_single_parameter_requests(
     params: JsonObject = {"text": "ticket"}
     answer: JsonObject = {"text": "accepted"}
     requests: list[str] = []
+    prompts: list[JsonObject] = []
     async with running_scenario(
         storage_dir, api_capture, preparer, records=LegacyRecords
     ) as active:
@@ -1449,7 +1455,7 @@ async def test_reopen_legacy_single_parameter_requests(
             async with asyncio.timeout(90):
                 await active.delivered.get()
             requests.append(accepted.run_id)
-            assert active.prompts["triage"] == params
+            prompts.append(active.prompts["triage"])
     clock = SystemClock()
     settings, exists = prepare_directory(storage_dir)
     await prepare_database(settings, exists, clock)
@@ -1476,8 +1482,10 @@ async def test_reopen_legacy_single_parameter_requests(
                     .values(consumed_versions={"tickets": "unexpected"})
                 )
 
-            assert results == [answer, answer]
             await no_result(client, requests[0], 503)
+
+            assert prompts == [params, params]
+            assert results == [answer, answer]
     finally:
         await database.close_sqlite_serving()
 
@@ -1495,8 +1503,17 @@ def test_feedback_report_does_not_hide_trailing_statements(tmp_path: Path) -> No
     first = agent.replace("absent.summary", "classify.summary")
     second = agent.replace("extra", "verify").replace("absent.summary", "extra.summary")
     path.write_text(source + first + second)
+    invalid = [
+        (review + agent, "two-step Inbox", 1),
+        (agent, "Unknown producer", 1),
+        ('    n = node.agent("n")\n' * 31, "at most 32", 31),
+    ]
+    paths = [tmp_path / f"invalid{index}.py" for index in range(len(invalid))]
+    for example, (suffix, _, _) in zip(paths, invalid, strict=True):
+        example.write_text(source + suffix)
 
     complete = compile_graph(path)
+    findings = [compile_graph(example) for example in paths]
 
     assert isinstance(complete, CompiledGraph)
     assert child(complete.document, "graph", "nodes").keys() == {
@@ -1505,16 +1522,7 @@ def test_feedback_report_does_not_hide_trailing_statements(tmp_path: Path) -> No
         "extra",
         "verify",
     }
-
-    for suffix, expected, offset in (
-        (review + agent, "two-step Inbox", 1),
-        (agent, "Unknown producer", 1),
-        ('    n = node.agent("n")\n' * 31, "at most 32", 31),
-    ):
-        path.write_text(source + suffix)
-
-        compiled = compile_graph(path)
-
+    for compiled, (_, expected, offset) in zip(findings, invalid, strict=True):
         assert isinstance(compiled, CompileFindings)
         finding = compiled.diagnostics.errors[0]
         assert expected in finding.message
@@ -1585,7 +1593,7 @@ def test_rejects_impossible_branch_dependencies_and_empty_routes(
 
 
 def test_operation_type_checks_apply_to_source_and_direct_ir(tmp_path: Path) -> None:
-    path = tmp_path / "graph.py"
+    personal = DeploymentSelection("codex", UNENFORCED, personal=True)
     prefix = (
         HEADER
         + """
@@ -1598,7 +1606,33 @@ def test_operation_type_checks_apply_to_source_and_direct_ir(tmp_path: Path) -> 
     array = 'select(rows.summary, "items")'
     rows = '{"a":' + array + ', "b":' + array + "}"
     scores = '{"a":score.summary,"b":score.summary}'
+    prefix_array = (
+        '{"type":"object","properties":{"values":{"type":"array",'
+        '"prefixItems":[{"type":"string"}],"items":{"type":"integer"}}}}'
+    )
+    closed = prefix_array.replace('{"type":"integer"}', "False")
     cases: list[tuple[str, str, str, JsonObject, JsonObject]] = [
+        (
+            "project",
+            rows,
+            prefix_array,
+            {"values": {"literal": ["good", 3]}},
+            {"values": {"literal": [33, 3]}},
+        ),
+        (
+            "project",
+            rows,
+            prefix_array,
+            {"values": {"literal": ["good", 3]}},
+            {"values": {"literal": ["good", "bad"]}},
+        ),
+        (
+            "project",
+            rows,
+            closed,
+            {"values": {"literal": ["good"]}},
+            {"values": {"literal": ["good", 3]}},
+        ),
         (
             "project",
             rows,
@@ -1623,7 +1657,9 @@ def test_operation_type_checks_apply_to_source_and_direct_ir(tmp_path: Path) -> 
         cases.append(
             ("merge", rows, '{"type":"object"}', {"mode": "concat"}, {key: "missing"})
         )
-    for op, bindings, output, valid, changes in cases:
+    examples: list[tuple[Path, GraphDocument, int]] = []
+    for index, (op, bindings, output, valid, changes) in enumerate(cases):
+        path = tmp_path / f"graph{index}.py"
         declaration = (
             prefix.rstrip()
             + "\n"
@@ -1641,18 +1677,303 @@ def test_operation_type_checks_apply_to_source_and_direct_ir(tmp_path: Path) -> 
         child(raw, "graph", "nodes", "result")["config"] = builtin_config(
             op, ["a", "b"], invalid
         )
-        document = GraphDocument.model_validate(raw)
-        personal = DeploymentSelection("codex", UNENFORCED, personal=True)
+        examples.append(
+            (path, GraphDocument.model_validate(raw), len(declaration.splitlines()) + 1)
+        )
 
-        compiled = compile_graph(path)
-        checked = check_deployment_document(document, personal, DEFAULT_POLICY)
+    results = [
+        (
+            compile_graph(path),
+            check_deployment_document(document, personal, DEFAULT_POLICY),
+            line,
+        )
+        for path, document, line in examples
+    ]
 
+    for compiled, checked, line in results:
         assert isinstance(compiled, CompileFindings)
         finding = compiled.diagnostics.errors[0]
         assert finding.code == "IR028"
         assert finding.location is not None
-        assert finding.location.line == len(declaration.splitlines()) + 1
+        assert finding.location.line == line
         assert not checked.deployable
         assert any(
             error.message == finding.message for error in checked.diagnostics.errors
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("early", "late"), [("a", "b"), ("b", "a")])
+@pytest.mark.parametrize("count", [1, 16])
+async def test_two_slot_branch_consumes_sibling_published_after_staging(
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+    early: str,
+    late: str,
+    count: int,
+) -> None:
+    aliases = ", ".join(
+        f'"{name}{index}": {name}.output'
+        for name in ("a", "b")
+        for index in range(count)
+    )
+    body = """
+    a = node.transform(
+        "a", op="project", inputs={"p":"$params"},
+        spec={"text":"p.a"}, output_schema=Note,
+    )
+    b = node.transform(
+        "b", op="project", inputs={"p":"$params"},
+        spec={"text":"p.b"}, output_schema=Note,
+    )
+    branch(
+        "route", inputs={ALIASES},
+        when="inputs.a0.text == 'left' && inputs.b15.text == 'right'",
+        then=link, otherwise=review,
+    )
+    link = node.transform(
+        "link", op="project", inputs={"s":b.output},
+        spec={"text":{"literal":"ok"}}, output_schema=Note,
+    )
+    review = node.transform(
+        "review", op="project", inputs={"s":b.output},
+        spec={"text":{"literal":"review"}}, output_schema=Note,
+    )
+    """.replace("ALIASES", aliases).replace("inputs.b15", f"inputs.b{count - 1}")
+    ready = asyncio.Barrier(2)
+    committed = asyncio.Event()
+    prepared: set[str] = set()
+    staged: dict[str, tuple[BranchValue, ...]] = {}
+    transactions: list[WriterTransaction] = []
+    publications: list[str] = []
+    commits: list[str] = []
+    loaded: list[str] = []
+
+    class SimultaneousRecords(AgentRecords):
+        async def prepare_report(self, claim: WorkerClaim) -> ReportRequest:
+            request = await super().prepare_report(claim)
+            name = claim.node_path
+            if name in (early, late) and name in prepared:
+                staged[name] = request.source.branch_values
+                await ready.wait()
+                if name == late:
+                    await committed.wait()
+            prepared.add(name)
+            return request
+
+        async def stage_branch_value(
+            self, namespace: str, producer: str, artifact: AgentArtifact
+        ) -> BranchValue:
+            with pytest.raises(WriterTransactionError):
+                transactions[-1].require_active()
+            loaded.append(producer)
+            return await super().stage_branch_value(namespace, producer, artifact)
+
+        async def publish(
+            self,
+            connection: AsyncConnection,
+            claim: WorkerClaim,
+            artifacts: tuple[AgentArtifact, AgentArtifact],
+            *,
+            source_binding_digest: str,
+        ) -> None:
+            name = claim.node_path
+            transaction = writer_transaction(connection)
+            transactions.append(transaction)
+            publications.append(name)
+            transaction.before_commit(lambda: commits.append(name))
+            if name == early:
+                transaction.before_commit(committed.set)
+            await super().publish(
+                connection,
+                claim,
+                artifacts,
+                source_binding_digest=source_binding_digest,
+            )
+
+    async with running_scenario(
+        storage_dir, api_capture, preparer, records=SimultaneousRecords, slots=2
+    ) as active:
+        output = await active.execute(body, {"a": "left", "b": "right"}, {})
+        async with active.database.read_transaction() as reader:
+            stored_versions = await reader.scalar(
+                select(node_instance.c.consumed_versions).where(
+                    node_instance.c.run_id == active.run_id[4:],
+                    node_instance.c.node_path == "route",
+                )
+            )
+
+            outputs = {
+                row.node_path: row.id
+                for row in await reader.execute(
+                    select(node_instance.c.node_path, artifact_version.c.id)
+                    .join(
+                        artifact_version,
+                        artifact_version.c.node_instance_id == node_instance.c.id,
+                    )
+                    .where(
+                        node_instance.c.run_id == active.run_id[4:],
+                        artifact_version.c.output_name == "output",
+                    )
+                )
+            }
+        versions = parse_json_object(stored_versions)
+
+    assert staged == {"a": (), "b": ()}
+    assert publications == [early, late, late, "link"]
+    assert commits == [early, late, "link"]
+    assert loaded == [early]
+    assert output == {"text": "ok"}
+    assert active.states["route"] == "succeeded"
+    assert active.states["review"] == "skipped"
+    assert versions == {
+        f"{name}{index}": outputs[name] for name in ("a", "b") for index in range(count)
+    }
+
+
+@pytest.mark.asyncio
+async def test_reopen_original_feedback_and_weekly_report_trigger_rules(
+    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
+) -> None:
+    examples = Path(__file__).resolve().parents[2] / "examples"
+    requests: list[str] = []
+    observed: list[JsonObject] = []
+    params: JsonObject = {
+        "messages": [{"id": "M1", "customer_id": "C1", "text": "Late parcel"}]
+    }
+    answer: JsonObject = {"groups": [{"topic": "delivery", "message_ids": ["M1"]}]}
+    weekly: JsonObject = {
+        "topics": [{"topic": "delivery", "customers": 1, "message_ids": ["M1"]}]
+    }
+    tickets: JsonObject = {f"M{index}": "billing" for index in range(1, 5)}
+    cases = (
+        ("weekly-report", "one_success", params, answer),
+        ("weekly-report", "none_failed_min_one_success", params, answer),
+        ("feedback", "all_done", tickets, tickets),
+        ("feedback", "none_failed", tickets, tickets),
+    )
+    async with running_scenario(storage_dir, api_capture, preparer) as active:
+        for example, rule, inputs, response in cases:
+            compiled = compile_graph(examples / example / "graph.py")
+            assert isinstance(compiled, CompiledGraph)
+            raw = compiled.document
+            node = child(raw, "graph", "nodes", "triage")
+            node["trigger_rule"] = rule
+            prompt = str(child(node, "config")["prompt"]).splitlines()[0]
+            active.answers[prompt] = response
+            graph = example.replace("-", "_")
+            deploy = DeployRequest(graph=graph, ir=OpaqueObject(raw), resources=())
+            version = (await active.client.deploy("default", deploy)).response
+            request = TriggerRequest(
+                params=OpaqueObject(inputs), graph_version=version.graph_version_id
+            )
+            accepted = (
+                await active.client.trigger(
+                    "default", graph, request, f"original-{rule}"
+                )
+            ).response
+            assert isinstance(accepted, AcceptedRun)
+            async with asyncio.timeout(90):
+                for _ in child(raw, "graph", "nodes"):
+                    await active.delivered.get()
+            requests.append(accepted.run_id)
+            observed.append(active.prompts[prompt])
+    clock = SystemClock()
+    settings, exists = prepare_directory(storage_dir)
+    await prepare_database(settings, exists, clock)
+    database = Database(settings, observe_sqlite_serving=True)
+    service = PersonalService(
+        database, storage_dir / "unused", clock, api_capture.diagnostics
+    )
+    app = service.application(preparer)
+
+    try:
+        async with (
+            lifespan(app),
+            KoraClient("http://127.0.0.1", active.credential, asgi_app=app) as client,
+        ):
+            await service.recover()
+            results = [
+                (await client.get_run_result("default", run_id)).response.output
+                for run_id in requests
+            ]
+
+            async with database.transaction() as writer:
+                summary = await writer.scalar(
+                    select(artifact_version.c.id).where(
+                        artifact_version.c.run_id == requests[0][4:],
+                        artifact_version.c.output_name == "summary",
+                    )
+                )
+                await writer.execute(
+                    update(node_instance)
+                    .where(
+                        node_instance.c.run_id == requests[0][4:],
+                        node_instance.c.node_path == "rank",
+                    )
+                    .values(consumed_versions={"groups": summary})
+                )
+            await no_result(client, requests[0], 503)
+
+            assert observed == [params, params, tickets, tickets]
+            assert results == [weekly, weekly, tickets, tickets]
+    finally:
+        await database.close_sqlite_serving()
+
+
+def test_legacy_trigger_admission_stays_separate_from_personal_dags() -> None:
+    examples = Path(__file__).resolve().parents[2] / "examples"
+    personal = DeploymentSelection("codex", UNENFORCED, personal=True)
+    team = DeploymentSelection("codex", UNENFORCED, team_agent=True)
+    rules = (
+        "all_success",
+        "all_done",
+        "none_failed",
+        "one_success",
+        "none_failed_min_one_success",
+        "all_skipped",
+        "one_failed",
+    )
+    documents: dict[tuple[str, str], GraphDocument] = {}
+    for example in ("feedback", "weekly-report"):
+        compiled = compile_graph(examples / example / "graph.py")
+        assert isinstance(compiled, CompiledGraph)
+        for rule in rules:
+            raw = compiled.document
+            child(raw, "graph", "nodes", "triage")["trigger_rule"] = rule
+            documents[example, rule] = GraphDocument.model_validate(raw)
+
+    local = {
+        key: check_deployment_document(document, personal, DEFAULT_POLICY).deployable
+        for key, document in documents.items()
+    }
+    shared = {
+        key: check_deployment_document(document, team, DEFAULT_POLICY).deployable
+        for key, document in documents.items()
+    }
+
+    assert local == dict.fromkeys(documents, True)
+    assert shared == {key: key[0] == "feedback" for key in documents}
+
+
+@pytest.mark.asyncio
+async def test_literal_projection_respects_tuple_prefix_and_tail(
+    scenario: Scenario,
+) -> None:
+    body = """
+    pair = node.transform(
+        "pair", op="project", inputs={"source":"$params"},
+        spec={"values":{"literal":["good", 3]}},
+        output_schema={
+            "type":"object","required":["values"],"additionalProperties":False,
+            "properties":{"values":{
+                "type":"array","prefixItems":[{"type":"string"}],"items":{"type":"integer"}
+            }}
+        },
+    )
+    """
+
+    result = await scenario.execute(body, {}, {})
+
+    assert result == {"values": ["good", 3]}

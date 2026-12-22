@@ -10,6 +10,7 @@ from kora.protocols.first_agent import SummaryReference
 
 @dataclass(frozen=True, slots=True, repr=False)
 class BranchValue:
+    producer: str
     version_id: str
     attempt_id: str
     storage_ref: str
@@ -28,6 +29,7 @@ class SummarySource:
     bound: JsonObject | None = None
     config: JsonObject | None = None
     branch_values: tuple[BranchValue, ...] = field(default=(), compare=False)
+    branch_pending: frozenset[str] = field(default=frozenset(), compare=False)
 
     def resolve(self, summaries: dict[str, JsonObject]) -> JsonObject:
         if self.bound is None:

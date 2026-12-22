@@ -40,6 +40,22 @@ def literal_agent_config(node: AgentNode, *, named: bool = False) -> bool:
     )
 
 
+def literal_parameter(node: AgentNode) -> str | None:
+    if node.inputs is MISSING or len(node.inputs) != 1:
+        return None
+    name, ref = next(iter(node.inputs.items()))
+    if (
+        ref.from_ == "$params"
+        and ref.type == "StructuredOutput"
+        and ref.path is MISSING
+        and ref.output is MISSING
+        and ref.optional is not True
+        and literal_agent_config(node)
+    ):
+        return name
+    return None
+
+
 def agent_inputs(producer: str | None) -> JsonObject:
     inputs: JsonObject = {"data": {"type": "StructuredOutput", "from": "$params"}}
     if producer is not None:

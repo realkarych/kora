@@ -3,7 +3,7 @@ from graphlib import TopologicalSorter
 
 from pydantic import MISSING
 
-from kora.ir.agent_chain import literal_agent_config
+from kora.ir.agent_chain import literal_agent_config, literal_parameter
 from kora.ir.declarations import InputRef
 from kora.ir.feedback import (
     FEEDBACK_COMMAND,
@@ -63,6 +63,21 @@ def builtin_operation(config: JsonObject) -> tuple[str, list[str], JsonObject]:
     return op, ports, spec
 
 
+def legacy_parameter(graph: Graph) -> str | None:
+    if len(graph.nodes) not in (1, 2):
+        return None
+    for name, node in graph.nodes.items():
+        if isinstance(node, AgentNode):
+            key = literal_parameter(node)
+            if len(graph.nodes) == 1:
+                return key
+            if key == "data" and any(
+                valid_feedback_node(other, name) for other in graph.nodes.values()
+            ):
+                return key
+    return None
+
+
 def general_graph(graph: Graph) -> bool:
     nodes = tuple(graph.nodes.values())
     commands = [node for node in nodes if isinstance(node, CommandNode)]
@@ -77,19 +92,7 @@ def general_graph(graph: Graph) -> bool:
             return False
         if report_join(graph) is not None or report_branch(graph) is not None:
             return False
-        return not (
-            len(nodes) == 2
-            and any(
-                isinstance(agent, AgentNode)
-                and agent.trigger_rule in (MISSING, "all_success")
-                and agent.inputs is not MISSING
-                and set(agent.inputs) == {"data"}
-                and agent.inputs["data"].from_ == "$params"
-                and agent.inputs["data"].path is MISSING
-                and valid_feedback_node(commands[0], name)
-                for name, agent in graph.nodes.items()
-            )
-        )
+        return legacy_parameter(graph) is None
     if len(nodes) > 1:
         return True
     node = next(iter(graph.nodes.values()))
@@ -97,6 +100,7 @@ def general_graph(graph: Graph) -> bool:
         isinstance(node, AgentNode)
         and node.config.harness in ("codex", "pi")
         and node.config.output_schema is not MISSING
+        and legacy_parameter(graph) is None
         and (
             node.trigger_rule is not MISSING
             or "summary" not in node.outputs
@@ -185,9 +189,18 @@ def _check_literal(schema: JsonObject, value: JsonValue) -> None:
             _check_literal(_field(schema, name), child)
     elif isinstance(value, list):
         _check_type(schema, "array")
-        if isinstance(items := schema.get("items"), dict):
-            for item in value:
-                _check_literal(items, item)
+        prefix = schema.get("prefixItems")
+        tail = schema.get("items")
+        for index, item in enumerate(value):
+            entry = (
+                prefix[index]
+                if isinstance(prefix, list) and index < len(prefix)
+                else tail
+            )
+            if entry is False:
+                raise InvalidTransform("The output schema forbids this array element.")
+            if isinstance(entry, dict):
+                _check_literal(entry, item)
     elif value is None:
         _check_type(schema, "null")
     elif isinstance(value, str):

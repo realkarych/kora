@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 from pydantic import MISSING
 
-from kora.ir.agent_chain import literal_agent_config
+from kora.ir.agent_chain import literal_parameter
 from kora.ir.agent_secrets import (
     NamespaceSecretPolicy,
     RuntimeEnforcement,
@@ -218,7 +218,7 @@ def _literal_agent_graph(document: GraphDocument, *, team: bool = False) -> bool
     if not team and general_graph(graph):
         return supported_dag(graph)
     if not team and report_join(graph) is not None:
-        return all(_literal_agent(node) for _, node in agents)
+        return all(literal_parameter(node) is not None for _, node in agents)
     if len(agents) != 1 or (
         len(graph.nodes) not in (1, 2) and report_branch(graph) is None
     ):
@@ -236,21 +236,7 @@ def _literal_agent_graph(document: GraphDocument, *, team: bool = False) -> bool
         )
     ):
         return False
-    return _literal_agent(node)
-
-
-def _literal_agent(node: AgentNode) -> bool:
-    if node.inputs is MISSING or len(node.inputs) != 1:
-        return False
-    imported = next(iter(node.inputs.values()))
-    return (
-        imported.from_ == "$params"
-        and imported.type == "StructuredOutput"
-        and imported.path is MISSING
-        and imported.output is MISSING
-        and imported.optional is not True
-        and literal_agent_config(node)
-    )
+    return literal_parameter(node) is not None
 
 
 def installation_findings(

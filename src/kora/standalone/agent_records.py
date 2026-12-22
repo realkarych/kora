@@ -61,10 +61,15 @@ from kora.standalone.report_result import ReportRequest, command_receipt
 
 
 def _sealed_inputs(
-    original: JsonObject, prompt: str, inputs: NamedInputs, parameter: str | None
+    original: JsonObject,
+    prompt: str,
+    inputs: NamedInputs,
+    parameter: str | None,
+    *,
+    legacy_report: bool,
 ) -> bool:
     bindings = original.get("input_bindings")
-    if same_descriptor(bindings, inputs.descriptors):
+    if not legacy_report and same_descriptor(bindings, inputs.descriptors):
         expected = inputs.rendered(prompt)
     else:
         binding: JsonObject = {
@@ -299,7 +304,12 @@ class AgentRecords:
                     or not same_descriptor(original.get("config"), config)
                     or original.get("render_profile") != "kora.literal-json.v1"
                     or not _sealed_inputs(
-                        original, prompt, inputs, snapshot.legacy_parameter
+                        original,
+                        prompt,
+                        inputs,
+                        snapshot.legacy_parameter,
+                        legacy_report=snapshot.legacy_parameter is not None
+                        and len(snapshot.sources) > 1,
                     )
                 ):
                     raise RunResultUnavailable()
@@ -347,20 +357,26 @@ class AgentRecords:
         ):
             raise RunResultUnavailable()
         outputs, _ = await self._verified_outputs(claim.namespace_id, snapshot)
-        staged: list[BranchValue] = []
-        for name in sorted(snapshot.branch_sources):
-            artifact = snapshot.records[name].artifacts[0]
-            staged.append(
-                BranchValue(
-                    required_text(artifact.version_id),
-                    artifact.attempt_id,
-                    artifact.storage_ref,
-                    artifact.size,
-                    artifact.payload_digest,
-                    canonical_bytes(outputs[name]),
-                )
-            )
-        return replace(source, branch_values=tuple(staged)), outputs
+        staged = tuple(
+            snapshot.records[name]
+            .artifacts[0]
+            .branch_value(name, canonical_bytes(outputs[name]))
+            for name in sorted(snapshot.branch_sources & outputs.keys())
+        )
+        return replace(
+            source,
+            branch_values=staged,
+            branch_pending=snapshot.branch_sources.difference(outputs),
+        ), outputs
+
+    async def stage_branch_value(
+        self, namespace: str, producer: str, artifact: AgentArtifact
+    ) -> BranchValue:
+        try:
+            data = await self._load(namespace, artifact)
+            return artifact.branch_value(producer, canonical_bytes(data))
+        except _READ_FAILURES:
+            raise_safe(RunResultUnavailable())
 
     async def prepare_draft(
         self, claim: WorkerClaim, descriptor: ClaimRequestDescriptor | None = None
