@@ -6,11 +6,15 @@ export const nodeHeight = 96
 const gap = 72
 const failedAttempt = '$fail_attempt'
 
-type Edge = TopologyEdge & { input?: string | null }
+export type Edge = TopologyEdge & { input?: string | null }
 export type Point = { x: number; y: number }
 export type Position = Point & { node: TopologyNode; labelStart: number; incoming: Edge[]; outgoing: Edge[] }
 export type Wire = { edge: Edge; secondary: boolean; path: string; label?: Point }
 export type Layout = { nodes: Map<string, Position>; wires: Wire[]; width: number; height: number; inset: number; mainInset: number }
+
+export function edgeKey(edge: Edge) {
+  return edge.source + '/' + edge.target + '/' + (edge.input ?? '')
+}
 
 function portSpacing(count: number) {
   return Math.min(24, (nodeHeight - 24) / Math.max(1, count - 1))
@@ -58,20 +62,66 @@ function distinguishNames(nodes: Map<string, Position>) {
   }
 }
 
-function curveLabel(x: number, y: number, end: number, bottom: number, bend: number, t: number): Point {
+function curveLabel(x: number, y: number, end: number, bottom: number, bend: number, lift: number, t: number): Point {
   const progress = t * t * (3 - 2 * t)
   return {
     x: x + (end - x) * progress + 3 * bend * t * (1 - t) * (1 - 2 * t),
-    y: y + (bottom - y) * progress,
+    y: y + (bottom - y) * progress + 3 * lift * t * (1 - t) ** 2,
   }
 }
 
-type CurveLabel = { point: Point; at: (t: number) => Point }
+type CurveLabel = { point: Point; span: number; at: (t: number) => Point }
+const labelHeight = 23
+const maxBacktracks = 256
+const labelPositions = [.6, .4, .55, .45, .5, .575, .425, .525, .475]
+
+function overlap(points: Point[]) {
+  const rows = points.map(point => point.y).sort((a, b) => a - b)
+  let total = 0
+  for (const [index, y] of rows.entries()) {
+    const previous = rows[index - 1]
+    if (previous !== undefined) total += Math.max(0, labelHeight - (y - previous))
+  }
+  return total
+}
+
+function slot(y: number) {
+  return Math.floor(y / labelHeight)
+}
+
+function placeLabels(crowded: CurveLabel[], occupied: Map<number, number>) {
+  crowded.sort((a, b) => a.span - b.span)
+  const placed: { row: number; choice: number }[] = []
+  let backtracks = 0
+  let choice = 0
+  while (backtracks <= maxBacktracks) {
+    const curve = crowded[placed.length]
+    if (!curve) return true
+    const t = labelPositions[choice]
+    if (t === undefined) {
+      const previous = placed.pop()
+      if (!previous) return false
+      backtracks++
+      occupied.delete(previous.row)
+      choice = previous.choice + 1
+      continue
+    }
+    const candidate = curve.at(t)
+    const row = slot(candidate.y)
+    if ([row - 1, row, row + 1].some(key => Math.abs((occupied.get(key) ?? Infinity) - candidate.y) < labelHeight)) {
+      choice++
+      continue
+    }
+    Object.assign(curve.point, candidate)
+    occupied.set(row, candidate.y)
+    placed.push({ row, choice })
+    choice = 0
+  }
+  return false
+}
 
 function staggerLabels(column: CurveLabel[]) {
-  const labelHeight = 23
   const occupied = new Map<number, number>()
-  const slot = (y: number) => Math.floor(y / labelHeight)
   column.sort((a, b) => a.point.y - b.point.y)
   const crowded: CurveLabel[] = []
   for (const [index, curve] of column.entries()) {
@@ -81,15 +131,16 @@ function staggerLabels(column: CurveLabel[]) {
     if (y - above < labelHeight || below - y < labelHeight) crowded.push(curve)
     else occupied.set(slot(y), y)
   }
-  for (const { point, at } of crowded) {
-    for (const t of [.6, .4, .55, .45, .5]) {
-      const candidate = at(t)
-      const row = slot(candidate.y)
-      if ([row - 1, row, row + 1].some(key => Math.abs((occupied.get(key) ?? Infinity) - candidate.y) < labelHeight)) continue
-      Object.assign(point, candidate)
-      occupied.set(row, point.y)
-      break
-    }
+  if (placeLabels(crowded, occupied)) return
+  if (crowded.length < column.length && placeLabels(column, new Map())) return
+  let minimum = overlap(column.map(curve => curve.point))
+  for (const t of labelPositions) {
+    const uniform = column.map(curve => curve.at(t))
+    const score = overlap(uniform)
+    if (score >= minimum) continue
+    minimum = score
+    column.forEach(({ point }, i) => Object.assign(point, uniform[i]))
+    if (!minimum) break
   }
 }
 
@@ -142,12 +193,24 @@ export function graphLayout(body: GraphBody): Layout {
     nodes.get(edge.source)?.outgoing.push(edge)
     nodes.get(edge.target)?.incoming.push(edge)
   }
-  const ports = new Map<TopologyEdge, number>()
+  const ports = new Map<Edge, { offset: number; spread: number }>()
   const joins = new Set<string>()
   for (const { node, incoming } of nodes.values()) {
     if (incoming.filter(edge => edge.kinds.includes('input')).length > 1) joins.add(node.id)
-    const ordered = [...incoming].sort((a, b) => (nodes.get(a.source)?.y ?? 0) - (nodes.get(b.source)?.y ?? 0))
-    ordered.forEach((edge, index) => ports.set(edge, portOffset(index, ordered.length)))
+    const producers = new Map<string, Edge[]>()
+    for (const edge of incoming) {
+      const group = producers.get(edge.source) ?? []
+      group.push(edge)
+      producers.set(edge.source, group)
+    }
+    const ordered = [...producers].sort(([a], [b]) => (nodes.get(a)?.y ?? 0) - (nodes.get(b)?.y ?? 0))
+    let port = 0
+    for (const [, group] of ordered) {
+      for (const [index, edge] of group.entries()) {
+        ports.set(edge, { offset: portOffset(port, incoming.length), spread: portOffset(index, group.length) })
+        port++
+      }
+    }
   }
   const indirect = indirectLinks(nodes)
   let mainInset = 16
@@ -157,18 +220,20 @@ export function graphLayout(body: GraphBody): Layout {
     const from = nodes.get(edge.source), to = nodes.get(edge.target)
     if (!from || !to || edge.target === failedAttempt) continue
     const x = from.x + nodeWidth, y = from.y + nodeHeight / 2
-    const end = to.x, bottom = to.y + nodeHeight / 2 + (ports.get(edge) ?? 0)
+    const { offset, spread } = ports.get(edge) ?? { offset: 0, spread: 0 }
+    const end = to.x, bottom = to.y + nodeHeight / 2 + offset
     const labeled = edge.kinds.includes('branch') || (joins.has(edge.target) && edge.input)
     const entry = portSize(to.incoming.length) < 8 ? end - 12 : end
     const finish = entry === end ? [end, bottom] : [entry, bottom, 'L', end, bottom]
     if (end - x <= 116) {
       const bend = (entry - x) * .56
-      const path = ['M', x, y, 'C', x + bend, y, entry - bend, bottom, ...finish].join(' ')
-      const at = (t: number) => curveLabel(x, y, entry, bottom, bend, t)
+      const lift = 2.5 * spread
+      const path = ['M', x, y, 'C', x + bend, y + lift, entry - bend, bottom, ...finish].join(' ')
+      const at = (t: number) => curveLabel(x, y, entry, bottom, bend, lift, t)
       const label = labeled ? at(.5) : undefined
       if (label) {
         const column = labels.get(x) ?? []
-        column.push({ point: label, at })
+        column.push({ point: label, span: Math.abs(bottom - y), at })
         labels.set(x, column)
       }
       wires.push({ edge, secondary: false, path, label })
@@ -189,7 +254,7 @@ export function graphLayout(body: GraphBody): Layout {
     const secondary = indirect.has(edge)
     if (!secondary) mainInset = Math.max(mainInset, (lane + 1) * 10 + 16)
     wires.push({ edge, path, secondary,
-      label: labeled ? { x: (startX + endX) / 2, y: track } : undefined })
+      label: labeled ? { x: (startX + endX) / 2 + 3 * spread, y: track } : undefined })
   }
   for (const column of labels.values()) staggerLabels(column)
   const inset = Math.min(6, Math.max(...lanes)) * 10 + 16

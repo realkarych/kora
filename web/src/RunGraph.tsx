@@ -6,7 +6,7 @@ import GraphCanvas, { NodeKind, NodeStatus, type Overlay } from './GraphCanvas'
 import { HistoryTime } from './EventInspector'
 import { CopyId } from './RunIdentity'
 import Icon from './Icon'
-import { graphLayout, type Layout, type Position } from './graphLayout'
+import { edgeKey, graphLayout, type Edge, type Layout, type Position } from './graphLayout'
 import { bodyChoices, kinds, stepEvidence } from './stepEvidence'
 import { restoreFocus, type GraphPosition, type Viewport } from './runNavigation'
 import { eventReason } from './runStates'
@@ -64,10 +64,14 @@ function Overview({ item, layout, evidence, choose, historical, paging, inspect,
   const others = incoming.filter(edge => edge !== route)
   const reason = latest && (eventReason(latest) ?? (latest.kind === 'node.failed' && latest.attempt_id
     ? data.events.find(event => event.attempt_id === latest.attempt_id && event.kind === 'attempt.failed')?.reason : null))
-  function relation(id: string, chosen?: boolean, input?: string | null) {
+  const repeatedTarget = new Set(outgoing.map(edge => edge.target)).size < outgoing.length
+  function relation(edge: Edge, chosen?: boolean) {
+    const previous = edge.target === node.id
+    const id = previous ? edge.source : edge.target
+    const input = previous || repeatedTarget ? edge.input : null
     const other = layout.nodes.get(id)
-    if (!other) return <p key={id} className="graph-action">Fail this attempt{chosen && ' · Chosen'}</p>
-    return <button type="button" key={id} className="map-relation" onClick={() => { choose(id) }}>
+    if (!other) return <p key={edgeKey(edge)} className="graph-action">Fail this attempt{chosen && ' · Chosen'}</p>
+    return <button type="button" key={edgeKey(edge)} className="map-relation" onClick={() => { choose(id) }}>
       <NodeKind kind={other.node.kind} /><span>{input && <b>{input}: </b>}{id}</span>
       {chosen && <b>Chosen</b>}<Icon name="right" size={14} />
     </button>
@@ -97,7 +101,7 @@ function Overview({ item, layout, evidence, choose, historical, paging, inspect,
     {latest && stepActions(latest)}
     {route && <section>
       <h3>{decided ? 'Chosen by' : data?.state === 'skipped' && decided === false ? 'Skipped by' : 'Branch'}</h3>
-      {relation(route.source)}
+      {relation(route)}
       {choice && <button id="map-branch-action" type="button" className="graph-link" aria-haspopup="dialog"
         onClick={() => { inspect(choice, 'map-branch-action') }}>
         View branch decision <Icon name="arrow" size={15} />
@@ -115,9 +119,9 @@ function Overview({ item, layout, evidence, choose, historical, paging, inspect,
     {node.body && <button type="button" onClick={() => { if (node.body) enter(node.body) }}>
       <Icon name="graph" /> Open {node.body}
     </button>}
-    {others.length > 0 && <section><h3>Depends on</h3>{others.map(edge => relation(edge.source, false, edge.input))}</section>}
+    {others.length > 0 && <section><h3>Depends on</h3>{others.map(edge => relation(edge))}</section>}
     {outgoing.length > 0 && <section><h3>Next steps</h3>
-      {outgoing.map(edge => relation(edge.target, edge.kinds.includes('branch') && data?.branch?.selected_targets?.includes(edge.target)))}
+      {outgoing.map(edge => relation(edge, edge.kinds.includes('branch') && data?.branch?.selected_targets?.includes(edge.target)))}
     </section>}
     {instance && <button type="button" aria-pressed={filtered === instance} onClick={() => {
       filter(filtered === instance ? null : instance)

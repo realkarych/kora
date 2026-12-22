@@ -16,17 +16,56 @@
       import '/src/index.css'
       import '/src/console.css'
 
-      const larger = new URLSearchParams(location.search).has('three')
-      const sources = larger ? ['a', 'b', 'c', 'd'] : ['cause', 'symptom']
-      const targets = larger ? ['one', 'two', 'three'] : ['compare', 'contrast']
-      const inputs = larger ? [
-        ['a', 'one', 'left'], ['b', 'one', 'right'],
-        ['c', 'two', 'left'], ['d', 'two', 'right'],
-        ['d', 'three', 'left'], ['a', 'three', 'right'],
-      ] : [
-        ['symptom', 'compare', 'left'], ['cause', 'compare', 'right'],
-        ['cause', 'contrast', 'right'], ['symptom', 'contrast', 'left'],
-      ]
+      const fixtures = {
+        shared: {
+          sources: ['report'],
+          inputs: [['report', 'compare', 'left'], ['report', 'compare', 'right']],
+        },
+        two: {
+          sources: ['cause', 'symptom'],
+          inputs: [
+            ['symptom', 'compare', 'left'], ['cause', 'compare', 'right'],
+            ['cause', 'contrast', 'right'], ['symptom', 'contrast', 'left'],
+          ],
+        },
+        three: {
+          sources: ['a', 'b', 'c', 'd'],
+          inputs: [
+            ['a', 'one', 'left'], ['b', 'one', 'right'],
+            ['c', 'two', 'left'], ['d', 'two', 'right'],
+            ['d', 'three', 'left'], ['a', 'three', 'right'],
+          ],
+        },
+        four: {
+          sources: ['a', 'b', 'c', 'd', 'e'],
+          inputs: [
+            ['a', 'one', 'left'], ['e', 'one', 'right'],
+            ['a', 'two', 'left'], ['b', 'two', 'right'],
+            ['d', 'three', 'left'], ['b', 'three', 'right'],
+            ['b', 'four', 'left'], ['c', 'four', 'right'],
+          ],
+        },
+        sharedJoins: {
+          sources: ['a', 'b', 'c', 'd', 'e'],
+          inputs: [
+            ['d', 'one', 'left'], ['e', 'one', 'right'],
+            ['b', 'two', 'left'], ['c', 'two', 'right'],
+            ['b', 'three', 'left'], ['b', 'three', 'right'],
+            ['a', 'four', 'left'], ['a', 'four', 'right'],
+          ],
+        },
+        retry: {
+          sources: ['a', 'b', 'c', 'd', 'e'],
+          inputs: [
+            ['d', 'one', 'left'], ['e', 'one', 'right'],
+            ['b', 'two', 'left'], ['c', 'two', 'right'],
+            ['a', 'three', 'left'], ['c', 'three', 'right'],
+            ['a', 'four', 'left'], ['b', 'four', 'right'],
+          ],
+        },
+      }
+      const { sources, inputs } = fixtures[location.search.slice(1) || 'two']
+      const targets = [...new Set(inputs.map(([, target]) => target))]
       const root = {
         nodes: [...sources, ...targets].map(id => ({ id, kind: 'agent', body: null })),
         edges: inputs.map(([source, target, input]) => ({ source, target, kinds: ['input'], input })),
