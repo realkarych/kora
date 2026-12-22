@@ -22,7 +22,7 @@ export async function evaluationChecks(output: string) {
   await journey('disabled', async (page, diagnostics) => {
     const url = origin + root + 'graphs/' + graph + '/evals'
     const base = { environment, revision: 1, selected: baseline.version, selected_number: 1, can_propose: false, available: true, rollback: null }
-    const item = { plan_id: plan, candidate_id: candidate, plan_digest: digest, number: 1, revision: 1, state: 'finished' }
+    const item = { plan_id: plan, candidate_id: candidate, plan_digest: digest, number: 1, revision: 1, state: 'finished', operator_action: null }
     const message = 'My order is paid for. The courier is three days late.'
     const example = { id: 'late-courier', expected: { topic: 'delivery' }, params: { message }, rule: 'Late shipments are delivery issues.' }
     const report = {
@@ -187,6 +187,82 @@ export async function evaluationChecks(output: string) {
     revoked = true
     await page.getByRole('button', { name: 'Refresh evaluations' }).press('Enter')
     await page.getByText(/Access changed/u).waitFor()
+    assert.equal(await page.getByText(message, { exact: true }).count(), 0)
+    assert.equal(await page.getByText(reason).count(), 0)
+    const selected = page.getByLabel('Saved evaluations')
+    const start = page.getByRole('button', { name: 'Start paired runs', exact: true })
+    const stop = page.getByRole('button', { name: 'Stop evaluation', exact: true })
+    const operations: unknown[] = []
+    let forbiddenReads = 0
+    let operator = true
+    let proof = digest
+    let state = 'confirmed'
+    const other = { ...item, number: 2, plan_id: 'ev_' + '7'.repeat(26), state: 'proposed' }
+    await page.route(url + '**', async (route, request) => {
+      if (request.url() !== url) {
+        forbiddenReads++
+        await route.fulfill({ status: 403, json: {} })
+      } else if (request.method() === 'POST') {
+        assert.equal(await request.headerValue('x-csrf-token'), csrf)
+        operations.push(request.postDataJSON())
+        const action = state === 'confirmed' ? 'start' : 'stop'
+        state = action === 'start' ? 'running' : 'stopping'
+        await route.fulfill({ json: { ...decision, action, reason: action === 'start' ? null : 'Stop safely' } })
+      } else {
+        const hint = state === 'confirmed' ? 'start' : state === 'running' ? 'stop' : null
+        const target = { ...item, state, plan_digest: proof, operator_action: operator ? hint : null }
+        await route.fulfill({ json: { ...base, can_read: false, items: [other, target], report: null } })
+      }
+    })
+    await page.route(origin + '/api/v1/auth/current-session**', route => route.fulfill({ json: {
+      owner: 'operator', approve: false, platform: false, observed_at: at, next_cursor: null,
+      items: [{ name: 'default', transcripts: false }],
+    } }))
+    await page.goto(session)
+    await page.getByRole('button', { name: 'default' }).press('Enter')
+    await page.getByRole('button', { name: 'support_topic Version 1' }).press('Enter')
+    await disclosure.press('Enter')
+    await page.getByText(/Transcript access is required/u).waitFor()
+    assert(await selected.isEnabled())
+    assert.equal(await start.count(), 0)
+    await selected.selectOption(plan)
+    await start.waitFor()
+    assert.equal(await start.count(), 1)
+    proof = 'c'.repeat(64)
+    await start.press('Enter')
+    await page.getByText(/Evidence, selection or access changed/u).waitFor()
+    assert.equal(operations.length, 0)
+    operator = false
+    await start.press('Enter')
+    await start.waitFor({ state: 'detached' })
+    assert.equal(operations.length, 0)
+    operator = true
+    await refresh.press('Enter')
+    await start.press('Enter')
+    await page.getByText('Saved · Start paired runs').waitFor()
+    assert.equal(await selected.inputValue(), plan)
+    assert.equal(await stop.count(), 1)
+    assert.deepEqual(operations[0], { action: 'start', plan_id: plan, plan_digest: proof, expected_revision: 1,
+      key: (operations[0] as Record<string, unknown>).key })
+    await stop.press('Enter')
+    await field.fill('Stop safely')
+    operator = false
+    const confirmStop = page.getByRole('button', { name: 'Confirm · Stop evaluation' })
+    await confirmStop.press('Enter')
+    await stop.waitFor({ state: 'detached' })
+    assert.equal(operations.length, 1)
+    operator = true
+    await refresh.press('Enter')
+    await stop.press('Enter')
+    await field.fill('Stop safely')
+    await confirmStop.press('Enter')
+    await page.getByText('Saved · Stop evaluation').waitFor()
+    assert.equal(await selected.inputValue(), plan)
+    assert.equal(await stop.count(), 0)
+    assert.deepEqual(operations[1], { action: 'stop', plan_id: plan, plan_digest: proof, expected_revision: 1,
+      reason: 'Stop safely', key: (operations[1] as Record<string, unknown>).key })
+    assert.equal(operations.length, 2)
+    assert.equal(forbiddenReads, 0)
     assert.equal(await page.getByText(message, { exact: true }).count(), 0)
     assert.equal(await page.getByText(reason).count(), 0)
     assert(!diagnostics.overflow)

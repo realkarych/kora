@@ -67,6 +67,7 @@ from kora.models.evaluations import (
     fingerprint,
 )
 from kora.models.run_events import ULID_PATTERN
+from kora.protocols.identity import instant_wire
 
 
 async def release_history(
@@ -220,6 +221,20 @@ class EvaluationRoutes:
                 raise Conflict()
             selected = version.number
             rows = await store.plans()
+            available = env.team.confirmed() and await env.team.available_for(
+                reader, settings.namespace_id, lock=False
+            )
+            busy = await store.active_plan() if authority.operator else None
+            starts: frozenset[str] = frozenset()
+            if authority.operator and available and busy is None:
+                confirmed = tuple(
+                    row.id
+                    for row in rows
+                    if row.state == "confirmed" and row.revision == record.revision
+                )
+                starts = await store.unexpired(
+                    confirmed, instant_wire(env.routes.clock.now())
+                )
             items = tuple(
                 EvaluationSummary(
                     plan_id="ev_" + row.id,
@@ -228,6 +243,11 @@ class EvaluationRoutes:
                     candidate_id="rc_" + row.candidate_id,
                     state=row.state,
                     plan_digest=row.digest,
+                    operator_action="start"
+                    if row.id in starts
+                    else "stop"
+                    if row.state == "running" and row.id == busy
+                    else None,
                 )
                 for row in rows
             )
@@ -244,9 +264,6 @@ class EvaluationRoutes:
                 else None
             )
             rollback = await self.rollback(reader, record, authority)
-            available = env.team.confirmed() and await env.team.available_for(
-                reader, settings.namespace_id, lock=False
-            )
         async with db.read_transaction() as reader:
             fresh = await access.current(
                 reader, settings.namespace_id, env.routes.clock, lock=False
@@ -358,7 +375,7 @@ class EvaluationRoutes:
                         writer, namespace, graph, lock=True
                     )
                 elif action == "stop":
-                    if job.state != "running":
+                    if job.state != "running" or await store.active_plan() != identity:
                         raise Conflict()
                 else:
                     report = await self.report(

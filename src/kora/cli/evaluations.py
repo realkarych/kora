@@ -56,7 +56,9 @@ def summary(result: EvaluationListing) -> str:
             lines.append("Available actions  " + ", ".join(detail.actions))
     else:
         lines.extend(
-            f"{item.plan_id}  {item.state}  {item.plan_digest}" for item in status.items
+            f"{item.plan_id}  {item.state}  {item.plan_digest}"
+            + (f"  {item.operator_action}" if item.operator_action else "")
+            for item in status.items
         )
     return "\n".join(lines)
 

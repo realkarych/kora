@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import JSON, cast, delete, insert, select, type_coerce, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.release_candidates import StoredCandidate
@@ -22,7 +22,7 @@ from kora.db.tables import (
     run,
     run_account,
 )
-from kora.db.types import JsonObject, as_json_value
+from kora.db.types import SQLITE, JsonObject, as_json_value
 
 State = Literal[
     "proposed",
@@ -118,6 +118,24 @@ class Store:
             .limit(32)
         )
         return tuple(Summary(*row) for row in rows)
+
+    async def unexpired(self, ids: tuple[str, ...], as_of: str) -> frozenset[str]:
+        if not ids:
+            return frozenset()
+        p = eval_plan.c
+        document = (
+            type_coerce(p.document, JSON)
+            if self.connection.dialect.name == SQLITE
+            else cast(p.document, JSON)
+        )
+        rows = await self.connection.scalars(
+            select(p.id).where(
+                p.graph_id == self.graph_id,
+                p.id.in_(ids),
+                document["expires_at"].as_string() > as_of,
+            )
+        )
+        return frozenset(rows)
 
     async def plan(self, identity: str) -> PlanRecord | None:
         row = (

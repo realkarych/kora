@@ -16,6 +16,7 @@ from kora.db.team_authentication import TeamDirectory
 from kora.models.evaluations import (
     Classification,
     EvaluationCommand,
+    Evaluations,
 )
 from kora.plugins.authentication.oidc_identity import OidcClient
 from tests.api.deployment_cases import preparer
@@ -27,6 +28,7 @@ from tests.plugins.authentication.test_oidc import client, signer
 from tests.team_authorization.evaluation_stand import (
     EVAL,
     FIRST,
+    FIXED,
     RULES,
     SUITE,
     api_capture,
@@ -193,6 +195,147 @@ async def test_frozen_config_and_web_authority(
 
 
 @pytest.mark.asyncio
+async def test_operator_controls_without_transcripts(
+    case: TeamCase,
+    directory: TeamDirectory,
+    client: OidcClient,
+    preparer: DeploymentPreparer,
+    tmp_path: Path,
+) -> None:
+    async with open_pilot(case, directory, client, preparer, tmp_path) as pilot:
+        scheduler = case.service.scheduler
+        runner = case.service.evaluations
+        assert scheduler is not None
+        assert runner is not None
+        scheduler.triggers = None
+        waiting = await pilot.propose(FIXED, "waiting")
+        await pilot.submit(pilot.maker, command(waiting, "confirm"))
+        proposal = await pilot.propose()
+        await pilot.submit(pilot.maker, command(proposal, "confirm"))
+        browser = pilot.browser
+        path = "/console" + EVAL
+        start = command(proposal, "start")
+        stop = command(proposal, "stop")
+
+        def sign_in() -> None:
+            session = pilot.team.console.sessions.start_team(proposal.actor_id)
+            assert session is not None
+            browser.cookies.set(SESSION, session[0])
+            browser.cookies.set(CSRF, session[1].csrf)
+
+        async def grant(*, operator: bool, viewer: bool = True) -> None:
+            membership = directory.membership
+            async with case.service.database.transaction() as writer:
+                await writer.execute(
+                    update(membership)
+                    .where(
+                        membership.c.owner_id == proposal.actor_id,
+                        membership.c.namespace_id == case.service.namespace_id,
+                    )
+                    .values(
+                        operator=operator,
+                        viewer=viewer,
+                        transcripts=False,
+                        editor=False,
+                    )
+                )
+
+        async def listing() -> Evaluations:
+            response = await browser.get(path, headers=SAME_ORIGIN)
+            assert response.status_code == 200
+            assert response.headers["cache-control"] == "no-store"
+            assert all(
+                field not in response.json()["items"][0]
+                for field in (
+                    "suite",
+                    "rules",
+                    "reason",
+                    "history",
+                    "pairs",
+                    "reviewer_id",
+                )
+            )
+            assert all(
+                item.params.message not in response.text
+                and item.rule not in response.text
+                for item in SUITE.cases
+            )
+            data = Evaluations.model_validate_json(response.content)
+            assert data.report is None
+            assert not data.can_read
+            assert not data.can_propose
+            return data
+
+        await grant(operator=True)
+        sign_in()
+        confirmed = await listing()
+        reviewer = await browser.get(EVAL, headers=pilot.maker)
+        detail = await browser.get(
+            path, params={"plan": proposal.plan_id}, headers=SAME_ORIGIN
+        )
+        await grant(operator=False)
+        revoked = await listing()
+        denied = await browser.post(path, headers=mutation(browser), json=start)
+        await grant(operator=True)
+        wrong = await browser.post(
+            path, headers=mutation(browser), json=start | {"plan_digest": "a" * 64}
+        )
+        accepted = await browser.post(path, headers=mutation(browser), json=start)
+
+        assert confirmed.items[0].operator_action == "start"
+        assert confirmed.items[0].plan_id == proposal.plan_id
+        assert confirmed.items[0].plan_digest == proposal.plan_digest
+        assert reviewer.json()["items"][0]["operator_action"] is None
+        assert detail.status_code == denied.status_code == 403
+        assert revoked.items[0].operator_action is None
+        assert wrong.status_code == 409
+        assert accepted.status_code == 200
+
+        await runner.step()
+        async with asyncio.timeout(20):
+            await pilot.worker.run_once()
+        running = await listing()
+        reviewer = await browser.get(EVAL, headers=pilot.maker)
+        await grant(operator=False)
+        revoked = await listing()
+        denied = await browser.post(path, headers=mutation(browser), json=stop)
+        await grant(operator=True)
+        stopped = await browser.post(path, headers=mutation(browser), json=stop)
+        stopping = await listing()
+        report = await pilot.finish(proposal)
+        await grant(operator=True, viewer=False)
+        hidden = await browser.get(path, headers=SAME_ORIGIN)
+
+        assert running.items[0].operator_action == "stop"
+        assert running.items[1].operator_action is None
+        assert reviewer.json()["items"][0]["operator_action"] is None
+        assert revoked.items[0].operator_action is None
+        assert denied.status_code == hidden.status_code == 403
+        assert stopped.status_code == 200
+        assert stopping.items[0].operator_action is None
+        assert report.pairs[0].baseline.outcome == "fail"
+        assert report.stop_reason == "cancelled"
+
+        await grant(operator=True)
+        idle = await listing()
+        clock = case.service.clock
+        assert isinstance(clock, AuthorityClock)
+        clock.moment += timedelta(days=31)
+        signed_out = await browser.get(path, headers=SAME_ORIGIN)
+        sign_in()
+        expired = await listing()
+        refused = await browser.post(
+            path, headers=mutation(browser), json=command(waiting, "start")
+        )
+
+        assert idle.items[1].plan_id == waiting.plan_id
+        assert idle.items[1].operator_action == "start"
+        assert signed_out.status_code == 401
+        assert expired.items[1].operator_action is None
+        assert refused.status_code == 409
+
+
+@pytest.mark.asyncio
 async def test_timeout_releases_pending_capacity(
     case: TeamCase,
     directory: TeamDirectory,
@@ -271,12 +414,19 @@ async def test_evaluation_parity(
                 repeated = await operate(
                     operating, "evaluations", plan=proposal.plan_id
                 )
+                metadata = await python.evaluations("default", GRAPH)
+                summaries = await kora(["eval", "reports", GRAPH, "--json"], env)
+                overview = await operate(operating, "evaluations")
 
             assert cli.code == listing.code == 0
             assert json.loads(cli.stdout) == direct.document == mcp
             assert json.loads(listing.stdout) == saved.document == repeated
             assert saved.response.report is not None
             assert saved.response.report.state == "confirmed"
+            assert summaries.code == 0
+            assert json.loads(summaries.stdout) == metadata.document == overview
+            assert metadata.response.report is None
+            assert metadata.response.items[0].operator_action is None
 
 
 @pytest.mark.asyncio

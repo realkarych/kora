@@ -241,6 +241,7 @@ class EvaluationSummary(WireRecord):
     candidate_id: CandidateId
     state: State
     plan_digest: Sha256Hex
+    operator_action: Literal["start", "stop"] | None
 
 
 class Rollback(WireRecord):

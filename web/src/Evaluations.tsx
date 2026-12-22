@@ -11,7 +11,7 @@ type Props = {
 }
 class ReportConflict extends Error {}
 
-type View = { data: Evaluations; candidates?: Status }
+type View = { data: Evaluations; candidates?: Status; selection?: string }
 const labels: Record<Action, string> = {
   propose: 'Save plan', confirm: 'Confirm plan', start: 'Start paired runs', stop: 'Stop evaluation',
   release: 'Release candidate', reject: 'Reject candidate', rollback: 'Roll back',
@@ -112,10 +112,16 @@ function Evidence({ report }: { report: Report }) {
   </>
 }
 
-function permitted(data: Evaluations, action: Action) {
+function actions(data: Evaluations, plan?: string): Action[] {
+  if (data.can_read) return data.report?.actions ?? []
+  const operation = data.items.find(item => item.plan_id === plan)?.operator_action
+  return operation ? [operation] : []
+}
+
+function permitted(data: Evaluations, action: Action, plan?: string) {
   if (action === 'propose') return data.can_propose
   if (action === 'rollback') return data.rollback?.can_rollback
-  return data.report?.actions.includes(action)
+  return actions(data, plan).includes(action)
 }
 
 function proposal(field: HTMLTextAreaElement | null): string {
@@ -146,7 +152,7 @@ export default function EvaluationPanel({ namespace, version, marker, expire, un
   const rules = useRef<HTMLTextAreaElement>(null)
   const trial = useRef<HTMLSelectElement>(null)
   const data = view?.data
-  const plan = data?.report?.plan.id
+  const plan = data?.report?.plan.id ?? view?.selection
   const rollback = data?.rollback
 
   function choose(action: Action) {
@@ -215,15 +221,17 @@ export default function EvaluationPanel({ namespace, version, marker, expire, un
         }
       }
       const independent = action === 'propose' || action === 'rollback'
-      let current = requested && !independent ? await inspect(requested) : await read()
+      const metadata = data?.can_read === false
+      let current = requested && !independent && !metadata ? await inspect(requested) : await read()
       if (!action && !requested && current.can_read && current.items[0]) current = await inspect(current.items[0].plan_id)
       if (action && data) {
         const target = current.items.find(item => item.plan_id === requested)
         const reviewed = data.items.find(item => item.plan_id === requested)
         const decision = action === 'release' || action === 'reject'
-        if (current.revision !== data.revision || current.selected !== data.selected || !permitted(current, action)
+        if (current.revision !== data.revision || current.selected !== data.selected || !permitted(current, action, plan)
           || (!independent && (!target || target.plan_id !== plan || target.plan_digest !== reviewed?.plan_digest
-            || current.report?.plan.id !== plan))
+            || target.revision !== reviewed.revision || target.state !== reviewed.state
+            || current.can_read !== data.can_read || (!metadata && current.report?.plan.id !== plan)))
           || (decision && current.report?.report_digest !== data.report?.report_digest)
           || (action === 'rollback' && JSON.stringify(current.rollback) !== JSON.stringify(rollback))) {
           notice ||= 'Evidence, selection or access changed. Review the updated status before acting.'
@@ -248,7 +256,7 @@ export default function EvaluationPanel({ namespace, version, marker, expire, un
           if (!receipt(result) || result.action !== action || (action !== 'propose' && result.plan_id !== reference?.plan_id)) throw new Error()
           submitting.current = false
           notice = 'Saved · ' + labels[action]
-          current = current.can_read && action !== 'rollback' ? await inspect(result.plan_id) : await read()
+          current = current.can_read && !metadata && action !== 'rollback' ? await inspect(result.plan_id) : await read()
         }
       }
       let candidates: Status | undefined
@@ -258,7 +266,8 @@ export default function EvaluationPanel({ namespace, version, marker, expire, un
         candidates = value
       }
       setChoice(undefined)
-      setView({ data: current, candidates })
+      const selection = !current.can_read && current.items.some(item => item.plan_id === requested) ? requested : undefined
+      setView({ data: current, candidates, selection })
       setMessage(notice)
     } catch {
       if (!owner.signal.aborted) {
@@ -300,8 +309,8 @@ export default function EvaluationPanel({ namespace, version, marker, expire, un
       {!data.can_read && <p>Transcript access is required to inspect pairs.</p>}
       {data.items.length === 0 ? <p>No saved evaluations. Stage a prompt under Release candidates to begin.</p>
         : <label>Saved evaluations
-          <select value={plan ?? ''} disabled={busy || !data.can_read} onChange={event => { void load(event.currentTarget.value) }}>
-            {!plan && <option value="">Select a report</option>}
+          <select value={plan ?? ''} disabled={busy} onChange={event => { void load(event.currentTarget.value) }}>
+            {!plan && <option value="">{data.can_read ? 'Select a report' : 'Select a plan'}</option>}
             {data.items.map(item => <option key={item.plan_id} value={item.plan_id}>
               Plan {item.number} · {title(item.state)} · Revision {item.revision}
             </option>)}
@@ -309,7 +318,7 @@ export default function EvaluationPanel({ namespace, version, marker, expire, un
         </label>}
       {data.report && <Evidence report={data.report} />}
       <div className="eval-buttons">
-        {data.report?.actions.map(action => <button key={action} type="button" disabled={busy}
+        {actions(data, plan).map(action => <button key={action} type="button" disabled={busy}
           className={action === 'reject' || action === 'stop' ? '' : 'primary'}
           onClick={() => { if (action === 'start') void load(plan, action); else choose(action) }}>{labels[action]}</button>)}
         {rollback?.can_rollback && <button type="button" disabled={busy} onClick={() => { choose('rollback') }}>Roll back to v{rollback.previous_number}</button>}

@@ -25,7 +25,10 @@ export type Report = {
   plan: Plan; state: string; blockers: string[]; eligible: boolean; actions: Action[]; history: Receipt[]
   pairs: Pair[]; scores: Scores; report_digest: string
 }
-type Item = { plan_id: string; candidate_id: string; plan_digest: string; number: number; revision: number; state: string }
+type Item = {
+  plan_id: string; candidate_id: string; plan_digest: string; number: number; revision: number; state: string
+  operator_action: 'start' | 'stop' | null
+}
 type Rollback = { plan_id: string; plan_digest: string; can_rollback: boolean; previous_number: number; previous_version: string }
 export type Evaluations = {
   selected: string; selected_number: number; revision: number; available: boolean; can_propose: boolean; can_read: boolean
@@ -100,7 +103,7 @@ function report(value: unknown, namespace: string, planId: string): value is Rep
 export function checked(value: unknown, namespace: string, plan?: string): value is Evaluations {
   if (!isRecord(value) || value.environment !== 'recorded_staging' || !integer(value.revision)
     || !identifier(value.selected, 'gv_') || !integer(value.selected_number) || typeof value.available !== 'boolean'
-    || typeof value.can_propose !== 'boolean' || typeof value.can_read !== 'boolean'
+    || typeof value.can_propose !== 'boolean' || typeof value.can_read !== 'boolean' || (value.can_propose && !value.can_read)
     || !Array.isArray(value.items) || value.items.length > 32) return false
   const rollback = value.rollback
   if (rollback !== null && (!isRecord(rollback) || !identifier(rollback.plan_id, 'ev_') || !hash(rollback.plan_digest)
@@ -109,6 +112,8 @@ export function checked(value: unknown, namespace: string, plan?: string): value
   for (const item of value.items) {
     if (!isRecord(item) || !identifier(item.plan_id, 'ev_') || seen.has(item.plan_id) || !hash(item.plan_digest)
       || !integer(item.number) || !integer(item.revision) || !identifier(item.candidate_id, 'rc_') || !member(item.state, states)) return false
+    if (item.operator_action !== null && !(item.operator_action === 'start' && item.state === 'confirmed'
+      && item.revision === value.revision && value.available) && !(item.operator_action === 'stop' && item.state === 'running')) return false
     seen.add(item.plan_id)
   }
   return plan ? value.can_read && report(value.report, namespace, plan) : value.report === null
