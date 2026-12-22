@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
+from typing import Literal
 
 import httpx
 import pytest
@@ -117,6 +118,7 @@ class Stand:
     mcp: str
     candidate: JsonObject
     old: str
+    source: str
 
     async def configure(self, settings: ProtectionSettings) -> None:
         await configure_protection(
@@ -144,6 +146,7 @@ class Stand:
 
 @pytest_asyncio.fixture
 async def stand(
+    team_harness: Literal["codex", "pi"],
     database: Database,
     directory: TeamDirectory,
     client: OidcClient,
@@ -177,12 +180,13 @@ async def stand(
             )
     clock = AuthorityClock()
     ctx = replace(authentication_context(api_capture), clock=clock)
-    original = deployment_services(database, preparer, "codex")
+    source = SOURCE.replace('harness="codex"', f'harness="{team_harness}"')
+    original = deployment_services(database, preparer, team_harness)
     services = replace(
         original,
-        selection=replace(original.selection, team_codex=True),
+        selection=replace(original.selection, team_agent=True),
         team_execution=TeamExecution(
-            "codex", "local", "worker", "incarnation", "domain", lambda: True
+            team_harness, "local", "worker", "incarnation", "domain", lambda: True
         ),
     )
     with socket.socket() as listener:
@@ -214,10 +218,10 @@ async def stand(
                 base_url=origin,
                 headers=headers(editor),
             ) as http:
-                a = await http.post(PATH + "/versions", json=document(tmp_path, SOURCE))
+                a = await http.post(PATH + "/versions", json=document(tmp_path, source))
                 old = await http.post(
                     PATH + "/versions",
-                    json=document(tmp_path, SOURCE.replace("Return", "Always return")),
+                    json=document(tmp_path, source.replace("Return", "Always return")),
                 )
                 assert a.status_code == old.status_code == 201
                 first = a.json()["graph_version_id"]
@@ -250,7 +254,7 @@ async def stand(
             )
             candidate = document(
                 tmp_path,
-                SOURCE.replace("Return", "Double charges mean billing. Return"),
+                source.replace("Return", "Double charges mean billing. Return"),
             )
             instance = Stand(
                 origin,
@@ -267,12 +271,14 @@ async def stand(
                 mcp,
                 candidate | {"expected_revision": 1},
                 second,
+                source,
             )
             yield instance
             team.close()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex", "pi"])
 async def test_isolated_prompt_registration_preserves_every_released_identity(
     stand: Stand, database: Database, tmp_path: Path
 ) -> None:
@@ -297,9 +303,9 @@ async def test_isolated_prompt_registration_preserves_every_released_identity(
         reused = await http.post(
             PATH + "/versions",
             headers=headers(stand.editor),
-            json=document(tmp_path, SOURCE),
+            json=document(tmp_path, stand.source),
         )
-        previous = document(tmp_path, SOURCE.replace("Return", "Always return"))
+        previous = document(tmp_path, stand.source.replace("Return", "Always return"))
         rejected = await http.post(
             PATH + "/versions", headers=headers(stand.editor), json=previous
         )
@@ -310,7 +316,8 @@ async def test_isolated_prompt_registration_preserves_every_released_identity(
         )
         renamed = document(
             tmp_path,
-            SOURCE.replace("Return", "Double charges mean billing. Return") + "\n",
+            stand.source.replace("Return", "Double charges mean billing. Return")
+            + "\n",
         )
         changed_source = await http.post(
             STAGE,
@@ -326,7 +333,9 @@ async def test_isolated_prompt_registration_preserves_every_released_identity(
         changed = await http.post(
             PATH + "/versions",
             headers=headers(stand.editor),
-            json=document(tmp_path, SOURCE.replace("Return", "Different. Return")),
+            json=document(
+                tmp_path, stand.source.replace("Return", "Different. Return")
+            ),
         )
         switch = await http.put(
             PATH + "/default-version",
@@ -573,6 +582,7 @@ async def test_protection_survives_restart_and_requires_an_explicit_cas_to_unloc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex", "pi"])
 async def test_incompatible_candidates_and_untrusted_settings_never_write(
     stand: Stand,
     database: Database,
@@ -580,10 +590,10 @@ async def test_incompatible_candidates_and_untrusted_settings_never_write(
 ) -> None:
     config = stand.settings
     alternatives = [
-        SOURCE,
-        SOURCE.replace('"message"', '"ticket"').replace("Return", "Now return"),
-        SOURCE.replace('"topic"', '"label"').replace("Return", "Now return"),
-        SOURCE.replace('"classify"', '"choose"').replace("Return", "Now return"),
+        stand.source,
+        stand.source.replace('"message"', '"ticket"').replace("Return", "Now return"),
+        stand.source.replace('"topic"', '"label"').replace("Return", "Now return"),
+        stand.source.replace('"classify"', '"choose"').replace("Return", "Now return"),
     ]
     editor = headers(stand.editor)
     async with stand.http(config) as http:
@@ -682,6 +692,7 @@ async def test_console_requires_same_origin_live_editor_and_csrf(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex", "pi"])
 async def test_cli_python_and_mcp_share_the_trial_receipt(
     stand: Stand, tmp_path: Path
 ) -> None:

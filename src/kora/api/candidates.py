@@ -162,7 +162,8 @@ class CandidateRoutes:
             record.enabled
             and isinstance(self.settings, ProtectGraph)
             and supports_protection(self.services)
-            and self.settings.digest() == record.settings_digest
+            and self.settings.digest(self.services.selection.harness)
+            == record.settings_digest
             and self.settings.namespace_id == record.namespace_id
             and self.settings.graph_id == record.graph_id
             and self.settings.suite_digest == record.suite_digest
@@ -235,7 +236,7 @@ class CandidateRoutes:
     ) -> Candidate | Code:
         name = deployment.graph_name
         logical = deployment.inputs.logical
-        profile = prompt_profile(logical.canonical_ir)
+        profile = prompt_profile(logical.canonical_ir, self.services.selection.harness)
         async with self.services.database.transaction() as writer:
             await TransitionLocks(writer).acquire_scopes(
                 (Scope(ScopeKind.NAMESPACE, (namespace,)),),

@@ -48,7 +48,11 @@ class WorkingVersionMissing(ValueError):
 
 def supports_protection(services: GraphServices) -> bool:
     selection = services.selection
-    return selection.team_codex and selection.harness == "codex"
+    return (
+        selection.team_agent
+        and not selection.personal
+        and selection.harness in ("codex", "pi")
+    )
 
 
 class InstallationChange(WireRecord):
@@ -56,8 +60,11 @@ class InstallationChange(WireRecord):
     graph_id: UlidId
     expected_revision: Annotated[StrictInt, Field(ge=0, le=2147483647)]
 
-    def digest(self) -> str:
-        return sha256(self.model_dump_json().encode()).hexdigest()
+    def digest(self, harness: str) -> str:
+        data = self.model_dump_json().encode()
+        if isinstance(self, ProtectGraph) and harness == "pi":
+            data = b"pi\0" + data
+        return sha256(data).hexdigest()
 
 
 class ProtectGraph(InstallationChange):
@@ -97,7 +104,7 @@ class PromptProfile:
     source: str | None
 
 
-def prompt_profile(ir: str) -> PromptProfile:
+def prompt_profile(ir: str, harness: str) -> PromptProfile:
     if len(ir) > CANDIDATE_BYTES:
         raise ProtectionRejected()
     document = ObjectReader(ir).object()
@@ -110,7 +117,7 @@ def prompt_profile(ir: str) -> PromptProfile:
     node = next(iter(nodes.values()))
     if not isinstance(node, dict) or not isinstance(config := node.get("config"), dict):
         raise ProtectionRejected()
-    if config.get("harness") != "codex":
+    if harness not in ("codex", "pi") or config.get("harness") != harness:
         raise ProtectionRejected()
     prompt = config.pop("prompt", None)
     if not isinstance(prompt, str) or any(0xD800 <= ord(c) <= 0xDFFF for c in prompt):
@@ -184,7 +191,7 @@ async def _baseline(
         or digest != details.digests.deployment_digest
     ):
         raise ProtectionRejected()
-    profile = prompt_profile(details.canonical_ir)
+    profile = prompt_profile(details.canonical_ir, services.selection.harness)
     return Protection(
         revision,
         namespace_id,
@@ -195,7 +202,7 @@ async def _baseline(
         profile.prompt,
         settings.suite_digest,
         settings.rules_digest,
-        settings.digest(),
+        settings.digest(services.selection.harness),
         True,
     )
 
@@ -228,7 +235,9 @@ async def configure_protection(
             raise ProtectionRejected()
         latest = await protection(writer)
         previous = await protection(writer, graph_id)
-        if previous is not None and previous.settings_digest == settings.digest():
+        if previous is not None and previous.settings_digest == settings.digest(
+            services.selection.harness
+        ):
             return
         if latest is not None and latest.enabled and latest.graph_id != graph_id:
             raise ProtectionRejected()
@@ -252,7 +261,7 @@ async def configure_protection(
                 previous.prompt_digest,
                 previous.suite_digest,
                 previous.rules_digest,
-                settings.digest(),
+                settings.digest(services.selection.harness),
                 False,
             )
         now = clock.now()
