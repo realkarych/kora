@@ -139,6 +139,33 @@ def test_pi_rejects_invalid_ports_before_configuration(
     assert not list(storage_dir.iterdir())
 
 
+@pytest.mark.parametrize("name", ["auth.json", "models-store.json"])
+def test_pi_rechecks_a_ready_profile_during_a_native_store_lock(
+    storage_dir: Path, name: str
+) -> None:
+    isolated_pi_launch(
+        storage_dir.parent / "pi", storage_dir, 8081, "offline", "marker"
+    )
+    agent = storage_dir / "agent"
+    for store in ("auth.json", "models-store.json"):
+        (agent / store).write_bytes(b"{}")
+        (agent / store).chmod(0o600)
+    lock = agent / f"{name}.lock"
+    assert agent_ready(agent, 8081)
+
+    lock.mkdir()
+    held = agent_ready(agent, 8081)
+    (lock / "unexpected").touch()
+    with pytest.raises(TeamTurnRefused):
+        agent_ready(agent, 8081)
+    (lock / "unexpected").unlink()
+    (agent / name).write_bytes(b"[]")
+    with pytest.raises(TeamTurnRefused):
+        agent_ready(agent, 8081)
+
+    assert held
+
+
 @pytest.mark.parametrize(
     "fault", ["auth.json", "models-store.json", "models.json", "settings.json", "link"]
 )

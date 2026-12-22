@@ -18,6 +18,7 @@ from kora.plugins.runtime.local.team_codex import (
 from kora.protocols.harness import SessionResult
 from kora.protocols.lifetime import ProcessLaunch
 from kora.runner.filesystem import (
+    open_directory_component,
     open_local_directory,
     open_private_file,
     read_private_file,
@@ -99,7 +100,17 @@ def agent_ready(agent: Path, port: int) -> bool:
             or read_private_file(directory, "models.json", len(models)) != models
         ):
             raise TeamTurnRefused()
-        if files != expected:
+        for lock in files - expected:
+            try:
+                descriptor = open_directory_component(directory.descriptor, lock)
+            except FileNotFoundError:
+                continue
+            try:
+                if os.listdir(descriptor):
+                    raise TeamTurnRefused()
+            finally:
+                os.close(descriptor)
+        if not expected <= files:
             return False
         for name in stores:
             value = read_private_file(directory, name, 2)
