@@ -2,6 +2,7 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -25,12 +26,16 @@ from kora.api.worker_agent_http import (
 from kora.client.errors import ApiError, ClientError, Failure
 from kora.client.team_http_worker import WORKER_AUTH_VARIABLE, TeamHttpWorkerClient
 from kora.db.connection import Database
-from kora.db.tables import artifact_version, attempt, namespace
+from kora.db.tables import artifact_version, attempt, namespace, usage_record
 from kora.engine.agent_records import AgentArtifact
 from kora.ir import ErrorClass
+from kora.ir.agent_session import AgentSession
 from kora.ir.json import JsonObject
+from kora.ir.structured_json import encode_snapshot
+from kora.models.errors import ApiErrorEnvelope
 from kora.models.first_agent import prepare_team_request
 from kora.models.graphs import OpaqueObject
+from kora.models.run_events import RunEventPage
 from kora.models.run_result import RunResult
 from kora.models.team_http_worker import (
     MAX_COMPLETE_REQUEST_BYTES,
@@ -48,7 +53,10 @@ from kora.models.worker_claims import WorkerClaim
 from kora.models.worker_usage import UsageReport
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
-from kora.plugins.harness.codex.personal_result import prepare_codex_artifacts
+from kora.plugins.harness.codex.personal_result import (
+    prepare_codex_artifacts,
+    source_digest,
+)
 from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
@@ -62,6 +70,7 @@ from tests.api.support import api_capture, lifespan, storage_dir
 from tests.api.test_console_sessions import ORIGIN
 from tests.client.support import running_app
 from tests.db.seed import Seeder
+from tests.engine.graph_output_cases import child
 from tests.plugins.authentication.test_oidc import SUBJECT, client, signer
 from tests.team_authorization.test_team_worker import ANSWER, TeamCase, case
 
@@ -413,6 +422,9 @@ async def test_http_worker_rejects_user_token_and_missing_or_unknown_bearer(
 
         assert api_user_err.value.status == 403
         assert api_user_err.value.code == "API005"
+        envelope = ApiErrorEnvelope.model_validate_json(api_user_err.value.content)
+        assert api_user_err.value.correlation.request_id == envelope.error.request_id
+        assert api_user_err.value.correlation.replayed_request_id is None
         assert api_user_err.value.__context__ is None
         assert api_user_err.value.__cause__ is None
         assert api_user_token not in str(api_user_err.value)
@@ -1073,3 +1085,84 @@ async def test_late_completion_recognizes_only_the_exact_cancelled_grant(
     assert all(not cancelled_completion(error) for error in mismatches)
     assert cancelled_completion(late.value)
     assert count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [
+        "failed",
+        "turns",
+        "harness",
+        "incomplete",
+        "denied",
+        "version",
+        "unknown_version",
+    ],
+)
+async def test_http_success_requires_a_completed_tool_free_turn(
+    case: TeamCase, change: str
+) -> None:
+    async with _open_harness(case) as harness:
+        viewer = await case.login(harness.browser, "colleague")
+        path = f"/api/v1/namespaces/default/runs/{harness.run_id}"
+        attempt_id = harness.claim.attempt_id
+        async with TeamHttpWorkerClient(harness.origin, BEARER) as worker_client:
+            await worker_client.seal(attempt_id, harness.seal_request())
+            result = await _run_turn_and_report(case, harness)
+            session = deepcopy(dict(result.session))
+            if change == "failed":
+                child(session, "metadata")["stop_reason"] = "failed"
+            elif change == "turns":
+                child(session, "metadata")["turns"] = 2
+            elif change == "harness":
+                child(session, "metadata")["harness"] = "claude_code"
+            elif change in ("version", "unknown_version"):
+                child(session, "metadata")["installed_version"] = (
+                    "0.1.0" if change == "version" else None
+                )
+            elif change == "incomplete":
+                child(session, "denials")["complete"] = False
+            else:
+                child(session, "denials")["total"] = 1
+            payload = WorkerAgentResultPayload(
+                summary=result.summary,
+                session=OpaqueObject(session),
+                model=result.model,
+                source_binding_digest=source_digest(
+                    attempt_id,
+                    harness.claim.node_path,
+                    "sha256:" + harness.request_digest,
+                    result.model,
+                    sha256(encode_snapshot(dict(result.summary))).hexdigest(),
+                    sha256(AgentSession(session).canonical_bytes()).hexdigest(),
+                ),
+            )
+
+            completed = await worker_client.complete(
+                attempt_id, harness.complete_request(result=payload)
+            )
+        history = await harness.browser.get(path + "/events", headers=viewer)
+        saved = await harness.browser.get(path + "/result", headers=viewer)
+        async with case.service.database.read_transaction() as reader:
+            status = await reader.scalar(select(attempt.c.status))
+            count = await reader.scalar(
+                select(func.count()).select_from(artifact_version)
+            )
+            usage = await reader.scalar(select(func.count()).select_from(usage_record))
+
+    assert completed.outcome == "failed"
+    assert status == "failed"
+    assert count == 0
+    assert usage == 1
+    assert saved.status_code == 409
+    assert saved.json()["error"]["details"]["reason"] == "run_failed"
+    assert history.status_code == 200
+    page = RunEventPage.model_validate_json(history.content)
+    failed = [item for item in page.items if item.kind.endswith(".failed")]
+    assert [item.kind for item in failed] == [
+        "run.failed",
+        "node.failed",
+        "attempt.failed",
+    ]
+    assert all(item.reason == ErrorClass.ARTIFACT_INVALID for item in failed)

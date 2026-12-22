@@ -2729,8 +2729,10 @@ class Database:
         try:
             if self._writer is not None:
                 await self._writer.dispose()
+                self._writer.clear_compiled_cache()
         finally:
             if self._reader is not self._writer:
                 await self._reader.dispose()
+                self._reader.clear_compiled_cache()
         if self._sqlite_serving is not None:
             self._sqlite_serving.disposed.set()

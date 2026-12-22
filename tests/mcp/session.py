@@ -47,14 +47,18 @@ class StdioSession:
         )
         return self.sequence
 
-    async def response(self, sequence: int) -> JsonObject:
+    async def receive(self) -> JsonObject:
         stdout = self.process.stdout
         assert stdout is not None
+        line = await asyncio.wait_for(stdout.readline(), DEADLINE_SECONDS)
+        assert line, "the server closed stdout before responding"
+        message = cast("JsonObject", json.loads(line))
+        self.lines.append(message)
+        return message
+
+    async def response(self, sequence: int | str) -> JsonObject:
         while True:
-            line = await asyncio.wait_for(stdout.readline(), DEADLINE_SECONDS)
-            assert line, "the server closed stdout before responding"
-            message = cast("JsonObject", json.loads(line))
-            self.lines.append(message)
+            message = await self.receive()
             if message.get("id") == sequence:
                 return message
 

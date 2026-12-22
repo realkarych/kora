@@ -524,6 +524,23 @@ async def _pair(
     return artifacts, command
 
 
+def checked_session_metadata(session: JsonObject) -> JsonObject:
+    metadata = _object(session.get("metadata"))
+    denials = _object(session.get("denials"))
+    if (
+        metadata.get("harness") != "codex"
+        or metadata.get("stop_reason") != "completed"
+        or type(metadata.get("turns")) is not int
+        or metadata["turns"] != 1
+        or denials.get("complete") is not True
+        or type(denials.get("total")) is not int
+        or denials["total"] != 0
+        or denials.get("items") != []
+    ):
+        raise AgentRecordsRefused()
+    return metadata
+
+
 def _usage(
     target: RowMapping,
     session: JsonObject,
@@ -532,12 +549,11 @@ def _usage(
     coverage: UsageCoverage,
     billing: BillingClass,
 ) -> tuple[UsageRow, ...]:
-    metadata = _object(session.get("metadata"))
+    metadata = checked_session_metadata(session)
     if (
         _object(metadata.get("provenance")).get("worker_id") != target["worker_id"]
         or metadata.get("price_table_id") != target["price_table_id"]
         or metadata.get("billing_class") != billing
-        or metadata.get("harness") != "codex"
         or metadata.get("usage_coverage") != coverage.model_dump(mode="json")
         or any(
             row.dispatcher_id != target["dispatcher_id"]

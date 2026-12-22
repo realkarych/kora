@@ -42,11 +42,11 @@ from kora.protocols.evidence import (
 )
 from kora.protocols.identity import Identifier, ProcessIdentity
 from kora.protocols.time import Clock, SystemClock
-from kora.protocols.worker_heartbeats import WorkerHeartbeat
 from kora.standalone.worker_cancellation import (
     cancelled_completion,
     cancelled_grant,
     check_grant,
+    report_closure,
     retire_refused_seal,
     retire_unstarted,
 )
@@ -485,26 +485,16 @@ class TeamHttpWorkerLoop:
         elif runtime is not None and runtime.scope == EvidenceScope.CONTAINER_CGROUP_V2:
             raise WorkerExecutionRefused()
 
+        usage = None
         if outcome.usage_coverage is not None:
-            await self.control.report_usage(
-                attempt_id,
-                UsageReport(
-                    lease_epoch=grant.lease_epoch,
-                    dispatcher_id=grant.dispatcher_id,
-                    rows=outcome.usage,
-                    coverage=outcome.usage_coverage,
-                ),
-            )
-
-        closed = await self.control.heartbeat_attempt(
-            attempt_id,
-            WorkerHeartbeat(
+            usage = UsageReport(
                 lease_epoch=grant.lease_epoch,
                 dispatcher_id=grant.dispatcher_id,
-                evidence=outcome.closure,
-                grant_history_complete=claim.grant_history,
-            ),
-        )
+                rows=outcome.usage,
+                coverage=outcome.usage_coverage,
+            )
+
+        closed = await report_closure(self.control, claim, outcome.closure, usage=usage)
         if cancelled_grant(claim, closed):
             return None
         if (

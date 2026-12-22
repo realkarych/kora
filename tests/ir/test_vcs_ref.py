@@ -259,6 +259,12 @@ def test_vcs_ref_lexical_depth_precedes_decoder(depth: int) -> None:
         "a\\b",
         "a\n",
         "a\x7f",
+        "a/\0b",
+        "a/\ud800",
+        "\udfff/b",
+        "./a",
+        "a/..",
+        "a//.config",
         "\u2028/../a",
         "\u2029/./b",
     ],
@@ -372,6 +378,21 @@ def test_vcs_ref_raw_byte_limit_is_independent_of_canonical_size() -> None:
 
     assert vcs_ref_digest(value) == VECTOR_HASH
     assert refused.value.violation.code == "VCS001"
+
+
+def test_vcs_ref_preserves_valid_path_components_and_counts_combined_utf8() -> None:
+    names = [".config", "src/...", "build/a.b", '.hidden/β "quoted"', "data/進捗"]
+    padding = "x" * (524_288 - sum(len(name.encode("utf-8")) for name in names))
+    candidate = {**document(), "changed_paths": [*names, padding]}
+
+    parsed = parse_vcs_ref(candidate)
+    with pytest.raises(VcsRefValidationError) as overflow:
+        parse_vcs_ref({**candidate, "changed_paths": [*names, padding + "y"]})
+
+    assert parsed.changed_paths == (*names, padding)
+    assert canonical_vcs_ref(parsed) == wire(candidate)
+    assert overflow.value.violation.code == "VCS004"
+    assert overflow.value.violation.path == ("changed_paths",)
 
 
 def test_vcs_ref_path_cardinality_and_aggregate_bytes() -> None:

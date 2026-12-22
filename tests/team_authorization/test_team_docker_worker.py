@@ -19,8 +19,10 @@ from starlette.routing import Route
 from typer.testing import CliRunner
 
 from kora.__main__ import compose_application
-from kora.client.errors import ClientError
+from kora.api.errors import definitive_error, lock_timeout_error
+from kora.client.errors import ApiError, ClientError
 from kora.conformance.capture import Capture
+from kora.models.errors import ApiErrorCode
 from kora.models.first_agent import prepare_team_request
 from kora.models.graphs import OpaqueObject
 from kora.models.worker_claims import WorkerClaim
@@ -1010,6 +1012,9 @@ async def test_refuses_foreign_or_unsupported_work_before_docker_submission(
         "initial_publication",
         "closing_recovery",
         "closing_publication",
+        "busy_closure",
+        "busy_unverified",
+        "closure_conflict",
     ],
 )
 async def test_qualified_worker_uses_verified_https_and_reports_only_proven_closure(
@@ -1028,7 +1033,13 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
     state = FakeEngineState(images={IMAGE_REF: {"Id": IMAGE_DIGEST, "Config": {}}})
     before = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
     initial_refusal = mode in ("history", "initial_recovery", "initial_publication")
-    closing_refusal = mode in ("unverified", "closing_recovery", "closing_publication")
+    busy = mode in ("busy_closure", "busy_unverified")
+    closing_refusal = mode in (
+        "unverified",
+        "closing_recovery",
+        "closing_publication",
+        "busy_unverified",
+    )
     publication = PublicationExpectation(
         binding="local",
         binding_revision=1,
@@ -1083,7 +1094,22 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
             closing = heartbeat.evidence is not None
             stage = "closing" if closing else "initial"
             history = claim.grant_history.model_dump(mode="json")
-            if mode == "history" or (mode == "unverified" and closing):
+            if (
+                closing
+                and len(heartbeats) == 3
+                and (busy or mode == "closure_conflict")
+            ):
+                error = (
+                    lock_timeout_error(request_id="req_busy")
+                    if busy
+                    else definitive_error(
+                        ApiErrorCode.CONFLICT, request_id="req_conflict"
+                    )
+                )
+                return JSONResponse(error.model_dump(mode="json"), status_code=409)
+            if mode == "history" or (
+                mode in ("unverified", "busy_unverified") and closing
+            ):
                 history["digest"] = "0" * 64
             return JSONResponse(
                 {
@@ -1145,13 +1171,17 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
             if mode in ("redirect", "untrusted"):
                 with pytest.raises(ClientError):
                     await operation
+            elif mode == "closure_conflict":
+                with pytest.raises(ApiError) as refused:
+                    await operation
+                assert refused.value.code == ApiErrorCode.CONFLICT
             elif mode == "lingering" or initial_refusal or closing_refusal:
                 with pytest.raises(WorkerExecutionRefused):
                     await operation
             else:
                 code = await operation
 
-    assert code == (0 if mode in ("idle", "claim") else None)
+    assert code == (0 if mode in ("idle", "claim", "busy_closure") else None)
     assert all(authenticated)
     assert {sig: signal.getsignal(sig) for sig in before} == before
     assert [request.method for request in state.requests[:2]] == ["GET", "GET"]
@@ -1168,14 +1198,17 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
         assert registrations[0]["process"] == host.process.model_dump(mode="json")
         assert claims[0]["runtime"] == "docker"
         assert calls[:2] == ["/api/v1/workers", "/api/v1/workers/team-worker/claims"]
+        if busy:
+            assert heartbeats[2] == heartbeats[3]
+            assert len(claims) == 1
         if mode == "idle":
             assert len(calls) == 2
         elif initial_refusal:
             assert len(calls) == 3
             assert calls[-1].endswith("/heartbeat")
             assert not reported
-        elif closing_refusal:
-            assert len(heartbeats) == 3
+        elif closing_refusal or mode == "closure_conflict":
+            assert len(heartbeats) == (4 if busy else 3)
             assert heartbeats[0].evidence is None
             assert heartbeats[1].evidence is None
             assert heartbeats[-1].evidence is not None
@@ -1190,7 +1223,7 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
         else:
             assert not state.containers
             assert not state.volumes
-            assert len(heartbeats) == 3
+            assert len(heartbeats) == (4 if busy else 3)
             assert heartbeats[0].evidence is None
             assert heartbeats[1].evidence is None
             closure = heartbeats[2].evidence

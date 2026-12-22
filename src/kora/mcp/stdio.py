@@ -32,7 +32,12 @@ from kora.dsl import CompiledGraph, CompileFindings, CompileIncomplete, compile_
 from kora.ir.diagnostic_collection import DiagnosticCollectionError
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.parameter_issue import ParameterRule
-from kora.ir.vcs_ref_json import NumericParameterError, parameter_float
+from kora.ir.vcs_ref_json import (
+    INVALID_SCALAR,
+    NumericParameterError,
+    parameter_float,
+    unique_object,
+)
 from kora.mcp.operating import SCHEDULE_TOOL, TRIGGER_TOOL, OperatingTools
 from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_error
 from kora.models.launchable_graphs import SetDefaultCommand
@@ -74,6 +79,8 @@ COMPILE_DESCRIPTION = (
     "contacting the API."
 )
 GraphCompiler = Callable[[Path], CompiledGraph | CompileFindings]
+INVALID_INPUT_MESSAGE = "Use UTF-8 JSON with unique object keys."
+_invalid_input = ContextVar("invalid_input", default=False)
 
 
 class AuthoringTools:
@@ -123,6 +130,8 @@ class AuthoringTools:
         context: ServerRequestContext[object],
         params: types.CallToolRequestParams,
     ) -> types.CallToolResult:
+        if _invalid_input.get():
+            return usage_error(INVALID_INPUT_MESSAGE)
         arguments = params.arguments or {}
         if params.name == COMPILE_TOOL:
             return await self.compile(arguments)
@@ -252,9 +261,12 @@ INVALID_NUMBER_MESSAGE = numeric_message("params")
 _numeric_error = ContextVar[str | None]("numeric_error", default=INVALID_NUMBER_MESSAGE)
 
 
-class _OperatingInput(AsyncFile[str]):
+class _ServerInput(AsyncFile[str]):
     async def readline(self) -> str:
         line = await super().readline()
+        _invalid_input.set(True)
+        if INVALID_SCALAR.search(line) is not None:
+            return INVALID_SCALAR.sub("\ufffd", line)
         invalid: ParameterRule | None = None
 
         def check_number(token: str) -> float | None:
@@ -270,8 +282,12 @@ class _OperatingInput(AsyncFile[str]):
         _numeric_error.set(INVALID_NUMBER_MESSAGE)
         try:
             request: JsonValue = json.loads(
-                line, parse_float=check_number, parse_constant=check_number
+                line,
+                object_pairs_hook=unique_object,
+                parse_float=check_number,
+                parse_constant=check_number,
             )
+            _invalid_input.set(False)
             if invalid is None:
                 _numeric_error.set(None)
                 return line
@@ -292,17 +308,14 @@ class _OperatingInput(AsyncFile[str]):
 
 
 @contextmanager
-def _server_input(server_name: str) -> Generator[AsyncFile[str] | None]:
-    if server_name == "authoring":
-        yield None
-        return
+def _server_input() -> Generator[AsyncFile[str]]:
     with (
-        os.fdopen(os.dup(0), "r", encoding="utf-8", errors="replace") as wire,
+        os.fdopen(os.dup(0), "r", encoding="utf-8", errors="surrogateescape") as wire,
         open(os.devnull, "rb") as empty,
     ):
         os.dup2(empty.fileno(), 0)
         try:
-            yield _OperatingInput(wire)
+            yield _ServerInput(wire)
         finally:
             os.dup2(wire.fileno(), 0)
 
@@ -320,6 +333,8 @@ async def serve_stdio(
                 context: ServerRequestContext[object],
                 params: types.CallToolRequestParams,
             ) -> types.CallToolResult:
+                if _invalid_input.get():
+                    return usage_error(INVALID_INPUT_MESSAGE)
                 message = _numeric_error.get()
                 if params.name in (TRIGGER_TOOL, SCHEDULE_TOOL) and message is not None:
                     return usage_error(message)
@@ -330,7 +345,7 @@ async def serve_stdio(
                 on_list_tools=tools.list_tools,
                 on_call_tool=call_tool,
             )
-        with _server_input(server_name) as stdin:
+        with _server_input() as stdin:
             async with stdio_server(stdin=stdin) as (read_stream, write_stream):
                 await server.run(
                     read_stream, write_stream, server.create_initialization_options()

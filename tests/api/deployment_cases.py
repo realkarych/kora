@@ -18,8 +18,7 @@ from kora.api.graph_deployment_writer import (
     publish_graph_deployment,
 )
 from kora.api.graph_services import deployment_selection
-from kora.cel_eval.binding import load_binding
-from kora.cel_eval.thread import EvaluationThread, Evaluator
+from kora.cel_eval.thread import Evaluator
 from kora.db.connection import Database
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.tables import namespace
@@ -28,6 +27,7 @@ from kora.ir.agent_secrets import NamespaceSecretPolicy
 from kora.ir.json import JsonObject
 from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
 from kora.protocols.authentication import NamespaceGrant, Principal
+from tests.cel_eval.isolated import isolated_owner
 from tests.cel_eval.pattern_validation_scenarios import assert_settled
 from tests.db.seed import FakeClock, Seeder
 from tests.plugins.authentication.support import AuthorityClock, seed_case
@@ -188,19 +188,19 @@ async def seeded_namespace(
 
 
 @asynccontextmanager
-async def _owned_evaluator() -> AsyncGenerator[Evaluator]:
-    owner = EvaluationThread(load_binding())
-    opened = Evaluator(evaluation_clock, owner)
-    try:
-        yield opened
-    finally:
-        await opened.close()
-        assert_settled(owner)
+async def owned_evaluator() -> AsyncGenerator[Evaluator]:
+    with isolated_owner() as owner:
+        opened = Evaluator(evaluation_clock, owner)
+        try:
+            yield opened
+        finally:
+            await opened.close()
+            assert_settled(owner)
 
 
 @pytest_asyncio.fixture
 async def evaluator() -> AsyncGenerator[Evaluator]:
-    async with _owned_evaluator() as opened:
+    async with owned_evaluator() as opened:
         yield opened
 
 
@@ -224,7 +224,7 @@ async def prepared(
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def default_prepared_deployment() -> PreparedDeployment:
-    async with _owned_evaluator() as opened:
+    async with owned_evaluator() as opened:
         return await prepared(opened)
 
 
@@ -246,12 +246,12 @@ async def publish(
 
 @pytest_asyncio.fixture
 async def preparer() -> AsyncGenerator[DeploymentPreparer]:
-    owner = EvaluationThread(load_binding())
-    async with DeploymentPreparer(
-        AuthorityClock(),
-        owner,
-        parameter_binding=parameter_binding(),
-        binding=publication_binding(),
-    ) as opened:
-        yield opened
-    assert_settled(owner)
+    with isolated_owner() as owner:
+        async with DeploymentPreparer(
+            AuthorityClock(),
+            owner,
+            parameter_binding=parameter_binding(),
+            binding=publication_binding(),
+        ) as opened:
+            yield opened
+        assert_settled(owner)

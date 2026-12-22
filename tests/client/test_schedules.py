@@ -1,0 +1,132 @@
+import json
+
+import pytest
+
+from kora.client import ClientError, KoraClient
+from kora.ir.json import JsonObject
+from kora.models.schedules import ScheduleCommand
+from tests.cli.process import kora
+from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
+from tests.engine.graph_output_cases import child
+from tests.mcp.session import start
+
+TARGET: JsonObject = {"namespace": "default", "graph": "report"}
+SETTINGS: JsonObject = {
+    "graph_version": "gv_" + "1" * 26,
+    "day": "fri",
+    "time": "09:00",
+    "timezone": "Europe/Moscow",
+}
+ACTIVE: JsonObject = {
+    **SETTINGS,
+    "name": "weekly",
+    "paused": False,
+    "next_fire_at": "2026-12-18T06:00:00.000000Z",
+    "last": None,
+}
+PAUSED: JsonObject = {**ACTIVE, "paused": True, "next_fire_at": None}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "receipt"),
+    [("pause", ACTIVE), ("resume", PAUSED)],
+)
+async def test_schedule_clients_refuse_the_opposite_pause_state(
+    action: str, receipt: JsonObject
+) -> None:
+    requests: list[bytes] = []
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        requests.append(await read_request(reader))
+        reply(writer, json.dumps({"items": [receipt]}).encode())
+
+    async with peer(handle) as api:
+        session = await start(
+            {"KORA_URL": api.url, "KORA_MCP_TOKEN": CREDENTIAL}, "operating"
+        )
+
+        try:
+            cli = await kora(
+                ["schedule", action, "report", "--namespace", "default", "--json"],
+                {"KORA_URL": api.url, "KORA_TOKEN": CREDENTIAL},
+            )
+            mcp = await session.request(
+                "tools/call",
+                {"name": "kora_schedule", "arguments": {**TARGET, "action": action}},
+            )
+        finally:
+            code, _ = await session.close()
+
+    assert len(requests) == 2
+    assert cli.code == 1
+    assert code == 0
+    result = child(mcp, "result")
+    assert result["isError"] is True
+    assert result["structuredContent"] == json.loads(cli.stdout)
+    error = child(result, "structuredContent", "error")
+    assert error["code"] == "CLT003"
+    assert child(error, "details")["outcome"] == "unknown"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"day": "sat"},
+        {"time": "12:00"},
+        {"timezone": "UTC"},
+        {"graph_version": "gv_" + "2" * 26},
+        {"paused": True},
+        {"next_fire_at": None},
+    ],
+)
+async def test_set_schedule_checks_the_whole_receipt(changes: JsonObject) -> None:
+    command = ScheduleCommand.model_validate({**TARGET, **SETTINGS, "action": "set"})
+    response = {"items": [{**ACTIVE, **changes}]}
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        await read_request(reader)
+        reply(writer, json.dumps(response).encode())
+
+    async with peer(handle) as api, KoraClient(api.url, CREDENTIAL) as client:
+        with pytest.raises(ClientError) as failure:
+            await client.schedule(command)
+
+    assert failure.value.code == "CLT003"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("items", [[], [PAUSED], [ACTIVE]])
+async def test_repeated_set_accepts_hidden_and_paused_schedules(
+    items: list[JsonObject],
+) -> None:
+    command = ScheduleCommand.model_validate({**TARGET, **SETTINGS, "action": "set"})
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        await read_request(reader)
+        reply(writer, json.dumps({"items": items}).encode())
+
+    async with peer(handle) as api, KoraClient(api.url, CREDENTIAL) as client:
+        result = await client.schedule(command)
+
+    assert result.document == {"items": items}
+
+
+@pytest.mark.asyncio
+async def test_invalid_schedule_action_cannot_resume_work() -> None:
+    requests: list[bytes] = []
+    command = ScheduleCommand.model_validate({**TARGET, "action": "show"}).model_copy(
+        update={"action": "status"}
+    )
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        requests.append(await read_request(reader))
+        reply(writer, b'{"items":[]}')
+
+    async with peer(handle) as api, KoraClient(api.url, CREDENTIAL) as client:
+        with pytest.raises(ClientError) as failure:
+            await client.schedule(command)
+
+    assert failure.value.code == "CLT001"
+    assert requests == []

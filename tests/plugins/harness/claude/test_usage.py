@@ -569,6 +569,87 @@ async def test_claude_usage_from_stream_events(
     assert_session_records(usage_capture.finish(), ("hello",), expected_cause)
 
 
+@pytest.mark.asyncio
+async def test_claude_sdk_thinking_tokens_are_already_in_output(
+    usage_capture: Capture, tmp_path: Path
+) -> None:
+    source = RECORDINGS / "constructed-usage-fresh-2.1.301.ndjson"
+    recording = tmp_path / "thinking.ndjson"
+    wire = source.read_text()
+    for count in (0, 1, 2):
+        wire = wire.replace(
+            f'"reasoning_tokens":{count}',
+            f'"output_tokens_details":{{"thinking_tokens":{count}}}',
+        )
+    recording.write_text(wire)
+    sink = StoppingSink()
+
+    final, outcome, _adapter = await run_lifecycle(
+        usage_capture, "usage", sink=sink, clock=FrozenClock(), recording=recording
+    )
+
+    assert outcome.cause == "completed"
+    assert [(call.output_tokens, call.reasoning_tokens) for call in usages(sink)] == [
+        (4, 1),
+        (6, 2),
+    ]
+    assert all("reasoning_tokens" in call.known_token_fields for call in usages(sink))
+    assert final.usage_coverage.completeness == "complete"
+    assert "reasoning_tokens" in final.usage[0].known_token_fields
+    assert_tokens(final.usage[0], (30, 5, 3, 10, 3))
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ({"output_tokens_details": {}}, None),
+        ({"output_tokens_details": {"thinking_tokens": 0}}, 0),
+        ({"output_tokens_details": {"thinking_tokens": 2}, "reasoning_tokens": 2}, 2),
+    ],
+    ids=["absent", "known-zero", "matching"],
+)
+def test_claude_keeps_thinking_token_presence(
+    extra: dict[str, object], expected: int | None
+) -> None:
+    sink, events = projector()
+    events.observe_init(init_fields())
+    start(events)
+
+    events.usage_delta({"output_tokens": 4, **extra})
+    result(events, {MODEL: entry()})
+
+    (call,) = usages(sink)
+    (row,) = events.observation().usage.rows
+    for item in (call, row):
+        assert ("reasoning_tokens" in item.known_token_fields) == (expected is not None)
+        assert item.reasoning_tokens == (expected or 0)
+        assert item.output_tokens == 4
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"output_tokens_details": []},
+        {"output_tokens_details": {"thinking_tokens": True}},
+        {"output_tokens_details": {"thinking_tokens": -1}},
+        {"output_tokens_details": {"thinking_tokens": 5}},
+        {"output_tokens_details": {"thinking_tokens": 2}, "reasoning_tokens": 1},
+    ],
+    ids=["invalid-details", "boolean", "negative", "above-output", "conflicting"],
+)
+def test_claude_rejects_invalid_thinking_tokens(extra: dict[str, object]) -> None:
+    sink, events = projector()
+    events.observe_init(init_fields())
+    start(events)
+
+    with pytest.raises(KoraProtocolError) as caught:
+        events.usage_delta({"output_tokens": 4, **extra})
+
+    assert caught.value.code == "harness_error"
+    assert caught.value.details == {}
+    assert usages(sink) == ()
+
+
 @dataclass
 class CountingSink:
     count: int = 0

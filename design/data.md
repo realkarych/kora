@@ -23,7 +23,11 @@ Two graphs in the same namespace share a target when they use the same key. At s
 
 The metadata database holds graph versions, runs, instances, attempts, bindings, transitions, receipts, approvals and accounting. The artifact store holds retained content. The execution registry and supervisor journal describe physical work that may still be running. Diagnostic logs are insufficient to reconstruct any of them.
 
+On final shutdown, the [database](../src/kora/db/connection.py) clears each engine's compiled statement cache after disposing its pool. A route can retain the closed database. Its compiled queries can be released as soon as the last unit of work leaves, even if the caller's close deadline expired earlier. SQLite has separate reader and writer engines. PostgreSQL shares one engine for both roles.
+
 Each [run deadline check](../src/kora/engine/expiry_reads.py) reads the admission record and the matching run in one statement. It checks the scope, byte limits and receipt binding again on every read. On SQLite, [worker claim reads](../src/kora/db/worker_claims.py) check the row width and requested fields once before returning any fields. The row identifier used for that lookup stays inside the statement.
+
+Each [graph JSON reader](../src/kora/ir/graph_json.py) uses one string decoder per `ObjectReader.object()` call, including nested objects and arrays. Writers charge every key against the byte budget. Escaping preserves the identity of an ASCII key. For other keys, writers compare decoded names so a surrogate pair and the equivalent Unicode character cannot create duplicate fields.
 
 ADR-0018 freezes the relevant type definitions and schema closure with the deployed graph. Save each attempt's exact input versions and nonsecret request independently of the latest node outputs. Keep dispatch credentials, rotating leases and observations separate from the semantic request. A later provider upgrade or retry must not reinterpret earlier results.
 
@@ -60,6 +64,8 @@ The [artifact documents](../knowledge/specs/artifacts/) include machine-readable
 | `StructuredOutput` | Check the value against the saved effective schema before a downstream expression can consume it |
 | `AgentSession` | Retain provider and session evidence subject to content permissions and capture limits |
 | `PreviousAttempt` | Identify prior evidence for a retry without changing or taking ownership of the original |
+
+[VcsRef validation](../src/kora/ir/vcs_ref.py) checks the shape of all fields before enforcing the combined 524,288-byte UTF-8 limit on changed paths. An invalid path or principal still reports a shape error even if earlier paths already exceed the byte budget. A path component may start with a dot, but it cannot be empty, `.` or `..`.
 
 In the [weekly report](../examples/weekly-report/graph.py), the report and command receipt bind to the sealed request, the source summary version and the checked Python module. The local receipt uses that module's SHA-256 for both revision fields. There is no Git checkout. The command emits its report in a file, with empty stream captures.
 
@@ -115,6 +121,10 @@ The [run cost reader](../src/kora/db/run_cost.py) joins all physical attempts in
 Read `token_totals` as five separate counts. Output already includes reasoning. An entry in `unknown_token_fields` marks a lower bound, including zero when nothing is known. Missing reports and coverage gaps make every run count a lower bound. An empty ledger has known zero cost. An attempt cancelled before claim is settled when it never started and has no lease history, worker, execution domain, usage rows, coverage report or pending recovery. A started agent without a report has unavailable coverage. A subscription alone is `not_billable` with no USD amount. With some priced rows and some missing, unpriced or subscription usage, `known_usd_estimate` is a subtotal and `usd_estimate` stays null. Coverage is independent of pricing. An unsettled execution with priced rows can have a numeric estimate and partial coverage. `observed_at` gives the oldest covered observation time and is null for an empty ledger or a missing report.
 
 The [local Codex harness](../src/kora/plugins/harness/codex/usage_events.py) reports `completeness=partial` even when `observation_gap_attempts` and `attribution_gap_attempts` are zero. Zero means Kora detected no missing observations or attribution problems. The token snapshots from Codex cannot establish whether they cover all usage for the turn.
+
+The [Claude harness](../src/kora/plugins/harness/claude/usage.py) reads `output_tokens_details.thinking_tokens` on each call’s last `message_delta`. It counts these tokens as part of output. If the delta also supplies `reasoning_tokens`, both values must agree. A final per-model total keeps the reasoning count only when every call reported it and the per-call input, cache and output sums match the model total.
+
+The [Claude adapter](../src/kora/plugins/harness/claude/run.py) stops reading at the first result. In the [post-result recording](../tests/plugins/harness/claude/recordings/constructed-usage-post-result-2.1.301.ndjson), a third call follows that result. The [current replay](../tests/plugins/harness/claude/test_usage.py) reports two calls and `complete` coverage. Late usage can therefore be missing even when Kora reports full coverage. [Issue #1704](https://github.com/realkarych/kora/issues/1704) tracks the outstanding requirement to retain that usage, mark coverage partial and keep shutdown bounded.
 
 A dollar estimate is a soft limit. Account for reporting delay and the configured overshoot allowance. A disconnected worker can delay updates indefinitely. Mark the last known total as partial and show its observation time. Keep the namespace's accounting date in its configured time zone. When estimating daily usage, assign attempts to their start date. Distinguish budget warnings from enforceable time and event limits.
 

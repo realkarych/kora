@@ -12,6 +12,46 @@ from kora.ir.graph_json import (
 from kora.ir.json import JsonObject
 
 
+def test_graph_reader_distinguishes_literal_escapes_from_decoded_keys() -> None:
+    value: JsonObject = {"A": 1, "\\u0041": 2, '"': [{"A": "three"}]}
+    budget = TextBudget(256)
+
+    encoded = render_object(value, budget)
+    record = ObjectReader(encoded).object()
+
+    assert record == value
+    assert budget.remaining == 256 - len(encoded)
+
+
+@pytest.mark.parametrize("ascii_only", [True, False])
+def test_graph_transport_rejects_colliding_unicode_keys(ascii_only: bool) -> None:
+    value: JsonObject = {"😀": 1, "\ud83d\ude00": 2}
+    budget = TextBudget(1024, ascii_only=ascii_only)
+
+    with pytest.raises(GraphValueRejected) as error:
+        render_object(value, budget)
+
+    assert error.value.reason is GraphValueFailure.INVALID
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"one":"a","two":{"A":1,"\\u0041":2}}',
+        '{"one":"a","two":"\\u00"}',
+        '{"one":"a","two":"incomplete}',
+        '{"one":"a","two": "b"}',
+    ],
+)
+def test_graph_reader_keeps_strict_checks_after_first_string(text: str) -> None:
+    reader = ObjectReader(text)
+
+    with pytest.raises(GraphValueRejected) as error:
+        reader.object()
+
+    assert error.value.reason is GraphValueFailure.INVALID
+
+
 @pytest.mark.parametrize(
     "value",
     [

@@ -40,7 +40,9 @@ URL_PATTERN: str = (
     r"\u2028-\u2029\u202f\u205f\u3000\ufeff\\]*)?(?![\s\S])"
 )
 _CONTROLS: re.Pattern[str] = re.compile(r"[\u0000-\u001f\u007f]")
-_BAD_PATH: re.Pattern[str] = re.compile(r"(^|/)\.{1,2}(/|$)|//|^/|/$|\\")
+_BAD_PATH: re.Pattern[str] = re.compile(
+    r"(?:^|/)\.{0,2}(?:/|$)|[\u0000-\u001f\u007f\ud800-\udfff\\]"
+)
 _URL_SHAPE: re.Pattern[str] = re.compile(URL_PATTERN)
 _KINDS: frozenset[str] = frozenset(
     {"app", "bot_user", "service_user", "user", "local_service"}
@@ -155,14 +157,11 @@ class VcsRef(BaseModel):
     ) -> Self:
         document = vcs_ref_shape(value)
         paths = cast("list[str] | tuple[str, ...]", document["changed_paths"])
-        total = 0
-        for path in paths:
-            remaining = MAX_PATH_BYTES - total
-            if len(path) > remaining:
-                refuse("VCS004", ("changed_paths",))
-            total += len(path.encode("utf-8"))
-            if total > MAX_PATH_BYTES:
-                refuse("VCS004", ("changed_paths",))
+        if (
+            sum(map(len, paths)) > MAX_PATH_BYTES
+            or sum(len(path.encode("utf-8")) for path in paths) > MAX_PATH_BYTES
+        ):
+            refuse("VCS004", ("changed_paths",))
         for name in _URL_FIELDS:
             if name in document and not valid_vcs_ref_url(cast("str", document[name])):
                 refuse("VCS005", (name,))
@@ -231,6 +230,8 @@ def text_shape(
     text = value
     if len(text) < minimum or (maximum is not None and len(text) > maximum):
         refuse("VCS003", path)
+    if text.isprintable():
+        return text
     if INVALID_SCALAR.search(text) is not None:
         refuse("VCS003", path)
     if controls and _CONTROLS.search(text) is not None:
@@ -287,10 +288,9 @@ def path_shape(value: object, instance: bool) -> None:
         refuse("VCS003", ("changed_paths",))
     seen: set[str] = set()
     for index, item in enumerate(paths):
-        text = text_shape(item, ("changed_paths", index))
-        if _BAD_PATH.search(text) is not None or text in seen:
+        if type(item) is not str or not item or item in seen or _BAD_PATH.search(item):
             refuse("VCS003", ("changed_paths", index))
-        seen.add(text)
+        seen.add(item)
 
 
 def principal_projection(value: object) -> JsonObject:

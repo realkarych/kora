@@ -38,7 +38,7 @@ from kora.api.serving import ApiServer, ServingSignals
 from kora.api.team_admin_routes import INSTANCE_ADMIN_ENV
 from kora.api.team_routes import TeamRoutes
 from kora.api.worker_agent_http import WorkerAgentHttpRoute
-from kora.client import KoraClient
+from kora.client import ApiError, KoraClient
 from kora.client.team_http_worker import WORKER_AUTH_VARIABLE, TeamHttpWorkerClient
 from kora.conformance.capture import Capture
 from kora.db.connection import (
@@ -52,6 +52,7 @@ from kora.db.migrations import upgrade_database
 from kora.db.standalone_worker import team_worker_authority_current
 from kora.db.tables import api_token, namespace
 from kora.db.team_bootstrap import bootstrap_team, issue_worker_token
+from kora.engine.locks import TransitionLocks
 from kora.models.first_agent import prepare_team_request
 from kora.models.graphs import OpaqueObject
 from kora.models.run_result import RunResult
@@ -61,6 +62,7 @@ from kora.models.team_http_worker import (
     WorkerAgentResultPayload,
 )
 from kora.models.worker_claims import WorkerClaim
+from kora.models.worker_usage import AcceptedUsageReport, UsageReport
 from kora.observability import ProcessDiagnostics
 from kora.plugins.authentication.oidc_identity import OidcClient
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
@@ -663,6 +665,8 @@ async def test_team_worker_authority_current_tracks_revocation(
     "timing",
     [
         "normal",
+        "busy_writer",
+        "busy_twice",
         "before_launch",
         "before_seal",
         "after_seal",
@@ -741,13 +745,43 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
             )
             receipts.append(response.json()["status"])
 
+        database = case.service.database
+        repeated = timing == "busy_twice"
+        busy = repeated or timing == "busy_writer"
+        usage: list[UsageReport] = []
+        closures: list[WorkerHeartbeat] = []
+
         class Control(KoraClient):
             heartbeats = 0
+
+            async def report_usage(
+                self, attempt_id: str, report: UsageReport
+            ) -> AcceptedUsageReport:
+                usage.append(report)
+                if busy and len(usage) == 1 and database.dialect is Dialect.POSTGRESQL:
+                    async with database.transaction() as writer:
+                        await TransitionLocks(writer).acquire_run(claim_response.run_id)
+                        return await super().report_usage(attempt_id, report)
+                return await super().report_usage(attempt_id, report)
 
             async def heartbeat_attempt(
                 self, attempt_id: str, heartbeat: WorkerHeartbeat
             ) -> HeartbeatResponse:
                 self.heartbeats += 1
+                if heartbeat.evidence is not None:
+                    closures.append(heartbeat)
+                    if repeated or (
+                        busy
+                        and len(closures) == 1
+                        and database.dialect is Dialect.SQLITE
+                    ):
+                        async with database.transaction() as writer:
+                            await TransitionLocks(writer).acquire_run(
+                                claim_response.run_id
+                            )
+                            return await super().heartbeat_attempt(
+                                attempt_id, heartbeat
+                            )
                 if timing == "after_seal" and self.heartbeats == 2:
                     await cancel()
                 response = await super().heartbeat_attempt(attempt_id, heartbeat)
@@ -796,7 +830,14 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
             )
             if timing in ("before_launch", "no_registry"):
                 await cancel()
-            first = await loop.execute_claim(claim_response)
+            if repeated:
+                with pytest.raises(ApiError) as refusal:
+                    await loop.execute_claim(claim_response)
+                assert refusal.value.status == 409
+                assert refusal.value.code == "API002"
+                first = None
+            else:
+                first = await loop.execute_claim(claim_response)
             completed = first
             current = await browser.get(path + "-preview", headers=operator)
             if timing in (
@@ -819,7 +860,23 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
             )
 
         assert not loop.stop.is_set()
-        if timing != "normal":
+        if busy:
+            if database.dialect is Dialect.POSTGRESQL:
+                assert len(usage) == 2
+                assert usage[0] == usage[1]
+                assert len(closures) == 1
+            else:
+                assert len(closures) == 2
+                assert closures[0] == closures[1]
+                assert len(usage) == 1
+            if repeated:
+                assert executor.called == 1
+                assert current.json()["outstanding_attempts"] == 1
+                assert result_response.status_code == 409
+                apps.controller.drain()
+                assert apps.controller.confirmed() is False
+                return
+        elif timing != "normal":
             assert first is None
             assert receipts == [
                 "cancelled" if timing == "after_heartbeat" else "cancellation_requested"
@@ -844,6 +901,8 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
         saved = RunResult.model_validate_json(result_response.content)
         assert saved.output == ANSWER
         assert saved.run_id == run_id
+        assert len(saved.usage) == 1
+        assert saved.usage[0].output_tokens == 10
         apps.controller.drain()
         assert apps.controller.confirmed() is False
 

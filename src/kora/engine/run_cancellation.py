@@ -18,6 +18,7 @@ from kora.db.tables import (
     api_token,
     approval_request,
     attempt,
+    attempt_claim_read_admission,
     attempt_dispatcher,
     event,
     node_instance,
@@ -277,6 +278,7 @@ class RunCancellation:
         )
         node = node_instance.c
         physical = attempt.c
+        sources = attempt_claim_read_admission.c
         waiting = wait.c
         approval = approval_request.c
         owned = node.run_id == self.run_id
@@ -308,15 +310,20 @@ class RunCancellation:
                 physical.execution_domain_id,
                 physical.current_dispatcher_open,
                 physical.handle.is_not(None),
+                sources.source_revision,
                 physical.worker_id,
                 select(attempt_dispatcher.c.id)
                 .where(attempt_dispatcher.c.attempt_id == physical.id)
                 .exists(),
+                physical.lease_owner,
                 physical.lease_epoch,
+                physical.grant_history_digest,
+                physical.verified_history_digest,
+                physical.recovery_required,
                 physical.recovery_version,
-                physical.updated_at,
             )
             .join(node_instance, node.id == physical.node_instance_id)
+            .outerjoin(attempt_claim_read_admission, sources.attempt_id == physical.id)
             .where(owned)
             .order_by(physical.id)
         )

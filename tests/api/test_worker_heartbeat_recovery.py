@@ -28,6 +28,7 @@ from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture, lifespan, storage_dir
 from tests.api.target_slots import TargetReplies, TargetService, target_graph
 from tests.api.test_worker_slots import submit_three
+from tests.api.worker_cancellation import CancelAtHeartbeat
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
 
@@ -267,3 +268,109 @@ async def test_first_heartbeat_timeout_releases_only_with_delivered_closure(
         assert row.lease_until is None
         assert row.evidence is not None
     assert reopened.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocks", [1, 2])
+async def test_completed_turn_retries_only_one_busy_closure(
+    storage_dir: Path,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    blocks: int,
+) -> None:
+    clock = SystemClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential is not None
+    deploy = await target_graph(storage_dir)
+    replies = TargetReplies(storage_dir, 1)
+    claims: list[WorkerClaim] = []
+
+    class BusyClosure(Database):
+        remaining = 0
+
+        @asynccontextmanager
+        async def _timed_writer(
+            self, deadline: float
+        ) -> AsyncGenerator[AsyncConnection]:
+            exchange = CURRENT.get()
+            if self.remaining and exchange and exchange.route == RouteName.HEARTBEAT:
+                self.remaining -= 1
+                async with (
+                    self.transaction(),
+                    super()._timed_writer(deadline) as writer,
+                ):
+                    yield writer
+            else:
+                async with super()._timed_writer(deadline) as writer:
+                    yield writer
+
+    async def hold_writer() -> None:
+        db.remaining = blocks
+
+    class Worker(PersonalWorker):
+        turn = staticmethod(replies.turn)
+
+        async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
+            claims.append(claim)
+            busy = CancelAtHeartbeat(client, hold_writer, "before_closure")
+            await super().execute(busy, claim)
+            service.stop()
+
+    class Service(TargetService):
+        worker_type = Worker
+
+    db = BusyClosure(settings, observe_sqlite_serving=True)
+    service = Service(db, storage_dir / "unused", clock, api_capture.diagnostics)
+    app = service.application(preparer)
+    try:
+        async with (
+            lifespan(app),
+            KoraClient(
+                "http://127.0.0.1", issued.cli_credential, asgi_app=app
+            ) as operator,
+        ):
+            await service.recover()
+            targets = await submit_three(operator, deploy)
+
+            async with asyncio.timeout(45):
+                if blocks == 1:
+                    await service.run()
+                else:
+                    with pytest.RaisesGroup(ApiError, flatten_subgroups=True):
+                        await service.run()
+            (claim,) = claims
+            async with db.read_transaction() as reader:
+                row = (
+                    await reader.execute(
+                        select(
+                            attempt.c.status,
+                            attempt.c.current_dispatcher_open,
+                            attempt.c.lease_owner,
+                            attempt_dispatcher.c.evidence,
+                        )
+                        .join(
+                            attempt_dispatcher,
+                            attempt_dispatcher.c.attempt_id == attempt.c.id,
+                        )
+                        .where(attempt.c.id == claim.attempt_id)
+                    )
+                ).one()
+            if blocks == 1:
+                result = await operator.get_run_result("default", "run_" + claim.run_id)
+                assert result.document["output"] == {"checked": targets[claim.run_id]}
+    finally:
+        await db.close_sqlite_serving()
+
+    assert replies.started == {targets[claim.run_id]}
+    assert db.remaining == db.units_in_flight() == 0
+    if blocks == 1:
+        assert row.status == "succeeded"
+        assert not row.current_dispatcher_open
+        assert row.lease_owner is None
+        assert row.evidence is not None
+    else:
+        assert row.status == "claimed"
+        assert row.current_dispatcher_open
+        assert row.lease_owner == claim.current_grant.worker_id
+        assert row.evidence is None

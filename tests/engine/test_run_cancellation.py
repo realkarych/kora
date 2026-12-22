@@ -6,6 +6,7 @@ from sqlalchemy import insert, select, update
 
 from kora.api.installed_worker import installed_worker_profile
 from kora.cel_eval.thread import Evaluator
+from kora.db.claim_source_values import prepare_claim_sources
 from kora.db.connection import Database, DatabaseSettings
 from kora.db.reads import has_physical_attempt, namespace_outstanding_usage
 from kora.db.tables import approval_request, attempt, event, node_instance, run, wait
@@ -13,9 +14,10 @@ from kora.db.team_admin_queries import lock_namespace, lock_team_identities
 from kora.db.team_authentication import TeamAuthorityInvalid, TeamDirectory
 from kora.db.tokens import revoke_token
 from kora.engine.agent_completion import close_cancelled_attempt
+from kora.engine.claim_sources import update_claim_sources
 from kora.engine.expiry import observe_attempt_expiry
 from kora.engine.run_cancellation import RunCancellation, StaleCancellation
-from kora.ir.json import JsonObjectField
+from kora.ir.json import JsonObjectField, parse_json_object
 from kora.protocols.authentication import NamespaceGrant, Principal
 from kora.protocols.identity import Handle
 from tests.api.claim_support import admit_expiry_run
@@ -25,8 +27,12 @@ from tests.db.seed import Seeder
 from tests.db.test_graph_credential_guard import postgres_pid, wait_for_blocked_writer
 from tests.engine.claim_support import ClaimCase, claim_case
 from tests.engine.graph_output_cases import child
+from tests.engine.heartbeat_support import heartbeat, heartbeat_body
 from tests.engine.subgraph_support import loop_case
 from tests.engine.test_agent_completion import closed_grant
+from tests.engine.test_attempt_heartbeats import sealed_request
+from tests.engine.test_claim_sources import ALLOWANCE
+from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.team import membership
 from tests.team_authorization.test_team_browser import person
 from tests.team_authorization.test_team_clients import grant
@@ -189,6 +195,59 @@ async def test_granted_cancel_persists_until_verified_closure(
         kinds.count("run.cancellation_requested") == kinds.count("run.cancelled") == 1
     )
     assert kinds.count("attempt.cancelled") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["verified_history", "sealed", "new_grant"])
+async def test_cancel_rechecks_grant_after_preview(
+    database: Database, evaluator: Evaluator, change: str
+) -> None:
+    case = await claim_case(database, evaluator)
+    await admit_expiry_run(database, case, "1h")
+    action = await cancellation(database, case)
+    first = (await case.claim(database)).delivery
+    assert first is not None
+    grant = first.system
+    async with database.read_snapshot() as reader:
+        before = await action.preview(reader, 0, 50)
+
+    if change == "verified_history":
+        ack = heartbeat_body(grant).model_copy(
+            update={"grant_history_complete": grant.grant_history}
+        )
+        await heartbeat(database, case, AuthorityClock(case.clock.now()), ack)
+    elif change == "sealed":
+        prepared = prepare_claim_sources(
+            {"execution_request": parse_json_object(sealed_request())},
+            {"execution_request": ALLOWANCE},
+        )
+        async with database.transaction() as writer:
+            context = await case.context(writer)
+            await update_claim_sources(
+                writer,
+                context.locks,
+                case.binding,
+                prepared,
+                action.limits.snapshot.sources,
+                2,
+                case.clock.now(),
+            )
+    else:
+        case.clock.advance(121)
+        query = case.query.model_copy(update={"claim_id": "next-claim"})
+        second = (await replace(case, query=query).claim(database)).delivery
+        assert second is not None
+        assert second.system.lease_epoch == grant.lease_epoch + 1
+    with pytest.raises(StaleCancellation):
+        async with database.transaction() as writer:
+            await action.apply(writer, before.revision, None)
+    async with database.read_snapshot() as reader:
+        after = await action.preview(reader, 0, 50)
+
+    assert after.revision != before.revision
+    assert after.cancellable
+    assert after.status == "running"
+    assert after.attempt_ids == before.attempt_ids == (grant.attempt_id,)
 
 
 @pytest.mark.asyncio

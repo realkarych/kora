@@ -8,7 +8,7 @@ from kora.api.exchange import COMPONENT
 from kora.api.serving import ServingRefusal, refuse
 from kora.observability import current_diagnostics
 from kora.protocols.time import SystemClock
-from kora.standalone._startup import StartupRefused, prepare_local_state
+from kora.standalone._startup import StartupRefused, own_personal_state
 
 application = typer.Typer()
 opened_database_files: set[str] = set()
@@ -27,25 +27,25 @@ def launch() -> None:
     assert diagnostics is not None
     log = diagnostics.logger(COMPONENT)
     try:
-        settings = prepare_local_state(
+        with own_personal_state(
             Path.cwd(), SystemClock(), diagnostics, sys.stdout
-        )
+        ) as settings:
+            result = serve_sqlite_api(
+                settings,
+                harness="claude",
+                worker_uncertainty="2000",
+                scheduler_enabled=True,
+                port=int(sys.argv[1]),
+                diagnostics=diagnostics,
+                log=log,
+                tls_context=None,
+                console_origin=None,
+            )
     except StartupRefused:
         assert not opened_database_files
         raise typer.Exit(
             refuse(log, ServingRefusal.SQLITE_UNPREPARED, EXIT_CONFIGURATION)
         ) from None
-    result = serve_sqlite_api(
-        settings,
-        harness="claude",
-        worker_uncertainty="2000",
-        scheduler_enabled=True,
-        port=int(sys.argv[1]),
-        diagnostics=diagnostics,
-        log=log,
-        tls_context=None,
-        console_origin=None,
-    )
     raise typer.Exit(result)
 
 

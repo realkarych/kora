@@ -42,6 +42,7 @@ from kora.plugins.artifact_type.structured_output import StructuredOutputArtifac
 from kora.plugins.artifact_type.structured_output_bindings import (
     effective_behavior_bindings,
 )
+from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal_result import (
     PersonalResultError,
     source_digest,
@@ -182,6 +183,10 @@ def _session_bytes(
         != claim.current_grant.worker_id
         or metadata.get("price_table_id") != claim.price_table_id
         or metadata.get("harness") != claim.resolved_config.get("harness")
+        or (
+            metadata.get("harness") == "codex"
+            and metadata.get("installed_version") != CODEX_VERSION
+        )
         or value.get("transcript") != {"capture": "unavailable"}
     ):
         raise AgentArtifactError()

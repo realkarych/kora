@@ -10,8 +10,7 @@ from sqlalchemy import insert, select, update
 
 from kora.api.graph_deployment import PreparedDeployment
 from kora.api.run_trigger_limits import START_PREPARATION
-from kora.cel_eval.binding import load_binding
-from kora.cel_eval.thread import EvaluationThread, Evaluator
+from kora.cel_eval.thread import Evaluator
 from kora.db.connection import Database, DatabaseSettings, Dialect
 from kora.db.graph_defaults import save_graph_default
 from kora.db.graph_value_json import GraphValueRejected
@@ -73,6 +72,7 @@ from tests.api.deployment_cases import (
     skeleton_ir,
     with_agent_secret,
 )
+from tests.cel_eval.isolated import isolated_owner
 from tests.cel_eval.pattern_validation_scenarios import assert_settled
 from tests.db.closing import ConnectionLedger, WriterCutoffLoop, until
 from tests.db.seed import FakeClock, Seeder, fixed_randomness
@@ -956,14 +956,16 @@ def test_trigger_stale_retry_expires_before_checkout(
 
     async def exercise() -> None:
         database = Database(database_settings)
-        owner = EvaluationThread(load_binding())
-        evaluator = Evaluator(evaluation_clock, owner)
-        try:
-            await check_trigger_snapshot_budget(database, evaluator, 1, loop.advance_to)
-        finally:
-            await evaluator.close()
-            await database.close()
-        assert_settled(owner)
+        with isolated_owner() as owner:
+            evaluator = Evaluator(evaluation_clock, owner)
+            try:
+                await check_trigger_snapshot_budget(
+                    database, evaluator, 1, loop.advance_to
+                )
+            finally:
+                await evaluator.close()
+                await database.close()
+            assert_settled(owner)
 
     with asyncio.Runner(loop_factory=lambda: loop) as runner:
         runner.run(exercise())

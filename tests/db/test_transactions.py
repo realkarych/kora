@@ -1,4 +1,6 @@
 import asyncio
+import gc
+import weakref
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 
@@ -322,6 +324,44 @@ async def test_sqlite_reads_proceed_while_the_writer_is_held(
         assert seen == ["before"]
         assert not database.writer_is_free() or database.dialect is Dialect.POSTGRESQL
     assert await names(database) == ["before", "uncommitted"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy", [False, True])
+async def test_close_releases_cached_statements_after_the_last_unit(
+    database: Database, busy: bool
+) -> None:
+    read = text("SELECT 1 AS cached_reader")
+    write = text("SELECT 2 AS cached_writer")
+    async with database.read_transaction() as reader:
+        await reader.execute(read)
+    async with database.transaction() as writer:
+        await writer.execute(write)
+    statements = (weakref.ref(read), weakref.ref(write))
+    del read, write
+
+    def retained() -> int:
+        gc.collect()
+        return sum(statement() is not None for statement in statements)
+
+    before_disposal: list[int] = []
+
+    async def close_during_read() -> None:
+        async with database.read_transaction():
+            await database.close(deadline_seconds=0)
+            before_disposal.append(retained())
+
+    if busy:
+        with pytest.raises(DatabaseClosedError):
+            await close_during_read()
+    else:
+        before_disposal.append(retained())
+        await database.close()
+    remaining = retained()
+
+    assert before_disposal == [2]
+    assert remaining == 0
+    assert database.units_in_flight() == 0
 
 
 @pytest.mark.asyncio

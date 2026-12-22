@@ -30,7 +30,7 @@ from kora.cli import (
     THREAD_FAILED,
     build_app,
 )
-from kora.cli.app import STDERR_DESCRIPTOR, write_stderr
+from kora.cli.app import STDERR_DESCRIPTOR, credential_output_available, write_stderr
 from kora.observability import (
     CATALOG,
     ComponentLogger,
@@ -222,7 +222,10 @@ def build_database_app(environment: Mapping[str, str]) -> typer.Typer:
 
     @database_app.command(
         name="issue-worker-token",
-        help="Issue or rotate a single namespace-scoped worker token.",
+        help=(
+            "Issue or rotate a single namespace-scoped worker token. "
+            "Protect stdout because the token is printed only once."
+        ),
     )
     def issue_worker_token_command(
         worker_id: str = typer.Option(..., "--worker-id"),
@@ -249,6 +252,12 @@ def build_database_app(environment: Mapping[str, str]) -> typer.Typer:
                 f"{DATABASE_CONFIGURATION_PREFIX}: {error.variable}: {error.reason}\n"
             )
             raise typer.Exit(EXIT_CONFIGURATION) from None
+
+        if not credential_output_available(sys.stdout):
+            write_stderr(
+                "kora: redirect stdout to a private file for the worker token.\n"
+            )
+            raise typer.Exit(EXIT_CONFIGURATION)
 
         async def run() -> WorkerTokenIssuance:
             database = Database(settings)
@@ -1376,7 +1385,8 @@ def compose_application(
         name="api",
         help=(
             "Serve the local SQLite API. For personal runs, set KORA_PERSONAL_CODEX "
-            "to the absolute path of the real Codex executable. Start in a private "
+            "to the absolute path of the real Codex executable. The personal "
+            "service must be the process group leader (PID = PGID). Start in a private "
             "working directory and reuse it for .kora-data. Protect stdout on first "
             "startup because it contains credentials."
         ),

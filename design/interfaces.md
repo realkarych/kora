@@ -10,6 +10,8 @@ The authoring machine owns local paths. Compile a graph there, then submit its s
 
 For the MVP, an authorized agent can take the [weekly report](../examples/weekly-report/graph.py) from source to a scheduled run through the CLI or MCP. It writes and compiles the graph locally, publishes a version, runs it on last week's messages and checks the report. If the counts are wrong, it inspects the inputs and results, fixes the graph and tests a new version before scheduling it.
 
+Send MCP tool calls as UTF-8 JSON with unique keys in every object. The authoring and operating servers [refuse ambiguous input locally](../tests/mcp/test_stdio_input.py) before acting on a tool call. Correct the input and send another request on the same connection.
+
 The API checks the user's authorized agent session on each request. Inside a graph, agent nodes receive typed inputs and their configured tools. They have no access to Kora's management API, MCP server or operator credentials. The [graph service account](trust.md#graph-service-accounts) governs the work inside each run. A step that requires a person's decision still waits for that person.
 
 The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), [run discovery](#find-runs), run events, [run inputs](#inspect-run-inputs), [run cancellation](#cancel-a-run), costs, saved results, [external action status](#inspect-external-actions), [artifact metadata and lineage](#inspect-artifacts-and-lineage) and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
@@ -128,6 +130,8 @@ Supply a fresh `idempotency_key` (`--idempotency-key` in the CLI) for each inten
 
 A validation refusal (HTTP 422, `API003`) does not consume the idempotency key. Correct the inputs and resubmit with the same key.
 
+An overlap skip returns HTTP 200. HTTP 201 means the server created a run. If a 201 response claims a skip, the CLI and MCP report `CLT003` and treat the outcome as unknown. Check the run list before retrying.
+
 If concurrent starts on one API instance find no receipt for the same namespace, graph and key, the later request waits for the first within the five-second read budget. Each request checks authorization and the saved receipt. When the first creates a run (201), a matching request returns the same run ID (200). Different arguments return 409 (`API004`). A full backlog returns 409 (`API002`). If the wait expires or preparation is unavailable, retry the 503 (`API011`) with the same key and input.
 
 Omit `graph_version` to use the default. The [MCP tool](../tests/client/test_graph_receipts.py) rejects explicit `null` for `graph_version` or `idempotency_key` before sending a request. Values inside `params` follow the graph's schema.
@@ -166,7 +170,11 @@ Each command accepts `--namespace` and `--json`. The operating MCP tool `kora_sc
 | `pause` | `POST /triggers/weekly/pause` | Stop future starts. Previously accepted runs continue. |
 | `resume` | `POST /triggers/weekly/resume` | Resume with the next future occurrence and the original initiating identity. |
 
-Successful responses contain `items` with at most one `weekly` entry. A mutation by an Operator without Viewer returns an empty array. It shows the version, local settings, pause state, UTC `next_fire_at` (null while paused) and `last` (null before the first occurrence). The last outcome records scheduled and observed UTC times, version, run ID for acceptance, reason for a skip or rejection and the limit and usage on saturation. No input values or credentials are returned. Use `kora result run_ID --json` to read a completed report with result access. The [offline example](../tests/api/test_report_scenario.py) uses controlled time and a recorded agent.
+Successful responses contain `items` with at most one `weekly` entry. A mutation by an Operator without Viewer returns an empty array. It shows the version, local settings, pause state, UTC `next_fire_at` (null while paused) and `last` (null before the first occurrence). The last outcome records scheduled and observed UTC times, version, run ID for acceptance, reason for a skip or rejection and the limit and usage on saturation. No input values or credentials are returned.
+
+The CLI and MCP check any returned settings against `set` and verify the pause state after `pause` or `resume`. The next occurrence must agree with the pause state. A contradiction yields `CLT003` with an unknown outcome. Check the saved schedule with Viewer access before retrying.
+
+Use `kora result run_ID --json` to read a completed report with result access. The [offline example](../tests/api/test_report_scenario.py) uses controlled time and a recorded agent.
 
 ### Receive a local webhook
 
@@ -231,6 +239,8 @@ Apply overlap and backlog limits to interactive submissions, schedules and webho
 ### Errors and read projections
 
 Use the [structured error models](../src/kora/models/errors.py). Retain the machine-readable code, safe details and applicable request identity. Separate invalid input, denied access, conflicts, overload and an unknown outcome. A client must not present unavailable evidence as an empty successful result.
+
+The HTTP clients recognize the server's ULID and 32-character lowercase hexadecimal request IDs alongside `req_` IDs. A single valid response header identifies the exchange. A different valid ID in a replayed error identifies the original request. Omit an ID containing the client credential from diagnostics.
 
 When a graph rejects parameters, a caller with namespace read access receives HTTP 422 (`API003`) with a bounded `details.field_path`, `details.rule` and optional `details.expected`. The expectation uses up to 128 printable ASCII characters from a published schema constraint or a fixed report check. For example, a duplicate message can report `params.messages[5].id`, `duplicate_message_id` and `unique identifier`. Numeric bounds can report `>= 0`. Enum and constant checks name the rule without listing values. The expectation is null when no safe, bounded description is available. A path uses declared fields and array positions only. An unknown property stops the path at its containing object. For `additionalProperties`, the expectation lists the schema’s allowed properties in sorted order when the complete list fits the printable ASCII limit. No rejected values, unknown keys or exception messages appear. A caller without read access gets no schema details.
 
@@ -366,6 +376,8 @@ The [Inbox handler](../src/kora/api/inbox.py) is available in the team service. 
 | `kora inbox ID --namespace default --json` | `kora_inbox(namespace="default", item=ID)` | The question, revision, saved step result and cost snapshot. The result's success describes the agent step while the run waits |
 | `kora respond ID --namespace default --revision SHA --decision approve --comments "Checked" --json` | `kora_respond(namespace="default", item=ID, revision=SHA, decision="approve", comments="Checked")` | Item ID, decision and terminal run status |
 
+The CLI and MCP check that [question IDs](../tests/client/test_inbox_pages.py) increase strictly after the requested cursor. A non-null `next_cursor` must advance and cover every visible ID. It can pass the last visible question when later questions have expired. An inconsistent page returns `CLT003`.
+
 The CLI and MCP check the requested item ID and recompute the revision from the returned item. They match the result's run, graph version, attempt and agent step to that item. They compare the canonical output and cost snapshot with the digests in the item. [Mismatched evidence](../tests/team_authorization/test_inbox_identity.py) returns `CLT003` before either client presents it for review.
 
 Read the evidence and obtain the person's decision before responding. Send a JSON object with the exact `revision`, `decision` (`approve` or `reject`) and optional `comments` of at most 2,048 characters. The request limit is 16 KiB and responses are bounded at 2 MiB. Changed evidence, expiry and duplicate answers return HTTP 409 with `API006`. Verify the run before acting again after an interrupted submission. See [approval binding](trust.md#approving-the-actual-result).
@@ -381,6 +393,8 @@ Commit-bound approvals (with `bound_commit_sha` and optional `gate_digests`) use
 | `GET /api/v1/namespaces/{ns}/inbox/bound` | `kora bound-inbox --namespace default [--status pending\|approved\|rejected\|expired\|invalidated\|all] [--cursor ID] --json` | `kora_bound_inbox(namespace="default", status=..., cursor=...)` | Up to 25 commit-bound approvals in ID order (`pending` by default) |
 | `GET /api/v1/namespaces/{ns}/inbox/bound/{item}` | `kora bound-inbox ID --namespace default --json` | `kora_bound_inbox(namespace="default", item=ID)` | Approval item, canonical `revision`, `cost`, `observed_head_sha`, `target_ref` and any invalidation `error` (`error_class` and `reason`) |
 | `POST /api/v1/namespaces/{ns}/inbox/bound/{item}/respond` | `kora bound-respond ID --namespace default --revision SHA --decision approve\|reject [--comments TEXT] --json` | `kora_bound_respond(namespace="default", item=ID, revision=SHA, decision="approve", comments=...)` | Approval ID, `decision`, terminal approval `status`, `node_status`, `bound_commit_sha` and `observed_head_sha` |
+
+The CLI and MCP clients check the requested status and ID order of each page. They verify the item ID and revision of each review, compare the target commit with the bound commit and check the cost snapshot against its digest. A successful answer can have a null observed head when no reader is configured. A reported head must equal the bound commit.
 
 A team application that mounts the bound Inbox adds `<meta name="kora-bound-inbox" content="enabled" />` to console pages independently of the v1 `X-Kora-Inbox` hint. The hidden paths prefix the table above with `/console`. Reads require a live same-origin session with Viewer, transcripts and approve together. All three paths reject `Authorization`. The console mounts POST only with a `ReadsHeads` reader and its context. Submission requires the exact Origin and matching CSRF cookie, header and session secret. Kora rechecks the reviewer under lock and guards the session through commit. Direct OIDC sessions retain their audit ID. CLI-link sessions also require a live token.
 

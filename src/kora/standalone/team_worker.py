@@ -25,7 +25,6 @@ from kora.protocols.harness import SessionResult
 from kora.protocols.history import GrantHistorySnapshot
 from kora.protocols.identity import GrantBinding
 from kora.protocols.time import Clock
-from kora.protocols.worker_heartbeats import WorkerHeartbeat
 from kora.standalone.personal_exchange import (
     PersonalChannel,
     PersonalClient,
@@ -37,6 +36,7 @@ from kora.standalone.worker_cancellation import (
     cancelled_grant,
     check_grant,
     confirm_cancellation,
+    report_closure,
     retire_refused_seal,
     retire_unstarted,
 )
@@ -259,24 +259,13 @@ class TeamWorker:
             )
         ):
             raise AgentExecutionRefused()
-        await self.client.report_usage(
-            attempt,
-            UsageReport(
-                lease_epoch=grant.lease_epoch,
-                dispatcher_id=grant.dispatcher_id,
-                rows=result.usage,
-                coverage=result.usage_coverage,
-            ),
+        usage = UsageReport(
+            lease_epoch=grant.lease_epoch,
+            dispatcher_id=grant.dispatcher_id,
+            rows=result.usage,
+            coverage=result.usage_coverage,
         )
-        closed = await self.client.heartbeat_attempt(
-            attempt,
-            WorkerHeartbeat(
-                lease_epoch=grant.lease_epoch,
-                dispatcher_id=grant.dispatcher_id,
-                evidence=turn.closure,
-                grant_history_complete=claim.grant_history,
-            ),
-        )
+        closed = await report_closure(self.client, claim, turn.closure, usage=usage)
         if cancelled_grant(claim, closed):
             self.channel.retire(claim)
             return
@@ -290,7 +279,6 @@ class TeamWorker:
             result.turns != 1
             or not result.denials_complete
             or result.denials.total
-            or result.error_class is not None
             or result.policy_bypass
             or duration > budget * 1_000_000_000
             or self.stop.is_set()
@@ -308,8 +296,8 @@ class TeamWorker:
                     duration_ms=duration // 1_000_000,
                     request_digest=digest,
                 )
-            except PersonalResultError:
-                outcome = ErrorClass.ARTIFACT_INVALID
+            except PersonalResultError as failure:
+                outcome = failure.error_class
         reason = ExecutionFailureReason.WORKER_SHUTDOWN if self.stop.is_set() else None
         self.channel.delivery = TurnDelivery(attempt, digest, outcome, reason)
         try:

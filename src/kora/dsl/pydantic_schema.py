@@ -2,6 +2,7 @@ import ast
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from types import UnionType
 from typing import Annotated, Literal, Union, cast, get_args, get_origin
 
@@ -9,6 +10,8 @@ from pydantic import (
     BaseModel,
     PydanticInvalidForJsonSchema,
     PydanticSchemaGenerationError,
+    TypeAdapter,
+    ValidationError,
 )
 from pydantic_core import PydanticUndefined
 
@@ -19,6 +22,14 @@ from kora.ir.text import PLACEHOLDERS, utf8_length
 
 MAX_SCHEMA_DEPTH = 16
 MAX_EXPANDED_NODES = 2048
+MAX_FIELD_LENGTH = 2**64 - 1
+INTEGER_CONSTRAINT: TypeAdapter[int] = TypeAdapter(int)
+FLOAT_CONSTRAINT: TypeAdapter[float] = TypeAdapter(float)
+PROTECTED_METHODS = frozenset(
+    name
+    for name in vars(BaseModel)
+    if name.startswith(("model_validate", "model_dump"))
+)
 SUPPORTED_PYDANTIC_IMPORTS: frozenset[str] = frozenset(
     {"BaseModel", "ConfigDict", "Field"}
 )
@@ -174,6 +185,12 @@ def _json_scalar_type(value: JsonValue) -> str:
     if type(value) is str:
         return "string"
     raise PydanticSchemaError("Literal values must be JSON scalars.")
+
+
+def _integer_constraint(value: float) -> int | float:
+    if value.is_integer() and Decimal(repr(value)) != int(value):
+        return int(value)
+    return value
 
 
 def _canonicalize_value(value: JsonValue, *, key: str | None = None) -> JsonValue:
@@ -555,8 +572,14 @@ def _inline_runtime_node(
                 for item in value
             ]
         else:
-            if type(value) is float and not math.isfinite(value):
-                raise PydanticSchemaError("Schema numbers must be finite.")
+            if type(value) is float:
+                if not math.isfinite(value):
+                    raise PydanticSchemaError("Schema numbers must be finite.")
+                if (
+                    working.get("type") == "integer"
+                    and key in NUMERIC_BOUND_KEYWORDS.values()
+                ):
+                    value = _integer_constraint(value)
             if type(value) is str:
                 _validate_ir_string(value, None)
             budget.spend(None)
@@ -653,17 +676,31 @@ def _ast_json_scalar(expr: ast.expr) -> JsonValue:
     raise PydanticSchemaError("Use a finite JSON scalar literal.", expr.lineno)
 
 
-def _ast_number(expr: ast.expr) -> int | float:
+def _ast_number(expr: ast.expr, *, integer: bool) -> int | float:
     scalar = _ast_json_scalar(expr)
-    if type(scalar) is int or type(scalar) is float:
-        return scalar
-    raise PydanticSchemaError("Use a finite numeric literal.", expr.lineno)
+    if type(scalar) is not int and type(scalar) is not float:
+        raise PydanticSchemaError("Use a finite numeric literal.", expr.lineno)
+    adapter = INTEGER_CONSTRAINT if integer else FLOAT_CONSTRAINT
+    try:
+        adapter.validate_python(scalar)
+    except ValidationError:
+        raise PydanticSchemaError(
+            "Use a whole number that Pydantic accepts as an int constraint."
+            if integer
+            else "Use a constraint within the float range.",
+            expr.lineno,
+        ) from None
+    if integer and type(scalar) is float:
+        return _integer_constraint(scalar)
+    return scalar
 
 
-def _ast_nonnegative_int(expr: ast.expr) -> int:
+def _ast_length(expr: ast.expr) -> int:
     scalar = _ast_json_scalar(expr)
-    if type(scalar) is not int or scalar < 0:
-        raise PydanticSchemaError("Use a nonnegative integer literal.", expr.lineno)
+    if type(scalar) is not int or not 0 <= scalar <= MAX_FIELD_LENGTH:
+        raise PydanticSchemaError(
+            "Use an unsigned 64-bit integer for a length.", expr.lineno
+        )
     return scalar
 
 
@@ -736,16 +773,16 @@ def _parse_ast_annotation(
     raise PydanticSchemaError("Unsupported field type in Pydantic model.", expr.lineno)
 
 
-def _check_constraint_compatibility(
-    annotation: FieldType, keyword: str, line: int
-) -> str:
+def _parse_constraint(
+    annotation: FieldType, keyword: str, value: ast.expr, line: int
+) -> tuple[str, int | float]:
     target = annotation.inner if isinstance(annotation, OptionalType) else annotation
     if keyword in LENGTH_KEYWORDS:
         str_key, list_key = LENGTH_KEYWORDS[keyword]
         if isinstance(target, PrimitiveType) and target.json_type == "string":
-            return str_key
+            return str_key, _ast_length(value)
         if isinstance(target, ListType):
-            return list_key
+            return list_key, _ast_length(value)
         raise PydanticSchemaError(
             f"Field constraint '{keyword}' requires a str or list field.", line
         )
@@ -754,7 +791,10 @@ def _check_constraint_compatibility(
             "integer",
             "number",
         ):
-            return NUMERIC_BOUND_KEYWORDS[keyword]
+            number = _ast_number(value, integer=target.json_type == "integer")
+            if keyword == "multiple_of" and number <= 0:
+                raise PydanticSchemaError("Field multiple_of must be positive.", line)
+            return NUMERIC_BOUND_KEYWORDS[keyword], number
         raise PydanticSchemaError(
             f"Field constraint '{keyword}' requires an int or float field.", line
         )
@@ -804,7 +844,7 @@ def _parse_field_value(
                     f"Unsupported Field keyword '{key}'.", keyword.lineno
                 )
             if key == "default":
-                if has_default:
+                if value.args:
                     raise PydanticSchemaError(
                         "Specify Field default once.", keyword.lineno
                     )
@@ -818,20 +858,10 @@ def _parse_field_value(
                 description = _ast_string(keyword.value, keyword.lineno)
             elif key == "title":
                 title = _ast_string(keyword.value, keyword.lineno)
-            elif key in LENGTH_KEYWORDS:
-                schema_key = _check_constraint_compatibility(
-                    annotation, key, keyword.lineno
-                )
-                constraints[schema_key] = _ast_nonnegative_int(keyword.value)
             else:
-                schema_key = _check_constraint_compatibility(
-                    annotation, key, keyword.lineno
+                schema_key, number = _parse_constraint(
+                    annotation, key, keyword.value, keyword.lineno
                 )
-                number = _ast_number(keyword.value)
-                if key == "multiple_of" and number <= 0:
-                    raise PydanticSchemaError(
-                        "Field multiple_of must be positive.", keyword.lineno
-                    )
                 constraints[schema_key] = number
         return has_default, default, description, title, constraints
     return True, _ast_json_scalar(value), None, None, {}
@@ -930,6 +960,11 @@ def parse_model_classes(
                 continue
             if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
                 name = item.target.id
+                if name in PROTECTED_METHODS:
+                    raise PydanticSchemaError(
+                        "Do not override a protected BaseModel method.",
+                        item.lineno,
+                    )
                 if (
                     name == "model_config"
                     or name in seen_fields

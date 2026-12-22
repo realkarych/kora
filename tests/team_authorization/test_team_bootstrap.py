@@ -1,5 +1,9 @@
 import hashlib
 import json
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -27,7 +31,9 @@ from kora.db.team_bootstrap import (
 from kora.db.token_statements import REVOKED
 from tests.api.support import api_capture
 from tests.db.seed import Seeder
-from tests.support.databases import sqlite_settings
+from tests.observability.conftest import run_kora
+from tests.observability.test_entry_point_exit_paths import shell
+from tests.support.databases import copy_sqlite_template, sqlite_settings
 
 __all__ = ["api_capture"]
 
@@ -467,3 +473,67 @@ def test_db_cli_bootstrap_and_worker_token(
     assert "\n" not in issued
     assert issued not in init_out.out
     assert issued not in idem_out.out
+
+
+@pytest.mark.parametrize("redirection", ["1>&-", "1</dev/null", "1>/dev/null"])
+def test_unusable_stdout_preserves_worker_access(
+    tmp_path: Path, sqlite_template: Path, redirection: str
+) -> None:
+    path = tmp_path / "team.sqlite3"
+    copy_sqlite_template(sqlite_template, path)
+    env = sqlite_env(path)
+    bootstrap = run_kora(
+        [
+            "db",
+            "bootstrap-team",
+            "--namespace",
+            NAMESPACE,
+            "--issuer",
+            ISSUER,
+            "--subject",
+            SUBJECT,
+        ],
+        env,
+    )
+    issue = [
+        "db",
+        "issue-worker-token",
+        "--namespace",
+        NAMESPACE,
+        "--runtime",
+        "local",
+        "--worker-id",
+    ]
+    initial = run_kora([*issue, "active"], env)
+    command = [
+        shell(),
+        "-c",
+        f'exec "$0" "$@" {redirection}',
+        sys.executable,
+        "-I",
+        "-m",
+        "kora",
+        *issue,
+    ]
+
+    refused = [
+        subprocess.run(
+            [*command, *args], env=env, capture_output=True, timeout=60, check=False
+        )
+        for args in (["active", "--rotate"], ["new"])
+    ]
+    retry = run_kora([*issue, "new"], env)
+    codes = (bootstrap.code, initial.code, retry.code)
+    with closing(sqlite3.connect(path)) as connection:
+        saved = dict(connection.execute("SELECT owner, digest FROM api_token"))
+
+    assert codes == (0, 0, 0)
+    for result in refused:
+        assert result.returncode == 78
+        assert result.stdout == b""
+        assert b"stdout" in result.stderr
+        assert b"process.failed" not in result.stderr
+    assert saved == {
+        "active": hashlib.sha256(initial.stdout.strip()).hexdigest(),
+        "new": hashlib.sha256(retry.stdout.strip()).hexdigest(),
+    }

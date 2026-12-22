@@ -108,7 +108,11 @@ export KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' credentials)"
 "$base/app/bin/kora" result run_ID --json
 ```
 
-On a fresh manual start Kora writes its two initial access tokens to stdout once. Protect that output. Use the [offline worker scenario](../tests/api/test_local_scenario.py) in CI. It covers separate run inputs, an invalid topic and an interrupted turn without accessing a user profile.
+On each start the [personal worker](../src/kora/standalone/personal_service.py) requires the `kora api` process to lead its process group (PID = PGID). A supervisor can start the executable in a new process group or session without a terminal. A wrapper that already leads the group can use `exec` to preserve that identity. Kora checks group leadership and locks `.kora-data` before preparing the database.
+
+On a fresh manual start Kora writes its two initial access tokens to stdout once. Redirect stdout to a new private file. Kora refuses first issuance if stdout is closed, read-only or directed to the null device. Retry with a writable destination that keeps the tokens. Once issuance commits, a write failure cannot be recovered by restarting. Later starts work with stdout closed or redirected to `/dev/null` and never issue the tokens again.
+
+Use the [offline worker scenario](../tests/api/test_local_scenario.py) and [installed startup tests](../tests/api/test_standalone_startup.py) in CI. They cover separate run inputs, an invalid topic, an interrupted turn, competing starts and restart behavior without accessing a user profile.
 
 ### Create a personal graph through MCP
 
@@ -175,6 +179,8 @@ The exit handler removes only this project's containers, network, volumes and lo
 The test uses the existing offline OIDC exchange, scheduler, private worker API and recorded supervisor. It exercises the HTTP application in process. It has no external identity service, model traffic, general S3 lifecycle qualification or [Docker execution runtime](architecture.md#deployment-choices). The image includes test dependencies and uses disposable service credentials. Keep it isolated from real deployments.
 
 The [team deployment](../deploy/team-server/README.md) has separate [offline Compose checks](../tests/team_authorization/test_team_compose.py). The image and Compose require a CA-verified HTTPS `GET /healthz` on port `8443` and, with OIDC and a configured worker port, on the dedicated worker listener (`8444` in Compose). Docker Desktop’s Linux arm64 engine ran PostgreSQL and RustFS natively and built both Linux amd64 images under emulation. Database upgrade, team bootstrap, worker token issuance and server health passed with the bundled security settings. The server passed with and without OIDC configuration. Native Linux x86_64 verification and separate `seccomp`/`prctl` serving-barrier checks remain pending.
+
+The [worker token tests](../tests/team_authorization/test_team_bootstrap.py) cover closed stdout, a read-only descriptor and redirection to `/dev/null` during `kora db issue-worker-token`. Refusing issuance must leave the worker eligible for a first token. Refusing `--rotate` must leave the current token valid.
 
 ### Local webhook checks
 

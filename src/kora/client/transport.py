@@ -143,7 +143,12 @@ from kora.protocols.history import (
     GrantHistoryPage,
     GrantHistorySnapshot,
 )
-from kora.protocols.inbox import BoundApprovalFilter, BoundInboxAnswer, InboxAnswer
+from kora.protocols.inbox import (
+    BoundApprovalFilter,
+    BoundApprovalItem,
+    BoundInboxAnswer,
+    InboxAnswer,
+)
 from kora.protocols.worker_claim_wire import MAX_CLAIM_BYTES
 from kora.protocols.worker_heartbeats import (
     HeartbeatResponse,
@@ -202,7 +207,9 @@ ULID_KEY: re.Pattern[str] = re.compile(r"[0-7][0-9A-HJKMNP-TV-Z]{25}")
 JSON_DEPTH: int = 64
 HTTP_LOOPBACK: re.Pattern[str] = re.compile(r"127\.0\.0\.1(?::[0-9]+)?")
 TOKEN: re.Pattern[str] = re.compile(r"[a-zA-Z0-9._~+/\-]+=*")
-REQUEST_ID: re.Pattern[str] = re.compile(r"req_[a-zA-Z0-9_-]{1,252}")
+REQUEST_ID: re.Pattern[str] = re.compile(
+    r"req_[a-zA-Z0-9_-]{1,252}|[0-9a-f]{32}|" + ULID_KEY.pattern
+)
 API_STATUSES: dict[str, int] = {
     code.value: status for code, status in HTTP_STATUSES.items()
 }
@@ -386,6 +393,11 @@ class SavedArtifactDetail:
 class ListedArtifactLineage:
     response: LineagePage
     document: JsonObject
+
+
+def _check_bound_target(item: BoundApprovalItem) -> None:
+    if item.target_ref is not None and item.target_ref.commit != item.bound_commit_sha:
+        raise ValueError("The target does not match the reviewed commit.")
 
 
 def validate_run_target(namespace: str, run_id: str) -> None:
@@ -712,7 +724,18 @@ class KoraClient:
 
         def decode(value: JsonObject) -> InboxResult:
             if item is None:
-                return InboxResult(InboxPage.model_validate(value), value)
+                page = InboxPage.model_validate(value)
+                previous = cursor
+                for row in page.items:
+                    if previous is not None and row.id <= previous:
+                        raise ValueError("The inbox page is out of order.")
+                    previous = row.id
+                if page.next_cursor is not None and (
+                    (cursor is not None and page.next_cursor <= cursor)
+                    or (page.items and page.next_cursor < page.items[-1].id)
+                ):
+                    raise ValueError("Invalid inbox page boundary.")
+                return InboxResult(page, value)
             if answer is None:
                 review = InboxReview.model_validate(value)
                 try:
@@ -778,12 +801,28 @@ class KoraClient:
             ):
                 raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
             query.append(("status", status))
+
+        def decode(value: JsonObject) -> BoundInboxPageResult:
+            page = BoundInboxPage.model_validate(value)
+            selected = "pending" if status is None else status
+            previous = cursor
+            for item in page.items:
+                _check_bound_target(item)
+                if (selected != "all" and item.status != selected) or (
+                    previous is not None and item.id <= previous
+                ):
+                    raise ValueError("The approval page does not match the query.")
+                previous = item.id
+            if page.next_cursor is not None and (
+                not page.items or page.next_cursor != previous
+            ):
+                raise ValueError("Invalid approval page boundary.")
+            return BoundInboxPageResult(page, value)
+
         return await self._request_json(
             "GET",
             BOUND_INBOX_PATH.format(ns=namespace),
-            lambda value: BoundInboxPageResult(
-                BoundInboxPage.model_validate(value), value
-            ),
+            decode,
             response_limit=2 * 1024 * 1024,
             query=tuple(query),
         )
@@ -798,7 +837,17 @@ class KoraClient:
 
         def decode(value: JsonObject) -> BoundInboxReviewResult:
             review = BoundInboxReview.model_validate(value)
-            if review.item.id != item or review.item.revision() != review.revision:
+            _check_bound_target(review.item)
+            digest = (
+                None
+                if review.cost is None
+                else sha256(review.cost.model_dump_json().encode()).hexdigest()
+            )
+            if (
+                review.item.id != item
+                or review.item.revision() != review.revision
+                or review.item.cost_digest != digest
+            ):
                 raise ValueError("mismatched bound review")
             return BoundInboxReviewResult(review, value)
 
@@ -822,6 +871,7 @@ class KoraClient:
             if (
                 receipt.id != item
                 or receipt.decision != answer.decision
+                or receipt.observed_head_sha not in (None, receipt.bound_commit_sha)
                 or (receipt.status == "approved") != (answer.decision == "approve")
                 or (receipt.node_status == "succeeded")
                 != (answer.decision == "approve")
@@ -936,12 +986,25 @@ class KoraClient:
 
         def decode(value: JsonObject) -> ScheduleResult:
             response = ScheduleResponse.model_validate(value)
-            if (
-                command.action == "set"
-                and response.items
-                and response.items[0].graph_version != command.graph_version
-            ):
-                raise ValueError("The schedule identifies a different graph version.")
+            if response.items:
+                item = response.items[0]
+                if item.paused != (item.next_fire_at is None):
+                    raise ValueError(
+                        "The schedule state contradicts its next occurrence."
+                    )
+                if command.action in ("pause", "resume") and item.paused != (
+                    command.action == "pause"
+                ):
+                    raise ValueError("The schedule state contradicts the action.")
+                if command.action == "set" and (
+                    item.graph_version != command.graph_version
+                    or item.day != command.day
+                    or item.time != command.time
+                    or item.timezone != command.timezone
+                ):
+                    raise ValueError(
+                        "The schedule does not match the requested settings."
+                    )
             return ScheduleResult(response, value)
 
         ns, graph = command.namespace, command.graph
@@ -961,17 +1024,13 @@ class KoraClient:
                 body=command.body().model_dump(mode="json"),
             )
         if command.action == "pause":
-            return await self._request_json(
-                "POST",
-                PAUSE_WEEKLY_PATH.format(ns=ns, graph=graph),
-                decode,
-                response_limit=16384,
-            )
+            path = PAUSE_WEEKLY_PATH
+        elif command.action == "resume":
+            path = RESUME_WEEKLY_PATH
+        else:
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
         return await self._request_json(
-            "POST",
-            RESUME_WEEKLY_PATH.format(ns=ns, graph=graph),
-            decode,
-            response_limit=16384,
+            "POST", path.format(ns=ns, graph=graph), decode, response_limit=16384
         )
 
     async def trigger(
@@ -1867,12 +1926,11 @@ class KoraClient:
             raise self._api_error(value, content, status, exchange)
         try:
             decoded = decode(value)
-            if (
-                status == 200
-                and isinstance(decoded, TriggeredRun)
-                and isinstance(decoded.response, AcceptedRun)
-            ):
-                return replace(decoded, replayed=True)
+            if isinstance(decoded, TriggeredRun):
+                if status == 200 and isinstance(decoded.response, AcceptedRun):
+                    return replace(decoded, replayed=True)
+                if status == 201 and isinstance(decoded.response, SkippedRun):
+                    raise ValueError("A created run cannot be an overlap skip.")
             return decoded
         except (ValueError, KeyError, TypeError):
             raise exchange.failure(Failure.SCHEMA) from None

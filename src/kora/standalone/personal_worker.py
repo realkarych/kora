@@ -42,8 +42,10 @@ from kora.standalone.report_result import ReportResult, UnavailableReport
 from kora.standalone.worker_cancellation import (
     cancelled_completion,
     cancelled_grant,
+    report_closure,
     retire_refused_seal,
     retire_unstarted,
+    worker_lock_timeout,
 )
 
 
@@ -160,14 +162,7 @@ class PersonalWorker:
         try:
             lease = await client.heartbeat_attempt(attempt, heartbeat)
         except ApiError as error:
-            detail = error.body.get("error")
-            if (
-                error.status == 409
-                and error.code == ApiErrorCode.CONFLICT
-                and isinstance(detail, dict)
-                and detail.get("retryable") is True
-                and detail.get("details") == {"reason": "lock_timeout"}
-            ):
+            if worker_lock_timeout(error):
                 self.recovery.push_async_callback(
                     self._close_unstarted, client, claim, payload, closure, error
                 )
@@ -262,8 +257,8 @@ class PersonalWorker:
                     reason = ExecutionFailureReason.WORKER_SHUTDOWN
                 elif failure.args == ("server_failed",):
                     reason = ExecutionFailureReason.NONZERO_EXIT
-            except PersonalResultError:
-                outcome = ErrorClass.ARTIFACT_INVALID
+            except PersonalResultError as failure:
+                outcome = failure.error_class
         else:
             raise AgentExecutionRefused()
         delivery = TurnDelivery(attempt, digest, outcome, reason)
@@ -314,6 +309,7 @@ class PersonalWorker:
     ) -> None:
         attempt = claim.attempt_id
         grant = claim.current_grant
+        usage = None
         if sink is not None:
             outcome = delivery.outcome
             if isinstance(outcome, PersonalResult):
@@ -321,26 +317,13 @@ class PersonalWorker:
             else:
                 rows = sink.ledger.rows()
                 coverage = sink.ledger.coverage(result_seen=False)
-            await client.report_usage(
-                attempt,
-                UsageReport(
-                    lease_epoch=grant.lease_epoch,
-                    dispatcher_id=grant.dispatcher_id,
-                    rows=rows,
-                    coverage=coverage,
-                ),
-            )
-        if closure.evidence is None:
-            raise AgentExecutionRefused()
-        closed = await client.heartbeat_attempt(
-            attempt,
-            WorkerHeartbeat(
+            usage = UsageReport(
                 lease_epoch=grant.lease_epoch,
                 dispatcher_id=grant.dispatcher_id,
-                evidence=closure.evidence,
-                grant_history_complete=claim.grant_history,
-            ),
-        )
+                rows=rows,
+                coverage=coverage,
+            )
+        closed = await report_closure(client, claim, closure.evidence, usage=usage)
         if cancelled_grant(claim, closed):
             self.channel.retire(claim)
             return

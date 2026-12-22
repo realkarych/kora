@@ -37,7 +37,7 @@ from kora.db.first_claim_basis import (
 from kora.db.identifiers import is_identifier
 from kora.db.run_input_reads import RunInputField, acquire_run_input_on_connection
 from kora.db.standalone_worker import read_attempt_status
-from kora.engine.agent_records import AgentArtifact
+from kora.engine.agent_records import AgentArtifact, checked_session_metadata
 from kora.engine.claim_context import claim_target
 from kora.engine.claim_material import ClaimRuntimeSelection, SelectedClaimNode
 from kora.engine.claim_selection import ClaimDelivery, prepare_selected_claim
@@ -651,11 +651,13 @@ class WorkerAgentHttpRoute:
                     loaded.claim, digest, self.clock, self.diagnostics
                 )
                 try:
+                    session = dict(body.result.session)
+                    checked_session_metadata(session)
                     artifacts = await self.store.save(
                         context,
                         loaded.claim,
                         dict(body.result.summary),
-                        dict(body.result.session),
+                        session,
                         model=body.result.model,
                         source_binding_digest=body.result.source_binding_digest,
                     )

@@ -15,6 +15,7 @@ from kora.ir.structured_json import encode_snapshot
 from kora.ir.structured_output import StructuredOutput
 from kora.models.graphs import OpaqueObject
 from kora.models.worker_claims import ClaimExecutionContext, WorkerClaim
+from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal_result import source_digest
 from kora.plugins.storage.content_files import content_path
 from kora.plugins.storage.local import LocalArtifactStorage
@@ -95,6 +96,7 @@ def ctx(api_capture: Capture, claim: WorkerClaim) -> ProtocolContext:
 def session(claim: WorkerClaim) -> JsonObject:
     value = fixture("subscription-null-usd")
     metadata(value)["harness"] = "codex"
+    metadata(value)["installed_version"] = CODEX_VERSION
     child(metadata(value), "provenance")["worker_id"] = claim.current_grant.worker_id
     value["transcript"] = {"capture": "unavailable"}
     return value
@@ -199,6 +201,7 @@ async def test_artifacts_validate_both_outputs_and_survive_replay(
         "path",
         "producer",
         "session",
+        "version",
         "price",
         "attempt",
         "transcript",
@@ -232,6 +235,8 @@ async def test_artifacts_reject_invalid_pair_before_storage(
         child(metadata(session), "provenance")["worker_id"] = "other"
     elif fault == "session":
         metadata(session)["duration_ms"] = -1
+    elif fault == "version":
+        metadata(session)["installed_version"] = "0.1.0"
     elif fault == "price":
         metadata(session)["price_table_id"] = "other"
     elif fault == "attempt":
