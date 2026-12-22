@@ -1,11 +1,11 @@
-<h1 align="center">
+<p align="center">
   <a name="kora" href="https://github.com/realkarych/kora">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="web/src/brand/kora-dark.svg">
       <img src="web/src/brand/kora.svg" alt="kora" width="304">
     </picture>
   </a>
-</h1>
+</p>
 
 <p align="center">
   <b>Self-hosted orchestration for coding agents.</b><br>
