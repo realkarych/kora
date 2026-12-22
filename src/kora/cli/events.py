@@ -1,7 +1,7 @@
 from collections.abc import Mapping
 
 from kora.cli.app import CLI_COMPONENT
-from kora.cli.filters import check_namespace
+from kora.cli.filters import check_namespace, check_path_id
 from kora.cli.graphs import report
 from kora.cli.output import human_json, invalid_argument, safe_text
 from kora.client.settings import (
@@ -97,6 +97,8 @@ def inputs_command(
     namespace: str | None,
     as_json: bool,
 ) -> None:
+    check_path_id("run_id", run_id, as_json)
+
     async def call() -> SavedRunInputs:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         resolved_namespace = read_namespace(environment, namespace)
@@ -128,6 +130,8 @@ def result_command(
     namespace: str | None,
     as_json: bool,
 ) -> None:
+    check_path_id("run_id", run_id, as_json)
+
     async def call() -> SavedRunResult:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         resolved_namespace = read_namespace(environment, namespace)
@@ -202,6 +206,7 @@ def events_command(
     follow: bool,
     as_json: bool,
 ) -> None:
+    check_path_id("run_id", run_id, as_json)
     if follow:
         invalid_argument(
             "--follow is not supported yet. Poll with kora events <run_id>.",

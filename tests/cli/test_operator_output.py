@@ -632,7 +632,20 @@ def test_invalid_list_options_are_reported_before_client_setup(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     instant = "2026-11-05T00:00:00Z"
+    invalid_ids = [
+        (["events", "private/value"], "run_id"),
+        (["inputs", "private\n"], "run_id"),
+        (["result", "private?"], "run_id"),
+        (["actions", "private.42"], "run_id"),
+        (["artifacts", "private value"], "run_id"),
+        (["cost", "privateé"], "run_id"),
+        (["cancel", "private" + "x" * 249, "--preview"], "run_id"),
+        (["cancel", "private/value", "--revision", "a" * 64], "run_id"),
+        (["artifact", "private/value"], "artifact_id"),
+        (["lineage", "", "--direction", "upstream"], "artifact_id"),
+    ]
     cases = [
+        *invalid_ids,
         (["runs", "--namespace", "private-value"], "namespace"),
         (["runs", "--graph", "private-value"], "graph"),
         (["runs", "--target", "private/value?"], "target"),
@@ -653,11 +666,16 @@ def test_invalid_list_options_are_reported_before_client_setup(
         (["bound-inbox", "--status", "private"], "status"),
     ]
     results: list[tuple[int, str, str]] = []
+    human_ids: list[tuple[int, str, str]] = []
 
     for command, _ in cases:
         code = main([*command, "--json"], {})
         out, err = capsys.readouterr()
         results.append((code, out, err))
+    for command, _ in invalid_ids:
+        code = main(command, {})
+        out, err = capsys.readouterr()
+        human_ids.append((code, out, err))
     human = main(["runs", "--limit", "private-value"], {})
     output = capsys.readouterr()
 
@@ -669,6 +687,11 @@ def test_invalid_list_options_are_reported_before_client_setup(
         assert error["details"]["expected"]
         assert error["details"]["rule"]
         assert "private" not in out
+    for (_, field), (code, out, err) in zip(invalid_ids, human_ids, strict=True):
+        assert (code, out) == (2, "")
+        assert f"invalid {field}" in err
+        assert "1-255 ASCII letters, digits, underscores or hyphens" in err
+        assert "private" not in err
     assert human == 2
     assert output.out == ""
     assert "invalid --limit" in output.err

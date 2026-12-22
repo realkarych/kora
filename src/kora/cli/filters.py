@@ -1,4 +1,5 @@
-from typing import NoReturn
+import re
+from typing import Literal, NoReturn
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -15,6 +16,22 @@ def reject_filter(field: str, as_json: bool) -> NoReturn:
         as_json,
         details={"field_path": field, "rule": f"invalid_{field}", "expected": expected},
     )
+
+
+def check_path_id(
+    field: Literal["run_id", "artifact_id"], value: str, as_json: bool
+) -> None:
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,255}", value):
+        expected = "1-255 ASCII letters, digits, underscores or hyphens"
+        invalid_argument(
+            f"invalid {field} (expected {expected})",
+            as_json,
+            details={
+                "field_path": field,
+                "rule": f"invalid_{field}",
+                "expected": expected,
+            },
+        )
 
 
 def check_namespace(namespace: str | None, as_json: bool) -> None:

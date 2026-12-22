@@ -4,7 +4,7 @@ import typer
 from pydantic import TypeAdapter, ValidationError
 
 from kora.cli.app import CLI_COMPONENT
-from kora.cli.filters import check_page
+from kora.cli.filters import check_page, check_path_id
 from kora.cli.graphs import EXIT_USAGE, report
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
@@ -63,6 +63,7 @@ def cancel_command(
     reason: str | None,
     as_json: bool,
 ) -> None:
+    check_path_id("run_id", run_id, as_json)
     if (preview and (reason is not None or revision is not None)) or (
         cursor is not None and not preview
     ):
