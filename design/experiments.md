@@ -50,9 +50,13 @@ With the [development environment](verification.md#local-checks), an available t
 ```sh
 export KORA_BUILD_OFFLINE=1
 export KORA_TEST_DATABASES=sqlite,postgresql
-uv run --no-sync pytest -q tests/team_authorization/test_experiments.py
+uv run --no-sync pytest -q tests/team_authorization/test_experiment*.py
 pnpm --dir web build
 uv run --no-sync pytest -q tests/team_authorization/browser_experiments.py
 ```
 
-The [API tests](../tests/team_authorization/test_experiments.py) inject a deterministic byte stream at the server boundary. Equal recorded responses provide the A/A control. Different responses exercise A/B. Both use the real scheduler, persistence, dispatch and evidence readers. Production composition uses server entropy. The [Chromium exercise](../web/tests/browser/team-experiments.ts) uses the built Console and three disposable authenticated sessions. A same-origin Node relay verifies the loopback server certificate against the fixture CA. It derives missing fetch-site metadata from the browser frame and request origins. This exercise covers actions after sign-in. The [installed browser tests](verification.md#team-release-in-chromium) cover OIDC login. The [layout checks](../web/tests/browser/experiments.ts) exercise keyboard delivery, missing data and corrections with light and dark themes.
+The [shared test stand](../tests/team_authorization/experiment_stand.py) supplies deterministic draws at the server boundary. Equal recorded responses provide the A/A control in the [recovery and cancellation tests](../tests/team_authorization/test_experiment_recovery.py). Different responses exercise A/B in the [API and client journeys](../tests/team_authorization/test_experiments.py). Both use the real scheduler, persistence, dispatch and evidence readers. Production composition uses server entropy.
+
+Run the [decision tests](../tests/team_authorization/test_experiment_decisions.py) to check the statistics and the separate human release step. The [stop tests](../tests/team_authorization/test_experiment_stops.py) cover action limits, critical errors and revocation. Separate tests verify [worker shutdown](../tests/team_authorization/test_experiment_lifetime.py) and [database upgrades](../tests/team_authorization/test_experiment_migration.py).
+
+The [Chromium exercise](../web/tests/browser/team-experiments.ts) uses the built Console and three disposable authenticated sessions. A same-origin Node relay verifies the loopback server certificate against the fixture CA. It derives missing fetch-site metadata from the browser frame and request origins. This exercise covers actions after sign-in. The [installed browser tests](verification.md#team-release-in-chromium) cover OIDC login. The [layout checks](../web/tests/browser/experiments.ts) exercise keyboard delivery, missing data and corrections with light and dark themes.

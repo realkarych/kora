@@ -14,8 +14,8 @@ from tests.api.deployment_cases import preparer
 from tests.api.support import storage_dir
 from tests.plugins.authentication.test_oidc import client, signer
 from tests.team_authorization.evaluation_stand import api_capture, connected, open_pilot
+from tests.team_authorization.experiment_stand import INPUT, designate, status_of
 from tests.team_authorization.test_evaluation_evidence import ONE, short_evaluation
-from tests.team_authorization.test_experiments import INPUT, designate, status_of
 from tests.team_authorization.test_team_worker import TeamCase, case
 
 __all__ = ["api_capture", "case", "client", "preparer", "signer", "storage_dir"]
