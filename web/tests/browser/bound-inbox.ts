@@ -5,6 +5,7 @@ import { costReport } from './run-cost.ts'
 import { checkKeyboardFocus } from './page.ts'
 import { appearance, checkRecheck, csrf, journey, origin, root, session } from './run-list.ts'
 import { events, saved } from './run-result.ts'
+import { checkSessionReturn } from './session-run.ts'
 
 const sha = '1234567890abcdef'.repeat(4)
 const base = 'abcdef0123'.repeat(4)
@@ -434,6 +435,22 @@ export async function boundInboxChecks(output: string) {
     assert.equal(page.url(), session)
     assert.equal(await feedback.inputValue(), 'Review pending')
     await checkKeyboardFocus(link)
+
+    await page.getByRole('button', { name: 'Back to queue' }).press('Enter')
+    await page.getByRole('button', { name: /review_orders/u }).waitFor()
+    await page.getByRole('button', { name: 'Inbox', exact: true }).waitFor()
+    await page.route(origin + '/api/v1/auth/current-session**', route => route.fulfill({
+      json: { owner: 'operator', approve: false, platform: false,
+        items: [], next_cursor: null, observed_at: history.observed_at },
+    }))
+
+    await checkSessionReturn(page, async () => {
+      await page.getByRole('button', { name: 'Back to session' }).press('Enter')
+      await page.getByText('No namespaces available.').waitFor()
+    })
+
+    assert.equal(await page.getByRole('button', { name: 'Commit reviews' }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Inbox', exact: true }).count(), 0)
     diagnostics.check()
   })
 }

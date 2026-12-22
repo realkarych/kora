@@ -60,6 +60,8 @@ Queue rows identify the repository, branch and exact bound commit. For unusually
 
 When the server sets `kora-bound-inbox` to `enabled`, **Your session** offers [Commit reviews](../web/src/BoundInbox.tsx) beside namespaces with transcript access. The [commit-bound Inbox](interfaces.md#review-a-commit-bound-approval) also requires Viewer and approval access. On servers with both queues, a waiting run directs reviewers to **Your session** to find the run ID in **Inbox** or **Commit reviews**. The timeline cannot identify the queue from a node ID.
 
+Choose **Back to session** from the queue to switch namespaces. The console discards the cached access list and checks your current grants before showing namespace actions again.
+
 The queue opens on **Pending**. Choose **Approved**, **Rejected**, **Expired**, **Invalidated** or **All** to inspect other requests. Open a row to compare the bound commit (`bound_commit_sha`) with the last observed head. The console checks that the request, run, graph version and bound commit match the selected row on every read. The [review](../web/src/BoundEvidence.tsx) shows the repository, branch, base commit, producer, diff statistics and changed paths when supplied in `target_ref`. Expand **Revision and cost evidence** to check the revision and any cost snapshot.
 
 The SHA-256 digests in `bound_digests` identify evidence. They do not show whether checks passed. Under **Bound evidence**, choose **Open run history (new tab)** to inspect the run in the same namespace. If the run saved a report, choose **Show run artifacts** and open the report. Compare its payload digest with the corresponding digest on the review. Choose **Show external actions** to check the recorded draft PR status.

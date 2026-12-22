@@ -183,6 +183,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
       return
     }
     navigation.forgetList()
+    discard()
     setBrowser(null)
     heading.current?.focus()
   }

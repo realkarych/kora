@@ -6,6 +6,29 @@ const grant = (page: Page, name: string) => page.getByRole('row')
   .filter({ has: page.getByRole('rowheader', { name, exact: true }) })
 const choice = (page: Page, name: string) => grant(page, name).getByRole('button', { name: 'Open run by ID' })
 
+export async function checkSessionReturn(page: Page, leave: () => Promise<void>) {
+  const first = await page.evaluateHandle(() => {
+    const state = { busy: false, actions: -1 }
+    const observer = new MutationObserver(() => {
+      const list = document.querySelector('.access-list')
+      if (!list) return
+      observer.disconnect()
+      state.busy = list.getAttribute('aria-busy') === 'true'
+      state.actions = list.querySelectorAll('button').length
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+    return state
+  })
+
+  try {
+    await leave()
+
+    assert.deepEqual(await first.jsonValue(), { busy: true, actions: 0 })
+  } finally {
+    await first.dispose()
+  }
+}
+
 export async function chooseRun(page: Page, name: string, id: string): Promise<Locator> {
   const button = choice(page, name)
   await button.press('Enter')
