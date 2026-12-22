@@ -8,7 +8,7 @@ ADR-0006 separates graph authoring from execution. The [example](../examples/wal
 
 **Every Python graph has a 1,024-token preflight limit**, including [candidate-selection graphs](#check-candidate-measurements). Source files can contain at most 64 KiB and nest delimiters up to 16 levels deep. The compiler counts Python tokens across the whole file, including names, punctuation, literals, indentation changes and logical line endings. Comments and blank lines do not count. If you see `DSL016` for exceeding the limit, [shorten verbose schemas](#keep-schemas-compact) while keeping input validation.
 
-A `DSL016` size diagnostic gives the measured byte or token count and the limit. If you already use `BaseModel`, trim unused fields and move long descriptions out of the schema. Assign even a single `node.agent(...)` call to a local variable. For `DSL003` on a parameter binding, use `inputs={"data": "$params"}`. The key must be `data` even when the object contains a field such as `tickets`. For `DSL011`, compare your keyword spelling with the supported names in the diagnostic hint.
+A `DSL016` size diagnostic gives the measured byte or token count and the limit. If you already use `BaseModel`, trim unused fields and move long descriptions out of the schema. Assign even a single `node.agent(...)` call to a local variable. For `DSL003` on a parameter binding, use a named port such as `inputs={"tickets": "$params"}` or select a field as shown in [personal graphs](#compose-personal-graphs). For `DSL011`, compare your keyword spelling with the supported names in the diagnostic hint.
 
 ### Try the compiler
 
@@ -109,6 +109,76 @@ Two parallel candidates belong to one run when they compete for one decision. A 
 
 Declare the producing node and type of each input. Reject unknown references, cycles, incompatible types and paths that require unavailable outputs. Validate configuration after inheritance, including the selected provider capabilities. A node may narrow the enclosing tool policy. A graph cannot turn an unsupported restriction into an advisory setting.
 
+### Compose personal graphs
+
+The local personal Codex installation accepts up to 32 nodes with 1 to 32 named inputs each, within the source and token limits above. Use local Git, a manual trigger, literal prompts and object schemas. Keep each agent configuration and each transform specification within 64 KiB. These graphs have no secrets, subgraphs, shell commands or human steps. Team execution retains its separate single-agent and Inbox forms.
+
+This graph finds matching IDs and reports whether to link a ticket or send it for review. Only the selected command runs. The final command reads that command's output.
+
+```python
+from kora import branch, graph, node, optional, select
+from kora.artifacts import StructuredOutput
+from pydantic import BaseModel
+
+
+class Matches(BaseModel):
+    ids: list[str]
+
+
+class Decision(BaseModel):
+    action: str
+
+
+@graph(namespace="default", runtime="local")
+def route_ticket():
+    search = node.agent(
+        "search", harness="codex", prompt="Find all matching ticket IDs.",
+        inputs={"tickets": select("$params", "tickets")},
+        output={"matches": StructuredOutput}, output_schema=Matches,
+    )
+    link = node.transform(
+        "link", op="project", inputs={"matches": search.matches},
+        spec={"action": {"literal": "link"}}, output_schema=Decision,
+    )
+    review = node.transform(
+        "review", op="project", inputs={"matches": search.matches},
+        spec={"action": {"literal": "review"}}, output_schema=Decision,
+    )
+    branch(
+        "choose", inputs={"candidate": search.matches},
+        when="size(inputs.candidate.ids) == 1", then=link, otherwise=review,
+    )
+    audit = node.transform(
+        "audit", op="project", trigger_rule="none_failed_min_one_success",
+        inputs={"a": optional(link.output), "b": optional(review.output)},
+        spec={"action": {"coalesce": ["a.action", "b.action"]}},
+        output_schema=Decision,
+    )
+```
+
+Bind a whole object with `"$params"` or `producer.port`. Use `select(producer.port, "ticket.id")` to read nested object fields. Each path segment starts with an ASCII letter or underscore and continues with ASCII letters, digits or underscores. Missing fields fail the step. A present JSON `null` remains a value. Use unique node IDs, variable names and input keys. Forward references are allowed. Data and control dependencies together must be acyclic.
+
+A personal agent receives its resolved JSON inputs under their declared names, up to 64 KiB combined. The original single-agent and two-step examples retain their prompt formats. An agent emits `session: AgentSession` and one `StructuredOutput` named `summary` by default. A transform emits `result: CommandResult` and one `StructuredOutput` named `output` by default. Override the structured port with `output={"report": StructuredOutput}`. Give every step that produces data an `output_schema` using a literal JSON Schema or a supported model. Kora validates the result before publication.
+
+A branch reads required structured inputs. Use `branch("choose", inputs={"m": search.matches}, cases=[("size(inputs.m.ids) == 0", empty), ("size(inputs.m.ids) == 1", link)], default=review)` for ordered cases. The first true CEL predicate wins. A target can be a node variable or a list or tuple of variables. Assign a branch to a variable to target it from another branch. Each target belongs to one group. Unselected nodes are skipped without an attempt.
+
+The default trigger is `all_success`. Use `none_failed_min_one_success` or `one_success` at a join and wrap alternative outputs in `optional(ref)` or `optional(select(ref, "field"))`. Only a legitimate branch skip omits an input, including a skip propagated through a required dependency. All predecessors must finish. A failed or cancelled producer blocks the join even with `one_success`. A required missing field or damaged artifact fails validation.
+
+The worker records the exact version consumed at each port. Replay verifies the stored requests, outputs, receipts, branch selections and lineage. The run result returns the completed sink's structured output. With multiple completed sinks it chooses the lexicographically first node ID. Usage and cost include every executed agent. See the [recorded runs](../tests/api/test_personal_dag.py) for complete examples.
+
+### Built-in data operations
+
+Use `node.transform(name, op=..., inputs=..., spec=..., output_schema=...)` or the equivalent `node.command`. The compiler stores the operation and canonical JSON containing the ordered input ports and spec in the native command configuration. The worker launches the pinned [built-in implementation](../src/kora/ir/transforms.py) in isolation with JSON on standard input. Input is limited to 1 MiB and output to 256 KiB. Completion order never changes the declared port order.
+
+- `op="project"` builds an object. Each spec value is a port path, `{"literal": value}` or `{"coalesce": ["a.field", "b.field"]}`. Coalescing requires exactly one present port and reads the selected field from it.
+- `op="merge"` takes lists. Use `spec={"mode": "intersect", "field": "ids"}` for values present in every list, `"union"` for distinct values or `"concat"` to keep repeats. The list field defaults to `items`. Set `dedup_by` to a record key to keep its first occurrence. A supplied empty list participates in the operation.
+- For exact coverage, set `coverage` to the name of a reference list input. The worker excludes that list from the merge and checks for duplicate, missing and unknown IDs before deduplication. Use string IDs or records with an `id` field, configurable via `id`. Set `group_count` or `distinct_count` to a field such as `language` or `customer_id` to include counts alongside the merged list.
+- `op="compare"` with `spec={"mode": "sets"}` compares two lists of unique IDs or records keyed by `id`. It returns sorted `both`, `left_only`, `right_only` and `conflicts`. Each conflict contains the ID and its source port. With `spec={"mode": "winner"}`, supply at least two numeric scores or records with a numeric `score` field. Override the field using `score`. The output contains `winner` and `score`. The highest score wins, with ties going to the first declared port.
+
+### Built-in feedback report
+
+A typed transform can consume the fixed feedback command’s `report` port. Its input validation and pinned implementation still apply.
+
 The [weekly report](../examples/weekly-report/graph.py) binds the command's `data` to `$params` and its `groups` to the agent's `summary`. Submit a `messages` array of objects with unique message `id`, `customer_id` and nonempty `text`. The built-in `feedback_report` command in `groups` mode supports only `billing` and `delivery`. The agent returns one group per observed topic. Python rejects unknown, repeated and missing IDs, looks up customers in the original messages and sorts by distinct customers descending, then by topic. Each count includes the matching IDs in input order. A valid ID proves membership in the batch. Checking the chosen topic still requires an independent reference.
 
 Compilation and deployment check the agent’s `output_schema` before an agent runs. Require a `groups` array whose `items` are objects with a required `topic` property. Use `const` for one supported topic or a nonempty `enum` of distinct supported topics. For example, Pydantic’s `Literal["billing"]` produces `{"const": "billing", "type": "string"}`. If both keywords appear, the `enum` must include the `const` value and every entry must be supported. Apply the same constraints to any `prefixItems` entries. An unrestricted string or an extra topic such as `latency` fails with `IR028`. This rule applies only to the grouping command. Standalone agents, request matching and comparisons use their own schemas.
@@ -155,7 +225,7 @@ With `{"ids":["A"]}`, the predicate `size(inputs.choice.ids) == 1` selects `link
 
 The example reads the entire suggested ID list to count it. The CEL projection has a separate limit of 4,096 bytes and 256 values, including containers. Even when the input batch fits, too many suggestions can exceed this limit. The branch then fails with `cel_bound_exceeded` and neither command runs.
 
-This personal profile accepts one branch with a single boolean case and an explicit alternative. Both targets are terminal commands. Reuse the graph for another list by changing the parameters, task and predicate. The team profile accepts a single agent with an optional Inbox review and rejects these report branches.
+This report form uses one branch with a single boolean case and an explicit alternative. Both targets are terminal report commands. Reuse the graph for another list by changing the parameters, task and predicate. The team profile accepts a single agent with an optional Inbox review and rejects these report branches.
 
 ### Check a draft against the original evidence
 
@@ -163,7 +233,7 @@ The personal [CI triage example](../examples/ci-triage/graph.py) asks one local 
 
 Bind the first call to a local variable such as `first` and use `inputs={"data": "$params"}`. On the second call use `inputs={"data": "$params", "draft": first.summary}`. The required `StructuredOutput` reference establishes execution order. Omit `>>`. The first step receives the original parameter object. The second receives one JSON object with the complete parameters under `data` and the complete first summary under `draft`. Only the graph can supply `draft`. Keep the combined canonical JSON within 64 KiB, including keys and punctuation.
 
-Use different node names and literal prompts. The [validator](../src/kora/ir/agent_chain.py) checks the two declarations and the reference independently of graph name and node order. It rejects optional inputs, field selection, session references, extra edges and extra steps. Both turns are tool-free. The team installation rejects this graph.
+Use different node names and literal prompts. The [two-step form](../src/kora/ir/agent_chain.py) preserves the original request and replay format. For other bindings, follow the [personal graph rules](#compose-personal-graphs). Both turns are tool-free. The team installation rejects this graph.
 
 From the checkout, with a configured personal service, the following commands spend subscription usage on up to two turns. The [offline test](../tests/api/test_agent_chain.py) uses synthetic replies.
 

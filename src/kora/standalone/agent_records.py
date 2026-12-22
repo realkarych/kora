@@ -15,9 +15,11 @@ from kora.engine.agent_records import (
     AgentPublication,
     AgentRecordRules,
     AgentRecordsRefused,
+    DagRecords,
     SavedAgentRecords,
     publish_agent_records,
     read_agent_records,
+    read_dag,
     read_draft_source,
     read_report_records,
     summary_source,
@@ -33,8 +35,9 @@ from kora.ir.feedback import ReportTarget
 from kora.ir.graph_json import GraphValueRejected
 from kora.ir.json import JsonObject, JsonShapeError, JsonValue
 from kora.ir.structured_output import same_descriptor
+from kora.ir.transforms import InvalidTransform
 from kora.ir.vcs_ref_json import canonical_bytes
-from kora.models.first_agent import MAX_CHAIN_INPUT_BYTES, PersonalDraft
+from kora.models.first_agent import MAX_CHAIN_INPUT_BYTES, NamedInputs, PersonalDraft
 from kora.models.graphs import OpaqueObject
 from kora.models.run_result import RunResult
 from kora.models.worker_claims import WorkerClaim
@@ -99,13 +102,18 @@ class AgentRecords:
             raise_safe(RunResultUnavailable())
 
     def _context(self, namespace_id: str, item: AgentArtifact) -> ProtocolContext:
+        return self._protocol(namespace_id, item.run_id, item.attempt_id)
+
+    def _protocol(
+        self, namespace_id: str, run_id: str, attempt_id: str
+    ) -> ProtocolContext:
         diagnostics = current_diagnostics()
         if diagnostics is None:
             raise RunResultUnavailable()
         return ProtocolContext(
             namespace_id=namespace_id,
-            run_id=item.run_id,
-            attempt_id=item.attempt_id,
+            run_id=run_id,
+            attempt_id=attempt_id,
             logger=diagnostics.logger(COMPONENT),
             clock=self.clock,
             activity=NoActivity(),
@@ -114,6 +122,29 @@ class AgentRecords:
             request_digest=None,
             deadline=None,
         )
+
+    async def branch_value(
+        self,
+        namespace: str,
+        run_id: str,
+        attempt_id: str,
+        storage: str,
+        size: int,
+        digest: str,
+    ) -> bytes:
+        try:
+            context = self._protocol(namespace, run_id, attempt_id)
+            return canonical_bytes(
+                await self.storage.read(
+                    context,
+                    storage_ref=storage,
+                    size=size,
+                    payload_digest=digest,
+                    type_name="StructuredOutput",
+                )
+            )
+        except _READ_FAILURES:
+            raise_safe(RunResultUnavailable())
 
     async def _load(self, namespace_id: str, item: AgentArtifact) -> JsonObject:
         return await self.storage.read(
@@ -217,10 +248,116 @@ class AgentRecords:
         draft.data(source.params)
         return draft, usage
 
+    def _named(
+        self, source: SummarySource, outputs: dict[str, JsonObject]
+    ) -> NamedInputs:
+        values = source.resolve(
+            {item.name: outputs[item.node_path] for item in source.inputs}
+        )
+        return NamedInputs(
+            source.run_id,
+            source.graph_version_id,
+            source.node_path,
+            source.params,
+            source.bindings(),
+            source.descriptors(),
+            values,
+        )
+
+    async def _verified_outputs(
+        self, namespace: str, snapshot: DagRecords
+    ) -> tuple[dict[str, JsonObject], tuple[UsageRow, ...]]:
+        results: dict[str, JsonObject] = {}
+        usage: list[UsageRow] = []
+        for name, saved in snapshot.records.items():
+            source = snapshot.sources[name]
+            summary, receipt = saved.artifacts
+            original = await self.storage.read_request(
+                self._context(namespace, summary), saved.request()
+            )
+            output = await self._load(namespace, summary)
+            evidence = await self._load(namespace, receipt)
+            config = source.config
+            if config is None:
+                raise RunResultUnavailable()
+            if saved.target["kind"] == "agent":
+                prompt = required_text(config.get("prompt"))
+                graph = original.get("graph")
+                rendered = original.get("rendered")
+                inputs = self._named(source, results)
+                if (
+                    original.get("run_id") != summary.run_id
+                    or original.get("attempt_id") != summary.attempt_id
+                    or original.get("node_path") != name
+                    or not isinstance(graph, dict)
+                    or graph.get("version_id") != source.graph_version_id
+                    or graph.get("contract_digest")
+                    != saved.target["execution_contract_digest"]
+                    or not same_descriptor(original.get("config"), config)
+                    or original.get("input_bindings") != inputs.descriptors
+                    or original.get("render_profile") != "kora.literal-json.v1"
+                    or not isinstance(rendered, dict)
+                    or rendered.get("prompt") != inputs.rendered(prompt)
+                ):
+                    raise RunResultUnavailable()
+                usage.extend(saved.usage(evidence))
+            else:
+                request = ReportRequest(
+                    source,
+                    {item.name: results[item.node_path] for item in source.inputs},
+                )
+                request.verify(output)
+                revision = required_text(
+                    summary.validation_result.get("script_revision")
+                )
+                if revision != request.revision or saved.rows:
+                    raise RunResultUnavailable()
+                duration = evidence.get("duration_ms")
+                if type(duration) is not int or not same_descriptor(
+                    evidence, command_receipt(revision, duration)
+                ):
+                    raise RunResultUnavailable()
+            results[name] = output
+        return results, tuple(usage)
+
+    async def _dag_inputs(
+        self, claim: WorkerClaim, descriptor: ClaimRequestDescriptor | None = None
+    ) -> tuple[SummarySource, dict[str, JsonObject]] | None:
+        async with self.database.read_snapshot() as connection:
+            snapshot = await read_dag(
+                connection,
+                claim.namespace_id,
+                claim.run_id,
+                self.rules,
+                claim,
+                claim.execution_context.kind,
+                descriptor,
+            )
+        if snapshot is None:
+            return None
+        source = snapshot.sources[claim.node_path]
+        if (
+            source.graph_version_id != claim.execution_context.graph_version_id
+            or not same_descriptor(dict(claim.resolved_config), source.config)
+            or source.bindings() != claim.input_bindings
+            or canonical_bytes(source.params) != canonical_bytes(claim.params)
+        ):
+            raise RunResultUnavailable()
+        outputs, _ = await self._verified_outputs(claim.namespace_id, snapshot)
+        return source, outputs
+
     async def prepare_draft(
         self, claim: WorkerClaim, descriptor: ClaimRequestDescriptor | None = None
-    ) -> tuple[PersonalDraft, SummarySource]:
+    ) -> tuple[PersonalDraft | NamedInputs | None, SummarySource | None]:
         try:
+            dag = await self._dag_inputs(claim, descriptor)
+            if dag is not None:
+                source, outputs = dag
+                named = self._named(source, outputs)
+                named.rendered(required_text(claim.resolved_config.get("prompt")))
+                return named, source
+            if len(claim.input_bindings) == 1:
+                return None, None
             async with self.database.read_snapshot() as connection:
                 saved, source = await read_draft_source(
                     connection, claim, self.rules, descriptor
@@ -245,6 +382,15 @@ class AgentRecords:
         if self.team_namespace is not None:
             raise RunResultUnavailable()
         try:
+            dag = await self._dag_inputs(claim)
+            if dag is not None:
+                source, outputs = dag
+                request = ReportRequest(
+                    source,
+                    {item.name: outputs[item.node_path] for item in source.inputs},
+                )
+                request.document()
+                return request
             async with self.database.read_snapshot() as connection:
                 saved = await read_agent_records(
                     connection,
@@ -310,35 +456,69 @@ class AgentRecords:
             raise RunResultUnavailable()
         return await self._read(namespace_id, item.run_id[4:], item)
 
+    async def _dag_result(
+        self, namespace: str, run_id: str, snapshot: DagRecords
+    ) -> RunResult:
+        results, usage = await self._verified_outputs(namespace, snapshot)
+        if not snapshot.sinks:
+            raise RunResultUnavailable()
+        name = snapshot.sinks[0]
+        final = snapshot.records[name].artifacts[0]
+        agents = tuple(
+            saved
+            for saved in snapshot.records.values()
+            if saved.target["kind"] == "agent"
+        )
+        return RunResult(
+            run_id="run_" + run_id,
+            graph_version_id="gv_" + snapshot.sources[name].graph_version_id,
+            node_path=name,
+            attempt_id="att_" + final.attempt_id,
+            status="succeeded",
+            output=OpaqueObject(results[name]),
+            usage=usage,
+            usage_coverage=_coverage(
+                agents or (snapshot.records[name],), final.attempt_id
+            ),
+        )
+
     async def _read(
         self, namespace_id: str, run_id: str, reviewing: InboxItem | None
     ) -> RunResult | None:
         try:
             async with self.database.read_snapshot() as connection:
-                records = await read_agent_records(
-                    connection,
-                    namespace_id,
-                    run_id,
-                    self.rules,
-                    running=reviewing is not None,
+                snapshot = await read_dag(connection, namespace_id, run_id, self.rules)
+                records = (
+                    ()
+                    if snapshot is not None
+                    else await read_agent_records(
+                        connection,
+                        namespace_id,
+                        run_id,
+                        self.rules,
+                        running=reviewing is not None,
+                    )
                 )
-                if not records:
-                    return None
-                saved = records[0]
-                if self.team_namespace is not None and saved.successor is not None:
+                successor = records[0].successor if records else None
+                if self.team_namespace is not None and successor is not None:
                     raise RunResultUnavailable()
                 draft_source = (
                     await summary_source(connection, namespace_id, run_id, records[:1])
-                    if isinstance(saved.successor, AgentChain)
+                    if isinstance(successor, AgentChain)
                     else None
                 )
                 report = (
                     await read_report_records(
                         connection, namespace_id, run_id, records, self.rules
                     )
-                    if isinstance(saved.successor, ReportTarget)
+                    if isinstance(successor, ReportTarget)
                     else None
                 )
+            if snapshot is not None:
+                return await self._dag_result(namespace_id, run_id, snapshot)
+            if not records:
+                return None
+            saved = records[0]
             summary, session = saved.artifacts
             if reviewing is not None and (
                 summary.version_id != reviewing.result_id
@@ -399,29 +579,30 @@ class AgentRecords:
 
 
 def _coverage(records: tuple[SavedAgentRecords, ...], attempt_id: str) -> UsageCoverage:
-    left = records[0].coverage
-    if len(records) == 1:
-        return left
-    right = records[1].coverage
-    if left.observation_id is None and right.observation_id is None:
-        return left
-    return UsageCoverage(
-        version=1,
-        observation_id=(
-            "chain-" if isinstance(records[0].successor, AgentChain) else "report-"
+    coverage = records[0].coverage
+    for saved in records[1:]:
+        right = saved.coverage
+        if coverage.observation_id is None and right.observation_id is None:
+            continue
+        coverage = UsageCoverage(
+            version=1,
+            observation_id=(
+                "chain-" if isinstance(records[0].successor, AgentChain) else "report-"
+            )
+            + attempt_id,
+            observation_sequence=0,
+            completeness=weakest(coverage.completeness, right.completeness),
+            observed_at=min(coverage.observed_at, right.observed_at)
+            if coverage.observed_at is not None and right.observed_at is not None
+            else None,
+            observation_gap=coverage.observation_gap or right.observation_gap,
+            attribution_gap=coverage.attribution_gap or right.attribution_gap,
         )
-        + attempt_id,
-        observation_sequence=0,
-        completeness=weakest(left.completeness, right.completeness),
-        observed_at=min(left.observed_at, right.observed_at)
-        if left.observed_at is not None and right.observed_at is not None
-        else None,
-        observation_gap=left.observation_gap or right.observation_gap,
-        attribution_gap=left.attribution_gap or right.attribution_gap,
-    )
+    return coverage
 
 
 _READ_FAILURES = (
+    InvalidTransform,
     AgentArtifactError,
     AgentRecordsRefused,
     FirstAgentMismatch,

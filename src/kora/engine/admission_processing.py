@@ -108,29 +108,10 @@ class AdmissionProcessor:
         if node is None:
             raise ClaimWireRejected()
         inputs = [entry for entry in node.inputs if entry.producer != "$params"]
-        if self.installation.personal and node.kind == "command":
-            agents = {
-                item.path for item in source.readiness.nodes if item.kind == "agent"
-            }
-            if (
-                len(inputs) not in (1, 2)
-                or len(inputs) != len(agents)
-                or {item.producer for item in inputs} != agents
-                or any(item.optional or item.output != "summary" for item in inputs)
-                or (
-                    len(inputs) == 2
-                    and {item.name for item in inputs} != {"left", "right"}
-                )
-            ):
-                raise ClaimWireRejected()
-        elif self.installation.personal and node.kind == "agent" and inputs:
-            if (
-                len(source.readiness.nodes) != 2
-                or len(inputs) != 1
-                or inputs[0].name != "draft"
-                or inputs[0].optional
-                or inputs[0].output != "summary"
-                or node.predecessors != (inputs[0].producer,)
+        if self.installation.personal:
+            if node.kind not in ("agent", "command") or any(
+                item.type_name != "StructuredOutput" or item.output is None
+                for item in inputs
             ):
                 raise ClaimWireRejected()
         elif self.installed and (node.kind != "agent" or node.predecessors or inputs):
@@ -159,9 +140,7 @@ class AdmissionProcessor:
         ) or not await admit_staging_inventory(
             context.connection,
             run.run_id,
-            personal_codex=self.installation.personal
-            and tuple(item.kind for item in source.readiness.nodes)
-            == ("agent", "agent", "command"),
+            personal_codex=self.installation.personal,
         ):
             return False
         saved = await read_expiry_run(context)

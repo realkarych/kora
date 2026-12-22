@@ -216,6 +216,7 @@ class PersonalWorker:
                 ) as attempt_stop:
                     raw = await run_report(
                         payload=report.stdin(),
+                        builtin=report.builtin,
                         deadline=asyncio.get_running_loop().time() + budget,
                         stop=attempt_stop,
                         closure=closure,

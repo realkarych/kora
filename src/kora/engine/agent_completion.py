@@ -5,6 +5,7 @@ from sqlalchemy import Update, and_, func, insert, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.db.cost_reads import bounded_text
 from kora.db.dependency_reads import BodyIteration
 from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.tables import (
@@ -19,7 +20,7 @@ from kora.db.tables import (
 from kora.db.types import normalise_timestamp
 from kora.engine.approval_cost import ApprovalCostUnavailable
 from kora.engine.approval_cost_totals import ApprovalCostOverflow
-from kora.engine.branch_selection import BranchFailure, BranchInputs, select_branch
+from kora.engine.branch_selection import BranchFailure, BranchInputs, choose_targets
 from kora.engine.claim_snapshot import PreparedClaimSnapshot, claim_inputs_current
 from kora.engine.completion import decide_attempt_completion
 from kora.engine.completion_models import (
@@ -30,9 +31,11 @@ from kora.engine.completion_models import (
     ClosureFacts,
     RecordedReportFacts,
 )
+from kora.engine.dependency_rules import DependencyOutcome
 from kora.engine.dependency_settlement import (
     DependencySettlementFailed,
     DependencySettlementState,
+    read_dependencies,
     settle_dependencies,
 )
 from kora.engine.expiry import observe_attempt_expiry
@@ -42,6 +45,7 @@ from kora.engine.expiry_context import (
     ExpiryState,
     bounded_json,
 )
+from kora.engine.graph_cel_facts import checked_saved_facts
 from kora.engine.graph_execution_contract import ExecutionContractReadLimits
 from kora.engine.graph_output_sources import object_at
 from kora.engine.graph_version_identity import (
@@ -353,6 +357,7 @@ async def _outputs(
     current: HeartbeatContext,
     source: str | None,
     kind: str,
+    structured_name: str | None = None,
 ) -> None:
     item = artifact_version.c
     selection = item.node_instance_id == current.node.id
@@ -380,7 +385,9 @@ async def _outputs(
     statement = select(
         func.count(),
         func.count().filter(
-            valid, item.output_name == first, item.type_name == "StructuredOutput"
+            valid,
+            item.output_name == (structured_name or first),
+            item.type_name == "StructuredOutput",
         ),
         func.count().filter(
             valid, item.output_name == second, item.type_name == receipt
@@ -416,82 +423,91 @@ async def _advance_successor(
     )
     if len(readiness.nodes) == 1:
         return False
-    first, *dependents = readiness.nodes
+    nodes = {item.path: item for item in readiness.nodes}
+    if agent not in nodes or nodes[agent].kind not in ("agent", "command"):
+        raise AgentCompletionRefused()
     review = (
         inbox_step(object_at(checked.values.ir, ["graph", "nodes"])) if team else None
     )
-    if team and review is None:
-        raise AgentCompletionRefused()
-    kinds = ("human_input",) if team else ("branch", "command")
-    comparison = not team and tuple(item.kind for item in readiness.nodes) == (
-        "agent",
-        "agent",
-        "command",
-    )
-    if not team and len(dependents) == 1 and dependents[0].kind == "agent":
-        if agent == dependents[0].path:
-            return False
-        kinds = ("agent",)
-    if comparison:
-        if agent not in readiness.nodes[-1].required_predecessors:
-            raise AgentCompletionRefused()
-        dependents = [readiness.nodes[-1]]
-    elif (
-        first.path != agent
-        or first.kind != "agent"
-        or any(
-            node.kind not in kinds or node.required_predecessors != (agent,)
-            for node in dependents
-        )
-    ):
+    if team and (review is None or readiness.nodes[0].path != agent or len(nodes) != 2):
         raise AgentCompletionRefused()
     node = node_instance.c
-    selected: str | BranchFailure | None = dependents[0].path if success else None
-    for target in dependents:
-        identity = (
-            await authority.connection.execute(
-                select(node.id)
-                .where(
-                    node.run_id == authority.run_id,
-                    node.node_path == target.path,
-                    node.kind == target.kind,
-                    node.status == "pending",
-                    node.top_level.is_(True),
-                )
-                .limit(2)
+    rows = (
+        await authority.connection.execute(
+            select(
+                node.id,
+                bounded_text(authority.connection, node.node_path, 64),
+                bounded_text(authority.connection, node.status, 32),
             )
-        ).scalar_one_or_none()
-        if not isinstance(identity, str):
-            raise AgentCompletionRefused()
-        state = await settle_dependencies(
-            authority, pin, readiness, identity, target.path
+            .where(
+                node.run_id == authority.run_id,
+                node.top_level.is_(True),
+                node.subgraph_attempt == 1,
+            )
+            .limit(len(nodes) + 1)
         )
-        if comparison:
-            if state is DependencySettlementState.SETTLED:
-                return False
-            if state is not DependencySettlementState.UNCHANGED:
-                raise AgentCompletionRefused()
-            await authority.mark(authority.clock())
-            return True
-        if state != (
-            DependencySettlementState.UNCHANGED
-            if selected == target.path
-            else DependencySettlementState.SETTLED
-        ):
+    ).all()
+    state = {row.node_path: row for row in rows}
+    if len(rows) != len(nodes) or state.keys() != nodes.keys():
+        raise AgentCompletionRefused()
+    pending = False
+    failure = None
+    facts = None
+    for target in readiness.nodes:
+        row = state[target.path]
+        if row.status != "pending":
+            pending |= row.status in ("ready", "queued", "running", "waiting")
+            continue
+        decision = await read_dependencies(
+            authority.connection,
+            authority.run_id,
+            target,
+            tuple(nodes[key] for key in target.predecessors),
+        )
+        if decision.outcome is DependencyOutcome.REFUSED:
             raise AgentCompletionRefused()
-        if target.kind == "branch" and success:
-            if inputs is None:
-                raise AgentCompletionRefused()
-            selected = await select_branch(
-                authority, checked, limits.projection, inputs, attempt_id, identity
+        if decision.outcome is DependencyOutcome.WAITING:
+            pending = True
+            continue
+        if decision.outcome is not DependencyOutcome.SATISFIED:
+            settled = await settle_dependencies(
+                authority, pin, readiness, row.id, target.path
             )
-        if review is not None and success:
-            await open_review(authority, checked, review, identity)
-    if isinstance(selected, BranchFailure):
-        return selected
-    if selected is not None:
+            if settled is not DependencySettlementState.SETTLED:
+                raise AgentCompletionRefused()
+            continue
+        if target.kind == "branch":
+            if inputs is None or team:
+                raise AgentCompletionRefused()
+            if facts is None:
+                facts = checked_saved_facts(
+                    checked.canonical_ir,
+                    checked.values.execution_contract,
+                    limits.projection.cel,
+                )
+            selection = await choose_targets(
+                authority,
+                facts[1],
+                facts[2],
+                limits.projection,
+                inputs,
+                attempt_id,
+                target.path,
+                row.id,
+            )
+            if isinstance(selection, BranchFailure) and failure is None:
+                failure = selection
+        elif target.kind == "human_input":
+            if review is None or not success:
+                raise AgentCompletionRefused()
+            await open_review(authority, checked, review, row.id)
+            pending = True
+        else:
+            pending = True
+    if pending:
         await authority.mark(authority.clock())
-    return selected is not None
+        return True
+    return failure or False
 
 
 async def _request_digest(
@@ -582,6 +598,7 @@ async def record_attempt_completion(
     personal_codex: bool,
     *,
     subgraph_claim: PreparedClaimSnapshot | None = None,
+    structured_name: str | None = None,
     reason: ExecutionFailureReason | None = None,
 ) -> None:
     connection = authority.connection
@@ -604,7 +621,7 @@ async def record_attempt_completion(
         raise AgentCompletionRefused()
     if await _request_digest(authority, current, cancelled) != request_digest:
         raise AgentCompletionRefused()
-    await _outputs(authority, current, source_binding_digest, kind)
+    await _outputs(authority, current, source_binding_digest, kind, structured_name)
     now = normalise_timestamp(authority.clock())
     body = None
     if subgraph_claim is not None:
@@ -837,6 +854,7 @@ async def finish_agent(
     kind: str = "agent",
     graph: tuple[GraphVersionPin, ExecutionContractReadLimits] | None = None,
     inputs: BranchInputs | None = None,
+    structured_name: str | None = None,
     personal_codex: bool = True,
 ) -> None:
     try:
@@ -849,9 +867,10 @@ async def finish_agent(
             kind,
             personal_codex,
             reason=reason,
+            structured_name=structured_name,
         )
         failure: EventReason | None = reason
-        if kind == "agent" and graph is not None:
+        if (kind == "agent" or personal_codex) and graph is not None:
             successor = await _advance_successor(
                 authority,
                 current.node.node_path,

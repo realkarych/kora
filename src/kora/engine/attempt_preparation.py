@@ -28,6 +28,7 @@ from kora.ir.cost import PriceRevision
 from kora.ir.deployment_checks import DeploymentSelection, installation_findings
 from kora.ir.graph_json import TextBudget
 from kora.ir.json import JsonObject
+from kora.ir.personal_dag import supported_dag
 from kora.observability.errors import raise_safe
 from kora.protocols.identity import Identifier
 from kora.protocols.worker_claim_policy import prepare_claim_policy
@@ -40,7 +41,7 @@ def _compatible(
     checked: CheckedExecutionContract,
     policy: JsonObject,
     installation: DeploymentSelection,
-) -> None:
+) -> bool:
     document = read_document(
         checked.canonical_ir, TextBudget(len(checked.canonical_ir))
     )
@@ -75,6 +76,7 @@ def _compatible(
             raise ClaimWireRejected()
         if isinstance(config, AgentConfig) and not supported_tools(config.tool_policy):
             raise ClaimWireRejected()
+    return installation.personal and supported_dag(document.graph)
 
 
 def prepare_attempt_admission(
@@ -135,8 +137,10 @@ def prepare_attempt_admission(
         ):
             IDENTIFIER.validate_python(identifier)
         value = policy.value()
-        _compatible(checked, value, installation)
-        artifacts, parameters = split_attempt_inputs(node.declared_inputs(), params)
+        general = _compatible(checked, value, installation)
+        artifacts, parameters = split_attempt_inputs(
+            node.declared_inputs(), params, personal_dag=general
+        )
         available = published or {}
         versions: dict[str, str | None] = dict.fromkeys(artifacts)
         versions.update((name, item.version_id) for name, item in available.items())
@@ -185,7 +189,7 @@ def prepare_attempt_admission(
             material.published_inputs,
             material.gate,
             material.body_timeout,
-            draft=installation.personal and node.kind == "agent" and bool(artifacts),
+            draft=general and bool(artifacts),
         )
     except (ValueError, TypeError, RecursionError, OverflowError):
         del checked, readiness, params, binding, price, policy, selection, installation

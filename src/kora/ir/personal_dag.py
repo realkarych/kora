@@ -1,0 +1,364 @@
+from dataclasses import dataclass
+
+from pydantic import MISSING
+
+from kora.ir.agent_chain import literal_agent_config
+from kora.ir.declarations import InputRef
+from kora.ir.feedback import (
+    FEEDBACK_COMMAND,
+    REPORT_FILE,
+    ReportTarget,
+    valid_comparison_schema,
+    valid_feedback_topics,
+)
+from kora.ir.json import JsonObject
+from kora.ir.link_cycles import cyclic_vertices
+from kora.ir.topology import AgentNode, BranchNode, CommandNode, Graph, Node
+from kora.ir.transforms import (
+    InvalidTransform,
+    path_text,
+    references,
+    strings,
+    validate_spec,
+)
+from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
+
+MAX_NODES = 32
+MAX_PORTS = 32
+RULES = ("all_success", "none_failed_min_one_success", "one_success")
+BUILTIN = "kora-builtin"
+
+
+def builtin_config(op: str, ports: list[str], spec: JsonObject) -> JsonObject:
+    validate_spec(op, spec, ports)
+    payload = canonical_bytes({"ports": list(ports), "spec": spec})
+    if len(payload) > 65536:
+        raise InvalidTransform("Keep the transform specification within 64 KiB.")
+    return {
+        "cmd": [BUILTIN, op, payload.decode()],
+        "workspace": {"repo": "local"},
+        "output_file": REPORT_FILE,
+    }
+
+
+def builtin_operation(config: JsonObject) -> tuple[str, list[str], JsonObject]:
+    command = config.get("cmd")
+    if not isinstance(command, list) or len(command) != 3:
+        raise InvalidTransform("Use a built-in transform.")
+    name, op, encoded = command
+    if name != BUILTIN or not isinstance(op, str) or not isinstance(encoded, str):
+        raise InvalidTransform("Use a built-in transform.")
+    payload = decode_strict_json(encoded.encode(), 65536, 16)
+    if not isinstance(payload, dict) or not isinstance(
+        spec := payload.get("spec"), dict
+    ):
+        raise InvalidTransform("Declare a canonical transform specification.")
+    ports = strings(payload.get("ports"))
+    if config != builtin_config(op, ports, spec):
+        raise InvalidTransform("Use only the fixed built-in command configuration.")
+    return op, ports, spec
+
+
+def general_graph(graph: Graph) -> bool:
+    nodes = tuple(graph.nodes.values())
+    if any(
+        (isinstance(node, CommandNode) and node.config.cmd[0] == BUILTIN)
+        or (
+            isinstance(node, AgentNode | BranchNode)
+            and node.inputs is not MISSING
+            and any(
+                ref.output == "report"
+                and ref.from_ is not MISSING
+                and isinstance(graph.nodes.get(ref.from_), CommandNode)
+                for ref in node.inputs.values()
+            )
+        )
+        for node in nodes
+    ):
+        return True
+    if any(not isinstance(node, AgentNode | BranchNode) for node in nodes):
+        return False
+    if len(nodes) > 1:
+        return True
+    node = next(iter(graph.nodes.values()))
+    return (
+        isinstance(node, AgentNode)
+        and node.config.harness in ("codex", "pi")
+        and node.config.output_schema is not MISSING
+        and (
+            node.trigger_rule is not MISSING
+            or "summary" not in node.outputs
+            or (
+                node.inputs is not MISSING
+                and any(
+                    key != "data" or value.path is not MISSING
+                    for key, value in node.inputs.items()
+                )
+            )
+        )
+    )
+
+
+def projected_schema(schema: JsonObject, path: str) -> JsonObject:
+    for key in path_text(path).split("."):
+        fields = schema.get("properties")
+        if schema.get("type", "object") != "object":
+            raise InvalidTransform("Expected an object along the selected path.")
+        if isinstance(fields, dict) and isinstance(child := fields.get(key), dict):
+            schema = child
+        elif fields is not None or schema.get("additionalProperties") is False:
+            raise InvalidTransform("Unknown field in the selected path.")
+        else:
+            additional = schema.get("additionalProperties")
+            schema = additional if isinstance(additional, dict) else {}
+    return schema
+
+
+def input_schema(graph: Graph, ref: InputRef) -> JsonObject:
+    if ref.type != "StructuredOutput" or ref.from_ is MISSING:
+        raise InvalidTransform("Bind a StructuredOutput producer.")
+    schema: JsonObject | MISSING
+    if ref.from_ == "$params":
+        if ref.output is not MISSING or ref.optional is True:
+            raise InvalidTransform(
+                "Use a required parameter binding without an output."
+            )
+        schema = {} if graph.params is MISSING else graph.params
+    else:
+        producer = graph.nodes.get(ref.from_)
+        if not isinstance(producer, AgentNode | CommandNode) or ref.output is MISSING:
+            raise InvalidTransform("Bind an agent or command output.")
+        output = producer.outputs.get(ref.output)
+        if output is None or output.type != "StructuredOutput":
+            raise InvalidTransform("Bind a declared StructuredOutput port.")
+        schema = (
+            producer.config.output_schema
+            if isinstance(producer, AgentNode)
+            else output.schema_
+        )
+        if schema is MISSING:
+            if (
+                isinstance(producer, CommandNode)
+                and producer.config.cmd == FEEDBACK_COMMAND
+            ):
+                schema = {"type": "object"}
+            else:
+                raise InvalidTransform("Declare an output schema.")
+    return schema if ref.path is MISSING else projected_schema(schema, ref.path)
+
+
+def _check_operation(
+    node: CommandNode, schemas: dict[str, JsonObject], schema: JsonObject
+) -> None:
+    op, ports, spec = builtin_operation(
+        node.config.model_dump(mode="json", by_alias=True)
+    )
+    if set(ports) != schemas.keys():
+        raise InvalidTransform("The ordered ports must match the declared inputs.")
+    if op == "project":
+        for field, expression in spec.items():
+            for path in references(expression):
+                port, _, suffix = path.partition(".")
+                value = (
+                    projected_schema(schemas[port], suffix) if suffix else schemas[port]
+                )
+                fields = schema.get("properties")
+                target = fields.get(field) if isinstance(fields, dict) else None
+                if isinstance(target, dict):
+                    expected, actual = target.get("type"), value.get("type")
+                    if (
+                        isinstance(expected, str)
+                        and isinstance(actual, str)
+                        and (
+                            expected != actual
+                            and (expected, actual) != ("number", "integer")
+                        )
+                    ):
+                        raise InvalidTransform(
+                            "Projected field type does not match the output schema."
+                        )
+    elif node.inputs is not MISSING and any(
+        ref.optional is True for ref in node.inputs.values()
+    ):
+        raise InvalidTransform("Merge and compare require every input.")
+    elif spec.get("mode") == "winner":
+        for value in schemas.values():
+            if value.get("type") == "object":
+                value = projected_schema(value, path_text(spec.get("score", "score")))
+            if value.get("type") not in (None, "integer", "number"):
+                raise InvalidTransform("Expected a numeric candidate score.")
+    elif any(value.get("type") not in (None, "array") for value in schemas.values()):
+        raise InvalidTransform("Expected array inputs. Select the list field.")
+
+
+def target_groups(node: BranchNode) -> tuple[tuple[str, ...], ...]:
+    config = node.config
+    if config.else_ is MISSING or not config.else_:
+        raise InvalidTransform("Declare a branch default.")
+    return (*(case.to for case in config.cases), config.else_)
+
+
+def _feedback(graph: Graph, name: str, node: CommandNode) -> None:
+    if node.inputs is MISSING:
+        raise InvalidTransform("Declare the feedback inputs.")
+    producers: list[tuple[str, str]] = []
+    for key, ref in node.inputs.items():
+        if key == "data":
+            continue
+        if ref.from_ is MISSING or not isinstance(
+            agent := graph.nodes.get(ref.from_), AgentNode
+        ):
+            raise InvalidTransform("Use complete agent summaries for feedback.")
+        if key == "groups":
+            if not valid_feedback_topics(agent):
+                raise InvalidTransform("Require supported feedback topics.")
+        elif not valid_comparison_schema(agent.config.output_schema):
+            raise InvalidTransform("Require an ids array of strings.")
+        producers.append((key, ref.from_))
+    roles = {key for key, _ in producers}
+    if (
+        roles not in ({"groups"}, {"matches"}, {"suggestions"}, {"left", "right"})
+        or len({source for _, source in producers}) != len(producers)
+        or node.model_dump(
+            mode="json", by_alias=True, exclude={"description", "source", "depends_on"}
+        )
+        != ReportTarget(name, tuple(producers)).declaration()
+    ):
+        raise InvalidTransform("Use the installed feedback report bindings.")
+
+
+def _validate_node(
+    graph: Graph, name: str, node: Node, controlled: dict[str, str]
+) -> None:
+    if not isinstance(node, AgentNode | CommandNode | BranchNode):
+        raise InvalidTransform("Use agents, built-in transforms and branches.")
+    if node.inputs is MISSING or not 1 <= len(node.inputs) <= MAX_PORTS:
+        raise InvalidTransform("Declare 1 to 32 named inputs.")
+    if node.trigger_rule is not MISSING and node.trigger_rule not in RULES:
+        raise InvalidTransform("Unsupported personal trigger rule.")
+    if not node.model_dump(mode="json", by_alias=True).keys() <= {
+        "source",
+        "description",
+        "kind",
+        "inputs",
+        "outputs",
+        "config",
+        "depends_on",
+        "trigger_rule",
+    }:
+        raise InvalidTransform("Unsupported personal node configuration.")
+    if node.depends_on != ((controlled[name],) if name in controlled else MISSING):
+        raise InvalidTransform("Only a branch can add a control dependency.")
+    schemas: dict[str, JsonObject] = {}
+    for port, ref in node.inputs.items():
+        if ref.optional is True and node.trigger_rule not in RULES[1:]:
+            raise InvalidTransform(
+                "Use optional only for branch alternatives at a join."
+            )
+        schemas[port] = input_schema(graph, ref)
+    if isinstance(node, AgentNode):
+        if not literal_agent_config(node, named=True):
+            raise InvalidTransform(
+                "Use a literal local agent prompt and object schema within 64 KiB."
+            )
+    elif isinstance(node, BranchNode):
+        if (
+            node.outputs is not MISSING
+            or node.config.else_reason is not MISSING
+            or any(case.reason is not MISSING for case in node.config.cases)
+            or any(
+                ref.optional is True or ref.from_ == "$params"
+                for ref in node.inputs.values()
+            )
+        ):
+            raise InvalidTransform("Bind required upstream outputs to the branch.")
+    elif node.config.cmd == FEEDBACK_COMMAND:
+        _feedback(graph, name, node)
+    else:
+        structured = [
+            output
+            for output in node.outputs.values()
+            if output.type == "StructuredOutput"
+        ]
+        if (
+            len(node.outputs) != 2
+            or len(structured) != 1
+            or structured[0].collect is not MISSING
+            or structured[0].schema_ is MISSING
+            or structured[0].schema_.get("type") != "object"
+            or len(structured[0].model_dump_json().encode()) > 65536
+            or node.outputs["result"].model_dump() != {"type": "CommandResult"}
+        ):
+            raise InvalidTransform(
+                "Declare one structured output with an object schema within 64 KiB."
+            )
+        _check_operation(node, schemas, structured[0].schema_)
+
+
+@dataclass(frozen=True, slots=True)
+class DagIssue:
+    name: str
+    message: str
+
+
+def dag_issue(graph: Graph) -> DagIssue | None:
+    name = min(graph.nodes)
+    if len(graph.nodes) > MAX_NODES:
+        return DagIssue(name, "Declare at most 32 nodes.")
+    controlled: dict[str, str] = {}
+    try:
+        for name in sorted(graph.nodes):
+            node = graph.nodes[name]
+            if isinstance(node, BranchNode):
+                for group in target_groups(node):
+                    for target in group:
+                        if target in controlled or target not in graph.nodes:
+                            raise InvalidTransform(
+                                "Use distinct declared branch targets."
+                            )
+                        controlled[target] = name
+        edges: dict[str, set[str]] = {}
+        for name in sorted(graph.nodes):
+            node = graph.nodes[name]
+            _validate_node(graph, name, node, controlled)
+            edges[name] = {controlled[name]} if name in controlled else set()
+            if node.inputs is not MISSING:
+                edges[name].update(
+                    ref.from_
+                    for ref in node.inputs.values()
+                    if ref.from_ is not MISSING and ref.from_ != "$params"
+                )
+        if cycle := cyclic_vertices(edges):
+            return DagIssue(min(cycle), "Remove the cyclic dependency.")
+        alternatives = set(controlled)
+        descendants: dict[str, set[str]] = {}
+        for consumer, node in graph.nodes.items():
+            if node.inputs is not MISSING:
+                for ref in node.inputs.values():
+                    if ref.optional is not True and ref.from_ is not MISSING:
+                        descendants.setdefault(ref.from_, set()).add(consumer)
+        pending = list(alternatives)
+        while pending:
+            path = pending.pop()
+            for child in descendants.get(path, ()):
+                if child not in alternatives:
+                    alternatives.add(child)
+                    pending.append(child)
+        for name in sorted(graph.nodes):
+            inputs = graph.nodes[name].inputs
+            if inputs is not MISSING and any(
+                ref.optional is True and ref.from_ not in alternatives
+                for ref in inputs.values()
+            ):
+                return DagIssue(
+                    name, "Use optional only for branch alternatives at a join."
+                )
+    except InvalidTransform as error:
+        return DagIssue(name, str(error))
+    return None
+
+
+def supported_dag(graph: Graph) -> bool:
+    return (
+        general_graph(graph) and graph.subgraphs is MISSING and dag_issue(graph) is None
+    )

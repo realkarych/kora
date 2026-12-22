@@ -93,6 +93,20 @@ def _object(value: object) -> JsonObject:
     return cast(JsonObject, value)
 
 
+def _structured_name(claim: WorkerClaim) -> str:
+    for entry in claim.output_contract:
+        path = entry.get("path")
+        if (
+            isinstance(path, list)
+            and len(path) == 5
+            and isinstance(path[4], str)
+            and _object(entry.get("contract")).get("declared_type")
+            == "StructuredOutput"
+        ):
+            return path[4]
+    raise AgentArtifactError()
+
+
 def _contract(claim: WorkerClaim, name: str, kind: str) -> tuple[JsonObject, str]:
     path = ["graph", "nodes", claim.node_path, "outputs", name]
     for entry in claim.output_contract:
@@ -139,7 +153,9 @@ def _summary_bytes(
     provider = StructuredOutputArtifactType({}, _binding(contract))
     inline = _object(contract.get("inline_schema"))
     schema = _object(inline.get("schema"))
-    if not same_descriptor(claim.resolved_config.get("output_schema"), schema):
+    if claim.execution_context.kind == "agent" and not same_descriptor(
+        claim.resolved_config.get("output_schema"), schema
+    ):
         raise AgentArtifactError()
     records = cast(list[JsonObject], contract["type_contracts"])
     prepared = prepare_effective_artifact_type(
@@ -448,9 +464,8 @@ class AgentArtifacts:
         ):
             raise AgentArtifactError()
         try:
-            structured, summary_contract = _contract(
-                claim, "summary", "StructuredOutput"
-            )
+            port = _structured_name(claim)
+            structured, summary_contract = _contract(claim, port, "StructuredOutput")
             native, session_contract = _contract(claim, "session", "AgentSession")
             summary_bytes = _summary_bytes(structured, summary, ctx, claim)
             session_bytes = _session_bytes(native, session, ctx, claim)
@@ -475,7 +490,7 @@ class AgentArtifacts:
             ctx,
             claim,
             {"model": model},
-            ("summary", "StructuredOutput", summary_contract, summary_bytes),
+            (port, "StructuredOutput", summary_contract, summary_bytes),
             ("session", "AgentSession", session_contract, session_bytes),
         )
 
@@ -493,13 +508,13 @@ class AgentArtifacts:
             or ctx.request_digest is None
         ):
             raise AgentArtifactError()
-        structured, report_contract = _contract(claim, "report", "StructuredOutput")
+        port = _structured_name(claim)
+        structured, report_contract = _contract(claim, port, "StructuredOutput")
         native, result_contract = _contract(claim, "result", "CommandResult")
         output = StructuredOutputArtifactType({}, _binding(structured))
         command = CommandResultArtifactType({}, _binding(native))
         if (
-            structured.get("inline_schema") is not None
-            or native.get("inline_schema") is not None
+            native.get("inline_schema") is not None
             or output.validate(report, ctx)
             or output.digest_fields(report, ctx) != [""]
             or command.validate(receipt, ctx)
@@ -511,10 +526,12 @@ class AgentArtifacts:
             claim,
             {"script_revision": revision},
             (
-                "report",
+                port,
                 "StructuredOutput",
                 report_contract,
-                parse_structured_output(report).canonical_bytes(),
+                _summary_bytes(structured, report, ctx, claim)
+                if structured.get("inline_schema") is not None
+                else parse_structured_output(report).canonical_bytes(),
             ),
             (
                 "result",

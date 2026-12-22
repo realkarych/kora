@@ -8,8 +8,13 @@ from kora.ir.topology import AgentNode, Graph
 from kora.ir.vcs_ref_json import canonical_bytes
 
 
-def literal_agent_config(node: AgentNode) -> bool:
+def literal_agent_config(node: AgentNode, *, named: bool = False) -> bool:
     config = node.config
+    port = (
+        next((key for key in node.outputs if key != "session"), "summary")
+        if named
+        else "summary"
+    )
     return (
         node.limits is MISSING
         and node.retry is MISSING
@@ -29,7 +34,7 @@ def literal_agent_config(node: AgentNode) -> bool:
             for name, value in node.outputs.items()
         }
         == {
-            "summary": {"type": "StructuredOutput"},
+            port: {"type": "StructuredOutput"},
             "session": {"type": "AgentSession"},
         }
     )

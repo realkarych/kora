@@ -10,6 +10,7 @@ from kora.ir.graph_json import (
     render_object,
 )
 from kora.ir.json import JsonObject, JsonValue
+from kora.ir.transforms import PATH
 from kora.observability.errors import raise_safe
 from kora.protocols.worker_claim_wire import MAX_IMMUTABLE_BYTES
 
@@ -22,7 +23,7 @@ class AttemptInputsRejected(ValueError):
 
 
 def split_attempt_inputs(
-    declared: JsonObject, params: ReadRunInput
+    declared: JsonObject, params: ReadRunInput, *, personal_dag: bool = False
 ) -> tuple[JsonObject, JsonObject]:
     artifacts: JsonObject = {}
     parameters: JsonObject = {}
@@ -37,16 +38,24 @@ def split_attempt_inputs(
             declaration.get("type") != "StructuredOutput"
             or declaration.get("output") is not None
             or declaration.get("optional") is True
-            or (
-                path is not None
-                and (not isinstance(path, str) or not path or path not in params.value)
-            )
         ):
             raise AttemptInputsRejected()
+        parts: list[JsonValue] = []
+        if path is not None:
+            if not isinstance(path, str) or not path:
+                raise AttemptInputsRejected()
+            if personal_dag:
+                if len(path) > 4096 or not PATH.fullmatch(path):
+                    raise AttemptInputsRejected()
+                parts.extend(path.split("."))
+            elif path in params.value:
+                parts.append(path)
+            else:
+                raise AttemptInputsRejected()
         parameters[name] = {
             "source": "run_parameter",
             "run_id": params.binding.run_id,
-            "path": [] if path is None else [path],
+            "path": parts,
         }
     return artifacts, parameters
 

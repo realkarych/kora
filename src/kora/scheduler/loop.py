@@ -129,7 +129,14 @@ def _claim_tick(
         Discovery(database, page_size),
         clock,
         read_seconds,
-        PendingPromotion(database, graph, limits.promotion, clock, identifiers),
+        PendingPromotion(
+            database,
+            graph,
+            limits.promotion,
+            clock,
+            identifiers,
+            personal_codex=admission.installation.personal,
+        ),
         admission,
         StagingMaintenance(
             database,

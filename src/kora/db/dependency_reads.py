@@ -230,3 +230,37 @@ async def selected_target(
     if len(rows) != 1 or rows[0][1] is not True:
         return None
     return rows[0][0] if isinstance(rows[0][0], str) else None
+
+
+async def selected_group(
+    connection: AsyncConnection,
+    run_id: str,
+    owner: str,
+    choices: tuple[tuple[str, ...], ...],
+    *,
+    consumed: dict[str, str] | None = None,
+) -> tuple[str, ...] | None:
+    node = node_instance.c
+    if not choices or not all(choices):
+        return None
+    selection = case(
+        *(
+            (node.branch_selection == list(group), index)
+            for index, group in enumerate(choices)
+        )
+    )
+    statement = select(selection).where(
+        current_body(run_id, None),
+        _instance(node_instance, run_id, owner, None),
+        node.kind == "branch",
+        node.status == "succeeded",
+        node.current_attempt_id.is_(None),
+        node.attempt_count == 0,
+        node.deadline_expired_at.is_(None),
+    )
+    if consumed is not None:
+        statement = statement.where(node.consumed_versions == consumed)
+    rows = (await connection.scalars(statement.limit(2))).all()
+    if len(rows) != 1 or type(rows[0]) is not int:
+        return None
+    return choices[rows[0]]

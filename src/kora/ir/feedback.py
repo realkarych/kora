@@ -263,6 +263,17 @@ class ReportTarget:
         return _report_node(self.producers)
 
 
+def valid_comparison_schema(schema: JsonObject | MISSING) -> bool:
+    return schema is not MISSING and {
+        key: value for key, value in schema.items() if key != "$schema"
+    } == {
+        "type": "object",
+        "required": ["ids"],
+        "properties": {"ids": {"type": "array", "items": {"type": "string"}}},
+        "additionalProperties": False,
+    }
+
+
 def report_join(graph: Graph) -> ReportTarget | None:
     if len(graph.nodes) != 3:
         return None
@@ -299,16 +310,7 @@ def report_join(graph: Graph) -> ReportTarget | None:
                 or set(node.inputs) != {"data"}
                 or node.inputs["data"].model_dump(mode="json", by_alias=True)
                 != {"type": "StructuredOutput", "from": "$params"}
-                or schema is MISSING
-                or {key: value for key, value in schema.items() if key != "$schema"}
-                != {
-                    "type": "object",
-                    "required": ["ids"],
-                    "properties": {
-                        "ids": {"type": "array", "items": {"type": "string"}}
-                    },
-                    "additionalProperties": False,
-                }
+                or not valid_comparison_schema(schema)
             ):
                 return None
             agents.add(name)

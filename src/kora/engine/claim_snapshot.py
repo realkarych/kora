@@ -64,11 +64,11 @@ from kora.engine.run_input_reads import ReadRunInput
 from kora.engine.run_input_values import decode_run_input_value
 from kora.engine.start_records import MAX_PARAMS_BYTES
 from kora.engine.team_execution import TeamExecution, supported_attempt_policy
-from kora.ir.agent_chain import agent_chain
 from kora.ir.cost import PriceRevision
 from kora.ir.graph_json import ObjectReader, TextBudget
 from kora.ir.inbox import inbox_step
 from kora.ir.json import JsonObject
+from kora.ir.personal_dag import supported_dag
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import raise_safe
 from kora.protocols.worker_claim_policy import prepare_claim_policy
@@ -390,9 +390,17 @@ def _prepare_claim_snapshot(
     )
     if not isinstance(node, dict):
         raise ClaimSourcesRejected()
+    declarations = cast(JsonObject, node.get("inputs", {}))
+    general = False
+    if binding.body is None and not has_subgraph and team is None and declarations:
+        document = read_document(
+            checked.canonical_ir, TextBudget(len(checked.canonical_ir))
+        )
+        general = supported_dag(document.graph)
     artifacts, parameters = split_attempt_inputs(
-        cast(JsonObject, node.get("inputs", {})), params
+        declarations, params, personal_dag=general
     )
+    draft = general and bool(artifacts)
     inputs = read_attempt_inputs(sources.values["input_bindings"], artifacts)
     material = prepare_claim_material(
         checked,
@@ -445,20 +453,6 @@ def _prepare_claim_snapshot(
         for entry in inputs.entries
         if entry.artifact_version_id is not None
     )
-    draft = False
-    if (
-        binding.body is None
-        and len(nodes) == 2
-        and node.get("kind") == "agent"
-        and artifacts.keys() == {"draft"}
-    ):
-        document = read_document(
-            checked.canonical_ir, TextBudget(len(checked.canonical_ir))
-        )
-        chain = agent_chain(document.graph)
-        if chain is None or chain.path != binding.node_path:
-            raise ClaimSourcesRejected()
-        draft = True
     return PreparedClaimSnapshot(
         material,
         policy,

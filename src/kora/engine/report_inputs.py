@@ -2,7 +2,8 @@ from dataclasses import dataclass
 from hashlib import sha256
 
 from kora.engine.attempt_inputs import BoundAttemptInput
-from kora.ir.json import JsonObject
+from kora.ir.json import JsonObject, JsonValue
+from kora.ir.transforms import InvalidTransform, project
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.protocols.first_agent import SummaryReference
 
@@ -14,6 +15,49 @@ class SummarySource:
     node_path: str
     inputs: tuple[SummaryReference, ...]
     params: JsonObject
+    bound: JsonObject | None = None
+    config: JsonObject | None = None
+
+    def resolve(self, summaries: dict[str, JsonObject]) -> JsonObject:
+        if self.bound is None:
+            return {"data": self.params, **summaries}
+        result: JsonObject = {}
+        for name, entry in self.bound.items():
+            if not isinstance(entry, dict):
+                raise InvalidTransform("invalid_binding")
+            source = entry.get("source")
+            path = entry.get("path")
+            if source == "run_parameter" and isinstance(path, list):
+                value: JsonValue = self.params
+                for key in path:
+                    if not isinstance(key, str):
+                        raise InvalidTransform("invalid_path")
+                    value = project(value, key)
+                result[name] = value
+            elif source == {"kind": "absent"}:
+                continue
+            elif name in summaries:
+                result[name] = (
+                    project(summaries[name], path)
+                    if isinstance(path, str)
+                    else summaries[name]
+                )
+            else:
+                raise InvalidTransform("missing_input")
+        return result
+
+    def descriptors(self) -> list[JsonValue]:
+        return [
+            {
+                "name": name,
+                "binding": value,
+                "producer": next(
+                    (item.descriptor() for item in self.inputs if item.name == name),
+                    None,
+                ),
+            }
+            for name, value in sorted(self.bindings().items())
+        ]
 
     def artifacts(self) -> JsonObject:
         return {
@@ -22,6 +66,8 @@ class SummarySource:
         }
 
     def bindings(self) -> JsonObject:
+        if self.bound is not None:
+            return self.bound
         return {
             "data": {"source": "run_parameter", "run_id": self.run_id, "path": []},
             **self.artifacts(),
@@ -37,6 +83,15 @@ class SummarySource:
             "inputs": self.bindings(),
             "params": self.params,
         }
+        if self.bound is not None:
+            return canonical_bytes(
+                {
+                    **common,
+                    "format": "kora.builtin.v1",
+                    "config": self.config,
+                    "producers": self.descriptors(),
+                }
+            )
         if len(self.inputs) == 1:
             item = self.inputs[0]
             return canonical_bytes(

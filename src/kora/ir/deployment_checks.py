@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 from pydantic import MISSING
 
-from kora.ir.agent_chain import agent_chain, literal_agent_config
+from kora.ir.agent_chain import literal_agent_config
 from kora.ir.agent_secrets import (
     NamespaceSecretPolicy,
     RuntimeEnforcement,
@@ -35,6 +35,7 @@ from kora.ir.input_paths import validate_input_paths
 from kora.ir.network_policies import network_policy_findings
 from kora.ir.output_schemas import validate_output_schemas
 from kora.ir.parameter_issue import ParameterIssue
+from kora.ir.personal_dag import general_graph, supported_dag
 from kora.ir.retry_expressions import validate_retry_expressions
 from kora.ir.root_previous_attempts import validate_root_previous_attempt_refs
 from kora.ir.secret_aliases import validate_secret_aliases
@@ -214,8 +215,8 @@ def _literal_agent_graph(document: GraphDocument, *, team: bool = False) -> bool
         for name, node in graph.nodes.items()
         if isinstance(node, AgentNode)
     ]
-    if not team and agent_chain(graph) is not None:
-        return True
+    if not team and general_graph(graph):
+        return supported_dag(graph)
     if not team and report_join(graph) is not None:
         return all(_literal_agent(node) for _, node in agents)
     if len(agents) != 1 or (
@@ -257,11 +258,15 @@ def installation_findings(
 ) -> DiagnosticCollection:
     checks = InstallationChecks(selection)
     graph = document.graph
-    if not selection.personal and agent_chain(graph) is not None:
+    if (
+        not selection.personal
+        and supported_dag(graph)
+        and not (len(graph.nodes) == 1 and _literal_agent_graph(document, team=True))
+    ):
         checks.collector.add(
             Diagnostic(
                 code="IR028",
-                message="Sequential agents require the personal installation.",
+                message="General DAGs require the personal installation.",
                 path=("graph", "nodes"),
                 hint=INSTALLATION_HINT,
             )
@@ -309,16 +314,17 @@ def installation_findings(
                 path=("graph", "nodes"),
             )
         )
-    if selection.personal and not _literal_agent_graph(document):
+    if selection.personal and (
+        graph.subgraphs is not MISSING or not _literal_agent_graph(document)
+    ):
         checks.collector.add(
             Diagnostic(
                 code="IR028",
                 message="The graph is incompatible with personal agent execution.",
                 path=("graph", "nodes"),
                 hint=(
-                    "Use a supported local agent graph with literal prompts, "
-                    "$params inputs and summary schemas. Use the installed "
-                    "feedback report command for comparisons."
+                    "Use local Codex or Pi agents with literal prompts, typed inputs, "
+                    "object schemas, checked branches and built-in commands."
                 ),
             )
         )
