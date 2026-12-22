@@ -171,11 +171,47 @@ async def test_preparer_stops_its_thread_when_opening_fails(
     assert_settled(owner)
 
 
+async def retry_with_one_waiting_reader(
+    preparer: DeploymentPreparer, *, write_first: bool
+) -> bool:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 10
+    release = asyncio.Event()
+    handoff = asyncio.Event()
+
+    async def read() -> None:
+        async with preparer.reserve(read_deadline=deadline) as reservation:
+            assert reservation is not None
+            await release.wait()
+
+    async def enqueue() -> None:
+        group.create_task(read())
+        await until(lambda: preparer.waiting_reads == 1)
+
+    async with asyncio.TaskGroup() as group:
+        async with preparer.reserve(read_deadline=deadline) as active:
+            assert active is not None
+            if not write_first:
+                await enqueue()
+            async with preparer.reserve() as first:
+                assert first is None
+            if write_first:
+                await enqueue()
+        loop.call_soon(handoff.set)
+        await handoff.wait()
+        async with preparer.reserve() as retry:
+            claimed = retry is not None
+        release.set()
+    return claimed
+
+
 @pytest.mark.asyncio
 async def test_retrying_write_gets_a_turn_under_continuous_read_pressure(
     preparer: DeploymentPreparer,
 ) -> None:
-    deadline = asyncio.get_running_loop().time() + 10
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 10
+    next_turn = asyncio.Event()
     write_after: int | None = None
     handoffs = asyncio.Queue[None]()
     admitted = 0
@@ -190,6 +226,15 @@ async def test_retrying_write_gets_a_turn_under_continuous_read_pressure(
                 await until(lambda: preparer.waiting_reads == MAX_READ_WAITERS)
         handoffs.put_nowait(None)
 
+    queued_first = await retry_with_one_waiting_reader(preparer, write_first=False)
+    refused_first = await retry_with_one_waiting_reader(preparer, write_first=True)
+    async with preparer.reserve(read_deadline=deadline) as lone:
+        assert lone is not None
+        async with preparer.reserve() as blocked:
+            assert blocked is None
+    loop.call_soon(next_turn.set)
+    async with preparer.reserve(read_deadline=deadline) as fresh:
+        read_after_idle = fresh is not None and not next_turn.is_set()
     async with asyncio.TaskGroup() as group:
         async with preparer.reserve(read_deadline=deadline) as active:
             assert active is not None
@@ -208,6 +253,9 @@ async def test_retrying_write_gets_a_turn_under_continuous_read_pressure(
                     write_after = admitted
                     break
 
+    assert queued_first
+    assert refused_first
+    assert read_after_idle
     assert refused
     assert claimed
     assert admitted > MAX_READ_WAITERS

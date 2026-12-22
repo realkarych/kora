@@ -112,13 +112,17 @@ class DeploymentPreparer:
         return self._slot.locked()
 
     @property
+    def _has_readers(self) -> bool:
+        return self._read_turn.locked() or bool(self._read_waiters)
+
+    @property
     def read_would_wait(self) -> bool:
-        return self.busy or bool(self._read_waiters)
+        return self.busy or self._has_readers
 
     def write_busy(self) -> bool:
         if not self.busy:
             return False
-        if self._read_waiters and self._write_retry is None:
+        if self._has_readers and self._write_retry is None:
             self._write_retry = asyncio.Event()
         return True
 
@@ -173,6 +177,8 @@ class DeploymentPreparer:
     def _release_read(self) -> None:
         self._slot.release()
         self._read_turn.release()
+        if not self._has_readers:
+            self._write_retry = None
 
     async def _take_read_turn(self) -> None:
         await self._read_turn.acquire()
@@ -198,7 +204,7 @@ class DeploymentPreparer:
                 await self._take_read_turn()
             finally:
                 self._read_waiters.remove(waiter)
-                if not self._read_waiters:
+                if not self._has_readers:
                     self._write_retry = None
         if waiter.cancelled_caught:
             return False
