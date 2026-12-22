@@ -131,19 +131,23 @@ async def peer(
     writers: set[Writer] = set()
 
     async def run(reader: Reader, writer: Writer) -> None:
+        aborted = False
         try:
             await handle(reader, writer)
         except BaseException:
+            aborted = True
             writer.transport.abort()
             raise
         finally:
-            writer.close()
             try:
-                await writer.wait_closed()
-            except (ConnectionResetError, BrokenPipeError):
-                assert writer.is_closing()
+                if not aborted:
+                    writer.close()
+                    try:
+                        await writer.wait_closed()
+                    except (ConnectionResetError, BrokenPipeError):
+                        assert writer.is_closing()
             finally:
-                writers.remove(writer)
+                writers.discard(writer)
 
     def accepted(reader: Reader, writer: Writer) -> None:
         writers.add(writer)
