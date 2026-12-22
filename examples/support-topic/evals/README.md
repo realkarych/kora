@@ -13,9 +13,9 @@ uv run --no-sync pytest -v tests/team_authorization/test_evaluations.py \
   -k 'recorded_release_journey or corrected_release_and_rollback'
 ```
 
-Use `KORA_TEST_DATABASES=sqlite,postgresql` for both engines with the repository's PostgreSQL test service available. Run the entire file for access, cancellation, race, client and corruption checks. Each test creates an isolated installation and removes it at teardown. The tests use local signed OIDC responses and synthetic data. No provider, customer traffic, checkout tools or provider credentials are involved.
+Use `KORA_TEST_DATABASES=sqlite,postgresql` for both engines with the repository's PostgreSQL test service available. Use `uv run --no-sync pytest tests/team_authorization/test_evaluation*.py` for access, cancellation, race, client and corruption checks. Each test creates an isolated installation and removes it at teardown. The tests use local signed OIDC responses and synthetic data. No provider, customer traffic, checkout tools or provider credentials are involved.
 
-[The stand](../../../tests/team_authorization/test_evaluations.py) compiles [the original graph](../graph.py), grants the graph account, registers an immutable candidate, proposes a frozen plan and has a second team member confirm it. The recorded worker matches a digest of the rendered prompt and input against a fixed response map. The expected label and the rule stay with the API. Each slot has a new run, grant and attempt.
+[The stand](../../../tests/team_authorization/evaluation_stand.py) compiles [the original graph](../graph.py), grants the graph account, registers an immutable candidate, proposes a frozen plan and has a second team member confirm it. The recorded worker matches a digest of the rendered prompt and input against a fixed response map. The expected label and the rule stay with the API. Each slot has a new run, grant and attempt.
 
 | Case | Expected | A | First B | Corrected B |
 | --- | --- | --- | --- | --- |
