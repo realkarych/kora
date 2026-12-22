@@ -113,11 +113,12 @@ async def run_gated_pi_turn(
     closure: PersonalClosure | None = None,
 ) -> SessionResult:
     registered = None
+    finished = False
     try:
         registration = await gate.prepare()
         if closure is not None:
-            await joined(asyncio.to_thread(closure.register, registration))
             registered = closure
+            await joined(asyncio.to_thread(closure.register, registration))
         payload = (
             b"Output JSON schema\n"
             + canonical_bytes(output_schema)
@@ -133,13 +134,16 @@ async def run_gated_pi_turn(
                 )
                 if stop.is_set() or not work.done():
                     raise PersonalTurnError("turn_stopped")
+                finished = True
                 return work.result()
             finally:
                 work.cancel()
                 stopping.cancel()
                 await joined(asyncio.gather(work, stopping, return_exceptions=True))
     finally:
-        await joined(finish_gate(gate, SystemClock(), registered))
+        await joined(
+            finish_gate(gate, SystemClock(), registered, interrupted=not finished)
+        )
 
 
 async def run_pi_turn(

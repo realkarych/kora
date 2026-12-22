@@ -154,7 +154,11 @@ async def joined(work: Awaitable[T]) -> T:
 
 
 async def finish_gate(
-    gate: GatedProcess, clock: SystemClock, closure: CodexClosure | None
+    gate: GatedProcess,
+    clock: SystemClock,
+    closure: CodexClosure | None,
+    *,
+    interrupted: bool = False,
 ) -> None:
     retirement_id = None
     try:
@@ -162,12 +166,15 @@ async def finish_gate(
         if gate.closed:
             return
         cutoff = clock.monotonic_ns() + 5_000_000_000
-        try:
-            await gate.settle(cutoff)
-        except ChannelError as error:
-            if error.reason != ChannelFailure.DEADLINE:
-                raise
-            retirement_id = new_operation_id()
+        if not interrupted:
+            try:
+                await gate.settle(cutoff)
+            except ChannelError as error:
+                if error.reason != ChannelFailure.DEADLINE:
+                    raise
+                retirement_id = new_operation_id()
+        if interrupted or retirement_id is not None:
+            retirement_id = retirement_id or new_operation_id()
             cutoff = clock.monotonic_ns() + 5_000_000_000
             gate.signal(signal.SIGKILL, cutoff)
             await gate.settle(cutoff)
@@ -181,6 +188,8 @@ async def finish_gate(
             await asyncio.to_thread(closure.settled, gate, retirement_id, clock.now())
         except (OSError, FilesystemError, ValidationError):
             raise PersonalTurnError("registry_unavailable") from None
+    if interrupted:
+        return
     if retirement_id is not None:
         raise PersonalTurnError("shutdown_timeout")
     if code:
@@ -306,7 +315,7 @@ async def personal_process(
     except _ShutdownUnconfirmed:
         root = None
         raise
-    except (OSError, ChannelError, ProcessError, ValidationError):
+    except (OSError, ChannelError, ProcessError, FilesystemError, ValidationError):
         raise PersonalTurnError(
             "codex_process_unavailable"
             if profile == ".codex"

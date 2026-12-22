@@ -1,4 +1,6 @@
 import asyncio
+from dataclasses import dataclass
+from typing import Literal
 
 from pydantic import ValidationError
 
@@ -8,8 +10,8 @@ from kora.ir.structured_json import StructuredOutputValidationError, decode_json
 from kora.observability.errors import raise_safe
 from kora.plugins.harness.codex.personal import FRAME_BYTES, PersonalTurnError
 from kora.plugins.harness.codex.personal_result import (
+    CodexUsageSink,
     PersonalResultError,
-    PersonalUsageSink,
 )
 from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.protocols.harness import (
@@ -25,6 +27,21 @@ MODEL = "gpt-6-sol"
 _MAX_BYTES = 16 * 1024 * 1024
 _MAX_EVENTS = 16_384
 _INVALID = "pi_invalid_stream"
+
+
+@dataclass(frozen=True, slots=True)
+class _Profile:
+    provider: str
+    api: str
+    model: str
+    billing: Literal["api_key", "subscription"]
+    message: str
+
+
+_PERSONAL = _Profile(
+    "openai-codex", "openai-codex-responses", MODEL, "subscription", "pi-chatgpt-turn"
+)
+_TEAM = _Profile("kora-team", "openai-responses", "gpt-5.4", "api_key", "pi-team-turn")
 
 
 def _require(condition: bool) -> None:
@@ -44,7 +61,7 @@ def _count(value: JsonValue) -> int:
     return value
 
 
-def _observe(usage: JsonObject, sink: PersonalUsageSink) -> None:
+def _observe(usage: JsonObject, sink: CodexUsageSink, profile: _Profile) -> None:
     inputs = _count(usage.get("input"))
     reads = _count(usage.get("cacheRead"))
     writes = _count(usage.get("cacheWrite"))
@@ -68,7 +85,7 @@ def _observe(usage: JsonObject, sink: PersonalUsageSink) -> None:
     observed_at = SystemClock().now()
     coverage = UsageCoverage(
         version=1,
-        observation_id="pi-subscription-1",
+        observation_id=f"pi-{profile.billing}-1",
         observation_sequence=1,
         observed_at=observed_at,
         completeness="complete" if "reasoning" in usage else "partial",
@@ -76,11 +93,11 @@ def _observe(usage: JsonObject, sink: PersonalUsageSink) -> None:
         observation_gap=False,
     )
     data = UsageData(
-        observation_id="pi-subscription-1",
+        observation_id=f"pi-{profile.billing}-1",
         observation_sequence=1,
         observed_at=observed_at,
-        message_id="pi-chatgpt-turn",
-        model=MODEL,
+        message_id=profile.message,
+        model=profile.model,
         input_tokens=inputs,
         cached_input_tokens=reads,
         cache_creation_tokens=writes,
@@ -88,7 +105,7 @@ def _observe(usage: JsonObject, sink: PersonalUsageSink) -> None:
         reasoning_tokens=reasoning,
         known_token_fields=frozenset(known),
         basis="price_table",
-        billing_class="subscription",
+        billing_class=profile.billing,
         coverage=coverage,
     )
     sink.emit("usage", parse_json_object(data.model_dump(mode="json")))
@@ -110,38 +127,34 @@ def _text(content: JsonValue, *, assistant: bool = False) -> str:
     return "".join(parts)
 
 
-def _assistant(message: JsonObject) -> None:
+def _assistant(message: JsonObject, profile: _Profile) -> None:
     _require(
         message.get("role") == "assistant"
-        and message.get("provider") == "openai-codex"
-        and message.get("api") == "openai-codex-responses"
-        and message.get("model") == MODEL
-        and message.get("responseModel", MODEL) == MODEL
+        and message.get("provider") == profile.provider
+        and message.get("api") == profile.api
+        and message.get("model") == profile.model
+        and message.get("responseModel", profile.model) == profile.model
     )
 
 
 def _update(event: JsonObject) -> None:
     update = _object(event.get("assistantMessageEvent"))
-    kind = update.get("type")
-    _require(
-        kind in (
-            "text_start",
-            "text_delta",
-            "text_end",
-            "thinking_start",
-            "thinking_delta",
-            "thinking_end",
-        )
-        and isinstance(event.get("usage"), dict)
-    )
+    _require(isinstance(event.get("usage"), dict))
     _count(update.get("contentIndex"))
-    if kind in ("text_delta", "thinking_delta"):
-        _require(isinstance(update.get("delta"), str))
-    if kind in ("text_end", "thinking_end"):
-        _require(isinstance(update.get("content"), str))
+    match update.get("type"):
+        case "text_start" | "thinking_start":
+            return
+        case "text_delta" | "thinking_delta":
+            _require(isinstance(update.get("delta"), str))
+        case "text_end" | "thinking_end":
+            _require(isinstance(update.get("content"), str))
+        case _:
+            raise PersonalTurnError(_INVALID)
 
 
-async def _read(reader: asyncio.StreamReader, sink: PersonalUsageSink) -> str:
+async def _read(
+    reader: asyncio.StreamReader, sink: CodexUsageSink, profile: _Profile
+) -> str:
     remaining = _MAX_BYTES
     events = _MAX_EVENTS
 
@@ -160,33 +173,34 @@ async def _read(reader: asyncio.StreamReader, sink: PersonalUsageSink) -> str:
     await expect("agent_start")
     await expect("turn_start")
     messages: list[JsonValue] = []
-    message = _object((await expect("message_start")).get("message"))
-    if message.get("role") == "system":
-        _require(
-            message.get("toolsAdded", []) == []
-            and isinstance(message.get("sections", {}), dict)
-        )
+    while True:
+        message = _object((await expect("message_start")).get("message"))
+        role = message.get("role")
+        if role != "user":
+            _require(
+                not messages
+                and role == "system"
+                and message.get("toolsAdded", []) == []
+                and isinstance(message.get("sections", {}), dict)
+            )
         if not isinstance(message.get("content"), str):
             _text(message.get("content"))
         _require((await expect("message_end")).get("message") == message)
         messages.append(message)
-        message = _object((await expect("message_start")).get("message"))
-    _require(message.get("role") == "user")
-    if not isinstance(message.get("content"), str):
-        _text(message.get("content"))
-    _require((await expect("message_end")).get("message") == message)
-    messages.append(message)
+        if role == "user":
+            break
 
     start = _object((await expect("message_start")).get("message"))
-    _assistant(start)
+    _assistant(start, profile)
     _require(start.get("stopReason") == "pending" and start.get("content") == [])
-    event = await expect("message_update", "message_end")
-    while event["type"] == "message_update":
-        _update(event)
+    while True:
         event = await expect("message_update", "message_end")
+        if event["type"] == "message_end":
+            break
+        _update(event)
     final = _object(event.get("message"))
-    _assistant(final)
-    _observe(_object(final.get("usage")), sink)
+    _assistant(final, profile)
+    _observe(_object(final.get("usage")), sink, profile)
     _require(
         final.get("stopReason") == "stop"
         and final.get("rawStopReason") == "completed"
@@ -204,10 +218,11 @@ async def _read(reader: asyncio.StreamReader, sink: PersonalUsageSink) -> str:
 
 
 async def read_pi_turn(
-    reader: asyncio.StreamReader, sink: PersonalUsageSink
+    reader: asyncio.StreamReader, sink: CodexUsageSink, *, team: bool = False
 ) -> SessionResult:
+    profile = _TEAM if team else _PERSONAL
     try:
-        text = await _read(reader, sink)
+        text = await _read(reader, sink, profile)
     except (OSError, ValueError, StructuredOutputValidationError):
         raise_safe(PersonalTurnError(_INVALID))
     try:
@@ -221,7 +236,7 @@ async def read_pi_turn(
         harness="pi",
         installed_version=PI_SUITE_VERSION,
         session_id=None,
-        billing_class="subscription",
+        billing_class=profile.billing,
         stop_reason="completed",
         terminal_reason="completed",
         api_error_status=None,
