@@ -6,7 +6,7 @@ ADR-0002 puts every public management operation, including administration, in th
 
 The authoring machine owns local paths. Compile a graph there, then submit its serialized definition. A remote service must not interpret a client path as a server path. Stdio tools may have local capabilities that an HTTP-mounted tool cannot have.
 
-For personal use, `kora up` starts the local service and `kora down` stops it. The CLI shorthand `kora run` uses the existing `/api/v1` operations for deployment, submission and result retrieval. The service checks each request under the caller's credentials.
+For personal use, `kora up` starts or reuses a private loopback service. `kora down` stops it and preserves the database and credentials. `kora run graph.py` compiles the graph locally, deploys it, starts that exact version and waits for the saved result. The service checks each `/api/v1` request under the caller's credentials.
 
 ## Operating Kora through an agent
 
@@ -134,7 +134,7 @@ Use `--json` on either discovery command for the API response. The operating MCP
 
 Supply a fresh `idempotency_key` (`--idempotency-key` in the CLI) for each intended start. If the response is lost, check the run state before retrying. Replaying an accepted start with the same key and arguments returns the original receipt with `status: pending`, even after the run finishes. Check `kora runs` or `kora events run_ID` for the current state. Without a key, a retry can create another run. The CLI warns about uncertain delivery in human-readable output.
 
-Add `--wait` to `kora trigger` to wait for the accepted run or use `kora result run_ID --wait` to resume waiting. Set `--timeout` to bound the wait. The CLI polls for the result through the existing API. A timeout stops polling without cancelling the run.
+Add `--wait` to `kora trigger` to wait for the accepted run or use `kora result run_ID --wait` to resume waiting. Like `kora run`, both commands poll run events for up to 120 seconds by default and fetch the result when the run finishes. Set `--timeout` to 1–600 seconds to change the wait. A timeout or Ctrl-C stops waiting without cancelling the run.
 
 A validation refusal (HTTP 422, `API003`) does not consume the idempotency key. For personal and team Codex runs, the canonical JSON encoding of `params` may use at most 65,536 bytes. Exceeding this limit returns `field_path="params"`, `rule="byte_limit"` and `expected="at most 65536 bytes"` in `error.details`. Correct the inputs and resubmit with the same key.
 
@@ -277,7 +277,7 @@ When a graph rejects parameters, a caller with namespace read access receives HT
 
 Run and event pages report `invalid_cursor` for an invalid or mismatched cursor, `invalid_limit` for a page size outside 1–100 and `unsupported_option` for a follow request. Weekly schedules report `invalid_timezone` for an unknown IANA time zone. These 422 responses identify the option by name and omit the supplied value.
 
-Before reading client settings, the CLI checks that run and artifact IDs used in API paths contain 1–255 ASCII letters, digits, underscores or hyphens. For an invalid ID, the CLI exits with status 2 and explains the field requirements without printing the supplied value. With `--json`, it returns `API003` with `field_path`, `rule` and `expected` in `details`.
+Before reading client settings, the CLI validates run and artifact IDs used in API paths. A run ID must be `run_` followed by a 26-character uppercase ULID. An artifact ID must contain 1–255 ASCII letters, digits, underscores or hyphens. For an invalid ID, the CLI exits with status 2 and explains the field requirements without printing the supplied value. With `--json`, it returns `API003` with `field_path`, `rule` and `expected` in `details`.
 
 The CLI exits with status 2 for malformed `kora runs` filters and for malformed cursors on `cancel --preview`, `inbox` and `bound-inbox`. It checks these before connecting. For `launchable-graphs`, `session`, `events`, `actions`, `artifacts` and `lineage`, the API validates pagination. When the API rejects a page request with HTTP 422, the CLI exits with status 1 and preserves the `API003` response with `--json`.
 
