@@ -435,6 +435,7 @@ export default function RunTimeline({
     ? nodeFilter : null
   if (nodeFilter && !filtered) filter(null)
   const artifacts = inspectable && document.querySelector('meta[name="kora-artifacts"]')?.getAttribute('content') === 'enabled'
+  const compare = artifacts && access !== 'denied' && page?.items.some(event => event.kind === 'node.failed')
   const showCost = (view.kind === 'ready' && !stale) || quiet
   const cost = showCost && !suspended && !origin && <RunCost
     syncing={busy}
@@ -476,6 +477,7 @@ export default function RunTimeline({
     }
     if (event.kind !== 'node.failed' || (access === 'denied' && !artifacts)) return null
     return <div className="step-actions">
+      {compare && <p>Open an earlier summary in Run artifacts to compare it with run inputs.</p>}
       {access !== 'denied' && <button type="button" aria-haspopup="dialog" onClick={() => { jump('Inputs') }}>Run inputs</button>}
       {artifacts && <button type="button" aria-haspopup="dialog" onClick={() => { jump('Artifacts') }}>Run artifacts</button>}
     </div>
@@ -543,7 +545,7 @@ export default function RunTimeline({
         {!source && !origin && page && inspectable && <div className="run-inspections" role="group" aria-label="Run inspection">
           <RunVersion scope={scope} page={page} />
           <RunInputs scope={scope} page={page} />
-          {artifacts && <RunArtifacts {...scope} />}
+          {artifacts && <RunArtifacts {...scope} compareInputs={compare && <RunInputs scope={scope} page={page} compare />} />}
           <ActionStatus {...scope} />
           <RunCancellation {...scope} events={page.items} finished={finished} refresh={reloadLatest} uncertain={setUncertainCancellation} />
           {cancelled && <RunCleanup {...scope} uncertain={setUncertainCancellation} />}

@@ -57,7 +57,7 @@
   grid-row: graph;
   position: relative;
   overflow: clip;
-  height: clamp(390px, 46dvh, 580px);
+  height: calc(clamp(390px, 46dvh, 580px) + 52px);
   border: 1px solid var(--line);
   border-radius: 12px 12px 0 0;
   background: var(--plane);
@@ -78,14 +78,36 @@
   position: absolute;
   inset: 0;
   overflow: clip;
+  display: flex;
+  flex-direction: column;
+}
+.map-plot {
+  position: relative;
+  overflow: clip;
+  flex: 1;
   cursor: grab;
   touch-action: none;
   user-select: none;
   background: radial-gradient(circle, var(--grid) 1px, transparent 1.2px) center / 18px 18px var(--plane);
 }
 .graph-stage .map-canvas:focus-visible { outline-offset: -4px; }
-.map-canvas:active { cursor: grabbing; }
-.map-canvas:fullscreen .map-links { left: 16px; }
+.map-plot:active { cursor: grabbing; }
+.map-toolbar {
+  order: -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 4px 8px 4px 56px;
+  min-height: 52px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.map-canvas:fullscreen .map-toolbar { padding-left: 8px; }
+.map-hint { display: none; }
+@media (max-width: 480px) {
+  .map-hint { display: block; padding: 6px 8px; color: var(--muted); font-size: 13px; text-align: center; }
+}
 .map-plane { position: absolute; transform-origin: 0 0; }
 .edges { position: absolute; overflow: visible; pointer-events: none; }
 [data-wire] { --wire: var(--edge); }
@@ -128,7 +150,7 @@
   border-color: var(--focus);
   box-shadow: 0 0 0 1px var(--focus), 0 0 0 5px color-mix(in srgb, var(--focus) 14%, transparent), var(--node-shadow);
 }
-.map-canvas .map-node:focus-visible { outline-offset: 7px; }
+.map-canvas .map-node:focus-visible { outline-offset: 7px; scroll-margin-block: 12px; }
 .node-heading { gap: 9px; min-width: 0; }
 .node-heading > span:last-child { min-width: 0; }
 .node-heading b { display: block; font-size: 15px; line-height: 20px; letter-spacing: -.012em; }
@@ -179,9 +201,6 @@
 .port.output { right: -5px; }
 
 .canvas-tools, .map-links, .graph-stage .map-find {
-  position: absolute;
-  left: 16px;
-  bottom: 16px;
   padding: 1px;
   background: var(--canvas);
   border: 1px solid var(--line);
@@ -191,17 +210,16 @@
   font-size: 13px;
   cursor: default;
 }
+.canvas-tools { margin-left: auto; }
 .canvas-tools button, .graph-stage .map-find { padding: 6px; min-width: 31px; justify-content: center; }
 .canvas-tools .zoom-level { min-width: 52px; font-variant-numeric: tabular-nums; }
 .canvas-tools button:nth-child(4) { margin-left: 6px; border-left-color: var(--line); border-radius: 0; }
-.graph-stage .map-find, .map-links { bottom: auto; top: 16px; height: 32px; min-height: 32px; }
-.graph-stage .map-find { z-index: 1; cursor: pointer; }
-.map-links { left: 56px; padding-inline: 10px 6px; }
+.graph-stage .map-find, .map-links { height: 32px; min-height: 32px; }
+.graph-stage .map-find { position: absolute; left: 8px; top: 9px; z-index: 1; cursor: pointer; }
+.map-links { padding-inline: 10px 6px; }
 .map-links select { padding: 3px; border: 0; }
 .wire-key {
-  position: absolute;
-  bottom: 18px;
-  right: 14px;
+  order: -1;
   gap: 14px;
   padding: 2px 4px;
   background: var(--plane);

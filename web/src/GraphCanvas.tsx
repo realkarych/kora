@@ -89,8 +89,21 @@ function Connections({ layout, evidence, main }: Pick<Props, 'layout' | 'evidenc
   </>
 }
 
+function fitScale(width: number, height: number, layout: Layout, margin: number) {
+  if (!width || !height) return 1
+  const extent = layout.height + margin * 2
+  const available = Math.max(1, height - 108, Math.min(extent, height - 24))
+  return Math.min(1.06, Math.max(1, width - 56) / layout.width, available / extent)
+}
+
+function centered(layout: Layout, id: string) {
+  const item = layout.nodes.get(id)
+  return item && { zoom: 1, x: (layout.width - nodeWidth) / 2 - item.x, y: (layout.height - nodeHeight) / 2 - item.y }
+}
+
 function Viewport({ ref, initialView, layout, evidence, selected, choose }: Omit<Props, 'list'>) {
   const canvas = useRef<HTMLDivElement>(null)
+  const plot = useRef<HTMLDivElement>(null)
   const [bounds, resize] = useState({ width: 0, height: 0 })
   const [view, move] = useState(initialView ?? initial)
   useImperativeHandle(ref, () => view, [view])
@@ -99,35 +112,49 @@ function Viewport({ ref, initialView, layout, evidence, selected, choose }: Omit
   const [failed, warn] = useState(false)
   const drag = useRef<(Point & { pointer: number }) | null>(null)
   const margin = main ? layout.mainInset : layout.inset
-  const fit = bounds.width && bounds.height ? Math.min(1.06,
-    Math.max(1, bounds.width - 56) / layout.width,
-    Math.max(1, bounds.height - 108) / (layout.height + margin * 2),
-  ) : 1
+  const fit = fitScale(bounds.width, bounds.height, layout, margin)
   const scale = view.zoom || fit
   const percent = scale < .0001 ? '<0.01' : (100 * scale).toFixed(scale < .01 ? 2 : 0)
   const left = (bounds.width - layout.width * scale) / 2 + view.x
   const top = (bounds.height - layout.height * scale) / 2 + view.y
   const matrix = [scale, 0, 0, scale, left, top].join(',')
   useLayoutEffect(() => {
-    const element = canvas.current
+    const element = plot.current
     if (!element) return
     const measure = () => {
       const width = element.clientWidth, height = element.clientHeight
       resize(current => current.width === width && current.height === height ? current : { width, height })
+      return { width, height }
     }
     measure()
     const size = new ResizeObserver(measure)
     size.observe(element)
     function changed() {
-      expand(document.fullscreenElement === element)
+      expand(document.fullscreenElement === canvas.current)
       move(initial)
     }
+    function refit() {
+      drag.current = null
+      const active = document.activeElement
+      const { width, height } = measure()
+      const focused = active?.matches('.map-node') && element?.contains(active) ? active : null
+      const position = focused && fitScale(width, height, layout, margin) < .6
+        ? centered(layout, focused.id.slice('map-'.length)) : undefined
+      move(position ?? initial)
+    }
+    window.addEventListener('resize', refit)
     document.addEventListener('fullscreenchange', changed)
     return () => {
       size.disconnect()
+      window.removeEventListener('resize', refit)
       document.removeEventListener('fullscreenchange', changed)
     }
-  }, [])
+  }, [layout, margin])
+
+  useLayoutEffect(() => {
+    const active = document.activeElement
+    if (active?.matches('.map-node') && plot.current?.contains(active)) active.scrollIntoView({ block: 'nearest' })
+  }, [matrix])
 
   function zoom(factor: number) {
     const next = Math.min(3, Math.max(Math.min(.05, fit), scale * factor))
@@ -135,8 +162,8 @@ function Viewport({ ref, initialView, layout, evidence, selected, choose }: Omit
   }
 
   function actualSize(id?: string) {
-    const item = id && layout.nodes.get(id)
-    if (item) move({ zoom: 1, x: (layout.width - nodeWidth) / 2 - item.x, y: (layout.height - nodeHeight) / 2 - item.y })
+    const position = id && centered(layout, id)
+    if (position) move(position)
     else zoom(1 / scale)
   }
 
@@ -145,11 +172,11 @@ function Viewport({ ref, initialView, layout, evidence, selected, choose }: Omit
       actualSize(element.id.slice('map-'.length))
       return
     }
-    const viewport = canvas.current?.getBoundingClientRect()
+    const viewport = plot.current?.getBoundingClientRect()
     if (!viewport) return
     const rect = element.getBoundingClientRect()
     if (rect.left < viewport.left + 10 || rect.right > viewport.right - 10
-      || rect.top < viewport.top + 52 || rect.bottom > viewport.bottom - 56) {
+      || rect.top < viewport.top + 10 || rect.bottom > viewport.bottom - 10) {
       move({ ...view, x: view.x + (viewport.left + viewport.right - rect.left - rect.right) / 2,
         y: view.y + (viewport.top + viewport.bottom - rect.top - rect.bottom) / 2 })
     }
@@ -179,7 +206,7 @@ function Viewport({ ref, initialView, layout, evidence, selected, choose }: Omit
     }}
     onPointerDown={event => {
       if (!event.isPrimary || event.button !== 0) return
-      if (event.target instanceof Element && event.target.closest('button, select')) {
+      if (event.target instanceof Element && event.target.closest('button, .map-toolbar, .map-hint')) {
         if (event.target.closest('.map-node')) event.preventDefault()
         return
       }
@@ -192,34 +219,39 @@ function Viewport({ ref, initialView, layout, evidence, selected, choose }: Omit
     }}
     onLostPointerCapture={() => { drag.current = null }}
     onFocus={event => { if (event.target.matches('.map-node')) reveal(event.target) }}>
-    <div className="map-plane" style={{ transform: 'matrix(' + matrix + ')', width: layout.width, height: layout.height }}>
-      {scene}
+    <div className="map-plot" ref={plot}>
+      <div className="map-plane" style={{ transform: 'matrix(' + matrix + ')', width: layout.width, height: layout.height }}>
+        {scene}
+      </div>
     </div>
-    {layout.wires.some(wire => wire.secondary) && <label className="map-links"><Icon name="graph" />
-      <select aria-label="Graph links" value={main ? 'main' : 'all'} onChange={event => {
-        simplify(event.target.value === 'main')
-        move(initial)
-      }}>
-        <option value="all">All links</option><option value="main">Main paths</option>
-      </select>
-    </label>}
-    <div className="canvas-tools" role="group" aria-label="Graph zoom">
-      <button type="button" aria-label="Zoom out" title="Zoom out" onClick={() => { zoom(1 / 1.2) }}><Icon name="minus" /></button>
-      <button type="button" className="zoom-level" aria-label={`Actual size, current zoom ${percent}%`} title="Actual size" onClick={() => { actualSize(selected) }}>
-        {percent}%
-      </button>
-      <button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => { zoom(1.2) }}><Icon name="plus" /></button>
-      <button type="button" aria-label="Fit graph" title="Fit graph" onClick={() => { move(initial) }}><Icon name="fit" /></button>
-      {document.fullscreenEnabled && <button type="button" aria-label={full ? 'Exit full screen' : 'Full screen'}
-        title={full ? 'Exit full screen' : 'Full screen'} onClick={() => {
-          const operation = full ? document.exitFullscreen() : canvas.current?.requestFullscreen()
-          void operation?.catch(() => { warn(true) })
-        }}><Icon name="expand" /></button>}
+    <div className="map-toolbar">
+      {layout.wires.some(wire => wire.secondary) && <label className="map-links"><Icon name="graph" />
+        <select aria-label="Graph links" value={main ? 'main' : 'all'} onChange={event => {
+          simplify(event.target.value === 'main')
+          move(initial)
+        }}>
+          <option value="all">All links</option><option value="main">Main paths</option>
+        </select>
+      </label>}
+      <div className="canvas-tools" role="group" aria-label="Graph zoom">
+        <button type="button" aria-label="Zoom out" title="Zoom out" onClick={() => { zoom(1 / 1.2) }}><Icon name="minus" /></button>
+        <button type="button" className="zoom-level" aria-label={`Actual size, current zoom ${percent}%`} title="Actual size" onClick={() => { actualSize(selected) }}>
+          {percent}%
+        </button>
+        <button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => { zoom(1.2) }}><Icon name="plus" /></button>
+        <button type="button" aria-label="Fit graph" title="Fit graph" onClick={() => { move(initial) }}><Icon name="fit" /></button>
+        {document.fullscreenEnabled && <button type="button" aria-label={full ? 'Exit full screen' : 'Full screen'}
+          title={full ? 'Exit full screen' : 'Full screen'} onClick={() => {
+            const operation = full ? document.exitFullscreen() : canvas.current?.requestFullscreen()
+            void operation?.catch(() => { warn(true) })
+          }}><Icon name="expand" /></button>}
+      </div>
+      {failed ? <span role="status" className="wire-key">Full screen unavailable</span>
+        : layout.wires.some(wire => wire.label) && <div className="wire-key" aria-hidden="true">
+          <span>Chosen path</span><span>Skipped</span>
+        </div>}
     </div>
-    {failed ? <span role="status" className="wire-key">Full screen unavailable</span>
-      : layout.wires.some(wire => wire.label) && <div className="wire-key" aria-hidden="true">
-        <span>Chosen path</span><span>Skipped</span>
-      </div>}
+    {scale < .55 && <p className="map-hint">Zoom in or use Steps to read labels.</p>}
   </div>
 }
 

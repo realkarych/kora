@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Browser, Page, Route } from 'playwright'
 import { webRoot } from './build.ts'
-import { checkNativeSelect, contextFor, Diagnostics } from './page.ts'
+import { checkKeyboardFocus, checkNativeSelect, contextFor, Diagnostics } from './page.ts'
 
 const origin = 'https://127.0.0.1:44443'
 const assets = join(webRoot, '../src/kora/api/static')
@@ -97,6 +97,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   const header = { 'X-Request-ID': 'req_synthetic' }
   const session = { owner: 'operator', approve: false, platform: false, items: [{ name: 'default', transcripts: true }],
     next_cursor: null, observed_at: at }
+  const pin = { graph: 'report', graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDN', graph_version_number: 1 }
   const event = { id: 'event_' + key(1), kind: 'node.started', node_path: 'weekly_report', run_id: run, at,
     actor: { kind: 'system', component: 'scheduler' }, attempt_id: source.attempt_id, node_instance_id: source.node_instance_id }
   const envelope = { observed_at: at, next_cursor: null }
@@ -117,14 +118,16 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
       ...envelope, items: [{ ...event, run_id: peer.run_id, attempt_id: null }],
     } })
     if (pathname === path + 'events') return route.fulfill({ json: {
-      graph: 'report', graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDN', graph_version_number: 1,
-      ...envelope, items: [event],
+      ...pin, ...envelope, items: [event.kind === 'node.failed' ? { ...event, reason: 'missing_message_id' } : event],
     } })
 
     requests.push(pathname + search)
     assert.equal(await request.headerValue('authorization'), null)
     assert((await request.headerValue('cookie'))?.includes('__Host-kora_session=synthetic'))
     assert.equal(request.method(), pathname === path + 'cancel' ? 'POST' : 'GET')
+    if (pathname === path + 'inputs') return route.fulfill({ json: {
+      ...pin, run_id: run, truncated: false, params: { messages: [{ id: 'M1' }, { id: 'M2' }] },
+    } })
     if (pathname === path + 'artifacts' && tooLarge && search !== '?limit=10') {
       return route.fulfill({ status: 409, headers: { 'X-Request-ID': key(7) }, json: {
         error: { code: 'API002', message: 'private', location: null, details: {}, retryable: false, request_id: 'req_' + marker },
@@ -179,6 +182,11 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
 
   capability = true
   event.kind = 'node.failed'
+  const summary = { ...source, output_name: 'summary', node_path: 'triage', node_instance_id: 'node_' + key(4), attempt_id: 'att_' + key(5) }
+  list = [summary]
+  read = route => route.fulfill({ json: { ...detail, ...summary, preview: { message_ids: ['M1'] } } })
+  const compare = button(page, 'Compare with run inputs')
+  const inputs = page.getByRole('region', { name: 'Run inputs JSON' })
 
   await page.reload()
   await button(page, 'Show run artifacts').waitFor()
@@ -186,13 +194,63 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(requests.length, 0)
 
   await page.locator('.inspect-event').press('Enter')
+  await page.getByText(/Open an earlier summary/u).waitFor()
   await press(page, 'Run artifacts')
-  await output.waitFor()
+  await dialog.getByRole('button', { name: /summary · StructuredOutput/u }).waitFor()
 
   assert.equal(await page.locator('#event-inspector').count(), 0)
   assert.equal(requests.at(-1), path + 'artifacts?limit=100')
 
+  await dialog.getByRole('button', { name: /summary · StructuredOutput/u }).press('Enter')
+  await compare.waitFor()
+
+  assert.equal(await preview.innerText(), '{"message_ids":["M1"]}')
+  assert(!requests.includes(path + 'inputs'))
+
+  await compare.press('Enter')
+  await inputs.waitFor()
+
+  assert.match(await inputs.innerText(), /M2/u)
+  await checkKeyboardFocus(page.getByRole('heading', { name: 'Run inputs' }))
+  assert.equal(requests.at(-1), path + 'inputs')
+  assert.equal(page.url(), url)
+  await page.screenshot({ path: join(directory, 'compare-run-inputs.png') })
+
+  await press(page, 'Back to artifact')
+  await inputs.waitFor({ state: 'detached' })
+
+  await checkKeyboardFocus(compare)
+  assert.equal(await preview.innerText(), '{"message_ids":["M1"]}')
+  assert.equal(page.url(), url)
+
+  await compare.press('Enter')
+  await inputs.waitFor()
+  await escape(page)
+  await inputs.waitFor({ state: 'detached' })
+
+  await checkKeyboardFocus(compare)
+  assert.equal(requests.filter(request => request === path + 'inputs').length, 2)
+
+  const grant = session.items[0]
+  assert(grant)
+  await compare.press('Enter')
+  await inputs.waitFor()
+  grant.transcripts = false
+
+  await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+  await dialog.waitFor({ state: 'detached' })
+  await press(page, 'Show run artifacts')
+  await dialog.getByRole('button', { name: /summary · StructuredOutput/u }).press('Enter')
+  await preview.waitFor()
+
+  assert.equal(await compare.count(), 0)
+  assert.equal(await inputs.count(), 0)
+  assert.equal(requests.filter(request => request === path + 'inputs').length, 3)
+
+  grant.transcripts = true
   event.kind = 'node.started'
+  list = [source]
+  read = route => route.fulfill({ json: detail })
 
   await page.reload()
   await press(page, 'Show run artifacts')

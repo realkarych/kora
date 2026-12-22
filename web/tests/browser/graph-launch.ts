@@ -73,6 +73,89 @@ function refusal(status: number, code: string) {
   } } }
 }
 
+async function checkLocalValidation(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const properties = {
+      budget: { type: 'number', maximum: 50 }, ticket: { type: 'string', minLength: 2, maxLength: 5 },
+      region: { type: 'string', enum: ['north', 'east'] }, seats: { type: 'integer', minimum: 1 },
+      rush: { type: 'boolean' }, teams: { type: 'array' }, options: { type: 'object' },
+    }
+    const params_schema = { required: ['budget', 'ticket', 'region', 'seats', 'rush'], properties, additionalProperties: false }
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const field = (name: keyof typeof properties) => page.getByRole('textbox', { name: new RegExp(name, 'u') })
+    const errors = page.locator('.parameter-error')
+    const submissions: (string | null)[] = []
+    const invalid = refusal(422, 'API003')
+    invalid.json.error.details = { field_path: 'params.teams', rule: 'minItems', expected: '1' }
+    await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
+    await page.route(origin + details, route => route.fulfill({ headers: { 'X-Kora-Start': 'request' }, json: { ...graph, params_schema } }))
+    await page.route(origin + start, (route, request) => {
+      submissions.push(request.postData())
+      return route.fulfill(invalid)
+    })
+    await page.setViewportSize({ width: 320, height: 256 })
+    await page.goto(origin + session)
+    await button('default').press('Enter')
+    await button('weekly_report Version 7').press('Enter')
+    await field('ticket').fill('"A"')
+    await field('region').fill('"south"')
+    await field('seats').fill('0')
+    await field('rush').fill('"false"')
+    await page.evaluate(async () => { await document.fonts.ready })
+
+    await button('Start run').press('Enter')
+
+    await checkKeyboardFocus(field('budget'))
+    assert.equal(await page.getByRole('alert').innerText(), 'Check 5 fields before starting the run.')
+    assert.deepEqual(await errors.allTextContents(), ['Enter a number.', 'Minimum length is 2.',
+      'Use one of the allowed values in the published schema.', 'Enter at least 1.', 'Enter true or false.'])
+    assert(await errors.first().evaluate(error => error.getBoundingClientRect().bottom <= innerHeight))
+    assert.equal(await page.locator('[aria-invalid="true"]').count(), 5)
+    assert(await errors.evaluateAll(nodes => nodes.every(node => node.id && document.getElementById(node.id) === node
+      && node.previousElementSibling?.getAttribute('aria-describedby')?.split(' ').includes(node.id))))
+    assert.equal(submissions.length, 0)
+    await page.screenshot({ path: join(output, 'launch-local.png') })
+
+    await field('budget').fill('NaN')
+    await field('ticket').fill('"ABCDEF"')
+    await field('region').fill('"east"')
+    await field('seats').fill('1.5')
+    await field('rush').fill('false')
+    await field('teams').fill('{}')
+    await field('options').fill('{')
+
+    await button('Start run').press('Enter')
+
+    assert.deepEqual(await errors.allTextContents(), ['Enter a number.', 'Maximum length is 5.', 'Enter an integer.',
+      'Enter a JSON array in square brackets.', 'Enter a JSON object with unique keys.'])
+    assert.equal(submissions.length, 0)
+
+    await field('budget').fill('50.5')
+    await field('ticket').fill('"A😀BCD"')
+    await field('seats').fill('1')
+    await field('teams').fill('[]')
+    await field('options').fill('{"count":9007199254740993}')
+
+    await button('Start run').press('Enter')
+
+    assert.deepEqual(await errors.allTextContents(), ['Enter at most 50.'])
+    assert.equal(submissions.length, 0)
+
+    await field('budget').fill('49.75')
+    await button('Start run').press('Enter')
+    await page.getByText(/API003/u).waitFor()
+
+    assert.equal(submissions.length, 1)
+    assert(submissions[0]?.includes('"count":9007199254740993'))
+    await checkKeyboardFocus(field('teams'))
+    assert.equal(await field('teams').getAttribute('aria-invalid'), 'true')
+    assert.equal(await field('budget').inputValue(), '49.75')
+    assert(await page.getByText('Pinned version · v7').isVisible())
+    assert.deepEqual(diagnostics.events.filter(event => event.kind === 'http').map(event => event.detail), ['422'])
+    assert(diagnostics.events.every(event => event.kind === 'http' || event.kind === 'console'))
+  })
+}
+
 async function refreshDuringStart() {
   for (const busy of [false, true]) {
     await journey('disabled', async (page, diagnostics) => {
@@ -417,6 +500,7 @@ async function reloadChecks() {
 
 export async function graphLaunchChecks(output: string) {
   await rejectionAfterRefresh()
+  await checkLocalValidation(output)
   await refreshDuringStart()
   await changedDefault()
   await rejectionChecks(output)
@@ -550,7 +634,7 @@ export async function graphLaunchChecks(output: string) {
     assert.equal(await field.getAttribute('aria-describedby'), 'description-0')
     await field.fill('[invalid]')
     await send.press('Enter')
-    await page.getByText(/Enter a JSON value/u).waitFor()
+    await page.getByText('Enter a JSON array in square brackets.').waitFor()
 
     assert(await field.evaluate(el => el === document.activeElement))
     assert.equal(await field.getAttribute('aria-invalid'), 'true')

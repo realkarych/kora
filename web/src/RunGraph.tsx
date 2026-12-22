@@ -194,7 +194,7 @@ export default function RunGraph({
 
   useLayoutEffect(() => {
     const query = window.matchMedia('(max-width: 760px)')
-    const stacked = window.matchMedia('(max-width: 1000px)')
+    let frame = 0
     const changed = () => {
       const active = document.activeElement
       const node = active?.matches('.map-node, .map-step') && active.id
@@ -202,14 +202,18 @@ export default function RunGraph({
       if (node && !active?.isConnected && document.activeElement === document.body) restoreFocus(document.getElementById(node))
     }
     const reveal = () => {
-      const active = document.activeElement
-      if (active?.closest('.step-overview')) active.scrollIntoView({ block: 'nearest' })
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        const active = document.activeElement
+        if (active?.closest('.step-overview, .graph-stage, .graph-tabs')) active.scrollIntoView({ block: 'nearest' })
+      })
     }
     query.addEventListener('change', changed)
-    stacked.addEventListener('change', reveal)
+    window.addEventListener('resize', reveal)
     return () => {
       query.removeEventListener('change', changed)
-      stacked.removeEventListener('change', reveal)
+      window.removeEventListener('resize', reveal)
+      cancelAnimationFrame(frame)
     }
   }, [])
 
