@@ -1,0 +1,329 @@
+import { useLayoutEffect, useRef, useState } from 'react'
+import { csrfToken, sessionRequest } from './api/currentSession'
+import { checked, receipt, type Action, type Evaluations, type Observation, type Report } from './api/evaluations'
+import { valid, type Status } from './api/candidates'
+import { allowedBrowserOrigin, exactMatch, isRecord, namespacePattern, readResponse, runBudget } from './api/runEvents'
+import { boundedJsonStructure } from './api/runEventsBody'
+import './evaluations.css'
+
+type Props = {
+  namespace: string; version: string; marker: string; expire: () => void; unconfirmed: () => void
+}
+class ReportConflict extends Error {}
+
+type View = { data: Evaluations; candidates?: Status }
+const labels: Record<Action, string> = {
+  propose: 'Save plan', confirm: 'Confirm plan', start: 'Start paired runs', stop: 'Stop evaluation',
+  release: 'Release candidate', reject: 'Reject candidate', rollback: 'Roll back',
+}
+const messages: Record<string, string> = {
+  proposed: 'A separate decision maker must confirm the frozen plan.',
+  confirmed: 'An operator can start the paired runs when the graph is free.',
+  running: 'Runs in progress. Refresh for the latest evidence.',
+  stopping: 'Stopping after the current attempt closes.',
+  stale: 'The selection, access or installation changed. This plan cannot authorize a release.',
+  wrong_topic: 'A candidate response has the wrong topic.', cancelled: 'A run was cancelled.',
+  unavailable: 'Original evidence unavailable.', changed: 'The saved evidence no longer matches.',
+  missing: 'An original input or response is missing.', failed: 'A run failed before producing a valid answer.',
+  limit: 'An execution limit was exceeded.', timeout: 'The evaluation timed out.',
+  price_incomplete: 'Pricing is incomplete and this policy requires a price.',
+  unverified: 'Confirmation or execution history is incomplete.',
+}
+const title = (value: string) => value.replaceAll('_', ' ')
+const date = (value: string) => new Date(value).toLocaleString()
+const cost = (value: NonNullable<Observation['cost']>) =>
+  (value.usd_estimate === null ? 'No price' : '$' + value.usd_estimate) + ' · ' + value.completeness + ' usage'
+
+function Answer({ side, result, namespace }: { side: string; result: Observation; namespace: string }) {
+  return <div>
+    <strong>{side}</strong>
+    <p data-result={result.outcome}>{result.output?.topic ?? title(result.outcome)} · {result.output ? result.outcome : messages[result.outcome] ?? 'No answer yet'}</p>
+    {result.output && <pre>{JSON.stringify(result.output)}</pre>}
+    {result.run_id && <>
+      <a target="_blank" rel="noreferrer" href={'/console/runs/' + namespace + '/' + result.run_id}>Open {side} run ↗</a>
+      {result.cost && <p>{cost(result.cost)}</p>}
+      <details><summary>Run evidence</summary><pre>{JSON.stringify(result, null, 2)}</pre></details>
+    </>}
+  </div>
+}
+
+function Evidence({ report }: { report: Report }) {
+  const { plan, scores, pairs, blockers, history } = report
+  const first = pairs.filter(pair => pair.repeat === 1)
+  const stable = first.filter(pair => pair.candidate.output && pairs.every(other =>
+    other.case_id !== pair.case_id || pair.candidate.output?.topic === other.candidate.output?.topic))
+  const terminal = ['released', 'rolled_back', 'rejected'].includes(report.state)
+  const reasons = blockers.filter(item => Object.hasOwn(messages, item) && (!terminal || item !== 'stale'))
+  return <>
+    <div className="eval-line">
+      <h3>Trial {plan.candidate.number} · {plan.suite.name}</h3>
+      <strong className="eval-badge" data-result={report.eligible ? 'pass' : terminal ? '' : 'blocked'}>
+        {report.eligible ? 'Ready for decision' : report.state === 'finished' ? 'Release blocked' : title(report.state)}
+      </strong>
+    </div>
+    {reasons.length > 0 && <p className="eval-reasons">{reasons.map(reason => messages[reason]).join(' ')}</p>}
+    <div className="eval-totals">
+      <div>A · Baseline v{plan.baseline.number}<strong>{scores.baseline} / {scores.planned} passed</strong>{cost(scores.baseline_cost)}</div>
+      <div>B · Candidate v{plan.trial.number}<strong>{scores.candidate} / {scores.planned} passed</strong>{cost(scores.candidate_cost)}</div>
+      <div>Complete pairs<strong>{scores.complete} / {scores.planned}</strong>
+        {scores.fixed} fixed · <span data-result={scores.regressions ? 'fail' : ''}>{scores.regressions} regressed</span></div>
+    </div>
+    {scores.complete > 0 && <p>Complete pairs only · A {scores.baseline_paired}/{scores.complete} · B {scores.candidate_paired}/{scores.complete}.
+      {scores.complete !== scores.planned && ' Missing answers still block release.'}</p>}
+    {plan.rules.repeats > 1 && <p>First answers appear in round 1. B returned the same topic in every round for {stable.length} of {first.length} cases.</p>}
+    <details><summary>Usage and pricing by version</summary>
+      <pre tabIndex={0}>{JSON.stringify({ A: scores.baseline_cost, B: scores.candidate_cost }, null, 2)}</pre>
+    </details>
+    <div className="eval-pairs">
+      {pairs.map((pair, index) => {
+        const example = plan.suite.cases[index % plan.suite.cases.length]
+        if (!example) return null
+        return <details key={index}>
+          <summary>
+            <strong>{pair.case_id}{plan.rules.repeats > 1 && ' · ' + String(pair.repeat)}</strong>
+            <span>A · {pair.baseline.output?.topic ?? title(pair.baseline.outcome)}</span>
+            <span>B · {pair.candidate.output?.topic ?? title(pair.candidate.outcome)}</span>
+            <span className="eval-badge" data-result={pair.change}>{title(pair.change)}</span>
+          </summary>
+          <div className="eval-example">
+            <p><bdi>{example.params.message}</bdi></p>
+            <p><strong>Expected · {example.expected.topic}</strong> · <bdi>{example.rule}</bdi></p>
+            <div className="eval-columns">
+              <Answer side="A" namespace={plan.namespace} result={pair.baseline} />
+              <Answer side="B" namespace={plan.namespace} result={pair.candidate} />
+            </div>
+          </div>
+        </details>
+      })}
+    </div>
+    <p>Exact JSON · {plan.rules.repeats} {plan.rules.repeats === 1 ? 'round' : 'rounds'} · {plan.max_runs} fresh runs · one at a time · {plan.rules.seconds}s limit.
+      {' '}Every pair must complete and B must pass every repeat.{plan.rules.require_price && ' Full pricing required.'}</p>
+    <details><summary>Frozen plan and digests</summary>
+      <p>Evidence expires by {date(plan.expires_at)}.</p>
+      <pre tabIndex={0}>{JSON.stringify({ ...plan, report_digest: report.report_digest }, null, 2)}</pre>
+    </details>
+    <details><summary>Decision history ({history.length})</summary>
+      {history.map(item => <div key={item.action} className="eval-history">
+        <strong>{title(item.action)}</strong> · {date(item.at)} · <code>{item.actor_id}</code>
+        {item.reason && <p><bdi>{item.reason}</bdi></p>}
+      </div>)}
+    </details>
+  </>
+}
+
+function permitted(data: Evaluations, action: Action) {
+  if (action === 'propose') return data.can_propose
+  if (action === 'rollback') return data.rollback?.can_rollback
+  return data.report?.actions.includes(action)
+}
+
+function proposal(field: HTMLTextAreaElement | null): string {
+  const text = field?.value ?? ''
+  if (!boundedJsonStructure(text) || !isRecord(JSON.parse(text))) throw new Error()
+  return text
+}
+
+export default function EvaluationPanel({ namespace, version, marker, expire, unconfirmed }: Props) {
+  const [view, setView] = useState<View>()
+  const [message, setMessage] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [choice, setChoice] = useState<Action>()
+  const controller = useRef<AbortController | null>(null)
+  const submitting = useRef(false)
+  const focus = useRef<HTMLDivElement>(null)
+  const reason = useRef<HTMLTextAreaElement>(null)
+  const suite = useRef<HTMLTextAreaElement>(null)
+  const rules = useRef<HTMLTextAreaElement>(null)
+  const trial = useRef<HTMLSelectElement>(null)
+  const data = view?.data
+  const plan = data?.report?.plan.id
+  const rollback = data?.rollback
+
+  useLayoutEffect(() => () => {
+    if (submitting.current) unconfirmed()
+    controller.current?.abort()
+  }, [unconfirmed])
+  useLayoutEffect(() => {
+    if (choice) reason.current?.focus()
+  }, [choice])
+
+  async function load(requested?: string, action?: Action, move = true) {
+    if (controller.current) return
+    if (csrfToken() !== marker) { expire(); return }
+    const owner = new AbortController()
+    controller.current = owner
+    const budget = runBudget(owner.signal, 30000)
+    setBusy(true)
+    setMessage('')
+    let notice = ''
+    let invalid = false
+    try {
+      if (!allowedBrowserOrigin(location.origin) || !exactMatch(namespacePattern, namespace)) throw new Error()
+      const root = '/console/api/v1/namespaces/' + namespace + '/graphs/support_topic/'
+      async function exchange(path: string, body?: string) {
+        budget.check()
+        if (csrfToken() !== marker) throw new Error()
+        const headers = new Headers({ Accept: 'application/json' })
+        if (body) {
+          headers.set('Content-Type', 'application/json')
+          headers.set('X-CSRF-Token', marker)
+        }
+        const response = await readResponse(() => window.fetch(root + path, {
+          ...sessionRequest(body ? 'POST' : 'GET'), signal: budget.signal, headers, body,
+        }), budget.check, { requestId: null, errorText: null, session: { marker, expire, signal: owner.signal } }, marker, false, 262144)
+        if (response.status === 409 && path.startsWith('evals?plan=')) throw new ReportConflict()
+        if (!response.ok) {
+          if (response.status < 500) submitting.current = false
+          notice = response.status === 403 ? 'Access changed. Check your team permissions.'
+            : response.status === 404 ? 'Recorded evaluations are unavailable on this installation.'
+              : 'Check the frozen files, selection and permissions, then refresh.'
+          throw new Error()
+        }
+        const value: unknown = await response.json()
+        budget.check()
+        if (csrfToken() !== marker || JSON.stringify(value).includes(marker)) throw new Error()
+        return value
+      }
+      async function read(id?: string) {
+        const value = await exchange('evals' + (id ? '?plan=' + id : ''))
+        if (!checked(value, namespace, id)) throw new Error()
+        return value
+      }
+      async function inspect(id: string) {
+        try {
+          return await read(id)
+        } catch (error) {
+          if (!(error instanceof ReportConflict)) throw error
+          const listing = await read()
+          notice = [notice, 'Report expired or unavailable. Choose another plan or use the current release controls.'].filter(Boolean).join(' ')
+          return listing
+        }
+      }
+      const independent = action === 'propose' || action === 'rollback'
+      let current = requested && !independent ? await inspect(requested) : await read()
+      if (!action && !requested && current.can_read && current.items[0]) current = await inspect(current.items[0].plan_id)
+      if (action && data) {
+        const target = current.items.find(item => item.plan_id === requested)
+        const reviewed = data.items.find(item => item.plan_id === requested)
+        const decision = action === 'release' || action === 'reject'
+        if (current.revision !== data.revision || current.selected !== data.selected || !permitted(current, action)
+          || (!independent && (!target || target.plan_id !== plan || target.plan_digest !== reviewed?.plan_digest
+            || current.report?.plan.id !== plan))
+          || (decision && current.report?.report_digest !== data.report?.report_digest)
+          || (action === 'rollback' && JSON.stringify(current.rollback) !== JSON.stringify(rollback))) {
+          notice ||= 'Evidence, selection or access changed. Review the updated status before acting.'
+        } else {
+          const base = { action, key: crypto.randomUUID(), expected_revision: current.revision }
+          const reference = action === 'rollback' ? current.rollback : target
+          const command = { ...base, plan_id: reference?.plan_id, plan_digest: reference?.plan_digest,
+            report_digest: decision ? current.report?.report_digest : undefined,
+            previous_version: action === 'rollback' ? current.rollback?.previous_version : undefined,
+            reason: action === 'start' ? undefined : reason.current?.value.trim() }
+          let body = JSON.stringify(command)
+          if (action === 'propose') {
+            invalid = true
+            const candidate = trial.current?.value
+            if (!candidate || !view.candidates?.candidates.some(row => row.candidate_id === candidate)) throw new Error()
+            body = JSON.stringify({ ...base, candidate_id: candidate }).slice(0, -1) + ',"suite":' + proposal(suite.current) + ',"rules":' + proposal(rules.current) + '}'
+            if (new TextEncoder().encode(body).length > 32768) throw new Error()
+            invalid = false
+          }
+          submitting.current = true
+          const result = await exchange('evals', body)
+          if (!receipt(result) || result.action !== action || (action !== 'propose' && result.plan_id !== reference?.plan_id)) throw new Error()
+          submitting.current = false
+          notice = 'Saved · ' + labels[action]
+          current = current.can_read && action !== 'rollback' ? await inspect(result.plan_id) : await read()
+        }
+      }
+      let candidates: Status | undefined
+      if (current.can_propose) {
+        const value = await exchange('candidates')
+        if (!valid(value, 'support_topic') || value.revision !== current.revision || value.default_version !== current.selected) throw new Error()
+        candidates = value
+      }
+      setChoice(undefined)
+      setView({ data: current, candidates })
+      setMessage(notice)
+    } catch {
+      if (!owner.signal.aborted) {
+        if (!invalid) { setView(undefined); setChoice(undefined) }
+        if (submitting.current) unconfirmed()
+        setMessage(invalid ? 'Paste both JSON objects. The entire command must fit in 32 KiB.'
+          : notice || 'Could not verify this evaluation. Refresh and check access.')
+      }
+    } finally {
+      submitting.current = false
+      controller.current = null
+      budget.release()
+      setBusy(false)
+      if (move && !owner.signal.aborted) focus.current?.focus()
+    }
+  }
+
+  return <details className="evaluations" data-disclosure="evaluations" onToggle={event => {
+    if (event.currentTarget !== event.target) return
+    if (event.currentTarget.open) void load(undefined, undefined, false)
+    else {
+      if (submitting.current) unconfirmed()
+      controller.current?.abort()
+      setChoice(undefined)
+      setView(undefined)
+    }
+  }}>
+    <summary data-focus="evaluations">Evaluations and decisions</summary>
+    <div className="eval-line">
+      <div ref={focus} tabIndex={-1} role="status" aria-live="polite">
+        <strong>Recorded staging only</strong>{data && <> · Live v{data.selected_number} · Revision {data.revision}</>}
+        {busy ? <p>Checking current evidence…</p> : message && <p>{message}</p>}
+      </div>
+      <button type="button" disabled={busy} onClick={() => { void load(plan) }}>Refresh evaluations</button>
+    </div>
+    {data && <>
+      {version !== data.selected && <p className="eval-reasons">The launch form above stays pinned to its version. Reopen the graph to use the new default.</p>}
+      {!data.available && <p>The recorded worker is unavailable.</p>}
+      {!data.can_read && <p>Transcript access is required to inspect pairs.</p>}
+      {data.items.length === 0 ? <p>No saved evaluations. Stage a prompt under Release candidates to begin.</p>
+        : <label>Saved evaluations
+          <select value={plan ?? ''} disabled={busy || !data.can_read} onChange={event => { void load(event.currentTarget.value) }}>
+            {!plan && <option value="">Select a report</option>}
+            {data.items.map(item => <option key={item.plan_id} value={item.plan_id}>
+              Plan {item.number} · {title(item.state)} · Revision {item.revision}
+            </option>)}
+          </select>
+        </label>}
+      {data.report && <Evidence report={data.report} />}
+      <div className="eval-buttons">
+        {data.report?.actions.map(action => <button key={action} type="button" disabled={busy}
+          className={action === 'reject' || action === 'stop' ? '' : 'primary'}
+          onClick={() => { if (action === 'start') void load(plan, action); else setChoice(action) }}>{labels[action]}</button>)}
+        {rollback?.can_rollback && <button type="button" disabled={busy} onClick={() => { setChoice('rollback') }}>Roll back to v{rollback.previous_number}</button>}
+      </div>
+      {choice && <form className="eval-decision" onSubmit={event => {
+        event.preventDefault()
+        if (reason.current?.value.trim()) void load(plan, choice)
+        else reason.current?.focus()
+      }} onKeyDown={event => { if (event.key === 'Escape') setChoice(undefined) }}>
+        <strong>{labels[choice]}</strong>
+        {(choice === 'release' || choice === 'rollback') && <p>Change the default for future unpinned starts only. Accepted runs, pinned forms and schedules keep their versions.</p>}
+        <label>Decision reason<textarea ref={reason} required maxLength={256} disabled={busy} autoComplete="off" rows={2} /></label>
+        <div className="eval-buttons"><button type="submit" className="primary" disabled={busy}>Confirm · {labels[choice]}</button>
+          <button type="button" disabled={busy} onClick={() => { setChoice(undefined) }}>Cancel</button></div>
+      </form>}
+      {data.can_propose && !!view.candidates?.candidates.length && <details key={String(data.revision) + ':' + (plan ?? '')}>
+        <summary>Plan a new evaluation</summary>
+        <p>Use the installation’s pinned files. A different person must confirm this plan before an operator starts it.</p>
+        <form onSubmit={event => { event.preventDefault(); void load(plan, 'propose') }}>
+          <label>Staged candidate<select ref={trial} required disabled={busy}>
+            {view.candidates.candidates.map(item => <option key={item.candidate_id} value={item.candidate_id}>
+              Trial {item.number} · {date(item.created_at)}
+            </option>)}
+          </select></label>
+          <div className="eval-columns">{['Suite JSON', 'Rules JSON'].map((label, index) => <label key={label}>{label}
+            <textarea ref={index ? rules : suite} required disabled={busy} spellCheck={false} autoComplete="off" rows={5} maxLength={32768} /></label>)}</div>
+          <button type="submit" disabled={busy}>Save plan</button>
+        </form>
+      </details>}
+    </>}
+  </details>
+}

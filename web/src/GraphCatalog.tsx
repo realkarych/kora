@@ -1,4 +1,5 @@
 import Icon from './Icon'
+import EvaluationPanel from './Evaluations'
 import ReleaseCandidates from './ReleaseCandidates'
 import { useNavigationLock } from './navigationLock'
 import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
@@ -49,6 +50,8 @@ function FailureMessage({ failure, starting }: { failure: Failure; starting: boo
 
 export default function GraphCatalog({ ref, initialGraph, namespace, marker, expire, close, visit, runs }: Props) {
   const [filter, setFilter] = useState('')
+  const [unconfirmedEvaluation, setUnconfirmedEvaluation] = useState(false)
+  const warnEvaluation = useCallback(() => { setUnconfirmedEvaluation(true) }, [])
   const [unconfirmedTrial, setUnconfirmedTrial] = useState(false)
   const warnTrial = useCallback(() => { setUnconfirmedTrial(true) }, [])
   const panel = useRef<HTMLElement>(null)
@@ -267,6 +270,10 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
         <button type="button" onClick={() => { leave(leaving) }}>Discard and leave</button>
       </div>
     </div>}
+    {unconfirmedEvaluation && <div role="alert">
+      <p>Evaluation action unconfirmed. Check the saved report and live version before retrying.</p>
+      <button type="button" onClick={() => { setUnconfirmedEvaluation(false) }}>Dismiss evaluation notice</button>
+    </div>}
     {unconfirmedTrial && <div role="alert">
       <p>Registration unconfirmed. Check the candidate history before retrying.</p>
       <button type="button" onClick={() => { setUnconfirmedTrial(false) }}>Dismiss registration notice</button>
@@ -350,6 +357,9 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
             <pre role="region" tabIndex={0} aria-label="Published input schema">{view.schema}</pre></details>
         </aside>
       </div>
+      {view.details.graph === 'support_topic' && document.querySelector('meta[name="kora-auth-mode"]')?.getAttribute('content') === 'oidc'
+        && <EvaluationPanel key={view.details.graph_version_id} namespace={namespace} version={view.details.graph_version_id}
+          marker={marker} expire={expire} unconfirmed={warnEvaluation} />}
     </>}
   </section>
 }
