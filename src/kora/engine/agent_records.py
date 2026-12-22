@@ -542,9 +542,7 @@ async def _pair(
     return artifacts, successor, harness
 
 
-def checked_session_metadata(
-    session: JsonObject, *, harness: str = "codex"
-) -> JsonObject:
+def checked_session_metadata(session: JsonObject, *, harness: str) -> JsonObject:
     metadata = _object(session.get("metadata"))
     denials = _object(session.get("denials"))
     if (

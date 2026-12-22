@@ -120,6 +120,7 @@ async def test_stopped_pi_turn_has_no_process(tmp_path: Path) -> None:
         )
 
     assert closure.evidence is not None
+    assert closure.evidence.runtime is not None
     assert closure.evidence.runtime.scope == EvidenceScope.NO_RUNNER_STARTED
 
 

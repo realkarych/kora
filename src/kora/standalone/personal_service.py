@@ -152,10 +152,15 @@ class PersonalService:
             self.capabilities,
         )
         capacity = self.worker_type.capacity
+        native_turn = (
+            self.worker_type.pi_turn is PersonalWorker.pi_turn
+            if harness == "pi"
+            else self.worker_type.turn is PersonalWorker.turn
+        )
         if (
             type(capacity) is not int
             or not 1 <= capacity <= MAX_SLOTS
-            or (capacity > 1 and self.worker_type.turn is PersonalWorker.turn)
+            or (capacity > 1 and native_turn)
         ):
             raise ServingFailure(ServingRefusal.WORKER_CONFIGURATION)
         self.capacity = capacity
@@ -350,7 +355,7 @@ class PersonalService:
             ):
                 worker = self.worker_type(
                     self.executable,
-                    self.root / "codex-registry",
+                    self.root / f"{self.harness}-registry",
                     installation,
                     registration,
                     channel,

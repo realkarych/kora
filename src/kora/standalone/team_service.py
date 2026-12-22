@@ -73,7 +73,7 @@ from kora.standalone.personal_exchange import (
     PersonalClaims,
     PersonalClient,
 )
-from kora.standalone.team_supervisor import qualify_offline_codex
+from kora.standalone.team_supervisor import qualify_offline_codex, qualify_offline_pi
 from kora.standalone.team_worker import TeamSupervisor, TeamWorker
 from kora.standalone.webhook_keys import webhook_keys
 
@@ -180,11 +180,7 @@ class TeamService:
         responses: OfflineResponses,
     ) -> AsyncGenerator[TeamWorker]:
         await self._check_database()
-        qualify = qualify_offline_codex
-        if self.harness == "pi":
-            from kora.standalone.team_supervisor import qualify_offline_pi
-
-            qualify = qualify_offline_pi
+        qualify = qualify_offline_pi if self.harness == "pi" else qualify_offline_codex
         async with (
             qualify(
                 credential.principal.owner,

@@ -64,7 +64,6 @@ class PersonalChannel:
     draft: PersonalDraft | UnavailableDraft | None = None
     claim: WorkerClaim | None = None
     descriptor: ClaimRequestDescriptor | None = None
-
     harness: Literal["codex", "pi"] = "codex"
 
     @property

@@ -32,7 +32,9 @@ In the [team review example](../examples/review/graph.py), bind the agent call t
 
 ### Keep schemas compact
 
-For a personal Codex graph, pass Pydantic `BaseModel` subclasses to `params` and `output_schema`. The compiler generates the JSON Schema keys, required field lists and object constraints for you. The class declarations count toward the token limit, but the generated schema does not. Keep `params` so Kora can validate input before a run.
+The personal examples also run with [Pi](verification.md#pi-with-a-chatgpt-subscription). Set `harness="pi"` on each agent and deploy to a Pi service. All agents must match the selected harness. This applies to single agents, checked report steps, branches, comparisons and the two-step draft check. A team installation accepts only one tool-free agent and an optional Inbox review.
+
+For a personal Codex or Pi graph, pass Pydantic `BaseModel` subclasses to `params` and `output_schema`. The compiler generates the JSON Schema keys, required field lists and object constraints for you. The class declarations count toward the token limit, but the generated schema does not. Keep `params` so Kora can validate input before a run.
 
 Save this example as `graph.py` and run `kora compile graph.py --format json`. If you used the source checkout above, run `PYTHONPATH=src uv run --no-sync python -m kora compile graph.py --format json`. The compiled input schema requires a nonempty `message` string and rejects extra fields. The output schema restricts `topic` to two choices.
 
@@ -65,7 +67,7 @@ def feedback() -> None:
     )
 ```
 
-The local Codex forms also accept a literal JSON schema object in `@graph(params=...)`. An explicit root type must allow an object. Omitting `params` preserves the original open object schema. The [weekly report](../examples/weekly-report/graph.py) declares its required `messages` array and describes each entry. Readers can [inspect the saved input schema](interfaces.md#start-a-published-graph) before starting a run. Keep all schema text, examples and defaults safe for namespace readers. Supply private values at run time.
+The local Codex and Pi forms also accept a literal JSON schema object in `@graph(params=...)`. An explicit root type must allow an object. Omitting `params` preserves the original open object schema. The [weekly report](../examples/weekly-report/graph.py) declares its required `messages` array and describes each entry. Readers can [inspect the saved input schema](interfaces.md#start-a-published-graph) before starting a run. Keep all schema text, examples and defaults safe for namespace readers. Supply private values at run time.
 
 Import `BaseModel` and any needed `Field` or `ConfigDict` from `pydantic`. Import `Literal` and `Optional` from `typing` as needed. Pass the class name to the graph or agent. The compiler parses the classes without executing submitted Python and generates the same validated Draft 2020-12 JSON Schema subset as for literal schemas.
 
