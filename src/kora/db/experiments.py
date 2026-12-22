@@ -64,16 +64,32 @@ class Store:
     graph_id: str
 
     async def qualifications(
-        self, namespace: str, owners: tuple[str, ...]
+        self, namespace: str, maker: str, reviewer: str, *, lock: bool
     ) -> tuple[tuple[str, datetime, datetime], ...]:
         person, grant = team_identity.c, team_membership.c
-        rows = await self.connection.execute(
-            select(person.id, person.updated_at, grant.updated_at)
+        statement = (
+            select(
+                person.id,
+                person.updated_at,
+                grant.updated_at,
+                person.enabled,
+                grant.viewer,
+                grant.transcripts,
+                grant.editor,
+                grant.approve,
+            )
             .join(team_membership, grant.owner_id == person.id)
-            .where(person.id.in_(owners), grant.namespace_id == namespace)
+            .where(person.id.in_((maker, reviewer)), grant.namespace_id == namespace)
             .order_by(person.id)
         )
-        return tuple((owner, changed, granted) for owner, changed, granted in rows)
+        if lock:
+            statement = statement.with_for_update(read=True)
+        rows = await self.connection.execute(statement)
+        return tuple(
+            (owner, changed, granted)
+            for owner, changed, granted, enabled, view, read, edit, approve in rows
+            if enabled and view and read and (edit if owner == maker else approve)
+        )
 
     async def series(
         self, *, prompt: str | None = None, identity: str | None = None

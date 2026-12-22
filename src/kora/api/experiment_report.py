@@ -1,10 +1,18 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from hashlib import sha256
+from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.api.evaluation_plan import CHECKER, Conflict, Environment, independent, named
+from kora.api.evaluation_plan import (
+    CHECKER,
+    Conflict,
+    Environment,
+    checked_plan,
+    independent,
+    named,
+)
 from kora.api.evaluation_report import EvidenceReader, inspect_run
 from kora.api.experiment_stats import Counts, summarize
 from kora.api.run_inputs_route import INPUT_LIMITS
@@ -13,6 +21,7 @@ from kora.db.experiments import Saved, SeriesRow, Store, Ticket
 from kora.db.run_cost import SavedAttemptCost
 from kora.db.run_input_reads import RunInputBinding, read_params_preview
 from kora.db.team_authentication import TeamDirectory
+from kora.engine.graph_accounts import GraphAccounts
 from kora.models.evaluations import (
     EvaluationPlan,
     Message,
@@ -60,13 +69,22 @@ def exact_classifier(plan: EvaluationPlan) -> bool:
     )
 
 
+def halt(row: SeriesRow, reason: Literal["limit", "stale"]) -> SeriesRow:
+    return row if row.state == "critical" else replace(row, state=reason)
+
+
 async def qualifications(
-    connection: AsyncConnection, plan: EvaluationPlan, maker: str, reviewer: str
-) -> str:
+    connection: AsyncConnection,
+    plan: EvaluationPlan,
+    maker: str,
+    reviewer: str,
+    *,
+    lock: bool,
+) -> str | None:
     store = Store(connection, plan.graph_id)
-    rows = await store.qualifications(plan.namespace_id, (maker, reviewer))
+    rows = await store.qualifications(plan.namespace_id, maker, reviewer, lock=lock)
     if len(rows) != 2:
-        raise Conflict()
+        return None
     return digest(
         "".join(
             owner + changed.isoformat() + granted.isoformat()
@@ -75,33 +93,9 @@ async def qualifications(
     )
 
 
-async def qualified(
-    connection: AsyncConnection,
-    env: Environment,
-    plan: EvaluationPlan,
-    series: Series,
-    *,
-    lock: bool,
-) -> None:
-    directory = TeamDirectory()
-    maker = await directory.candidate_access(
-        connection, series.maker_id, plan.namespace_id, None, lock=lock
-    )
-    expiry = await directory.reviewer_expiry(
-        connection, series.reviewer_id, plan.namespace_id, None, lock=lock
-    )
+def require_binding(plan: EvaluationPlan, series: Series) -> None:
     if (
         not exact_classifier(plan)
-        or maker is None
-        or not maker.transcripts
-        or not named(env.settings, maker)
-        or not independent(plan, series.maker_id)
-        or expiry is None
-        or expiry <= env.routes.clock.now()
-        or series.reviewer_id == series.maker_id
-        or not independent(plan, series.reviewer_id)
-        or series.qualification_digest
-        != await qualifications(connection, plan, series.maker_id, series.reviewer_id)
         or series.plan_digest != fingerprint(plan)
         or series.baseline != plan.baseline
         or series.trial != plan.trial
@@ -113,9 +107,42 @@ async def qualified(
         raise Conflict()
 
 
-async def source_for(
+async def qualified(
+    connection: AsyncConnection,
+    env: Environment,
+    plan: EvaluationPlan,
+    series: Series,
+    *,
+    lock: bool,
+) -> None:
+    require_binding(plan, series)
+    directory = TeamDirectory()
+    maker = await directory.candidate_access(
+        connection, series.maker_id, plan.namespace_id, None, lock=lock
+    )
+    expiry = await directory.reviewer_expiry(
+        connection, series.reviewer_id, plan.namespace_id, None, lock=lock
+    )
+    if (
+        maker is None
+        or not maker.transcripts
+        or not named(env.settings, maker)
+        or not independent(plan, series.maker_id)
+        or expiry is None
+        or expiry <= env.routes.clock.now()
+        or series.reviewer_id == series.maker_id
+        or not independent(plan, series.reviewer_id)
+        or series.qualification_digest
+        != await qualifications(
+            connection, plan, series.maker_id, series.reviewer_id, lock=lock
+        )
+    ):
+        raise Conflict()
+
+
+async def assigned_run(
     connection: AsyncConnection, plan: EvaluationPlan, series: Series, ticket: Ticket
-) -> Message:
+) -> evaluations.Parent:
     target = version(series, ticket)
     parent = await evaluations.parent(connection, plan.namespace_id, ticket.run_id)
     if (
@@ -132,6 +159,14 @@ async def source_for(
         or ticket.source_digest != series.sources[ticket.slot]
     ):
         raise Conflict()
+    return parent
+
+
+async def source_for(
+    connection: AsyncConnection, plan: EvaluationPlan, series: Series, ticket: Ticket
+) -> Message:
+    await assigned_run(connection, plan, series, ticket)
+    target = version(series, ticket)
     raw = await read_params_preview(
         connection,
         RunInputBinding(
@@ -376,6 +411,49 @@ async def compute(
     )
 
 
+async def retire_previous(
+    store: Store, row: SeriesRow, env: Environment, *, commit: bool
+) -> bool:
+    series = binding(row)
+    data = await records(store, row, series)
+    connection = store.connection
+    _, plan = await checked_plan(connection, store.graph_id, row.id)
+    require_binding(plan, series)
+    if plan.namespace_id != env.settings.namespace_id:
+        raise Conflict()
+    if row.report is not None:
+        if (
+            fingerprint(ExperimentReport.model_validate_json(row.report))
+            != row.report_digest
+        ):
+            raise Conflict()
+    elif (
+        env.routes.clock.now() < series.expires_at
+        and (await env.current(connection)).revision <= series.selection_revision
+        and await GraphAccounts().require_for_skip(
+            connection, plan.namespace_id, plan.graph_id, lock=commit
+        )
+        <= series.account_revision
+        and await qualifications(
+            connection, plan, series.maker_id, series.reviewer_id, lock=commit
+        )
+        == series.qualification_digest
+    ):
+        return False
+    for ticket in data.tickets:
+        run = await assigned_run(connection, plan, series, ticket)
+        if (
+            run.status not in ("succeeded", "failed", "cancelled")
+            or run.finished_at is None
+            or run.finished_at < ticket.assigned_at
+            or await evaluations.unsettled(connection, ticket.run_id)
+        ):
+            return False
+    if commit and row.report is None:
+        await store.update(halt(row, "stale"))
+    return True
+
+
 async def release_gate(
     connection: AsyncConnection,
     env: Environment,
@@ -387,7 +465,11 @@ async def release_gate(
 ) -> tuple[str, str | None, str | None]:
     store = Store(connection, plan.graph_id)
     latest = await store.series()
-    if latest and not latest.report and latest.id != plan.id[3:]:
+    if (
+        latest
+        and latest.id != plan.id[3:]
+        and not await retire_previous(store, latest, env, commit=lock)
+    ):
         return digest(paired_digest + latest.digest), "experiment_active", None
     row = await store.series(identity=plan.id[3:]) or await store.series(
         prompt=plan.trial.prompt_digest

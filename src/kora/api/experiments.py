@@ -21,6 +21,7 @@ from kora.api.experiment_report import (
     qualified,
     receipt,
     records,
+    retire_previous,
     source_for,
     version,
 )
@@ -165,8 +166,13 @@ class ExperimentRoutes:
             elif actor == series.reviewer_id:
                 raise TeamAuthorityInvalid()
             now = env.routes.clock.now()
-            if now >= series.expires_at:
-                raise Conflict()
+            if (
+                now >= series.expires_at
+                or (await env.current(reader)).revision > series.selection_revision
+            ):
+                if labels or not await retire_previous(store, row, env, commit=False):
+                    raise Conflict()
+                return ExperimentView()
             series, plan = await self.runner.verify(store, row, lock=False)
             data = await records(store, row, series)
             items: list[BlindItem] = []
@@ -280,14 +286,8 @@ class ExperimentRoutes:
             or report.report_digest != command.report_digest
         ):
             raise Conflict()
-        if previous:
-            await records(store, previous, binding(previous))
-            if (
-                not previous.report
-                or fingerprint(ExperimentReport.model_validate_json(previous.report))
-                != previous.report_digest
-            ):
-                raise Conflict()
+        if previous and not await retire_previous(store, previous, env, commit=True):
+            raise Conflict()
         if await store.series(prompt=plan.trial.prompt_digest):
             raise Conflict()
         await coverage(env, writer, plan, command.cohort)
@@ -296,14 +296,17 @@ class ExperimentRoutes:
         cutoff = end + timedelta(days=1)
         if cutoff >= plan.expires_at:
             raise Conflict()
+        grants = await qualifications(
+            writer, plan, actor, command.reviewer_id, lock=True
+        )
+        if grants is None:
+            raise Conflict()
         series = Series(
             plan_id=plan.id,
             plan_digest=fingerprint(plan),
             report_digest=report.report_digest,
             maker_id=actor,
-            qualification_digest=await qualifications(
-                writer, plan, actor, command.reviewer_id
-            ),
+            qualification_digest=grants,
             reviewer_id=command.reviewer_id,
             baseline=plan.baseline,
             trial=plan.trial,
@@ -338,7 +341,7 @@ class ExperimentRoutes:
 
     async def mutate(
         self, access: Access, command: ExperimentCommand
-    ) -> ExperimentReceipt | LabelReceipt:
+    ) -> ExperimentReceipt | LabelReceipt | Code:
         env = self.runner.env
         graph, ns = env.settings.graph_id, env.settings.namespace_id
         actor, action = access.principal, command.action
@@ -446,8 +449,13 @@ class ExperimentRoutes:
                                 now,
                                 [],
                             )
+                    row = await self.runner.settle(
+                        store, row, series, plan, resume=action == "resume"
+                    )
+                    if row.state in ("critical", "limit", "stale"):
+                        await store.update(row)
+                        return Code.CONFLICT
                 if action == "deliver":
-                    row = await self.runner.settle(store, row, series, plan)
                     if (
                         row.assigned
                         and (await store.tickets(row.id))[-1].evidence is None

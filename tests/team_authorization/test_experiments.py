@@ -18,8 +18,8 @@ from kora.api.experiment_stats import Counts, summarize
 from kora.api.experiments import controls
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.client.transport import KoraClient
-from kora.db.experiments import SeriesRow
-from kora.db.tables import experiment_ticket, run
+from kora.db.experiments import SeriesRow, Store
+from kora.db.tables import event, experiment_ticket, run
 from kora.db.team_authentication import CandidateAccess, TeamDirectory
 from kora.engine.graph_accounts import GraphAccounts
 from kora.ir.json import JsonObject
@@ -202,6 +202,17 @@ class Draws:
         return bytes([self.bits.pop(0)])
 
 
+async def paired(pilot: Pilot, proposal: EvaluationReceipt) -> EvaluationReport:
+    await pilot.start(proposal)
+    runner = pilot.case.service.evaluations
+    assert runner
+    async with asyncio.timeout(30):
+        for _ in range(2):
+            await runner.step()
+            await pilot.worker.run_once()
+    return await pilot.finish(proposal)
+
+
 @pytest.mark.asyncio
 async def test_ab_repeated_text_replay_blinding_and_release(
     case: TeamCase,
@@ -216,14 +227,7 @@ async def test_ab_repeated_text_replay_blinding_and_release(
     ) as pilot:
         proposal, report = await short_evaluation(pilot)
         alternate = await pilot.propose(key="alternate")
-        await pilot.start(alternate)
-        runner = case.service.evaluations
-        assert runner
-        async with asyncio.timeout(30):
-            for _ in range(2):
-                await runner.step()
-                await pilot.worker.run_once()
-        alternative = await pilot.finish(alternate)
+        alternative = await paired(pilot, alternate)
         assert alternative.eligible
         owner = await designate(pilot, directory)
         body = approve(proposal, report, owner)
@@ -296,7 +300,9 @@ async def test_ab_repeated_text_replay_blinding_and_release(
         selected = await pilot.submit(
             pilot.maker, release | {"acknowledge_uncertainty": True}
         )
+        after = await status_of(pilot)
 
+        assert after == ExperimentView()
         assert exact_classifier(report.plan)
         assert not exact_classifier(
             report.plan.model_copy(update={"checker_digest": "0" * 64})
@@ -573,6 +579,9 @@ async def test_critical_correction_and_revocation(
     tmp_path: Path,
 ) -> None:
     async with open_pilot(case, directory, client, preparer, tmp_path, ONE) as pilot:
+        scheduler = case.service.scheduler
+        assert scheduler
+        scheduler.triggers = None
         proposal, report = await short_evaluation(pilot)
         owner = await designate(pilot, directory)
         other: JsonObject = SUITE.cases[2].params.model_dump()
@@ -583,10 +592,13 @@ async def test_critical_correction_and_revocation(
         )
         first = delivery(opened, 1, other)
         saved = await post(pilot, first, operator=True)
+        await post(pilot, action(opened, "pause"))
 
         await label(pilot, owner, saved.json()["item"], "billing")
         async with asyncio.timeout(20):
             await pilot.worker.run_once()
+        await post(pilot, action(opened, "resume"), status=409)
+        settled = await status_of(pilot)
         evaluations = case.service.evaluations
         assert evaluations
         await ExperimentRunner(EvaluationRoutes(evaluations)).step()
@@ -613,8 +625,10 @@ async def test_critical_correction_and_revocation(
         await case.enable(report.plan.graph_id, False)
         after = await pilot.report(proposal)
 
-        assert before.state == state.state == "critical"
+        assert settled.state == before.state == state.state == "critical"
         assert final.report
+        assert final.history
+        assert all(entry.action != "resume" for entry in final.history)
         assert "critical" in final.report.blockers
         assert not final.report.release_allowed
         assert "release" not in gate.actions
@@ -788,3 +802,174 @@ async def test_required_complete_effect_still_needs_a_release_decision(
             == "recommended"
         )
         assert selected.selected == proposal.trial
+
+
+@pytest.mark.asyncio
+async def test_critical_survives_revocation_and_cancels_the_running_ticket(
+    case: TeamCase,
+    directory: TeamDirectory,
+    client: OidcClient,
+    preparer: DeploymentPreparer,
+    tmp_path: Path,
+) -> None:
+    service = case.service
+    async with open_pilot(case, directory, client, preparer, tmp_path, ONE) as pilot:
+        scheduler = service.scheduler
+        runner = service.evaluations
+        assert scheduler
+        assert runner
+        scheduler.triggers = None
+        experiment = ExperimentRunner(EvaluationRoutes(runner))
+        proposal, report = await short_evaluation(pilot)
+        fresh = await pilot.propose(key="other")
+        alternative = await paired(pilot, fresh)
+        owner = await designate(pilot, directory)
+        other: JsonObject = SUITE.cases[2].params.model_dump()
+        body = approve(proposal, report, owner) | {"cohort": [other, INPUT]}
+        opened = ExperimentReceipt.model_validate_json(
+            (await post(pilot, body)).content
+        )
+        first = await post(pilot, delivery(opened, 1, other), operator=True)
+        async with asyncio.timeout(20):
+            await pilot.worker.run_once()
+            await post(pilot, delivery(opened, 2), operator=True)
+            claim = await pilot.worker.next_claim()
+
+        await label(pilot, owner, first.json()["item"], "billing")
+        critical = await status_of(pilot)
+        async with service.database.transaction() as writer:
+            await writer.execute(
+                update(directory.membership)
+                .where(directory.membership.c.owner_id == owner)
+                .values(
+                    approve=False, updated_at=service.clock.now() + timedelta(seconds=1)
+                )
+            )
+        pending = await pilot.report(fresh)
+        await post(
+            pilot, approve(fresh, alternative, owner) | {"key": "premature"}, status=409
+        )
+        await experiment.step()
+        await pilot.worker.execute(claim)
+        await experiment.step()
+        gate = await pilot.report(proposal)
+        async with service.database.read_snapshot() as reader:
+            saved = await Store(reader, report.plan.graph_id).series()
+            cancellation = await reader.scalar(
+                select(event.c.payload).where(
+                    event.c.run_id == claim.run_id,
+                    event.c.kind == "run.cancellation_requested",
+                )
+            )
+
+        assert critical.state == "critical"
+        assert "experiment_active" in pending.blockers
+        assert saved
+        assert saved.state == "critical"
+        assert cancellation
+        assert cancellation["reason"] == "critical"
+        assert "critical" in gate.blockers
+        assert "release" not in gate.actions
+        assert "reject" not in gate.actions
+
+        ready = await pilot.report(fresh)
+        selected = await pilot.submit(pilot.maker, command(fresh, "release", ready))
+        after = await status_of(pilot)
+        repeated = await pilot.submit(
+            pilot.author,
+            {
+                "key": "same-prompt",
+                "action": "propose",
+                "candidate_id": report.plan.candidate.candidate_id,
+                "expected_revision": selected.revision,
+                "suite": pilot.suite.model_dump(mode="json"),
+                "rules": pilot.rules.model_dump(mode="json"),
+            },
+        )
+        retry = await paired(pilot, repeated)
+        bypass = await pilot.browser.post(
+            EVAL, headers=pilot.maker, json=command(repeated, "release", retry)
+        )
+
+        assert ready.eligible
+        assert selected.selected == fresh.trial
+        assert after == ExperimentView()
+        assert repeated.trial != proposal.trial
+        assert retry.plan.trial.prompt_digest == report.plan.trial.prompt_digest
+        assert retry.blockers == ("experiment_stale",)
+        assert "release" not in retry.actions
+        assert bypass.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_account_revision_retires_only_the_settled_obsolete_series(
+    case: TeamCase,
+    directory: TeamDirectory,
+    client: OidcClient,
+    preparer: DeploymentPreparer,
+    tmp_path: Path,
+) -> None:
+    service = case.service
+    async with open_pilot(case, directory, client, preparer, tmp_path, ONE) as pilot:
+        scheduler = service.scheduler
+        runner = service.evaluations
+        assert scheduler
+        assert runner
+        scheduler.triggers = None
+        proposal, report = await short_evaluation(pilot)
+        owner = await designate(pilot, directory)
+        body = approve(proposal, report, owner) | {"role": "required"}
+        opened = ExperimentReceipt.model_validate_json(
+            (await post(pilot, body)).content
+        )
+        first = delivery(opened, 1)
+        await post(pilot, first, operator=True)
+        async with asyncio.timeout(20):
+            await pilot.worker.run_once()
+        await ExperimentRunner(EvaluationRoutes(runner)).step()
+        graph = report.plan.graph_id
+        async with service.database.read_snapshot() as reader:
+            store = Store(reader, graph)
+            history = await store.history(proposal.plan_id[3:])
+            tickets = await store.tickets(proposal.plan_id[3:])
+
+        await case.enable(graph, True)
+        await post(pilot, first, operator=True, status=409)
+        fresh = await pilot.propose(key="fresh")
+        ready = await paired(pilot, fresh)
+        assert ready.eligible, ready.blockers
+        approved = approve(fresh, ready, owner) | {"key": "new-series"}
+        new = ExperimentReceipt.model_validate_json(
+            (await post(pilot, approved)).content
+        )
+        await post(
+            pilot, delivery(new, 1) | {"key": "new-delivery"}, operator=True, status=409
+        )
+        view = await status_of(pilot)
+        async with service.database.read_snapshot() as reader:
+            store = Store(reader, graph)
+            old = await store.series(identity=proposal.plan_id[3:])
+            preserved = await store.history(proposal.plan_id[3:])
+            assignments = await store.tickets(proposal.plan_id[3:])
+
+        assert view.plan_id == fresh.plan_id
+        assert view.state == "open"
+        assert view.assigned == 0
+        assert view.series
+        assert view.series.baseline == report.plan.baseline
+        assert old
+        assert old.state == "stale"
+        assert old.report is None
+        assert preserved == history
+        assert assignments == tickets
+
+        clock = service.clock
+        assert isinstance(clock, AuthorityClock)
+        clock.moment = view.series.expires_at
+        await renew(pilot)
+
+        expired = await status_of(pilot)
+        await post(pilot, action(new, "finalize"), status=409)
+        await post(pilot, approved, status=409)
+
+        assert expired == ExperimentView()

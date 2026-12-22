@@ -13,6 +13,7 @@ from kora.api.experiment_report import (
     critical,
     digest,
     exact_classifier,
+    halt,
     observation,
     occurrence,
     qualified,
@@ -254,7 +255,13 @@ class ExperimentRunner:
         return ticket
 
     async def settle(
-        self, store: Store, row: SeriesRow, series: Series, plan: EvaluationPlan
+        self,
+        store: Store,
+        row: SeriesRow,
+        series: Series,
+        plan: EvaluationPlan,
+        *,
+        resume: bool = False,
     ) -> SeriesRow:
         data = await records(store, row, series)
         if not data.tickets or (ticket := data.tickets[-1]).evidence is not None:
@@ -262,10 +269,10 @@ class ExperimentRunner:
         connection = store.connection
         current = await evaluations.parent(connection, plan.namespace_id, ticket.run_id)
         if not current:
-            return replace(row, state="stale")
+            return halt(row, "stale")
         if current.status in ("pending", "running"):
             if not await within_limits(connection, plan, ticket.run_id):
-                return replace(row, state="limit")
+                return halt(row, "limit")
             if (
                 await current_operator(
                     connection,
@@ -278,9 +285,14 @@ class ExperimentRunner:
                 )
                 is None
             ):
-                return replace(row, state="stale")
+                return halt(row, "stale")
+            if resume:
+                await source_for(connection, plan, series, ticket)
+                check_time(self.env, connection, deadline(ticket))
             return row
         if await evaluations.unsettled(connection, ticket.run_id):
+            if resume:
+                raise Conflict()
             return row
         result = await observation(
             store,
@@ -295,9 +307,9 @@ class ExperimentRunner:
         if critical(result, ticket, data.history):
             return replace(row, state="critical")
         if result.outcome == "limit":
-            return replace(row, state="limit")
+            return halt(row, "limit")
         if result.outcome not in ("pass", "failed", "cancelled"):
-            return replace(row, state="stale")
+            return halt(row, "stale")
         return row
 
     async def tick(self) -> bool:
@@ -353,7 +365,7 @@ class ExperimentRunner:
                 series, plan = await self.verify(store, row, lock=True)
                 updated = await self.settle(store, row, series, plan)
             except (Conflict, ValueError, WorkingVersionMissing, TeamAuthorityInvalid):
-                updated = replace(row, state="stale")
+                updated = halt(row, "stale")
             if row != updated:
                 await store.update(updated)
             if await store.assignment(ticket.run_id) != ticket:
