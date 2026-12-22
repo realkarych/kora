@@ -132,6 +132,70 @@ async function refreshDuringStart() {
   }
 }
 
+async function rejectionAfterRefresh() {
+  for (const scenario of ['invalid', 'unavailable', 'moved during start', 'moved during refresh']) {
+    await journey('disabled', async (page, diagnostics) => {
+      const button = (name: string) => page.getByRole('button', { name, exact: true })
+      const field = page.getByRole('textbox', { name: /messages/u })
+      const other = page.getByRole('textbox', { name: /topic/u })
+      const alert = page.getByRole('alert')
+      const properties = { ...card.params_schema.properties, topic: {}, region: {}, owner: {}, report: {} }
+      const json = { ...card, params_schema: { ...card.params_schema, properties, additionalProperties: false } }
+      const headers = { 'X-Kora-Start': 'request' }
+      const invalid = refusal(422, 'API003')
+      invalid.json.error.details = { field_path: 'params.messages', rule: 'minItems', expected: '1' }
+      const submission = new AbortController()
+      const refresh = new AbortController()
+      const heldStart = once(submission.signal, 'abort')
+      const heldRead = once(refresh.signal, 'abort')
+      await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
+      await page.route(origin + details, route => route.fulfill({ headers, json }))
+      await page.route(origin + start, async route => {
+        await heldStart
+        await route.fulfill(scenario === 'unavailable' ? refusal(503, 'API011') : invalid)
+      })
+      await page.setViewportSize({ width: 390, height: 740 })
+      await page.goto(origin + session)
+      await button('default').press('Enter')
+      await button('weekly_report Version 7').press('Enter')
+      await field.fill('[]')
+      await page.evaluate(async () => { await document.fonts.ready })
+      await page.route(origin + details, async route => {
+        await heldRead
+        await route.fulfill({ headers, json })
+      })
+
+      await button('Start run').press('Enter')
+      await page.getByText('Starting run…').waitFor()
+      await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+      if (scenario === 'moved during start') await other.focus()
+      const reading = page.waitForRequest(origin + details)
+      submission.abort()
+      await reading
+      if (scenario === 'moved during refresh') await button('Back to graphs').focus()
+      refresh.abort()
+      await alert.waitFor()
+
+      if (scenario === 'moved during start') await checkKeyboardFocus(other)
+      else if (scenario === 'moved during refresh') await checkKeyboardFocus(button('Back to graphs'))
+      else {
+        await checkKeyboardFocus(scenario === 'invalid' ? field : alert)
+        assert(await alert.evaluate(element => element.getBoundingClientRect().top >= 0
+          && element.getBoundingClientRect().bottom <= innerHeight))
+      }
+      assert.equal(await field.inputValue(), '[]')
+      assert.equal(await field.getAttribute('aria-invalid'), String(scenario !== 'unavailable'))
+
+      await other.focus()
+      await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+      await alert.waitFor()
+
+      await checkKeyboardFocus(other)
+      assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console'])
+    })
+  }
+}
+
 async function changedDefault() {
   await journey('disabled', async (page, diagnostics) => {
     const next = { ...graph, number: 8, graph_version_id: 'gv_' + '0'.repeat(26), params_schema: {} }
@@ -352,6 +416,7 @@ async function reloadChecks() {
 }
 
 export async function graphLaunchChecks(output: string) {
+  await rejectionAfterRefresh()
   await refreshDuringStart()
   await changedDefault()
   await rejectionChecks(output)

@@ -50,6 +50,7 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
   const [filter, setFilter] = useState('')
   const panel = useRef<HTMLElement>(null)
   const refreshAfterStart = useRef(false)
+  const focusRejection = useRef(false)
   const recheck = useRef<(() => void) | null>(null)
   const [position, setPosition] = useState<string | null>(null)
   const [selected, setSelected] = useState<LaunchableGraph | string | null>(initialGraph ?? null)
@@ -145,19 +146,21 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
   }, [current, pending, refresh])
 
   useLayoutEffect(() => {
-    if (!view || !recheck.current) return
-    if (view.kind === 'page' || view.kind === 'release') recheck.current()
-    else if (document.activeElement === document.body) title.current?.focus()
-    recheck.current = null
-  }, [view])
-
-  useLayoutEffect(() => {
-    if (!failure) return
+    if (!view) return
+    const moved = recheck.current && document.activeElement !== document.body
+    if (recheck.current) {
+      if (view.kind === 'page' || view.kind === 'release') recheck.current()
+      else if (!moved) title.current?.focus()
+      recheck.current = null
+    }
+    if (!failure || moved) focusRejection.current = false
+    if (!focusRejection.current) return
     const alert = panel.current?.querySelector<HTMLElement>('#input-error')
     if (!alert) return
+    focusRejection.current = false
     alert.scrollIntoView({ block: 'nearest' })
     restoreFocus(panel.current?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? alert)
-  }, [failure])
+  }, [failure, view])
 
   useLayoutEffect(() => {
     if (leaving) restoreFocus(keep.current)
@@ -210,6 +213,7 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
     if (!current() || request.current || view?.kind !== 'release' || view.access !== 'request') return
     const controller = new AbortController()
     request.current = controller
+    const submittedFrom = document.activeElement
     setLeaving(null)
     setOutcome({ kind: 'pending' })
     const result = await graphRequest(namespace, action, marker, controller.signal)
@@ -222,6 +226,7 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
       return
     }
     if ('status' in result && result.status === 401) { expire(); return }
+    focusRejection.current = document.activeElement === submittedFrom || document.activeElement === document.body
     if (result.kind === 'client-error' || (result.kind === 'api-error' && result.status >= 500)) {
       setOutcome({ kind: 'unknown', retry: action, failure: result })
     } else if ('status' in result && (outcome?.kind === 'unknown' || result.status === 403 || result.status === 404)) {

@@ -146,9 +146,17 @@ async function checkMapNavigation() {
 
 async function checkMapLabelsAndJoins() {
   await journey('disabled', async (page, diagnostics) => {
-    const names = ['normalize_customer_east_summary', 'normalize_customer_west_summary', 'wwwwwwwwwwwwwx', 'wwwwwwwwwwwwwy']
+    const labels = {
+      normalize_customer_east_summary: 'east_s',
+      normalize_customer_west_summary: 'west_s',
+      normalize_customer_east_detail_summary: 'east_d',
+      normalize_customer_west_detail_summary: 'west_d',
+      wwwwwwwwwwwwwx: 'x',
+      wwwwwwwwwwwwwy: 'y',
+    }
+    const names = Object.keys(labels)
     const node = (id: string) => ({ id, kind: 'agent', body: null })
-    const sources = [...names, ...Array.from({ length: 16 }, (_, index) => 'input_' + String(index))]
+    const sources = [...names, ...Array.from({ length: 20 - names.length }, (_, index) => 'input_' + String(index))]
     const nodes = [...sources, 'manual'].map(node)
     const edges = sources.map(source => ({ source, target: 'manual', kinds: ['input'] }))
     const join = page.locator('#map-manual')
@@ -175,9 +183,8 @@ async function checkMapLabelsAndJoins() {
     const spacing = Math.min(...ports.slice(1).map((port, index) => port.top - (ports[index]?.top ?? port.top)))
     assert(heights.every(height => height > 0 && height < spacing))
 
-    for (const name of names) {
+    for (const [name, distinguishing] of Object.entries(labels)) {
       const button = page.locator('.map-canvas').getByRole('button', { name: new RegExp(name, 'u') })
-      const distinguishing = name.includes('east') ? 'east' : name.includes('west') ? 'west' : name.slice(-1)
 
       await button.focus()
       const visible = await button.locator('b').evaluate((label, segment) => {

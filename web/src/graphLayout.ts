@@ -42,10 +42,17 @@ function distinguishNames(nodes: Map<string, Position>) {
   for (const group of groups.values()) {
     if (group.length < 2) continue
     group.sort((a, b) => a.node.id < b.node.id ? -1 : 1)
+    const prefix = sharedPrefix(group[0]?.node.id ?? '', group.at(-1)?.node.id)
+    const used = new Set<string>()
     for (const [index, item] of group.entries()) {
-      const before = sharedPrefix(item.node.id, group[index - 1]?.node.id)
-      const after = sharedPrefix(item.node.id, group[index + 1]?.node.id)
-      item.labelStart = Math.min(item.labelStart, Math.max(before, after))
+      const name = item.node.id
+      const before = sharedPrefix(name, group[index - 1]?.node.id)
+      const after = sharedPrefix(name, group[index + 1]?.node.id)
+      const difference = Math.max(before, after)
+      let start = Math.min(item.labelStart, Math.max(prefix, difference - labelLength + 1))
+      while (start < item.labelStart && used.has(name.slice(start, start + labelLength))) start++
+      item.labelStart = start
+      used.add(name.slice(start, start + labelLength))
     }
   }
 }
