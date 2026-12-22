@@ -480,6 +480,12 @@ def executable_refusal(executable: Path) -> PersonalStartupRefusal | None:
     return None
 
 
+def _verify_binary(executable: Path, harness: Literal["codex", "pi"]) -> None:
+    copy = verified_pi_copy if harness == "pi" else verified_copy
+    with TemporaryDirectory(prefix="kora-personal-verification-") as temporary:
+        copy(executable, Path(temporary))
+
+
 def serve_personal(
     executable: Path,
     port: int,
@@ -519,14 +525,12 @@ def serve_personal(
         verify_personal_installation()
         if console_settings is not None:
             console = InstalledConsole.load(console_settings.origin)
-        with TemporaryDirectory(prefix="kora-personal-verification-") as temporary:
-            try:
-                copy = verified_pi_copy if harness == "pi" else verified_copy
-                copy(executable, Path(temporary))
-            except OSError as error:
-                return _refuse_personal(
-                    diagnostics, log, classify_executable_error(error), harness
-                )
+        try:
+            _verify_binary(executable, harness)
+        except OSError as error:
+            return _refuse_personal(
+                diagnostics, log, classify_executable_error(error), harness
+            )
         with own_personal_state(
             Path.cwd(), clock, diagnostics, sys.stdout, managed_binding=managed_binding
         ) as settings:
