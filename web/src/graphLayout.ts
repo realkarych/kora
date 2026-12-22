@@ -66,6 +66,33 @@ function curveLabel(x: number, y: number, end: number, bottom: number, bend: num
   }
 }
 
+type CurveLabel = { point: Point; at: (t: number) => Point }
+
+function staggerLabels(column: CurveLabel[]) {
+  const labelHeight = 23
+  const occupied = new Map<number, number>()
+  const slot = (y: number) => Math.floor(y / labelHeight)
+  column.sort((a, b) => a.point.y - b.point.y)
+  const crowded: CurveLabel[] = []
+  for (const [index, curve] of column.entries()) {
+    const y = curve.point.y
+    const above = column[index - 1]?.point.y ?? -Infinity
+    const below = column[index + 1]?.point.y ?? Infinity
+    if (y - above < labelHeight || below - y < labelHeight) crowded.push(curve)
+    else occupied.set(slot(y), y)
+  }
+  for (const { point, at } of crowded) {
+    for (const t of [.6, .4, .55, .45, .5]) {
+      const candidate = at(t)
+      const row = slot(candidate.y)
+      if ([row - 1, row, row + 1].some(key => Math.abs((occupied.get(key) ?? Infinity) - candidate.y) < labelHeight)) continue
+      Object.assign(point, candidate)
+      occupied.set(row, point.y)
+      break
+    }
+  }
+}
+
 function rows(body: GraphBody) {
   const columns: TopologyNode[][] = []
   for (const node of body.nodes) {
@@ -125,6 +152,7 @@ export function graphLayout(body: GraphBody): Layout {
   const indirect = indirectLinks(nodes)
   let mainInset = 16
   const lanes = [0, 0]
+  const labels = new Map<number, CurveLabel[]>()
   for (const edge of edges) {
     const from = nodes.get(edge.source), to = nodes.get(edge.target)
     if (!from || !to || edge.target === failedAttempt) continue
@@ -136,7 +164,13 @@ export function graphLayout(body: GraphBody): Layout {
     if (end - x <= 116) {
       const bend = (entry - x) * .56
       const path = ['M', x, y, 'C', x + bend, y, entry - bend, bottom, ...finish].join(' ')
-      const label = labeled ? curveLabel(x, y, entry, bottom, bend, edge.input ? .6 : .5) : undefined
+      const at = (t: number) => curveLabel(x, y, entry, bottom, bend, t)
+      const label = labeled ? at(.5) : undefined
+      if (label) {
+        const column = labels.get(x) ?? []
+        column.push({ point: label, at })
+        labels.set(x, column)
+      }
       wires.push({ edge, secondary: false, path, label })
       continue
     }
@@ -157,6 +191,7 @@ export function graphLayout(body: GraphBody): Layout {
     wires.push({ edge, path, secondary,
       label: labeled ? { x: (startX + endX) / 2, y: track } : undefined })
   }
+  for (const column of labels.values()) staggerLabels(column)
   const inset = Math.min(6, Math.max(...lanes)) * 10 + 16
   const last = columns.at(-1)
   width -= last?.some(node => node.kind === 'branch') ? 116 : 80

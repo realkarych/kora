@@ -484,13 +484,23 @@ async function checkBindings(output: string) {
     const page = await context.newPage()
     const relations = page.locator('.step-overview .map-relation')
     const labels = page.locator('.edge-label')
-    await page.goto(site + '/tests/browser/graph-bindings.html')
+    const fixture = site + '/tests/browser/graph-bindings.html'
+    const checkSpacing = async (count: number) => {
+      assert.equal(await labels.count(), count)
+      assert(await labels.evaluateAll(elements => {
+        const boxes = elements.map(element => element.getBoundingClientRect())
+        return boxes.every((a, index) => a.width > 0 && a.height > 0 && boxes.slice(index + 1).every(b =>
+          a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top))
+      }))
+    }
+    await page.goto(fixture)
 
     await page.locator('#map-compare').press('Enter')
     await page.getByRole('heading', { name: 'Depends on' }).waitFor()
 
     assert.deepEqual(await relations.allTextContents(), ['left: symptom', 'right: cause'])
     assert.deepEqual(await labels.allTextContents(), ['left', 'right', 'right', 'left'])
+    await checkSpacing(4)
     assert(await labels.evaluateAll(elements => {
       const boxes = elements.map(element => element.getBoundingClientRect())
       const [left, right, secondRight, secondLeft] = boxes
@@ -498,6 +508,11 @@ async function checkBindings(output: string) {
         && left.bottom < secondRight.top && secondRight.bottom < secondLeft.top
     }))
     await page.screenshot({ path: join(output, 'graph-bindings.png') })
+
+    await page.locator('.zoom-level').press('Enter')
+
+    assert.equal(await page.locator('.zoom-level').innerText(), '100%')
+    await checkSpacing(4)
 
     await page.locator('#map-contrast').press('Enter')
 
@@ -515,6 +530,31 @@ async function checkBindings(output: string) {
     await relations.first().press('Enter')
 
     assert.equal(await page.locator('#step-title').innerText(), 'symptom')
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(fixture + '?three')
+    await page.locator('#map-three').waitFor()
+    await page.evaluate(async () => { await document.fonts.ready })
+
+    await page.locator('.zoom-level').press('Enter')
+
+    assert.equal(await page.locator('.zoom-level').innerText(), '100%')
+    await checkSpacing(6)
+    assert(await labels.evaluateAll(elements => {
+      const paths = document.querySelectorAll<SVGPathElement>('.edges path')
+      return elements.every((label, index) => {
+        const path = paths[index]
+        if (!path || !(label instanceof HTMLElement)) return false
+        const midpoint = path.getPointAtLength(path.getTotalLength() / 2)
+        return Math.abs(label.offsetLeft - midpoint.x) < 1 && Math.abs(label.offsetTop - midpoint.y) < 1
+      })
+    }))
+
+    await page.getByRole('button', { name: 'Fit graph' }).press('Enter')
+
+    assert.notEqual(await page.locator('.zoom-level').innerText(), '100%')
+    await checkSpacing(6)
+    await page.screenshot({ path: join(output, 'graph-bindings-three.png') })
     diagnostics.check()
     await context.close()
   } finally {
