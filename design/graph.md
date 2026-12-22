@@ -79,6 +79,8 @@ Use `Field(...)` for a required field or `Field(default="value")` for a default.
 
 For `gt`, `ge`, `lt`, `le` and `multiple_of`, use integer literals for large bounds on an `int`. A floating-point literal on an `int` must be a whole number with magnitude below 2⁶³. Constraints on a `float` must fit a finite double. These rules also apply to optional fields. `multiple_of` must be positive. For strings and lists, `min_length` and `max_length` accept integers from 0 through 2⁶⁴ − 1.
 
+If the JSON spelling of a floating-point constraint on an `int` would change its whole-number value, the compiler writes the exact integer that Pydantic uses. For example, `Field(le=1797897600000000256.0)` on an `int` emits `"maximum": 1797897600000000256`. Previously published versions keep their saved schemas.
+
 For a manual start, Kora decodes the prepared request and [validates the original parameter values](../src/kora/engine/graph_parameter_evaluation.py) against the saved schema profile. The [parameter tests](../tests/engine/test_graph_parameter_evaluation.py) cover missing values, schema references and resource limits.
 
 A worker claim carries the original parameters and a reference to their run. Admission and replay derive the same binding from the pinned document and run. Artifact inputs keep their own immutable version bindings. A [claim](../tests/api/test_parameter_claim.py) proves input delivery. Installed execution and output publication require separate evidence.

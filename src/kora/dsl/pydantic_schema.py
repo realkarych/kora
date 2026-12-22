@@ -2,6 +2,7 @@ import ast
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from types import UnionType
 from typing import Annotated, Literal, Union, cast, get_args, get_origin
 
@@ -184,6 +185,12 @@ def _json_scalar_type(value: JsonValue) -> str:
     if type(value) is str:
         return "string"
     raise PydanticSchemaError("Literal values must be JSON scalars.")
+
+
+def _integer_constraint(value: float) -> int | float:
+    if value.is_integer() and Decimal(repr(value)) != int(value):
+        return int(value)
+    return value
 
 
 def _canonicalize_value(value: JsonValue, *, key: str | None = None) -> JsonValue:
@@ -565,8 +572,14 @@ def _inline_runtime_node(
                 for item in value
             ]
         else:
-            if type(value) is float and not math.isfinite(value):
-                raise PydanticSchemaError("Schema numbers must be finite.")
+            if type(value) is float:
+                if not math.isfinite(value):
+                    raise PydanticSchemaError("Schema numbers must be finite.")
+                if (
+                    working.get("type") == "integer"
+                    and key in NUMERIC_BOUND_KEYWORDS.values()
+                ):
+                    value = _integer_constraint(value)
             if type(value) is str:
                 _validate_ir_string(value, None)
             budget.spend(None)
@@ -677,6 +690,8 @@ def _ast_number(expr: ast.expr, *, integer: bool) -> int | float:
             else "Use a constraint within the float range.",
             expr.lineno,
         ) from None
+    if integer and type(scalar) is float:
+        return _integer_constraint(scalar)
     return scalar
 
 

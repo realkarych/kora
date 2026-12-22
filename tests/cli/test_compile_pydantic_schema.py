@@ -1198,6 +1198,49 @@ def test_compile_preserves_supported_large_pydantic_constraints(
     assert child(properties, "items")["maxItems"] == 2**64 - 1
 
 
+def test_integer_bounds_survive_json_spelling_in_both_lowerings(tmp_path: Path) -> None:
+    limit = 1_797_897_600_000_000_256
+
+    class Bounds(BaseModel):
+        type: int = Field(ge=1.0, le=float(limit))
+        minimum: int | None = Field(ge=-float(limit))
+        score: float = Field(le=float(limit))
+
+    path = field_source(
+        tmp_path,
+        f"type: int = Field(ge=1.0, le={limit}.0)",
+        f"minimum: int | None = Field(ge=-{limit}.0)",
+        f"score: float = Field(le={limit}.0)",
+    )
+    at_limit = {"type": limit, "minimum": -limit, "score": 1.0}
+    domain = SchemaDomain.PARAMETERS
+    profile = binding(domain)
+
+    result = compile_graph(path)
+    runtime = lower_pydantic_schema(Bounds)
+    outcomes = [
+        validate_standard_schema(value, source(runtime), domain, profile).outcome
+        for value in (
+            at_limit,
+            at_limit | {"type": limit + 1},
+            at_limit | {"minimum": -limit - 1},
+        )
+    ]
+
+    assert isinstance(result, CompiledGraph)
+    assert json.dumps(child(result.document, "graph", "params")) == json.dumps(runtime)
+    assert outcomes == ["valid", "invalid", "invalid"]
+    assert json.dumps(runtime["properties"]) == json.dumps(
+        {
+            "minimum": {
+                "anyOf": [{"minimum": -limit, "type": "integer"}, {"type": "null"}]
+            },
+            "score": {"maximum": float(limit), "type": "number"},
+            "type": {"maximum": limit, "minimum": 1.0, "type": "integer"},
+        }
+    )
+
+
 def test_compile_refuses_nul_string_in_ast_pydantic_field(tmp_path: Path) -> None:
     path = tmp_path / "graph.py"
     path.write_bytes(
