@@ -374,7 +374,7 @@ async def test_team_grants_tokens_and_revision_bindings_survive_refused_downgrad
 
     with pytest.raises(
         RuntimeError,
-        match="restore a compatible backup to downgrade team evaluations",
+        match="^restore a compatible backup to downgrade team experiments$",
     ):
         async with database.migration_connection() as migrator:
             await migrator.run_sync(

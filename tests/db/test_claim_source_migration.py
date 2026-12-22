@@ -167,7 +167,7 @@ async def test_claim_source_migration_preserves_legacy_without_admission(
         async with database.migration_connection() as writer:
             with pytest.raises(
                 RuntimeError,
-                match="^restore a compatible backup to downgrade team evaluations$",
+                match="^restore a compatible backup to downgrade team experiments$",
             ):
                 await writer.run_sync(downgrade)
         async with database.read_transaction() as reader:

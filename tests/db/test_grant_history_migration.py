@@ -110,7 +110,7 @@ async def test_grant_history_migration_preserves_active_legacy_rows(
         async with database.migration_connection() as connection:
             with pytest.raises(
                 RuntimeError,
-                match="^restore a compatible backup to downgrade team evaluations$",
+                match="^restore a compatible backup to downgrade team experiments$",
             ):
                 await connection.run_sync(downgrade)
 

@@ -70,7 +70,7 @@ async def test_protection_upgrade_preserves_release_and_explicit_default(
     try:
         with pytest.raises(
             RuntimeError,
-            match="restore a compatible backup to downgrade team evaluations",
+            match="^restore a compatible backup to downgrade team experiments$",
         ):
             async with after.migration_connection() as migrator:
                 await migrator.run_sync(
