@@ -24,6 +24,10 @@ def safe_text(text: str) -> str:
     return truncate(UNSAFE.sub(_escape, text[:1024]))
 
 
+def namespace_option(namespace: str | None) -> str:
+    return "" if namespace is None else f" --namespace {safe_text(namespace)}"
+
+
 def api_message(error: ApiError, hints: Mapping[str, str] | None) -> str:
     record = error.body.get("error")
     if not isinstance(record, dict):

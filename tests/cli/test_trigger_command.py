@@ -68,6 +68,11 @@ async def test_cli_trigger(
             ["trigger", "skeleton", "--idempotency-key", "cli-start"],
             environment | {"KORA_NAMESPACE": NAMESPACE, "KORA_LOG_LEVEL": "DEBUG"},
         )
+        scoped = await kora(
+            ["trigger", "skeleton", "--namespace", NAMESPACE]
+            + ["--idempotency-key", "cli-start"],
+            environment,
+        )
         repeated = await kora(
             ["trigger", "skeleton", "--idempotency-key", "cli-start", "--json"],
             environment | {"KORA_NAMESPACE": NAMESPACE},
@@ -109,6 +114,11 @@ async def test_cli_trigger(
     accepted = AcceptedRun.model_validate_json(machine.stdout)
     assert (deployed.code, machine.code, human.code) == (0, 0, 0)
     assert repeated.stdout == machine.stdout
+    assert scoped.code == 0
+    assert scoped.stdout.decode().splitlines()[2::2] == [
+        f"  kora events {accepted.run_id} --namespace {NAMESPACE}",
+        f"  kora result {accepted.run_id} --namespace {NAMESPACE}",
+    ]
     assert human.stdout.decode().strip() == (
         f"replayed run {accepted.run_id} "
         f"(graph version {accepted.graph_version_id}, existing run)\n"

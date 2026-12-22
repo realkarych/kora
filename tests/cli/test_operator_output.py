@@ -35,11 +35,9 @@ async def cli_outputs(
         reply(writer, body, status)
 
     async with peer(handle) as api:
-        env = {
-            "KORA_URL": api.url,
-            "KORA_NAMESPACE": "default",
-            "KORA_TOKEN": CREDENTIAL,
-        }
+        env = {"KORA_URL": api.url, "KORA_TOKEN": CREDENTIAL}
+        if "--namespace" not in command:
+            env["KORA_NAMESPACE"] = "default"
         human = await kora(command, env)
         machine = await kora([*command, "--json"], env)
     return human, machine
@@ -139,6 +137,16 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
             b"HTTP/1.1 409 Conflict",
             b"The preview is stale or the run is not cancellable. "
             + f"Preview the run again with kora cancel {RUN} --preview.\n".encode(),
+        ),
+        (
+            ["cancel", RUN, "--namespace", "team", "--revision", "a" * 64],
+            ApiErrorCode.APPROVAL_STALE,
+            b"HTTP/1.1 409 Conflict",
+            (
+                "The preview is stale or the run is not cancellable. "
+                f"Preview the run again with kora cancel {RUN} --preview "
+                "--namespace team.\n"
+            ).encode(),
         ),
         (
             ["inbox"],
@@ -266,10 +274,10 @@ async def test_human_parameter_error_escapes_untrusted_text() -> None:
         "private": "payload marker",
     }
     body = json.dumps(record).encode()
+    version = "gv_" + "1" * 26
+    command = ["trigger", "report", "--namespace", "team", "--graph-version", version]
 
-    human, machine = await cli_outputs(
-        ["trigger", "report"], body, b"HTTP/1.1 422 Invalid"
-    )
+    human, machine = await cli_outputs(command, body, b"HTTP/1.1 422 Invalid")
 
     assert human.stdout == machine.stderr == b""
     assert machine.stdout == body + b"\n"
@@ -277,7 +285,10 @@ async def test_human_parameter_error_escapes_untrusted_text() -> None:
     assert b"rule: type" in human.stderr
     assert rb"expected: array\u001b[31m\u202e" in human.stderr
     assert b"payload marker" not in human.stderr
-    assert b"all required inputs with kora launchable-graphs report" in human.stderr
+    assert (
+        "all required inputs with kora launchable-graphs report "
+        f"--namespace team --graph-version {version}"
+    ) in human.stderr.decode()
     assert b"same --idempotency-key" in human.stderr
 
 
@@ -506,7 +517,7 @@ def cost_document(
 
 
 @pytest.mark.asyncio
-async def test_terminal_cancellation_preview_does_not_suggest_retrying() -> None:
+async def test_cancellation_guidance_distinguishes_finished_and_waiting_runs() -> None:
     page: dict[str, object] = {
         "run_id": RUN,
         "run_status": "succeeded",
@@ -521,14 +532,60 @@ async def test_terminal_cancellation_preview_does_not_suggest_retrying() -> None
         "next_cursor": None,
     }
 
-    human, machine = await cli_outputs(
-        ["cancel", RUN, "--preview"], json.dumps(page).encode()
-    )
+    command = ["cancel", RUN, "--namespace", "team"]
+    preview = [*command, "--preview"]
+    waiting = {**page, "run_status": "running"}
+    error = definitive_error(ApiErrorCode.APPROVAL_STALE, request_id="req_saved")
+    record = error.model_dump(mode="json")
+    record["error"]["message"] = "Preview the run again before cancelling."
+    refusal = json.dumps(record, indent=2).encode()
+    receipt = {"run_id": RUN, "status": "cancelled", "outstanding_attempts": 0}
+
+    async def apply(status: str, *flags: str) -> ProcessResult:
+        body = json.dumps({**page, "run_status": status}).encode()
+
+        async def handle(reader: Reader, writer: Writer) -> None:
+            request = await read_request(reader)
+            if request.startswith(b"GET "):
+                reply(writer, body)
+            elif status == "cancelled":
+                reply(writer, json.dumps(receipt).encode())
+            else:
+                reply(writer, refusal, b"HTTP/1.1 409 Conflict")
+
+        async with peer(handle) as api:
+            env = {"KORA_URL": api.url, "KORA_TOKEN": CREDENTIAL}
+            return await kora([*command, *flags], env)
+
+    human, machine = await cli_outputs(preview, json.dumps(page).encode())
+    paused, raw = await cli_outputs(preview, json.dumps(waiting).encode())
+    succeeded = await apply("succeeded")
+    failed = await apply("failed")
+    deferred = await apply("running")
+    rejected = await apply("failed", "--json")
+    replay = await apply("cancelled", "--json")
 
     assert human.code == machine.code == 0
     assert b"has finished and can no longer be cancelled" in human.stdout
     assert b"preview" not in human.stdout.lower()
     assert json.loads(machine.stdout) == page
+    assert paused.code == raw.code == 0
+    assert b"Wait" in paused.stdout
+    assert f"kora cancel {RUN} --preview --namespace team" in paused.stdout.decode()
+    assert json.loads(raw.stdout) == waiting
+    assert deferred.code == 1
+    assert deferred.stderr == b"kora: API006: " + paused.stdout.splitlines(True)[-1]
+    for result in (succeeded, failed):
+        assert result.code == 1
+        assert result.stdout == b""
+        assert result.stderr == (
+            b"kora: API006: This run has finished and can no longer be cancelled.\n"
+        )
+    assert rejected.code == 1
+    assert rejected.stdout == refusal + b"\n"
+    assert rejected.stderr == b""
+    assert replay.code == 0
+    assert json.loads(replay.stdout) == receipt
 
 
 @pytest.mark.asyncio

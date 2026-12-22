@@ -71,14 +71,19 @@ def _decode(text: str, yaml: bool) -> object:
             parse_float=finite_float,
         )
     except json.JSONDecodeError as error:
-        if not yaml:
-            raise GraphDocumentError(
-                DocumentProblem.NOT_JSON, position=(error.lineno, error.colno)
-            ) from None
-    except (ValueError, RecursionError):
+        if yaml:
+            return _decode_yaml(text)
+        raise GraphDocumentError(
+            DocumentProblem.NOT_JSON, position=(error.lineno, error.colno)
+        ) from None
+    except (ValueError, RecursionError) as error:
+        if yaml and isinstance(error, ValueError):
+            _decode_yaml(text)
         problem = DocumentProblem.NOT_YAML if yaml else DocumentProblem.NOT_JSON
         raise GraphDocumentError(problem) from None
 
+
+def _decode_yaml(text: str) -> object:
     from kora.client.yaml_document import YamlDocumentError, read_yaml_document
 
     try:

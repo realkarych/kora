@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.filters import invalid_version
-from kora.cli.output import api_message, invalid_argument, safe_text
+from kora.cli.output import api_message, invalid_argument, namespace_option, safe_text
 from kora.cli.parameters import (
     NumericParameterError,
     ParameterSyntaxError,
@@ -116,6 +116,7 @@ def report(
     *,
     unknown_hint: str | None = None,
     api_hints: Mapping[str, str] | None = None,
+    api_overrides: Mapping[str, str] | None = None,
 ) -> None:
     logger = diagnostics.logger(CLI_COMPONENT)
     try:
@@ -144,6 +145,8 @@ def report(
         logger.emit(finished, outcome="api_error", code=error.code)
         if as_json:
             typer.echo(error.content.decode("utf-8"))
+        elif api_overrides and error.code in api_overrides:
+            _stderr(f"kora: {error.code}: {api_overrides[error.code]}")
         else:
             _stderr(api_message(error, api_hints))
         raise typer.Exit(EXIT_FAILURE) from None
@@ -234,19 +237,20 @@ class TriggerOptions:
     parameters: tuple[str, ...] = ()
 
 
-def _trigger_summary(triggered: TriggeredRun) -> str:
+def _trigger_summary(triggered: TriggeredRun, namespace: str | None) -> str:
     response = triggered.response
     if isinstance(response, SkippedRun):
         return "skipped: an earlier run of the graph is still outstanding"
     action = "replayed" if triggered.replayed else "accepted"
     existing = ", existing run" if triggered.replayed else ""
+    run = f"{response.run_id}{namespace_option(namespace)}"
     return (
         f"{action} run {response.run_id} "
         f"(graph version {response.graph_version_id}{existing})\n"
         "Check progress\n"
-        f"  kora events {response.run_id}\n"
+        f"  kora events {run}\n"
         "Read the result after the run succeeds\n"
-        f"  kora result {response.run_id}"
+        f"  kora result {run}"
     )
 
 
@@ -285,17 +289,20 @@ def trigger_command(
         async with settings.client(diagnostics) as client:
             return await client.trigger(namespace, options.graph, request, key)
 
+    inspect = f"kora launchable-graphs {safe_text(options.graph)}"
+    inspect += namespace_option(options.namespace)
+    if options.graph_version is not None:
+        inspect += f" --graph-version {safe_text(options.graph_version)}"
     report(
         diagnostics,
         TRIGGER_FINISHED,
         call,
         as_json,
-        _trigger_summary,
+        lambda triggered: _trigger_summary(triggered, options.namespace),
         lambda triggered: triggered.document,
         api_hints={
             "API003": (
-                "Check all required inputs with "
-                f"kora launchable-graphs {safe_text(options.graph)}. "
+                f"Check all required inputs with {inspect}. "
                 "Retry with the same --idempotency-key if supplied."
             )
         },

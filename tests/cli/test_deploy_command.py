@@ -288,12 +288,16 @@ def test_deploy_syntax_errors_report_only_numeric_positions(
         ("json", '{"private_key": "private_value",\n  ]}', 3),
         ("yaml", "private_key: [private_value,\n  }", 3),
         ("yaml", "private_key: private_value\nprivate_key: other", 1),
+        ("yaml", '{"private_key": "private_value",\n  "private_key": 1}', 3),
+        ("yml", '{"private_key": "private_value",\n    "private_key": 1}', 5),
+        ("yaml", '{"private_key": NaN}', None),
     ]
     for suffix, body, column in cases:
         path = tmp_path / f"private_path.{suffix}"
         path.write_text(body, encoding="utf-8")
         args = ["deploy", str(path)]
-        position = f"(line 2, column {column})"
+        position = "" if column is None else f" (line 2, column {column})"
+        problem = "not_json" if suffix == "json" else "not_yaml"
 
         human = main(args, env)
         plain = capsys.readouterr()
@@ -302,6 +306,7 @@ def test_deploy_syntax_errors_report_only_numeric_positions(
 
         assert human == machine == 2
         assert plain.out == raw.out == ""
-        assert position in plain.err
-        assert raw.err == f"kora: invalid graph document: not_{suffix} {position}\n"
+        if column is not None:
+            assert position in plain.err
+        assert raw.err == f"kora: invalid graph document: {problem}{position}\n"
         assert "private" not in plain.err + raw.err
