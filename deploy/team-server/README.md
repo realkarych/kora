@@ -46,7 +46,7 @@ The Compose stack enforces three networks:
    docker compose --env-file .env up -d --wait serve-team
    ```
 
-Protect stdout when running `kora db issue-worker-token`. The command prints the token once. Pass it to the worker via `KORA_WORKER_TOKEN`. If stdout is closed or read-only, Kora refuses issuance or rotation before changing the token. If output fails after the change commits, use `--rotate` with a working private destination and update the worker with the new token.
+Protect stdout when running `kora db issue-worker-token`. The command prints the token once. Pass it to the worker via `KORA_WORKER_TOKEN`. If stdout is closed, read-only or redirected to `/dev/null`, Kora refuses issuance or rotation before changing the token. If output fails after the change commits, use `--rotate` with a working private destination and update the worker with the new token.
 
 ## HTTPS health check
 

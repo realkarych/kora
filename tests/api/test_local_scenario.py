@@ -86,10 +86,15 @@ def test_missing_personal_output_preserves_first_issuance(
     with os.fdopen(os.open(os.devnull, os.O_RDONLY), "w") as redirected:
         with pytest.raises(CredentialOutputRequired):
             prepare_local_state(storage_dir, clock, diagnostics, redirected)
+    with open(os.devnull, "w") as discarded, pytest.raises(CredentialOutputRequired):
+        prepare_local_state(storage_dir, clock, diagnostics, discarded)
     initialized = prepare_local_state(storage_dir, clock, diagnostics, output)
     restarted = prepare_local_state(storage_dir, clock, diagnostics, None)
+    with open(os.devnull, "w") as discarded:
+        quiet = prepare_local_state(storage_dir, clock, diagnostics, discarded)
 
     assert restarted == initialized
+    assert quiet == initialized
     assert [line.partition("=")[0] for line in output.getvalue().splitlines()] == [
         "KORA_TOKEN",
         "KORA_MCP_TOKEN",

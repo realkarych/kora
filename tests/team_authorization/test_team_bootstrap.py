@@ -475,7 +475,7 @@ def test_db_cli_bootstrap_and_worker_token(
     assert issued not in idem_out.out
 
 
-@pytest.mark.parametrize("redirection", ["1>&-", "1</dev/null"])
+@pytest.mark.parametrize("redirection", ["1>&-", "1</dev/null", "1>/dev/null"])
 def test_unusable_stdout_preserves_worker_access(
     tmp_path: Path, sqlite_template: Path, redirection: str
 ) -> None:
