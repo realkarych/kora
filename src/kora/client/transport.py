@@ -78,6 +78,7 @@ from kora.models.console import (
     is_loopback_http_origin,
 )
 from kora.models.errors import HTTP_STATUSES, ApiErrorCode, require_api_error_fields
+from kora.models.eval_compare import REPORT_BYTES, EvalCompareRequest, EvalReport
 from kora.models.graph_topology import GraphTopology
 from kora.models.graphs import DeployRequest, DeployResponse
 from kora.models.inbox import (
@@ -172,6 +173,7 @@ RESUME_WEEKLY_PATH: str = (
 LAUNCHABLE_GRAPHS_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs"
 LAUNCHABLE_GRAPH_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs/{graph}"
 GRAPH_TOPOLOGY_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs/{graph}/topology"
+EVAL_COMPARE_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/evals/compare"
 GRAPH_RUNS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
 RUN_EVENTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/events"
 CANCEL_PREVIEW_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cancel-preview"
@@ -365,6 +367,12 @@ class SavedRunCost:
 @dataclass(frozen=True, slots=True, repr=False)
 class SavedRunInputs:
     response: RunInputs
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class ComparedEvals:
+    response: EvalReport
     document: JsonObject
 
 
@@ -1280,6 +1288,39 @@ class KoraClient:
             ),
             decode,
             response_limit=INPUTS_BYTES,
+        )
+
+    async def compare_evals(
+        self, namespace: str, graph: str, request: EvalCompareRequest
+    ) -> ComparedEvals:
+        if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+        def decode(value: JsonObject) -> ComparedEvals:
+            response = EvalReport.model_validate(value)
+            if (
+                response.graph != graph
+                or response.baseline_version_id != request.baseline_version_id
+                or response.candidate_version_id != request.candidate_version_id
+                or len(response.cases) != len(request.cases)
+                or any(
+                    row.id != case.id
+                    or row.baseline_run_id != case.baseline_run_id
+                    or row.candidate_run_id != case.candidate_run_id
+                    for row, case in zip(response.cases, request.cases, strict=True)
+                )
+            ):
+                raise ValueError("The response identifies a different comparison.")
+            return ComparedEvals(response, value)
+
+        return await self._request_json(
+            "POST",
+            EVAL_COMPARE_PATH.format(
+                ns=quote(namespace, safe=""), graph=quote(graph, safe="")
+            ),
+            decode,
+            body=request.model_dump(mode="json"),
+            response_limit=REPORT_BYTES,
         )
 
     async def get_run_result(self, namespace: str, run_id: str) -> SavedRunResult:

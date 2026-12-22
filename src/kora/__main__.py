@@ -1855,6 +1855,25 @@ def compose_application(
 
         inputs_command(environment, diagnostics, run, namespace, as_json)
 
+    evaluations = typer.Typer(help="Check saved graph outputs against expected JSON.")
+    app.add_typer(evaluations, name="eval")
+
+    @evaluations.command(
+        name="compare",
+        help=(
+            "Compare two pinned versions using saved runs. Read the comparison "
+            "request from standard input as JSON (up to 64 KiB and eight cases)."
+        ),
+    )
+    def compare_evals(
+        graph: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.eval_compare import compare_command
+
+        compare_command(environment, diagnostics, graph, namespace, as_json)
+
     @app.command(
         name="result",
         help=(

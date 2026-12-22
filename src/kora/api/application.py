@@ -26,6 +26,7 @@ from kora.api.console_routes import (
 )
 from kora.api.console_session_page import register_session_page, take_session_query
 from kora.api.errors import RequestRejection, definitive_error, request_rejection
+from kora.api.eval_compare import EvalCompareRoute
 from kora.api.exchange import ApiExchange, current_exchange, method_of
 from kora.api.graph_default_route import GraphDefaultRoute
 from kora.api.graph_deployment_route import deployment_handler
@@ -250,6 +251,7 @@ class ApiDispatch:
                 in (
                     RouteName.CURRENT_SESSION,
                     RouteName.RUN_RESULT,
+                    RouteName.EVAL_COMPARE,
                     RouteName.RUN_LIST,
                     RouteName.CANCEL_PREVIEW,
                     RouteName.CANCEL_RUN,
@@ -355,6 +357,7 @@ class ApiDispatch:
                     RouteName.REVIEW,
                     RouteName.ANSWER,
                     RouteName.RUN_RESULT,
+                    RouteName.EVAL_COMPARE,
                     RouteName.LOGIN_LINKS,
                     RouteName.ADMIN_MEMBERSHIPS,
                     RouteName.ADMIN_MEMBERSHIP,
@@ -882,6 +885,7 @@ def create_application(
             },
         )
     if run_result is not None:
+        EvalCompareRoute(run_result, authenticator, clock).register(framework)
         framework.add_api_route(
             RouteName.RUN_RESULT.value,
             run_result,

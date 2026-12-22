@@ -20,7 +20,7 @@ flowchart LR
     I --> A
 ```
 
-**Current status:** [ir.schema.json](../knowledge/specs/ir.schema.json) already reserves `skills`, `mcp_servers`, `harness`, `model`, `tool_policy`, `sandbox`, and `network_policy` on `AgentConfig`, and [scenario.schema.json](../knowledge/specs/scenario.schema.json) covers offline deterministic wiring tests with fake outcomes. Live skill/MCP wiring in harness adapters, native `EvalRun` execution, and the DSL v2 ergonomics below are planned work layered on top of isolated Docker workers, full Git publishing, and production team wiring.
+**Current status:** [Compare saved runs](#compare-saved-runs) is available today. [ir.schema.json](../knowledge/specs/ir.schema.json) already reserves `skills`, `mcp_servers`, `harness`, `model`, `tool_policy`, `sandbox`, and `network_policy` on `AgentConfig`, and [scenario.schema.json](../knowledge/specs/scenario.schema.json) covers offline deterministic wiring tests with fake outcomes. Live skill/MCP wiring in harness adapters, native `EvalRun` execution, and the DSL v2 ergonomics below are planned work layered on top of isolated Docker workers, full Git publishing, and production team wiring.
 
 ## 1. Skills and MCP capabilities
 
@@ -41,7 +41,48 @@ Remote MCP servers and vendor-hosted models can change behind the same URL or mo
 
 ## 2. Native regression evals and benchmarks
 
-Evals are not a separate orchestration platform. An eval run reuses Kora's scheduler, worker isolation, deterministic checks, and cost accounting so benchmarks test the exact same execution boundaries as live runs.
+### Compare saved runs
+
+Use `kora eval compare` to check whether a graph change fixed a known problem or introduced a regression. Choose two distinct published version IDs of one graph in one namespace. For each case, select one saved run per version with identical input parameters. Supply a stable, non-sensitive case ID and the entire expected output object. Choose the answer independently of the two runs.
+
+For example, the [Friday report](../examples/friday-report/README.md) counts distinct customers. Three delivery messages represent one customer, so billing ranks first. Find two existing runs on the [same five messages](../examples/friday-report/messages.json) with `kora runs --namespace default --graph weekly_report --json`. The manual and scheduled runs in the walkthrough use the same version. You need another version for this comparison.
+
+Replace all four sample IDs below with your saved IDs. The CLI reads JSON from standard input. Omit `--json` for a readable summary.
+
+```sh
+kora eval compare weekly_report --namespace default --json <<'JSON'
+{
+  "baseline_version_id": "gv_01K00000000000000000000001",
+  "candidate_version_id": "gv_01K00000000000000000000002",
+  "cases": [{
+    "id": "friday-distinct-customers",
+    "baseline_run_id": "run_01K00000000000000000000003",
+    "candidate_run_id": "run_01K00000000000000000000004",
+    "expected": {"topics": [
+      {"topic": "billing", "customers": 2, "message_ids": ["M2", "M5"]},
+      {"topic": "delivery", "customers": 1, "message_ids": ["M1", "M3", "M4"]}
+    ]}
+  }]
+}
+JSON
+```
+
+If both reports match the [expected report](../examples/friday-report/expected.json), the case is `still_passing`. If the candidate counts three delivery customers, a previously passing case is `regressed`. Check the changes even when the overall counts agree.
+
+| Case | Baseline | Candidate | Change |
+| --- | --- | --- | --- |
+| Friday distinct customers | pass | fail | regressed |
+| Refund classification | fail | pass | fixed |
+
+Here each version passes one of two cases. A valid classification can still be wrong. The [offline test](../tests/api/test_eval_saved_results.py) checks a delivery message classified as billing and checks the result again after damaging the saved artifact.
+
+A verified match is `pass` and a verified difference is `fail`. Two differences yield `still_failing`. A run that is `pending`, `running`, `failed` or `cancelled` keeps that status. A successful run with no result is `missing`. Unreadable or corrupt evidence is `unavailable`. Either side without a verified answer makes the pair `incomplete`. Both outcomes remain visible. Keep every case in the denominator and investigate any incomplete pair before drawing a conclusion.
+
+The [read-only operation](interfaces.md#compare-saved-outputs) checks full saved parameters and verified final results. It makes no model calls, creates no runs, and stores no suite or report. It never changes the default release. The comparison covers the submitted examples only. It cannot establish that two runs used identical external data or model behavior.
+
+### Planned execution
+
+A future eval run will reuse Kora's scheduler, worker isolation, deterministic checks and cost accounting. The suite, capture, execution and scheduling designs below remain planned.
 
 ### Relationship to offline scenarios
 

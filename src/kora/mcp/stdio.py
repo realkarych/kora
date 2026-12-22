@@ -38,7 +38,12 @@ from kora.ir.vcs_ref_json import (
     parameter_float,
     unique_object,
 )
-from kora.mcp.operating import SCHEDULE_TOOL, TRIGGER_TOOL, OperatingTools
+from kora.mcp.operating import (
+    EVAL_COMPARE_TOOL,
+    SCHEDULE_TOOL,
+    TRIGGER_TOOL,
+    OperatingTools,
+)
 from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_error
 from kora.models.launchable_graphs import SetDefaultCommand
 from kora.observability import ProcessDiagnostics
@@ -293,6 +298,9 @@ class _ServerInput(AsyncFile[str]):
                 return line
             if isinstance(request, dict) and request.get("method") == "tools/call":
                 params = request.get("params")
+                if isinstance(params, dict) and params.get("name") == EVAL_COMPARE_TOOL:
+                    params.pop("arguments", None)
+                    return json.dumps(request)
                 if isinstance(params, dict) and params.get("name") in (
                     TRIGGER_TOOL,
                     SCHEDULE_TOOL,

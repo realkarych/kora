@@ -25,6 +25,7 @@ class RouteName(StrEnum):
     GRAPH_TOPOLOGY = LAUNCHABLE_GRAPH + "/topology"
     GRAPH_VERSIONS = "/api/v1/namespaces/{ns}/graphs/{graph}/versions"
     GRAPH_DEFAULT = "/api/v1/namespaces/{ns}/graphs/{graph}/default-version"
+    EVAL_COMPARE = "/api/v1/namespaces/{ns}/graphs/{graph}/evals/compare"
     GRAPH_RUNS = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
     TRIGGERS = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers"
     WEEKLY = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly"
@@ -153,6 +154,7 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.GRAPH_TOPOLOGY: frozenset({"GET"}),
     RouteName.GRAPH_VERSIONS: frozenset({"POST"}),
     RouteName.GRAPH_DEFAULT: frozenset({"PUT"}),
+    RouteName.EVAL_COMPARE: frozenset({"POST"}),
     RouteName.GRAPH_RUNS: frozenset({"POST"}),
     RouteName.TRIGGERS: frozenset({"GET"}),
     RouteName.WEEKLY: frozenset({"PUT"}),
@@ -202,6 +204,7 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.GRAPH_TOPOLOGY,
         RouteName.GRAPH_VERSIONS,
         RouteName.GRAPH_DEFAULT,
+        RouteName.EVAL_COMPARE,
         RouteName.GRAPH_RUNS,
         RouteName.TRIGGERS,
         RouteName.WEEKLY,

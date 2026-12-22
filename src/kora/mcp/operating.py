@@ -14,6 +14,7 @@ from kora.client.transport import (
     BoundInboxReceiptResult,
     BoundInboxReviewResult,
     CancelledRun,
+    ComparedEvals,
     CurrentSession,
     GraphDetails,
     GraphListing,
@@ -38,6 +39,7 @@ from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_er
 from kora.models.action_status import ActionsQuery
 from kora.models.artifacts import LineageDirection
 from kora.models.errors import WireRecord
+from kora.models.eval_compare import INVALID_REQUEST, EvalCompareRequest
 from kora.models.launchable_graphs import GraphName, VersionId
 from kora.models.run_cancellation import (
     CancellationCursor,
@@ -77,6 +79,7 @@ CANCEL_TOOL = "kora_cancel"
 COST_TOOL = "kora_cost"
 INPUTS_TOOL = "kora_inputs"
 RESULT_TOOL = "kora_result"
+EVAL_COMPARE_TOOL = "kora_eval_compare"
 ACTIONS_TOOL = "kora_actions"
 ARTIFACTS_TOOL = "kora_artifacts"
 ARTIFACT_TOOL = "kora_artifact"
@@ -149,6 +152,12 @@ class GraphArguments(WireRecord):
 
 class SessionArguments(WireRecord):
     cursor: StrictStr | None = None
+
+
+class EvalArguments(WireRecord):
+    namespace: GraphName
+    graph: GraphName
+    comparison: EvalCompareRequest
 
 
 class ResultArguments(WireRecord):
@@ -283,6 +292,15 @@ class OperatingTools:
                     input_schema=ResultArguments.model_json_schema(),
                 ),
                 types.Tool(
+                    name=EVAL_COMPARE_TOOL,
+                    description=(
+                        "Compare saved outputs of two pinned graph versions against "
+                        "expected JSON without starting runs. Requires transcript "
+                        "access. Check incomplete cases as well as regressions."
+                    ),
+                    input_schema=EvalArguments.model_json_schema(),
+                ),
+                types.Tool(
                     name=ACTIONS_TOOL,
                     description=(
                         "List one finite page of external action status for a run."
@@ -397,6 +415,17 @@ class OperatingTools:
         params: types.CallToolRequestParams,
     ) -> types.CallToolResult:
         arguments = params.arguments or {}
+        if params.name == EVAL_COMPARE_TOOL:
+            try:
+                evaluation = EvalArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error(INVALID_REQUEST)
+            return await self.invoke(
+                EVAL_COMPARE_TOOL,
+                self.client.compare_evals(
+                    evaluation.namespace, evaluation.graph, evaluation.comparison
+                ),
+            )
         if params.name == SESSION_TOOL:
             try:
                 session = SessionArguments.model_validate(arguments)
@@ -778,6 +807,7 @@ class OperatingTools:
             | SavedRunCost
             | SavedRunInputs
             | SavedRunResult
+            | ComparedEvals
             | InboxResult
             | BoundInboxPageResult
             | BoundInboxReviewResult

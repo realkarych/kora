@@ -27,12 +27,14 @@ async def stop_cli(
 
 
 async def collect_cli(
-    launch: asyncio.Task[asyncio.subprocess.Process], timeout: float
+    launch: asyncio.Task[asyncio.subprocess.Process],
+    timeout: float,
+    stdin: bytes | None = None,
 ) -> ProcessResult:
     communication: asyncio.Task[tuple[bytes, bytes]] | None = None
     try:
         process = await asyncio.shield(launch)
-        communication = asyncio.create_task(process.communicate())
+        communication = asyncio.create_task(process.communicate(stdin))
         async with asyncio.timeout(timeout):
             stdout, stderr = await asyncio.shield(communication)
     except BaseException as original:
@@ -53,7 +55,9 @@ async def collect_cli(
     return ProcessResult(process.returncode, stdout, stderr)
 
 
-async def kora(arguments: list[str], environment: dict[str, str]) -> ProcessResult:
+async def kora(
+    arguments: list[str], environment: dict[str, str], *, stdin: bytes | None = None
+) -> ProcessResult:
     launch = asyncio.create_task(
         asyncio.create_subprocess_exec(
             sys.executable,
@@ -62,8 +66,9 @@ async def kora(arguments: list[str], environment: dict[str, str]) -> ProcessResu
             "kora",
             *arguments,
             env={"PATH": os.environ["PATH"], **environment},
+            stdin=asyncio.subprocess.PIPE if stdin is not None else None,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
     )
-    return await collect_cli(launch, PROCESS_DEADLINE_SECONDS)
+    return await collect_cli(launch, PROCESS_DEADLINE_SECONDS, stdin)
