@@ -701,6 +701,7 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   font: 14px/20px var(--font-mono);
 }
 .parameter textarea:focus { outline-color: var(--accent); }
+.parameter textarea[aria-invalid="true"] { max-height: max(4.5rem, 100dvh - 9lh); }
 .graph-parameters button[type="submit"] {
   margin-top: 24px;
   background: var(--accent);

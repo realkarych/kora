@@ -31,9 +31,12 @@ type View =
   | { kind: 'unlisted'; reload: false; retry: false }
   | Failure
 
-function Notice({ failure }: { failure: Failure }) {
+function Notice({ failure, finished }: { failure: Failure; finished: boolean }) {
+  const message = failure.message ?? (failure.latest && !finished
+    ? 'Connection interrupted while loading events. Choose Retry page to check again and resume updates.'
+    : 'Connection interrupted while loading events. Choose Retry page to check again.')
   return <>
-    <p><code>{failure.code}</code> {failure.message}</p>
+    <p><code>{failure.code}</code> {message}</p>
     {failure.outcome && <p>{failure.outcome}</p>}
     {failure.requestId && <p>Request <code>{failure.requestId}</code></p>}
     {failure.errorRequestId && <p>Error request <code>{failure.errorRequestId}</code></p>}
@@ -257,7 +260,7 @@ export default function RunTimeline({
       }
     } else if (result.kind !== 'cancelled') {
       restoring.current = null
-      const failure = historyFailure(result)
+      const failure = historyFailure(result, cursor)
       if (failure.code === 'API005') navigation.clear()
       if (failure.code === 'API009') { expire(); return }
       if (!failure.retry) {
@@ -455,7 +458,7 @@ export default function RunTimeline({
         </>}
       </div>}
       <div className="history-notice" role="status" aria-atomic="true">
-        {view.kind === 'failed' ? <Notice failure={view} />
+        {view.kind === 'failed' ? <Notice failure={view} finished={finished} />
           : view.kind === 'unlisted' ? 'This namespace is no longer in your session.'
             : busy ? view.label : view.missing ?? (inspection === 'event-missing' ? missingEvent
               : page?.items.length === 0 ? 'No events yet.' : null)}

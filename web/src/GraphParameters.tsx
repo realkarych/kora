@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { LaunchableGraphDetails } from './api/generated/run-events'
 import { isRecord, validJsonUnicode } from './api/runEvents'
 import { boundedJsonStructure } from './api/runEventsBody'
+import { restoreFocus } from './runNavigation'
 
 export type Draft = Map<string | null, string>
 type Field = { name: string; required: boolean; type: string; description: string }
@@ -70,8 +71,8 @@ export default function GraphParameters({ details, draft, change, submit, locked
 
   useLayoutEffect(() => {
     if (!error) return
-    form.current?.querySelector<HTMLElement>('[aria-invalid="true"], #input-error')?.focus()
     form.current?.querySelector('#input-error')?.scrollIntoView({ block: 'nearest' })
+    if (form.current) restoreFocus(form.current.querySelector('[aria-invalid="true"], #input-error'))
   }, [error])
 
   function send() {

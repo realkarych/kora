@@ -896,7 +896,9 @@ async function interruptPage(page: Page, phase: 'offline' | 'offline-grant' = 'o
     assert.equal(await status.getAttribute('aria-atomic'), 'true')
     assert(await status.evaluate((node, before) => node === before, region))
     assert.deepEqual(await status.locator('p').allTextContents(), [
-      'CLT001 Connection interrupted while loading events. Choose Retry page to check again and resume updates.',
+      canonicalCursor === null
+        ? 'CLT001 Connection interrupted while loading events. Choose Retry page to check again and resume updates.'
+        : 'CLT001 Connection interrupted while loading events. Choose Retry page to check again.',
     ])
     assert.equal(await rows(page).count(), 0)
     assert.equal(await page.locator('#event-inspector').count(), 0)

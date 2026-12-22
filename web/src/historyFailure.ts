@@ -20,15 +20,15 @@ function refusal(code: string): string {
   }
 }
 
-export function historyFailure(failure: LocalFailure | ApiFailure) {
+export function historyFailure(failure: LocalFailure | ApiFailure, cursor: string | null = null) {
   const { requestId } = failure
   if (failure.kind === 'client-error') {
     const retry = failure.reason === 'connection' || failure.reason === 'deadline' || failure.reason === 'stream'
     return {
       kind: 'failed' as const,
       code: failure.code,
-      message: retry ? 'Connection interrupted while loading events. Choose Retry page to check again and resume updates.'
-        : localMessages[failure.code],
+      message: retry ? null : localMessages[failure.code],
+      latest: cursor === null,
       outcome: failure.reason === 'destination_policy' ? 'Request not sent.' : null,
       requestId,
       errorRequestId: null,

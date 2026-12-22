@@ -75,6 +75,35 @@ function refusal(status: number, code: string) {
 
 async function rejectionChecks(output: string) {
   await journey('disabled', async (page, diagnostics) => {
+    const field = page.getByRole('textbox', { name: /messages/u })
+    const alert = page.getByRole('alert')
+    const invalid = refusal(422, 'API003')
+    const expected = 'x'.repeat(120)
+    invalid.json.error.details = { field_path: 'params.messages', rule: 'additionalProperties', expected }
+    await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
+    await page.route(origin + details, route => route.fulfill({ headers: { 'X-Kora-Start': 'request' }, json: card }))
+    await page.route(origin + start, route => route.fulfill(invalid))
+    await page.setViewportSize({ width: 320, height: 256 })
+    await page.goto(origin + session)
+    await page.getByRole('button', { name: 'default' }).press('Enter')
+    await page.getByRole('button', { name: 'weekly_report Version 7' }).press('Enter')
+    await field.fill('[{}]')
+    await page.evaluate(async () => { await document.fonts.ready })
+
+    await page.getByRole('button', { name: 'Start run' }).press('Enter')
+    await alert.waitFor()
+
+    assert.equal(await field.getAttribute('rows'), '6')
+    await checkKeyboardFocus(field)
+    const bounds = await field.boundingBox()
+    assert(bounds && bounds.y >= 0)
+    assert.equal(await alert.locator('bdi').textContent(), 'params.messages — additionalProperties (' + expected + ')')
+    assert(await alert.evaluate(element => element.getBoundingClientRect().top >= 0
+      && element.getBoundingClientRect().bottom <= innerHeight))
+    await page.screenshot({ path: join(output, 'launch-rejected-array.png') })
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console'])
+  })
+  await journey('disabled', async (page, diagnostics) => {
     const button = (name: string) => page.getByRole('button', { name, exact: true })
     const ticket = page.getByRole('textbox', { name: /ticket/u })
     const alert = page.getByRole('alert')
@@ -162,8 +191,63 @@ async function rejectionChecks(output: string) {
   })
 }
 
+async function reloadChecks() {
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const field = page.getByRole('textbox', { name: 'Parameters as a JSON object' })
+    const reload = button('Reload graphs')
+    const submissions: { key: string | null; body: string | null }[] = []
+    const interrupt = async () => {
+      await page.route(origin + details, route => route.fulfill(refusal(503, 'API011')), { times: 1 })
+      await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+      await reload.waitFor()
+    }
+    await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
+    await page.route(origin + details, route => route.fulfill({ headers: { 'X-Kora-Start': 'request' },
+      json: { ...graph, params_schema: {} } }))
+    await page.route(origin + start, async (route, request) => {
+      submissions.push({ key: await request.headerValue('idempotency-key'), body: request.postData() })
+      await route.fulfill({ json: submissions.length === 1 ? {} : { outcome: 'skipped', reason: 'overlap', run_id: null } })
+    })
+    await page.goto(origin + session)
+    await button('default').press('Enter')
+    await button('weekly_report Version 7').press('Enter')
+    await field.fill('{"ticket":42}')
+    await interrupt()
+
+    await reload.press('Enter')
+    await checkKeyboardFocus(button('Keep editing'))
+    await page.keyboard.press('Escape')
+    await checkKeyboardFocus(reload)
+    await button('Recheck access').press('Enter')
+
+    assert.equal(await field.inputValue(), '{"ticket":42}')
+    await interrupt()
+    await reload.press('Enter')
+    await button('Discard and leave').press('Enter')
+    await button('weekly_report Version 7').press('Enter')
+
+    assert.equal(await field.inputValue(), '')
+    await button('Start run').press('Enter')
+    await button('Retry same request').waitFor()
+    await interrupt()
+
+    await reload.press('Enter')
+    await button('Keep editing').press('Enter')
+    await button('Recheck access').press('Enter')
+    await button('Retry same request').press('Enter')
+    await page.getByText(/Skipped because/u).waitFor()
+
+    assert.equal(submissions.length, 2)
+    assert.equal(submissions[0]?.key?.length, 36)
+    assert.deepEqual(submissions[0], submissions[1])
+    assert.deepEqual(diagnostics.events.map(event => event.kind), Array<string[]>(3).fill(['http', 'console']).flat())
+  })
+}
+
 export async function graphLaunchChecks(output: string) {
   await rejectionChecks(output)
+  await reloadChecks()
   await runListChecks(output)
   await runInspectionChecks(output)
   await boundInboxChecks(output)

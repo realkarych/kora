@@ -109,6 +109,20 @@ export async function checkRecheck(page: Page, loaded: Locator, toolbar: Locator
   }
 }
 
+async function keepLaunchDraft(page: Page) {
+  const editor = page.getByRole('textbox', { name: 'Parameters as a JSON object' })
+  await editor.fill('{"ticket":42}')
+  const prompt = page.waitForEvent('dialog')
+
+  await page.evaluate(() => { history.back() })
+  const dialog = await prompt
+  await dialog.dismiss()
+
+  assert.equal(dialog.message(), 'Discard unsaved parameter values?')
+  assert.equal(page.url(), session)
+  assert.equal(await editor.inputValue(), '{"ticket":42}')
+}
+
 async function returnFromLaunch() {
   await journey('disabled', async (page, diagnostics) => {
     const button = (name: string) => page.getByRole('button', { name, exact: true })
@@ -133,16 +147,25 @@ async function returnFromLaunch() {
     await button('Apply filters').press('Enter')
     await open.waitFor()
 
-    for (const browserBack of [false, true]) {
+    for (const action of ['reload', 'draft', 'empty', 'back']) {
       await open.press('Enter')
-      await button('New run on default').press('Enter')
-      await button('Start run').waitFor()
-      await page.goBack()
+      await button('New run on default').waitFor()
+      if (action === 'reload') {
+        await page.reload()
+      } else {
+        await button('New run on default').press('Enter')
+        await button('Start run').waitFor()
+        if (action === 'draft') {
+          await keepLaunchDraft(page)
+          page.once('dialog', dialog => dialog.accept())
+        }
+        await page.goBack()
+      }
       await button('New run on default').waitFor()
 
       assert.equal(page.url(), origin + '/console/runs/default/' + failed.run_id)
       assert(await button('Back to runs').isVisible())
-      if (browserBack) await page.goBack()
+      if (action === 'back') await page.goBack()
       else await button('Back to runs').press('Enter')
       await open.waitFor()
 
@@ -151,7 +174,7 @@ async function returnFromLaunch() {
       assert(await open.evaluate(element => element === document.activeElement))
       assert.deepEqual(Object.fromEntries(queries.at(-1) ?? []), { limit: '50', graph: failed.graph, status: 'failed' })
     }
-    assert.equal(queries.length, 4)
+    assert.equal(queries.length, 6)
     diagnostics.check()
   })
 }

@@ -12,6 +12,7 @@ type Props = {
   runs: (graph: string) => void
 }
 type Failure = Extract<GraphView, { kind: 'api-error' | 'client-error' | 'access-error' }>
+type Exit = 'graphs' | 'reload' | 'session'
 type Outcome = { kind: 'pending' } | { kind: 'unknown'; retry: Submission; failure: Failure }
   | { kind: 'skipped' } | { kind: 'unconfirmed' } | Extract<Failure, { kind: 'api-error' }>
 
@@ -48,7 +49,7 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
   const [selected, setSelected] = useState<LaunchableGraph | string | null>(initialGraph ?? null)
   const [view, setView] = useState<GraphView | { kind: 'refused'; failure: Failure } | null>(null)
   const [draft, setDraft] = useState<Draft>(new Map())
-  const [leaving, setLeaving] = useState<'graphs' | 'session' | null>(null)
+  const [leaving, setLeaving] = useState<Exit | null>(null)
   const keep = useRef<HTMLButtonElement>(null)
   const opener = useRef<HTMLButtonElement>(null)
   const [outcome, setOutcome] = useState<Outcome | null>(null)
@@ -58,6 +59,8 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
     : outcome?.kind === 'unknown' ? outcome.failure : outcome?.kind === 'api-error' ? outcome : null
   const pending = outcome?.kind === 'pending'
   const locked = pending || outcome?.kind === 'unknown' || outcome?.kind === 'unconfirmed'
+  const question = outcome?.kind === 'unknown' ? 'The run may have started. Discard the draft and lose the option to retry this request?'
+    : Array.from(draft.values()).some(text => text.length > 0) ? 'Discard unsaved parameter values?' : null
 
   const pinned = useRef<LaunchableGraph | null>(null)
   const current = useCallback(() => {
@@ -126,23 +129,32 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
     if (!failure) return
     const alert = panel.current?.querySelector<HTMLElement>('#input-error')
     if (!alert) return
-    restoreFocus(panel.current?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? alert)
     alert.scrollIntoView({ block: 'nearest' })
+    restoreFocus(panel.current?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? alert)
   }, [failure])
 
   useLayoutEffect(() => {
     if (leaving) restoreFocus(keep.current)
   }, [leaving])
 
-  function leave(destination: 'graphs' | 'session', button?: HTMLButtonElement) {
+  useLayoutEffect(() => {
+    if (!initialGraph || !question || !('navigation' in window)) return
+    const guard = (event: NavigateEvent) => {
+      if (event.navigationType === 'traverse' && event.cancelable && !window.confirm(question)) event.preventDefault()
+    }
+    window.navigation.addEventListener('navigate', guard)
+    return () => { window.navigation.removeEventListener('navigate', guard) }
+  }, [initialGraph, question])
+
+  function leave(destination: Exit, button?: HTMLButtonElement) {
     if (pending || !current()) return
-    if (button && Array.from(draft.values()).some(text => text.length > 0)) {
+    if (button && question) {
       opener.current = button
       setLeaving(destination)
       return
     }
-    if (destination === 'graphs') browse(position)
-    else close()
+    if (destination === 'session') close()
+    else browse(destination === 'reload' ? null : position)
   }
 
   function keepEditing() {
@@ -202,7 +214,7 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
     </div>
     {leaving && <div className="discard-draft" role="group" aria-labelledby="discard-question"
       onKeyDown={event => { if (event.key === 'Escape') keepEditing() }}>
-      <strong id="discard-question">Discard unsaved parameter values?</strong>
+      <strong id="discard-question">{question}</strong>
       <div className="graph-pages">
         <button type="button" ref={keep} onClick={keepEditing}>Keep editing</button>
         <button type="button" onClick={() => { leave(leaving) }}>Discard and leave</button>
@@ -238,7 +250,7 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
     </>}
     {view?.kind === 'changed' && <>
       <p role="alert">The default version changed. Reload the list to check the selected release.</p>
-      <button type="button" onClick={() => { browse(null) }}>Reload graphs</button>
+      <button type="button" onClick={event => { leave('reload', event.currentTarget) }}>Reload graphs</button>
     </>}
     {(view?.kind === 'client-error' || view?.kind === 'api-error' || view?.kind === 'access-error' || view?.kind === 'refused') && <>
       <FailureMessage failure={view.kind === 'refused' ? view.failure : view} starting={view.kind === 'refused'} />
@@ -246,7 +258,7 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
         {outcome?.kind === 'unknown' && <p role="status">The run may have started. Recheck access before retrying.</p>}
         <button type="button" onClick={refresh}>Recheck access</button>
       </>}
-      <button type="button" onClick={() => { browse(null) }}>Reload graphs</button>
+      <button type="button" onClick={event => { leave('reload', event.currentTarget) }}>Reload graphs</button>
     </>}
     {view?.kind === 'release' && <>
       <code className="graph-version">{view.details.graph_version_id}</code>

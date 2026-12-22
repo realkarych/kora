@@ -85,6 +85,10 @@ function savedList(): { entry: string; runs: RunListPosition } | null {
 export class RunNavigation {
   launch: { namespace: string; graph?: string } | null = null
 
+  constructor() {
+    this.traverse()
+  }
+
   graphs(namespace: string, graph?: string) {
     if (!this.session()) return false
     this.launch = { namespace, graph }
