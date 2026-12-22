@@ -224,6 +224,7 @@ type InspectorProps = {
   children: ReactNode
   finished: boolean
   cost: ReactNode
+  stepActions: ReactNode
   artifacts: ReactNode
   source: RunEvent
   stepId?: string
@@ -235,7 +236,7 @@ type InspectorProps = {
   close: () => void
 }
 
-export default function EventInspector({ source, stepId, events, attempt, finished, busy, choose, follow, close, cost, artifacts, freshness, children }: InspectorProps) {
+export default function EventInspector({ source, stepId, events, attempt, finished, busy, choose, follow, close, cost, artifacts, stepActions, freshness, children }: InspectorProps) {
   const node = source.node_instance_id
   const related = events.filter(event => attempt !== null
     ? event.attempt_id === attempt
@@ -246,7 +247,8 @@ export default function EventInspector({ source, stepId, events, attempt, finish
   }
 
   return <InspectorPanel title={attempt === null ? 'Node instance' : 'Attempt'}
-    identity={attempt ?? node ?? ''} openerId={source.id} stepId={stepId} close={close} freshness={freshness}>
+    identity={attempt ?? node ?? ''} openerId={stepId ?? source.id} stepId={stepId} close={close} freshness={freshness}>
+    {stepActions}
     {attempt !== null && node !== null && <button type="button" className="relation"
       aria-disabled={busy} onClick={() => { if (!busy) choose(null) }}>← Node instance<code>{node}</code></button>}
     {attempt !== null && !finished && !settled(events, attempt) && <button type="button" className="follow-attempt" aria-disabled={busy}

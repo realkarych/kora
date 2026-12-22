@@ -1,6 +1,7 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
+import type { Viewport as MapView } from './runNavigation'
 import type { TopologyNode } from './api/generated/run-events'
-import { nodeHeight, nodeWidth, type Layout, type Point, type Position } from './graphLayout'
+import { labelLength, nodeHeight, nodeWidth, portOffset, portSize, type Layout, type Point, type Position } from './graphLayout'
 import { kinds, type Evidence } from './stepEvidence'
 import Icon from './Icon'
 import RunState from './RunState'
@@ -8,6 +9,8 @@ import { EventKind } from './EventInspector'
 
 export type Overlay = (id: string) => Evidence | null | undefined
 type Props = {
+  ref: Ref<MapView>
+  initialView?: MapView
   layout: Layout
   evidence: Overlay
   selected?: string
@@ -31,24 +34,33 @@ export function NodeStatus({ data }: { data: ReturnType<Overlay> }) {
 function NodeCard({ item, data, active, list, choose }: {
   item: Position; data: ReturnType<Overlay>; active: boolean; list: boolean; choose: Props['choose']
 }) {
-  const { node, x, y, incoming, outgoing } = item
+  const { node, x, y, incoming, outgoing, labelStart } = item
+  const size = portSize(incoming.length)
+  const split = !list && node.id.length > labelLength
+  const labelEnd = labelStart + labelLength
   return <button type="button" id={'map-' + node.id} title={node.id}
     className={list ? 'map-step' : 'map-node'} data-status={data?.state} aria-pressed={active}
     style={list ? undefined : { left: x, top: y, width: nodeWidth, height: nodeHeight }}
     onClick={() => { choose(node.id) }}>
     <span className="node-heading"><NodeKind kind={node.kind} /><span>
-      <b>{node.id}</b><small>{kinds[node.kind][0]}{list && data?.duration && <span>· {data.duration}</span>}</small>
+      {split && <span className="visually-hidden">{node.id}</span>}
+      <b aria-hidden={split}>{!split ? node.id : <>
+        <span>{node.id.slice(0, labelStart)}</span>{node.id.slice(labelStart, labelEnd)}<span>{node.id.slice(labelEnd)}</span>
+      </>}</b>
+      <small>{kinds[node.kind][0]}{list && data?.duration && <span>· {data.duration}</span>}</small>
     </span></span>
     <span className="node-status"><NodeStatus data={data} />
       {!list && data?.duration && <span className="node-duration">{data.duration}</span>}
     </span>
-    {!list && incoming.length > 0 && <i className="port input" />}
+    {!list && incoming.map((edge, index) => <i className="port input" key={edge.source}
+      style={{ top: nodeHeight / 2 - 1 + portOffset(index, incoming.length), scale: String(size / 8) }} />)}
     {!list && outgoing.some(edge => edge.target !== '$fail_attempt') && <i className="port output" />}
   </button>
 }
 
 function Connections({ layout, evidence, main }: Pick<Props, 'layout' | 'evidence'> & { main: boolean }) {
   const id = useId()
+  const markers = new Map<string, { status: string; size: number }>()
   const labels = []
   const paths = []
   for (const { edge, secondary, path, label } of layout.wires) {
@@ -57,7 +69,10 @@ function Connections({ layout, evidence, main }: Pick<Props, 'layout' | 'evidenc
     const chosen = label && evidence(edge.source)?.branch?.selected_targets?.includes(edge.target)
     const skipped = chosen === false && evidence(edge.target)?.state === 'skipped'
     const status = chosen ? 'chosen' : skipped ? 'skipped' : secondary ? 'extra' : 'normal'
-    paths.push(<path key={key} d={path} data-wire={status} markerEnd={`url(#${id}${status})`} />)
+    const size = portSize(layout.nodes.get(edge.target)?.incoming.length ?? 0)
+    const marker = id + status + '-' + String(size)
+    markers.set(marker, { status, size })
+    paths.push(<path key={key} d={path} data-wire={status} markerEnd={`url(#${marker})`} />)
     if (label && (chosen || skipped)) {
       labels.push(<span key={key} className="edge-label" data-wire={status}
         style={{ left: label.x, top: label.y }}>{chosen ? 'Chosen' : 'Skipped'}</span>)
@@ -65,19 +80,20 @@ function Connections({ layout, evidence, main }: Pick<Props, 'layout' | 'evidenc
   }
   return <>
     <svg className="edges" width={layout.width} height={layout.height} aria-hidden="true">
-      <defs>{['normal', 'chosen', 'skipped', 'extra'].map(status =>
-        <marker key={status} id={id + status} data-wire={status} viewBox="0 0 9 9" refX="13" refY="4.5"
-          markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse">
+      <defs>{Array.from(markers, ([marker, { status, size }]) =>
+        <marker key={marker} id={marker} data-wire={status} viewBox="0 0 9 9" refX="13" refY="4.5"
+          markerWidth={size} markerHeight={size} orient="auto" markerUnits="userSpaceOnUse">
           <polygon points="0 0,9 4.5,0 9" />
         </marker>)}</defs>{paths}
     </svg>{labels}
   </>
 }
 
-function Viewport({ layout, evidence, selected, choose }: Omit<Props, 'list'>) {
+function Viewport({ ref, initialView, layout, evidence, selected, choose }: Omit<Props, 'list'>) {
   const canvas = useRef<HTMLDivElement>(null)
   const [bounds, resize] = useState({ width: 0, height: 0 })
-  const [view, move] = useState(initial)
+  const [view, move] = useState(initialView ?? initial)
+  useImperativeHandle(ref, () => view, [view])
   const [main, simplify] = useState(false)
   const [full, expand] = useState(false)
   const [failed, warn] = useState(false)
@@ -164,7 +180,7 @@ function Viewport({ layout, evidence, selected, choose }: Omit<Props, 'list'>) {
     onPointerDown={event => {
       if (!event.isPrimary || event.button !== 0) return
       if (event.target instanceof Element && event.target.closest('button, select')) {
-        if (scale < .6 && event.target.closest('.map-node')) event.preventDefault()
+        if (event.target.closest('.map-node')) event.preventDefault()
         return
       }
       drag.current = { x: event.clientX - view.x, y: event.clientY - view.y, pointer: event.pointerId }

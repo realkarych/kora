@@ -37,6 +37,7 @@ function message({ status, code }: InspectionFailure, applying?: boolean) {
   if (status === 403) return 'Access denied. Check your namespace permissions.'
   if (status === 409 && applying !== undefined) return 'The run changed or can no longer be cancelled. Preview again.'
   if (applying) return 'Cancellation could not be confirmed. Preview again to check the run before making another request.'
+  if (status === 503 && code === 'API011' && applying === undefined) return 'The service is temporarily busy. Try again in a moment.'
   if (status === 404) return 'Unavailable. The requested record may be missing or unpublished.'
   if (status === 422) return 'Invalid page or selection. Start again from the first page.'
   if (status === 409) return 'The read exceeded a limit. Try fewer items or refresh later.'
@@ -283,15 +284,16 @@ export default function RunArtifacts(scope: Props) {
           }}>Next page</button>}
         </div>
         <p className="inspection-caption"><span>Page {position.cursors.length + 1} · Observed</span> <HistoryTime timestamp={screen.page.observed_at} /></p>
-        {local && !scope.attempt && !rows.length && !cursor && !position.cursors.length
-          && selection.kind === 'lineage' && selection.direction === 'upstream'
-          && <p>Run inputs are available with transcript access. Choose Inputs to inspect them.</p>}
         {rows.length ? <ul className="artifact-list" role="list">{rows.map(row => {
           const edge = 'artifact' in row ? row : undefined
           const item = 'artifact' in row ? row.artifact : row
           return <ArtifactRow key={JSON.stringify([edge?.input_name, item.id])} item={item} edge={edge}
             open={id => { go({ kind: 'detail', producer: producer(item) }, id) }} />
-        })}</ul> : <p role="status">{selection.kind === 'lineage' ? 'No related artifacts on this page.'
+        })}</ul> : <p role="status">{selection.kind === 'lineage' ? <>
+          No related artifacts on this page.
+          {local && !scope.attempt && !cursor && !position.cursors.length
+            && <> Run inputs are available with transcript access. For a failed step, check Inputs and look for earlier summaries in Artifacts.</>}
+        </>
           : scope.attempt ? 'No artifacts for this attempt on this page.' : 'No published artifacts on this page.'}</p>}
       </>
     }}

@@ -24,6 +24,7 @@ type StepProps = {
   inspectStep: (event: RunEvent, stepId: string) => void
 }
 type Props = StepProps & {
+  setFinalAttempt: (attempt?: string) => void
   revision: number
   usage: boolean
   busy: boolean
@@ -156,7 +157,7 @@ function Output({ saved, usage }: { saved: Saved } & Pick<Props, 'usage'>) {
   const json = <JsonEvidence copy title={title} json={saved.json} />
   return <>
     <div className="output-heading">
-      <h2>{topics ? 'Feedback report' : title}</h2>
+      <h2 id="run-result" tabIndex={-1}>{topics ? 'Feedback report' : title}</h2>
       <span>Final step <code>{saved.result.node_path}</code></span>
     </div>
     {topics ? <>
@@ -224,7 +225,7 @@ function terminalConflict(read: ResultRead | null) {
 }
 
 function Result({ mapped, namespace, run, graphVersion, marker, expire, revokeReview, events, inspecting, inspectStep, syncResult,
-  usage, revision: page, busy }: Props) {
+  usage, revision: page, busy, setFinalAttempt }: Props) {
   const [previousPage, setPreviousPage] = useState(page)
   const [revision, check] = useState(0)
   const automatic = runEvent(events)?.kind === 'run.succeeded'
@@ -232,6 +233,12 @@ function Result({ mapped, namespace, run, graphVersion, marker, expire, revokeRe
   const recheck = useRef(false)
   const [read, setRead] = useState<ResultRead | null>(null)
   const button = useRef<HTMLButtonElement>(null)
+
+  const finalAttempt = read?.kind === 'ready' ? read.result.attempt_id : undefined
+  useLayoutEffect(() => {
+    setFinalAttempt(finalAttempt)
+    return () => { setFinalAttempt(undefined) }
+  }, [finalAttempt, setFinalAttempt])
 
   if (previousPage !== page) {
     setPreviousPage(page)

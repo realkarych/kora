@@ -7,9 +7,55 @@ const gap = 72
 const failedAttempt = '$fail_attempt'
 
 export type Point = { x: number; y: number }
-export type Position = Point & { node: TopologyNode; incoming: TopologyEdge[]; outgoing: TopologyEdge[] }
+export type Position = Point & { node: TopologyNode; labelStart: number; incoming: TopologyEdge[]; outgoing: TopologyEdge[] }
 export type Wire = { edge: TopologyEdge; secondary: boolean; path: string; label?: Point }
 export type Layout = { nodes: Map<string, Position>; wires: Wire[]; width: number; height: number; inset: number; mainInset: number }
+
+function portSpacing(count: number) {
+  return Math.min(24, (nodeHeight - 24) / Math.max(1, count - 1))
+}
+
+export function portOffset(index: number, count: number) {
+  return (index - (count - 1) / 2) * portSpacing(count)
+}
+
+export function portSize(count: number) {
+  return Math.min(8, portSpacing(count) * .75)
+}
+
+export const labelLength = 7
+
+function sharedPrefix(name: string, other?: string) {
+  let length = 0
+  while (length < name.length && name[length] === other?.[length]) length++
+  return length
+}
+
+function distinguishNames(nodes: Map<string, Position>) {
+  const groups = new Map<string, Position[]>()
+  for (const item of nodes.values()) {
+    const tail = item.node.id.slice(-labelLength)
+    const group = groups.get(tail) ?? []
+    group.push(item)
+    groups.set(tail, group)
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue
+    group.sort((a, b) => a.node.id < b.node.id ? -1 : 1)
+    const prefix = sharedPrefix(group[0]?.node.id ?? '', group.at(-1)?.node.id)
+    const used = new Set<string>()
+    for (const [index, item] of group.entries()) {
+      const name = item.node.id
+      const before = sharedPrefix(name, group[index - 1]?.node.id)
+      const after = sharedPrefix(name, group[index + 1]?.node.id)
+      const difference = Math.max(before, after)
+      let start = Math.min(item.labelStart, Math.max(prefix, difference - labelLength + 1))
+      while (start < item.labelStart && used.has(name.slice(start, start + labelLength))) start++
+      item.labelStart = start
+      used.add(name.slice(start, start + labelLength))
+    }
+  }
+}
 
 function rows(body: GraphBody) {
   const columns: TopologyNode[][] = []
@@ -50,13 +96,19 @@ export function graphLayout(body: GraphBody): Layout {
   for (const column of columns) {
     column.forEach((node, index) => {
       const y = (height - nodeHeight) / 2 + (index - (column.length - 1) / 2) * (nodeHeight + gap)
-      nodes.set(node.id, { node, x: width, y, incoming: [], outgoing: [] })
+      nodes.set(node.id, { node, x: width, y, labelStart: Math.max(0, node.id.length - labelLength), incoming: [], outgoing: [] })
     })
     width += nodeWidth + (column.some(node => node.kind === 'branch') ? 116 : 80)
   }
+  distinguishNames(nodes)
   for (const edge of body.edges) {
     nodes.get(edge.source)?.outgoing.push(edge)
     nodes.get(edge.target)?.incoming.push(edge)
+  }
+  const ports = new Map<TopologyEdge, number>()
+  for (const { incoming } of nodes.values()) {
+    const ordered = [...incoming].sort((a, b) => (nodes.get(a.source)?.y ?? 0) - (nodes.get(b.source)?.y ?? 0))
+    ordered.forEach((edge, index) => ports.set(edge, portOffset(index, ordered.length)))
   }
   const indirect = indirectLinks(nodes)
   let mainInset = 16
@@ -65,11 +117,13 @@ export function graphLayout(body: GraphBody): Layout {
     const from = nodes.get(edge.source), to = nodes.get(edge.target)
     if (!from || !to || edge.target === failedAttempt) continue
     const x = from.x + nodeWidth, y = from.y + nodeHeight / 2
-    const end = to.x, bottom = to.y + nodeHeight / 2
+    const end = to.x, bottom = to.y + nodeHeight / 2 + (ports.get(edge) ?? 0)
     const branch = edge.kinds.includes('branch')
+    const entry = portSize(to.incoming.length) < 8 ? end - 12 : end
+    const finish = entry === end ? [end, bottom] : [entry, bottom, 'L', end, bottom]
     if (end - x <= 116) {
-      const bend = (end - x) * .56
-      const path = ['M', x, y, 'C', x + bend, y, end - bend, bottom, end, bottom].join(' ')
+      const bend = (entry - x) * .56
+      const path = ['M', x, y, 'C', x + bend, y, entry - bend, bottom, ...finish].join(' ')
       wires.push({ edge, secondary: false, path, label: branch ? { x: (x + end) / 2, y: (y + bottom) / 2 } : undefined })
       continue
     }
@@ -83,7 +137,7 @@ export function graphLayout(body: GraphBody): Layout {
     const r = direction * 14
     const path = [
       'M', x, y, 'Q', startX, y, startX, y + r, 'V', track - r, 'Q', startX, track, startX + 14, track,
-      'H', endX - 14, 'Q', endX, track, endX, track - r, 'V', bottom + r, 'Q', endX, bottom, end, bottom,
+      'H', endX - 14, 'Q', endX, track, endX, track - r, 'V', bottom + r, 'Q', endX, bottom, ...finish,
     ].join(' ')
     const secondary = indirect.has(edge)
     if (!secondary) mainInset = Math.max(mainInset, (lane + 1) * 10 + 16)

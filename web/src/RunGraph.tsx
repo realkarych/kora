@@ -1,4 +1,5 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { flushSync } from 'react-dom'
 import type { GraphDefinition } from './api/graphTopology'
 import type { RunEvent } from './api/generated/run-events'
 import GraphCanvas, { NodeKind, NodeStatus, type Overlay } from './GraphCanvas'
@@ -7,11 +8,14 @@ import { CopyId } from './RunIdentity'
 import Icon from './Icon'
 import { graphLayout, type Layout, type Position } from './graphLayout'
 import { bodyChoices, kinds, stepEvidence } from './stepEvidence'
-import { restoreFocus } from './runNavigation'
+import { restoreFocus, type GraphPosition, type Viewport } from './runNavigation'
 import { eventReason } from './runStates'
 import './runGraph.css'
 
 type Props = {
+  ref: Ref<() => GraphPosition>
+  version: string
+  initial?: GraphPosition
   definition: GraphDefinition
   events: RunEvent[]
   finished: boolean
@@ -19,6 +23,7 @@ type Props = {
   partial: boolean
   paging: boolean
   queues: ReactNode
+  stepActions: (event: RunEvent) => ReactNode
   inspect: (event: RunEvent, opener?: string) => void
   filter: (node: string | null) => void
   filtered: string | null
@@ -38,7 +43,7 @@ function suggested(layout: Layout, evidence: Overlay) {
   return selected
 }
 
-type Details = Pick<Props, 'historical' | 'paging' | 'inspect' | 'filtered' | 'filter' | 'queues'> & {
+type Details = Pick<Props, 'historical' | 'paging' | 'inspect' | 'filtered' | 'filter' | 'queues' | 'stepActions'> & {
   item: Position
   layout: Layout
   evidence: Overlay
@@ -46,7 +51,7 @@ type Details = Pick<Props, 'historical' | 'paging' | 'inspect' | 'filtered' | 'f
   enter: (body: string) => void
 }
 
-function Overview({ item, layout, evidence, choose, historical, paging, inspect, enter, filter, filtered, queues }: Details) {
+function Overview({ item, layout, evidence, choose, historical, paging, inspect, enter, filter, filtered, queues, stepActions }: Details) {
   const { node, incoming, outgoing } = item
   const data = evidence(node.id)
   const latest = data?.update
@@ -70,6 +75,10 @@ function Overview({ item, layout, evidence, choose, historical, paging, inspect,
     <div className="overview-title">
       <NodeKind kind={node.kind} />
       <div><h2 tabIndex={-1} id="step-title">{node.id}</h2><span>{kinds[node.kind][0]}</span></div>
+      {latest && <button className="graph-link" type="button" aria-haspopup="dialog" id="map-attempt-action"
+        aria-label="Inspect step and attempts" onClick={() => { inspect(latest, 'map-attempt-action') }}>
+        <span>Inspect<span> step and attempts</span></span> <Icon name="arrow" size={15} />
+      </button>}
       <button type="button" aria-label="Close step details" onClick={() => { choose(null) }}><Icon name="close" /></button>
     </div>
     <div className="step-outcome">
@@ -84,6 +93,7 @@ function Overview({ item, layout, evidence, choose, historical, paging, inspect,
       </>}
       {data?.branch?.selected_targets && <p>Selected targets<br /><code>{data.branch.selected_targets.join(', ') || 'None'}</code></p>}
     </div>
+    {latest && stepActions(latest)}
     {route && <section>
       <h3>{decided ? 'Chosen by' : data?.state === 'skipped' && decided === false ? 'Skipped by' : 'Branch'}</h3>
       {relation(route.source)}
@@ -100,8 +110,6 @@ function Overview({ item, layout, evidence, choose, historical, paging, inspect,
         <dt>Instance</dt><dd key={instance}><code>{instance}</code><CopyId label="Copy instance ID" value={instance} /></dd>
         <dt>Attempts on page</dt><dd>{attempts.size}</dd>
       </dl>
-      {latest && <button className="graph-link" type="button" aria-haspopup="dialog" id="map-attempt-action"
-        onClick={() => { inspect(latest, 'map-attempt-action') }}>Inspect step and attempts <Icon name="arrow" size={15} /></button>}
     </section>}
     {node.body && <button type="button" onClick={() => { if (node.body) enter(node.body) }}>
       <Icon name="graph" /> Open {node.body}
@@ -160,9 +168,15 @@ function Search({ layout, choose }: { layout: Layout; choose: (id: string) => vo
   </>
 }
 
-export default function RunGraph({ definition, events, finished, historical, partial, paging, inspect, filtered, filter, queues }: Props) {
-  const [choice, change] = useState('')
-  const [selection, select] = useState<string | null>()
+export default function RunGraph({
+  ref, version, initial, definition, events, finished, historical, partial, paging, inspect, filtered, filter, queues, stepActions,
+}: Props) {
+  const [choice, change] = useState(initial?.body ?? '')
+  const [selection, select] = useState<string | null | undefined>(initial?.selected)
+  const viewport = useRef<Viewport>(null)
+  useImperativeHandle(ref, () => () => ({
+    version, body: choice, selected: selection, viewport: viewport.current ?? undefined,
+  }), [version, choice, selection])
   const [list, switchMode] = useState(() => window.matchMedia('(max-width: 760px)').matches)
   const evidence = useMemo(() => stepEvidence(events, finished), [events, finished])
   const choices = useMemo(() => bodyChoices(definition, evidence), [definition, evidence])
@@ -180,9 +194,23 @@ export default function RunGraph({ definition, events, finished, historical, par
 
   useLayoutEffect(() => {
     const query = window.matchMedia('(max-width: 760px)')
-    const changed = () => { switchMode(query.matches) }
+    const stacked = window.matchMedia('(max-width: 1000px)')
+    const changed = () => {
+      const active = document.activeElement
+      const node = active?.matches('.map-node, .map-step') && active.id
+      flushSync(() => { switchMode(query.matches) })
+      if (node && !active?.isConnected && document.activeElement === document.body) restoreFocus(document.getElementById(node))
+    }
+    const reveal = () => {
+      const active = document.activeElement
+      if (active?.closest('.step-overview')) active.scrollIntoView({ block: 'nearest' })
+    }
     query.addEventListener('change', changed)
-    return () => { query.removeEventListener('change', changed) }
+    stacked.addEventListener('change', reveal)
+    return () => {
+      query.removeEventListener('change', changed)
+      stacked.removeEventListener('change', reveal)
+    }
   }, [])
 
   function choose(next: string | null) {
@@ -221,10 +249,11 @@ export default function RunGraph({ definition, events, finished, historical, par
     <div className="graph-stage" key={choice} inert={paging}>
       {list && <strong className="steps-heading">Steps <span>{body.nodes.length}</span></strong>}
       <Search layout={layout} choose={choose} />
-      <GraphCanvas list={list} layout={layout} evidence={lookup} selected={item ? item.node.id : undefined} choose={choose} />
+      <GraphCanvas ref={viewport} initialView={choice === initial?.body ? initial.viewport : undefined}
+        list={list} layout={layout} evidence={lookup} selected={item ? item.node.id : undefined} choose={choose} />
     </div>
     {item && <Overview item={item} layout={layout} evidence={lookup} choose={choose} enter={enter} inspect={inspect}
-      historical={historical} paging={paging} queues={queues} filtered={filtered}
+      historical={historical} paging={paging} queues={queues} stepActions={stepActions} filtered={filtered}
       filter={node => {
         if (node) select(item.node.id)
         filter(node)

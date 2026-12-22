@@ -46,7 +46,166 @@ const history = {
   ],
 }
 
+async function checkMapNavigation() {
+  await journey('disabled', async (page, diagnostics) => {
+    const nodes = ['cause', 'solution', 'compare'].map(id => ({ id, kind: 'agent', body: null }))
+    const edges = ['cause', 'solution'].map(source => ({ source, target: 'compare', kinds: ['input'] }))
+    const items = [row(5, 'run.succeeded'), { ...row(4, 'node.succeeded', 'compare', 3), attempt_id: saved.attempt_id },
+      row(3, 'node.succeeded', 'solution', 2), row(2, 'node.succeeded', 'cause', 1), row(1, 'run.started')]
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const cause = page.locator('#map-cause')
+    const inspect = button('Inspect step and attempts')
+    const zoom = page.locator('.zoom-level')
+    const title = page.locator('#step-title')
+    await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
+    await page.route(version, route => route.fulfill({ json: { ...topology, root: { nodes, edges } } }))
+    await page.route(version, route => route.fulfill({ status: 503, json: {
+      error: { code: 'API011', message: 'Required service is unavailable.', details: {}, request_id: 'req_busy', location: null, retryable: true },
+    } }), { times: 1 })
+    await page.route(origin + root + 'runs/' + run + '/result', route => route.fulfill({ json: { ...saved, node_path: 'compare' } }))
+    await page.route(origin + root + 'launchable-graphs/' + pin.graph, route => route.fulfill({
+      headers: { 'X-Kora-Start': 'request' },
+      json: { graph: pin.graph, number: 2, graph_version_id: pin.graph_version_id, params_schema: {} },
+    }))
+
+    await page.goto(url)
+    await button('Retry graph').waitFor()
+
+    assert.match(await page.locator('.graph-notice').innerText(), /temporarily busy.*API011/u)
+
+    await button('Retry graph').click()
+    await page.locator('#map-compare').click()
+    await button('View run result').press('Enter')
+
+    await checkKeyboardFocus(page.locator('#run-result'))
+    const ports = await page.locator('path[data-wire]').evaluateAll(paths => paths.map(path => path.getAttribute('d')?.split(' ').at(-1)))
+    assert.equal(new Set(ports).size, 2)
+
+    await button('Fit graph').click()
+    const fit = await zoom.innerText()
+    await button('Zoom in').click()
+    await button('Zoom in').click()
+    const scale = await zoom.innerText()
+    await cause.click()
+
+    assert.equal(scale, '148%')
+    assert.equal(await title.innerText(), 'cause')
+
+    for (const open of [false, true]) {
+      if (open) await cause.click()
+      else await button('Close step details').click()
+
+      await button('New run on default').click()
+      await button('Start run').waitFor()
+      await page.goBack()
+      await cause.waitFor()
+
+      assert.equal(await zoom.innerText(), scale)
+      assert.equal(await title.isVisible(), open)
+      if (open) assert.equal(await title.innerText(), 'cause')
+    }
+
+    await button('Close step details').click()
+    await button('Zoom out').click()
+    const reloaded = page.waitForResponse(version)
+
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await reloaded
+    await title.waitFor()
+
+    assert.equal(await zoom.innerText(), fit)
+    assert.equal(await title.innerText(), 'compare')
+
+    await cause.press('Enter')
+    await page.setViewportSize({ width: 1440, height: 950 })
+    await inspect.focus()
+
+    await page.setViewportSize({ width: 761, height: 950 })
+
+    await checkKeyboardFocus(inspect)
+
+    for (const [from, to, mode] of [[899, 740, 'step'], [480, 820, 'node']] as const) {
+      await page.setViewportSize({ width: from, height: 950 })
+      await cause.focus()
+
+      await page.setViewportSize({ width: to, height: 950 })
+      await page.locator('.map-' + mode).first().waitFor()
+
+      await checkKeyboardFocus(cause)
+    }
+
+    await button('Find step').focus()
+
+    await page.setViewportSize({ width: 740, height: 950 })
+    await page.locator('.map-step').first().waitFor()
+
+    await checkKeyboardFocus(button('Find step'))
+    assert.deepEqual(diagnostics.events.map(item => item.kind), ['http', 'console'])
+  }, false, true)
+}
+
+async function checkMapLabelsAndJoins() {
+  await journey('disabled', async (page, diagnostics) => {
+    const labels = {
+      normalize_customer_east_summary: 'east_s',
+      normalize_customer_west_summary: 'west_s',
+      normalize_customer_east_detail_summary: 'east_d',
+      normalize_customer_west_detail_summary: 'west_d',
+      wwwwwwwwwwwwwx: 'x',
+      wwwwwwwwwwwwwy: 'y',
+    }
+    const names = Object.keys(labels)
+    const node = (id: string) => ({ id, kind: 'agent', body: null })
+    const sources = [...names, ...Array.from({ length: 20 - names.length }, (_, index) => 'input_' + String(index))]
+    const nodes = [...sources, 'manual'].map(node)
+    const edges = sources.map(source => ({ source, target: 'manual', kinds: ['input'] }))
+    const join = page.locator('#map-manual')
+    await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, route => route.fulfill({ json: { ...topology, root: { nodes, edges } } }))
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(url)
+    await join.waitFor()
+    await page.evaluate(async () => { await document.fonts.ready })
+
+    await page.locator('.zoom-level').click()
+    const ports = await join.locator('.port.input').evaluateAll(elements => elements.map(element => {
+      const { top, bottom } = element.getBoundingClientRect()
+      return { top, bottom }
+    }))
+    const heights = await page.locator('path[data-wire]').evaluateAll(paths => paths.map(path => {
+      const id = path.getAttribute('marker-end')?.slice(5, -1)
+      return Number(id && document.getElementById(id)?.getAttribute('markerHeight'))
+    }))
+
+    assert.equal(ports.length, 20)
+    assert.equal(heights.length, 20)
+    assert(ports.every((port, index) => port.bottom > port.top && port.bottom < (ports[index + 1]?.top ?? Infinity)))
+    const spacing = Math.min(...ports.slice(1).map((port, index) => port.top - (ports[index]?.top ?? port.top)))
+    assert(heights.every(height => height > 0 && height < spacing))
+
+    for (const [name, distinguishing] of Object.entries(labels)) {
+      const button = page.locator('.map-canvas').getByRole('button', { name: new RegExp(name, 'u') })
+
+      await button.focus()
+      const visible = await button.locator('b').evaluate((label, segment) => {
+        const text = Array.from(label.childNodes).find(child => child.nodeType === Node.TEXT_NODE && child.textContent?.includes(segment))
+        if (!text) return false
+        const range = document.createRange()
+        range.selectNodeContents(text)
+        const bounds = label.getBoundingClientRect()
+        const part = range.getBoundingClientRect()
+        return part.width > 0 && part.left >= bounds.left - 1 && part.right <= bounds.right + 1
+      }, distinguishing)
+
+      assert(visible, name)
+    }
+    diagnostics.check()
+  }, false, true)
+}
+
 export async function runTopologyChecks(output: string) {
+  await checkMapNavigation()
+  await checkMapLabelsAndJoins()
   await journey('enabled', async (page, diagnostics) => {
     const session = origin + '/api/v1/auth/current-session?limit=100'
     const nav = page.getByRole('navigation', { name: 'Namespace pages' })

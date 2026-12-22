@@ -176,15 +176,31 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await button(page, 'Preview cancellation').waitFor()
 
   assert.equal(await button(page, 'Show run artifacts').count(), 0)
+
   capability = true
+  event.kind = 'node.failed'
+
   await page.reload()
   await button(page, 'Show run artifacts').waitFor()
+
   assert.equal(requests.length, 0)
 
+  await page.locator('.inspect-event').press('Enter')
+  await press(page, 'Run artifacts')
+  await output.waitFor()
+
+  assert.equal(await page.locator('#event-inspector').count(), 0)
+  assert.equal(requests.at(-1), path + 'artifacts?limit=100')
+
+  event.kind = 'node.started'
+
+  await page.reload()
   await press(page, 'Show run artifacts')
   await output.waitFor()
+
   assert.equal(await output.getByText(source.node_path, { exact: true }).count(), 1)
   assert.equal(await output.getByText(source.node_instance_id, { exact: true }).count(), 1)
+
   await appearance(page, directory, 'artifact-list')
   await output.press('Enter')
   await preview.waitFor()
@@ -248,6 +264,9 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
 
   await press(page, 'Upstream')
   await dialog.getByText(/Run inputs are available/u).waitFor()
+
+  assert.match(await dialog.getByRole('status').innerText(), /earlier summaries in Artifacts/u)
+
   await press(page, '← Back')
   await preview.waitFor()
 

@@ -33,7 +33,8 @@ function FailureMessage({ failure, starting }: { failure: Failure; starting: boo
     API003: starting ? 'Kora rejected the inputs. Check the published schema.' : 'Reload the graph list from the first page.',
     API004: 'This request key belongs to a different submission.',
     API005: starting ? 'Check Operator access, the graph account and worker availability.' : 'You no longer have access to these graphs.',
-    API011: 'The service is unavailable.',
+    API011: !starting && failure.kind === 'api-error' && failure.status === 503
+      ? 'The graph service is temporarily busy. Try again in a moment.' : 'The service is unavailable.',
   }
   const message = failure.kind === 'client-error' ? localMessages[failure.code]
     : messages[failure.status === 403 ? 'API005' : code] ?? 'The request failed.'
@@ -48,6 +49,8 @@ function FailureMessage({ failure, starting }: { failure: Failure; starting: boo
 export default function GraphCatalog({ ref, initialGraph, namespace, marker, expire, close, visit, runs }: Props) {
   const [filter, setFilter] = useState('')
   const panel = useRef<HTMLElement>(null)
+  const refreshAfterStart = useRef(false)
+  const focusRejection = useRef(false)
   const recheck = useRef<(() => void) | null>(null)
   const [position, setPosition] = useState<string | null>(null)
   const [selected, setSelected] = useState<LaunchableGraph | string | null>(initialGraph ?? null)
@@ -80,18 +83,29 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
     const controller = new AbortController()
     request.current = controller
     setView(null)
-    const result = await graphRequest(namespace, action, marker, controller.signal)
+    let result = await graphRequest(namespace, action, marker, controller.signal)
     if (request.current !== controller || !current()) return
+    if (result.kind === 'changed' && action.kind === 'details' && pinned.current
+      && result.currentDefault.graph_version_id !== action.selected.graph_version_id) {
+      const { currentDefault } = result
+      result = await graphRequest(namespace, { ...action, pinned: true }, marker, controller.signal)
+      if (request.current !== controller || !current()) return
+      if (result.kind === 'release') result = { ...result, currentDefault }
+    }
     request.current = null
     if ('status' in result && result.status === 401) { expire(); return }
     if ('status' in result && result.status === 403) setFilter('')
-    if (!interrupted(result) && (result.kind !== 'release' || result.access !== 'request')) {
+    const lostAccess = ('status' in result && result.status === 403) || (result.kind === 'release' && result.access === 'denied')
+    if (lostAccess) {
       setLeaving(null)
       setDraft(new Map())
       setOutcome(previous => previous?.kind === 'unknown' || previous?.kind === 'unconfirmed'
         ? { kind: 'unconfirmed' } : null)
     }
-    if (action.kind === 'default' && result.kind === 'release') pinned.current = result.details
+    if (result.kind === 'release') {
+      const { graph, number, graph_version_id } = result.details
+      pinned.current = { graph, number, graph_version_id }
+    }
     setView(result)
   }, [current, expire, marker, namespace])
 
@@ -115,28 +129,38 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
 
   useLayoutEffect(() => {
     const focus = () => {
-      if (!current() || pending) return
+      if (document.visibilityState !== 'visible' || !current()) return
+      if (pending) {
+        refreshAfterStart.current = true
+        return
+      }
       if (panel.current) recheck.current ??= rememberRecheck(panel.current)
       flushSync(refresh)
     }
     window.addEventListener('focus', focus)
-    return () => { window.removeEventListener('focus', focus) }
+    document.addEventListener('visibilitychange', focus)
+    return () => {
+      window.removeEventListener('focus', focus)
+      document.removeEventListener('visibilitychange', focus)
+    }
   }, [current, pending, refresh])
 
   useLayoutEffect(() => {
-    if (!view || !recheck.current) return
-    if (view.kind === 'page' || view.kind === 'release') recheck.current()
-    else if (document.activeElement === document.body) title.current?.focus()
-    recheck.current = null
-  }, [view])
-
-  useLayoutEffect(() => {
-    if (!failure) return
+    if (!view) return
+    const moved = recheck.current && document.activeElement !== document.body
+    if (recheck.current) {
+      if (view.kind === 'page' || view.kind === 'release') recheck.current()
+      else if (!moved) title.current?.focus()
+      recheck.current = null
+    }
+    if (!failure || moved) focusRejection.current = false
+    if (!focusRejection.current) return
     const alert = panel.current?.querySelector<HTMLElement>('#input-error')
     if (!alert) return
+    focusRejection.current = false
     alert.scrollIntoView({ block: 'nearest' })
     restoreFocus(panel.current?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? alert)
-  }, [failure])
+  }, [failure, view])
 
   useLayoutEffect(() => {
     if (leaving) restoreFocus(keep.current)
@@ -173,6 +197,7 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
   function browse(next: string | null, graph: LaunchableGraph | null = null) {
     if (!current() || outcome?.kind === 'pending') return
     recheck.current = null
+    pinned.current = null
     setLeaving(null)
     setDraft(new Map())
     setOutcome(null)
@@ -188,26 +213,37 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
     if (!current() || request.current || view?.kind !== 'release' || view.access !== 'request') return
     const controller = new AbortController()
     request.current = controller
+    const submittedFrom = document.activeElement
     setLeaving(null)
     setOutcome({ kind: 'pending' })
     const result = await graphRequest(namespace, action, marker, controller.signal)
     if (request.current !== controller || !current()) return
     request.current = null
+    const revalidate = refreshAfterStart.current
+    refreshAfterStart.current = false
     if (result.kind === 'accepted') {
       if (!visit(result.run)) window.location.assign(`/console/runs/${namespace}/${result.run}`)
-    } else if ('status' in result && result.status === 401) {
-      expire()
-    } else if (result.kind === 'client-error' || (result.kind === 'api-error' && result.status >= 500)) {
+      return
+    }
+    if ('status' in result && result.status === 401) { expire(); return }
+    focusRejection.current = document.activeElement === submittedFrom || document.activeElement === document.body
+    if (result.kind === 'client-error' || (result.kind === 'api-error' && result.status >= 500)) {
       setOutcome({ kind: 'unknown', retry: action, failure: result })
     } else if ('status' in result && (outcome?.kind === 'unknown' || result.status === 403 || result.status === 404)) {
       setDraft(new Map())
       setView({ kind: 'refused', failure: result })
       setOutcome(outcome?.kind === 'unknown' || result.status === 403 ? { kind: 'unconfirmed' } : null)
+      return
     } else if (result.kind === 'api-error' || result.kind === 'skipped') {
       setOutcome(result)
     }
+    if (revalidate) {
+      if (panel.current) recheck.current = rememberRecheck(panel.current)
+      refresh()
+    }
   }
 
+  const currentDefault = view?.kind === 'release' ? view.currentDefault : undefined
   const query = filter.trim().toLowerCase()
   const matches = view?.kind === 'page' ? view.page.items.filter(item => item.graph.toLowerCase().includes(query)) : []
 
@@ -275,13 +311,18 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
       <div className="graph-inputs">
         <div>
           <GraphParameters details={view.details} draft={draft} locked={locked} canStart={view.access === 'request'}
+            switchVersion={currentDefault && { number: currentDefault.number, open: button => {
+              leave({ proceed: () => { browse(position, currentDefault) } }, button)
+            } }}
             pending={pending} failure={outcome?.kind === 'api-error'
               ? { field: outcome.validation?.field, alert: <FailureMessage failure={outcome} starting /> } : undefined}
             change={values => { setLeaving(null); setDraft(values); setOutcome(null) }}
             submit={body => { void start({ kind: 'start', selected: view.details, body, key: crypto.randomUUID() }) }} />
           {outcome?.kind === 'pending' && <p role="status">Starting run…</p>}
           {outcome?.kind === 'skipped' && <p role="status">Skipped because another run overlaps. No run was created.</p>}
-          {outcome?.kind === 'unknown' && <>
+          {outcome?.kind === 'unknown' && view.access !== 'request' &&
+            <p role="status">The run may have started. Check Runs before starting again.</p>}
+          {outcome?.kind === 'unknown' && view.access === 'request' && <>
             <FailureMessage failure={outcome.failure} starting />
             <p role="status">The run may have started. Retry this request to check. Starting over could create a second run.</p>
             <button type="button" data-focus="retry" onClick={() => { void start(outcome.retry) }}>Retry same request</button>
