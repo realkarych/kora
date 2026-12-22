@@ -39,6 +39,23 @@ from kora.protocols.worker_claim_policy import prepare_claim_policy, prepare_nod
 from kora.protocols.worker_claim_wire import ClaimWireRejected
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class SummaryReference:
+    name: str
+    node_path: str
+    attempt_id: str
+    version_id: str
+    summary_digest: str
+
+    def descriptor(self) -> JsonObject:
+        return {
+            "node_path": self.node_path,
+            "agent_attempt_id": self.attempt_id,
+            "artifact_version_id": self.version_id,
+            "summary_digest": self.summary_digest,
+        }
+
+
 class FirstAgentMismatch(ValueError):
     def __init__(self) -> None:
         super().__init__("the first agent inputs do not match")

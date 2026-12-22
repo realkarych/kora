@@ -4,31 +4,15 @@ from hashlib import sha256
 from kora.engine.attempt_inputs import BoundAttemptInput
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import canonical_bytes
+from kora.protocols.first_agent import SummaryReference
 
 
 @dataclass(frozen=True, slots=True, repr=False)
-class ReportInput:
-    name: str
-    node_path: str
-    attempt_id: str
-    version_id: str
-    summary_digest: str
-
-    def descriptor(self) -> JsonObject:
-        return {
-            "node_path": self.node_path,
-            "agent_attempt_id": self.attempt_id,
-            "artifact_version_id": self.version_id,
-            "summary_digest": self.summary_digest,
-        }
-
-
-@dataclass(frozen=True, slots=True, repr=False)
-class ReportSource:
+class SummarySource:
     run_id: str
     graph_version_id: str
     node_path: str
-    inputs: tuple[ReportInput, ...]
+    inputs: tuple[SummaryReference, ...]
     params: JsonObject
 
     def artifacts(self) -> JsonObject:
@@ -43,7 +27,7 @@ class ReportSource:
             **self.artifacts(),
         }
 
-    def request(self, attempt_id: str, revision: str) -> bytes:
+    def report_request(self, attempt_id: str, revision: str) -> bytes:
         common: JsonObject = {
             "run_id": self.run_id,
             "graph_version_id": self.graph_version_id,

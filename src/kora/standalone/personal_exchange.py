@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import Literal
 
@@ -12,7 +12,7 @@ from kora.api.responses import error_response
 from kora.api.run_result_route import RunResultUnavailable
 from kora.api.worker_claims_route import WorkerClaimsRoute
 from kora.client import KoraClient
-from kora.engine.report_inputs import report_digest
+from kora.engine.report_inputs import SummarySource, report_digest
 from kora.engine.worker_claim_poll import WorkerClaimPoll
 from kora.ir import ErrorClass
 from kora.ir.command_result import CommandResultValidationError
@@ -20,9 +20,12 @@ from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonShapeError
 from kora.ir.node import ExecutionFailureReason
 from kora.ir.structured_output import StructuredOutputValidationError
+from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.errors import ApiErrorCode
 from kora.models.first_agent import (
     FirstAgentInstallation,
+    PersonalDraft,
+    UnavailableDraft,
     prepare_personal_request,
     prepare_team_request,
 )
@@ -57,6 +60,7 @@ class TurnDelivery:
 class PersonalChannel:
     delivery: TurnDelivery | None = None
     report: ReportRequest | UnavailableReport | None = None
+    draft: PersonalDraft | UnavailableDraft | None = None
     claim: WorkerClaim | None = None
     descriptor: ClaimRequestDescriptor | None = None
 
@@ -69,6 +73,7 @@ class PersonalChannel:
         ):
             raise AgentExecutionRefused()
         self.report = None
+        self.draft = None
         self.delivery = None
         self.descriptor = None
         self.claim = None
@@ -151,7 +156,39 @@ class PersonalClaims(WorkerClaimsRoute):
                     self.channel.report = UnavailableReport(
                         self.channel.claim.attempt_id
                     )
+            elif (
+                self.channel.claim is not None
+                and self.execution.team is None
+                and self.channel.claim.execution_context.kind == "agent"
+                and len(self.channel.claim.input_bindings) > 1
+            ):
+                try:
+                    self.channel.draft, _ = await self.records.prepare_draft(
+                        self.channel.claim
+                    )
+                except RunResultUnavailable:
+                    self.channel.draft = UnavailableDraft(self.channel.claim.attempt_id)
         return response
+
+    async def _verified_draft(
+        self,
+        context: ProtocolContext,
+        claim: WorkerClaim,
+        descriptor: ClaimRequestDescriptor,
+    ) -> SummarySource:
+        fresh, source = await self.records.prepare_draft(claim, descriptor)
+        if fresh != self.channel.draft:
+            raise RunResultUnavailable()
+        request = prepare_personal_request(
+            claim, self.installation, version=CODEX_VERSION, draft=fresh
+        )
+        try:
+            stored = await self.storage.read_request(context, descriptor)
+        except (AgentArtifactError, KoraProtocolError):
+            raise RunResultUnavailable() from None
+        if canonical_bytes(stored) != request.payload:
+            raise RunResultUnavailable()
+        return source
 
     async def transition(self, attempt: str, body: AgentTransition) -> Response:
         claim = self.channel.claim
@@ -187,7 +224,10 @@ class PersonalClaims(WorkerClaimsRoute):
                     payload = self.channel.report.sealed(claim, self.installation)
                 else:
                     payload = prepare_personal_request(
-                        claim, self.installation, version=CODEX_VERSION
+                        claim,
+                        self.installation,
+                        version=CODEX_VERSION,
+                        draft=self.channel.draft,
                     ).payload
                 if (
                     self.channel.descriptor is not None
@@ -199,6 +239,11 @@ class PersonalClaims(WorkerClaimsRoute):
                     return self.refuse()
                 await self.execution.seal(claim, self.principal, descriptor)
                 self.channel.descriptor = descriptor
+                if isinstance(self.channel.draft, PersonalDraft):
+                    try:
+                        await self._verified_draft(context, claim, descriptor)
+                    except RunResultUnavailable:
+                        self.channel.draft = UnavailableDraft(attempt)
             else:
                 delivery = self.channel.delivery
                 if (
@@ -242,6 +287,11 @@ class PersonalClaims(WorkerClaimsRoute):
                         error = ErrorClass.INFRASTRUCTURE
                 else:
                     try:
+                        draft_source = None
+                        if self.channel.draft is not None:
+                            draft_source = await self._verified_draft(
+                                context, claim, self.channel.descriptor
+                            )
                         artifacts = await self.storage.save(
                             context,
                             claim,
@@ -250,8 +300,13 @@ class PersonalClaims(WorkerClaimsRoute):
                             model=outcome.model,
                             source_binding_digest=outcome.source_binding_digest,
                         )
+                        if draft_source is not None:
+                            artifacts = (
+                                replace(artifacts[0], draft_source=draft_source),
+                                artifacts[1],
+                            )
                         source = outcome.source_binding_digest
-                    except AgentArtifactError:
+                    except (AgentArtifactError, RunResultUnavailable):
                         error = ErrorClass.ARTIFACT_INVALID
                     except KoraProtocolError:
                         error = ErrorClass.INFRASTRUCTURE

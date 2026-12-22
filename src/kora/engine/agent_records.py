@@ -47,8 +47,9 @@ from kora.engine.graph_version_identity import (
     GraphVersionPin,
     read_graph_version_identity,
 )
-from kora.engine.report_inputs import ReportInput, ReportSource, report_digest
+from kora.engine.report_inputs import SummarySource, report_digest
 from kora.engine.run_input_values import RunInputValueRejected, decode_run_input_value
+from kora.ir.agent_chain import AgentChain, agent_chain
 from kora.ir.agent_session import AgentSessionValidationError, parse_agent_session_json
 from kora.ir.agent_session_validation import MAX_LOGICAL_BYTES
 from kora.ir.cost import BillingClass, UsageCoverage, UsageRow
@@ -72,6 +73,7 @@ from kora.ir.structured_json import MAX_JSON_BYTES
 from kora.ir.structured_output import same_descriptor
 from kora.ir.vcs_ref_json import JsonRefusal, decode_strict_json
 from kora.observability.errors import raise_safe
+from kora.protocols.first_agent import SummaryReference
 from kora.protocols.storage_models import ContentRef
 from kora.protocols.time import Clock
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor, ClaimSystem
@@ -97,6 +99,7 @@ class AgentArtifact:
     digest_selection: JsonObject
     payload: bytes | None = None
     version_id: str | None = None
+    draft_source: SummarySource | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -173,6 +176,7 @@ async def _targets(
             bounded_text(connection, active.worker_id, 256),
             bounded_text(connection, active.price_table_id, 26),
             dispatcher.id.label("dispatcher_id"),
+            *payload_projection(connection, node.consumed_versions, _CHECK_BYTES),
             *payload_projection(connection, active.input_bindings, _CHECK_BYTES),
             *payload_projection(connection, active.usage_coverage, COVERAGE_BYTE_LIMIT),
             *payload_projection(
@@ -244,7 +248,7 @@ async def _contracts(
     limits: GraphVersionIdentityLimits,
     output_contract: tuple[JsonObject, ...] | None = None,
     summary_version: str | None = None,
-) -> tuple[dict[str, str], ReportTarget | None]:
+) -> tuple[dict[str, str], ReportTarget | AgentChain | None]:
     pin = GraphVersionPin(
         required_text(target["graph_id"]),
         required_text(target["graph_version_id"]),
@@ -265,8 +269,16 @@ async def _contracts(
     commands = [
         name for name, node in nodes.items() if _object(node).get("kind") == "command"
     ]
-    command = None
+    successor: ReportTarget | AgentChain | None = None
     review = inbox_step(nodes) is not None
+    chain = None
+    if len(nodes) == 2 and not commands and not review:
+        document = read_document(
+            checked.canonical_ir, TextBudget(limits.max_encoded_bytes)
+        )
+        chain = agent_chain(document.graph)
+        if chain is None:
+            raise AgentRecordsRefused()
     join = None
     if len(nodes) == 3:
         document = read_document(
@@ -275,16 +287,17 @@ async def _contracts(
         join = report_join(document.graph)
         if join is None:
             raise AgentRecordsRefused()
+    agents = 2 if join is not None or chain is not None else 1
     if (
         not isinstance(outputs, list)
-        or len(outputs) != (1 + int(join is not None) + len(commands)) * 2 + int(review)
+        or len(outputs) != (agents + len(commands)) * 2 + int(review)
         or _object(nodes.get(target["node_path"])).get("kind") != target["kind"]
     ):
         raise AgentRecordsRefused()
-    if join is not None:
+    if join is not None or chain is not None:
         if target["subgraph_attempt"] != 1 or target["number"] != 1:
             raise AgentRecordsRefused()
-        command = join
+        successor = join or chain
     elif len(nodes) == 4:
         document = read_document(
             checked.canonical_ir, TextBudget(limits.max_encoded_bytes)
@@ -311,7 +324,7 @@ async def _contracts(
                 raise AgentRecordsRefused()
             bindings = _object(_object(nodes[chosen]).get("inputs"))
             name = next(mode.value for mode in ReportMode if mode.value in bindings)
-            command = ReportTarget(chosen, ((name, branch.agent),))
+            successor = ReportTarget(chosen, ((name, branch.agent),))
     elif len(nodes) == 2 and len(commands) == 1:
         path = commands[0]
         agent = next(name for name in nodes if name != path)
@@ -325,7 +338,7 @@ async def _contracts(
             or _object(nodes[agent]).get("kind") != "agent"
         ):
             raise AgentRecordsRefused()
-        command = ReportTarget(path, ((ReportMode.RANK.value, agent),))
+        successor = ReportTarget(path, ((ReportMode.RANK.value, agent),))
     elif not review and (len(nodes) != 1 or commands):
         raise AgentRecordsRefused()
     selected: list[JsonObject] = []
@@ -363,7 +376,7 @@ async def _contracts(
                 results[name] = _digest(entry.get("contract_digest"))
     if len(results) != 2:
         raise AgentRecordsRefused()
-    return results, command
+    return results, successor
 
 
 def _validation(
@@ -470,7 +483,9 @@ async def _pair(
     run_id: str,
     target: RowMapping,
     rules: AgentRecordRules,
-) -> tuple[tuple[AgentArtifact, AgentArtifact], ReportTarget | None] | None:
+) -> (
+    tuple[tuple[AgentArtifact, AgentArtifact], ReportTarget | AgentChain | None] | None
+):
     saved = artifact_version.c
     statement = (
         select(
@@ -510,7 +525,7 @@ async def _pair(
     if items.keys() != {first, second}:
         raise AgentRecordsRefused()
     artifacts = (items[first], items[second])
-    contracts, command = await _contracts(
+    contracts, successor = await _contracts(
         connection,
         namespace_id,
         target,
@@ -521,7 +536,7 @@ async def _pair(
     expected = _validation(target, artifacts, rules)
     if any(item.validation_result != expected for item in artifacts):
         raise AgentRecordsRefused()
-    return artifacts, command
+    return artifacts, successor
 
 
 def checked_session_metadata(session: JsonObject) -> JsonObject:
@@ -585,7 +600,7 @@ class SavedAgentRecords:
     artifacts: tuple[AgentArtifact, AgentArtifact]
     rows: tuple[StoredUsage, ...]
     coverage: UsageCoverage
-    report_target: ReportTarget | None
+    successor: ReportTarget | AgentChain | None
     billing: BillingClass
 
     def request(self) -> ClaimRequestDescriptor:
@@ -642,27 +657,129 @@ async def read_agent_records(
         )
     if not records:
         return ()
-    report = next(iter(records.values())).report_target
-    if report is None:
+    successor = next(iter(records.values())).successor
+    if successor is None:
         if len(records) != 1:
             raise AgentRecordsRefused()
         return tuple(records.values())
+    if isinstance(successor, AgentChain):
+        order = (
+            (successor.producer,) if running else (successor.producer, successor.path)
+        )
+        if (
+            rules.team_namespace is not None
+            or records.keys() != set(order)
+            or any(item.successor != successor for item in records.values())
+        ):
+            raise AgentRecordsRefused()
+        first = records[successor.producer]
+        _check_agent_inputs(first.target, {})
+        if not running:
+            terminal = records[successor.path]
+            version = required_text(first.artifacts[0].version_id)
+            _check_agent_inputs(terminal.target, {"draft": version})
+            lineage = artifact_lineage.c
+            outputs = tuple(item.version_id for item in terminal.artifacts)
+            rows = await connection.execute(
+                select(
+                    lineage.artifact_version_id,
+                    bounded_text(connection, lineage.input_name, 64),
+                    lineage.consumed_artifact_version_id,
+                    bounded_text(connection, lineage.relation, 32),
+                )
+                .where(
+                    lineage.artifact_version_id.in_(
+                        [
+                            item.version_id
+                            for item in (*first.artifacts, *terminal.artifacts)
+                        ]
+                    )
+                )
+                .limit(3)
+            )
+            if set(rows) != {
+                (output, "draft", version, "consumed") for output in outputs
+            }:
+                raise AgentRecordsRefused()
+        return tuple(records[path] for path in order)
     if (
         rules.team_namespace is not None
-        or records.keys() != {path for _, path in report.producers}
-        or any(item.report_target != report for item in records.values())
+        or records.keys() != {path for _, path in successor.producers}
+        or any(item.successor != successor for item in records.values())
     ):
         raise AgentRecordsRefused()
-    return tuple(records[path] for _, path in report.producers)
+    return tuple(records[path] for _, path in successor.producers)
 
 
-async def report_source(
+def _check_agent_inputs(target: RowMapping, versions: dict[str, str]) -> None:
+    inputs = read_attempt_inputs(
+        payload(target, "input_bindings", _CHECK_BYTES),
+        {name: {} for name in versions},
+    )
+    if {
+        item.name: item.artifact_version_id for item in inputs.entries
+    } != versions or payload(target, "consumed_versions", _CHECK_BYTES) != versions:
+        raise AgentRecordsRefused()
+
+
+async def read_draft_source(
+    connection: AsyncConnection,
+    claim: ClaimSystem,
+    rules: AgentRecordRules,
+    descriptor: ClaimRequestDescriptor | None,
+) -> tuple[SavedAgentRecords, SummarySource]:
+    if rules.team_namespace is not None:
+        raise AgentRecordsRefused()
+    targets = await _targets(
+        connection, claim.namespace_id, claim.run_id, publishing=True
+    )
+    if (
+        len(targets) != 1
+        or targets[0]["attempt_id"] != claim.attempt_id
+        or targets[0]["dispatcher_id"] != claim.dispatcher_id
+        or targets[0]["node_path"] != claim.node_path
+    ):
+        raise AgentRecordsRefused()
+    if (
+        descriptor is not None
+        and ClaimRequestDescriptor.model_validate(
+            payload(targets[0], "execution_request", MAX_REQUEST_DESCRIPTOR_BYTES)
+        )
+        != descriptor
+    ):
+        raise AgentRecordsRefused()
+    return await _bound_draft(connection, claim, rules, targets[0])
+
+
+async def _bound_draft(
+    connection: AsyncConnection,
+    claim: ClaimSystem,
+    rules: AgentRecordRules,
+    target: RowMapping,
+) -> tuple[SavedAgentRecords, SummarySource]:
+    records = await read_agent_records(
+        connection, claim.namespace_id, claim.run_id, rules, running=True
+    )
+    if len(records) != 1 or not isinstance(records[0].successor, AgentChain):
+        raise AgentRecordsRefused()
+    source = await summary_source(connection, claim.namespace_id, claim.run_id, records)
+    if source.node_path != claim.node_path:
+        raise AgentRecordsRefused()
+    _check_agent_inputs(target, {"draft": source.inputs[0].version_id})
+    return records[0], source
+
+
+async def summary_source(
     connection: AsyncConnection,
     namespace_id: str,
     run_id: str,
     saved: tuple[SavedAgentRecords, ...],
-) -> ReportSource:
-    if not saved or (report := saved[0].report_target) is None:
+) -> SummarySource:
+    if (
+        not saved
+        or (successor := saved[0].successor) is None
+        or len(saved) != len(successor.producers)
+    ):
         raise AgentRecordsRefused()
     target = saved[0].target
     version = required_text(target["graph_version_id"])
@@ -677,8 +794,8 @@ async def report_source(
     )
     if params is None:
         raise AgentRecordsRefused()
-    inputs: list[ReportInput] = []
-    for (name, path), record in zip(report.producers, saved, strict=True):
+    inputs: list[SummaryReference] = []
+    for (name, path), record in zip(successor.producers, saved, strict=True):
         summary = record.artifacts[0]
         identity = required_text(summary.version_id)
         if (
@@ -689,24 +806,24 @@ async def report_source(
         ):
             raise AgentRecordsRefused()
         inputs.append(
-            ReportInput(name, path, summary.attempt_id, identity, summary.digest)
+            SummaryReference(name, path, summary.attempt_id, identity, summary.digest)
         )
-    return ReportSource(
+    return SummarySource(
         run_id,
         version,
-        report.path,
+        successor.path,
         tuple(inputs),
         decode_run_input_value(params, max_bytes=65536),
     )
 
 
 def _verify_report_source(
-    target: RowMapping, source: ReportSource, revision: str
+    target: RowMapping, source: SummarySource, revision: str
 ) -> None:
     descriptor = ClaimRequestDescriptor.model_validate(
         payload(target, "execution_request", MAX_REQUEST_DESCRIPTOR_BYTES)
     )
-    request = source.request(required_text(target["attempt_id"]), revision)
+    request = source.report_request(required_text(target["attempt_id"]), revision)
     inputs = read_attempt_inputs(
         payload(target, "input_bindings", _CHECK_BYTES),
         {item.name: {"optional": False} for item in source.inputs},
@@ -723,7 +840,7 @@ def _verify_report_source(
 
 @dataclass(frozen=True, slots=True, repr=False)
 class SavedReport:
-    source: ReportSource
+    source: SummarySource
     report: AgentArtifact
     receipt: AgentArtifact
 
@@ -735,13 +852,13 @@ async def read_report_records(
     saved: tuple[SavedAgentRecords, ...],
     rules: AgentRecordRules,
 ) -> SavedReport:
-    source = await report_source(connection, namespace_id, run_id, saved)
+    source = await summary_source(connection, namespace_id, run_id, saved)
     targets = await _targets(connection, namespace_id, run_id, kind="command")
     if not targets:
         raise AgentRecordsRefused()
     target = targets[0]
     result = await _pair(connection, namespace_id, run_id, target, rules)
-    if result is None or result[1] != saved[0].report_target:
+    if result is None or result[1] != saved[0].successor:
         raise AgentRecordsRefused()
     report, receipt = result[0]
     _verify_report_source(
@@ -812,7 +929,7 @@ async def publish_agent_records(
             is not None
         ):
             raise AgentRecordsRefused()
-        contracts, report = await _contracts(
+        contracts, successor = await _contracts(
             connection,
             claim.namespace_id,
             target,
@@ -820,10 +937,10 @@ async def publish_agent_records(
             publication.output_contract,
         )
         if len(targets) > 1 and (
-            report is None
-            or len(report.producers) != 2
+            successor is None
+            or len(successor.producers) != 2
             or {row["node_path"] for row in targets}
-            != {path for _, path in report.producers}
+            != {path for _, path in successor.producers}
         ):
             raise AgentRecordsRefused()
         _check(target, claim.run_id, artifacts, contracts)
@@ -843,18 +960,35 @@ async def publish_agent_records(
             raise AgentRecordsRefused()
         structured = _verified_payload(artifacts[0])
         data = _verified_payload(artifacts[1])
-        lineage_source: ReportSource | None = None
+        lineage_source: SummarySource | None = None
         if publication.kind == "command":
             saved = await read_agent_records(
                 connection, claim.namespace_id, claim.run_id, rules, running=True
             )
-            lineage_source = await report_source(
+            lineage_source = await summary_source(
                 connection, claim.namespace_id, claim.run_id, saved
             )
             _verify_report_source(
                 target, lineage_source, _digest(validation["script_revision"])
             )
         else:
+            if isinstance(successor, AgentChain):
+                if rules.team_namespace is not None:
+                    raise AgentRecordsRefused()
+                if target["node_path"] == successor.path:
+                    producer, lineage_source = await _bound_draft(
+                        connection, claim, rules, target
+                    )
+                    draft = artifacts[0].draft_source
+                    if (
+                        draft is None
+                        or draft != lineage_source
+                        or not same_descriptor(draft.params, lineage_source.params)
+                        or producer.successor != successor
+                    ):
+                        raise AgentRecordsRefused()
+                else:
+                    _check_agent_inputs(target, {})
             _usage(
                 target,
                 parse_agent_session_json(data).value,
@@ -904,13 +1038,18 @@ async def publish_agent_records(
                 insert(artifact_lineage).values(
                     [
                         {
-                            "artifact_version_id": artifact_ids[0],
+                            "artifact_version_id": output,
                             "input_name": item.name,
                             "consumed_artifact_version_id": item.version_id,
                             "relation": "consumed",
                             "created_at": now,
                             "updated_at": now,
                         }
+                        for output in (
+                            artifact_ids
+                            if publication.kind == "agent"
+                            else artifact_ids[:1]
+                        )
                         for item in lineage_source.inputs
                     ]
                 )

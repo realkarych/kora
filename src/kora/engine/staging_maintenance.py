@@ -133,6 +133,15 @@ async def admit_staging_inventory(
                 command.exists(),
             ),
             and_(
+                ~ids.offset(2).exists(),
+                ~attempts.offset(2).exists(),
+                successful.exists(),
+                agents.offset(1).exists(),
+                agents.where(
+                    node.consumed_versions["draft"].as_string().is_not(None)
+                ).exists(),
+            ),
+            and_(
                 comparison,
                 agents.limit(1).offset(1).exists(),
                 or_(

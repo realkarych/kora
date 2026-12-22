@@ -1,0 +1,82 @@
+from dataclasses import dataclass
+
+from pydantic import MISSING
+
+from kora.ir.json import JsonObject
+from kora.ir.text import PLACEHOLDERS
+from kora.ir.topology import AgentNode, Graph
+from kora.ir.vcs_ref_json import canonical_bytes
+
+
+def literal_agent_config(node: AgentNode) -> bool:
+    config = node.config
+    return (
+        node.limits is MISSING
+        and node.retry is MISSING
+        and node.protected_paths is MISSING
+        and node.preset is MISSING
+        and config.harness == "codex"
+        and config.model_dump(mode="json", by_alias=True).keys()
+        == {"harness", "workspace", "output_schema", "prompt"}
+        and config.workspace.model_dump(mode="json", by_alias=True) == {"repo": "local"}
+        and config.output_schema is not MISSING
+        and config.output_schema.get("type") == "object"
+        and bool(config.prompt.strip())
+        and not any(marker in config.prompt for marker in PLACEHOLDERS)
+        and len(config.model_dump_json(by_alias=True).encode()) <= 65536
+        and {
+            name: value.model_dump(mode="json", by_alias=True)
+            for name, value in node.outputs.items()
+        }
+        == {
+            "summary": {"type": "StructuredOutput"},
+            "session": {"type": "AgentSession"},
+        }
+    )
+
+
+def agent_inputs(producer: str | None) -> JsonObject:
+    inputs: JsonObject = {"data": {"type": "StructuredOutput", "from": "$params"}}
+    if producer is not None:
+        inputs["draft"] = {
+            "type": "StructuredOutput",
+            "from": producer,
+            "output": "summary",
+        }
+    return inputs
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class AgentChain:
+    producer: str
+    path: str
+    producer_config: bytes
+    consumer_config: bytes
+
+    @property
+    def producers(self) -> tuple[tuple[str, str], ...]:
+        return (("draft", self.producer),)
+
+
+def agent_chain(graph: Graph) -> AgentChain | None:
+    if len(graph.nodes) != 2:
+        return None
+    producer = consumer = None
+    configs: dict[str, bytes] = {}
+    for name, node in graph.nodes.items():
+        if not isinstance(node, AgentNode) or not literal_agent_config(node):
+            return None
+        declaration = node.model_dump(
+            mode="json", by_alias=True, exclude={"description", "source"}
+        )
+        if declaration.keys() != {"kind", "inputs", "config", "outputs"}:
+            return None
+        configs[name] = canonical_bytes(declaration["config"])
+        other = next(key for key in graph.nodes if key != name)
+        if declaration["inputs"] == agent_inputs(None):
+            producer = name
+        elif declaration["inputs"] == agent_inputs(other):
+            consumer = name
+    if producer is None or consumer is None:
+        return None
+    return AgentChain(producer, consumer, configs[producer], configs[consumer])

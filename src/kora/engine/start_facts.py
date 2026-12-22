@@ -238,7 +238,9 @@ def _facts(
         parameters = request.parameter_bytes()
         if len(parameters) > 65536:
             return ParameterIssue("params", ParameterRule.BYTE_LIMIT)
-        if selection.personal_codex and len(document.graph.nodes) > 1:
+        if selection.personal_codex and any(
+            node.kind == "command" for node in document.graph.nodes.values()
+        ):
             check = (
                 selection.selection_parameter_issue
                 if report_branch(document.graph) or report_join(document.graph)
