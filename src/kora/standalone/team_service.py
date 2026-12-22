@@ -179,14 +179,16 @@ class TeamService:
                     self.profile.limits,
                 )
 
+            runner = self.evaluations
+
             async def tick() -> bool:
                 if await weekly.tick():
                     return True
-                if self.evaluations is None:
+                if runner is None or self.evaluations is not runner:
                     return False
-                return (
-                    await self.evaluations.tick()
-                    or await ExperimentRunner(EvaluationRoutes(self.evaluations)).tick()
+                return await runner.tick() or (
+                    self.evaluations is runner
+                    and await ExperimentRunner(EvaluationRoutes(runner)).tick()
                 )
 
             self.scheduler.triggers = tick
@@ -335,13 +337,15 @@ class TeamService:
             return True
 
         async def permits_recorded(connection: AsyncConnection, run_id: str) -> bool:
-            if self.evaluations is None or self.evaluations.env.team is not execution:
+            runner = self.evaluations
+            if runner is None or runner.env.team is not execution:
                 return False
-            return await self.evaluations.permits(
-                connection, run_id
-            ) or await ExperimentRunner(EvaluationRoutes(self.evaluations)).permits(
-                connection, run_id
-            )
+            allowed = await runner.permits(connection, run_id)
+            if not allowed and self.evaluations is runner:
+                allowed = await ExperimentRunner(EvaluationRoutes(runner)).permits(
+                    connection, run_id
+                )
+            return allowed and self.evaluations is runner and confirmed()
 
         pinned = supervisor.profile if type(supervisor) is RecordedTopics else ""
 
