@@ -32,6 +32,7 @@ from kora.ir.personal_dag import (
     MAX_NODES,
     RULES,
     builtin_config,
+    check_operation_types,
     projected_schema,
     target_groups,
 )
@@ -798,7 +799,7 @@ def parameter_graph(
         agents = (initial, sibling)
         if not chained:
             join = joined_report(last, reserved_names, agents)
-    elif len(function.body) >= 2:
+    elif len(function.body) == 2 or branching:
         first = feedback_report(function.body[1], reserved_names, initial)
         reports = (first,)
         if branching:
@@ -814,6 +815,8 @@ def parameter_graph(
                     function.body[3].lineno,
                 )
             branch = branch_statement(function.body[3], reports, binding, producer)
+    elif len(function.body) != 1:
+        raise SourceRefusal("Unexpected graph statement.", last.lineno)
     return ParameterGraph(
         ir_value(function.name, NODE_ID, function.lineno),
         ir_literal(graph["namespace"], NODE_ID),
@@ -1587,6 +1590,59 @@ def graph_function(
     )
 
 
+def _legacy_graph(body: list[ast.stmt], branching: bool) -> bool:
+    last = body[-1]
+    if isinstance(last, ast.Expr) and is_node_call(last.value, "human_input"):
+        return len(body) == 2
+    if branching and any(branch_calls(statement) for statement in body):
+        return True
+    if len(body) not in (2, 3):
+        return False
+    roles: list[str] = []
+    for statement in body:
+        if not isinstance(statement, ast.Assign):
+            return False
+        call = statement.value
+        if not isinstance(call, ast.Call):
+            return False
+        config = {key.arg: key.value for key in call.keywords}
+        if is_node_call(call, "command") and "cmd" in config:
+            inputs = config.get("inputs")
+            if not isinstance(inputs, ast.Dict):
+                return False
+            keys = {literal(key, inputs.lineno) for key in inputs.keys}
+            if keys == {"data", "left", "right"}:
+                roles.append("comparison")
+            elif keys in (
+                {"data", "groups"},
+                {"data", "matches"},
+                {"data", "suggestions"},
+            ):
+                roles.append("report")
+            else:
+                return False
+        elif is_node_call(call, "agent"):
+            if (
+                "trigger_rule" in config
+                or "output" not in config
+                or not declares_output(config["output"], "summary", "StructuredOutput")
+            ):
+                return False
+            match config.get("inputs"):
+                case ast.Dict(
+                    keys=[ast.Constant(value="data")],
+                    values=[ast.Constant(value="$params")],
+                ):
+                    roles.append("agent")
+                case _:
+                    return False
+        else:
+            return False
+    if branching:
+        return roles == ["agent", "report", "report"]
+    return roles in (["agent", "report"], ["agent", "agent", "comparison"])
+
+
 def graph_syntax(
     source: str,
 ) -> "GraphSyntax | ParameterGraph | CandidateGraph | DagSyntax":
@@ -1654,28 +1710,16 @@ def graph_syntax(
         and any(alias.name == "approval" for alias in item.names)
         for item in module.body
     )
-    legacy = any(
-        is_node_call(item, "human_input")
-        or (
-            is_node_call(item, "command")
-            and any(keyword.arg == "cmd" for keyword in item.keywords)
-        )
-        for item in ast.walk(function)
-        if isinstance(item, ast.expr)
-    )
-    composed = any(
-        (isinstance(item, ast.Attribute) and item.attr == "report")
-        or (
-            isinstance(item, ast.Call) and any(key.arg == "op" for key in item.keywords)
-        )
-        for item in ast.walk(function)
-    )
-    if personal and (not legacy or composed):
-        return _dag(function, decorator, reserved_names, models, extra_reserved)
     if personal:
-        return parameter_graph(
-            function, decorator, reserved_names, models, branching=branching
-        )
+        if len(function.body) > MAX_NODES:
+            raise SourceRefusal(
+                "Declare at most 32 nodes.", function.body[MAX_NODES].lineno
+            )
+        if _legacy_graph(function.body, branching):
+            return parameter_graph(
+                function, decorator, reserved_names, models, branching=branching
+            )
+        return _dag(function, decorator, reserved_names, models, extra_reserved)
     if candidate_mode:
         return candidate_graph(function, decorator, reserved_names, models)
     config = fields(decorator, {"namespace", "repo", "rev", "runtime", "vcs"}, "DSL016")
@@ -1883,16 +1927,19 @@ def _dag(
         raise SourceRefusal(
             "The parameter schema must allow an object.", graph["params"].lineno
         )
-    if len(function.body) > MAX_NODES:
-        raise SourceRefusal(
-            "Declare at most 32 nodes.", function.body[MAX_NODES].lineno
-        )
     names: dict[str, tuple[str, str | None]] = {}
     nodes: dict[str, JsonObject] = {}
     schemas = {"$params": params}
     predecessors: dict[str, dict[str, int]] = {}
     pending: dict[str, dict[str, ast.expr]] = {}
     for statement in function.body:
+        if isinstance(statement, ast.Expr) and is_node_call(
+            statement.value, "human_input"
+        ):
+            raise SourceRefusal(
+                "Use node.human_input only in the two-step Inbox graph.",
+                statement.lineno,
+            )
         if (
             isinstance(statement, ast.Expr)
             and isinstance(statement.value, ast.Call)
@@ -1990,6 +2037,7 @@ def _dag(
         if not isinstance(inputs, ast.Dict) or not inputs.keys:
             raise SourceRefusal("Declare named inputs.", inputs.lineno, "DSL003")
         refs: JsonObject = {}
+        input_schemas: dict[str, JsonObject] = {}
         for key, value in zip(inputs.keys, inputs.values, strict=True):
             if key is None:
                 raise SourceRefusal("Use literal port names.", value.lineno, "DSL003")
@@ -2000,9 +2048,10 @@ def _dag(
             producer = str(ref["from"])
             if producer != "$params":
                 predecessors[name][producer] = value.lineno
+            input_schemas[port] = schemas[producer]
             if isinstance(path := ref.get("path"), str):
                 try:
-                    projected_schema(schemas[producer], path)
+                    input_schemas[port] = projected_schema(schemas[producer], path)
                 except InvalidTransform as error:
                     raise SourceRefusal(str(error), value.lineno, "DSL003") from None
             refs[port] = ref
@@ -2010,12 +2059,17 @@ def _dag(
         if declaration["kind"] == "command" and "op" in config:
             op = literal(config["op"], inputs.lineno)
             try:
-                declaration["config"] = builtin_config(
-                    op, list(refs), literal_schema(config["spec"])
-                )
+                spec = literal_schema(config["spec"])
+                declaration["config"] = builtin_config(op, list(refs), spec)
             except InvalidTransform as error:
                 raise SourceRefusal(
                     str(error), config["spec"].lineno, "DSL003"
+                ) from None
+            try:
+                check_operation_types(op, spec, input_schemas, schemas[name])
+            except InvalidTransform as error:
+                raise SourceRefusal(
+                    str(error), config["spec"].lineno, "IR028"
                 ) from None
         if declaration["kind"] == "branch":
             routing = _branch_config(config, names, inputs.lineno)

@@ -1,4 +1,3 @@
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from hashlib import sha256
 
@@ -23,6 +22,7 @@ from kora.engine.graph_cel_facts import checked_saved_facts
 from kora.engine.graph_projection_paths import GraphProjectionReadLimits
 from kora.engine.graph_version_identity import CheckedGraphVersionIdentity
 from kora.engine.locks import COMPONENT
+from kora.engine.report_inputs import BranchValue
 from kora.ir.approval_inputs import InputFailure
 from kora.ir.cel_inventory_admission import (
     CheckedInventoryAdmission,
@@ -38,7 +38,7 @@ from kora.ir.graph_projection_paths import (
     cut_parameter_value,
     prepare_parameter_cut_paths,
 )
-from kora.ir.json import JsonObject
+from kora.ir.json import JsonObject, JsonValue
 from kora.ir.node import ErrorClass, EventReason, ExecutionFailureReason
 from kora.ir.personal_dag import target_groups
 from kora.ir.structured_output import (
@@ -64,7 +64,7 @@ FAILED: EventSpec = CATALOG.register(
 class BranchInputs:
     summary: bytes
     params: JsonObject
-    load: Callable[[str, str, str, str, int, str], Awaitable[bytes]] | None = None
+    staged: tuple[BranchValue, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,6 +100,56 @@ async def select_branch(
     return selection if isinstance(selection, BranchFailure) else selection[0]
 
 
+async def _branch_source(
+    context: ExpiryContext,
+    inputs: BranchInputs,
+    attempt_id: str,
+    producer: str,
+    kind: str,
+    output: str,
+) -> tuple[str, JsonValue]:
+    source = await published_input(
+        context.connection, context.run_id, producer, kind, output, "StructuredOutput"
+    )
+    if source is None:
+        raise ValueError("missing published input")
+    artifact = artifact_version.c
+    row = (
+        await context.connection.execute(
+            select(
+                artifact.attempt_id,
+                bounded_text(context.connection, artifact.storage_ref, 2048),
+                artifact.size,
+                bounded_text(context.connection, artifact.payload_digest, 64),
+            ).where(
+                artifact.id == source.version_id,
+                artifact.run_id == context.run_id,
+                artifact.status == "published",
+                artifact.output_name == output,
+            )
+        )
+    ).one()
+    if row.attempt_id == attempt_id:
+        data = inputs.summary
+    else:
+        staged = next(
+            (item for item in inputs.staged if item.version_id == source.version_id),
+            None,
+        )
+        if (
+            staged is None
+            or staged.attempt_id != required_text(row.attempt_id)
+            or staged.storage_ref != required_text(row.storage_ref)
+            or staged.size != row.size
+            or staged.digest != required_text(row.payload_digest)
+        ):
+            raise ValueError("missing or changed branch source")
+        data = staged.payload
+    if len(data) != row.size or sha256(data).hexdigest() != row.payload_digest:
+        raise ValueError("changed branch source")
+    return source.version_id, parse_structured_output_json(data).value
+
+
 async def choose_targets(
     context: ExpiryContext,
     document: GraphDocument,
@@ -114,56 +164,24 @@ async def choose_targets(
     branch = graph.nodes[name]
     if not isinstance(branch, BranchNode) or branch.inputs is MISSING:
         raise ValueError("missing branch")
-    artifact = artifact_version.c
     versions: dict[str, str] = {}
     resolved: JsonObject = {}
+    loaded: dict[tuple[str, str], tuple[str, JsonValue]] = {}
     missing = False
     for key, ref in branch.inputs.items():
         if ref.from_ is MISSING or ref.output is MISSING:
             raise ValueError("missing producer")
-        producer = graph.nodes[ref.from_]
-        source = await published_input(
-            context.connection,
-            context.run_id,
-            ref.from_,
-            producer.kind,
-            ref.output,
-            "StructuredOutput",
-        )
-        if source is None:
-            raise ValueError("missing published input")
-        row = (
-            await context.connection.execute(
-                select(
-                    artifact.attempt_id,
-                    bounded_text(context.connection, artifact.storage_ref, 2048),
-                    artifact.size,
-                    bounded_text(context.connection, artifact.payload_digest, 64),
-                ).where(
-                    artifact.id == source.version_id,
-                    artifact.run_id == context.run_id,
-                    artifact.status == "published",
-                    artifact.output_name == ref.output,
-                )
+        port = (ref.from_, ref.output)
+        if port not in loaded:
+            loaded[port] = await _branch_source(
+                context,
+                inputs,
+                attempt_id,
+                ref.from_,
+                graph.nodes[ref.from_].kind,
+                ref.output,
             )
-        ).one()
-        if row.attempt_id == attempt_id:
-            data = inputs.summary
-        elif inputs.load is not None:
-            data = await inputs.load(
-                context.scope.namespace_id,
-                context.run_id,
-                required_text(row.attempt_id),
-                required_text(row.storage_ref),
-                row.size,
-                required_text(row.payload_digest),
-            )
-        else:
-            raise ValueError("missing branch source")
-        if sha256(data).hexdigest() != row.payload_digest or len(data) != row.size:
-            raise ValueError("changed branch source")
-        versions[key] = source.version_id
-        value = parse_structured_output_json(data).value
+        versions[key], value = loaded[port]
         try:
             resolved[key] = (
                 project(value, ref.path) if ref.path is not MISSING else value

@@ -66,16 +66,6 @@ class AgentExecutionRefused(ValueError):
 
 
 class AgentPublisher(Protocol):
-    async def branch_value(
-        self,
-        namespace: str,
-        run_id: str,
-        attempt_id: str,
-        storage: str,
-        size: int,
-        digest: str,
-    ) -> bytes: ...
-
     async def publish(
         self,
         connection: AsyncConnection,
@@ -383,6 +373,18 @@ class AgentExecution:
         *,
         reason: ExecutionFailureReason | None = None,
     ) -> None:
+        inputs = None
+        if (
+            artifacts is not None
+            and artifacts[0].type_name == "StructuredOutput"
+            and artifacts[0].payload is not None
+        ):
+            source = artifacts[0].draft_source
+            inputs = BranchInputs(
+                artifacts[0].payload,
+                dict(claim.params),
+                source.branch_values if source is not None else (),
+            )
         async with self._transaction(claim, principal, sealed=True) as (
             authority,
             current,
@@ -430,13 +432,7 @@ class AgentExecution:
                 structured_name=artifacts[0].output_name
                 if artifacts and self.team is None
                 else None,
-                inputs=BranchInputs(
-                    artifacts[0].payload, dict(claim.params), self.records.branch_value
-                )
-                if artifacts is not None
-                and artifacts[0].type_name == "StructuredOutput"
-                and artifacts[0].payload is not None
-                else None,
+                inputs=inputs if artifacts is not None else None,
             )
             if self.team is not None and error is None:
                 writer_transaction(authority.connection).before_commit(self._confirm)

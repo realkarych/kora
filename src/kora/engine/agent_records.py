@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import cast
 
-from pydantic import ValidationError
+from pydantic import MISSING, ValidationError
 from sqlalchemy import and_, insert, select
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import SQLAlchemyError
@@ -1177,6 +1177,23 @@ class DagRecords:
     sources: dict[str, SummarySource]
     records: dict[str, SavedAgentRecords]
     sinks: tuple[str, ...]
+    legacy_parameter: str | None
+    branch_sources: frozenset[str]
+
+
+def _legacy_parameter(graph: Graph) -> str | None:
+    if len(graph.nodes) != 1:
+        return None
+    node = next(iter(graph.nodes.values()))
+    if (
+        not isinstance(node, AgentNode)
+        or "summary" not in node.outputs
+        or node.inputs is MISSING
+        or len(node.inputs) != 1
+    ):
+        return None
+    name, ref = next(iter(node.inputs.items()))
+    return name if ref.from_ == "$params" and ref.path is MISSING else None
 
 
 async def _dag_plan(
@@ -1459,4 +1476,17 @@ async def _dag_records(
         ).all()
         if len(rows) != len(edges) or set(rows) != edges:
             raise AgentRecordsRefused()
-    return DagRecords(sources, records, tuple(sorted(records.keys() - consumed)))
+    branch_sources = frozenset(
+        entry.producer
+        for item in plan.nodes
+        if item.kind == "branch" and status[item.path] == "pending"
+        for entry in item.inputs
+        if entry.producer in records
+    )
+    return DagRecords(
+        sources,
+        records,
+        tuple(sorted(records.keys() - consumed)),
+        _legacy_parameter(plan.graph),
+        branch_sources,
+    )

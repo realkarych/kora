@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 
 from kora.engine.attempt_inputs import BoundAttemptInput
@@ -6,6 +6,16 @@ from kora.ir.json import JsonObject, JsonValue
 from kora.ir.transforms import InvalidTransform, project
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.protocols.first_agent import SummaryReference
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class BranchValue:
+    version_id: str
+    attempt_id: str
+    storage_ref: str
+    size: int
+    digest: str
+    payload: bytes
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -17,6 +27,7 @@ class SummarySource:
     params: JsonObject
     bound: JsonObject | None = None
     config: JsonObject | None = None
+    branch_values: tuple[BranchValue, ...] = field(default=(), compare=False)
 
     def resolve(self, summaries: dict[str, JsonObject]) -> JsonObject:
         if self.bound is None:

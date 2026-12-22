@@ -9,6 +9,7 @@ from textwrap import dedent
 import pytest
 import pytest_asyncio
 from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.exchange import COMPONENT
 from kora.api.graph_deployment_worker import DeploymentPreparer
@@ -16,23 +17,38 @@ from kora.client import KoraClient
 from kora.conformance.capture import MAX_CAPTURE_BYTES, Capture, captured
 from kora.db.connection import Database
 from kora.db.tables import node_instance, run
+from kora.db.transactions import writer_transaction
 from kora.dsl import CompiledGraph, CompileFindings, compile_graph
+from kora.engine.agent_records import AgentArtifact
+from kora.engine.report_inputs import SummarySource
 from kora.ir.agent_secrets import UNENFORCED
 from kora.ir.deployment_checks import DeploymentSelection, check_deployment_document
 from kora.ir.document import GraphDocument
 from kora.ir.json import JsonObject, JsonValue
+from kora.ir.personal_dag import builtin_config
+from kora.ir.vcs_ref_json import canonical_bytes
+from kora.models.first_agent import (
+    NamedInputs,
+    PersonalDraft,
+)
 from kora.models.graphs import DeployRequest, OpaqueObject
 from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.worker_claims import WorkerClaim
 from kora.observability import Level, LoggingSettings
+from kora.protocols.common import ProtocolContext
 from kora.protocols.time import SystemClock
+from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.standalone._startup import prepare_database, prepare_directory
+from kora.standalone.agent_artifacts import AgentArtifacts
+from kora.standalone.agent_records import AgentRecords
 from kora.standalone.personal_service import PersonalService
+from kora.standalone.report_result import ReportRequest
 from tests.api.deployment_cases import DEFAULT_POLICY, preparer
 from tests.api.personal_mcp import running_worker
 from tests.api.support import lifespan, storage_dir
 from tests.api.test_compare_matches import no_result
 from tests.api.test_report_scenario import recorded_service
+from tests.engine.graph_output_cases import child
 
 __all__ = ["preparer", "storage_dir"]
 
@@ -196,7 +212,12 @@ async def scenario(
 
 @asynccontextmanager
 async def running_scenario(
-    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+    *,
+    records: type[AgentRecords] = AgentRecords,
+    storage: type[AgentArtifacts] = AgentArtifacts,
 ) -> AsyncGenerator[Scenario, None]:
     clock = SystemClock()
     settings, exists = prepare_directory(storage_dir)
@@ -214,6 +235,9 @@ async def running_scenario(
 
     service = recorded_service(
         storage_dir, database, clock, api_capture, reply, [], delivered
+    )
+    service.records = records(
+        database, storage(service.root / "artifacts"), clock, service.identifiers
     )
     app = service.application(preparer)
     try:
@@ -294,6 +318,14 @@ async def test_g36_chain_binds_every_revision(scenario: Scenario) -> None:
     summaries = {
         item.node_path: item.id for item in versions if item.output_name == "summary"
     }
+    lineage = {
+        name: (
+            await scenario.client.get_artifact_lineage(
+                "default", summaries[name], direction="upstream"
+            )
+        ).response.items
+        for name in tuple(answers)[1:]
+    }
 
     assert result == facts
     assert len(versions) == 10
@@ -302,11 +334,7 @@ async def test_g36_chain_binds_every_revision(scenario: Scenario) -> None:
         assert scenario.prompts[name]["notes"] == facts
         if previous:
             assert scenario.prompts[name][previous] == answers[previous]
-            edges = (
-                await scenario.client.get_artifact_lineage(
-                    "default", summaries[name], direction="upstream"
-                )
-            ).response.items
+            edges = lineage[name]
             assert [
                 (edge.input_name, edge.consumed_artifact_version_id) for edge in edges
             ] == [(previous, summaries[previous])]
@@ -1213,3 +1241,418 @@ async def test_group_targets_and_transitive_skip_preserve_completed_sinks(
     assert output == {"text": "linked"}
     assert scenario.states["audit"] == scenario.states["witness"] == "succeeded"
     assert scenario.states["review"] == scenario.states["confirm"] == "skipped"
+
+
+@pytest.mark.asyncio
+async def test_nested_optional_join_skips_only_the_inactive_subtree(
+    scenario: Scenario,
+) -> None:
+    body = """
+    seed = node.transform(
+        "seed", op="project", inputs={"p":"$params"},
+        spec={"ids":"p.ids"}, output_schema=Ids,
+    )
+    branch(
+        "outer", inputs={"s":seed.output}, when="size(inputs.s.ids) == 0",
+        then=x, otherwise=inner,
+    )
+    inner = branch(
+        "inner", inputs={"s":seed.output}, when="size(inputs.s.ids) == 1",
+        then=y, otherwise=z,
+    )
+    x = node.transform(
+        "x", op="project", inputs={"s":seed.output},
+        spec={"text":{"literal":"x"}}, output_schema=Note,
+    )
+    y = node.transform(
+        "y", op="project", inputs={"s":seed.output},
+        spec={"text":{"literal":"y"}}, output_schema=Note,
+    )
+    z = node.transform(
+        "z", op="project", inputs={"s":seed.output},
+        spec={"text":{"literal":"z"}}, output_schema=Note,
+    )
+    yz = node.transform(
+        "yz", op="project", inputs={"y":optional(y.output),"z":optional(z.output)},
+        spec={"text":{"coalesce":["y.text","z.text"]}},
+        trigger_rule="one_success", output_schema=Note,
+    )
+    final = node.transform(
+        "final", op="project", inputs={"x":optional(x.output),"yz":optional(yz.output)},
+        spec={"text":{"coalesce":["x.text","yz.text"]}},
+        trigger_rule="one_success", output_schema=Note,
+    )
+    """
+
+    first = await scenario.execute(body, {"ids": []}, {})
+    skipped = scenario.states
+    second = await scenario.execute(body, {"ids": ["a"]}, {})
+    third = await scenario.execute(body, {"ids": ["a", "b"]}, {})
+
+    assert [first, second, third] == [{"text": name} for name in "xyz"]
+    assert all(skipped[name] == "skipped" for name in ("inner", "y", "z", "yz"))
+    assert scenario.states["yz"] == scenario.states["final"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_branch_aliases_share_one_verified_read_before_writer(
+    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
+) -> None:
+    aliases = ", ".join(
+        f'"{port}{index}": {port}.output'
+        for port in ("first", "second")
+        for index in range(16)
+    )
+    body = """
+    first = node.transform(
+        "first", op="project", inputs={"p":"$params"},
+        spec={"text":"p.text"}, output_schema=Note,
+    )
+    second = node.transform(
+        "second", op="project", inputs={"f":first.output},
+        spec={"text":"f.text"}, output_schema=Note,
+    )
+    branch(
+        "test", inputs={ALIASES}, when="inputs.first0.text == inputs.second15.text",
+        then=link, otherwise=review,
+    )
+    link = node.transform(
+        "link", op="project", inputs={"s":second.output},
+        spec={"text":{"literal":"ok"}}, output_schema=Note,
+    )
+    review = node.transform(
+        "review", op="project", inputs={"s":second.output},
+        spec={"text":{"literal":"review"}}, output_schema=Note,
+    )
+    """.replace("ALIASES", aliases)
+    reads: list[str] = []
+    observed: list[tuple[int, int]] = []
+
+    class MeasuredStorage(AgentArtifacts):
+        async def read(
+            self,
+            ctx: ProtocolContext,
+            *,
+            storage_ref: str,
+            size: int,
+            payload_digest: str,
+            type_name: str,
+        ) -> JsonObject:
+            if type_name == "StructuredOutput":
+                reads.append(storage_ref)
+            return await super().read(
+                ctx,
+                storage_ref=storage_ref,
+                size=size,
+                payload_digest=payload_digest,
+                type_name=type_name,
+            )
+
+    class MeasuredRecords(AgentRecords):
+        async def prepare_report(self, claim: WorkerClaim) -> ReportRequest:
+            reads.clear()
+            return await super().prepare_report(claim)
+
+        async def publish(
+            self,
+            connection: AsyncConnection,
+            claim: WorkerClaim,
+            artifacts: tuple[AgentArtifact, AgentArtifact],
+            *,
+            source_binding_digest: str,
+        ) -> None:
+            if claim.node_path == "second":
+                before = len(reads)
+                writer_transaction(connection).before_commit(
+                    lambda: observed.append((before, len(reads) - before))
+                )
+            await super().publish(
+                connection,
+                claim,
+                artifacts,
+                source_binding_digest=source_binding_digest,
+            )
+
+    async with running_scenario(
+        storage_dir,
+        api_capture,
+        preparer,
+        records=MeasuredRecords,
+        storage=MeasuredStorage,
+    ) as scenario:
+        output = await scenario.execute(body, {"text": "value"}, {})
+
+    assert output == {"text": "ok"}
+    assert observed == [(1, 0)]
+
+
+@pytest.mark.asyncio
+async def test_reopen_legacy_single_parameter_requests(
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    class LegacyInputs(NamedInputs):
+        def rendered(self, prompt: str) -> str:
+            return (
+                prompt
+                + "\n\nInput data (JSON)\n"
+                + canonical_bytes(self.params).decode()
+            )
+
+    class LegacyRecords(AgentRecords):
+        async def prepare_draft(
+            self, claim: WorkerClaim, descriptor: ClaimRequestDescriptor | None = None
+        ) -> tuple[PersonalDraft | NamedInputs | None, SummarySource | None]:
+            inputs, source = await super().prepare_draft(claim, descriptor)
+            assert isinstance(inputs, NamedInputs)
+            ((name, binding),) = inputs.bindings.items()
+            assert isinstance(binding, dict)
+            return LegacyInputs(
+                inputs.run_id,
+                inputs.graph_version_id,
+                inputs.node_path,
+                inputs.params,
+                inputs.bindings,
+                [{"name": name, **binding}],
+                inputs.values,
+            ), source
+
+    params: JsonObject = {"text": "ticket"}
+    answer: JsonObject = {"text": "accepted"}
+    requests: list[str] = []
+    async with running_scenario(
+        storage_dir, api_capture, preparer, records=LegacyRecords
+    ) as active:
+        active.answers["triage"] = answer
+        for name, trigger in (("tickets", ""), ("data", 'trigger_rule="all_success",')):
+            active.path.write_text(
+                HEADER
+                + '    triage = node.agent("triage", harness="codex", prompt="triage", '
+                + f'inputs={{"{name}":"$params"}}, {trigger} output_schema=Note)\n'
+            )
+            compiled = compile_graph(active.path)
+            assert isinstance(compiled, CompiledGraph)
+            deploy = DeployRequest(
+                graph="workflow", ir=OpaqueObject(compiled.document), resources=()
+            )
+            version = (await active.client.deploy("default", deploy)).response
+            trigger_request = TriggerRequest(
+                params=OpaqueObject(params), graph_version=version.graph_version_id
+            )
+            accepted = (
+                await active.client.trigger(
+                    "default", "workflow", trigger_request, f"legacy-{name}"
+                )
+            ).response
+            assert isinstance(accepted, AcceptedRun)
+            async with asyncio.timeout(90):
+                await active.delivered.get()
+            requests.append(accepted.run_id)
+            assert active.prompts["triage"] == params
+    clock = SystemClock()
+    settings, exists = prepare_directory(storage_dir)
+    await prepare_database(settings, exists, clock)
+    database = Database(settings, observe_sqlite_serving=True)
+    service = PersonalService(
+        database, storage_dir / "unused", clock, api_capture.diagnostics
+    )
+    app = service.application(preparer)
+
+    try:
+        async with (
+            lifespan(app),
+            KoraClient("http://127.0.0.1", active.credential, asgi_app=app) as client,
+        ):
+            await service.recover()
+            results = [
+                (await client.get_run_result("default", run_id)).response.output
+                for run_id in requests
+            ]
+            async with database.transaction() as writer:
+                await writer.execute(
+                    update(node_instance)
+                    .where(node_instance.c.run_id == requests[0][4:])
+                    .values(consumed_versions={"tickets": "unexpected"})
+                )
+
+            assert results == [answer, answer]
+            await no_result(client, requests[0], 503)
+    finally:
+        await database.close_sqlite_serving()
+
+
+def test_feedback_report_does_not_hide_trailing_statements(tmp_path: Path) -> None:
+    path = tmp_path / "graph.py"
+    source = (
+        Path(__file__).resolve().parents[2] / "examples/weekly-report/graph.py"
+    ).read_text()
+    agent = (
+        '    extra = node.agent("extra", harness="codex", prompt="extra", '
+        'inputs={"invalid":absent.summary}, output_schema={"type":"object"})\n'
+    )
+    review = '    node.human_input("review", result=classify, question="Review?")\n'
+    first = agent.replace("absent.summary", "classify.summary")
+    second = agent.replace("extra", "verify").replace("absent.summary", "extra.summary")
+    path.write_text(source + first + second)
+
+    complete = compile_graph(path)
+
+    assert isinstance(complete, CompiledGraph)
+    assert child(complete.document, "graph", "nodes").keys() == {
+        "triage",
+        "rank",
+        "extra",
+        "verify",
+    }
+
+    for suffix, expected, offset in (
+        (review + agent, "two-step Inbox", 1),
+        (agent, "Unknown producer", 1),
+        ('    n = node.agent("n")\n' * 31, "at most 32", 31),
+    ):
+        path.write_text(source + suffix)
+
+        compiled = compile_graph(path)
+
+        assert isinstance(compiled, CompileFindings)
+        finding = compiled.diagnostics.errors[0]
+        assert expected in finding.message
+        assert finding.location is not None
+        assert finding.location.line == len(source.splitlines()) + offset
+
+
+@pytest.mark.asyncio
+async def test_feedback_accepts_a_chain_with_a_terminal_report(
+    scenario: Scenario,
+) -> None:
+    body = """
+    first = node.agent(
+        "first", harness="codex", prompt="first",
+        inputs={"query":"$params"}, output_schema=Ids,
+    )
+    check = node.agent(
+        "check", harness="codex", prompt="check",
+        inputs={"draft":first.summary}, output_schema=Ids,
+    )
+    link = node.command(
+        "link", cmd=["python","-m","kora.standalone.feedback_report"],
+        inputs={"data":"$params","matches":check.summary},
+        output={"report": StructuredOutput}, output_file="report.json",
+    )
+    """
+    params: JsonObject = {"items": [{"id": "B"}, {"id": "A"}], "request": "find"}
+    matches: JsonObject = {"ids": ["A"]}
+
+    result = await scenario.execute(body, params, {"first": matches, "check": matches})
+
+    assert result == {"selected": ["A"]}
+    assert scenario.prompts["check"] == {"draft": matches}
+
+
+def test_rejects_impossible_branch_dependencies_and_empty_routes(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "graph.py"
+    start = """
+    seed = node.transform("seed", op="project", inputs={"p":"$params"},
+        spec={"text":"p.text"}, output_schema=Note)
+    branch("outer", inputs={"s":seed.output}, when="inputs.s.text == 'link'",
+        then=link, otherwise=review)
+    review = node.transform("review", op="project", inputs={"r":seed.output},
+        spec={"text":"r.text"}, output_schema=Note)
+    link = node.transform("link", op="project", inputs={"x":review.output},
+        spec={"text":"x.text"}, output_schema=Note)
+    """
+    other = """
+    branch("inner", inputs={"s":seed.output}, when="inputs.s.text == 'publish'",
+        then=publish, otherwise=wait)
+    publish = node.transform("publish", op="project", inputs={"s":seed.output},
+        spec={"text":"s.text"}, output_schema=Note)
+    wait = node.transform("wait", op="project", inputs={"s":review.output},
+        spec={"text":"s.text"}, output_schema=Note)
+    """
+    empty = start.replace("review.output", "publish.output") + other
+    for body, expected in ((start, "Mandatory inputs"), (empty, "completed data sink")):
+        path.write_text(HEADER + body)
+
+        compiled = compile_graph(path)
+
+        assert isinstance(compiled, CompileFindings)
+        finding = compiled.diagnostics.errors[0]
+        assert finding.code == "IR028"
+        assert expected in finding.message
+
+
+def test_operation_type_checks_apply_to_source_and_direct_ir(tmp_path: Path) -> None:
+    path = tmp_path / "graph.py"
+    prefix = (
+        HEADER
+        + """
+    rows = node.agent("rows", harness="codex", prompt="rows",
+        inputs={"x":"$params"}, output_schema=Batch)
+    score = node.agent("score", harness="codex", prompt="score",
+        inputs={"x":"$params"}, output_schema=Score)
+    """
+    )
+    array = 'select(rows.summary, "items")'
+    rows = '{"a":' + array + ', "b":' + array + "}"
+    scores = '{"a":score.summary,"b":score.summary}'
+    cases: list[tuple[str, str, str, JsonObject, JsonObject]] = [
+        (
+            "project",
+            rows,
+            "Note",
+            {"text": {"literal": "valid"}},
+            {"text": {"literal": 33}},
+        ),
+        (
+            "project",
+            rows,
+            "Score",
+            {"score": {"literal": 1}},
+            {"score": {"literal": True}},
+        ),
+        ("merge", rows, "Batch", {"mode": "concat"}, {"field": "unknown"}),
+        ("merge", rows, "Batch", {"mode": "union"}, {"dedup_by": "typo_id"}),
+        ("merge", rows, "Batch", {"mode": "union", "coverage": "b"}, {"id": "missing"}),
+        ("compare", rows, "Comparison", {"mode": "sets"}, {"id": "absent"}),
+        ("compare", scores, "Winner", {"mode": "winner"}, {"score": "typo"}),
+    ]
+    for key in ("group_count", "distinct_count"):
+        cases.append(
+            ("merge", rows, '{"type":"object"}', {"mode": "concat"}, {key: "missing"})
+        )
+    for op, bindings, output, valid, changes in cases:
+        declaration = (
+            prefix.rstrip()
+            + "\n"
+            + (
+                f'    result = node.transform("result", op="{op}", inputs={bindings},\n'
+                f"        output_schema={output},\n"
+            )
+        )
+        path.write_text(declaration + f"        spec={valid!r})\n")
+        baseline = compile_graph(path)
+        assert isinstance(baseline, CompiledGraph), baseline
+        invalid = valid | changes
+        path.write_text(declaration + f"        spec={invalid!r})\n")
+        raw = baseline.document
+        child(raw, "graph", "nodes", "result")["config"] = builtin_config(
+            op, ["a", "b"], invalid
+        )
+        document = GraphDocument.model_validate(raw)
+        personal = DeploymentSelection("codex", UNENFORCED, personal=True)
+
+        compiled = compile_graph(path)
+        checked = check_deployment_document(document, personal, DEFAULT_POLICY)
+
+        assert isinstance(compiled, CompileFindings)
+        finding = compiled.diagnostics.errors[0]
+        assert finding.code == "IR028"
+        assert finding.location is not None
+        assert finding.location.line == len(declaration.splitlines()) + 1
+        assert not checked.deployable
+        assert any(
+            error.message == finding.message for error in checked.diagnostics.errors
+        )

@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 
 from pydantic import ValidationError
@@ -26,7 +26,7 @@ from kora.engine.agent_records import (
 )
 from kora.engine.approval_cost_totals import weakest
 from kora.engine.attempt_inputs import AttemptInputsRejected
-from kora.engine.report_inputs import SummarySource
+from kora.engine.report_inputs import BranchValue, SummarySource
 from kora.engine.run_input_values import RunInputValueRejected
 from kora.ir.agent_chain import AgentChain
 from kora.ir.command_result import CommandResultValidationError
@@ -58,6 +58,33 @@ from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.standalone.agent_artifacts import AgentArtifactError, AgentArtifacts
 from kora.standalone.feedback_report import FeedbackInvalid
 from kora.standalone.report_result import ReportRequest, command_receipt
+
+
+def _sealed_inputs(
+    original: JsonObject, prompt: str, inputs: NamedInputs, parameter: str | None
+) -> bool:
+    bindings = original.get("input_bindings")
+    if same_descriptor(bindings, inputs.descriptors):
+        expected = inputs.rendered(prompt)
+    else:
+        binding: JsonObject = {
+            "source": "run_parameter",
+            "run_id": inputs.run_id,
+            "path": [],
+        }
+        if (
+            parameter is None
+            or not same_descriptor(inputs.bindings, {parameter: binding})
+            or not same_descriptor(bindings, [{"name": parameter, **binding}])
+        ):
+            return False
+        expected = (
+            prompt + "\n\nInput data (JSON)\n" + canonical_bytes(inputs.params).decode()
+        )
+    return same_descriptor(
+        original.get("rendered"),
+        {"prompt": expected, "system_prompt_append": None, "workspace_revision": None},
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,29 +149,6 @@ class AgentRecords:
             request_digest=None,
             deadline=None,
         )
-
-    async def branch_value(
-        self,
-        namespace: str,
-        run_id: str,
-        attempt_id: str,
-        storage: str,
-        size: int,
-        digest: str,
-    ) -> bytes:
-        try:
-            context = self._protocol(namespace, run_id, attempt_id)
-            return canonical_bytes(
-                await self.storage.read(
-                    context,
-                    storage_ref=storage,
-                    size=size,
-                    payload_digest=digest,
-                    type_name="StructuredOutput",
-                )
-            )
-        except _READ_FAILURES:
-            raise_safe(RunResultUnavailable())
 
     async def _load(self, namespace_id: str, item: AgentArtifact) -> JsonObject:
         return await self.storage.read(
@@ -283,7 +287,6 @@ class AgentRecords:
             if saved.target["kind"] == "agent":
                 prompt = required_text(config.get("prompt"))
                 graph = original.get("graph")
-                rendered = original.get("rendered")
                 inputs = self._named(source, results)
                 if (
                     original.get("run_id") != summary.run_id
@@ -294,10 +297,10 @@ class AgentRecords:
                     or graph.get("contract_digest")
                     != saved.target["execution_contract_digest"]
                     or not same_descriptor(original.get("config"), config)
-                    or original.get("input_bindings") != inputs.descriptors
                     or original.get("render_profile") != "kora.literal-json.v1"
-                    or not isinstance(rendered, dict)
-                    or rendered.get("prompt") != inputs.rendered(prompt)
+                    or not _sealed_inputs(
+                        original, prompt, inputs, snapshot.legacy_parameter
+                    )
                 ):
                     raise RunResultUnavailable()
                 usage.extend(saved.usage(evidence))
@@ -344,7 +347,20 @@ class AgentRecords:
         ):
             raise RunResultUnavailable()
         outputs, _ = await self._verified_outputs(claim.namespace_id, snapshot)
-        return source, outputs
+        staged: list[BranchValue] = []
+        for name in sorted(snapshot.branch_sources):
+            artifact = snapshot.records[name].artifacts[0]
+            staged.append(
+                BranchValue(
+                    required_text(artifact.version_id),
+                    artifact.attempt_id,
+                    artifact.storage_ref,
+                    artifact.size,
+                    artifact.payload_digest,
+                    canonical_bytes(outputs[name]),
+                )
+            )
+        return replace(source, branch_values=tuple(staged)), outputs
 
     async def prepare_draft(
         self, claim: WorkerClaim, descriptor: ClaimRequestDescriptor | None = None

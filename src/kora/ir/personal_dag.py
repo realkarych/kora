@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from graphlib import TopologicalSorter
 
 from pydantic import MISSING
 
@@ -8,10 +9,13 @@ from kora.ir.feedback import (
     FEEDBACK_COMMAND,
     REPORT_FILE,
     ReportTarget,
+    report_branch,
+    report_join,
     valid_comparison_schema,
+    valid_feedback_node,
     valid_feedback_topics,
 )
-from kora.ir.json import JsonObject
+from kora.ir.json import JsonObject, JsonValue
 from kora.ir.link_cycles import cyclic_vertices
 from kora.ir.topology import AgentNode, BranchNode, CommandNode, Graph, Node
 from kora.ir.transforms import (
@@ -61,23 +65,31 @@ def builtin_operation(config: JsonObject) -> tuple[str, list[str], JsonObject]:
 
 def general_graph(graph: Graph) -> bool:
     nodes = tuple(graph.nodes.values())
+    commands = [node for node in nodes if isinstance(node, CommandNode)]
+    if any(node.config.cmd[0] == BUILTIN for node in commands):
+        return True
     if any(
-        (isinstance(node, CommandNode) and node.config.cmd[0] == BUILTIN)
-        or (
-            isinstance(node, AgentNode | BranchNode)
-            and node.inputs is not MISSING
+        not isinstance(node, AgentNode | BranchNode | CommandNode) for node in nodes
+    ):
+        return False
+    if commands:
+        if any(node.config.cmd != FEEDBACK_COMMAND for node in commands):
+            return False
+        if report_join(graph) is not None or report_branch(graph) is not None:
+            return False
+        return not (
+            len(nodes) == 2
             and any(
-                ref.output == "report"
-                and ref.from_ is not MISSING
-                and isinstance(graph.nodes.get(ref.from_), CommandNode)
-                for ref in node.inputs.values()
+                isinstance(agent, AgentNode)
+                and agent.trigger_rule in (MISSING, "all_success")
+                and agent.inputs is not MISSING
+                and set(agent.inputs) == {"data"}
+                and agent.inputs["data"].from_ == "$params"
+                and agent.inputs["data"].path is MISSING
+                and valid_feedback_node(commands[0], name)
+                for name, agent in graph.nodes.items()
             )
         )
-        for node in nodes
-    ):
-        return True
-    if any(not isinstance(node, AgentNode | BranchNode) for node in nodes):
-        return False
     if len(nodes) > 1:
         return True
     node = next(iter(graph.nodes.values()))
@@ -147,48 +159,96 @@ def input_schema(graph: Graph, ref: InputRef) -> JsonObject:
     return schema if ref.path is MISSING else projected_schema(schema, ref.path)
 
 
-def _check_operation(
-    node: CommandNode, schemas: dict[str, JsonObject], schema: JsonObject
+def _field(schema: JsonObject, name: str) -> JsonObject:
+    fields = schema.get("properties")
+    if isinstance(fields, dict) and isinstance(child := fields.get(name), dict):
+        return child
+    additional = schema.get("additionalProperties")
+    if additional is False:
+        raise InvalidTransform("Unknown field in the output schema.")
+    return additional if isinstance(additional, dict) else {}
+
+
+def _check_type(schema: JsonObject, actual: JsonValue) -> None:
+    expected = schema.get("type")
+    if not isinstance(actual, str) or not isinstance(expected, str | list):
+        return
+    allowed = expected if isinstance(expected, list) else [expected]
+    if actual not in allowed and not (actual == "integer" and "number" in allowed):
+        raise InvalidTransform("Projected field type does not match the output schema.")
+
+
+def _check_literal(schema: JsonObject, value: JsonValue) -> None:
+    if isinstance(value, dict):
+        _check_type(schema, "object")
+        for name, child in value.items():
+            _check_literal(_field(schema, name), child)
+    elif isinstance(value, list):
+        _check_type(schema, "array")
+        if isinstance(items := schema.get("items"), dict):
+            for item in value:
+                _check_literal(items, item)
+    elif value is None:
+        _check_type(schema, "null")
+    elif isinstance(value, str):
+        _check_type(schema, "string")
+    elif isinstance(value, bool):
+        _check_type(schema, "boolean")
+    else:
+        _check_type(
+            schema,
+            "integer" if isinstance(value, int) or value.is_integer() else "number",
+        )
+
+
+def _check_row(row: JsonObject, key: JsonValue) -> None:
+    if row.get("type") == "string":
+        return
+    field = projected_schema(row, path_text(key))
+    if field.get("type") not in (None, "string"):
+        raise InvalidTransform("Expected a string identifier or grouping key.")
+
+
+def check_operation_types(
+    op: str, spec: JsonObject, schemas: dict[str, JsonObject], schema: JsonObject
 ) -> None:
-    op, ports, spec = builtin_operation(
-        node.config.model_dump(mode="json", by_alias=True)
-    )
-    if set(ports) != schemas.keys():
-        raise InvalidTransform("The ordered ports must match the declared inputs.")
     if op == "project":
         for field, expression in spec.items():
+            target = _field(schema, field)
+            if isinstance(expression, dict) and "literal" in expression:
+                _check_literal(target, expression["literal"])
             for path in references(expression):
                 port, _, suffix = path.partition(".")
                 value = (
                     projected_schema(schemas[port], suffix) if suffix else schemas[port]
                 )
-                fields = schema.get("properties")
-                target = fields.get(field) if isinstance(fields, dict) else None
-                if isinstance(target, dict):
-                    expected, actual = target.get("type"), value.get("type")
-                    if (
-                        isinstance(expected, str)
-                        and isinstance(actual, str)
-                        and (
-                            expected != actual
-                            and (expected, actual) != ("number", "integer")
-                        )
-                    ):
-                        raise InvalidTransform(
-                            "Projected field type does not match the output schema."
-                        )
-    elif node.inputs is not MISSING and any(
-        ref.optional is True for ref in node.inputs.values()
-    ):
-        raise InvalidTransform("Merge and compare require every input.")
-    elif spec.get("mode") == "winner":
+                _check_type(target, value.get("type"))
+        return
+    if spec.get("mode") == "winner":
         for value in schemas.values():
-            if value.get("type") == "object":
+            if value.get("type") == "object" or "properties" in value:
                 value = projected_schema(value, path_text(spec.get("score", "score")))
             if value.get("type") not in (None, "integer", "number"):
                 raise InvalidTransform("Expected a numeric candidate score.")
-    elif any(value.get("type") not in (None, "array") for value in schemas.values()):
-        raise InvalidTransform("Expected array inputs. Select the list field.")
+        return
+    for port, value in schemas.items():
+        if value.get("type") not in (None, "array"):
+            raise InvalidTransform("Expected array inputs. Select the list field.")
+        prefix = value.get("prefixItems")
+        for row in [value.get("items"), *(prefix if isinstance(prefix, list) else [])]:
+            if not isinstance(row, dict):
+                continue
+            if op == "compare" or "coverage" in spec:
+                _check_row(row, spec.get("id", "id"))
+            if port != spec.get("coverage"):
+                for key in ("dedup_by", "group_count", "distinct_count"):
+                    if key in spec:
+                        _check_row(row, spec[key])
+    if op == "merge":
+        _check_type(_field(schema, path_text(spec.get("field", "items"))), "array")
+        for key, kind in (("group_count", "object"), ("distinct_count", "integer")):
+            if key in spec:
+                _check_type(_field(schema, key), kind)
 
 
 def target_groups(node: BranchNode) -> tuple[tuple[str, ...], ...]:
@@ -292,7 +352,16 @@ def _validate_node(
             raise InvalidTransform(
                 "Declare one structured output with an object schema within 64 KiB."
             )
-        _check_operation(node, schemas, structured[0].schema_)
+        op, ports, spec = builtin_operation(
+            node.config.model_dump(mode="json", by_alias=True)
+        )
+        if set(ports) != schemas.keys():
+            raise InvalidTransform("The ordered ports must match the declared inputs.")
+        if op != "project" and any(
+            ref.optional is True for ref in node.inputs.values()
+        ):
+            raise InvalidTransform("Merge and compare require every input.")
+        check_operation_types(op, spec, schemas, structured[0].schema_)
 
 
 @dataclass(frozen=True, slots=True)
@@ -330,31 +399,83 @@ def dag_issue(graph: Graph) -> DagIssue | None:
                 )
         if cycle := cyclic_vertices(edges):
             return DagIssue(min(cycle), "Remove the cyclic dependency.")
-        alternatives = set(controlled)
-        descendants: dict[str, set[str]] = {}
-        for consumer, node in graph.nodes.items():
-            if node.inputs is not MISSING:
-                for ref in node.inputs.values():
-                    if ref.optional is not True and ref.from_ is not MISSING:
-                        descendants.setdefault(ref.from_, set()).add(consumer)
-        pending = list(alternatives)
-        while pending:
-            path = pending.pop()
-            for child in descendants.get(path, ()):
-                if child not in alternatives:
-                    alternatives.add(child)
-                    pending.append(child)
-        for name in sorted(graph.nodes):
-            inputs = graph.nodes[name].inputs
-            if inputs is not MISSING and any(
-                ref.optional is True and ref.from_ not in alternatives
-                for ref in inputs.values()
-            ):
-                return DagIssue(
-                    name, "Use optional only for branch alternatives at a join."
-                )
+        return _route_issue(graph, edges, controlled)
     except InvalidTransform as error:
         return DagIssue(name, str(error))
+
+
+def _route_issue(
+    graph: Graph, edges: dict[str, set[str]], controlled: dict[str, str]
+) -> DagIssue | None:
+    routes: list[tuple[set[str], set[str]]] = [(set(), set())]
+    data_nodes: set[str] = set()
+    ancestors: dict[str, set[str]] = {}
+    order = TopologicalSorter({key: sorted(value) for key, value in edges.items()})
+    for name in order.static_order():
+        ancestors[name] = edges[name].union(
+            *(ancestors[source] for source in edges[name])
+        )
+        node = graph.nodes[name]
+        if node.inputs is MISSING:
+            raise InvalidTransform("Declare named inputs.")
+        required = {
+            ref.from_
+            for ref in node.inputs.values()
+            if ref.from_ is not MISSING
+            and ref.from_ != "$params"
+            and ref.optional is not True
+        }
+        if (
+            isinstance(node, CommandNode)
+            and node.config.cmd == FEEDBACK_COMMAND
+            and "left" in node.inputs
+            and any(required & ancestors[producer] for producer in required)
+        ):
+            return DagIssue(name, "Compare two independent agent summaries.")
+        choices = target_groups(node) if isinstance(node, BranchNode) else ()
+        if not choices:
+            data_nodes.add(name)
+        reachable = False
+        expanded: list[tuple[set[str], set[str]]] = []
+        for completed, selected in routes:
+            if (
+                (name in controlled and name not in selected)
+                or not required <= completed
+                or (edges[name] and edges[name].isdisjoint(completed))
+            ):
+                expanded.append((completed, selected))
+                continue
+            reachable = True
+            completed.add(name)
+            if choices:
+                expanded.extend(
+                    (completed.copy(), selected.union(group)) for group in choices
+                )
+            else:
+                expanded.append((completed, selected))
+        if not reachable:
+            return DagIssue(
+                name, "Mandatory inputs cannot succeed together on any branch route."
+            )
+        routes = expanded
+    guaranteed = set(graph.nodes)
+    for completed, _ in routes:
+        guaranteed.intersection_update(completed)
+        sinks = completed & data_nodes
+        for name in completed:
+            sinks.difference_update(edges[name])
+        if not sinks:
+            return DagIssue(
+                min(completed), "Every branch route needs a completed data sink."
+            )
+    for name in sorted(graph.nodes):
+        inputs = graph.nodes[name].inputs
+        if inputs is not MISSING and any(
+            ref.optional is True and ref.from_ in guaranteed for ref in inputs.values()
+        ):
+            return DagIssue(
+                name, "Use optional only for branch alternatives at a join."
+            )
     return None
 
 
