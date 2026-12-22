@@ -133,6 +133,13 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
             b"feedback before retrying.\n",
         ),
         (
+            [*SET_DEFAULT, "--namespace", "team"],
+            ApiErrorCode.CONFLICT,
+            b"HTTP/1.1 409 Conflict",
+            b"Check the current default with kora launchable-graphs "
+            b"feedback --namespace team before retrying.\n",
+        ),
+        (
             ["cancel", RUN, "--preview"],
             ApiErrorCode.APPROVAL_STALE,
             b"HTTP/1.1 409 Conflict",
@@ -289,7 +296,7 @@ async def test_human_parameter_error_escapes_untrusted_text() -> None:
     assert rb"expected: array\u001b[31m\u202e" in human.stderr
     assert b"payload marker" not in human.stderr
     assert (
-        "all required inputs with kora launchable-graphs report "
+        "the parameter schema with kora launchable-graphs report "
         f"--namespace team --graph-version {version}"
     ) in human.stderr.decode()
     assert b"same --idempotency-key" in human.stderr
@@ -780,6 +787,9 @@ def test_invalid_list_options_are_reported_before_client_setup(
 ) -> None:
     instant = "2026-11-05T00:00:00Z"
     invalid_ids = [
+        (["events", "run_01ABC"], "run_id"),
+        (["result", "run_" + "8" * 26], "run_id"),
+        (["cost", "run_0" + "I" * 25], "run_id"),
         (["events", "private/value"], "run_id"),
         (["inputs", "private\n"], "run_id"),
         (["result", "private?"], "run_id"),
@@ -834,12 +844,35 @@ def test_invalid_list_options_are_reported_before_client_setup(
         assert error["details"]["expected"]
         assert error["details"]["rule"]
         assert "private" not in out
+        assert "run_01ABC" not in out
     for (_, field), (code, out, err) in zip(invalid_ids, human_ids, strict=True):
         assert (code, out) == (2, "")
         assert f"invalid {field}" in err
-        assert "1-255 ASCII letters, digits, underscores or hyphens" in err
+        expected = (
+            "run_ followed by a 26-character ULID"
+            if field == "run_id"
+            else "1-255 ASCII letters, digits, underscores or hyphens"
+        )
+        assert expected in err
+        assert "run_01ABC" not in err
         assert "private" not in err
     assert human == 2
     assert output.out == ""
     assert "invalid --limit" in output.err
     assert "private" not in output.err
+
+
+@pytest.mark.asyncio
+async def test_database_upgrade_identifies_the_file_and_preserves_revision_stdout(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "personal.db"
+    environment = {"KORA_DATABASE_URL": f"sqlite+aiosqlite:///{database}"}
+
+    upgraded = await kora(["db", "upgrade"], environment)
+
+    assert upgraded.code == 0
+    assert database.is_file()
+    assert upgraded.stderr.endswith(f"Upgraded SQLite {database}\n".encode())
+    assert len(upgraded.stdout.splitlines()) == 1
+    assert str(database).encode() not in upgraded.stdout

@@ -2,11 +2,10 @@ from collections.abc import Mapping
 from typing import NoReturn
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-import typer
 from pydantic import ValidationError
 
 from kora.cli.app import CLI_COMPONENT
-from kora.cli.graphs import EXIT_USAGE, report
+from kora.cli.graphs import report
 from kora.cli.output import invalid_argument
 from kora.cli.parameters import (
     NumericParameterError,
@@ -15,6 +14,7 @@ from kora.cli.parameters import (
 )
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
+    NAMESPACE_VARIABLE,
     read_client_settings,
     read_namespace,
 )
@@ -81,16 +81,13 @@ def schedule_command(
                 if value is None
             ]
             if missing:
-                typer.echo(
-                    f"kora: schedule set requires {', '.join(missing)}",
-                    err=True,
-                )
-                raise typer.Exit(EXIT_USAGE)
-        ns = read_namespace(environment, namespace)
+                invalid_argument(f"schedule set requires {', '.join(missing)}", as_json)
         try:
             command = ScheduleCommand.model_validate(
                 {
-                    "namespace": ns,
+                    "namespace": namespace
+                    if namespace is not None
+                    else environment.get(NAMESPACE_VARIABLE, "default"),
                     "graph": graph,
                     "action": action,
                     **{k: v for k, v in fields.items() if v is not None},
@@ -107,20 +104,31 @@ def schedule_command(
             }
             if "timezone" in invalid:
                 _invalid_timezone(as_json)
-            flags = [
-                "--" + name.replace("_", "-") for name in fields if name in invalid
-            ]
-            problem = ", ".join(flags) or "schedule arguments"
-            typer.echo(f"kora: invalid {problem}", err=True)
-            raise typer.Exit(EXIT_USAGE) from None
+            for name, expected in (
+                ("day", "mon through sun"),
+                ("time", "24-hour HH:MM"),
+                ("graph_version", "gv_... version ID"),
+            ):
+                if name in invalid:
+                    flag = name.replace("_", "-")
+                    invalid_argument(
+                        f"invalid --{flag} (expected {expected})",
+                        as_json,
+                        details={
+                            "field_path": name,
+                            "rule": f"invalid_{name}",
+                            "expected": expected,
+                        },
+                    )
+            invalid_argument("invalid schedule arguments", as_json)
         except (ValueError, RecursionError):
-            typer.echo("kora: invalid --param (expected KEY=JSON)", err=True)
-            raise typer.Exit(EXIT_USAGE) from None
+            invalid_argument("invalid --param (expected KEY=JSON)", as_json)
         if command.timezone is not None:
             try:
                 ZoneInfo(command.timezone)
             except (ZoneInfoNotFoundError, OSError, ValueError):
                 _invalid_timezone(as_json)
+        read_namespace(environment, namespace)
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         async with settings.client(diagnostics) as client:
             return await client.schedule(command)

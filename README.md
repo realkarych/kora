@@ -140,83 +140,84 @@ These are Kora's architectural guarantees across shipped and target layers (see 
 
 ### Personal CLI quickstart
 
-On an Apple silicon Mac, start in a trusted checkout with `uv`, [Node 24](web/.node-version), [pnpm](web/package.json) and `realpath` on your `PATH`. Sign in to Codex 0.179.0 with ChatGPT. A run uses your subscription. Use `realpath` to resolve a Homebrew symlink to the native Codex executable. If your `codex` command is a wrapper, use the absolute path of the native binary instead.
+With Kora installed and the [feedback example](examples/feedback/graph.py) saved as `graph.py`, run these two commands on an Apple silicon Mac. Sign in to Codex 0.179.0 with ChatGPT first. Each new run uses your subscription.
 
-The personal `kora api` process must lead its process group (PID = PGID) on each start. For this walkthrough, run the entire parenthesized block in the foreground in an interactive terminal with job control enabled. Keep the service running there.
+```sh
+kora up
+kora run graph.py --idempotency-key feedback-001 \
+  --param 'M1="My parcel is missing."' --param 'M2="I was charged twice."' \
+  --param 'M3="Where is my invoice?"' --param 'M4="My shipment is late."'
+```
 
-Its working directory holds `.kora-data`. This walkthrough uses `$base/personal` throughout. The separate verification script uses `$base/feedback` for its own runs. Protect stdout from the first start because it contains the only copy of the CLI and MCP tokens.
+Check the saved answer against the four messages. Expect `delivery` for M1 and M4 and `billing` for M2 and M3. A successful run means execution finished and the answer passed the output schema. You still need to check whether the labels are correct. Add `--json` to include the run ID, pinned version and usage alongside `output`.
+
+`kora up` starts or reuses a private loopback service. It looks for the native Codex executable on `PATH`. If your command is a wrapper, pass the absolute native path with `--codex` or set `KORA_PERSONAL_CODEX`. Use `--port 0` to let the OS choose a free port. **Stop the service with `kora down`.** It keeps the database and the original CLI and MCP credentials in `$HOME/.local/share/kora/personal`. Keep this directory private.
+
+`kora run` statically compiles Python without executing it, or reads JSON or YAML. It deploys the graph and starts that exact version. **Publishing a new version with `run` or `deploy` makes it the default for future unpinned starts.** Reusing an existing version preserves the current default. You can [switch the default back](design/interfaces.md#switch-the-default-version).
+
+- If a required input is missing, correct it and reuse the same idempotency key. An `API003` refusal leaves the key available. If you lose the response after acceptance, retry with the same key, graph and inputs. Choose a new key for new work.
+- `run`, `trigger --wait` and `result --wait` wait up to 120 seconds by default. Set `--timeout` to 1–600 seconds. A timeout or Ctrl-C stops waiting and leaves the run active. Use the reported ID with `kora result run_ID --wait` or `kora events run_ID`.
+- Explicit `KORA_URL` and `KORA_TOKEN` take precedence together. For personal use, leave both unset. Set `KORA_STATE_DIR` to select another private directory or use `--state-dir` on `up`, `run`, `down`, `deploy`, `trigger`, `events`, `result` and `open`. Only `up`, `run` and `down` use the default directory automatically.
+
+#### Install from a trusted checkout
+
+Use `uv`, [Node 24](web/.node-version) and [pnpm](web/package.json). Install into a new prefix, then run the two commands above from the example directory.
+
+```sh
+base="$HOME/.local/share/kora"
+scripts/install_personal.sh "$base/app"
+export PATH="$base/app/bin:$PATH"
+cd examples/feedback
+```
+
+`kora doctor` checks prerequisites for a configured database and local runner, including `runner.json` under `--state-root`. It cannot verify the personal API directory or your Codex sign-in. Use `kora up` to check personal service startup.
+
+#### Inspect a personal run
+
+In the same shell, select the private directory for other commands.
+
+```sh
+export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
+kora open
+kora runs --graph feedback
+```
+
+The Runs view and `kora runs --target` filter on target keys recorded by team workflows. Personal runs have no target key. Use the graph or status filter instead. Even after failure or cancellation, check `kora events run_ID` for the cause and `kora cost run_ID` for recorded usage. Keep a local copy of inputs over 16 KiB for later comparison. The [input preview](design/interfaces.md#inspect-run-inputs) omits oversized inputs.
+
+#### Manual service and deployment
+
+To manage a foreground service yourself, use a separate private directory. Run the parenthesized block in an interactive terminal with job control so `kora api` leads its process group (PID = PGID). Protect first-start stdout, which contains the only copy of the CLI and MCP credentials. Keep the file for restarts.
 
 ```sh
 base="$HOME/.local/share/kora"
 codex="$(realpath "$(command -v codex)")"
-scripts/install_personal.sh "$base/app"
 (
   set -euC
   umask 077
-  mkdir -m 700 "$base/personal"
-  cd "$base/personal"
+  mkdir -m 700 "$base/manual"
+  cd "$base/manual"
   KORA_PERSONAL_CODEX="$codex" exec "$base/app/bin/kora" api --port 8000 >credentials
 )
 ```
 
-When the service logs `api.serving_bound`, open a second terminal in the checkout. Keep the private credentials file for restarts. Open the local Console with `kora open` and start your own `graph.py` from the [feedback example](examples/feedback/graph.py).
+When the service logs `api.serving_bound`, open a second terminal in the checkout. The following commands copy the feedback graph and rename its function to `support_topics` while keeping its input and output schemas. Use `kora deploy graph.py` directly or inspect the compiled JSON before deployment as shown here.
 
 ```sh
 base="$HOME/.local/share/kora"
 export PATH="$base/app/bin:$PATH" KORA_URL=http://127.0.0.1:8000 KORA_NAMESPACE=default
-export KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' "$base/personal/credentials")"
-kora open
+export KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' "$base/manual/credentials")"
 mkdir "$HOME/my-kora-graph" &&
-  cp examples/feedback/graph.py "$HOME/my-kora-graph/graph.py" &&
+  sed 's/^def feedback(/def support_topics(/' examples/feedback/graph.py >"$HOME/my-kora-graph/graph.py" &&
   cd "$HOME/my-kora-graph"
-```
-
-In `graph.py`, rename the function from `feedback` to `support_topics`. Edit the prompt to classify missing parcels as delivery issues. Keep the four message IDs and the two allowed topics in the output schema.
-
-**Publishing a new version with `kora deploy` immediately makes it the default for new, unpinned starts.** Save the version IDs so you can [roll back with `kora set-default`](design/interfaces.md#switch-the-default-version). Active runs keep their pinned versions.
-
-```sh
 kora compile graph.py --format json >graph.json
 kora deploy graph.json
 kora launchable-graphs support_topics
-kora trigger support_topics --idempotency-key support-topics-001 \
+kora trigger support_topics --wait --idempotency-key support-topics-001 \
   --param 'M1="My parcel is missing."' --param 'M2="I was charged twice."' \
   --param 'M3="Where is my invoice?"' --param 'M4="My shipment is late."'
-kora runs --graph support_topics
 ```
 
-If you lose the response, check `kora runs` and repeat the same trigger command with `--idempotency-key support-topics-001` and unchanged parameters to recover the original receipt. Use a fresh key for each new run.
-
-Replace `run_ID` with the receipt’s run ID. This example uses `jq` to poll the latest events up to 60 times. It reads the saved output only after success.
-
-```sh
-(
-  set -eu
-  run=run_ID
-  for attempt in $(seq 1 60); do
-    page=$(kora events "$run" --json)
-    state=$(printf '%s\n' "$page" | jq -r '
-      first(.items[].kind | select(. == "run.succeeded" or
-        . == "run.failed" or . == "run.cancelled")) // "waiting"')
-    case "$state" in
-      run.succeeded)
-        result=$(kora result "$run" --json)
-        printf '%s\n' "$result" | jq '.output'
-        printf '%s\n' "$result" | jq -e '.output == {
-          "M1":"delivery", "M2":"billing", "M3":"billing", "M4":"delivery"}'
-        exit 0 ;;
-      run.failed|run.cancelled) echo "$run $state" >&2; exit 1 ;;
-    esac
-    sleep 2
-  done
-  echo "Stopped waiting for $run. Check kora events $run." >&2
-  exit 1
-)
-```
-
-`run.succeeded` means execution completed. The final `jq -e` check compares the answer with four expected labels outside Kora. A mismatch prints `false` and exits with a nonzero status, even for a successful run.
-
-Even if a run fails or is cancelled, check `kora events run_ID` for the cause and `kora cost run_ID` for recorded usage. Keep a local copy of inputs over 16 KiB if you need to compare individual records later. The [input preview](design/interfaces.md#inspect-run-inputs) omits oversized inputs.
+Omit `--wait` to get the start receipt immediately. Stop a foreground `kora api` with Ctrl-C.
 
 ### Open the console from automation
 
@@ -231,7 +232,7 @@ After publishing `support_topics`, stop the HTTP service. Use a trusted certific
   set -eu
   umask 077
   mkdir -p -m 700 "$base/webhook-keys"
-  cd "$base/personal"
+  cd "$base/manual"
   output="$(mktemp ./startup.XXXXXX)"
   KORA_PERSONAL_CODEX="$codex" KORA_API_CONSOLE=1 \
     KORA_API_HTTPS_ORIGIN=https://127.0.0.1:8000 \
@@ -282,6 +283,8 @@ print(response.status, response.read().decode())
 client.close()
 PY
 ```
+
+A signing key authorizes submission only. For a graph schema rejection, a webhook `API003` omits field details because the sender lacks namespace read access. Inspect the schema with an authorized `kora launchable-graphs support_topics` session.
 
 A new run returns 201. Repeat the sender block with the same delivery ID and body to replay it. The 200 receipt can still say `pending` after completion. Check `kora events run_ID` for the current state and `kora result run_ID` after success. Change the delivery ID for new work. Use `kora webhook pause support_topics orders` to block deliveries and retries, then `kora webhook resume support_topics orders` to accept them again.
 

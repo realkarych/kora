@@ -365,6 +365,8 @@ async def test_artifact_commands_reject_invalid_targets_as_json(
     assert error["details"] == {
         "field_path": field,
         "rule": f"invalid_{field}",
-        "expected": "1-255 ASCII letters, digits, underscores or hyphens",
+        "expected": "run_ followed by a 26-character ULID"
+        if field == "run_id"
+        else "1-255 ASCII letters, digits, underscores or hyphens",
     }
     assert b"../bad" not in result.stdout + result.stderr

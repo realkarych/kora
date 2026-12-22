@@ -172,11 +172,11 @@ async def test_cli_and_mcp_reject_invalid_yaml_before_http(
             code, stderr = await session.close()
 
     assert requests == []
-    assert (cli.code, cli.stdout, code) == (2, b"", 0)
-    assert b"not_yaml" in cli.stderr
+    assert (cli.code, cli.stderr, code) == (2, b"", 0)
+    assert json.loads(cli.stdout)["error"]["details"]["problem"] == "not_yaml"
     assert response["isError"] is True
     assert "not_yaml" in json.dumps(response)
-    assert b"marker" not in cli.stderr + stderr + json.dumps(session.lines).encode()
+    assert b"marker" not in cli.stdout + stderr + json.dumps(session.lines).encode()
 
 
 def test_alternating_valid_and_invalid_reads_release_descriptors(
@@ -303,9 +303,11 @@ async def test_cli_and_mcp_alternate_valid_and_invalid_yaml_with_json_parity(
         assert isinstance(mcp_receipt, dict)
         assert cli_receipt["ir_digest"] == mcp_receipt["ir_digest"]
     for index in (1, 3):
-        assert (cli_results[index].code, cli_results[index].stdout) == (2, b"")
-        assert b"not_yaml" in cli_results[index].stderr
+        assert (cli_results[index].code, cli_results[index].stderr) == (2, b"")
+        error = json.loads(cli_results[index].stdout)["error"]
+        assert error["code"] == "API003"
+        assert error["details"]["problem"] == "not_yaml"
         assert mcp_results[index]["isError"] is True
         assert "not_yaml" in json.dumps(mcp_results[index])
-        assert b"marker" not in cli_results[index].stderr
+        assert b"marker" not in cli_results[index].stdout
     assert b"marker" not in stderr + json.dumps(session.lines).encode()

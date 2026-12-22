@@ -817,7 +817,12 @@ def test_installed_conformance_rejects_invalid_profile_before_launch(
     assert CommandResult.model_validate_json(process.stdout) == CommandResult(
         outcome=OriginalOutcome.FAILED, reason="refused"
     )
-    assert not process.records()
+    assert process.stderr == (
+        b"kora: conformance cleanup takes only an invocation ID.\n"
+        if protocol == "cleanup"
+        else b"kora: invalid conformance arguments. Check the protocol, "
+        b"provider, file paths and harness output profile.\n"
+    )
     assert not (home / "state").exists()
 
 
@@ -1170,3 +1175,25 @@ def test_installed_artifact_type_rejects_ignored_configuration(
     assert_closed(outcome)
     assert not list(home.rglob("journal"))
     assert_undisclosed(process, b"private-left-marker", b"private-right-marker")
+
+
+def test_installed_conformance_identifies_missing_or_invalid_fixtures(
+    installed_conformance: InstalledTooling, tmp_path: Path
+) -> None:
+    home = private_home(tmp_path / "home")
+    arguments = ("conformance", "policy", "allow_deny")
+
+    results = [
+        installed_conformance.run(*arguments, *options, environment={"HOME": str(home)})
+        for options in ((), ("--fixtures", "private/value"))
+    ]
+
+    for result in results:
+        assert result.code == 1
+        assert CommandResult.model_validate_json(result.stdout) == CommandResult(
+            outcome=OriginalOutcome.FAILED, reason="refused"
+        )
+        assert (
+            result.stderr
+            == b"kora: supply --fixtures with a valid Python module name.\n"
+        )

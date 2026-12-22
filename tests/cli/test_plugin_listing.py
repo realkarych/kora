@@ -209,7 +209,10 @@ def test_installed_provider_supports_listing_without_conformance_extra(
     assert unavailable.code == 1
     assert refusal.reason == "refused"
     assert refusal.cleanup is None
-    assert unavailable.stderr == b""
+    assert unavailable.stderr == (
+        b"kora: install kora[conformance] to run conformance checks.\n"
+    )
+    assert b"Personal Codex execution is built in" in human.stdout
 
 
 @pytest.mark.parametrize(

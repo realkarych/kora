@@ -3,7 +3,8 @@ from collections.abc import Mapping
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.filters import check_namespace, check_path_id
 from kora.cli.graphs import report
-from kora.cli.output import human_json, invalid_argument, safe_text
+from kora.cli.output import human_json, invalid_argument
+from kora.cli.wait import result_hints, wait_for_result, wait_seconds
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
     read_client_settings,
@@ -74,7 +75,12 @@ def session_command(
         for item in page.items:
             access = "yes" if item.transcripts else "no"
             lines.append(f"{item.name}  transcripts={access}")
-        if not page.items:
+        if page.items:
+            lines.append(
+                "The session does not report start permission. "
+                "Browse graphs with kora launchable-graphs --namespace NAME."
+            )
+        else:
             lines.append("No accessible namespaces.")
         if page.next_cursor:
             lines.append(f"Next cursor {page.next_cursor}")
@@ -129,16 +135,37 @@ def result_command(
     run_id: str,
     namespace: str | None,
     as_json: bool,
+    *,
+    wait: bool = False,
+    timeout: str | None = None,
 ) -> None:
     check_path_id("run_id", run_id, as_json)
+    seconds = wait_seconds(wait, timeout, as_json)
+    hints = result_hints(run_id, namespace)
 
     async def call() -> SavedRunResult:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         resolved_namespace = read_namespace(environment, namespace)
         async with settings.client(diagnostics) as client:
+            if seconds is not None:
+                hints.update(
+                    result_hints(
+                        run_id,
+                        resolved_namespace,
+                        waiting=True,
+                        state_dir=settings.state_dir,
+                    )
+                )
+                return await wait_for_result(
+                    client,
+                    resolved_namespace,
+                    run_id,
+                    seconds,
+                    as_json,
+                    state_dir=settings.state_dir,
+                )
             return await client.get_run_result(resolved_namespace, run_id)
 
-    run = safe_text(run_id)
     report(
         diagnostics,
         RESULT_FINISHED,
@@ -146,21 +173,7 @@ def result_command(
         as_json,
         lambda result: human_json(result.response.output),
         lambda result: result.document,
-        api_hints={
-            "API002.run_in_progress": (
-                f"Run is still in progress. Check kora events {run} and retry "
-                f"kora result {run} once complete."
-            ),
-            "API002.run_failed": (
-                f"Run failed. Inspect kora events {run}, kora artifacts {run}, "
-                f"and kora inputs {run}."
-            ),
-            "API002.run_cancelled": f"Run was cancelled. Inspect kora events {run}.",
-            "API001": (
-                "Check the run status with kora runs or kora events. "
-                "Saved results require a successful run and transcript access."
-            ),
-        },
+        api_hints=hints,
     )
 
 

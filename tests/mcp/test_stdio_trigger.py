@@ -159,6 +159,7 @@ async def test_operating_tool_schemas_and_run_filter_errors() -> None:
         ),
         ({"mode": "events", "graph": None}, "does not accept list filters"),
         ({"run_id": "private"}, "does not accept run_id"),
+        ({"mode": "events", "run_id": "run_01ABC"}, "valid run_id"),
         ({"mode": "private"}, "mode='events' or mode='list'"),
         ({"namespace": "private-value"}, "Invalid namespace"),
         ({"limit": 101}, "1 to 100"),
@@ -200,11 +201,13 @@ async def test_operating_tool_schemas_and_run_filter_errors() -> None:
     hint = cast("list[JsonObject]", results[0]["content"])[0]["text"]
     assert isinstance(hint, str)
     assert 'mode="events"' in hint
-    assert json.loads(hint.splitlines()[-1]) == {
-        "mode": "events",
-        "namespace": "default",
-        "run_id": "run_01J00000000000000000000000",
-    }
+    assert "Remove these filters" in hint
+    assert "graph, target, status, since, until" in hint
+    assert "keep your existing" in hint
+    assert "namespace and run_id" in hint
+    assert "run_01" not in hint
+    assert "run_01ABC" not in str(results)
+    assert b"run_01ABC" not in stderr
     tools = cast("list[JsonObject]", child(listed, "result")["tools"])
     for tool in tools:
         schema = child(tool, "inputSchema")

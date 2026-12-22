@@ -66,12 +66,13 @@ def invalid_argument(
     as_json: bool,
     *,
     exit_code: int = 2,
-    details: dict[str, str] | None = None,
+    details: Mapping[str, object] | None = None,
+    code: str = "API003",
 ) -> NoReturn:
     if as_json:
         error: dict[str, object] = {
             "origin": "client",
-            "code": "API003",
+            "code": code,
             "message": message,
             "location": None,
             "retryable": False,

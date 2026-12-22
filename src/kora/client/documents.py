@@ -135,7 +135,11 @@ def _object(value: object) -> dict[str, object]:
 
 def read_graph_deployment(path: Path) -> GraphDeployment:
     yaml = path.suffix.lower() in (".yaml", ".yml")
-    document = _object(_parsed(path, yaml))
+    return graph_deployment(_parsed(path, yaml), check_size=yaml)
+
+
+def graph_deployment(value: object, *, check_size: bool = True) -> GraphDeployment:
+    document = _object(value)
     graph = _object(document.get("graph"))
     identifier = graph.get("id")
     namespace = graph.get("namespace")
@@ -147,6 +151,6 @@ def read_graph_deployment(path: Path) -> GraphDeployment:
         )
     except ValidationError:
         raise GraphDocumentError(DocumentProblem.NOT_A_GRAPH) from None
-    if yaml:
+    if check_size:
         _check_request_size(request)
     return GraphDeployment(namespace, request)

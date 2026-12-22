@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from kora.cli.plugins import PluginDiscovery, PluginListing
     from kora.db.connection import Database, DatabaseSettings
     from kora.ir.json import JsonObject
+    from kora.protocols.identity_records import ProcessIdentity
     from kora.runner.channels import BoundedChannel
     from kora.runner.filesystem import DirectoryAnchor
     from kora.runner.processes import GatedProcess
@@ -67,6 +68,19 @@ CONFIGURATION_PREFIX: str = "kora: invalid logging configuration"
 DATABASE_CONFIGURATION_PREFIX: str = "kora: invalid database configuration"
 DATABASE_GROUP: str = "db"
 GRAPH_VERSION_HELP = "Graph version ID (gv_... from deploy or launchable-graphs)."
+StateDir = Annotated[
+    str | None,
+    typer.Option(
+        "--state-dir", help="Private personal service directory (KORA_STATE_DIR)."
+    ),
+]
+Wait = Annotated[bool, typer.Option("--wait", help="Wait for the saved result.")]
+WaitTimeout = Annotated[
+    str | None,
+    typer.Option(
+        "--timeout", metavar="SECONDS", help="Wait 1 to 600 seconds (default 120)."
+    ),
+]
 CURSOR_HELP = "Continue with the same --limit and filters used on the first page."
 INBOX_HELP = " Requires a team installation (kora serve-team)."
 BOUND_HELP = " Requires commit-bound review routes, unavailable in personal mode."
@@ -168,7 +182,16 @@ def build_database_app(environment: Mapping[str, str]) -> typer.Typer:
                 f"{DATABASE_CONFIGURATION_PREFIX}: {error.variable}: {error.reason}\n"
             )
             raise typer.Exit(EXIT_CONFIGURATION) from None
+        from kora.cli.output import safe_text
+
         report = asyncio.run(upgrade_database(settings))
+        url = settings.url
+        target = (
+            f"SQLite {settings.sqlite_path.absolute()}"
+            if url.host is None
+            else f"PostgreSQL {url.host}:{url.port}/{url.database}"
+        )
+        typer.echo(f"Upgraded {safe_text(target)}", err=True)
         typer.echo(report.to_revision)
 
     @database_app.command(
@@ -741,12 +764,14 @@ def conformance(
             from kora.conformance.command import ConformanceCommand, cleanup_command
             from kora.conformance.result import ChildInput, InputFiles
         except ImportError:
+            write_stderr("kora: install kora[conformance] to run conformance checks.\n")
             return CommandResult(outcome=OriginalOutcome.FAILED, reason="refused")
         if protocol == "cleanup":
             if any(
                 value is not None
                 for value in (config, fixtures, fixture_data, harness_output_profile)
             ):
+                write_stderr("kora: conformance cleanup takes only an invocation ID.\n")
                 return CommandResult(outcome=OriginalOutcome.FAILED, reason="refused")
             return await cleanup_command(name)
         try:
@@ -766,7 +791,19 @@ def conformance(
                     ),
                 }
             )
-        except ValidationError:
+        except ValidationError as error:
+            if any(
+                issue["loc"] == ("fixtures",)
+                for issue in error.errors(include_input=False, include_context=False)
+            ):
+                write_stderr(
+                    "kora: supply --fixtures with a valid Python module name.\n"
+                )
+            else:
+                write_stderr(
+                    "kora: invalid conformance arguments. Check the protocol, "
+                    "provider, file paths and harness output profile.\n"
+                )
             return CommandResult(outcome=OriginalOutcome.FAILED, reason="refused")
         return await ConformanceCommand(diagnostics).run(request)
 
@@ -1376,7 +1413,10 @@ def build_plugins_app(invocation: "PluginDiscovery") -> typer.Typer:
         rich_markup_mode=None,
     )
 
-    @app.command("list", help="List installed provider metadata without construction.")
+    @app.command(
+        "list",
+        help="List installed provider metadata. Personal Codex execution is built in.",
+    )
     def list_plugins(
         as_json: Annotated[bool, typer.Option("--json")] = False,
         schema: Annotated[bool, typer.Option("--schema")] = False,
@@ -1395,6 +1435,27 @@ def build_plugins_app(invocation: "PluginDiscovery") -> typer.Typer:
     return app
 
 
+def personal_identity(pid: int) -> "ProcessIdentity | None":
+    from kora.runner.identity import (
+        IdentityState,
+        NativeIdentityReader,
+        complete_identity,
+    )
+
+    observation = NativeIdentityReader().read(pid)
+    process = observation.process
+    if observation.state is IdentityState.ABSENT or (process and process.dead):
+        return None
+    if (
+        process is None
+        or process.process_group_id != pid
+        or process.session_id != pid
+        or not complete_identity(process.identity)
+    ):
+        raise ValueError("Unverified personal service identity")
+    return process.identity
+
+
 def compose_application(
     environment: Mapping[str, str],
     diagnostics: ProcessDiagnostics,
@@ -1408,6 +1469,35 @@ def compose_application(
     app.add_typer(
         build_plugins_app(InstalledPluginDiscovery(diagnostics)), name="plugins"
     )
+
+    def profile(state_dir: str | None) -> Mapping[str, str]:
+        if state_dir is None:
+            return environment
+        return {**environment, "KORA_STATE_DIR": state_dir}
+
+    @app.command(help="Start or reuse a private local personal service.")
+    def up(
+        port: Annotated[int, typer.Option("--port", min=0, max=65535)] = 8000,
+        state_dir: StateDir = None,
+        codex: str | None = typer.Option(
+            None, "--codex", help="Native Codex executable."
+        ),
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.personal import personal_command
+
+        personal_command(
+            profile(state_dir), personal_identity, as_json, port=port, codex=codex
+        )
+
+    @app.command(help="Stop the personal service and preserve its state.")
+    def down(
+        state_dir: StateDir = None,
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.personal import personal_command
+
+        personal_command(profile(state_dir), personal_identity, as_json)
 
     @app.command(
         name="api",
@@ -1519,16 +1609,18 @@ def compose_application(
 
     @app.command(
         name="deploy",
-        short_help="Deploy a compiled JSON or YAML graph.",
-        help="Deploy a compiled JSON or YAML graph without external command files.",
+        short_help="Deploy a Python, JSON or YAML graph.",
+        help="Deploy a Python, JSON or YAML graph without external command files. "
+        "Python graphs are compiled statically.",
     )
     def deploy(
         path: Path,
+        state_dir: StateDir = None,
         as_json: bool = typer.Option(False, "--json", help="Print the API response."),
     ) -> None:
         from kora.cli.graphs import deploy_command
 
-        deploy_command(environment, diagnostics, path, as_json)
+        deploy_command(profile(state_dir), diagnostics, path, as_json)
 
     @app.command(
         name="set-default", help="Select the default graph version for future starts."
@@ -1686,6 +1778,48 @@ def compose_application(
         )
 
     @app.command(
+        name="run",
+        short_help="Deploy a graph, start it and wait for the saved result.",
+        help="Statically compile Python or read JSON or YAML, deploy the graph, "
+        "start that exact version and wait for the saved result. A new deployment "
+        "changes the graph default. Use kora up for a local service.",
+    )
+    def run_graph(
+        path: Path,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        state_dir: StateDir = None,
+        idempotency_key: str | None = typer.Option(None, "--idempotency-key"),
+        param: Annotated[
+            list[str] | None,
+            typer.Option("--param", metavar="KEY=JSON", help="Repeat for each input."),
+        ] = None,
+        timeout: WaitTimeout = None,
+        allow_unenforced_secrets: bool = typer.Option(
+            False, "--allow-unenforced-secrets"
+        ),
+        as_json: bool = typer.Option(
+            False, "--json", help="Include run identity and usage."
+        ),
+    ) -> None:
+        from kora.cli.graphs import TriggerOptions, trigger_command
+
+        trigger_command(
+            profile(state_dir),
+            diagnostics,
+            TriggerOptions(
+                path,
+                namespace,
+                None,
+                idempotency_key,
+                allow_unenforced_secrets,
+                tuple(param or ()),
+                wait=True,
+                timeout=timeout,
+            ),
+            as_json,
+        )
+
+    @app.command(
         name="trigger",
         help=(
             "Start a deployed graph with validated parameters. Replaying an accepted "
@@ -1696,6 +1830,9 @@ def compose_application(
     )
     def trigger(
         graph: str,
+        state_dir: StateDir = None,
+        wait: Wait = False,
+        timeout: WaitTimeout = None,
         namespace: str | None = typer.Option(None, "--namespace"),
         graph_version: str | None = typer.Option(
             None, "--graph-version", help=GRAPH_VERSION_HELP
@@ -1715,7 +1852,7 @@ def compose_application(
         from kora.cli.graphs import TriggerOptions, trigger_command
 
         trigger_command(
-            environment,
+            profile(state_dir),
             diagnostics,
             TriggerOptions(
                 graph,
@@ -1724,6 +1861,8 @@ def compose_application(
                 idempotency_key,
                 allow_unenforced_secrets,
                 tuple(param or ()),
+                wait=wait,
+                timeout=timeout,
             ),
             as_json,
         )
@@ -1883,6 +2022,9 @@ def compose_application(
     )
     def result(
         run: str,
+        state_dir: StateDir = None,
+        wait: Wait = False,
+        timeout: WaitTimeout = None,
         namespace: str | None = typer.Option(None, "--namespace"),
         as_json: bool = typer.Option(
             False, "--json", help="Include run identity and usage."
@@ -1890,7 +2032,15 @@ def compose_application(
     ) -> None:
         from kora.cli.events import result_command
 
-        result_command(environment, diagnostics, run, namespace, as_json)
+        result_command(
+            profile(state_dir),
+            diagnostics,
+            run,
+            namespace,
+            as_json,
+            wait=wait,
+            timeout=timeout,
+        )
 
     @app.command(
         name="session", help="Show the current user and accessible namespaces."
@@ -1944,6 +2094,7 @@ def compose_application(
     @app.command(name="events", help="Read a finite page of saved run events.")
     def events(
         run: str,
+        state_dir: StateDir = None,
         namespace: str | None = typer.Option(None, "--namespace"),
         limit: str | None = typer.Option(None, "--limit"),
         cursor: str | None = typer.Option(None, "--cursor", help=CURSOR_HELP),
@@ -1955,7 +2106,14 @@ def compose_application(
         from kora.cli.events import events_command
 
         events_command(
-            environment, diagnostics, run, namespace, limit, cursor, follow, as_json
+            profile(state_dir),
+            diagnostics,
+            run,
+            namespace,
+            limit,
+            cursor,
+            follow,
+            as_json,
         )
 
     @app.command(name="actions", help="List external action status for a run.")
@@ -2038,10 +2196,11 @@ def compose_application(
             str | None, typer.Argument(help="Run to open after sign-in.")
         ] = None,
         namespace: str | None = typer.Option(None, "--namespace"),
+        state_dir: StateDir = None,
     ) -> None:
         from kora.cli.open_console import open_console_command
 
-        open_console_command(environment, diagnostics, run, namespace)
+        open_console_command(profile(state_dir), diagnostics, run, namespace)
 
     @app.command(
         name="mcp",
