@@ -10,7 +10,13 @@ from pydantic import ValidationError
 
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.filters import invalid_version
-from kora.cli.output import api_message, invalid_argument, namespace_option, safe_text
+from kora.cli.output import (
+    ApiHint,
+    api_message,
+    invalid_argument,
+    namespace_option,
+    safe_text,
+)
 from kora.cli.parameters import (
     NumericParameterError,
     ParameterSyntaxError,
@@ -115,7 +121,7 @@ def report(
     document: Callable[[Result], JsonObject],
     *,
     unknown_hint: str | None = None,
-    api_hints: Mapping[str, str] | None = None,
+    api_hints: Mapping[str, ApiHint] | None = None,
     api_overrides: Mapping[str, str] | None = None,
 ) -> None:
     logger = diagnostics.logger(CLI_COMPONENT)
@@ -289,10 +295,16 @@ def trigger_command(
         async with settings.client(diagnostics) as client:
             return await client.trigger(namespace, options.graph, request, key)
 
-    inspect = f"kora launchable-graphs {safe_text(options.graph)}"
-    inspect += namespace_option(options.namespace)
-    if options.graph_version is not None:
-        inspect += f" --graph-version {safe_text(options.graph_version)}"
+    def validation_hint() -> str:
+        inspect = f"kora launchable-graphs {safe_text(options.graph)}"
+        inspect += namespace_option(options.namespace)
+        if options.graph_version is not None:
+            inspect += f" --graph-version {safe_text(options.graph_version)}"
+        return (
+            f"Check all required inputs with {inspect}. "
+            "Retry with the same --idempotency-key if supplied."
+        )
+
     report(
         diagnostics,
         TRIGGER_FINISHED,
@@ -300,12 +312,7 @@ def trigger_command(
         as_json,
         lambda triggered: _trigger_summary(triggered, options.namespace),
         lambda triggered: triggered.document,
-        api_hints={
-            "API003": (
-                f"Check all required inputs with {inspect}. "
-                "Retry with the same --idempotency-key if supplied."
-            )
-        },
+        api_hints={"API003": validation_hint},
         unknown_hint="Kora may already have accepted this start. "
         + (
             "If you retry, use the same key and arguments."

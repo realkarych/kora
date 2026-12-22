@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -38,6 +39,7 @@ async def test_cli_trigger(
     ir = skeleton_ir()
     child(ir, "graph")["params"] = {}
     graph = write_graph(tmp_path, "skeleton.ir.json", ir)
+    malformed_operand = os.fsdecode(bytes([255]))
 
     async with running_app(app) as origin:
         environment = {"KORA_URL": origin, "KORA_TOKEN": token}
@@ -93,6 +95,16 @@ async def test_cli_trigger(
         invalid = await kora(
             ["trigger", "skeleton", "--namespace", "Not-A-Namespace"], environment
         )
+        bad_namespace = await kora(
+            ["trigger", "skeleton", "--namespace", malformed_operand], environment
+        )
+        bad_graph = await kora(
+            ["trigger", malformed_operand, "--namespace", NAMESPACE], environment
+        )
+        bad_graph_json = await kora(
+            ["trigger", malformed_operand, "--namespace", NAMESPACE, "--json"],
+            environment,
+        )
         bad_version = await kora(
             ["trigger", "skeleton", "--namespace", NAMESPACE]
             + ["--graph-version", "gv_1"],
@@ -141,6 +153,18 @@ async def test_cli_trigger(
     assert b"KORA_NAMESPACE: missing" in unconfigured.stderr
     assert (invalid.code, invalid.stdout) == (78, b"")
     assert b"--namespace: invalid" in invalid.stderr
+    assert (bad_namespace.code, bad_namespace.stdout) == (78, b"")
+    assert (
+        bad_namespace.stderr
+        == b"kora: invalid client configuration: --namespace: invalid\n"
+    )
+    assert (bad_graph.code, bad_graph.stdout) == (1, b"")
+    assert (
+        bad_graph.stderr
+        == b"kora: CLT001: The API connection could not be established.\n"
+    )
+    assert (bad_graph_json.code, bad_graph_json.stderr) == (1, b"")
+    assert bad_graph_json.stdout == dotted.stdout
     assert (bad_version.code, bad_version.stdout) == (2, b"")
     for private in (token.encode(), b"cli-start"):
         assert private not in human.stderr + machine.stderr + changed.stderr

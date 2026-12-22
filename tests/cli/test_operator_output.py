@@ -8,6 +8,7 @@ import pytest
 
 from kora.__main__ import main
 from kora.api.errors import definitive_error
+from kora.cli.output import safe_text
 from kora.cli.parameters import trigger_parameters
 from kora.models.errors import ApiErrorCode
 from tests.cli.process import kora
@@ -278,7 +279,9 @@ async def test_human_parameter_error_escapes_untrusted_text() -> None:
     command = ["trigger", "report", "--namespace", "team", "--graph-version", version]
 
     human, machine = await cli_outputs(command, body, b"HTTP/1.1 422 Invalid")
+    escaped = safe_text("\ud800\udcff\udfff")
 
+    assert escaped == r"\ud800\udcff\udfff"
     assert human.stdout == machine.stderr == b""
     assert machine.stdout == body + b"\n"
     assert b"field_path: params.items" in human.stderr
