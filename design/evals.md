@@ -90,6 +90,8 @@ A separate person confirms the unserved plan before an Operator can start. The s
 
 The report shows each side of each round, including the first answer, repeat stability, complete-pair and all-planned denominators, fixes, regressions, missing evidence and attempt costs. Price and token completeness are independent of correctness. Set `require_price` to block eligibility without complete pricing. The checked-in rules accept partial recorded usage with explicit execution limits.
 
+The latest result of an active evaluation is provisional until the worker closes and the scheduler saves its evidence fingerprint. It cannot authorize a release. A cancelled turn can report usage after the run ends. Its settled cost includes that usage and uses the latest of the run finish, usage and coverage timestamps. Future observations block release.
+
 A finished, unexpired report is eligible only if every pair has two verified responses, B matches every expected object on every repeat, no stop occurred and all checks remain current. A shared mistake blocks release. Re-read the original inputs, sealed requests, attempt IDs, session and summary artifacts and cost evidence when deciding. Missing or altered evidence blocks release even if a previous read passed. Eligibility remains separate from selection. The only decisions are manual, apply to recorded staging only and never allocate traffic.
 
 ### Planned execution

@@ -147,8 +147,9 @@ class EvaluationRoutes:
             for item in history
         ):
             valid = False
+        busy = await storage.Store(connection, record.graph_id).active_plan()
         pairs, scores, blockers, digest = await compare(
-            connection, self.runner.read, plan, job, now
+            connection, self.runner.read, plan, job, now, active=busy == identity
         )
         if not valid:
             blockers.append("stale")
@@ -171,7 +172,6 @@ class EvaluationRoutes:
             and independent(plan, owner)
             and authority.transcripts
         )
-        busy = await storage.Store(connection, record.graph_id).active_plan()
         actions: list[Action] = []
         if valid and maker and state == "proposed":
             actions.append("confirm")

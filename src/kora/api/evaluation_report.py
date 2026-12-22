@@ -108,15 +108,25 @@ async def observe(
         return output.model_copy(update={"outcome": "changed"})
     try:
         costs = await read_attempt_costs(connection, namespace, identity)
-        ledger.extend(costs)
         events = await storage.event_count(connection, identity, plan.events_per_run)
         output = Observation(
             outcome="unavailable",
             run_id="run_" + identity,
             attempts=tuple("att_" + item.attempt_id for item in costs[:2]),
-            cost=cost_tree("run_" + identity, parent.finished_at or now, costs).cost,
             events=events,
         )
+        as_of = parent.finished_at or now
+        for saved in costs:
+            coverage = saved.attempt.coverage
+            if coverage is not None and coverage.observed_at is not None:
+                as_of = max(as_of, coverage.observed_at)
+            for model in saved.models.values():
+                as_of = max(as_of, model.usage.observed_at)
+        if as_of > now:
+            raise CostReadRefused()
+        cost = cost_tree("run_" + identity, as_of, costs).cost
+        output = output.model_copy(update={"cost": cost})
+        ledger.extend(costs)
         if (
             len(costs) > plan.attempts_per_run
             or events > plan.events_per_run
@@ -202,6 +212,8 @@ async def compare(
     plan: EvaluationPlan,
     job: storage.PlanRecord,
     now: datetime,
+    *,
+    active: bool,
 ) -> tuple[list[TopicPair], Scores, list[str], str]:
     rows = await observations(connection, plan)
     totals: dict[bool, list[SavedAttemptCost]] = {True: [], False: []}
@@ -222,19 +234,26 @@ async def compare(
                 result = await observe(
                     connection, read, plan, item, now, totals[baseline]
                 )
-                if item.evidence != fingerprint(result):
-                    if item.evidence is None and result.outcome in (
-                        "pending",
-                        "running",
-                    ):
-                        pass
-                    elif result.outcome not in ("missing", "unavailable", "limit"):
-                        result = Observation(
-                            run_id=result.run_id,
-                            attempts=result.attempts,
-                            cost=result.cost,
-                            outcome="changed",
-                        )
+                if (
+                    item.evidence is None
+                    and job.state in ("running", "stopping")
+                    and slot == len(rows) - 1
+                    and active
+                ):
+                    if result.outcome in ("pass", "fail", "cancelled", "failed"):
+                        blockers.append("settling")
+                elif item.evidence != fingerprint(result) and result.outcome not in (
+                    "missing",
+                    "unavailable",
+                    "limit",
+                ):
+                    result = Observation(
+                        run_id=result.run_id,
+                        attempts=result.attempts,
+                        events=result.events,
+                        cost=result.cost,
+                        outcome="changed",
+                    )
             if result.outcome not in ("pass", "fail"):
                 blockers.append(result.outcome)
             elif not baseline and result.outcome != "pass":
