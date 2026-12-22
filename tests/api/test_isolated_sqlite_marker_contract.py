@@ -14,7 +14,7 @@ def test_private_frontier_graph_does_not_change_installed_head() -> None:
     config.set_main_option("script_location", str(MIGRATIONS_DIRECTORY))
     assert (
         ScriptDirectory.from_config(config).get_current_head()
-        == "team_evaluations_0042"
+        == "team_experiments_0043"
     )
     assert isolated_head() == ISOLATED_FRONTIER_REVISION
     assert isolated_head(ISOLATED_PARTICIPANT_REVISION) == ISOLATED_PARTICIPANT_REVISION

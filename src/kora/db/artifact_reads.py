@@ -316,6 +316,10 @@ async def artifact_run_scope(
         .select_from(artifact_version.join(run, artifact_version.c.run_id == run.c.id))
         .where(
             run.c.namespace_id == namespace_id,
+            (
+                run.c.idempotency_key.is_(None)
+                | ~run.c.idempotency_key.startswith("experiment ")
+            ),
             artifact_version.c.id == artifact_id,
             artifact_version.c.status == PUBLISHED_STATUS,
         )
@@ -330,7 +334,14 @@ async def run_artifact_scope(
     """Return whether run_id exists within namespace_id."""
     found = await connection.scalar(
         select(run.c.id)
-        .where(run.c.namespace_id == namespace_id, run.c.id == run_id)
+        .where(
+            run.c.namespace_id == namespace_id,
+            (
+                run.c.idempotency_key.is_(None)
+                | ~run.c.idempotency_key.startswith("experiment ")
+            ),
+            run.c.id == run_id,
+        )
         .limit(1)
     )
     return found is not None

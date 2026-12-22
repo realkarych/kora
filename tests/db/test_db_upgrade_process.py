@@ -13,7 +13,7 @@ from sqlalchemy import insert, text
 from sqlalchemy.exc import DBAPIError
 
 from kora.db.connection import Database, DatabaseSettings, Dialect, parse_database_url
-from kora.db.evaluations_v1 import EVALUATIONS_REVISION
+from kora.db.experiments_v1 import EXPERIMENTS_REVISION
 from kora.db.migrations import current_revision, upgrade_database
 from kora.db.tables import namespace, price_table
 from tests.db.closing import legacy_preparation
@@ -21,7 +21,7 @@ from tests.db.seed import START, Seeder, seed_predecessor
 from tests.db.test_pricing_migration import price_check, retained_index_progress
 from tests.observability.conftest import ProcessResult, run_kora
 
-HEAD_REVISION: str = EVALUATIONS_REVISION
+HEAD_REVISION: str = EXPERIMENTS_REVISION
 HIDDEN_MARKER: str = "PASSWORD-MARKER-4471"
 USER_MARKER: str = "usermarker4472"
 HOST_MARKER: str = "hostmarker4473.invalid"
@@ -70,7 +70,7 @@ def test_db_upgrade_succeeds_and_reruns_as_a_no_op(tmp_path: Path) -> None:
         for record in records(second)
         if record["event"] == "db.migration.finished"
     ]
-    assert first_finished[0]["steps"] == 42
+    assert first_finished[0]["steps"] == 43
     assert second_finished[0]["steps"] == 0
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     with closing(sqlite3.connect(path)) as connection:

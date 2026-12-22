@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 
 from kora.db.connection import Database, DatabaseSettings, SqliteOrdinaryUpgradeRefused
 from kora.db.cron import DueCron, DueCronSweep, occurrence_key
-from kora.db.evaluations_v1 import EVALUATIONS_REVISION
+from kora.db.experiments_v1 import EXPERIMENTS_REVISION
 from kora.db.graph_default_v1 import GRAPH_DEFAULT_REVISION
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
@@ -92,8 +92,8 @@ async def test_weekly_binding_retains_its_version_and_cursor(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         GRAPH_DEFAULT_REVISION,
-        EVALUATIONS_REVISION,
-        5,
+        EXPERIMENTS_REVISION,
+        6,
     )
     assert repeat.steps == 0
     assert ready

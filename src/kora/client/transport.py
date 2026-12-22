@@ -88,6 +88,13 @@ from kora.models.evaluations import (
     PlanId,
     fingerprint,
 )
+from kora.models.experiments import (
+    BlindQueue,
+    ExperimentCommand,
+    ExperimentReceipt,
+    ExperimentView,
+    LabelReceipt,
+)
 from kora.models.graph_topology import GraphTopology
 from kora.models.graphs import DeployRequest, DeployResponse
 from kora.models.inbox import (
@@ -169,6 +176,7 @@ from kora.protocols.worker_heartbeats import (
 
 OPENAPI_PATH: str = "/api/v1/openapi.json"
 OPENAPI_RESPONSE_BYTES: int = 4 * 1024 * 1024
+EXPERIMENTS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/experiments"
 EVALUATIONS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/evals"
 CANDIDATES_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/candidates"
 GRAPH_DEFAULT_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/default-version"
@@ -296,6 +304,12 @@ class WebhookResult:
 class StagedCandidate:
     response: Candidate
     document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class ExperimentResult:
+    response: ExperimentView | BlindQueue | ExperimentReceipt | LabelReceipt
+    document: JsonObject = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -764,6 +778,67 @@ class KoraClient:
             CANDIDATES_PATH.format(ns=namespace, graph=request.graph),
             decode,
             body=body,
+            response_limit=16384,
+        )
+
+    async def experiments(
+        self, namespace: str, graph: str, *, labels: bool = False
+    ) -> ExperimentResult:
+        if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+        def decode(value: JsonObject) -> ExperimentResult:
+            if labels:
+                return ExperimentResult(BlindQueue.model_validate(value), value)
+            view = ExperimentView.model_validate(value)
+            if view.series and (
+                view.digest != fingerprint(view.series)
+                or view.plan_id != view.series.plan_id
+            ):
+                raise ValueError("Inconsistent experiment binding")
+            return ExperimentResult(view, value)
+
+        return await self._request_json(
+            "GET",
+            EXPERIMENTS_PATH.format(ns=namespace, graph=graph),
+            decode,
+            query=(("queue", "labels"),) if labels else (),
+            response_limit=EVALUATION_BYTES,
+        )
+
+    async def experiment_action(
+        self, namespace: str, graph: str, command: ExperimentCommand
+    ) -> ExperimentResult:
+        if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+        def decode(value: JsonObject) -> ExperimentResult:
+            if command.action == "label":
+                saved = LabelReceipt.model_validate(value)
+                if (
+                    saved.item != command.item
+                    or command.revision is None
+                    or saved.revision != command.revision + 1
+                ):
+                    raise ValueError("Inconsistent label receipt")
+                return ExperimentResult(saved, value)
+            receipt = ExperimentReceipt.model_validate(value)
+            if (
+                receipt.action != command.action
+                or receipt.plan_id != command.plan_id
+                or command.action != "authorize"
+                and receipt.digest != command.digest
+                or command.source
+                and receipt.source_digest != fingerprint(command.source)
+            ):
+                raise ValueError("Inconsistent experiment receipt")
+            return ExperimentResult(receipt, value)
+
+        return await self._request_json(
+            "POST",
+            EXPERIMENTS_PATH.format(ns=namespace, graph=graph),
+            decode,
+            body=command.model_dump(mode="json", exclude_none=True),
             response_limit=16384,
         )
 

@@ -1,5 +1,6 @@
 import asyncio
 import re
+from collections.abc import Awaitable
 from dataclasses import dataclass, replace
 
 from fastapi import FastAPI
@@ -27,6 +28,7 @@ from kora.api.evaluation_plan import (
 from kora.api.evaluation_report import compare
 from kora.api.evaluation_runner import EvaluationRunner
 from kora.api.exchange import current_exchange
+from kora.api.experiment_report import release_gate
 from kora.api.graph_deployment_route import BodyRejected, read_bytes, read_json_body
 from kora.api.graph_protection import WorkingVersionMissing
 from kora.api.responses import error_response
@@ -43,6 +45,7 @@ from kora.db.team_admin_queries import insert_team_audit_event
 from kora.db.team_authentication import CandidateAccess, TeamAuthorityInvalid
 from kora.db.team_authorization_schema import (
     evaluations_available,
+    experiments_available,
     protection_available,
 )
 from kora.db.transactions import writer_transaction
@@ -51,8 +54,9 @@ from kora.engine.graph_accounts import GraphAccountRejected, GraphAccounts
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.locks import LockError, TransitionLocks
 from kora.engine.start_capacity import manual_start_scopes
+from kora.engine.start_replay import StartReadFailed
 from kora.models.errors import ApiErrorCode as Code
-from kora.models.errors import ApiErrorEnvelope
+from kora.models.errors import ApiErrorEnvelope, WireRecord
 from kora.models.evaluations import (
     COMMAND_BYTES,
     EVALUATION_BYTES,
@@ -119,6 +123,50 @@ class EvaluationRoutes:
         )
 
     async def report(
+        self,
+        connection: AsyncConnection,
+        record: Protection,
+        identity: str,
+        owner: str,
+        authority: CandidateAccess,
+        *,
+        lock: bool,
+    ) -> EvaluationReport:
+        report = await self.paired(
+            connection, record, identity, owner, authority, lock=lock
+        )
+        if report.state != "finished":
+            return report
+        digest, blocker, decision = await release_gate(
+            connection,
+            self.env,
+            self.runner.read,
+            report.plan,
+            report.report_digest,
+            lock=lock,
+        )
+        if blocker:
+            return report.model_copy(
+                update={
+                    "report_digest": digest,
+                    "eligible": False,
+                    "blockers": (*report.blockers, blocker),
+                    "actions": tuple(
+                        action
+                        for action in report.actions
+                        if action != "release"
+                        and not (
+                            action == "reject"
+                            and blocker in ("experiment_pending", "critical")
+                        )
+                    ),
+                }
+            )
+        return report.model_copy(
+            update={"report_digest": digest, "experiment_decision": decision}
+        )
+
+    async def paired(
         self,
         connection: AsyncConnection,
         record: Protection,
@@ -292,6 +340,7 @@ class EvaluationRoutes:
         settings = env.settings
         namespace, graph = settings.namespace_id, settings.graph_id
         actor = access.principal
+        decision = None
         action = command.action
         async with env.services.database.transaction() as writer:
             locks = TransitionLocks(writer)
@@ -302,6 +351,7 @@ class EvaluationRoutes:
             if (
                 await lock_protection_graph(writer, namespace, graph) != GRAPH
                 or not await writer.run_sync(evaluations_available)
+                or not await writer.run_sync(experiments_available)
                 or not await writer.run_sync(protection_available)
             ):
                 raise Conflict()
@@ -381,6 +431,12 @@ class EvaluationRoutes:
                     report = await self.report(
                         writer, record, identity, actor.owner, authority, lock=True
                     )
+                    decision = report.experiment_decision
+                    if action == "release" and (
+                        (command.acknowledge_uncertainty is True)
+                        != (report.experiment_decision == "descriptive_uncertainty")
+                    ):
+                        raise Conflict()
                     if action not in report.actions or (
                         action in ("release", "reject")
                         and report.report_digest != command.report_digest
@@ -426,6 +482,7 @@ class EvaluationRoutes:
                     record = updated
 
             receipt = EvaluationReceipt(
+                experiment_decision=decision if action == "release" else None,
                 action=action,
                 plan_id=plan.id,
                 plan_digest=fingerprint(plan),
@@ -467,12 +524,15 @@ class EvaluationRoutes:
             )
             return receipt
 
-    async def handle(
+    async def authorize(
         self, request: Request, ns: str, graph: str
-    ) -> Response | Evaluations | EvaluationReceipt | Code:
+    ) -> Access | Response | Code:
         active = None
         browser = False
-        if current_exchange().route == RouteName.CONSOLE_EVALUATIONS:
+        if current_exchange().route in (
+            RouteName.CONSOLE_EVALUATIONS,
+            RouteName.CONSOLE_EXPERIMENTS,
+        ):
             session = await self.env.routes.console.operation_session(request)
             if isinstance(session, Response):
                 return session
@@ -492,6 +552,14 @@ class EvaluationRoutes:
                 return Code.FORBIDDEN
         if graph != GRAPH or ns != self.env.ns:
             return Code.NOT_FOUND
+        return access
+
+    async def handle(
+        self, request: Request, ns: str, graph: str
+    ) -> Response | Evaluations | EvaluationReceipt | Code:
+        access = await self.authorize(request, ns, graph)
+        if not isinstance(access, Access):
+            return access
         query = request.scope.get("query_string", b"")
         if request.method == "POST":
             if query or request.headers.getlist("content-type") != ["application/json"]:
@@ -504,53 +572,7 @@ class EvaluationRoutes:
         return await self.status(access, query[8:].decode("ascii") if query else None)
 
     async def endpoint(self, request: Request, ns: str, graph: str) -> Response:
-        identifier = current_exchange().request_id
-        try:
-            async with asyncio.timeout(15):
-                result = await self.handle(request, ns, graph)
-            if isinstance(result, Response):
-                return result
-            if isinstance(result, Code):
-                envelope = definitive_error(result, request_id=identifier)
-            else:
-                body = result.model_dump_json().encode()
-                if len(body) > EVALUATION_BYTES:
-                    raise Conflict()
-                return Response(
-                    body,
-                    media_type="application/json",
-                )
-        except BodyRejected as error:
-            envelope = error.envelope(identifier)
-        except SessionExpired:
-            envelope = definitive_error(Code.UNAUTHENTICATED, request_id=identifier)
-        except TeamAuthorityInvalid:
-            envelope = definitive_error(Code.FORBIDDEN, request_id=identifier)
-        except (
-            Conflict,
-            GraphProtected,
-            GraphAccountRejected,
-            WorkingVersionMissing,
-            GraphValueRejected,
-            ValidationError,
-            ValueError,
-        ):
-            envelope = definitive_error(Code.CONFLICT, request_id=identifier)
-        except (
-            DatabaseSnapshotRejected,
-            DatabaseWriterRejected,
-            SQLAlchemyError,
-            ClaimSourcesRejected,
-            LockError,
-            TimeoutError,
-        ):
-            envelope = dependency_unavailable(
-                DependencyRetryContext.READ
-                if request.method == "GET"
-                else DependencyRetryContext.UNKNOWN_OUTCOME,
-                request_id=identifier,
-            )
-        return error_response(envelope, method=request.method)
+        return await recorded_response(request, self.handle(request, ns, graph))
 
     def register(self, app: FastAPI) -> None:
         schema = EvaluationCommand.model_json_schema(
@@ -597,3 +619,57 @@ class EvaluationRoutes:
             methods=["GET", "POST"],
             include_in_schema=False,
         )
+
+
+async def recorded_response(
+    request: Request,
+    operation: Awaitable[Response | WireRecord | Code],
+) -> Response:
+    identifier = current_exchange().request_id
+    try:
+        async with asyncio.timeout(15):
+            result = await operation
+        if isinstance(result, Response):
+            return result
+        if isinstance(result, Code):
+            envelope = definitive_error(result, request_id=identifier)
+        else:
+            body = result.model_dump_json().encode()
+            if len(body) > EVALUATION_BYTES:
+                raise Conflict()
+            return Response(
+                body,
+                media_type="application/json",
+            )
+    except BodyRejected as error:
+        envelope = error.envelope(identifier)
+    except SessionExpired:
+        envelope = definitive_error(Code.UNAUTHENTICATED, request_id=identifier)
+    except TeamAuthorityInvalid:
+        envelope = definitive_error(Code.FORBIDDEN, request_id=identifier)
+    except (
+        Conflict,
+        GraphProtected,
+        GraphAccountRejected,
+        WorkingVersionMissing,
+        GraphValueRejected,
+        ValidationError,
+        ValueError,
+    ):
+        envelope = definitive_error(Code.CONFLICT, request_id=identifier)
+    except (
+        DatabaseSnapshotRejected,
+        DatabaseWriterRejected,
+        SQLAlchemyError,
+        ClaimSourcesRejected,
+        LockError,
+        StartReadFailed,
+        TimeoutError,
+    ):
+        envelope = dependency_unavailable(
+            DependencyRetryContext.READ
+            if request.method == "GET"
+            else DependencyRetryContext.UNKNOWN_OUTCOME,
+            request_id=identifier,
+        )
+    return error_response(envelope, method=request.method)

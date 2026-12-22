@@ -2109,6 +2109,38 @@ def compose_application(
 
         action_command(environment, diagnostics, graph, namespace, as_json)
 
+    experiments = typer.Typer(help="Run a recorded support-topic experiment.")
+    app.add_typer(experiments, name="experiment")
+
+    @experiments.command(
+        name="show", help="Inspect staging intake or your blind queue."
+    )
+    def experiment_show(
+        graph: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        labels: bool = typer.Option(False, "--labels"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.experiments import experiment_command
+
+        experiment_command(
+            environment, diagnostics, graph, namespace, as_json, labels=labels
+        )
+
+    @experiments.command(
+        name="action", help="Read a staging action from JSON on stdin."
+    )
+    def experiment_action(
+        graph: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.experiments import experiment_command
+
+        experiment_command(
+            environment, diagnostics, graph, namespace, as_json, labels=None
+        )
+
     @evaluations.command(
         name="compare",
         help=(

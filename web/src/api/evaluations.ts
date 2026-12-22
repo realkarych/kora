@@ -23,7 +23,7 @@ type Scores = {
 type Receipt = { action: Action; plan_id: string; actor_id: string; reason: string | null; at: string }
 export type Report = {
   plan: Plan; state: string; blockers: string[]; eligible: boolean; actions: Action[]; history: Receipt[]
-  pairs: Pair[]; scores: Scores; report_digest: string
+  experiment_decision?: string; pairs: Pair[]; scores: Scores; report_digest: string
 }
 type Item = {
   plan_id: string; candidate_id: string; plan_digest: string; number: number; revision: number; state: string

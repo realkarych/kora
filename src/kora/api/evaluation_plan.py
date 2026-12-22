@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import partial
 from hashlib import sha256
+from secrets import token_bytes
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -17,6 +18,7 @@ from kora.api.run_trigger_limits import START_PREPARATION, START_READ_SECONDS
 from kora.db import evaluations as storage
 from kora.db.graph_deployment_reads import active_version_by_deployment_digest
 from kora.db.graph_value_json import ObjectReader
+from kora.db.identifiers import Randomness
 from kora.db.namespace_reads import read_namespace_secret_policy
 from kora.db.protection import Protection, protection
 from kora.db.retention import resolve_retention_snapshot
@@ -225,6 +227,7 @@ class Environment:
     settings: ProtectGraph
     team: TeamExecution
     ns: str
+    randomness: Randomness = token_bytes
 
     @property
     def services(self) -> GraphServices:

@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
+from secrets import token_bytes
 
 import httpx
 import pytest
@@ -21,6 +22,7 @@ from kora.api.graph_protection import ProtectGraph
 from kora.api.team_routes import TeamRoutes
 from kora.client import KoraClient
 from kora.conformance.capture import Capture, captured
+from kora.db.identifiers import Randomness
 from kora.db.tables import eval_plan, graph
 from kora.db.team_authentication import TeamDirectory
 from kora.ir.json import JsonObject
@@ -270,6 +272,7 @@ async def open_pilot(
     tmp_path: Path,
     suite: TopicSuite = SUITE,
     rules: EvaluationRules = RULES,
+    randomness: Randomness = token_bytes,
 ) -> AsyncGenerator[Pilot]:
     service = case.service
     async with service.database.transaction() as writer:
@@ -322,7 +325,9 @@ async def open_pilot(
                 replace(client, redirect_uri=ORIGIN + CALLBACK),
                 transport,
             )
-            app = await service.application(preparer, team, protection=settings)
+            app = await service.application(
+                preparer, team, protection=settings, randomness=randomness
+            )
             async with (
                 lifespan(app),
                 httpx.AsyncClient(
@@ -349,7 +354,12 @@ async def open_pilot(
 
 @asynccontextmanager
 async def connected(
-    pilot: Pilot, preparer: DeploymentPreparer, client: OidcClient
+    pilot: Pilot,
+    preparer: DeploymentPreparer,
+    client: OidcClient,
+    *,
+    assets: ConsoleAssets | None = None,
+    randomness: Randomness = token_bytes,
 ) -> AsyncGenerator[tuple[Pilot, Path]]:
     case = pilot.case
     tmp_path = pilot.root
@@ -360,20 +370,26 @@ async def connected(
             origin = f"https://127.0.0.1:{listener.getsockname()[1]}"
             team = team_routes(
                 origin,
-                ConsoleAssets(b"doc", {}),
+                assets or ConsoleAssets(b"doc", {}),
                 case.service.database,
                 case.service.clock,
                 replace(client, redirect_uri=origin + CALLBACK),
                 transport,
             )
             app = await case.service.application(
-                preparer, team, protection=pilot.settings
+                preparer, team, protection=pilot.settings, randomness=randomness
             )
 
             framework = app.application
             assert isinstance(framework, FastAPI)
             schema = framework.openapi()
             route = "/api/v1/namespaces/{ns}/graphs/{graph}/evals"
+            experiment = route.removesuffix("evals") + "experiments"
+            operations = schema["paths"][experiment]
+            assert set(operations) == {"get", "post"}
+            assert not uncovered_operations(
+                {experiment: operations}, Path("src").resolve()
+            )
             entry = schema["paths"][route]
             assert set(entry) == {"get", "post"}
             assert not uncovered_operations({route: entry}, Path("src").resolve())

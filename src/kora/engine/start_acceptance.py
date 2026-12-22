@@ -24,6 +24,7 @@ from kora.db.tables import (
     eval_job,
     eval_plan,
     event,
+    experiment,
     graph_protection,
     graph_version,
     inbound_event,
@@ -339,6 +340,8 @@ async def select_manual_start(
     browser: BrowserStart | None = None,
     webhook: WebhookStart | None = None,
 ) -> StartAcceptance | StartCandidate:
+    if key.startswith(("evaluation ", "experiment ")):
+        return _completed(StartAcceptance(AcceptanceOutcome.REFUSED))
     if browser is not None and (
         webhook is not None or team is None or not browser.valid(principal)
     ):
@@ -548,6 +551,7 @@ class StartWrite:
     cron: DueCron | None = None
     webhook_id: str | None = None
     evaluation: tuple[str, int] | None = None
+    experiment: tuple[str, int] | None = None
 
     def origin(self) -> StartOrigin:
         if self.webhook_id is None:
@@ -710,28 +714,40 @@ async def evaluation_start_version(
     connection: AsyncConnection, acceptance: StartWrite
 ) -> bool:
     pin = acceptance.facts.pin
-    if acceptance.evaluation is None:
-        return False
-    identity, slot = acceptance.evaluation
-    if (
-        acceptance.origin().kind != "manual"
-        or not 0 <= slot < 16
-        or acceptance.key != f"evaluation ev_{identity} {slot}"
-    ):
-        return False
     plan = eval_plan.c
     version = graph_version.c
+    if acceptance.experiment is not None and acceptance.evaluation is None:
+        identity, slot = acceptance.experiment
+        authorized = select(experiment.c.id).where(
+            experiment.c.graph_id == pin.graph_id,
+            experiment.c.id == identity,
+            experiment.c.state == "open",
+            experiment.c.assigned == slot,
+        ).exists() & (plan.state == "finished")
+        kind, limit = "experiment", 48
+    elif acceptance.evaluation is not None and acceptance.experiment is None:
+        identity, slot = acceptance.evaluation
+        authorized = select(eval_job.c.plan_id).where(
+            eval_job.c.graph_id == pin.graph_id, eval_job.c.plan_id == identity
+        ).exists() & (plan.state == "running")
+        kind, limit = "evaluation", 16
+    else:
+        return False
+    if (
+        acceptance.origin().kind != "manual"
+        or not 0 <= slot < limit
+        or acceptance.key != f"{kind} ev_{identity} {slot}"
+    ):
+        return False
     return (
         await connection.scalar(
             select(version.id)
             .select_from(
-                graph_version.join(
-                    eval_job, eval_job.c.graph_id == version.graph_id
-                ).join(eval_plan, eval_job.c.plan_id == plan.id)
+                graph_version.join(eval_plan, plan.graph_id == version.graph_id)
             )
             .where(
                 plan.graph_id == pin.graph_id,
-                plan.state == "running",
+                authorized,
                 plan.id == identity,
                 version.id == pin.version_id,
                 version.execution_contract_digest == pin.execution_contract_digest,
@@ -777,6 +793,20 @@ async def accept_locked_start(
     if not facts.belongs_to(acceptance.request, acceptance.key):
         raise StartRecordRejected()
     origin = acceptance.origin()
+    pilot = (
+        acceptance.evaluation is not None
+        or acceptance.experiment is not None
+        or acceptance.key.startswith(("evaluation ", "experiment "))
+    )
+    if pilot:
+        if (
+            facts.team is None
+            or facts.team.harness != "codex"
+            or facts.team.recorded_profile is None
+            or acceptance.request.graph_version_id != facts.pin.version_id
+            or not await evaluation_start_version(connection, acceptance)
+        ):
+            return StartAcceptance(AcceptanceOutcome.UNAVAILABLE)
     recheck = await recheck_locked_manual_start_version(
         connection,
         locks,
@@ -795,16 +825,7 @@ async def accept_locked_start(
         return _replayed(recheck.replay)
     if not recheck.version_matches:
         return StartAcceptance(AcceptanceOutcome.STALE)
-    if acceptance.evaluation is not None or acceptance.key.startswith("evaluation "):
-        if (
-            facts.team is None
-            or facts.team.harness != "codex"
-            or facts.team.recorded_profile is None
-            or acceptance.request.graph_version_id != facts.pin.version_id
-            or not await evaluation_start_version(connection, acceptance)
-        ):
-            return StartAcceptance(AcceptanceOutcome.UNAVAILABLE)
-    elif not await active_start_version(connection, facts.pin):
+    if not pilot and not await active_start_version(connection, facts.pin):
         return StartAcceptance(AcceptanceOutcome.UNAVAILABLE)
     overlap = facts.webhook_overlap if origin.kind == "webhook" else facts.overlap
     capacity = await check_manual_start_capacity(

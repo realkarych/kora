@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import { join } from 'node:path'
 import type { Page, Route } from 'playwright'
 import { evaluationChecks } from './evaluations.ts'
+import { experimentChecks } from './experiments.ts'
 import { candidateChecks } from './candidates.ts'
 import { boundInboxChecks } from './bound-inbox.ts'
 import { runInspectionChecks } from './run-inspection.ts'
@@ -635,6 +636,7 @@ async function reloadChecks() {
 export async function graphLaunchChecks(output: string) {
   await candidateChecks()
   await evaluationChecks(output)
+  await experimentChecks(output)
   await rejectionAfterRefresh()
   await checkLocalValidation(output)
   await checkParameterSources()

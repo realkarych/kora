@@ -111,7 +111,7 @@ The [two-commit test](../tests/team_authorization/test_git_release.py) uses sepa
 
 ### Stage a team release candidate
 
-Use a local OIDC team stand with synthetic data and no worker binding. For Pi set `KORA_TEAM_WORKER_HARNESS=pi` and use `harness="pi"` in the graph. [Upgrade the database](data.md) to `team_evaluations_0042`. Publish A first, for example [support_topic](../examples/support-topic/graph.py), and enable its graph account. A must be the active default with one team Codex or Pi step matching the installation, a literal prompt, no tools or secrets and a structured result. Protection is optional. Other graphs keep the usual publication and default selection behavior.
+Use a local OIDC team stand with synthetic data and no worker binding. For Pi set `KORA_TEAM_WORKER_HARNESS=pi` and use `harness="pi"` in the graph. [Upgrade the database](data.md) to `team_experiments_0043`. Publish A first, for example [support_topic](../examples/support-topic/graph.py), and enable its graph account. A must be the active default with one team Codex or Pi step matching the installation, a literal prompt, no tools or secrets and a structured result. Protection is optional. Other graphs keep the usual publication and default selection behavior.
 
 Run `kora candidates support_topic --namespace default --json` with Editor or Viewer access. Give the installation owner the returned `namespace_id`, `graph_id`, `default_version` and `revision`. A graph without protection history starts at revision zero.
 
@@ -189,6 +189,27 @@ Every command includes `action`, a caller-chosen `key` of up to 64 ASCII letters
 | `rollback` | `reason`, `previous_version` from the current rollback offer | Named Editor and Viewer |
 
 Each successful action returns HTTP 200 with a staging receipt, actor, action, timestamp, plan, version IDs and resulting selection revision. Send the identical command and key to recover a lost receipt after reauthentication. A key belongs to one graph, identity and request. A conflicting replay, stale selection, wrong digest or ineligible decision returns 409. After a conflict read the current report before choosing another action. Missing permission returns 403. The [decision checks](evals.md#paired-staging-evaluations) run on the server for every client.
+
+### Run a synthetic experiment
+
+The [recorded queue](experiments.md) uses the same graph path and authorization as paired staging. Use `/api/v1/namespaces/{ns}/graphs/support_topic` as the prefix. The Console uses the session equivalent with same-origin and CSRF checks.
+
+| HTTP | CLI | Operating MCP | Python client |
+| --- | --- | --- | --- |
+| `GET /experiments` | `kora experiment show support_topic --json` | `kora_experiments(namespace, graph)` | `await client.experiments(ns, graph)` |
+| `GET /experiments?queue=labels` | Add `--labels` | Set `labels=true` | Set `labels=True` |
+| `POST /experiments` | `kora experiment action support_topic --json` with JSON on stdin | `kora_experiment_action(namespace, graph, command)` | `await client.experiment_action(ns, graph, command)` |
+
+Each [command](../src/kora/models/experiments.py) has an `action` and a unique `key`. Send up to 32 KiB. The response is bounded to 256 KiB. Reuse the same request to recover a receipt. Access denial returns 403, a stale binding or conflicting retry returns 409 and an invalid command returns 422.
+
+| Action | Additional fields |
+| --- | --- |
+| `authorize` | Paired `plan_id`, plan digest as `digest`, `report_digest`, `reviewer_id`, `role`, `hypothesis`, `minutes` and ordered `cohort` of message objects |
+| `deliver` | Series `plan_id` and `digest`, opaque `ticket` and `source` with a single `message` field |
+| `pause`, `resume`, `stop`, `finalize` | Series `plan_id` and `digest` |
+| `label` | Blind `item`, current `revision` and `label` with a single `topic` field |
+
+Always reread the paired report before a release. Its digest includes the experiment binding. A report with `experiment_decision` equal to `descriptive_uncertainty` requires `acknowledge_uncertainty` set to true on the separate evaluation release command. The decision receipt records that acceptance.
 
 ### Switch the default version
 

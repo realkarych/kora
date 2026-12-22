@@ -37,10 +37,13 @@ from kora.engine.start_acceptance import (
 )
 from kora.engine.start_capacity import manual_start_scopes
 from kora.engine.start_facts import ManualStartFacts, SelectedStartVersion
-from kora.engine.start_records import prepare_manual_start_request
+from kora.engine.start_records import (
+    PreparedManualStartRequest,
+    prepare_manual_start_request,
+)
 from kora.engine.start_replay import StartReadFailed, read_manual_start_candidate
 from kora.engine.worker_claim_poll import ClaimPollLimits
-from kora.models.evaluations import EvaluationPlan, fingerprint
+from kora.models.evaluations import EvaluationPlan, Message, Target, fingerprint
 from kora.protocols.authentication import Principal, TeamNamespaceGrant
 
 
@@ -251,44 +254,10 @@ class EvaluationRunner:
     ) -> bool:
         env = self.env
         case, target, _ = cell(plan, slot)
-        version = target.version[3:]
-        scope = GraphResourceScope(plan.namespace_id, plan.graph_id, version)
-        request = prepare_manual_start_request(
-            plan.namespace_id,
-            plan.graph_id,
-            case.params.model_dump(),
-            graph_version_id=version,
-        )
         occurrence = key(plan, slot)
-        candidate = await read_manual_start_candidate(
-            writer, actor, request, occurrence
+        request, facts = await self.prepare(
+            writer, plan, actor, target, case.params, occurrence
         )
-        if candidate.version_id != version:
-            raise Conflict()
-        async with env.services.preparer.reserve() as reservation:
-            if reservation is None:
-                return False
-            snapshot = await acquire_graph_snapshot(
-                writer, scope, START_PREPARATION.snapshot
-            )
-            selected = SelectedStartVersion(
-                plan.namespace_id, plan.graph_id, version, snapshot, candidate
-            )
-            facts = await reservation.run(
-                partial(
-                    prepare_facts,
-                    selected,
-                    request,
-                    env.services.selection,
-                    occurrence,
-                    env.team,
-                )
-            )
-        if (
-            not isinstance(facts, ManualStartFacts)
-            or facts.pin.execution_contract_digest != target.contract_digest
-        ):
-            raise Conflict()
 
         def check() -> None:
             if expired(env, job, plan) or not env.team.confirmed():
@@ -312,3 +281,53 @@ class EvaluationRunner:
             raise Conflict()
         await storage.save_slot(writer, plan.id[3:], slot, run_id)
         return True
+
+    async def prepare(
+        self,
+        writer: AsyncConnection,
+        plan: EvaluationPlan,
+        actor: Principal,
+        target: Target,
+        source: Message,
+        occurrence: str,
+    ) -> tuple[PreparedManualStartRequest, ManualStartFacts]:
+        env = self.env
+        version = target.version[3:]
+        scope = GraphResourceScope(plan.namespace_id, plan.graph_id, version)
+        request = prepare_manual_start_request(
+            plan.namespace_id,
+            plan.graph_id,
+            source.model_dump(),
+            graph_version_id=version,
+        )
+        candidate = await read_manual_start_candidate(
+            writer, actor, request, occurrence
+        )
+        if candidate.version_id != version:
+            raise Conflict()
+        async with env.services.preparer.reserve() as reservation:
+            if reservation is None:
+                raise TimeoutError()
+            snapshot = await acquire_graph_snapshot(
+                writer, scope, START_PREPARATION.snapshot
+            )
+            selected = SelectedStartVersion(
+                plan.namespace_id, plan.graph_id, version, snapshot, candidate
+            )
+            facts = await reservation.run(
+                partial(
+                    prepare_facts,
+                    selected,
+                    request,
+                    env.services.selection,
+                    occurrence,
+                    env.team,
+                )
+            )
+        if (
+            not isinstance(facts, ManualStartFacts)
+            or facts.pin.execution_contract_digest != target.contract_digest
+        ):
+            raise Conflict()
+
+        return request, facts

@@ -92,6 +92,10 @@ Compare all planned passes with the complete-pair counts. Expand a case to see i
 
 The Console rechecks the exact plan and selection before acting. Release and rejection also require an unchanged report digest. Progress can change while stopping. Proposals and rollback recheck the listing independently of the open report. A 409 while reading expired evidence clears the detail and reloads the listing. Lost access clears sensitive content. After an interrupted action inspect the saved receipt before retrying. Rollback changes future unpinned starts only. Accepted work, active version pins, open forms and weekly bindings retain their versions.
 
+### Working with synthetic tickets
+
+On the original recorded classifier choose **Plan experiment** on a passing report. The full-width [experiment view](../web/src/Experiments.tsx) opens separately from the launch form. Choose **Experiments** to deliver, pause or inspect a series and **Blind labels** for the designated reviewer. Escape closes the view. Reopen it after changing tabs. A failed access check clears the data. Use **Retry same request** to recover an uncertain delivery. After the fixed cutoff the maker can **Seal report**. Review the [release rules and bounds](experiments.md) before returning to the paired decision.
+
 ### Starting a published graph
 
 Sign in through OIDC or open the personal console with `kora open` and choose **Graphs** beside a namespace on **Your session**. [Published graphs](../web/src/GraphCatalog.tsx) lists each compatible graph's active default version. Choose a row to see that release. An empty page can still offer **Next page**. If the whole list is empty, publish a graph with `kora deploy` and choose **Refresh graphs**. If a publication or rollback changed the default before the form opened, reload the list and choose again.

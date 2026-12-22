@@ -136,6 +136,9 @@ class EvaluationPlan(WireRecord):
 
 
 class EvaluationCommand(WireRecord):
+    acknowledge_uncertainty: StrictBool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     action: Action
     key: CaseId
     expected_revision: Revision
@@ -151,6 +154,8 @@ class EvaluationCommand(WireRecord):
     @model_validator(mode="after")
     def shape(self) -> Self:
         fields = {"action", "key", "expected_revision"}
+        if self.action == "release" and self.acknowledge_uncertainty is True:
+            fields.add("acknowledge_uncertainty")
         if self.action == "propose":
             fields.update(("candidate_id", "suite", "rules"))
         else:
@@ -169,6 +174,9 @@ class EvaluationCommand(WireRecord):
 
 
 class EvaluationReceipt(WireRecord):
+    experiment_decision: CaseId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     environment: Literal["recorded_staging"] = "recorded_staging"
     action: Action
     plan_id: PlanId
@@ -218,6 +226,9 @@ class Scores(WireRecord):
 
 
 class EvaluationReport(WireRecord):
+    experiment_decision: CaseId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     plan: EvaluationPlan
     reviewer_id: UlidId | None
     operator_id: UlidId | None
