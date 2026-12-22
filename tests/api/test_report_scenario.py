@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 
 import pytest
 from sqlalchemy import select, update
@@ -31,8 +32,11 @@ from kora.models.schedules import ScheduleCommand
 from kora.models.worker_claims import WorkerClaim
 from kora.plugins.harness.codex.chatgpt import ChatGPTTurn
 from kora.plugins.harness.codex.personal import PersonalClosure, run_gated_chatgpt_turn
+from kora.plugins.harness.codex.personal_result import PersonalUsageSink
+from kora.plugins.harness.pi.personal import PiUsageSink, run_gated_pi_turn
+from kora.plugins.harness.pi.personal_stream import MODEL as PI_MODEL
 from kora.plugins.storage.content_files import content_path
-from kora.protocols.harness import EventSink
+from kora.protocols.harness import EventSink, SessionResult
 from kora.protocols.storage_models import ContentRef
 from kora.protocols.time import SystemClock
 from kora.runner.identity import IdentityObservation
@@ -49,6 +53,7 @@ from tests.client.support import running_app
 from tests.mcp.session import start as start_mcp
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.harness.codex.test_personal import server
+from tests.plugins.harness.pi.personal_peer import pi_peer
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
 
@@ -63,11 +68,23 @@ def recorded_service(
     delivered: asyncio.Queue[WorkerClaim],
     after: Callable[[WorkerClaim], Awaitable[None]] | None = None,
     *,
+    harness: Literal["codex", "pi"] = "codex",
     slots: int = 1,
     interrupt: bool = False,
 ) -> PersonalService:
     claimed = asyncio.Barrier(2)
     first_turn = asyncio.Event()
+
+    def next_turn(prompt: str) -> tuple[Path, str, tuple[str, int] | None]:
+        index = len(turns)
+        turns.append(prompt)
+        first_turn.set()
+        root = storage_dir / f"turn-{index}"
+        root.mkdir(mode=0o700)
+        answer, barrier = (
+            answers(prompt) if callable(answers) else (answers[index], None)
+        )
+        return root, answer, barrier
 
     async def recorded_turn(
         *,
@@ -79,16 +96,10 @@ def recorded_service(
         stop: asyncio.Event,
         closure: PersonalClosure | None = None,
     ) -> ChatGPTTurn:
-        index = len(turns)
-        turns.append(prompt)
-        first_turn.set()
-        root = storage_dir / f"turn-{index}"
-        root.mkdir(mode=0o700)
+        assert harness == "codex"
+        root, answer, barrier = next_turn(prompt)
         home, workspace = root / "home", root / "workspace"
         home.mkdir()
-        answer, barrier = (
-            answers(prompt) if callable(answers) else (answers[index], None)
-        )
         gate = server(
             root,
             home,
@@ -111,9 +122,36 @@ def recorded_service(
             closure=closure,
         )
 
+    async def recorded_pi_turn(
+        *,
+        executable: Path,
+        prompt: str,
+        output_schema: JsonObject,
+        sink: PersonalUsageSink,
+        deadline: float,
+        stop: asyncio.Event,
+        closure: PersonalClosure | None = None,
+    ) -> SessionResult:
+        assert harness == "pi"
+        assert isinstance(sink, PiUsageSink)
+        root, answer, barrier = next_turn(prompt)
+        assert barrier is None
+        assert not interrupt
+        gate = pi_peer(root, prompt=prompt, schema=output_schema, answer=answer)
+        return await run_gated_pi_turn(
+            gate,
+            prompt=prompt,
+            output_schema=output_schema,
+            sink=sink,
+            deadline=deadline,
+            stop=stop,
+            closure=closure,
+        )
+
     class RecordedWorker(PersonalWorker):
         capacity = slots
         turn = staticmethod(recorded_turn)
+        pi_turn = staticmethod(recorded_pi_turn)
 
         async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
             if slots == 2 and claim.execution_context.kind == "agent":
@@ -134,7 +172,11 @@ def recorded_service(
             return replace(actual, process=replace(actual.process, identity=leader))
 
     return RecordedService(
-        database, storage_dir / "unused", clock, api_capture.diagnostics
+        database,
+        storage_dir / "unused",
+        clock,
+        api_capture.diagnostics,
+        harness=harness,
     )
 
 
@@ -186,10 +228,13 @@ async def _check_previews(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("harness", ["codex", "pi"])
 async def test_weekly_report_runs_the_command_and_returns_only_final_results(
+    tmp_path: Path,
     storage_dir: Path,
     api_capture: Capture,
     preparer: DeploymentPreparer,
+    harness: Literal["codex", "pi"],
 ) -> None:
     friday = datetime(2026, 12, 18, 6, tzinfo=UTC)
     clock = AuthorityClock(friday - timedelta(minutes=1))
@@ -197,7 +242,14 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
     issued = await prepare_database(settings, exists, clock)
     assert issued.cli_credential is not None
     assert issued.mcp_credential is not None
-    compiled = await compile_json(Path("examples/weekly-report/graph.py").resolve())
+    source = Path("examples/weekly-report/graph.py").resolve()
+    if harness == "pi":
+        graph = source.read_text(encoding="utf-8")
+        source = tmp_path / "graph.py"
+        source.write_text(
+            graph.replace('harness="codex"', 'harness="pi"'), encoding="utf-8"
+        )
+    compiled = await compile_json(source)
     assert compiled.code == 0
     ir = ObjectReader(compiled.stdout.decode(), allow_whitespace=True).object()
     deploy = DeployRequest(graph="weekly_report", ir=OpaqueObject(ir), resources=())
@@ -280,6 +332,7 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
         turns,
         delivered,
         corrupt,
+        harness=harness,
     )
     app = service.application(preparer)
     runs: list[str] = []
@@ -357,6 +410,7 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
                         runs.append(accepted.run_id)
                         agent = await asyncio.wait_for(delivered.get(), 40)
                         assert agent.node_path == "triage"
+                        assert agent.resolved_config["harness"] == harness
                         assert "run_" + agent.run_id == accepted.run_id
                         if index < len(answers) - 1:
                             command = await asyncio.wait_for(delivered.get(), 40)
@@ -456,14 +510,14 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
                 assert result.output == expected[index]
                 (usage,) = result.usage
                 assert usage.billing_class == "subscription"
-                assert usage.model == "fixture"
+                assert usage.model == (PI_MODEL if harness == "pi" else "fixture")
                 assert (
                     usage.input_tokens,
                     usage.cached_input_tokens,
                     usage.cache_creation_tokens,
                     usage.output_tokens,
                     usage.reasoning_tokens,
-                ) == (50, 20, 30, 10, 4)
+                ) == (50, 20, 30, 10, 0 if harness == "pi" else 4)
                 assert result.usage_coverage.completeness == "partial"
                 assert not usage.source
                 assert set(by_name) == {"summary", "session", "report", "result"}
