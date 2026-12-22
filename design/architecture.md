@@ -4,6 +4,8 @@
 
 The API, scheduler and worker describe roles. In the current checkout there is no standalone `src/kora/worker` package. Follow the [embedded worker](../src/kora/standalone/_embedded_worker.py), [claim endpoint](../src/kora/api/worker_claims_route.py) and [engine](../src/kora/engine/) to inspect the existing boundary.
 
+The [recorded support classifier](../src/kora/standalone/recorded_topics.py) is a trusted offline team composition. Only an explicitly protected team application with a recorded Codex worker registers the [decision API](../src/kora/api/evaluations.py). The API owns eligibility and selection. [Typed database operations](../src/kora/db/evaluations.py) and the existing engine own SQL, admission and cancellation. No request can select a worker profile or bypass trial isolation.
+
 Kora schedules work from the stored graph and run state. A run can continue after the client that started it disconnects.
 
 | Owner | Owns | Does not decide |

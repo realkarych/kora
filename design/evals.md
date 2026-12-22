@@ -80,9 +80,21 @@ A verified match is `pass` and a verified difference is `fail`. Two differences 
 
 The [read-only operation](interfaces.md#compare-saved-outputs) checks full saved parameters and verified final results. It makes no model calls, creates no runs, and stores no suite or report. It never changes the default release. The comparison covers the submitted examples only. It cannot establish that two runs used identical external data or model behavior.
 
+### Paired staging evaluations
+
+[Run the support-topic example](../examples/support-topic/evals/README.md) with synthetic messages and recorded responses. The existing saved-run comparison above stays read-only. The [team operation](interfaces.md#evaluate-a-recorded-team-candidate) creates new ordinary runs for the current protected release A and a staged prompt B. Both must have the same checked `message` input and single `classify.summary` structured output contract. Only the prompt may differ.
+
+Propose one to four distinct case IDs with a message of at most 512 characters, the complete expected topic object and a short labeling rule. The installation owner pins the suite and rules by SHA-256 of validated UTF-8 JSON with sorted keys, two-space indentation, unescaped Unicode and a final newline. Preserve array order. The checker identifies `support_topic.exact.v1`, its output path, full JSON comparison and repeat semantics. The immutable plan also binds both versions, prompts, source files, IR, execution contracts, deployments, graph account revision, namespace policy, confirmed worker profile, submitters, protection revision and expiry. File digests establish content identity only. They do not attest a Git review.
+
+A separate person confirms the unserved plan before an Operator can start. The scheduler alternates A then B and B then A across adjacent pairs. One or two rounds give at most 16 new runs. The same validated input goes to both sides. Each fresh turn receives only its own input. The expected topic, case rule, other cases and responses stay outside the turn. The recorded profile serves a bounded local response map and has no model or tool transport. A missing recording produces a technical failure.
+
+The report shows each side of each round, including the first answer, repeat stability, complete-pair and all-planned denominators, fixes, regressions, missing evidence and attempt costs. Price and token completeness are independent of correctness. Set `require_price` to block eligibility without complete pricing. The checked-in rules accept partial recorded usage with explicit execution limits.
+
+A finished, unexpired report is eligible only if every pair has two verified responses, B matches every expected object on every repeat, no stop occurred and all checks remain current. A shared mistake blocks release. Re-read the original inputs, sealed requests, attempt IDs, session and summary artifacts and cost evidence when deciding. Missing or altered evidence blocks release even if a previous read passed. Eligibility remains separate from selection. The only decisions are manual, apply to recorded staging only and never allocate traffic.
+
 ### Planned execution
 
-A future eval run will reuse Kora's scheduler, worker isolation, deterministic checks and cost accounting. The suite, capture, execution and scheduling designs below remain planned.
+General suite capture, arbitrary graph matrices, live providers and the scheduling designs below remain planned.
 
 ### Relationship to offline scenarios
 

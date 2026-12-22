@@ -111,7 +111,7 @@ The [two-commit test](../tests/team_authorization/test_git_release.py) uses sepa
 
 ### Stage a team release candidate
 
-Use a local OIDC team stand with synthetic data and no worker binding. For Pi set `KORA_TEAM_WORKER_HARNESS=pi` and use `harness="pi"` in the graph. [Upgrade the database](data.md) to `graph_protection_0041`. Publish A first, for example [support_topic](../examples/support-topic/graph.py), and enable its graph account. A must be the active default with one team Codex or Pi step matching the installation, a literal prompt, no tools or secrets and a structured result. Protection is optional. Other graphs keep the usual publication and default selection behavior.
+Use a local OIDC team stand with synthetic data and no worker binding. For Pi set `KORA_TEAM_WORKER_HARNESS=pi` and use `harness="pi"` in the graph. [Upgrade the database](data.md) to `team_evaluations_0042`. Publish A first, for example [support_topic](../examples/support-topic/graph.py), and enable its graph account. A must be the active default with one team Codex or Pi step matching the installation, a literal prompt, no tools or secrets and a structured result. Protection is optional. Other graphs keep the usual publication and default selection behavior.
 
 Run `kora candidates support_topic --namespace default --json` with Editor or Viewer access. Give the installation owner the returned `namespace_id`, `graph_id`, `default_version` and `revision`. A graph without protection history starts at revision zero.
 
@@ -160,6 +160,33 @@ To return to ordinary publication, the installation owner replaces the setting w
 ```
 
 Verify `unprotected` and a higher revision before removing the setting. Deactivation keeps A and the history, invalidates the old revision and works even if the account has been disabled. To protect the graph again use the latest reported revision. [Offline checks](../tests/team_authorization/test_candidates.py) cover restart, recovery and concurrent requests on both databases.
+
+### Evaluate a recorded team candidate
+
+The [offline example](../examples/support-topic/evals/README.md) uses a trusted local composition with one protected `support_topic` graph and a recorded Codex worker. The default installation leaves this surface disabled. Pi installations can stage Pi candidates but cannot run these recorded evaluations or make these release decisions. The API accepts JSON documents only. Keep file paths on the client.
+
+Use the following operations under `/api/v1/namespaces/{ns}/graphs/support_topic`. The OIDC Console uses the same operations under `/console/api/v1` with a live session, same-origin checks and CSRF protection. Responses use `no-store`.
+
+| HTTP | CLI | Operating MCP | Python client |
+| --- | --- | --- | --- |
+| `GET /evals` | `kora eval reports support_topic --json` | `kora_evaluations(namespace, graph)` | `await client.evaluations(ns, graph)` |
+| `GET /evals?plan=ev_ID` | Add `--plan ev_ID` | Add `plan` | Add `plan=plan_id` |
+| `POST /evals` | `kora eval action support_topic --json` with JSON on stdin | `kora_evaluation_action(namespace, graph, command)` | `await client.evaluation_action(ns, graph, command)` |
+
+The [wire models](../src/kora/models/evaluations.py) bound the command to 32 KiB, the response to 256 KiB and the listing to the newest 32 plans. Viewer can see selection metadata. Opening a report also requires transcript access. Each plan includes up to eight pairs and seven action receipts. An expired report returns 409. Fetch the listing separately for emergency rollback.
+
+Every command includes `action`, a caller-chosen `key` of up to 64 ASCII letters, digits, dots, underscores or hyphens starting with a letter or digit, and the current `expected_revision`. Except for `propose`, include `plan_id` and `plan_digest` from the listing or rollback offer. Supply a nonblank reason of at most 256 characters where required.
+
+| Action | Additional fields | Current authority |
+| --- | --- | --- |
+| `propose` | `candidate_id`, `suite`, `rules` | Editor, Viewer and transcripts |
+| `confirm` | `reason` | Independent named decision maker |
+| `start` | None | Operator |
+| `stop` | `reason` | Operator |
+| `reject`, `release` | `reason`, `report_digest` from the reviewed report | Independent named decision maker |
+| `rollback` | `reason`, `previous_version` from the current rollback offer | Named Editor and Viewer |
+
+Each successful action returns HTTP 200 with a staging receipt, actor, action, timestamp, plan, version IDs and resulting selection revision. Send the identical command and key to recover a lost receipt after reauthentication. A key belongs to one graph, identity and request. A conflicting replay, stale selection, wrong digest or ineligible decision returns 409. After a conflict read the current report before choosing another action. Missing permission returns 403. The [decision checks](evals.md#paired-staging-evaluations) run on the server for every client.
 
 ### Switch the default version
 

@@ -18,6 +18,12 @@ The installed personal and team services still run one slot. The [offline exerci
 
 ADR-0021 splits an external observation into three steps. Capture the subject, inputs, current owner and observation token in a short transaction. Call the provider outside it. Apply the result in another short transaction only if the original subject and token are still current. Discard late results that no longer match.
 
+### Recorded staging pairs
+
+The [scheduler callback](../src/kora/api/evaluation_runner.py) resumes the durable job and admits at most one outstanding slot. It yields to outstanding work in the namespace. Launch uses ordinary preparation, capacity, run account, retention and event writes with an internal slot key. A trial start requires a recorded Codex execution binding, exact material, the running job and its plan identity. The run and slot binding commit together. A receipt retry or an internal attempt cannot add another observation.
+
+A plan allows 10 to 600 seconds in total, one attempt per run, up to 32 events per run with headroom for closure, and a maximum of 30 seconds for a recorded turn. Recheck the pinned worker, account, rights, inputs and plan at admission and dispatch. The recorded worker verifies its exact supervisor instance and response-map profile. Revocation, timeouts and operator stop close admission. Use the ordinary run cancellation and closure protocols before freeing the slot. After a restart re-read the job and its last slot. An incompatible worker cannot claim the run.
+
 ### Weekly occurrences
 
 Resolve the next matching [local weekday and time](../src/kora/engine/weekly.py) strictly after the reference instant. Skip nonexistent local times. Use the first instant of a repeated time once. Record the UTC instant and use the installed time zone rules when computing the following week. Resuming or changing a schedule cannot reopen its last consumed instant after a clock rollback.

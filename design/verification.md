@@ -234,6 +234,12 @@ The [scenario](../tests/team_authorization/test_team_worker.py) compiles the fee
 
 At DEBUG the same scenario exercises the existing `engine.worker.registered`, `engine.attempt_claim.prepared`, `engine.heartbeat.prepared` and `api.run_result.finished` diagnostics. Inspect the registration replay flag, claim outcome, heartbeat event count and result code, row count and byte count. Keep tokens, prompts and answers out of diagnostics.
 
+### Recorded staging decisions
+
+Follow the [offline stand](../examples/support-topic/evals/README.md) to freeze both pins and run the two decision journeys. With both database fixtures available, run `KORA_TEST_DATABASES=sqlite,postgresql uv run --no-sync pytest tests/team_authorization/test_evaluations.py`. The corrected journey lets the scheduler and recorded worker drive eight fresh runs through local HTTPS. Check the first regression and cancellation, then promotion, duplicate replay, retained pins, guarded rollback and rejection of the stale selection revision. The remaining tests exercise the grants, changed worker replies, missing originals, conflicting decisions, timeouts and real CLI, operating MCP and Python clients.
+
+The [browser checks](../web/tests/browser/evaluations.ts) verify keyboard review, light and dark layouts at 1280, 768, 375 and 320 pixels, stale rejection, stopping during progress, rollback after expiry and removal of protected detail on access loss. Run `pnpm --dir web run test:browser` with the pinned Chromium shell.
+
 ### Team release in Chromium
 
 Run this offline check on Linux with a private workspace, ext4 for `/tmp`, Git, `/usr/bin/certutil` from `libnss3-tools` and the browser dependencies from the [CI workflow](../.github/workflows/ci.yml). Run from a trusted checkout with the pinned tools. For both databases use Docker and set `KORA_TEST_DATABASES=sqlite,postgresql` on the pytest command.
