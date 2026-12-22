@@ -69,8 +69,8 @@ from tests.team_authorization.evaluation_stand import (
     connected,
     open_pilot,
 )
+from tests.team_authorization.experiment_stand import URL, Draws, approve, designate
 from tests.team_authorization.test_candidates import BASE, PATH, SOURCE, STAGE, document
-from tests.team_authorization.test_experiments import URL, Draws, approve, designate
 from tests.team_authorization.test_git_release import operate, tools
 from tests.team_authorization.test_team_browser import mutation
 from tests.team_authorization.test_team_worker import TeamCase, case
