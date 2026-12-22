@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 import pytest
 from starlette.applications import Starlette
@@ -26,6 +26,8 @@ from kora.models.errors import ApiErrorCode
 from kora.models.first_agent import prepare_team_request
 from kora.models.graphs import OpaqueObject
 from kora.models.worker_claims import WorkerClaim
+from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
+from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.plugins.runtime.docker import (
     LABEL_REQUEST_DIGEST,
     LABEL_ROLE,
@@ -88,7 +90,7 @@ def _environment() -> dict[str, str]:
 
 
 def _profile(
-    root: Path, socket: Path
+    root: Path, socket: Path, harness: Literal["codex", "pi"] = "codex"
 ) -> tuple[DockerWorkerConfiguration, DockerHost, WorkerClaim]:
     worker, claim, _ = make_team_worker("docker", EvidenceScope.CONTAINER_CGROUP_V2)
     process = worker.registration.process.model_copy(update={"pid_namespace": "pid-1"})
@@ -98,6 +100,9 @@ def _profile(
     bound = claim.model_copy(
         update={
             "execution_context": context,
+            "resolved_config": OpaqueObject(
+                {**claim.resolved_config, "harness": harness}
+            ),
             "current_grant": grant,
             "process": process,
             "grant_history": history.model_copy(
@@ -111,7 +116,16 @@ def _profile(
     selected = worker.installation.runtime.model_copy(
         update={"implementation_version": "1"}
     )
-    installation = worker.installation.model_copy(update={"runtime": selected})
+    provider = worker.installation.harness.model_copy(
+        update={
+            "implementation_version": PI_SUITE_VERSION
+            if harness == "pi"
+            else CODEX_VERSION
+        }
+    )
+    installation = worker.installation.model_copy(
+        update={"runtime": selected, "harness": provider}
+    )
     hierarchy = root / "cgroup"
     hierarchy.mkdir()
     (hierarchy / "cgroup.controllers").write_text("cpu pids memory\n")
@@ -133,6 +147,7 @@ def _profile(
             memory_bytes=64 * 1024 * 1024,
         ),
         installation=installation,
+        harness=harness,
     )
     return config, DockerHost(process, hierarchy, mountinfo), bound
 
@@ -308,6 +323,41 @@ def test_invalid_docker_installation_cannot_register(
     )
 
 
+@pytest.mark.parametrize(
+    ("harness", "version"),
+    [
+        (None, PI_SUITE_VERSION),
+        ("codex", PI_SUITE_VERSION),
+        ("pi", CODEX_VERSION),
+        ("codex", CODEX_VERSION + ".1"),
+        ("pi", PI_SUITE_VERSION + ".1"),
+        ("unknown", CODEX_VERSION),
+    ],
+)
+def test_wrong_harness_or_pin_is_refused_before_engine_or_registry_access(
+    tmp_path: Path, api_capture: Capture, harness: str | None, version: str
+) -> None:
+    state = FakeEngineState(images={IMAGE_REF: {"Id": IMAGE_DIGEST, "Config": {}}})
+    settings = read_http_worker_settings(_environment())
+    with run_fake_engine(state) as engine:
+        config, host, _ = _profile(tmp_path, engine.socket_path)
+        raw = config.model_dump(mode="json", exclude={"harness"})
+        if harness is not None:
+            raw["harness"] = harness
+        raw["installation"]["harness"]["implementation_version"] = version
+        path = tmp_path / "worker.json"
+        path.write_text(json.dumps(raw))
+
+        with pytest.raises(HttpWorkerConfigError) as refused:
+            open_docker_worker(
+                path, settings, api_capture.diagnostics, AuthorityClock(), host=host
+            )
+
+    assert refused.value.reason == "worker_runtime_unavailable"
+    assert not state.requests
+    assert not Path(config.runtime.state_root).exists()
+
+
 def test_once_command_registers_and_claims_with_a_qualified_host(
     tmp_path: Path, api_capture: Capture
 ) -> None:
@@ -342,7 +392,7 @@ def test_once_command_registers_and_claims_with_a_qualified_host(
     ):
         config, host, _ = _profile(tmp_path, engine.socket_path)
         path = tmp_path / "worker.json"
-        path.write_text(config.model_dump_json())
+        path.write_text(config.model_dump_json(exclude={"harness"}))
         server.socket = authority.context.wrap_socket(server.socket, server_side=True)
         thread = threading.Thread(target=server.serve_forever, args=(0.05,))
         thread.start()
@@ -486,14 +536,22 @@ class CandidateEngine(InMemoryDockerEngine):
 
 
 def _candidate(
-    tmp_path: Path, capture: Capture, mode: str
+    tmp_path: Path,
+    capture: Capture,
+    mode: str,
+    harness: Literal["codex", "pi"] = "codex",
 ) -> tuple[DockerWorkerExecutor, CandidateEngine, WorkerClaim]:
-    config, host, claim = _profile(tmp_path, tmp_path / "engine.sock")
+    config, host, claim = _profile(tmp_path, tmp_path / "engine.sock", harness)
     engine = CandidateEngine(host, mode)
     runtime = DockerRuntime(config.runtime, engine=engine)
     return (
         DockerWorkerExecutor(
-            runtime, config.installation, host, capture.diagnostics, AuthorityClock()
+            runtime,
+            config.installation,
+            host,
+            capture.diagnostics,
+            AuthorityClock(),
+            harness=config.harness,
         ),
         engine,
         claim,
@@ -502,10 +560,11 @@ def _candidate(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["zero", "failed"])
+@pytest.mark.parametrize("harness", ["codex", "pi"])
 async def test_candidate_releases_only_after_verified_exit_and_never_invents_a_result(
-    tmp_path: Path, api_capture: Capture, mode: str
+    tmp_path: Path, api_capture: Capture, mode: str, harness: Literal["codex", "pi"]
 ) -> None:
-    executor, engine, claim = _candidate(tmp_path, api_capture, mode)
+    executor, engine, claim = _candidate(tmp_path, api_capture, mode, harness)
     payload = executor.prepare_request(claim)
     digest = "sha256:" + sha256(payload).hexdigest()
     deadline = asyncio.get_running_loop().time() + 10
@@ -530,7 +589,13 @@ async def test_candidate_releases_only_after_verified_exit_and_never_invents_a_r
     assert all(item.startswith("KORA_REQUEST_") for item in env)
     assert base64.b64decode("".join(item.split("=", 1)[1] for item in env)) == payload
     assert BEARER not in str(created)
-    assert json.loads(payload)["providers"]["runtime"]["name"] == "docker"
+    sealed = json.loads(payload)
+    assert sealed["providers"]["runtime"]["name"] == "docker"
+    assert sealed["providers"]["harness"] == executor.installation.harness.record(
+        harness
+    )
+    assert sealed["config"]["harness"] == harness
+    assert sealed["config"]["tool_policy"] == {"deny": ["*"]}
     assert outcome.result is None
     assert outcome.error_class == (
         "artifact_invalid" if mode == "zero" else "harness_error"
@@ -987,13 +1052,64 @@ async def test_replay_rejects_changed_grants_and_ambiguous_creates(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("harness", ["codex", "pi"])
+@pytest.mark.parametrize("problem", ["claim", "pin", "tools"])
+async def test_mismatched_harness_or_policy_cannot_seal_or_submit(
+    tmp_path: Path,
+    api_capture: Capture,
+    harness: Literal["codex", "pi"],
+    problem: str,
+) -> None:
+    state = FakeEngineState(images={IMAGE_REF: {"Id": IMAGE_DIGEST, "Config": {}}})
+    settings = read_http_worker_settings(_environment())
+    with run_fake_engine(state) as engine:
+        config, host, claim = _profile(tmp_path, engine.socket_path, harness)
+        path = tmp_path / "worker.json"
+        path.write_text(config.model_dump_json())
+        executor = open_docker_worker(
+            path, settings, api_capture.diagnostics, AuthorityClock(), host=host
+        )
+        startup_requests = list(state.requests)
+        payload = executor.prepare_request(claim)
+        if problem == "pin":
+            installation = executor.installation
+            version = CODEX_VERSION if harness == "pi" else PI_SUITE_VERSION
+            provider = installation.harness.model_copy(
+                update={"implementation_version": version}
+            )
+            executor = replace(
+                executor,
+                installation=installation.model_copy(update={"harness": provider}),
+            )
+        else:
+            resolved = OpaqueObject(claim.resolved_config)
+            if problem == "claim":
+                resolved["harness"] = "codex" if harness == "pi" else "pi"
+            else:
+                resolved["tool_policy"] = {"deny": []}
+            claim = claim.model_copy(update={"resolved_config": resolved})
+        deadline = asyncio.get_running_loop().time() + 10
+
+        with pytest.raises(WorkerExecutionRefused):
+            executor.prepare_request(claim)
+        with pytest.raises(WorkerExecutionRefused):
+            await executor.execute(
+                claim, payload, deadline=deadline, stop=asyncio.Event()
+            )
+
+    assert state.requests == startup_requests
+    assert not (executor.runtime.registry.root / "dispatchers").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", ["codex", "pi"])
 @pytest.mark.parametrize(
     "problem", ["digest", "history", "local", "credentials", "publish"]
 )
 async def test_refuses_foreign_or_unsupported_work_before_docker_submission(
-    tmp_path: Path, api_capture: Capture, problem: str
+    tmp_path: Path, api_capture: Capture, problem: str, harness: Literal["codex", "pi"]
 ) -> None:
-    executor, engine, claim = _candidate(tmp_path, api_capture, "zero")
+    executor, engine, claim = _candidate(tmp_path, api_capture, "zero", harness)
     payload = executor.prepare_request(claim)
     if problem == "digest":
         payload += b" "
@@ -1019,6 +1135,7 @@ async def test_refuses_foreign_or_unsupported_work_before_docker_submission(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("harness", ["codex", "pi"])
 @pytest.mark.parametrize(
     "mode",
     [
@@ -1039,7 +1156,7 @@ async def test_refuses_foreign_or_unsupported_work_before_docker_submission(
     ],
 )
 async def test_qualified_worker_uses_verified_https_and_reports_only_proven_closure(
-    tmp_path: Path, api_capture: Capture, mode: str
+    tmp_path: Path, api_capture: Capture, mode: str, harness: Literal["codex", "pi"]
 ) -> None:
     authority = create_authority(tmp_path)
     port = free_port()
@@ -1167,7 +1284,7 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
 
     app = Starlette(routes=[Route("/{path:path}", reply, methods=["POST"])])
     with run_fake_engine(state) as engine:
-        config, host, claim = _profile(tmp_path, engine.socket_path)
+        config, host, claim = _profile(tmp_path, engine.socket_path, harness)
         state.on_inspect = inspect_candidate
         path = tmp_path / "worker.json"
         path.write_text(config.model_dump_json())
