@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type SubmitEvent } from 'react'
+import { useEffectEvent, useId, useLayoutEffect, useRef, useState, type SubmitEvent } from 'react'
 import { confirms, exchange, intake, queue, type Intake, type Queue, type Report, type Session } from './api/experiments'
 import { isRecord } from './api/runEvents'
 import { boundedJsonStructure } from './api/runEventsBody'
@@ -132,6 +132,7 @@ function Labels({ view, submit }: { view: Queue; submit: Submit }) {
 
 export default function Experiments(props: Props) {
   const { proposal, unconfirmed } = props
+  const [opening, setOpening] = useState(0)
   const [mode, setMode] = useState<Mode>()
   const [view, setView] = useState<Intake | Queue>()
   const [notice, setNotice] = useState('')
@@ -147,22 +148,34 @@ export default function Experiments(props: Props) {
   useLayoutEffect(() => () => {
     if (writing.current) unconfirmed()
     job.current?.abort()
+    job.current = null
+    writing.current = false
   }, [unconfirmed])
 
+  const expire = useEffectEvent(close)
   useLayoutEffect(() => {
     const element = dialog.current
     if (!mode || !element) return
     if (!element.open) element.showModal()
-    const close = () => { if (document.hidden) element.close() }
-    document.addEventListener('visibilitychange', close)
-    const timer = window.setTimeout(() => { element.close() }, 120000)
+    const hide = () => { if (document.visibilityState !== 'visible') expire() }
+    document.addEventListener('visibilitychange', hide)
+    const timer = window.setTimeout(() => { expire() }, 120000)
     return () => {
-      document.removeEventListener('visibilitychange', close)
+      document.removeEventListener('visibilitychange', hide)
       window.clearTimeout(timer)
     }
-  }, [mode, view])
+  }, [opening, mode, view])
 
-  function clear() {
+  function open(button: HTMLButtonElement, next: Mode) {
+    if (document.visibilityState !== 'visible') return
+    button.focus({ preventScroll: true })
+    setOpening(previous => previous + 1)
+    setMode(next)
+    if (next !== 'plan') void load(next)
+  }
+
+  function close() {
+    dialog.current?.close()
     if (writing.current || retry) unconfirmed()
     job.current?.abort()
     job.current = null
@@ -182,12 +195,13 @@ export default function Experiments(props: Props) {
     setBusy(true)
     setRetry(undefined)
     setNotice('')
-    setMode(next)
+    setView(undefined)
     let saved = ''
     try {
       if (body) {
         writing.current = true
         const receipt = await exchange(props, owner.signal, 'experiments', body)
+        if (job.current !== owner) return
         const request: unknown = JSON.parse(body)
         if (!isRecord(receipt) || !confirms(receipt, request)) throw new Error()
         writing.current = false
@@ -198,12 +212,12 @@ export default function Experiments(props: Props) {
       const result = await exchange(props, owner.signal, blind ? 'experiments?queue=labels' : 'experiments')
       if (!intake(result) && !queue(result)) throw new Error()
       if (blind !== queue(result)) throw new Error()
-      if (!owner.signal.aborted) {
+      if (job.current === owner) {
         setView(result)
         setNotice(saved)
       }
     } catch (error) {
-      if (!owner.signal.aborted) {
+      if (job.current === owner) {
         const code = error instanceof Error ? error.message : ''
         setView(undefined)
         if (code === '401' || code === '403') {
@@ -230,27 +244,30 @@ export default function Experiments(props: Props) {
   }
 
   return <>
-    {proposal ? <button type="button" onClick={() => { setMode('plan') }}>Plan experiment</button>
+    {proposal ? <button type="button" onClick={event => { open(event.currentTarget, 'plan') }}>Plan experiment</button>
       : <div className="eval-buttons">
-        <button type="button" onClick={() => { void load('queue') }}>Experiments</button>
-        <button type="button" onClick={() => { void load('labels') }}>Blind labels</button>
+        <button type="button" onClick={event => { open(event.currentTarget, 'queue') }}>Experiments</button>
+        <button type="button" onClick={event => { open(event.currentTarget, 'labels') }}>Blind labels</button>
       </div>}
-    <dialog className="experiment-dialog" ref={dialog} aria-labelledby={title} onClose={clear}>
-      {mode && <section className="evaluations">
+    {mode && <dialog key={opening} className="experiment-dialog" ref={dialog} aria-labelledby={title}
+      onCancel={event => { event.preventDefault(); close() }}
+      onClose={event => { if (dialog.current === event.currentTarget && !event.currentTarget.open) close() }}>
+      <section className="evaluations">
         <div className="eval-line">
           <h2 id={title}>{mode === 'plan' ? 'Plan experiment' : mode === 'labels' ? 'Blind labels' : 'Experiment queue'}</h2>
           <div className="eval-buttons">
             {mode !== 'plan' && !retry && <button type="button" disabled={busy} onClick={() => { void load(mode) }}>Refresh queue</button>}
-            <button type="button" onClick={() => { dialog.current?.close() }}>Close</button>
+            <button type="button" onClick={close}>Close</button>
           </div>
         </div>
         <p role="status" tabIndex={-1} ref={status}>{busy ? 'Checking access…' : notice || 'Recorded staging · Synthetic tickets only'}</p>
         {retry && <button type="button" onClick={() => { void load(mode, retry) }}>Retry same request</button>}
         <fieldset disabled={busy || !!retry}>
           {mode === 'plan' && proposal && <Plan plan={proposal} submit={submit} />}
-          {view && ('items' in view ? <Labels view={view} submit={submit} /> : <IntakePanel key={view.assigned} view={view} submit={submit} />)}
+          {mode === 'labels' && view && 'items' in view && <Labels view={view} submit={submit} />}
+          {mode === 'queue' && view && !('items' in view) && <IntakePanel key={view.assigned} view={view} submit={submit} />}
         </fieldset>
-      </section>}
-    </dialog>
+      </section>
+    </dialog>}
   </>
 }
