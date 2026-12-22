@@ -26,6 +26,7 @@ from kora.db.connection import (
     SqliteOrdinaryUpgradeCurrent,
     SqliteOrdinaryUpgradeRefused,
 )
+from kora.db.evaluations_v1 import EVALUATIONS_REVISION
 from kora.db.first_claim_catalog import sqlite_catalog_matches
 from kora.db.graph_default_schema import graph_default_available
 from kora.db.migrations.environment import (
@@ -37,9 +38,9 @@ from kora.db.migrations.environment import (
     schema_differences,
     upgrade_to_head,
 )
-from kora.db.protection_v1 import PROTECTION_REVISION
 from kora.db.run_list_schema import run_list_available
 from kora.db.team_authorization_schema import (
+    evaluations_available,
     protection_available,
     team_authorization_available,
 )
@@ -146,7 +147,9 @@ async def database_is_at_head(database: Database) -> bool:
             return False
         if not await connection.run_sync(artifact_reads_available):
             return False
-        if not await connection.run_sync(protection_available):
+        if not await connection.run_sync(
+            evaluations_available
+        ) or not await connection.run_sync(protection_available):
             return False
         if not await connection.run_sync(run_list_available):
             return False
@@ -178,7 +181,7 @@ async def _upgrade(
         database = open_database(settings)
         ordinary_upgrade = (
             settings.dialect is Dialect.SQLITE
-            and head_revision(alembic_config()) == PROTECTION_REVISION
+            and head_revision(alembic_config()) == EVALUATIONS_REVISION
         )
         async with database.migration_connection(
             ordinary_upgrade=ordinary_upgrade
@@ -193,7 +196,7 @@ async def _upgrade(
     except SqliteOrdinaryUpgradeCurrent:
         if not ordinary_upgrade:
             raise
-        revision = PROTECTION_REVISION
+        revision = EVALUATIONS_REVISION
         dialect = str(Dialect.SQLITE)
         log = migration_logger()
         if log is not None:

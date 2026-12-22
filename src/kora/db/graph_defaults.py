@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import String, delete, func, insert, literal_column, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -17,7 +17,10 @@ def default_number(graph_id: ColumnElement[str]) -> ColumnElement[int]:
     )
     latest = (
         select(graph_version.c.number)
-        .where(graph_version.c.graph_id == graph_id)
+        .where(
+            graph_version.c.graph_id == graph_id,
+            graph_version.c.status != literal_column("'trial'", String()),
+        )
         .order_by(graph_version.c.number.desc())
         .limit(1)
         .correlate(graph)

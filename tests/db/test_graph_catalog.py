@@ -1,6 +1,7 @@
 import pytest
 from sqlalchemy import insert, select, update
 
+from kora.db.attempt_capacity import GraphCapSource, read_graph_cap_source
 from kora.db.connection import Database, Dialect
 from kora.db.graph_catalog import GraphEntry, InvalidGraphEntry, read_graph_entries
 from kora.db.graph_defaults import save_graph_default
@@ -141,3 +142,50 @@ async def test_active_version_without_admission_cannot_fall_back(
 
     assert entries == (GraphEntry("pipeline", graph_id, None),)
     assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_unpinned_choices_seek_past_an_unbounded_trial_tail(
+    database: Database,
+) -> None:
+    postgres = database.dialect is Dialect.POSTGRESQL
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        ns = await seed.namespace()
+        graph_id = await seed.graph(ns)
+        active = await seed.graph_version(graph_id, value_encoding_version=1)
+        await insert_admission(writer, active)
+        fields = dict((await writer.execute(select(graph_version))).mappings().one())
+        await writer.execute(
+            insert(graph_version),
+            [
+                fields | {"id": seed.new_id(), "number": number, "status": "trial"}
+                for number in range(2, 1002)
+            ],
+        )
+        await writer.exec_driver_sql("ANALYZE graph_version")
+        if postgres:
+            await writer.exec_driver_sql(
+                "SET LOCAL plan_cache_mode = force_generic_plan"
+            )
+
+        with executed_queries(writer) as catalog:
+            entries = await read_graph_entries(writer, ns, limit=101)
+        await writer.execute(
+            update(graph_version)
+            .where(graph_version.c.id == active)
+            .values(status="retired")
+        )
+        with executed_queries(writer) as capacity:
+            source = await read_graph_cap_source(writer, graph_id)
+        retired = await read_graph_entries(writer, ns, limit=101)
+        plans = [
+            " ".join(await query_plan(writer, postgres, query))
+            for query in (catalog[0], capacity[-1])
+        ]
+
+    assert entries == (GraphEntry("pipeline", graph_id, StoredGraphVersion(active, 1)),)
+    assert retired == (GraphEntry("pipeline", graph_id, None),)
+    assert source == GraphCapSource(active, 1)
+    for plan in plans:
+        assert "ix_graph_version_released" in plan

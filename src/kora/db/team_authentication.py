@@ -41,6 +41,7 @@ class CandidateAccess:
     viewer: bool
     editor: bool
     transcripts: bool
+    operator: bool
     expires_at: datetime
 
 
@@ -171,6 +172,7 @@ class TeamDirectory:
                 grant.viewer,
                 grant.editor,
                 grant.transcripts,
+                grant.operator,
                 person.id if token_id is None else token.expires_at,
             )
             .select_from(source)
@@ -189,12 +191,14 @@ class TeamDirectory:
         row = (await connection.execute(statement)).one_or_none()
         if row is None or await self._bounded_owner(connection, owner) != owner:
             return None
-        issuer, subject, viewer, editor, transcripts, expiry = row
+        issuer, subject, viewer, editor, transcripts, operator, expiry = row
         if token_id is None:
             expiry = datetime.max.replace(tzinfo=UTC)
         if not isinstance(expiry, datetime):
             raise TeamAuthorityInvalid()
-        return CandidateAccess(issuer, subject, viewer, editor, transcripts, expiry)
+        return CandidateAccess(
+            issuer, subject, viewer, editor, transcripts, operator, expiry
+        )
 
     async def permits_mutation(
         self,

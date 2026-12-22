@@ -76,8 +76,8 @@ async def test_attempt_cancel_cause_upgrade_preserves_history(
 
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0003",
-            "graph_protection_0041",
-            38,
+            "team_evaluations_0042",
+            39,
         )
         assert after == before.history
         assert_attempt_schema_extension(
@@ -177,8 +177,8 @@ async def test_attempt_cancel_cause_upgrade_recovers_compatible_partial_schema(
         assert locks == 0
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             "0003",
-            "graph_protection_0041",
-            38,
+            "team_evaluations_0042",
+            39,
         )
         assert differences == []
         assert stage.database is not None

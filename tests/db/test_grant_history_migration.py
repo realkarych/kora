@@ -110,14 +110,14 @@ async def test_grant_history_migration_preserves_active_legacy_rows(
         async with database.migration_connection() as connection:
             with pytest.raises(
                 RuntimeError,
-                match="^restore a compatible backup to downgrade graph protection$",
+                match="^restore a compatible backup to downgrade team evaluations$",
             ):
                 await connection.run_sync(downgrade)
 
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0028",
-            "graph_protection_0041",
-            13,
+            "team_evaluations_0042",
+            14,
         )
         assert after_attempt == before_attempt
         assert after_dispatcher == before_dispatcher
@@ -185,8 +185,8 @@ async def test_grant_history_upgrade_resumes_after_second_index_failure(
         )
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             "0028",
-            "graph_protection_0041",
-            13,
+            "team_evaluations_0042",
+            14,
         )
         assert differences == []
     finally:
