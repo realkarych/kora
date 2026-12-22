@@ -22,7 +22,9 @@ WALKING_SKELETON = ROOT / "examples/walking-skeleton/graph.py"
 IR_SCHEMA = ROOT / "knowledge/specs/ir.schema.json"
 
 
-def test_compile_sql_orders_graph_matches_ir_and_pydantic_schemas() -> None:
+def test_compile_sql_orders_graph_matches_ir_and_pydantic_schemas(
+    tmp_path: Path,
+) -> None:
     schema = json.loads(IR_SCHEMA.read_text())
 
     compiled = compile_graph(EXAMPLE)
@@ -122,6 +124,29 @@ def test_compile_sql_orders_graph_matches_ir_and_pydantic_schemas() -> None:
         "vcs": "git",
         "approval_channels": {"vcs": {"provider": "github", "draft": True}},
     }
+
+    source = EXAMPLE.read_text()
+    path = tmp_path / "graph.py"
+    gate = "Bind gate to the selector variable without an attribute."
+    workspace = "workspace=join_patch.change"
+    mismatch = "Bind workspace and change to the same candidate's .change output."
+    for old, new, message in (
+        ("gate=winner,", "gate=winner.result,", gate),
+        ("gate=winner,", "gate=winner.winner,", gate),
+        ("gate=winner,", "gate=unknown.result,", "Unknown producer."),
+        (workspace, "workspace=filter_patch.change", mismatch),
+        (workspace, "workspace=unknown.change", "Unknown producer."),
+    ):
+        path.write_text(source.replace(old, new, 1))
+
+        result = compile_graph(path)
+
+        assert isinstance(result, CompileFindings)
+        (finding,) = result.diagnostics.errors
+        assert finding.code == "DSL003"
+        assert finding.message.startswith(message)
+        assert finding.location is not None
+        assert finding.location.line == source[: source.index(old)].count("\n") + 1
 
 
 @pytest.mark.parametrize(

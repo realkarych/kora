@@ -513,6 +513,15 @@ def report_call(
     return target, name, config["inputs"]
 
 
+def _require_producer(name: ast.Name, producers: Collection[str]) -> None:
+    if name.id not in producers:
+        raise SourceRefusal(
+            "Unknown producer. Use a node variable assigned before this step.",
+            name.lineno,
+            "DSL003",
+        )
+
+
 def _output_binding(
     value: ast.expr,
     producers: Collection[str],
@@ -522,12 +531,7 @@ def _output_binding(
         raise SourceRefusal(
             f"Bind this input directly to producer.{output}.", value.lineno, "DSL003"
         )
-    if value.value.id not in producers:
-        raise SourceRefusal(
-            "Unknown producer. Use a node variable assigned before this step.",
-            value.lineno,
-            "DSL003",
-        )
+    _require_producer(value.value, producers)
     if value.attr != output:
         raise SourceRefusal(
             f"Invalid producer output. Use .{output} for this input.",
@@ -1092,7 +1096,13 @@ def _candidate_benchmark(
     inputs = bound_fields(source, {"change"})
     candidate_binding = _output_binding(inputs["change"], agents, "change")
     config = fields(call, {"cmd", "workspace", "output", "output_file"})
-    require_change_reference(config["workspace"], candidate_binding)
+    workspace = config["workspace"]
+    if _output_binding(workspace, agents, "change") != candidate_binding:
+        raise SourceRefusal(
+            "Bind workspace and change to the same candidate's .change output.",
+            workspace.lineno,
+            "DSL003",
+        )
     output = config["output"]
     if not declares_output(output, "report", "StructuredOutput"):
         raise SourceRefusal(
@@ -1226,6 +1236,22 @@ def _candidate_approval(
             raise SourceRefusal("Use each explicit keyword once.", keyword.lineno)
         seen_keys.add(keyword.arg)
         key = ir_value(keyword.arg, NODE_ID, keyword.lineno)
+        if key == "gate":
+            gate = keyword.value
+            if not is_name(gate, selector.binding):
+                producer = gate.value if isinstance(gate, ast.Attribute) else gate
+                if isinstance(producer, ast.Name):
+                    _require_producer(
+                        producer, {*agents, *benchmarks, selector.binding}
+                    )
+                raise SourceRefusal(
+                    "Bind gate to the selector variable without an attribute.",
+                    gate.lineno,
+                    "DSL003",
+                )
+            resolved.append((key, "CommandResult", selector.name, "result"))
+            has_gate = True
+            continue
         type_name, from_node, out_name = _bound_output_ref(
             keyword.value, agents, benchmarks, selector
         )
@@ -1241,18 +1267,6 @@ def _candidate_approval(
                     "DSL003",
                 )
             has_winner = True
-        elif key == "gate":
-            if (
-                type_name != "CommandResult"
-                or from_node != selector.name
-                or out_name != "result"
-            ):
-                raise SourceRefusal(
-                    "Bind gate to the selector command result.",
-                    keyword.lineno,
-                    "DSL003",
-                )
-            has_gate = True
         elif type_name == "VcsRef":
             if from_node in seen_changes:
                 raise SourceRefusal(
