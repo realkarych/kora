@@ -1,16 +1,41 @@
-# kora
+<p align="center">
+  <a name="kora" href="https://github.com/realkarych/kora">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="web/src/brand/kora-dark.svg">
+      <img src="web/src/brand/kora.svg" alt="kora" width="304">
+    </picture>
+  </a>
+</p>
 
-**Your team's second product is the workflow graph that runs your recurring engineering work.**
+<p align="center">
+  <b>Self-hosted orchestration for coding agents.</b><br>
+  <i>Your team's second product is the graph that runs its recurring work.</i>
+</p>
 
-On teams where coding agents already write most PRs, thousands of skills and MCP servers sprawl across the organization with little visibility into who uses what. Delivery still waits on people: someone has to notice a ticket, open Claude Code or Codex, pass context, steer around a flaky skill for extra turns, babysit checks, and merge. Skills improve slowly through a small group of volunteers.
+<p align="center">
+  <a href="https://github.com/realkarych/kora/actions/workflows/ci.yml"><img alt="CI on master" src="https://github.com/realkarych/kora/actions/workflows/ci.yml/badge.svg?branch=master&amp;event=push"></a>
+  <a href="pyproject.toml"><img alt="Python 3.11 or newer" src="https://img.shields.io/badge/Python-3.11%2B-2557d6"></a>
+  <a href="LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/Apache_2.0-2557d6"></a>
+</p>
 
-Kora is a self-hosted orchestrator for recurring agent work. Alongside its main product, a team owns a **second product** — versioned workflow **graphs** in Git that take over repeatable classes of work: fixing flaky CI tests, breaking CVE upgrades, stale feature-flag cleanup, and support toil tickets.
+<p align="center">
+  <a href="#personal-cli-quickstart"><b>Quickstart</b></a> ·
+  <a href="#what-a-graph-looks-like">Graph</a> ·
+  <a href="#status">Status</a> ·
+  <a href="design/README.md">Design</a>
+</p>
 
-> **Pre-alpha.** Today Kora runs local text-only Codex workflows on macOS with versioned releases, checked built-in Python report steps, branching, weekly schedules, signed local webhooks, cost tracking, and operational CLI/HTTP/MCP APIs. Full Git PR execution, Docker worker isolation, pinned skills, MCP drift checks, and regression evals are in active development. See [Status](#status).
+<hr>
 
-## How the operating model works
+Even when coding agents write most PRs, someone still has to spot the ticket, open a session, pass in context, steer around a flaky skill, watch the checks and merge. As skills and MCP servers spread across a team, it gets harder to see which ones people use and who can fix them.
 
-This is Kora's target team operating model (see [Status](#status) for what runs today):
+With Kora, the team keeps its **workflow graphs in Git** alongside the product it builds. Each graph takes on a recurring job, from fixing flaky CI tests and handling breaking security upgrades to removing stale feature flags and triaging support tickets.
+
+> **Pre-alpha.** Today you can run *text-only Codex workflows on macOS* with versioned releases, checked built-in Python report steps, branching, weekly schedules, signed local webhooks, cost tracking and CLI, HTTP and MCP APIs. Full Git PR execution, Docker worker isolation, pinned skills, MCP drift checks and regression evals are [in development](#status).
+
+<h2 align="center"><a name="how-the-operating-model-works"></a>🧭 How the operating model works</h2>
+
+This is the *target* team workflow. See [Status](#status) for what runs today.
 
 1. **Declare the boundary.** Move a repeatable class of work off personal laptops and into a Kora graph triggered by webhooks, schedules, manual runs, or planned event sensors.
 2. **Graduate autonomy with evidence.** Start with human approval locked to the verified diff and check hashes. As independent checks and regression evals prove the graph reliable, graduate that task class to zero-touch so engineers step in only on exceptions. If a release or upstream model regresses, switch the default version back immediately or put approval back in front.
@@ -47,7 +72,7 @@ flowchart LR
 
 Judge the second product honestly by total human time per accepted change (including building, reviewing, and maintaining the graph), not just token spend.
 
-## Where local coding agents still win
+<h2 align="center"><a name="where-local-coding-agents-still-win"></a>💻 Where local coding agents still win</h2>
 
 Kora does not replace local coding agents (Claude Code, Codex, Cursor, or [Pi](design/architecture.md#provider-choices)). New types of tasks, system design, interactive iteration, ambiguous debugging, unique one-offs, and meeting prep are cheaper, faster, and more natural in a local interactive session. Kora is where repeatable queues graduate once you want them out of human hands.
 
@@ -58,9 +83,11 @@ Kora does not replace local coding agents (Claude Code, Codex, Cursor, or [Pi](d
 | Chatbots, RAG, or prompt playgrounds | LangGraph, Braintrust, or LangSmith |
 | Recurring engineering work you want team-owned and off laptops | **Kora** |
 
-## What a graph looks like
+<h2 align="center"><a name="what-a-graph-looks-like"></a>🔀 What a graph looks like</h2>
 
-Illustrative target DSL for repairing a flaky CI test, showing how a graph wires a coding-agent harness (`claude`, `codex`, or `pi`), versioned skills, MCP servers, independent checks, and publishing (fields follow [`ir.schema.json`](knowledge/specs/ir.schema.json) and the [authoring roadmap](design/evals.md)). For workflows you can run locally today, see [`examples/weekly-report/graph.py`](examples/weekly-report/graph.py) and [`examples/match-request/graph.py`](examples/match-request/graph.py).
+**Run a graph today** with the [weekly report](examples/weekly-report/graph.py) or [request matching](examples/match-request/graph.py) example.
+
+*The example below illustrates the planned DSL.* A flaky CI test triggers a coding agent (`claude`, `codex` or `pi`). The graph wires together versioned skills, MCP servers, independent checks and publishing. The fields follow [`ir.schema.json`](knowledge/specs/ir.schema.json) and the [authoring roadmap](design/evals.md).
 
 ```python
 from kora import approval, graph, node, publish, trigger
@@ -98,7 +125,7 @@ def fix_flaky_test() -> None:
 3. **Approval locked to exact evidence before publication.** A reviewer inspects the verified diff, check output, and attempt cost; any change to the patch or check hash invalidates approval before the separate privileged publisher opens a PR. Once checks and regression evals prove the graph reliable, drop the `approval` node and point `publish` to `after=verify` to graduate the task class to zero-touch.
 4. **Saved failures feed the next version.** Failed runs and rejected outputs keep their inputs, traces, artifacts, and cost, ready for an engineer (or an external coding agent via Kora's MCP server) to turn into a graph fix and regression eval.
 
-## How Kora is built
+<h2 align="center"><a name="how-kora-is-built"></a>🧱 How Kora is built</h2>
 
 These are Kora's architectural guarantees across shipped and target layers (see [Status](#status) for what runs today):
 
@@ -108,14 +135,14 @@ These are Kora's architectural guarantees across shipped and target layers (see 
 - **Pin what you control; catch drift in what you don't.** Releases pin the graph definition, checks, and harness/model config today, with planned hash-pinned local skills, MCP tool-manifest drift checks, and candidate-only regression evals on the same engine ([evals design](design/evals.md)).
 - **Real cost per accepted change and API parity.** Usage is tracked per attempt across failures and discarded branches (with retries planned) so teams compare coding agents, models, and graph versions by what an accepted fix actually costs. Operational CLI, HTTP API, and MCP endpoints share per-namespace permissions, while in-run coding agents have zero access to Kora's management API, MCP server, or operator credentials.
 
-## Status
+<h2 align="center"><a name="status"></a>🚧 Status</h2>
 
 - **Works today (local macOS service and team console/API surface):** Static Python graph definitions (including Pydantic schemas), versioned Git releases and instant default-version rollback, local text-only (tool-free) Codex runs (pinned `0.179.0`) with checked built-in Python report steps, branching and two-agent comparison, [signed local webhooks](design/interfaces.md#receive-a-local-webhook), weekly schedules, failure-inclusive cost accounting, namespace run discovery (`kora runs`) backed by migration `0040`, revision-bound run cancellation preview/apply, artifact and bidirectional lineage reads, per-run draft PR action status and reconciliation, and operational CLI/HTTP/MCP APIs with SQLite and PostgreSQL parity. The web console supports published graph launches, runs and target history, run/attempt artifact and lineage inspection, cost breakdowns, run cancellation, draft action status, unbound Inbox (v1), optional commit-bound Inbox (v2) session views, and configured HTTPS origins for team OIDC sessions.
 - **Verified in installed, scale, and offline/fixture profiles:** Personal macOS installation (`scripts/install_personal.sh`) with live Codex graph creation, report runs, MCP authoring/operating, and restart persistence; 1,000-run bounded-concurrency scale exercise with isolated failure (`tests/measurements/test_independent_runs.py`); PostgreSQL and versioned S3 team storage isolation (`bash deploy/team/check.sh`) and CA-verified HTTPS health in `deploy/team-server`; `runtime.docker` opt-in HTTPS worker registration (`kora worker --runtime docker --docker-config`); installed team Codex wheel checks (`tests/team_authorization/installed_codex.py`); local Claude Code, Codex, and Pi harness conformance checks; ordinary subgraph retries, lineage, cancellation, and recovery; and the local SQLite orders row-equivalence, bound-approval invalidation, and draft-PR reconciliation fixture (`tests/e2e/test_flagship_sql_orders.py`).
 - The installed [team console](design/verification.md#team-release-in-chromium) passed Chromium checks on Linux arm64 with SQLite and PostgreSQL. These include launch after rollback, artifact access and [both review queues](design/verification.md#team-inbox-in-chromium). The fixtures use local OIDC replies and a recorded worker. Only the dedicated fixture mounts the commit-bound queue.
 - **Remaining before production team rollout:** Independent clean-MacBook and deployed-team teammate walkthroughs, mounting commit-bound Inbox and sealed Docker candidate-to-publisher transfer on stock `kora serve-team`, native Linux `x86_64` / `seccomp` and live external GitHub/OIDC provider qualification, and [hash-pinned skills, MCP drift checks, and native regression evals](design/evals.md).
 
-## Try Kora
+<h2 align="center"><a name="try-kora"></a>🚀 Try Kora</h2>
 
 ### Personal CLI quickstart
 
@@ -202,4 +229,10 @@ In the second terminal keep `KORA_TOKEN` and `KORA_NAMESPACE`. Set `KORA_URL=htt
 - [Publish a reviewed Git commit](design/interfaces.md#publish-a-graph-from-git) as a versioned graph release, and [switch the default version](design/interfaces.md#switch-the-default-version) to roll back future starts while active runs keep their pinned release.
 - [Check isolated team storage on Linux](design/verification.md#isolated-team-storage-on-linux) with `bash deploy/team/check.sh` against PostgreSQL and a versioned S3 bucket.
 
-[Engineering design](design/README.md) · [Capabilities, evals and authoring](design/evals.md) · [Apache License 2.0](LICENSE)
+<hr>
+
+<p align="center">
+  <a href="design/README.md">Engineering design</a> ·
+  <a href="design/evals.md">Capabilities, evals and authoring</a> ·
+  <a href="LICENSE">Apache License 2.0</a>
+</p>

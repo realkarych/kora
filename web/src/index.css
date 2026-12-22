@@ -20,6 +20,13 @@ h1 {
   font-size: 2rem;
 }
 
+.kora-logo {
+  display: block;
+  flex: none;
+  height: auto;
+  forced-color-adjust: auto;
+}
+
 p {
   margin: 0;
 }
@@ -137,8 +144,6 @@ body:has(.run-timeline) { background: light-dark(#fff, #0f1115); color-scheme: l
   padding-block: 8px;
   border-bottom: 1px solid var(--fill-gray);
 }
-.run-brand svg { flex: none; color: var(--accent); }
-.run-brand strong { flex: none; font-size: 20px; letter-spacing: -0.04em; }
 .run-brand span { margin-left: 12px; padding-left: 20px; border-left: 1px solid var(--line-gray); }
 .run-timeline .run-id { font-size: 14px; line-height: 20px; }
 .timeline-actions { display: flex; gap: 8px; position: absolute; top: 84px; right: 40px; }
@@ -266,6 +271,7 @@ body:has(.run-timeline) { background: light-dark(#fff, #0f1115); color-scheme: l
 }
 @media (max-width: 767px) {
   .run-timeline { padding: 0 16px 24px; }
+  .run-brand .kora-logo { width: 70px; }
   .run-brand span { margin-left: 4px; padding-left: 12px; }
   .run-timeline h1 { margin-top: 24px; }
   .timeline-actions button { min-width: 44px; }

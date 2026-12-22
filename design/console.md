@@ -6,6 +6,10 @@ What did the run produce, and why? Open a feedback report and trace a count to t
 
 ADR-0015 makes the graph the primary inspection view. Authors edit the graph in Git. The console is for finding work, following it, understanding a decision and intervening when required. Give each screen one primary task and reveal details on request.
 
+## Kora logo
+
+The two paths between the bison's horns meet at one node, like the two agents feeding the comparison step in [compare matches](../examples/compare-matches/graph.py). The [console logo](../web/src/KoraLogo.tsx) uses a compact drawing in the header and follows the selected theme and system contrast settings. The [tab icon](../web/src/brand/favicon.svg) uses a simpler 16-pixel drawing. Both ship in the console bundle without extra image requests. The README uses the full [light](../web/src/brand/kora.svg) and [dark](../web/src/brand/kora-dark.svg) versions.
+
 ## Current surface
 
 Use the [session panel](../web/src/SessionPanel.tsx) to browse published graphs, [find runs](#runs-and-target-history) and open reviews. The [run page](../web/src/RunPage.tsx) brings together the [timeline](../web/src/RunTimeline.tsx), [event inspector](../web/src/EventInspector.tsx) and run actions. The wider navigation and decision flow below are design targets.
