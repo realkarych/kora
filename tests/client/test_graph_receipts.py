@@ -203,7 +203,9 @@ async def test_cli_warns_about_duplicate_starts_only_after_uncertain_delivery() 
     async def interrupt(reader: Reader, writer: Writer) -> None:
         request = await read_request(reader)
         seen.append(b"idempotency-key:" in request.lower())
-        writer.write(b"HTTP/1.1 201 Created\r\nContent-Length: 10\r\n\r\n{")
+        writer.write(
+            b"HTTP/1.1 201 Created\r\nConnection: close\r\nContent-Length: 10\r\n\r\n{"
+        )
 
     command = ["trigger", "feedback", "--graph-version", SELECTED]
 

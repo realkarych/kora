@@ -31,7 +31,15 @@ from kora.models.run_result import RunResult
 from tests.api.support import storage_dir
 from tests.api.test_personal_authoring import ISSUE, SOURCE
 from tests.cli.process import collect_cli, kora
-from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
+from tests.client.support import (
+    BOUND,
+    CREDENTIAL,
+    Reader,
+    Writer,
+    peer,
+    read_request,
+    reply,
+)
 from tests.support.observability import ProcessResult
 
 __all__ = ["storage_dir"]
@@ -901,6 +909,8 @@ async def test_accepted_wait_errors_retain_read_targets_and_direct_results() -> 
             reply(writer, event_page("run.succeeded") if code == "API005" else b"{}")
         else:
             reply(writer, refusal, b"HTTP/1.1 403 Forbidden")
+        await writer.drain()
+        assert await asyncio.wait_for(reader.read(1), BOUND) == b""
 
     async with peer(handle) as api:
         env = {"KORA_URL": api.url, "KORA_TOKEN": CREDENTIAL}

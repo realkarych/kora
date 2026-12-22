@@ -92,6 +92,8 @@ def reply(
     status: bytes = SCHEMA_REPLY,
     headers: tuple[bytes, ...] = (),
 ) -> None:
+    if not any(header.lower().startswith(b"connection:") for header in headers):
+        headers = (*headers, b"Connection: close")
     writer.write(
         b"\r\n".join(
             (
@@ -131,11 +133,16 @@ async def peer(
     async def run(reader: Reader, writer: Writer) -> None:
         try:
             await handle(reader, writer)
+            if not writer.is_closing():
+                try:
+                    await writer.drain()
+                except (ConnectionResetError, BrokenPipeError):
+                    assert writer.is_closing()
         finally:
             writer.close()
             try:
                 await writer.wait_closed()
-            except ConnectionResetError:
+            except (ConnectionResetError, BrokenPipeError):
                 assert writer.is_closing()
             finally:
                 writers.remove(writer)
