@@ -11,7 +11,7 @@ import type { RunEvent } from './api/generated/run-events'
 import { hasExactKeys, isRecord } from './api/runEvents'
 import { readRunResult, type ResultRead, type RunResult } from './api/runResult'
 import { localMessages } from './historyFailure'
-import { EventDetails, EventKind, HistoryTime } from './EventInspector'
+import { Elapsed, EventDetails, EventKind, HistoryTime } from './EventInspector'
 import './runSteps.css'
 
 type Topic = { topic: string; customers: number; message_ids: string[] }
@@ -132,6 +132,7 @@ function Steps({ events, result, inspectStep, inspecting }: StepProps & { result
         const state = update?.state ?? event.kind.slice('node.'.length)
         const final = result && event.attempt_id === result.attempt_id
         const path = event.node_path ?? evidence.node_path ?? (final ? result.node_path : null)
+        const targets = events.find(item => item.kind === 'branch.selected' && item.node_instance_id === node)?.selected_targets
         const stepId = 'step-' + node
         return <li key={node}>
           <div className="step-context" id={stepId + '-context'}>
@@ -142,6 +143,9 @@ function Steps({ events, result, inspectStep, inspecting }: StepProps & { result
               {update?.note && <span className="step-claim">{update.note}</span>}
             </div>
             <EventDetails event={{ ...evidence, node_path: path }} />
+            <Elapsed events={events} end={evidence} />
+            {targets && <span className="event-targets">{targets.length === 1 ? 'Branch target' : 'Branch targets'}{' '}
+              <code>{targets.join(', ') || 'None'}</code></span>}
           </div>
           <button type="button" className="inspect-step" id={stepId} aria-haspopup="dialog"
             aria-describedby={stepId + '-context ' + stepId + '-time'}

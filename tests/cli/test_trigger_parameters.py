@@ -4,7 +4,12 @@ from typing import cast
 
 import pytest
 
-from kora.cli.parameters import trigger_parameters
+from kora.cli.parameters import (
+    MAX_BYTES,
+    NumericParameterError,
+    ParameterSyntaxError,
+    trigger_parameters,
+)
 from tests.cli.process import kora
 
 
@@ -139,3 +144,100 @@ async def test_overflow_names_only_a_safe_parameter() -> None:
     }
     assert b"private" not in machine.stdout
     assert b"1e400" not in machine.stdout
+
+
+def test_parameter_syntax_reports_position_without_disclosing_input() -> None:
+    cases = [
+        ("private", "missing_separator"),
+        ("=private", "empty_key"),
+        ("first=1", "duplicate_key"),
+        ("private=9223372036854775808", "integer_range"),
+        ("private=" + "[" * 33 + "]" * 33, "nesting_depth"),
+        ("private=" + "x" * MAX_BYTES, "byte_limit"),
+    ]
+    failures: list[ParameterSyntaxError] = []
+
+    for argument, _ in cases:
+        with pytest.raises(ParameterSyntaxError) as caught:
+            trigger_parameters(("first=1", argument))
+        failures.append(caught.value)
+
+    for (_, rule), failure in zip(cases, failures, strict=True):
+        assert failure.position == 2
+        assert failure.details["field_path"] == "param[2]"
+        assert failure.details["rule"] == rule
+        assert "private" not in failure.message
+        assert "first" not in failure.message
+
+
+def test_numeric_paths_stop_at_unsafe_and_overlong_keys() -> None:
+    number = "9007199254740993.0"
+    inputs = [
+        'incidents=[{"incident_id":1},{"incident_id":' + number + "}]",
+        'incidents=[{"unsafe-key":{"private":' + number + "}}]",
+        'incidents=[{"' + "x" * 65 + '":{"private":' + number + "}}]",
+    ]
+    errors: list[NumericParameterError] = []
+
+    for argument in inputs:
+        with pytest.raises(NumericParameterError) as caught:
+            trigger_parameters((argument,))
+        errors.append(caught.value)
+
+    assert [error.details["field_path"] for error in errors] == [
+        "params.incidents[1].incident_id",
+        "params.incidents[0]",
+        "params.incidents[0]",
+    ]
+    for error in errors:
+        assert "private" not in error.message
+        assert number not in error.message
+
+
+@pytest.mark.asyncio
+async def test_trigger_and_schedule_report_safe_json_usage_errors() -> None:
+    schedule = [
+        "schedule",
+        "set",
+        "report",
+        "--namespace",
+        "default",
+        "--graph-version",
+        "gv_" + "0" * 26,
+        "--day",
+        "fri",
+        "--time",
+        "09:00",
+        "--json",
+    ]
+    timezones = ("Europe/Nowhere", "", "private" + "x" * 122)
+    params = ["--param", "first=1", "--param", "private=unquoted"]
+
+    trigger = await kora(["trigger", "report", *params, "--json"], {})
+    scheduled = await kora([*schedule, "--timezone", "Europe/Nowhere", *params], {})
+    zones = [await kora([*schedule, "--timezone", zone], {}) for zone in timezones]
+    version = await kora(
+        ["trigger", "report", "--graph-version", "private", "--json"], {}
+    )
+
+    for result in (trigger, scheduled, *zones, version):
+        assert (result.code, result.stderr) == (2, b"")
+        assert json.loads(result.stdout)["error"]["code"] == "API003"
+        for secret in (b"private", b"unquoted", b"Nowhere"):
+            assert secret not in result.stdout
+    for result in (trigger, scheduled):
+        error = json.loads(result.stdout)["error"]
+        assert error["details"] == {
+            "field_path": "param[2]",
+            "rule": "invalid_json",
+            "expected": "KEY=JSON value",
+        }
+        assert "--param #2" in error["message"]
+        assert """--param 'KEY="value"'""" in error["message"]
+    for result in zones:
+        assert json.loads(result.stdout)["error"]["details"] == {
+            "field_path": "timezone",
+            "rule": "invalid_timezone",
+            "expected": "valid IANA timezone",
+        }
+    assert json.loads(version.stdout)["error"]["details"]["rule"] == "invalid_version"

@@ -2,6 +2,7 @@ import json
 from collections.abc import Mapping
 
 from kora.cli.app import CLI_COMPONENT
+from kora.cli.filters import check_path_id
 from kora.cli.graphs import report
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
@@ -32,6 +33,11 @@ def _price(cost: RunCost | ModelCost, *, unsettled: bool = False) -> str:
         and cost.completeness == "complete"
     ):
         return "Cost not yet recorded"
+    suffix = (
+        " (in progress; unsettled)"
+        if isinstance(cost, RunCost) and unsettled and cost.models
+        else ""
+    )
     if cost.pricing_status == "not_billable":
         if cost.completeness == "partial" and (
             isinstance(cost, ModelCost)
@@ -41,7 +47,7 @@ def _price(cost: RunCost | ModelCost, *, unsettled: bool = False) -> str:
                 or cost.observation_gap_attempts
             )
         ):
-            return "partial (subscription — tokens recorded, no USD estimate)"
+            return "partial (subscription — tokens recorded, no USD estimate)" + suffix
         amount = "subscription (no USD estimate)"
     elif cost.usd_estimate is not None:
         amount = f"estimated USD {cost.usd_estimate}"
@@ -49,7 +55,7 @@ def _price(cost: RunCost | ModelCost, *, unsettled: bool = False) -> str:
         amount = f"USD unknown (known subtotal USD {cost.known_usd_estimate})"
     else:
         amount = "USD unknown"
-    return f"{amount}, {cost.completeness} coverage"
+    return f"{amount}, {cost.completeness} coverage{suffix}"
 
 
 def _tokens(row: ModelCost | TokenTotals) -> str:
@@ -130,6 +136,8 @@ def cost_command(
     namespace: str | None,
     as_json: bool,
 ) -> None:
+    check_path_id("run_id", run_id, as_json)
+
     async def call() -> SavedRunCost:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         resolved_namespace = read_namespace(environment, namespace)

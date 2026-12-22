@@ -123,6 +123,79 @@ async function sessionReadChecks() {
 export async function liveRunChecks() {
   await sessionReadChecks()
   await journey('disabled', async (page, diagnostics) => {
+    const path = origin + root + 'runs/' + saved.run_id + '/events'
+    const latest = events(saved.run_id, false)
+    await page.route(path + '?limit=20', route => route.fulfill({ json: { ...latest, next_cursor: 'older' } }))
+    await page.route(path + '?limit=20&cursor=older', route => route.abort('connectionfailed'))
+    await page.goto(origin + '/console/runs/default/' + saved.run_id)
+
+    await page.getByRole('button', { name: 'Earlier events' }).press('Enter')
+    await page.getByRole('button', { name: 'Retry page' }).waitFor()
+
+    assert.equal(await page.locator('.history-notice p').innerText(),
+      'CLT001 Connection interrupted while loading events. Choose Retry page to check again.')
+    const reload = page.getByRole('button', { name: 'Reload latest' })
+    await page.route(path + '?limit=20', route => route.fulfill({ json: events(saved.run_id, true) }))
+    await page.route(origin + root + 'runs/' + saved.run_id + '/result', route => route.fulfill({ json: saved }))
+    await reload.press('Enter')
+    await page.getByRole('table', { name: 'Feedback report' }).waitFor()
+    await page.route(path + '?limit=20', route => route.abort('connectionfailed'))
+
+    await reload.press('Enter')
+    await page.getByRole('button', { name: 'Retry page' }).waitFor()
+
+    assert.equal(await page.locator('.history-notice p').innerText(),
+      'CLT001 Connection interrupted while loading events. Choose Retry page to check again.')
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['requestfailed', 'console', 'requestfailed', 'console'])
+  })
+  await journey('disabled', async (page, diagnostics) => {
+    const path = origin + root + 'runs/' + saved.run_id + '/events?**'
+    await page.route(path, route => route.abort('connectionfailed'))
+
+    await page.goto(origin + '/console/runs/default/' + saved.run_id)
+    const retry = page.getByRole('button', { name: 'Retry page' })
+    await retry.waitFor()
+    await page.getByRole('button', { name: 'Account and access, reviewer' }).waitFor()
+
+    assert(await page.getByText('Connection interrupted while loading events. Choose Retry page to check again and resume updates.').isVisible())
+    assert.equal(await page.getByText('Delivery unknown.').count(), 0)
+    await page.unroute(path)
+
+    await retry.press('Enter')
+    await page.getByRole('list', { name: 'Run events' }).waitFor()
+
+    assert.equal(await retry.count(), 0)
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['requestfailed', 'console'])
+  })
+  await journey('disabled', async (page, diagnostics) => {
+    const unavailable = page.getByText('Check your access in Account and access.')
+    const retry = page.getByRole('button', { name: 'Retry page' })
+    let reads = 0
+    await page.route(origin + '/api/v1/auth/current-session?**', route => route.abort('connectionfailed'))
+    await page.route(origin + root + 'runs/' + saved.run_id + '/events?**', route => {
+      reads++
+      return reads === 2 ? route.abort('connectionfailed') : route.fallback()
+    })
+    await page.clock.install({ time: 1000 })
+    await page.clock.pauseAt(5000)
+    await page.goto(origin + '/console/runs/default/' + saved.run_id)
+    await page.clock.runFor(10)
+    await unavailable.waitFor()
+
+    await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+    await retry.waitFor()
+
+    assert.equal(await page.locator('.history-notice p').innerText(),
+      'CLT001 Connection interrupted while loading events. Choose Retry page to check again.')
+
+    await retry.press('Enter')
+    await unavailable.waitFor()
+    await page.clock.runFor(10000)
+
+    assert.equal(reads, 3)
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['requestfailed', 'console', 'requestfailed', 'console'])
+  })
+  await journey('disabled', async (page, diagnostics) => {
     const run = saved.run_id
     const active = events(run, false)
     const [newest, step, started] = active.items
@@ -210,7 +283,7 @@ export async function liveRunChecks() {
     const active = events(run, false)
     const [latest] = events(run, true).items
     assert(latest)
-    const cancelled = { ...latest, kind: 'run.cancelled' }
+    const cancelled = { ...latest, kind: 'run.cancelled', reason: 'cancelled' }
     let items = active.items.slice(1)
     const methods: string[] = []
     let remaining: number | null = null
@@ -238,6 +311,7 @@ export async function liveRunChecks() {
     await page.clock.runFor(2500)
     await page.locator('.history-list').getByText('run.cancelled').waitFor()
 
+    assert.equal(await page.locator('.event-reason').count(), 0)
     assert(await page.getByText(/ended while the preview was open/u).isVisible())
     assert.equal(await page.getByRole('button', { name: 'Confirm run cancellation' }).count(), 0)
 

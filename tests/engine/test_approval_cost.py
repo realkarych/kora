@@ -4,6 +4,7 @@ from decimal import Decimal, localcontext
 import pytest
 from sqlalchemy import select, update
 
+from kora.db.approval_cost_reads import CostAttempt, CostLifecycle
 from kora.db.connection import Database
 from kora.db.tables import attempt, node_instance, usage_record
 from kora.engine.approval_cost import ApprovalCostUnavailable, calculate_approval_cost
@@ -16,6 +17,48 @@ from tests.engine.approval_cost_support import (
     cost_usage,
     coverage,
 )
+
+
+def test_only_unclaimed_cancellations_without_usage_settle_before_start() -> None:
+    lifecycle = CostLifecycle(
+        status="cancelled", execution_state="not_started", recovery_required=False
+    )
+    cancelled = CostAttempt(
+        **lifecycle.model_dump(),
+        kind="agent",
+        started_at=None,
+        lease_epoch=0,
+        domain_recorded=False,
+        worker_recorded=False,
+        has_usage=False,
+        coverage=None,
+    )
+    changes: tuple[dict[str, object], ...] = (
+        {"status": "created"},
+        {"status": "claimed"},
+        {"status": "running"},
+        {"status": "failed"},
+        {"status": "succeeded"},
+        {"execution_state": "live"},
+        {"execution_state": "unknown"},
+        {"recovery_required": True},
+        {"started_at": START},
+        {"lease_epoch": 1},
+        {"worker_recorded": True},
+        {"domain_recorded": True},
+        {"has_usage": True},
+        {"coverage": coverage()},
+    )
+
+    attempts = [
+        CostAttempt.model_validate(cancelled.model_dump() | change)
+        for change in changes
+    ]
+
+    assert not cancelled.unsettled
+    assert lifecycle.unsettled
+    for attempt_state in attempts:
+        assert attempt_state.unsettled
 
 
 @pytest.mark.asyncio

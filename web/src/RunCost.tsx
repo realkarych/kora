@@ -88,9 +88,10 @@ function Ledger({ tree, target }: { tree: CostTree; target?: Target }) {
       : <p role="status">This attempt is missing from the run cost report.</p>
   }
   const pending = pendingUsage(tree.cost, attempts)
+  const interim = tree.cost.models.length > 0 && attempts.some(item => item.unsettled)
   return <>
     <div className="cost-total">
-      <div><strong>Run total</strong>{pending ? <p>{pending}</p>
+      <div><strong>{interim ? 'Run subtotal · in progress (unsettled)' : 'Run total'}</strong>{pending ? <p>{pending}</p>
         : <><p>{amount(tree.cost)}</p><p>{tree.cost.completeness} usage coverage</p></>}
         <p>Read <CostTime timestamp={tree.cost.as_of} /></p></div>
       {!pending && <Tokens counts={tree.token_totals} />}

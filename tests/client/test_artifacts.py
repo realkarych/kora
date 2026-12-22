@@ -350,6 +350,7 @@ async def test_client_rejects_substituted_run_id_in_artifact_page(
 async def test_artifact_commands_reject_invalid_targets_as_json(
     arguments: list[str],
 ) -> None:
+    field = "run_id" if arguments[0] == "artifacts" else "artifact_id"
     environment = {
         "KORA_URL": "http://127.0.0.1:1",
         "KORA_TOKEN": VIEWER_CREDENTIAL,
@@ -358,6 +359,12 @@ async def test_artifact_commands_reject_invalid_targets_as_json(
 
     result = await kora([*arguments, "--json"], environment)
 
-    assert result.code == 1
-    assert json.loads(result.stdout)["error"]["code"] == "CLT001"
+    assert (result.code, result.stderr) == (2, b"")
+    error = json.loads(result.stdout)["error"]
+    assert error["code"] == "API003"
+    assert error["details"] == {
+        "field_path": field,
+        "rule": f"invalid_{field}",
+        "expected": "1-255 ASCII letters, digits, underscores or hyphens",
+    }
     assert b"../bad" not in result.stdout + result.stderr

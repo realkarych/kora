@@ -1,13 +1,18 @@
 from collections.abc import Mapping
 
+from pydantic import ValidationError
+
 from kora.cli.app import CLI_COMPONENT
+from kora.cli.filters import check_namespace, reject_filter
 from kora.cli.graphs import report
+from kora.client.run_filters import invalid_filter
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
     read_client_settings,
     read_namespace,
 )
 from kora.client.transport import ListedRuns
+from kora.models.run_list import RunListQuery
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 from kora.protocols.identity import instant_wire
 
@@ -61,6 +66,27 @@ def runs_command(
     cursor: str | None,
     as_json: bool,
 ) -> None:
+    check_namespace(namespace, as_json)
+    values = {
+        key: value
+        for key, value in (
+            ("graph", graph),
+            ("target", target),
+            ("status", status),
+            ("since", since),
+            ("until", until),
+            ("limit", limit),
+            ("cursor", cursor),
+        )
+        if value is not None
+    }
+    try:
+        RunListQuery.from_parameters(values)
+    except ValidationError as error:
+        reject_filter(invalid_filter(error, values) or "limit", as_json)
+    except ValueError:
+        reject_filter("limit", as_json)
+
     async def call() -> ListedRuns:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         ns = read_namespace(environment, namespace)

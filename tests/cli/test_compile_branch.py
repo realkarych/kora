@@ -110,3 +110,40 @@ def test_direct_ir_cannot_bypass_the_branch_or_change_the_command(
 
     assert not checked.deployable
     assert checked.diagnostics.errors
+
+
+def test_branch_requires_terminal_targets_and_a_final_branch(tmp_path: Path) -> None:
+    incomplete = tmp_path / "incomplete.py"
+    extended = tmp_path / "extended.py"
+    inserted = tmp_path / "inserted.py"
+    source = EXAMPLE.read_text()
+    function_line = source[: source.index("def match_request")].count("\n") + 1
+    prefix, branch = source.split("    branch(", 1)
+    statement = "    link >> review\n"
+    incomplete.write_text(prefix)
+    extended.write_text(source + statement)
+    inserted.write_text(prefix + statement + "    branch(" + branch)
+
+    missing = compile_graph(incomplete)
+    extra = compile_graph(extended)
+    before = compile_graph(inserted)
+
+    assert isinstance(missing, CompileFindings)
+    (required,) = missing.diagnostics.errors
+    assert required.code == "DSL016"
+    assert required.location is not None
+    assert required.location.line == function_line
+    assert "final branch(...)" in required.message
+    assert isinstance(extra, CompileFindings)
+    (trailing,) = extra.diagnostics.errors
+    assert trailing.code == "DSL016"
+    assert trailing.location is not None
+    assert trailing.location.line == len(source.splitlines()) + 1
+    assert "after branch(...)" in trailing.message
+    assert "terminal steps" in trailing.message
+    assert isinstance(before, CompileFindings)
+    (unexpected,) = before.diagnostics.errors
+    assert unexpected.code == "DSL016"
+    assert unexpected.location is not None
+    assert unexpected.location.line == len(prefix.splitlines()) + 1
+    assert "before branch(...)" in unexpected.message

@@ -529,6 +529,49 @@ async def console_results(
     return responses
 
 
+async def check_feedback_inputs(operator: KoraClient, version: str) -> None:
+    identifiers = ["M1", "M2", "M3", "M4"]
+    messages = dict.fromkeys(identifiers, "message")
+    invalid_inputs = (
+        OpaqueObject(),
+        OpaqueObject({**messages, "M1": ""}),
+        OpaqueObject({**messages, "M44": "unexpected"}),
+    )
+    oversized = OpaqueObject({**messages, "M1": "x" * 65536})
+    refusals: list[ApiError] = []
+
+    card = (await operator.get_launchable_graph("default", "feedback")).response
+    for index, params in enumerate(invalid_inputs):
+        with pytest.raises(ApiError) as refused:
+            await operator.trigger(
+                "default",
+                "feedback",
+                TriggerRequest(params=params, graph_version=version),
+                f"invalid-{index}",
+            )
+        refusals.append(refused.value)
+    with pytest.raises(ApiError) as too_large:
+        await operator.trigger(
+            "default",
+            "feedback",
+            TriggerRequest(params=oversized, graph_version=version),
+            "over-limit",
+        )
+    runs = (await operator.list_runs("default", graph="feedback")).response
+
+    assert card.graph_version_id == version
+    assert card.params_schema == {
+        "type": "object",
+        "properties": {key: {"type": "string", "minLength": 1} for key in identifiers},
+        "required": identifiers,
+        "additionalProperties": False,
+    }
+    for error in refusals:
+        assert (error.status, error.code) == (422, "API003")
+    assert too_large.value.status == 422
+    assert runs.items == ()
+
+
 @pytest.mark.asyncio
 async def test_personal_worker_publishes_only_complete_schema_valid_turns(
     storage_dir: Path,
@@ -643,9 +686,7 @@ async def test_personal_worker_publishes_only_complete_schema_valid_turns(
             version = (
                 await operator.deploy("default", deploy)
             ).response.graph_version_id
-            card = (await operator.get_launchable_graph("default", "feedback")).response
-            assert card.graph_version_id == version
-            assert card.params_schema == {"type": "object"}
+            await check_feedback_inputs(operator, version)
             unsupported = deepcopy(ir)
             graph = unsupported["graph"]
             assert isinstance(graph, dict)
@@ -680,16 +721,7 @@ async def test_personal_worker_publishes_only_complete_schema_valid_turns(
                     ),
                 )
             assert deadline.value.status == 422
-            with pytest.raises(ApiError) as too_large:
-                await operator.trigger(
-                    "default",
-                    "feedback",
-                    TriggerRequest(
-                        params=OpaqueObject({"M1": "x" * 65536}), graph_version=version
-                    ),
-                    "over-limit",
-                )
-            assert too_large.value.status == 422
+
             async with asyncio.TaskGroup() as tasks:
                 tasks.create_task(service.run())
                 try:

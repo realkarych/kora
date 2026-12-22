@@ -165,7 +165,7 @@ Each command accepts `--namespace` and `--json`. The operating MCP tool `kora_sc
 
 | Action | HTTP under `/api/v1/namespaces/{ns}/graphs/{graph}` | Effect |
 | --- | --- | --- |
-| `set` | `PUT /triggers/weekly` | Send the five settings including `params` as JSON. Validate the release and inputs before saving. Repeating the same settings with the same credential preserves the cursor and pause state. |
+| `set` | `PUT /triggers/weekly` | Send the five settings including `params` as JSON. Validate the release and inputs before saving. New schedules start active. Updating a paused schedule saves the new settings and keeps `paused=true` until explicit `resume`. Repeating the same settings with the same credential preserves the cursor and pause state. |
 | `show` | `GET /triggers` | Return an empty `items` array if no weekly schedule exists. |
 | `pause` | `POST /triggers/weekly/pause` | Stop future starts. Previously accepted runs continue. |
 | `resume` | `POST /triggers/weekly/resume` | Resume with the next future occurrence and the original initiating identity. |
@@ -208,7 +208,7 @@ Send `POST /api/v1/hooks/default/feedback/orders` with the graph parameters as t
 | `webhook-timestamp` | Decimal Unix seconds within five minutes of the API clock. Refresh it and sign again for a late retry. |
 | `webhook-signature` | `v1,` followed by the standard Base64 HMAC-SHA256 of `id.timestamp.body`. Use the decoded key bytes. A space-separated list may contain several signatures, up to 1,024 bytes total. |
 
-The body contains parameters only. It cannot select a version, supply grants or override secret enforcement. Each new delivery uses the active default at acceptance. The default overlap policy for webhooks is `queue`. A new run returns 201. A skip or a [saved receipt](data.md#webhook-receipts) returns 200, including after changing the default. Only a separately authorized reader can inspect results.
+The body contains parameters only. It cannot select a version, supply grants or override secret enforcement. Each new delivery uses the active default at acceptance. The default overlap policy for webhooks is `queue`. A new run returns 201. A skip or a [saved receipt](data.md#webhook-receipts) returns 200, including after changing the default. An HTTP 200 replay of an accepted delivery returns the original receipt with `status: "pending"` even after the run succeeds. A separately authorized reader can check the current state with `kora events run_ID` and read successful output with `kora result run_ID`.
 
 Invalid authentication returns 401 (`API007`). Paused bindings and lost permission return 403. Invalid inputs return 422. Reusing a delivery ID with different canonical parameters returns 409 (`API004`). A full backlog returns 409 (`API002`) without consuming the ID or capacity. Retry a transient failure with the same ID and parameters.
 
@@ -246,6 +246,10 @@ When a graph rejects parameters, a caller with namespace read access receives HT
 
 Run and event pages report `invalid_cursor` for an invalid or mismatched cursor, `invalid_limit` for a page size outside 1–100 and `unsupported_option` for a follow request. Weekly schedules report `invalid_timezone` for an unknown IANA time zone. These 422 responses identify the option by name and omit the supplied value.
 
+Before reading client settings, the CLI checks that run and artifact IDs used in API paths contain 1–255 ASCII letters, digits, underscores or hyphens. For an invalid ID, the CLI exits with status 2 and explains the field requirements without printing the supplied value. With `--json`, it returns `API003` with `field_path`, `rule` and `expected` in `details`.
+
+The CLI exits with status 2 for malformed `kora runs` filters and for malformed cursors on `cancel --preview`, `inbox` and `bound-inbox`. It checks these before connecting. For `launchable-graphs`, `session`, `events`, `actions`, `artifacts` and `lineage`, the API validates pagination. When the API rejects a page request with HTTP 422, the CLI exits with status 1 and preserves the `API003` response with `--json`.
+
 Apply namespace checks to every read, including later pages. Bind cursors to their request scope and stable position. Limit requested rows, bytes, work and in-flight reads. Reject an invalid position explicitly. A list or event envelope does not authorize fetching the transcript, credentials or raw artifact body.
 
 Read history with `kora events run_ID` or operating MCP `kora_runs` with `mode="events"`, `namespace` and `run_id`. If you have only the run ID, call `kora_session` with `{}` to find accessible namespaces. Select the run’s namespace and follow `next_cursor` with `cursor` for older events. Graph, target, time and status filters apply only to `mode="list"`.
@@ -257,6 +261,8 @@ The CLI and MCP reject an entire [event page](../tests/client/test_event_identit
 Installations with a result reader expose the saved JSON output of a successful run through `kora result run_ID --json` and `kora_result`. Both return the run, graph version, node path, public `attempt_id` (the same `att_` identifier used in history, costs and artifacts), status, output, usage and coverage. An Inbox item's stored attempt ID remains unprefixed. Usage rows have an empty `source`. Reads are limited to five seconds and 1 MiB.
 
 For `GET /api/v1/namespaces/{ns}/runs/{run}/result`, an absent run, an inaccessible namespace or a run outside it returns 404 (`API001`). A Viewer gets 409 (`API002`) for a run without a successful outcome. The error has `details.next_action` set to `check_runs_or_events` and `details.reason` set to `run_in_progress` for pending or running, `run_failed` for failed or `run_cancelled` for cancelled. Of these result conflicts, only `run_in_progress` sets `retryable` to true. This check precedes any output read. Reading successful output requires `transcripts` and returns 403 without that grant. A missing saved result still returns 404. Check `kora runs` or `kora events run_ID` for the outcome.
+
+To diagnose a failed run, find the failing step with `kora events run_ID`, list any published outputs with `kora artifacts run_ID` and check the submitted parameters with `kora inputs run_ID` if you have transcript access.
 
 For a [personal comparison](execution.md#personal-comparison), the result identifies the command attempt. It includes the observed usage rows of the left agent followed by those of the right agent. Coverage takes the weaker completeness and retains both kinds of gap. The report observation uses the command attempt ID with a `report-` prefix and sequence zero when at least one observation exists. Its time is the older of the two observation times or unknown if either is missing. Use `cost` to inspect each attempt, including failed work.
 
@@ -270,7 +276,7 @@ Use `kora inputs run_ID [--namespace NS] [--json]`, operating MCP `kora_inputs(n
 
 For any run status, the [reader](../src/kora/api/run_inputs_route.py) checks namespace read access and the run's membership first. Missing or inaccessible namespaces and missing or foreign runs return 404 (`API001`). A Viewer without `transcripts` in that namespace receives 403 (`API005`). Both paths forbid caching and enforce a five-second deadline and a 1 MiB response limit.
 
-On success the response includes `run_id`, `graph`, `graph_version_id`, `graph_version_number`, `truncated` and `params`. The preview contains the complete saved parameter object up to 16 KiB and 32 levels, counting the outer object as level one. An empty object is a complete preview. Above either bound, `truncated` is true and `params` is null. The CLI without `--json` prints the parameters or a truncation notice.
+On success the response includes `run_id`, `graph`, `graph_version_id`, `graph_version_number`, `truncated` and `params`. The preview contains the complete saved parameter object up to 16 KiB and 32 levels, counting the outer object as level one. An empty object is a complete preview. Above either bound, `truncated` is true and `params` is null. The CLI without `--json` prints the parameters or a truncation notice. Keep a local copy of inputs over 16 KiB or deeper than 32 levels for record-by-record comparisons.
 
 ### Find runs
 
@@ -306,6 +312,8 @@ Both endpoints prohibit caching. The personal console and team OIDC primary expo
 Use `GET /api/v1/namespaces/{ns}/runs/{run}/cost`, `kora cost run_ID --namespace default --json` or the operating MCP tool `kora_cost` with `namespace` and `run_id`. Omit `--json` for a readable summary. Like history, this read requires a current personal namespace grant or team Viewer. It accepts no query parameters. The console uses the same handler under `/console/api/v1` with a same-origin session and no Authorization header. The browser route stays outside OpenAPI. Responses forbid caching.
 
 The [response](../src/kora/models/run_cost.py) contains `run_id`, `token_totals`, `cost` and `nodes`. Every level has a [RunCost](data.md#cost-of-one-useful-result) with per-model sums. Step totals combine numeric fan-out indices. Each attempt retains its original path, node and attempt IDs, number, status, cancellation cause and unsettled flag. Read the run total directly. The tree describes the same usage at different levels. It contains no report sources, prompts or output.
+
+`kora cost` includes recorded usage from failed and cancelled attempts. An early read with unsettled attempts and an empty ledger can return `usd_estimate="0"` and `completeness="complete"`. These describe the [usage recorded so far](data.md#cost-of-one-useful-result). Check again after the attempts settle.
 
 The [local Codex harness](data.md#cost-of-one-useful-result) reports `completeness=partial` even when `observation_gap_attempts` and `attribution_gap_attempts` are both zero. Kora detected no gaps in those cases, but token snapshots cannot prove they cover the whole turn. Treat the counts as a known subtotal. Pricing is independent of coverage. Subscription-only usage is `not_billable` and has no USD estimate.
 

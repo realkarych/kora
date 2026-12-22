@@ -147,10 +147,24 @@ async def test_numeric_refusal_stops_at_first_unsafe_key() -> None:
 
 
 @pytest.mark.asyncio
-async def test_operating_tools_publish_plain_object_schemas() -> None:
+async def test_operating_tool_schemas_and_run_filter_errors() -> None:
     session = await start(
         {"KORA_URL": closed_origin(), "KORA_MCP_TOKEN": "token"}, "operating"
     )
+    instant = "2026-11-05T00:00:00Z"
+    cases: list[tuple[JsonObject, str]] = [
+        ({"mode": "events", "graph": None}, "does not accept list filters"),
+        ({"run_id": "private"}, "does not accept run_id"),
+        ({"mode": "private"}, "mode='events' or mode='list'"),
+        ({"namespace": "private-value"}, "Invalid namespace"),
+        ({"limit": 101}, "1 to 100"),
+        ({"since": "private"}, "UTC RFC 3339"),
+        ({"until": "2026-02-30T00:00:00Z"}, "Invalid until"),
+        ({"status": "private"}, "Invalid status"),
+        ({"since": instant, "until": instant}, "since < until"),
+        ({"private-key": "private"}, "Invalid namespace run list arguments"),
+    ]
+    results: list[JsonObject] = []
 
     try:
         listed = await session.request("tools/list", {})
@@ -161,10 +175,24 @@ async def test_operating_tools_publish_plain_object_schemas() -> None:
                 "arguments": {"mode": "events", "namespace": "default"},
             },
         )
+        for fields, _ in cases:
+            response = await session.request(
+                "tools/call",
+                {
+                    "name": "kora_runs",
+                    "arguments": {"mode": "list", "namespace": "default", **fields},
+                },
+            )
+            results.append(child(response, "result"))
     finally:
-        code, _ = await session.close()
+        code, stderr = await session.close()
 
     assert code == 0
+    assert b"private" not in stderr
+    for (_, expected), result in zip(cases, results, strict=True):
+        assert result["isError"] is True
+        assert expected in str(result["content"])
+        assert "private" not in str(result)
     tools = cast("list[JsonObject]", child(listed, "result")["tools"])
     for tool in tools:
         schema = child(tool, "inputSchema")
@@ -180,6 +208,13 @@ async def test_operating_tools_publish_plain_object_schemas() -> None:
         assert phrase in str(runs["description"])
     descriptions = {str(tool["name"]): str(tool["description"]) for tool in tools}
     assert "API003" in descriptions["kora_trigger"]
+    for phrase in ("API006", "stale", "cancellable=false", "Preview again"):
+        assert phrase in descriptions["kora_cancel"]
+    assert "paused=true" in descriptions["kora_schedule"]
+    for name in ("kora_inbox", "kora_respond"):
+        assert "kora serve-team" in descriptions[name]
+    for name in ("kora_bound_inbox", "kora_bound_respond"):
+        assert "approve=true" in descriptions[name]
     assert "kora_runs" in descriptions["kora_result"]
     assert child(missing_id, "result")["isError"] is True
 

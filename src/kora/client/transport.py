@@ -7,7 +7,7 @@ import stat
 from collections.abc import Callable
 from contextlib import nullcontext
 from contextvars import Context
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from itertools import pairwise
 from pathlib import Path
@@ -261,6 +261,7 @@ class DeployedGraphVersion:
 class TriggeredRun:
     response: AcceptedRun | SkippedRun
     document: JsonObject
+    replayed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1924,14 +1925,13 @@ class KoraClient:
         if status >= 400:
             raise self._api_error(value, content, status, exchange)
         try:
-            result = decode(value)
-            if (
-                status == 201
-                and isinstance(result, TriggeredRun)
-                and isinstance(result.response, SkippedRun)
-            ):
-                raise ValueError("A created run cannot be an overlap skip.")
-            return result
+            decoded = decode(value)
+            if isinstance(decoded, TriggeredRun):
+                if status == 200 and isinstance(decoded.response, AcceptedRun):
+                    return replace(decoded, replayed=True)
+                if status == 201 and isinstance(decoded.response, SkippedRun):
+                    raise ValueError("A created run cannot be an overlap skip.")
+            return decoded
         except (ValueError, KeyError, TypeError):
             raise exchange.failure(Failure.SCHEMA) from None
 

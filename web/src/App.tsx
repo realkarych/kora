@@ -29,7 +29,6 @@ export default function App() {
     }
     for (const event of events) window.addEventListener(event, navigate)
     return () => {
-      navigation.clear()
       history.scrollRestoration = restoration
       for (const event of events) window.removeEventListener(event, navigate)
     }

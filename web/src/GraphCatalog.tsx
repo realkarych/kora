@@ -4,7 +4,7 @@ import { csrfToken } from './api/currentSession'
 import type { LaunchableGraph } from './api/generated/run-events'
 import { graphRequest, type Browse, type GraphView, type Submission } from './api/graphs'
 import { localMessages } from './historyFailure'
-import { rememberRecheck } from './runNavigation'
+import { rememberRecheck, restoreFocus } from './runNavigation'
 import GraphParameters, { type Draft } from './GraphParameters'
 
 type Props = {
@@ -12,6 +12,7 @@ type Props = {
   runs: (graph: string) => void
 }
 type Failure = Extract<GraphView, { kind: 'api-error' | 'client-error' | 'access-error' }>
+type Exit = 'graphs' | 'reload' | 'session'
 type Outcome = { kind: 'pending' } | { kind: 'unknown'; retry: Submission; failure: Failure }
   | { kind: 'skipped' } | { kind: 'unconfirmed' } | Extract<Failure, { kind: 'api-error' }>
 
@@ -32,8 +33,8 @@ function FailureMessage({ failure, starting }: { failure: Failure; starting: boo
   }
   const message = failure.kind === 'client-error' ? localMessages[failure.code]
     : messages[failure.status === 403 ? 'API005' : code] ?? 'The request failed.'
-  return <div role="alert"><p><code>{code}</code> {message}</p>
-    {failure.kind === 'api-error' && failure.validation && <p><bdi>{failure.validation}</bdi></p>}
+  return <div role="alert" tabIndex={-1} id={starting ? 'input-error' : undefined}><p><code>{code}</code> {message}</p>
+    {failure.kind === 'api-error' && failure.validation && <p><bdi>{failure.validation.message}</bdi></p>}
     {failure.requestId && <p>Request <code>{failure.requestId}</code></p>}
     {failure.kind === 'api-error' && failure.errorRequestId && failure.errorRequestId !== failure.requestId
       && <p>Error request <code>{failure.errorRequestId}</code></p>}
@@ -48,11 +49,18 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
   const [selected, setSelected] = useState<LaunchableGraph | string | null>(initialGraph ?? null)
   const [view, setView] = useState<GraphView | { kind: 'refused'; failure: Failure } | null>(null)
   const [draft, setDraft] = useState<Draft>(new Map())
+  const [leaving, setLeaving] = useState<Exit | null>(null)
+  const keep = useRef<HTMLButtonElement>(null)
+  const opener = useRef<HTMLButtonElement>(null)
   const [outcome, setOutcome] = useState<Outcome | null>(null)
   const request = useRef<AbortController | null>(null)
   const title = useRef<HTMLHeadingElement>(null)
+  const failure = view?.kind === 'refused' ? view.failure
+    : outcome?.kind === 'unknown' ? outcome.failure : outcome?.kind === 'api-error' ? outcome : null
   const pending = outcome?.kind === 'pending'
   const locked = pending || outcome?.kind === 'unknown' || outcome?.kind === 'unconfirmed'
+  const question = outcome?.kind === 'unknown' ? 'The run may have started. Discard the draft and lose the option to retry this request?'
+    : Array.from(draft.values()).some(text => text.length > 0) ? 'Discard unsaved parameter values?' : null
 
   const pinned = useRef<LaunchableGraph | null>(null)
   const current = useCallback(() => {
@@ -73,6 +81,7 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
     if ('status' in result && result.status === 401) { expire(); return }
     if ('status' in result && result.status === 403) setFilter('')
     if (!interrupted(result) && (result.kind !== 'release' || result.access !== 'request')) {
+      setLeaving(null)
       setDraft(new Map())
       setOutcome(previous => previous?.kind === 'unknown' || previous?.kind === 'unconfirmed'
         ? { kind: 'unconfirmed' } : null)
@@ -116,9 +125,47 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
     recheck.current = null
   }, [view])
 
+  useLayoutEffect(() => {
+    if (!failure) return
+    const alert = panel.current?.querySelector<HTMLElement>('#input-error')
+    if (!alert) return
+    alert.scrollIntoView({ block: 'nearest' })
+    restoreFocus(panel.current?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? alert)
+  }, [failure])
+
+  useLayoutEffect(() => {
+    if (leaving) restoreFocus(keep.current)
+  }, [leaving])
+
+  useLayoutEffect(() => {
+    if (!initialGraph || !question || !('navigation' in window)) return
+    const guard = (event: NavigateEvent) => {
+      if (event.navigationType === 'traverse' && event.cancelable && !window.confirm(question)) event.preventDefault()
+    }
+    window.navigation.addEventListener('navigate', guard)
+    return () => { window.navigation.removeEventListener('navigate', guard) }
+  }, [initialGraph, question])
+
+  function leave(destination: Exit, button?: HTMLButtonElement) {
+    if (pending || !current()) return
+    if (button && question) {
+      opener.current = button
+      setLeaving(destination)
+      return
+    }
+    if (destination === 'session') close()
+    else browse(destination === 'reload' ? null : position)
+  }
+
+  function keepEditing() {
+    setLeaving(null)
+    queueMicrotask(() => { restoreFocus(opener.current) })
+  }
+
   function browse(next: string | null, graph: LaunchableGraph | null = null) {
     if (!current() || outcome?.kind === 'pending') return
     recheck.current = null
+    setLeaving(null)
     setDraft(new Map())
     setOutcome(null)
     setView(null)
@@ -133,6 +180,7 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
     if (!current() || request.current || view?.kind !== 'release' || view.access !== 'request') return
     const controller = new AbortController()
     request.current = controller
+    setLeaving(null)
     setOutcome({ kind: 'pending' })
     const result = await graphRequest(namespace, action, marker, controller.signal)
     if (request.current !== controller || !current()) return
@@ -157,11 +205,21 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
 
   return <section ref={panel} className="graph-catalog" aria-labelledby="graph-title" data-personal="">
     <div className="graph-toolbar">
-      <button type="button" disabled={outcome?.kind === 'pending'}
-        onClick={() => { if (selected) browse(position); else close() }}>{selected ? 'Back to graphs' : 'Your session'}</button>
       <h2 id="graph-title" tabIndex={-1} ref={title}>{view?.kind === 'release' ? view.details.graph : 'Published graphs'}</h2>
       {view?.kind === 'release' && <span>Version {view.details.number}</span>}
+      <div className="graph-pages">
+        {selected && <button type="button" disabled={pending} onClick={event => { leave('graphs', event.currentTarget) }}>Back to graphs</button>}
+        <button type="button" disabled={pending} onClick={event => { leave('session', event.currentTarget) }}>Your session</button>
+      </div>
     </div>
+    {leaving && <div className="discard-draft" role="group" aria-labelledby="discard-question"
+      onKeyDown={event => { if (event.key === 'Escape') keepEditing() }}>
+      <strong id="discard-question">{question}</strong>
+      <div className="graph-pages">
+        <button type="button" ref={keep} onClick={keepEditing}>Keep editing</button>
+        <button type="button" onClick={() => { leave(leaving) }}>Discard and leave</button>
+      </div>
+    </div>}
     {outcome?.kind === 'unconfirmed' && <p role="alert">The original run may have started.
       Check with an operator before starting again to avoid a duplicate.</p>}
     {!view && <p role="status">Loading {selected ? 'parameters' : 'graphs'}…</p>}
@@ -192,7 +250,7 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
     </>}
     {view?.kind === 'changed' && <>
       <p role="alert">The default version changed. Reload the list to check the selected release.</p>
-      <button type="button" onClick={() => { browse(null) }}>Reload graphs</button>
+      <button type="button" onClick={event => { leave('reload', event.currentTarget) }}>Reload graphs</button>
     </>}
     {(view?.kind === 'client-error' || view?.kind === 'api-error' || view?.kind === 'access-error' || view?.kind === 'refused') && <>
       <FailureMessage failure={view.kind === 'refused' ? view.failure : view} starting={view.kind === 'refused'} />
@@ -200,7 +258,7 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
         {outcome?.kind === 'unknown' && <p role="status">The run may have started. Recheck access before retrying.</p>}
         <button type="button" onClick={refresh}>Recheck access</button>
       </>}
-      <button type="button" onClick={() => { browse(null) }}>Reload graphs</button>
+      <button type="button" onClick={event => { leave('reload', event.currentTarget) }}>Reload graphs</button>
     </>}
     {view?.kind === 'release' && <>
       <code className="graph-version">{view.details.graph_version_id}</code>
@@ -209,11 +267,12 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
       <div className="graph-inputs">
         <div>
           <GraphParameters details={view.details} draft={draft} locked={locked} canStart={view.access === 'request'}
-            change={values => { setDraft(values); setOutcome(null) }}
+            pending={pending} failure={outcome?.kind === 'api-error'
+              ? { field: outcome.validation?.field, alert: <FailureMessage failure={outcome} starting /> } : undefined}
+            change={values => { setLeaving(null); setDraft(values); setOutcome(null) }}
             submit={body => { void start({ kind: 'start', selected: view.details, body, key: crypto.randomUUID() }) }} />
           {outcome?.kind === 'pending' && <p role="status">Starting run…</p>}
           {outcome?.kind === 'skipped' && <p role="status">Skipped because another run overlaps. No run was created.</p>}
-          {outcome?.kind === 'api-error' && <FailureMessage failure={outcome} starting />}
           {outcome?.kind === 'unknown' && <>
             <FailureMessage failure={outcome.failure} starting />
             <p role="status">The run may have started. Retry this request to check. Starting over could create a second run.</p>

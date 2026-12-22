@@ -1,6 +1,7 @@
 from collections.abc import Mapping
 
 from kora.cli.app import CLI_COMPONENT
+from kora.cli.filters import check_namespace, check_path_id
 from kora.cli.graphs import report
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
@@ -53,6 +54,9 @@ def actions_command(
     as_json: bool,
 ) -> None:
     """Run `kora actions` against the configured HTTP API."""
+
+    check_path_id("run_id", run_id, as_json)
+    check_namespace(namespace, as_json)
 
     async def call() -> ListedActions:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)

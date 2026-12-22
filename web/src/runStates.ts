@@ -8,11 +8,15 @@ export function terminal(events: RunEvent[]) {
   }
 }
 
-export function settled(events: RunEvent[], attempt: string) {
-  return events.some(event => event.attempt_id === attempt && [
+export function settlement(event: RunEvent) {
+  return [
     'attempt.succeeded', 'attempt.failed', 'attempt.cancelled', 'attempt.lost',
     'node.succeeded', 'node.failed', 'node.cancelled',
-  ].includes(event.kind))
+  ].includes(event.kind)
+}
+
+export function settled(events: RunEvent[], attempt: string) {
+  return events.some(event => event.attempt_id === attempt && settlement(event))
 }
 
 export function outstanding(events: RunEvent[]) {

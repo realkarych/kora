@@ -193,7 +193,7 @@ export default function RunList({ namespace, marker, expire, close, position, vi
     <div className="runs-caption">
       <h2 ref={heading} tabIndex={-1}>{targetOnly ? <>Target history across versions · <code>{filters.target}</code></>
         : filtered ? 'Filtered runs' : 'All runs'}</h2>
-      {view?.kind === 'page' && <span>Observed <HistoryTime timestamp={view.observed_at} /></span>}
+      {view?.kind === 'page' && <span>Observed <HistoryTime timestamp={view.observed_at} /> · Choose Refresh for updates</span>}
     </div>
     {!view ? <p role="status">Checking runs…</p> : view.kind === 'problem' ? <div role="alert">
       <p>{view.status === 403 ? 'You don’t have access to runs in this namespace. Check your session.'

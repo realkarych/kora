@@ -896,7 +896,9 @@ async function interruptPage(page: Page, phase: 'offline' | 'offline-grant' = 'o
     assert.equal(await status.getAttribute('aria-atomic'), 'true')
     assert(await status.evaluate((node, before) => node === before, region))
     assert.deepEqual(await status.locator('p').allTextContents(), [
-      'CLT001 The API connection could not be established.', 'Delivery unknown.',
+      canonicalCursor === null
+        ? 'CLT001 Connection interrupted while loading events. Choose Retry page to check again and resume updates.'
+        : 'CLT001 Connection interrupted while loading events. Choose Retry page to check again.',
     ])
     assert.equal(await rows(page).count(), 0)
     assert.equal(await page.locator('#event-inspector').count(), 0)
@@ -1427,7 +1429,7 @@ async function accessChanges(page: Page, context: BrowserContext): Promise<void>
   await revalidate(page)
   assert.equal(await page.locator('textarea').count(), 0)
   await page.getByRole('status').filter({ hasText: 'CLT001' }).waitFor()
-  await page.getByText('Delivery unknown.').waitFor()
+  await page.getByText('Choose Retry to check access again.').waitFor()
   assert.equal(await page.locator('[data-personal]').count(), 0)
   assert(await signOut(page).isEnabled())
   await context.setOffline(false)
@@ -1813,7 +1815,7 @@ async function scheduledJourney(): Promise<void> {
           assert.deepEqual(await related.locator('code').allTextContents(),
             canonicalRows.filter(item => item.node_instance_id === node).flatMap(eventCodes))
           assert.equal(await related.getByRole('listitem').count(), 2)
-          const selected = related.getByRole('listitem').filter({ hasText: 'Selected' })
+          const selected = related.getByRole('listitem').filter({ hasText: 'Inspecting' })
           assert.deepEqual(await selected.locator('code').allTextContents(), eventCodes(queued))
           assert.equal(await selected.locator('.event-actor').textContent(), 'scheduler (system)')
           assert.equal(await rows(page).count(), 4)
@@ -2101,7 +2103,7 @@ async function checkNestedEditor(page: Page, target: string): Promise<void> {
   assert(await openById(page).evaluate(el => el === document.activeElement))
 }
 
-const returnEvent = (page: Page) => page.getByRole('button', { name: /Return to selected event/u })
+const returnEvent = (page: Page) => page.getByRole('button', { name: /Return to inspected event/u })
 const latestEvents = (page: Page) => page.getByRole('button', { name: 'Latest events', exact: true })
 
 async function checkAttempt(
@@ -2347,7 +2349,7 @@ async function traceAttempts(page: Page): Promise<void> {
     assert(pageItems(current).some(event => event.attempt_id === first))
     stage('attempt-displaced-return')
     await attemptPage(page, read, returnEvent(page), current, null)
-    await page.locator('.history-notice').getByText('The selected event or its attempt is no longer on this page.').waitFor()
+    await page.locator('.history-notice').getByText('The inspected event or its attempt is no longer on this page.').waitFor()
     assert(await page.locator('.timeline-observed h2').evaluate(el => el === document.activeElement))
     assert.equal(await page.locator('dialog, .selected').count(), 0)
     evidence.checks.push('displaced-attempt-origin')

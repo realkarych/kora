@@ -9,8 +9,13 @@ import typer
 from pydantic import ValidationError
 
 from kora.cli.app import CLI_COMPONENT
+from kora.cli.filters import invalid_version
 from kora.cli.output import api_message, invalid_argument, safe_text
-from kora.cli.parameters import NumericParameterError, trigger_parameters
+from kora.cli.parameters import (
+    NumericParameterError,
+    ParameterSyntaxError,
+    trigger_parameters,
+)
 from kora.client import ApiError, ClientError
 from kora.client.documents import (
     DocumentProblem,
@@ -228,8 +233,11 @@ def _trigger_summary(triggered: TriggeredRun) -> str:
     response = triggered.response
     if isinstance(response, SkippedRun):
         return "skipped: an earlier run of the graph is still outstanding"
+    action = "replayed" if triggered.replayed else "accepted"
+    existing = ", existing run" if triggered.replayed else ""
     return (
-        f"accepted run {response.run_id} (graph version {response.graph_version_id})\n"
+        f"{action} run {response.run_id} "
+        f"(graph version {response.graph_version_id}{existing})\n"
         f"Next: kora events {response.run_id}  |  kora result {response.run_id}"
     )
 
@@ -246,9 +254,16 @@ def trigger_command(
             graph_version=options.graph_version,
             allow_unenforced_secrets=options.allow_unenforced_secrets,
         )
-    except NumericParameterError as error:
+    except (NumericParameterError, ParameterSyntaxError) as error:
         invalid_argument(error.message, as_json, details=error.details)
-    except (ValidationError, ValueError, RecursionError):
+    except ValidationError as error:
+        if any(
+            issue["loc"] == ("graph_version",)
+            for issue in error.errors(include_input=False, include_context=False)
+        ):
+            invalid_version(as_json)
+        invalid_argument("invalid trigger arguments", as_json)
+    except (ValueError, RecursionError):
         _stderr("kora: invalid trigger arguments")
         raise typer.Exit(EXIT_USAGE) from None
     key = options.idempotency_key

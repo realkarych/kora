@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { restoreFocus } from './runNavigation'
-import { settled } from './runStates'
+import { settled, settlement } from './runStates'
 import type { RunEvent } from './api/generated/run-events'
 
 function displayText(value: string): string {
@@ -21,10 +21,28 @@ const timeFormat: Intl.DateTimeFormatOptions = {
 const localTime = new Intl.DateTimeFormat('en-GB', timeFormat)
 const localTimeWithEra = new Intl.DateTimeFormat('en-GB', { ...timeFormat, era: 'short' })
 
+function instant(timestamp: string) {
+  return new Date(timestamp.slice(0, 23) + 'Z')
+}
+
+export function Elapsed({ events, end }: { events: RunEvent[]; end?: RunEvent }) {
+  if (!end || !settlement(end)) return null
+  const start = events.find(event => event.node_instance_id === end.node_instance_id
+    && event.attempt_id === end.attempt_id && event.id < end.id
+    && ['attempt.started', 'attempt.claimed', 'node.started', 'node.running', 'node.queued', 'node.waiting'].includes(event.kind))
+  if (!start || start.at > end.at) return null
+  const ms = instant(end.at).getTime() - instant(start.at).getTime()
+  const seconds = Math.floor(ms / 1000)
+  const duration = ms < 1000 ? String(ms) + ' ms' : seconds < 60 ? String(seconds) + 's'
+    : String(Math.floor(seconds / 60)) + 'm ' + String(seconds % 60) + 's'
+  const from = start.kind === 'node.queued' ? ' from queue' : start.kind === 'attempt.claimed' ? ' from claim' : ''
+  return <span>Elapsed {duration}{from}</span>
+}
+
 export function HistoryTime({ timestamp }: { timestamp: string }) {
-  const instant = new Date(timestamp.slice(0, 23) + 'Z')
-  const formatter = instant.getFullYear() < 1 ? localTimeWithEra : localTime
-  return <time dateTime={timestamp}>{formatter.format(instant)}</time>
+  const time = instant(timestamp)
+  const formatter = time.getFullYear() < 1 ? localTimeWithEra : localTime
+  return <time dateTime={timestamp}>{formatter.format(time)}</time>
 }
 
 export function EventKind({ event }: { event: RunEvent }) {
@@ -32,12 +50,13 @@ export function EventKind({ event }: { event: RunEvent }) {
 }
 
 export function EventDetails({ event }: { event: RunEvent }) {
+  const redundant = event.reason === 'cancelled' && event.kind.endsWith('.cancelled')
   return <>
     {event.node_path && <code className="step-path">{event.node_path}</code>}
     {event.kind === 'branch.selected' && event.selected_targets && <span className="event-targets">
       Selected targets <code>{event.selected_targets.join(', ') || 'None'}</code>
     </span>}
-    {event.reason && <span className="event-reason">Reason <code>{event.reason}</code></span>}
+    {event.reason && !redundant && <span className="event-reason">Reason <code>{event.reason}</code></span>}
   </>
 }
 
@@ -139,7 +158,7 @@ function RelatedEvents({ related, selected, showAttempts }: { related: RunEvent[
   return <ol aria-label="Related events" role="list">
     {related.map(event => <li key={event.id}>
       <strong><EventKind event={event} /></strong>
-      {selected === event.id && <>{' '}<span className="source-marker">Selected</span></>}
+      {selected === event.id && <>{' '}<span className="source-marker">Inspecting</span></>}
       <HistoryTime timestamp={event.at} />
       <EventDetails event={event} />
       {showAttempts && event.attempt_id && <AttemptReference id={event.attempt_id} />}
@@ -173,7 +192,7 @@ export function AttemptHistory({
   return <InspectorPanel title="Attempt history" description="attempt-status" identity={attempt}
     openerId={openerId} stepId={stepId} close={close} freshness={freshness}>
     <button type="button" className="return-event" aria-disabled={busy}
-      onClick={() => { if (!busy) returnToEvent() }}>← Return to selected event</button>
+      onClick={() => { if (!busy) returnToEvent() }}>← Return to inspected event</button>
     <div id="attempt-status" className="attempt-status" role="status" aria-atomic="true">
       <strong>{latest ? 'Latest page' : 'Earlier page'}</strong>
       {matches.length > 0
@@ -181,6 +200,7 @@ export function AttemptHistory({
         : <span>No events for this attempt on this page.</span>}
       <span>{more ? 'Earlier events available.' : 'End of run history.'}</span>
     </div>
+    <Elapsed events={matches} end={matches.find(settlement)} />
     <div className="attempt-actions">
       {more && <button type="button" aria-disabled={busy}
         onClick={() => { if (!busy) earlier() }}>Earlier events</button>}
@@ -224,6 +244,7 @@ export default function EventInspector({ source, stepId, events, attempt, finish
       aria-disabled={busy} onClick={() => { if (!busy) choose(null) }}>← Node instance<code>{node}</code></button>}
     {attempt !== null && !finished && !settled(events, attempt) && <button type="button" className="follow-attempt" aria-disabled={busy}
       onClick={() => { if (!busy) follow() }}>Follow this attempt</button>}
+    {attempt !== null && <Elapsed events={related} end={related.find(settlement)} />}
     {attempt !== null && cost}
     {artifacts}
     {attempt === null && attempts.size > 0 && <>

@@ -10,10 +10,6 @@ export const localMessages = {
   CLT004: 'The API response stream ended unexpectedly.',
 }
 
-export function delivery(failure: LocalFailure): string {
-  return failure.reason === 'destination_policy' ? 'Request not sent.' : 'Delivery unknown.'
-}
-
 function refusal(code: string): string {
   switch (code) {
     case 'API001': return 'Run not found.'
@@ -24,17 +20,19 @@ function refusal(code: string): string {
   }
 }
 
-export function historyFailure(failure: LocalFailure | ApiFailure) {
+export function historyFailure(failure: LocalFailure | ApiFailure, cursor: string | null = null) {
   const { requestId } = failure
   if (failure.kind === 'client-error') {
+    const retry = failure.reason === 'connection' || failure.reason === 'deadline' || failure.reason === 'stream'
     return {
       kind: 'failed' as const,
       code: failure.code,
-      message: localMessages[failure.code],
-      outcome: delivery(failure),
+      message: retry ? null : localMessages[failure.code],
+      latest: cursor === null,
+      outcome: failure.reason === 'destination_policy' ? 'Request not sent.' : null,
       requestId,
       errorRequestId: null,
-      retry: failure.reason === 'connection' || failure.reason === 'deadline' || failure.reason === 'stream',
+      retry,
       reload: true,
     }
   }

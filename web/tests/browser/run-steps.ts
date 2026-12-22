@@ -129,7 +129,7 @@ async function inspectSteps(page: Page, width: number, directory: string) {
   assert.deepEqual(await related.locator('li > code').allTextContents(), [queued.id, started.id, failed.id])
   assert.deepEqual(await related.locator('.event-attempt code').allTextContents(), [retry, retry, first])
   assert.equal(await related.locator('li:has(.source-marker) > code').textContent(), queued.id)
-  assert.match(await related.locator('li:has(.source-marker)').textContent() ?? '', /node\.queued Selected/u)
+  assert.match(await related.locator('li:has(.source-marker)').textContent() ?? '', /node\.queued Inspecting/u)
   const choices = dialog.getByRole('button', { name: /Inspect attempt/u })
   assert.deepEqual(await choices.locator('strong').allTextContents(), [queued.kind, failed.kind])
   assert.equal(await choices.first().locator('time').getAttribute('datetime'), queued.at)
@@ -255,13 +255,30 @@ async function claimedSteps(page: Page, show: (events: typeof latest) => void) {
   assert.equal(await steps.getByText('Recovery required').count(), 0)
   assert.equal(await steps.locator('time').getAttribute('datetime'), admitted.at)
 
+  const branch = { ...row(7, 'branch.selected', node, null), selected_targets: ['manual_review'] }
+  show([row(9, 'node.skipped', peer, null), row(8, 'node.succeeded', node, null), branch])
+
+  await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+  await steps.getByText('manual_review').waitFor()
+
+  assert.equal(await steps.first().locator('.event-targets').count(), 0)
+  assert.equal(await steps.last().locator('.event-targets').textContent(), 'Branch target manual_review')
+  await steps.getByRole('button', { name: 'Inspect step ' + peer }).press('Enter')
+  const dialog = page.getByRole('dialog')
+
+  assert.match(await dialog.locator('li:has(.source-marker)').textContent() ?? '', /node\.skipped Inspecting/u)
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'detached' })
+
   const attemptFailure = { ...row(9, 'attempt.failed', node, retry), reason: 'provider_limited' }
   const named = { ...admitted, node_path: 'classify' }
-  show([attemptFailure, named])
+  const claimTime = '2026-12-16T08:59:58.123456Z'
+  show([attemptFailure, { ...row(8, 'attempt.claimed', node, retry), at: claimTime }, named])
 
   await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
   await steps.getByText('Attempt failed').waitFor()
 
+  assert(await steps.getByText('Elapsed 2s from claim').isVisible())
   assert.equal(await steps.locator('.step-path').innerText(), named.node_path)
   assert.equal(await steps.locator('.event-reason code').innerText(), attemptFailure.reason)
   const opener = steps.getByRole('button', { name: 'Inspect step ' + node })
@@ -475,7 +492,7 @@ async function inspectCost(page: Page, directory: string, account: Locator) {
   await cost.getByText('retry-model').waitFor()
 
   await dialog.getByRole('button', { name: 'Follow this attempt' }).press('Enter')
-  await dialog.getByRole('button', { name: /Return to selected event/u }).press('Enter')
+  await dialog.getByRole('button', { name: /Return to inspected event/u }).press('Enter')
   await show.waitFor()
 
   assert.equal(await cost.locator('.cost-attempt').count(), 0)
@@ -693,7 +710,7 @@ export async function runStepChecks(directory: string) {
     assert.deepEqual(await dialog.locator('li code').allTextContents(), [])
     assert.deepEqual(await page.locator('.run-steps li code').allTextContents(), [node])
 
-    await dialog.getByRole('button', { name: /Return to selected event/u }).press('Enter')
+    await dialog.getByRole('button', { name: /Return to inspected event/u }).press('Enter')
     await dialog.getByRole('heading', { name: 'Attempt', exact: true }).waitFor()
 
     assert.equal(await dialog.locator('.inspected-id').textContent(), retry)
@@ -757,7 +774,7 @@ export async function runStepChecks(directory: string) {
     await dialog.getByRole('button', { name: /Inspect attempt/u }).filter({ hasText: retry }).press('Enter')
     await dialog.getByRole('button', { name: 'Follow this attempt' }).press('Enter')
     items = [row(2, 'node.ready', peer, null)]
-    await dialog.getByRole('button', { name: /Return to selected event/u }).press('Enter')
+    await dialog.getByRole('button', { name: /Return to inspected event/u }).press('Enter')
     await page.getByText(/The selected step or attempt has changed/u).waitFor()
 
     assert.equal(await dialog.count(), 0)
@@ -809,7 +826,7 @@ export async function runStepChecks(directory: string) {
     holdReturn = true
     const url = origin + events + run + '/events?limit=20'
     const pending = page.waitForRequest(url)
-    await dialog.getByRole('button', { name: /Return to selected event/u }).press('Enter')
+    await dialog.getByRole('button', { name: /Return to inspected event/u }).press('Enter')
     const original = await pending
 
     assert(await dialog.getByText(/Stale history. Loading events/u).isVisible())

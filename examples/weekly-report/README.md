@@ -1,6 +1,8 @@
 # Weekly feedback report
 
-The [graph](graph.py) groups customer messages by topic, then counts distinct customers in each group. The built-in `feedback_report` command in `groups` mode supports only `billing` and `delivery`. Keep the prompt and the `topic` enum within those two choices. Adding a topic such as `latency` to the schema fails validation with `IR028`.
+The [graph](graph.py) groups customer messages by topic, then counts distinct customers in each group. It ranks topics by the number of distinct `customer_id` values, highest first. Ties go in alphabetical order by topic, so `billing` comes before `delivery` when their counts match.
+
+The built-in `feedback_report` command in `groups` mode supports only `billing` and `delivery`. Keep the prompt and the `topic` enum within those two choices. Adding a topic such as `latency` to the schema fails validation with `IR028`.
 
 After deploying the graph, try a batch with two messages from the same customer.
 

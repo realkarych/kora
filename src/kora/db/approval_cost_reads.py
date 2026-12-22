@@ -63,6 +63,22 @@ class CostAttempt(CostLifecycle):
     has_usage: StrictBool
     coverage: UsageCoverage | None
 
+    @property
+    def unsettled(self) -> bool:
+        if (
+            self.execution_state == "not_started"
+            and self.status == "cancelled"
+            and not self.recovery_required
+            and self.started_at is None
+            and self.lease_epoch == 0
+            and not self.domain_recorded
+            and not self.worker_recorded
+            and not self.has_usage
+            and self.coverage is None
+        ):
+            return False
+        return super().unsettled
+
 
 @dataclass(frozen=True)
 class CostUsage:

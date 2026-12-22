@@ -20,7 +20,7 @@ export async function runInspectionChecks(output: string) {
       actor: { kind: 'system', component: 'scheduler' }, node_instance_id: step ? node : null,
       attempt_id: step ? saved.attempt_id : null, node_path: step ? 'triage' : null,
     })
-    const pending = [event(2, 'node.queued', true), event(1, 'run.started', false)]
+    const pending = [{ ...event(2, 'node.queued', true), at: '2026-12-16T08:58:55.123456Z' }, event(1, 'run.started', false)]
     const stopped = [
       { ...event(6, 'run.failed', false), reason: 'worker_shutdown' },
       { ...event(5, 'node.failed', true), reason: 'worker_shutdown' },
@@ -61,7 +61,7 @@ export async function runInspectionChecks(output: string) {
       } })
     })
     await page.route(path + '/cost', route => route.fulfill({ json: { ...cost,
-      nodes: [{ ...cost.nodes[0], attempts: [{ ...attempt, status: finished ? 'failed' : 'running' }] }],
+      nodes: [{ ...cost.nodes[0], attempts: [{ ...attempt, status: finished ? 'failed' : 'running', unsettled: !finished }] }],
     } }))
     await page.route(origin + root + 'runs?**', async (route, request) => {
       new URL(request.url()).searchParams.forEach((value, key) => { query.set(key, value) })
@@ -114,6 +114,7 @@ export async function runInspectionChecks(output: string) {
     await dialog.getByText(/Run inputs truncated/u).waitFor()
 
     assert.equal(await preview.count(), 0)
+    assert(await dialog.getByText(/Keep a local copy/u).isVisible())
     await page.keyboard.press('Escape')
     respond = route => route.fulfill({ status: 403, contentType: 'application/json', body: 'private' })
 
@@ -127,6 +128,9 @@ export async function runInspectionChecks(output: string) {
     await button('Show cost by attempt').click()
     await ledger.getByText('triage #2 · running').waitFor()
     await summary.getByText('Run started').waitFor()
+
+    assert(await ledger.getByText('Run subtotal · in progress (unsettled)').isVisible())
+    assert.equal(await summary.getByText(/Elapsed|Branch target/u).count(), 0)
     finished = true
 
     await button('Refresh cost').click()
@@ -137,6 +141,9 @@ export async function runInspectionChecks(output: string) {
     assert(await summary.getByText(/No saved result/u).isVisible())
     assert.equal(await summary.getByText(/Run started|Queued/u).count(), 0)
     assert(await summary.locator('.run-steps').getByText('worker_shutdown').isVisible())
+    assert(await ledger.getByText('Run total').isVisible())
+    assert(await summary.getByText('Elapsed 1m 5s from queue').isVisible())
+    assert.equal(await summary.locator('.event-targets').textContent(), 'Branch targets reroute, report')
     assert(await list.getByText('reroute, report').isVisible())
     assert(await list.getByText('nonzero_exit').isVisible())
     assert.equal(await list.getByText('triage', { exact: true }).count(), 4)
@@ -160,6 +167,10 @@ export async function runInspectionChecks(output: string) {
     assert(await dialog.getByText('worker_shutdown').isVisible())
     assert(await dialog.getByText('reroute, report').isVisible())
     assert.equal(await dialog.getByText('triage', { exact: true }).count(), 4)
+    assert.equal(await dialog.locator('.source-marker').textContent(), 'Inspecting')
+    await dialog.getByRole('button', { name: /Inspect attempt/u }).press('Enter')
+
+    assert(await dialog.getByText('Elapsed 1m 5s from queue').isVisible())
     await page.keyboard.press('Escape')
 
     await page.route(origin + root + 'launchable-graphs/feedback', route => route.fulfill({

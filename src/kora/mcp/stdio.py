@@ -26,7 +26,7 @@ from kora.client.errors import (
     local_validation_error,
     validation_findings,
 )
-from kora.client.parameters import numeric_message, parameter_path
+from kora.client.parameters import invalid_numeric_path, numeric_message
 from kora.client.settings import ClientSettings
 from kora.dsl import CompiledGraph, CompileFindings, CompileIncomplete, compile_graph
 from kora.ir.diagnostic_collection import DiagnosticCollectionError
@@ -261,25 +261,6 @@ INVALID_NUMBER_MESSAGE = numeric_message("params")
 _numeric_error = ContextVar[str | None]("numeric_error", default=INVALID_NUMBER_MESSAGE)
 
 
-def _invalid_path(value: JsonValue, path: str) -> str | None:
-    if isinstance(value, float) and math.isnan(value):
-        return path
-    if isinstance(value, dict):
-        for key, child in value.items():
-            next_path = parameter_path(path, key)
-            found = _invalid_path(child, next_path)
-            if found is not None:
-                return path if next_path == path else found
-    if isinstance(value, list):
-        for index, child in enumerate(value):
-            indexed = f"{path}[{index}]"
-            bounded = index <= 999999 and len(indexed) <= 256
-            found = _invalid_path(child, indexed if bounded else path)
-            if found is not None:
-                return found if bounded else path
-    return None
-
-
 class _ServerInput(AsyncFile[str]):
     async def readline(self) -> str:
         line = await super().readline()
@@ -318,7 +299,7 @@ class _ServerInput(AsyncFile[str]):
                 ):
                     arguments = params.pop("arguments", None)
                     if isinstance(arguments, dict):
-                        path = _invalid_path(arguments.get("params"), "params")
+                        path = invalid_numeric_path(arguments.get("params"), "params")
                         _numeric_error.set(numeric_message(path or "params", invalid))
                     return json.dumps(request)
         except (ValueError, RecursionError):

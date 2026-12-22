@@ -586,7 +586,8 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 }
 .graph-toolbar h2 { font-size: 18px; }
 .graph-toolbar button { order: 1; margin-left: auto; color: var(--accent); border-color: transparent; min-height: 44px; }
-.graph-toolbar span { font-variant-numeric: tabular-nums; color: var(--muted); }
+.graph-toolbar .graph-pages { margin-left: auto; }
+.graph-toolbar span { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--muted); }
 .graph-catalog p[role="status"] code { display: inline; }
 .graph-filter {
   display: flex;
@@ -641,6 +642,18 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 .graph-catalog li code { color: var(--accent); font-size: 14px; line-height: 20px; }
 .graph-catalog li span { margin-left: auto; font-variant-numeric: tabular-nums; }
 .graph-pages { display: flex; flex-wrap: wrap; gap: 8px; }
+.discard-draft {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-block: 12px;
+  padding: 12px;
+  border-left: 3px solid var(--attention);
+  background: var(--fill-gray);
+}
+.discard-draft button { min-height: 44px; }
+.discard-draft button:last-child { color: var(--danger); }
 .graph-version { color: var(--muted); }
 .graph-inputs {
   margin-top: 24px;
@@ -668,13 +681,13 @@ body:has(.account-dialog[open]) { overflow: hidden; }
 }
 .graph-parameters .parameter [role="alert"] { margin: 6px 0 0; }
 .graph-parameters h3 { margin: 0 0 4px; font-size: 16px; line-height: 24px; }
-.graph-parameters p { color: var(--muted); max-width: 72ch; white-space: pre-line; }
+.graph-parameters > p, .parameter > p { color: var(--muted); max-width: 72ch; white-space: pre-line; }
 .parameter { margin: 24px 0 0; }
 .parameter label { display: flex; align-items: baseline; gap: 6px 12px; flex-wrap: wrap; font-weight: 700; }
 .parameter label code { font-size: 14px; line-height: 20px; }
 .parameter label span { color: var(--muted); font-weight: 400; }
 .parameter label strong { margin-left: auto; font-size: 13px; }
-.parameter p { margin-top: 6px; }
+.parameter > p { margin-top: 6px; }
 .parameter textarea {
   display: block;
   width: 100%;
@@ -688,6 +701,7 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   font: 14px/20px var(--font-mono);
 }
 .parameter textarea:focus { outline-color: var(--accent); }
+.parameter textarea[aria-invalid="true"] { max-height: max(4.5rem, 100dvh - 9lh); }
 .graph-parameters button[type="submit"] {
   margin-top: 24px;
   background: var(--accent);
