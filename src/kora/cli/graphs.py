@@ -24,7 +24,13 @@ from kora.cli.parameters import (
     ParameterSyntaxError,
     trigger_parameters,
 )
-from kora.cli.wait import profile_hint, result_hints, wait_for_result, wait_seconds
+from kora.cli.wait import (
+    AcceptedRunError,
+    RunTarget,
+    state_option,
+    wait_for_result,
+    wait_seconds,
+)
 from kora.client import ApiError, ClientError
 from kora.client.documents import (
     DocumentProblem,
@@ -164,6 +170,21 @@ def report(
             problem = "input is not valid YAML"
         _stderr(f"{DOCUMENT_PREFIX}: {problem}{position}{guidance}")
         raise typer.Exit(EXIT_USAGE) from None
+    except AcceptedRunError as failure:
+        error = failure.error
+        api = isinstance(error, ApiError)
+        logger.emit(
+            finished, outcome="api_error" if api else "client_error", code=error.code
+        )
+        if as_json:
+            typer.echo(json.dumps(failure.document()))
+        else:
+            if isinstance(error, ApiError):
+                _stderr(api_message(error, None))
+            else:
+                _stderr(f"kora: {error.code}: {error}")
+            _stderr(f"Run {failure.run.run_id} was accepted. {failure.run.recovery()}")
+        raise typer.Exit(EXIT_FAILURE) from None
     except ApiError as error:
         logger.emit(finished, outcome="api_error", code=error.code)
         if as_json:
@@ -264,13 +285,13 @@ class TriggerOptions:
     timeout: str | None = None
 
 
-def _trigger_summary(triggered: TriggeredRun, namespace: str | None) -> str:
+def _trigger_summary(triggered: TriggeredRun, follow_up: str) -> str:
     response = triggered.response
     if isinstance(response, SkippedRun):
         return "skipped: an earlier run of the graph is still outstanding"
     action = "replayed" if triggered.replayed else "accepted"
     existing = ", existing run" if triggered.replayed else ""
-    run = f"{response.run_id}{namespace_option(namespace)}"
+    run = response.run_id + follow_up
     return (
         f"{action} run {response.run_id} "
         f"(graph version {response.graph_version_id}{existing})\n"
@@ -311,8 +332,10 @@ def trigger_command(
         invalid_argument("invalid trigger arguments", as_json)
 
     hints: dict[str, ApiHint] = {}
+    follow_up = ""
 
     async def call() -> TriggeredRun | SavedRunResult:
+        nonlocal follow_up
         target = options.graph
         settings = read_client_settings(
             environment,
@@ -340,12 +363,11 @@ def trigger_command(
                 graph = target
                 namespace = read_namespace(environment, options.namespace)
 
-            inspect = f"kora launchable-graphs {safe_text(graph)}"
-            inspect += namespace_option(options.namespace)
+            follow_up = namespace_option(namespace) + state_option(settings.state_dir)
+            inspect = f"kora launchable-graphs {safe_text(graph)}{follow_up}"
             if start.graph_version is not None:
                 inspect += f" --graph-version {safe_text(start.graph_version)}"
             hints["API003"] = (
-                f"{profile_hint(settings.state_dir)}"
                 f"Check the parameter schema with {inspect}. "
                 "Retry with the same --idempotency-key if supplied."
             )
@@ -353,24 +375,19 @@ def trigger_command(
             receipt = triggered.response
             if seconds is None or isinstance(receipt, SkippedRun):
                 return triggered
-            hints.clear()
-            hints.update(
-                result_hints(
-                    receipt.run_id,
+            try:
+                return await wait_for_result(
+                    client,
                     namespace,
-                    waiting=True,
+                    receipt.run_id,
+                    seconds,
+                    as_json,
+                    graph_version=receipt.graph_version_id,
                     state_dir=settings.state_dir,
                 )
-            )
-            return await wait_for_result(
-                client,
-                namespace,
-                receipt.run_id,
-                seconds,
-                as_json,
-                graph_version=receipt.graph_version_id,
-                state_dir=settings.state_dir,
-            )
+            except (ApiError, ClientError) as error:
+                run = RunTarget(receipt.run_id, namespace, settings.state_dir)
+                raise AcceptedRunError(run, error) from None
 
     report(
         diagnostics,
@@ -378,7 +395,7 @@ def trigger_command(
         call,
         as_json,
         lambda result: (
-            _trigger_summary(result, options.namespace)
+            _trigger_summary(result, follow_up)
             if isinstance(result, TriggeredRun)
             else human_json(result.response.output)
         ),

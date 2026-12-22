@@ -156,8 +156,8 @@ Check the saved answer against the four messages. Expect `delivery` for M1 and M
 `kora run` statically compiles Python without executing it, or reads JSON or YAML. It deploys the graph and starts that exact version. **Publishing a new version with `run` or `deploy` makes it the default for future unpinned starts.** Reusing an existing version preserves the current default. You can [switch the default back](design/interfaces.md#switch-the-default-version).
 
 - If a required input is missing, correct it and reuse the same idempotency key. An `API003` refusal leaves the key available. If you lose the response after acceptance, retry with the same key, graph and inputs. Choose a new key for new work.
-- `run`, `trigger --wait` and `result --wait` wait up to 120 seconds by default. Set `--timeout` to 1–600 seconds. A timeout or Ctrl-C stops waiting and leaves the run active. Use the reported ID with `kora result run_ID --wait` or `kora events run_ID`.
-- Explicit `KORA_URL` and `KORA_TOKEN` take precedence together. For personal use, leave both unset. Set `KORA_STATE_DIR` to select another private directory or use `--state-dir` on `up`, `run`, `down`, `deploy`, `trigger`, `events`, `result` and `open`. Only `up`, `run` and `down` use the default directory automatically.
+- `run`, `trigger --wait` and `result --wait` wait up to 120 seconds by default. Set `--timeout` to 1–600 seconds. A timeout or Ctrl-C stops waiting and leaves the run active. Follow the printed `kora events` or `kora result --wait` command with its namespace and state directory. If you use `--json`, reuse the reported run ID and namespace and select the same service with `KORA_STATE_DIR` or `--state-dir`.
+- Explicit `KORA_URL` and `KORA_TOKEN` take precedence together. For personal use, leave both unset. Set `KORA_STATE_DIR` to select another private directory or use `--state-dir` on `up`, `run`, `down`, `deploy`, `trigger`, `events`, `result`, `launchable-graphs` and `open`. Only `up`, `run` and `down` use the default directory automatically.
 
 #### Install from a trusted checkout
 

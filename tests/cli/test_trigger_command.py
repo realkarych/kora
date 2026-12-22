@@ -135,9 +135,9 @@ async def test_cli_trigger(
         f"replayed run {accepted.run_id} "
         f"(graph version {accepted.graph_version_id}, existing run)\n"
         "Check progress\n"
-        f"  kora events {accepted.run_id}\n"
+        f"  kora events {accepted.run_id} --namespace {NAMESPACE}\n"
         "Read the result after the run succeeds\n"
-        f"  kora result {accepted.run_id}"
+        f"  kora result {accepted.run_id} --namespace {NAMESPACE}"
     )
     records = {str(record["event"]): record for record in human.records()}
     assert records["cli.trigger.finished"]["outcome"] == "ok"

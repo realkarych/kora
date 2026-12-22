@@ -1,11 +1,12 @@
 import asyncio
 import shlex
+from dataclasses import dataclass
 from pathlib import Path
 
 import typer
 
 from kora.cli.output import ApiHint, invalid_argument, namespace_option, safe_text
-from kora.client import ClientError, KoraClient
+from kora.client import ApiError, ClientError, KoraClient
 from kora.client.errors import Failure
 from kora.client.transport import SavedRunResult
 
@@ -34,11 +35,56 @@ def wait_seconds(wait: bool, timeout: str | None, as_json: bool) -> float | None
     return seconds
 
 
-def profile_hint(directory: Path | None) -> str:
+def state_option(directory: Path | None) -> str:
     if directory is None:
         return ""
-    path = safe_text(shlex.quote(str(directory)))
-    return f"Select this service first with export KORA_STATE_DIR={path}\n"
+    return f" --state-dir {safe_text(shlex.quote(str(directory)))}"
+
+
+@dataclass(frozen=True, slots=True)
+class RunTarget:
+    run_id: str
+    namespace: str
+    directory: Path | None
+
+    def arguments(self) -> str:
+        return (
+            self.run_id
+            + namespace_option(self.namespace)
+            + state_option(self.directory)
+        )
+
+    def recovery(self) -> str:
+        run = self.arguments()
+        return f"Check kora events {run} or kora result {run} --wait."
+
+
+class AcceptedRunError(Exception):
+    def __init__(self, run: RunTarget, error: ApiError | ClientError) -> None:
+        super().__init__(str(error))
+        self.run = run
+        self.error = error
+
+    def document(self) -> dict[str, object]:
+        record: dict[str, object]
+        details: dict[str, object]
+        if isinstance(self.error, ApiError):
+            entry = self.error.body["error"]
+            if not isinstance(entry, dict):
+                raise ValueError("Invalid API error")
+            record = dict(entry)
+            values = entry.get("details")
+            details = dict(values) if isinstance(values, dict) else {}
+        else:
+            record = dict(self.error.envelope()["error"])
+            details = {"reason": self.error.reason, "outcome": "accepted"}
+        details.update(
+            run_id=self.run.run_id,
+            namespace=self.run.namespace,
+            recovery_hint=self.run.recovery(),
+        )
+        record["details"] = details
+        return {"error": record}
 
 
 def result_hints(
@@ -48,8 +94,8 @@ def result_hints(
     waiting: bool = False,
     state_dir: Path | None = None,
 ) -> dict[str, ApiHint]:
-    run = run_id + namespace_option(namespace)
-    hints = {
+    run = run_id + namespace_option(namespace) + state_option(state_dir)
+    hints: dict[str, ApiHint] = {
         "API002.run_in_progress": (
             f"Run is still in progress. Check kora events {run} and retry "
             f"kora result {run} once complete."
@@ -66,7 +112,9 @@ def result_hints(
     }
     if waiting:
         hints["API002"] = f"Inspect kora events {run}."
-    return {code: profile_hint(state_dir) + hint for code, hint in hints.items()}
+    if state_dir is not None:
+        hints["API002.run_failed"] = f"Run failed. Inspect kora events {run}."
+    return hints
 
 
 async def wait_for_result(
@@ -79,8 +127,7 @@ async def wait_for_result(
     graph_version: str | None = None,
     state_dir: Path | None = None,
 ) -> SavedRunResult:
-    run = run_id + namespace_option(namespace)
-    profile = "" if as_json else profile_hint(state_dir)
+    target = RunTarget(run_id, namespace, state_dir)
     try:
         async with asyncio.timeout(seconds):
             delay = 0.25
@@ -105,8 +152,7 @@ async def wait_for_result(
         if isinstance(error, ClientError) and error.reason is not Failure.DEADLINE:
             raise
         invalid_argument(
-            f"{profile}Timed out waiting for {run_id}. Check kora events {run} "
-            f"or kora result {run} --wait.",
+            f"Timed out waiting for {run_id}. {target.recovery()}",
             as_json,
             exit_code=1,
             code="CLT002",
@@ -117,7 +163,5 @@ async def wait_for_result(
             },
         )
     except (KeyboardInterrupt, asyncio.CancelledError):
-        typer.echo(
-            f"{profile}Stopped waiting for {run_id}. Check kora events {run}.", err=True
-        )
+        typer.echo(f"Stopped waiting for {run_id}. {target.recovery()}", err=True)
         raise

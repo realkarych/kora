@@ -2,15 +2,26 @@ import asyncio
 import hashlib
 import json
 import os
+import shlex
 import signal
 import stat
+import subprocess
 import sys
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
 
-from kora.__main__ import main
+from kora.__main__ import main, personal_access
 from kora.api.errors import definitive_error
+from kora.client.personal import (
+    PersonalRuntime,
+    personal_security,
+    read_personal_profile,
+    state_root,
+    verify_service,
+)
 from kora.models.errors import ApiErrorCode
 from kora.models.run_result import RunResult
 from tests.api.test_personal_authoring import ISSUE, SOURCE
@@ -71,6 +82,31 @@ async def test_personal_run_corrects_and_replays_one_pinned_start(
         missing = await kora(args, home)
         corrected = await kora([*args, *param], home)
         replayed = await kora([*args, *param], profile)
+        human = await kora(
+            [
+                "trigger",
+                "route_issue",
+                "--state-dir",
+                str(directory),
+                *args[3:],
+                "--graph-version",
+                json.loads(corrected.stdout)["graph_version_id"],
+                *param,
+            ],
+            {},
+        )
+        guidance = await kora(["run", str(graph)], home)
+        schema = await kora(
+            [
+                "launchable-graphs",
+                "route_issue",
+                "--namespace",
+                "default",
+                "--state-dir",
+                str(directory),
+            ],
+            {},
+        )
         saved = RunResult.model_validate_json(corrected.stdout)
         result = await kora(["result", saved.run_id, "--wait", "--json"], profile)
         direct = await kora(["result", saved.run_id, "--json"], profile)
@@ -105,7 +141,12 @@ async def test_personal_run_corrects_and_replays_one_pinned_start(
     assert error["code"] == "API003"
     assert error["details"]["field_path"] == "params.issue"
     assert corrected.code == replayed.code == events.code == result.code == 0
-    assert direct.code == pinned.code == 0
+    assert direct.code == pinned.code == human.code == schema.code == 0
+    selection = f"--namespace default --state-dir {shlex.quote(str(directory))}"
+    for command in ("events", "result"):
+        assert f"kora {command} {saved.run_id} {selection}".encode() in human.stdout
+    assert guidance.code == 1
+    assert f"kora launchable-graphs route_issue {selection}".encode() in guidance.stderr
     assert corrected.stdout == replayed.stdout == result.stdout
     assert direct.stdout == pinned.stdout == corrected.stdout
     assert saved.graph_version_id == json.loads(deployed.stdout)["graph_version_id"]
@@ -523,3 +564,181 @@ async def test_run_pins_deployed_documents_and_honors_explicit_credentials(
             "graph_version": VERSION,
             "allow_unenforced_secrets": True,
         }
+
+
+@asynccontextmanager
+async def inspected_service(directory: Path) -> AsyncGenerator[PersonalRuntime, None]:
+    directory.mkdir(mode=0o700)
+    (directory / ".kora-data").mkdir(mode=0o700)
+    credentials = directory / "credentials"
+    credentials.write_text(f"KORA_TOKEN={CREDENTIAL}\nKORA_MCP_TOKEN=other\n")
+    credentials.chmod(0o600)
+    log = directory / "service.log"
+    log.touch(mode=0o600)
+    with log.open("r+b") as output:
+        child = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "tests.cli.personal_peer",
+            "inspect",
+            str(directory),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=output,
+            start_new_session=True,
+        )
+        try:
+            assert child.stdout is not None
+            ready = await asyncio.wait_for(child.stdout.readline(), 15)
+            yield PersonalRuntime.model_validate_json(ready)
+        finally:
+            assert child.stdin is not None
+            child.stdin.close()
+            await asyncio.wait_for(child.wait(), 10)
+            assert child.returncode == 0
+
+
+@pytest.mark.asyncio
+async def test_personal_access_refuses_mixed_and_stale_records(tmp_path: Path) -> None:
+    directory = tmp_path / "first"
+    runtime = directory / "runtime.json"
+    async with (
+        inspected_service(directory) as first,
+        inspected_service(tmp_path / "second") as second,
+    ):
+        current = first.model_dump()
+        other = second.model_dump()
+        stale = [
+            {**current, "identity": {**current["identity"], "start_time": 1}},
+            {**current, "identity": {**current["identity"], "boot_id": "stale"}},
+            {**current, "url": second.url},
+            {**other, "url": first.url},
+            other,
+        ]
+        runtime.touch(mode=0o600)
+        with personal_security(personal_access()), state_root(directory) as root:
+            for record in stale:
+                runtime.write_text(json.dumps(record))
+                mixed = PersonalRuntime.model_validate(record)
+
+                with pytest.raises(
+                    ValueError, match="Stale personal service|Personal service changed"
+                ):
+                    read_personal_profile(directory)
+                with pytest.raises(
+                    ValueError, match="Stale personal service|Personal service changed"
+                ):
+                    verify_service(root, mixed, stop=True)
+
+                assert runtime.is_file()
+            runtime.write_text(first.model_dump_json())
+
+            verified, token = read_personal_profile(directory)
+
+            assert verified == first
+            assert token == CREDENTIAL
+
+
+@pytest.mark.asyncio
+async def test_interrupted_up_reaps_the_unpublished_service(tmp_path: Path) -> None:
+    directory = tmp_path / "state"
+    variables = {"PATH": os.environ["PATH"], "KORA_STATE_DIR": str(directory)}
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        launch = asyncio.create_task(
+            asyncio.create_subprocess_exec(
+                sys.executable,
+                "-m",
+                "tests.cli.personal_peer",
+                "interrupt",
+                str(int(number)),
+                env=variables,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        )
+
+        interrupted = await collect_cli(launch, 20)
+
+        assert interrupted.code == 128 + number
+        assert interrupted.stdout == b"reaped\n"
+        assert interrupted.stderr == b""
+        assert not (directory / "runtime.json").exists()
+        assert not (directory / "credentials").exists()
+
+
+def test_private_profile_refuses_inherited_access_before_bootstrap(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    directory = tmp_path / "shared"
+    directory.mkdir(mode=0o700)
+    if sys.platform == "darwin":
+        subprocess.run(
+            [
+                "/bin/chmod",
+                "+a",
+                "everyone allow list,search,file_inherit,directory_inherit",
+                str(directory),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=5,
+        )
+    else:
+        directory.chmod(0o755)
+    args = [
+        "up",
+        "--state-dir",
+        str(directory),
+        "--codex",
+        os.path.realpath(sys.executable),
+    ]
+
+    refused = main(args, {})
+    output = capfd.readouterr()
+
+    assert refused == 78
+    assert "0700" in output.err
+    assert output.out == ""
+    assert not list(directory.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_accepted_wait_errors_retain_read_targets_and_direct_results() -> None:
+    forbidden = definitive_error(ApiErrorCode.FORBIDDEN, request_id="req_read")
+    refusal = forbidden.model_dump_json().encode()
+    args = ["result", RUN, "--namespace", "team", "--wait", "--json"]
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        request = await read_request(reader)
+        if request.startswith(b"POST "):
+            reply(writer, ACCEPTED)
+        elif b"/events " in request:
+            reply(writer, event_page("run.succeeded") if code == "API005" else b"{}")
+        else:
+            reply(writer, refusal, b"HTTP/1.1 403 Forbidden")
+
+    async with peer(handle) as api:
+        env = {"KORA_URL": api.url, "KORA_TOKEN": CREDENTIAL}
+        for code in ("API005", "CLT003"):
+            human = await kora(TRIGGER, env)
+            machine = await kora([*TRIGGER, "--json"], env)
+            direct = await kora(args, env)
+
+            assert human.code == machine.code == direct.code == 1
+            assert human.stdout == machine.stderr == direct.stderr == b""
+            assert b"may already" not in human.stderr
+            assert b"was accepted" in human.stderr
+            error = json.loads(machine.stdout)["error"]
+            assert error["code"] == code
+            assert error["details"]["run_id"] == RUN
+            assert error["details"]["namespace"] == "team"
+            for operation in ("events", "result"):
+                read = f"kora {operation} {RUN} --namespace team"
+                assert read in error["details"]["recovery_hint"]
+                assert read.encode() in human.stderr
+            if code == "API005":
+                assert error["request_id"] == "req_read"
+                assert direct.stdout == refusal + b"\n"
+            else:
+                assert error["details"]["outcome"] == "accepted"
+                assert "run_id" not in json.loads(direct.stdout)["error"]["details"]

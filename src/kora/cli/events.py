@@ -147,15 +147,16 @@ def result_command(
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         resolved_namespace = read_namespace(environment, namespace)
         async with settings.client(diagnostics) as client:
-            if seconds is not None:
+            if seconds is not None or settings.state_dir is not None:
                 hints.update(
                     result_hints(
                         run_id,
                         resolved_namespace,
-                        waiting=True,
+                        waiting=seconds is not None,
                         state_dir=settings.state_dir,
                     )
                 )
+            if seconds is not None:
                 return await wait_for_result(
                     client,
                     resolved_namespace,

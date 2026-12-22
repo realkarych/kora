@@ -101,8 +101,13 @@ class UnixDestination:
 
 
 class DirectBackend(httpcore.AsyncNetworkBackend):
-    def __init__(self, unix: UnixDestination | None = None) -> None:
+    def __init__(
+        self,
+        unix: UnixDestination | None = None,
+        check_connection: Callable[[], None] | None = None,
+    ) -> None:
         self._unix = unix
+        self._check_connection = check_connection
 
     async def connect_unix_socket(
         self,
@@ -186,6 +191,8 @@ class DirectBackend(httpcore.AsyncNetworkBackend):
                     connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                     await checkpoint()
                     await loop.sock_connect(connection, address)
+                    if self._check_connection is not None:
+                        self._check_connection()
                     stream = DirectStream(connection)
                     ownership.pop_all()
                     return stream
@@ -212,13 +219,14 @@ class DirectTransport(httpx.AsyncBaseTransport):
         tls: ssl.SSLContext | None,
         max_connections: int,
         unix: UnixDestination | None = None,
+        check_connection: Callable[[], None] | None = None,
     ) -> None:
         self._pool = httpcore.AsyncConnectionPool(
             ssl_context=tls,
             max_connections=max_connections,
             max_keepalive_connections=max_connections if unix is None else 0,
             uds=None if unix is None else unix.path,
-            network_backend=DirectBackend(unix),
+            network_backend=DirectBackend(unix, check_connection),
         )
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:

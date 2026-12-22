@@ -9,7 +9,9 @@ import stat
 import sys
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
+from types import FrameType
 from uuid import uuid4
 
 import httpx
@@ -21,6 +23,7 @@ from kora.client.personal import (
     CREDENTIALS,
     DATA,
     LOG,
+    MANAGED,
     RUNTIME,
     STATE_VARIABLE,
     PersonalRuntime,
@@ -28,13 +31,13 @@ from kora.client.personal import (
     personal_token,
     private_descriptor,
     read_runtime,
+    security,
     state_locked,
     state_root,
+    verify_service,
 )
 from kora.ir.json import parse_json_object
-from kora.protocols.identity_records import ProcessIdentity
 
-Identify = Callable[[int], ProcessIdentity | None]
 Launch = Callable[
     [Path, Mapping[str, str], int, int, int], Awaitable[asyncio.subprocess.Process]
 ]
@@ -85,29 +88,34 @@ def _publish(root: int, runtime: PersonalRuntime) -> None:
                 pass
 
 
-async def _verify(root: int, service: PersonalRuntime, identify: Identify) -> None:
-    if (
-        identify(service.pid) != service.identity
-        or not state_locked(root)
-        or not state_locked(root, LOG)
-    ):
-        raise PersonalError("Cannot verify the personal service process.")
+def _check_service(root: int, service: PersonalRuntime) -> None:
+    try:
+        verify_service(root, service)
+    except (ValueError, OSError):
+        raise PersonalError("Cannot verify the personal service process.") from None
+
+
+async def _verify(root: int, service: PersonalRuntime) -> None:
+    _check_service(root, service)
     async with asyncio.timeout(3):
         async with httpx.AsyncClient(trust_env=False) as http:
             async with http.stream("GET", service.url + "/healthz") as response:
                 if response.status_code != 200:
                     raise PersonalError("Personal API health check failed.")
-        async with KoraClient(service.url, personal_token(root)) as client:
+        async with KoraClient(
+            service.url,
+            personal_token(root),
+            _check_connection=partial(_check_service, root, service),
+        ) as client:
             session = await client.get_current_session()
             if not any(
                 item.name == service.namespace for item in session.response.items
             ):
                 raise PersonalError("Personal namespace unavailable.")
-    if identify(service.pid) != service.identity or not state_locked(root):
-        raise PersonalError("The personal service changed during verification.")
+    _check_service(root, service)
 
 
-async def _existing(root: int, identify: Identify) -> PersonalRuntime | None:
+async def _existing(root: int) -> PersonalRuntime | None:
     try:
         runtime = read_runtime(root)
     except FileNotFoundError:
@@ -115,17 +123,17 @@ async def _existing(root: int, identify: Identify) -> PersonalRuntime | None:
     if not state_locked(root):
         os.unlink(RUNTIME, dir_fd=root)
         return None
-    await _verify(root, runtime, identify)
+    await _verify(root, runtime)
     return runtime
 
 
-async def _stop(root: int, service: PersonalRuntime, identify: Identify) -> None:
-    if identify(service.pid) != service.identity:
-        raise PersonalError("The personal service process changed.")
-    os.killpg(service.pgid, signal.SIGTERM)
+async def _stop(root: int, service: PersonalRuntime) -> None:
+    verify_service(root, service, stop=True)
     try:
         async with asyncio.timeout(STOP_TIMEOUT):
-            while identify(service.pid) == service.identity or state_locked(root):
+            while security().identify(service.pid) == service.identity or state_locked(
+                root
+            ):
                 await asyncio.sleep(0.05)
     except TimeoutError:
         raise PersonalError("Shutdown is unconfirmed. Retry kora down.") from None
@@ -198,7 +206,6 @@ async def _start(
     environment: Mapping[str, str],
     port: int,
     codex: str | None,
-    identify: Identify,
     launch: Launch,
 ) -> PersonalRuntime:
     if state_locked(root):
@@ -209,6 +216,7 @@ async def _start(
         if key in environment
     }
     variables[CODEX] = codex_path(environment, codex)
+    variables[MANAGED] = "1"
     with ExitStack() as files:
         log = files.enter_context(
             private_descriptor(LOG, parent=root, flags=os.O_CREAT | os.O_RDWR)
@@ -235,7 +243,7 @@ async def _start(
                 child = await launching
                 raise
             bound = await _bound_port(log, child)
-            identity = identify(child.pid)
+            identity = security().identify(child.pid)
             if identity is None or port not in (0, bound):
                 raise PersonalError("Cannot verify the personal API listener.")
             service = PersonalRuntime(
@@ -244,14 +252,20 @@ async def _start(
                 pgid=child.pid,
                 identity=identity,
             )
-            await _verify(root, service, identify)
+            await _verify(root, service)
             _publish(root, service)
             ready = True
             return service
         finally:
             if not ready:
                 if child is not None:
-                    await _terminate(child)
+                    cleanup = asyncio.create_task(_terminate(child))
+                    while not cleanup.done():
+                        try:
+                            await asyncio.shield(cleanup)
+                        except asyncio.CancelledError:
+                            continue
+                    cleanup.result()
                 if (
                     output != asyncio.subprocess.DEVNULL
                     and os.fstat(output).st_size == 0
@@ -262,7 +276,6 @@ async def _start(
 async def _manage(
     environment: Mapping[str, str],
     directory: Path,
-    identify: Identify,
     port: int | None,
     codex: str | None,
     launch: Launch,
@@ -276,21 +289,50 @@ async def _manage(
                 os.mkdir(DATA, mode=0o700, dir_fd=root)
             except FileExistsError:
                 pass
-        service = await _existing(root, identify)
+        service = await _existing(root)
         if port is None:
             if service is not None:
-                await _stop(root, service, identify)
+                await _stop(root, service)
             return None, service is not None
         if service is not None:
             return service, False
-        return await _start(
-            root, directory, environment, port, codex, identify, launch
-        ), True
+        return await _start(root, directory, environment, port, codex, launch), True
+
+
+async def _lifecycle(
+    environment: Mapping[str, str],
+    directory: Path,
+    port: int | None,
+    codex: str | None,
+    launch: Launch,
+) -> tuple[PersonalRuntime | None, bool]:
+    loop = asyncio.get_running_loop()
+    task = asyncio.create_task(_manage(environment, directory, port, codex, launch))
+    interrupted = 0
+
+    def interrupt(number: int, frame: FrameType | None) -> None:
+        nonlocal interrupted
+        if not interrupted:
+            interrupted = number
+            loop.call_soon_threadsafe(task.cancel)
+
+    previous = {
+        number: signal.signal(number, interrupt)
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    }
+    try:
+        return await task
+    except asyncio.CancelledError:
+        if not interrupted:
+            raise
+        raise typer.Exit(128 + interrupted) from None
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
 
 
 def personal_command(
     environment: Mapping[str, str],
-    identify: Identify,
     as_json: bool,
     *,
     port: int | None = None,
@@ -300,7 +342,7 @@ def personal_command(
     try:
         directory = personal_directory(environment)
         service, changed = asyncio.run(
-            _manage(environment, directory, identify, port, codex, launch)
+            _lifecycle(environment, directory, port, codex, launch)
         )
     except PersonalError as error:
         typer.echo(f"kora: {error}", err=True)

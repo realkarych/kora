@@ -1,12 +1,15 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 
 from kora.client.documents import NAMESPACE
 from kora.client.errors import ClientError, Failure
 from kora.client.personal import (
     STATE_VARIABLE,
+    PersonalRuntime,
+    check_connection,
     personal_directory,
     read_personal_profile,
 )
@@ -40,6 +43,7 @@ class ClientSettings:
     token: str
     ca_bundle: Path | None = None
     state_dir: Path | None = None
+    service: PersonalRuntime | None = None
 
     def __repr__(self) -> str:
         return f"ClientSettings(url={self.url!r})"
@@ -47,7 +51,15 @@ class ClientSettings:
     def client(self, diagnostics: ProcessDiagnostics) -> KoraClient:
         try:
             return KoraClient(
-                self.url, self.token, ca_bundle=self.ca_bundle, diagnostics=diagnostics
+                self.url,
+                self.token,
+                ca_bundle=self.ca_bundle,
+                diagnostics=diagnostics,
+                _check_connection=partial(
+                    check_connection, self.state_dir, self.service
+                )
+                if self.service is not None and self.state_dir is not None
+                else None,
             )
         except ClientError as error:
             if self.ca_bundle is None or error.reason is not Failure.TLS:
@@ -78,12 +90,12 @@ def read_client_settings(
     ):
         try:
             directory = personal_directory(environment)
-            origin, token = read_personal_profile(directory)
+            service, token = read_personal_profile(directory)
         except (ValueError, OSError):
             raise ClientConfigurationError(
                 STATE_VARIABLE, ConfigurationProblem.INVALID
             ) from None
-        return ClientSettings(origin, token, state_dir=directory)
+        return ClientSettings(service.url, token, state_dir=directory, service=service)
     source = URL_VARIABLE if url is None else URL_OPTION
     origin = environment.get(URL_VARIABLE, "") if url is None else url
     if not origin:

@@ -1,8 +1,12 @@
 import fcntl
 import os
+import socket
 import stat
-from collections.abc import Generator, Mapping
+import sys
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Self
 
@@ -18,6 +22,53 @@ LOG = "service.log"
 CREDENTIALS = "credentials"
 DATA = ".kora-data"
 PRIVATE_LIMIT = 4096
+MANAGED = "KORA_PERSONAL_MANAGED"
+
+
+@dataclass(frozen=True, slots=True)
+class PersonalSecurity:
+    check_storage: Callable[[int], None]
+    identify: Callable[[int], ProcessIdentity | None]
+    attest: Callable[[socket.socket], ProcessIdentity]
+
+
+_SECURITY: ContextVar[PersonalSecurity] = ContextVar("personal_security")
+
+
+@contextmanager
+def personal_security(security: PersonalSecurity) -> Generator[None, None, None]:
+    token = _SECURITY.set(security)
+    try:
+        yield
+    finally:
+        _SECURITY.reset(token)
+
+
+def security() -> PersonalSecurity:
+    try:
+        return _SECURITY.get()
+    except LookupError:
+        raise ValueError("Personal verification unavailable") from None
+
+
+def control_directory(identity: ProcessIdentity) -> Path:
+    base = Path("/", "private", "tmp") if sys.platform == "darwin" else Path("/", "tmp")
+    info = base.lstat()
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != 0
+        or not info.st_mode & stat.S_ISVTX
+    ):
+        raise ValueError("Unsafe system temporary directory")
+    return base / f"kora-{os.getuid()}-{identity.pid}-{identity.start_time}"
+
+
+def binding(root: int, data: int, log: int) -> bytes:
+    return b"".join(
+        value.to_bytes(8, "big")
+        for fd in (root, data, log)
+        for value in (os.fstat(fd).st_dev, os.fstat(fd).st_ino)
+    )
 
 
 class PersonalRuntime(BaseModel):
@@ -68,6 +119,7 @@ def private_descriptor(
         path, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600, dir_fd=parent
     )
     try:
+        security().check_storage(fd)
         info = os.fstat(fd)
         if (
             info.st_uid != os.getuid()
@@ -98,6 +150,7 @@ def state_root(directory: Path, *, create: bool = False) -> Generator[int, None,
             child = os.open(component, flags, dir_fd=parent)
             os.close(parent)
             parent = child
+            security().check_storage(parent)
             if os.fstat(parent).st_uid not in (0, os.getuid()):
                 raise ValueError("Unsafe personal directory owner")
         with private_descriptor(".", parent=parent, directory=True) as root:
@@ -144,14 +197,43 @@ def state_locked(root: int, name: str = DATA) -> bool:
         return False
 
 
-def read_personal_profile(directory: Path) -> tuple[str, str]:
+def verify_service(root: int, service: PersonalRuntime, *, stop: bool = False) -> None:
+    checks = security()
+    if (
+        checks.identify(service.pid) != service.identity
+        or not state_locked(root)
+        or not state_locked(root, LOG)
+    ):
+        raise ValueError("Stale personal service")
+    directory = control_directory(service.identity)
+    with (
+        private_descriptor(DATA, parent=root, directory=True) as data,
+        private_descriptor(LOG, parent=root) as log,
+        private_descriptor(directory, directory=True),
+        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as control,
+    ):
+        control.settimeout(1)
+        control.connect(str(directory / "control"))
+        if checks.attest(control) != service.identity:
+            raise ValueError("Unverified personal service")
+        address = int(service.url.rsplit(":", 1)[1]).to_bytes(2, "big")
+        control.sendall(binding(root, data, log) + address)
+        if control.recv(1) != b"+" or checks.identify(service.pid) != service.identity:
+            raise ValueError("Personal service changed")
+        if stop:
+            control.sendall(b"S")
+
+
+def check_connection(directory: Path, service: PersonalRuntime) -> None:
+    try:
+        with state_root(directory) as root:
+            verify_service(root, service)
+    except (OSError, ValueError):
+        raise OSError("Cannot verify the personal connection") from None
+
+
+def read_personal_profile(directory: Path) -> tuple[PersonalRuntime, str]:
     with state_root(directory) as root:
         service = read_runtime(root)
-        if (
-            os.getpgid(service.pid) != service.pid
-            or os.getsid(service.pid) != service.pid
-            or not state_locked(root)
-            or not state_locked(root, LOG)
-        ):
-            raise ValueError("Stale personal service")
-        return service.url, personal_token(root)
+        verify_service(root, service)
+        return service, personal_token(root)

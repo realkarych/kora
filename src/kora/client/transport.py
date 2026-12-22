@@ -602,6 +602,7 @@ class KoraClient:
         diagnostics: ProcessDiagnostics | None = None,
         asgi_app: ASGIApp | None = None,
         _unix: UnixDestination | None = None,
+        _check_connection: Callable[[], None] | None = None,
     ) -> None:
         if proxy is not None:
             raise ClientError(Failure.PROXY_POLICY, Outcome.NOT_SENT)
@@ -634,7 +635,11 @@ class KoraClient:
             )
         else:
             self._transport = (
-                DirectTransport(verified_context(ca_bundle), max_connections)
+                DirectTransport(
+                    verified_context(ca_bundle),
+                    max_connections,
+                    check_connection=_check_connection,
+                )
                 if asgi_app is None
                 else InProcessTransport(asgi_app, max_connections)
             )

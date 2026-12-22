@@ -9,7 +9,7 @@ import sys
 import threading
 import uuid
 from collections.abc import Callable, Coroutine, Mapping, Sequence
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stdout
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from kora.api.graph_deployment_worker import DeploymentPreparer
     from kora.cli.doctor import CheckResult, DoctorReport
     from kora.cli.plugins import PluginDiscovery, PluginListing
+    from kora.client.personal import PersonalSecurity
     from kora.db.connection import Database, DatabaseSettings
     from kora.ir.json import JsonObject
     from kora.protocols.identity_records import ProcessIdentity
@@ -975,17 +976,22 @@ def serve_api(
             console_settings = personal_console(environment, port)
         except ServingFailure as error:
             return refuse(log, error.reason, EXIT_CONFIGURATION)
+        from kora.cli.personal_service import managed_service
+        from kora.client.personal import MANAGED
+
         clock = SystemClock()
-        return serve_personal(
-            Path(personal),
-            port,
-            clock,
-            diagnostics,
-            log,
-            serving_deployment_preparer(clock),
-            console_settings=console_settings,
-            webhook_secrets=Path(hook_directory) if hook_directory else None,
-        )
+        managed = environment.get(MANAGED) == "1"
+        with managed_service(Path.cwd()) if managed else nullcontext():
+            return serve_personal(
+                Path(personal),
+                port,
+                clock,
+                diagnostics,
+                log,
+                serving_deployment_preparer(clock),
+                console_settings=console_settings,
+                webhook_secrets=Path(hook_directory) if hook_directory else None,
+            )
 
     try:
         settings = read_database_settings(environment)
@@ -1447,13 +1453,42 @@ def personal_identity(pid: int) -> "ProcessIdentity | None":
     if observation.state is IdentityState.ABSENT or (process and process.dead):
         return None
     if (
-        process is None
+        observation.state is not IdentityState.PRESENT
+        or process is None
         or process.process_group_id != pid
         or process.session_id != pid
         or not complete_identity(process.identity)
     ):
         raise ValueError("Unverified personal service identity")
     return process.identity
+
+
+def personal_access() -> "PersonalSecurity":
+    from kora.client.personal import PersonalSecurity
+
+    def check_storage(fd: int) -> None:
+        from kora.runner.filesystem import (
+            FilesystemError,
+            require_private_acl,
+            require_volume_ownership,
+        )
+
+        try:
+            require_private_acl(fd)
+            require_volume_ownership(fd)
+        except FilesystemError:
+            raise ValueError("Unsafe personal storage") from None
+
+    def attest(endpoint: socket.socket) -> "ProcessIdentity":
+        from kora.runner.identity import NativeIdentityReader
+        from kora.runner.peers import PeerRefused, kernel_source
+
+        try:
+            return kernel_source(NativeIdentityReader()).attest(endpoint, None)
+        except PeerRefused:
+            raise ValueError("Unverified personal service") from None
+
+    return PersonalSecurity(check_storage, personal_identity, attest)
 
 
 def compose_application(
@@ -1486,9 +1521,7 @@ def compose_application(
     ) -> None:
         from kora.cli.personal import personal_command
 
-        personal_command(
-            profile(state_dir), personal_identity, as_json, port=port, codex=codex
-        )
+        personal_command(profile(state_dir), as_json, port=port, codex=codex)
 
     @app.command(help="Stop the personal service and preserve its state.")
     def down(
@@ -1497,7 +1530,7 @@ def compose_application(
     ) -> None:
         from kora.cli.personal import personal_command
 
-        personal_command(profile(state_dir), personal_identity, as_json)
+        personal_command(profile(state_dir), as_json)
 
     @app.command(
         name="api",
@@ -1748,6 +1781,7 @@ def compose_application(
     )
     def launchable_graphs(
         graph: Annotated[str | None, typer.Argument(help="Graph to inspect.")] = None,
+        state_dir: StateDir = None,
         graph_version: str | None = typer.Option(
             None,
             "--graph-version",
@@ -1766,7 +1800,7 @@ def compose_application(
         from kora.cli.launchable_graphs import launchable_command
 
         launchable_command(
-            environment,
+            profile(state_dir),
             diagnostics,
             graph,
             graph_version,
@@ -2386,7 +2420,16 @@ def main(
     log.emit(PROCESS_STARTED)
     exit_code = EXIT_SOFTWARE
     try:
-        with ThreadFailureHook(log):
+        with ThreadFailureHook(log), ExitStack() as scope:
+            if (
+                "KORA_STATE_DIR" in environment
+                or "KORA_PERSONAL_MANAGED" in environment
+                or (commands and commands[0] in {"up", "down", "run"})
+                or any(arg.split("=", 1)[0] == "--state-dir" for arg in commands)
+            ):
+                from kora.client.personal import personal_security
+
+                scope.enter_context(personal_security(personal_access()))
             try:
                 if application is None and arguments == ["--version"]:
                     application = build_app()

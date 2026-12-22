@@ -1,13 +1,17 @@
 import asyncio
+import fcntl
 import json
 import os
 import signal
+import socket
 import sys
 from collections.abc import Mapping
 from pathlib import Path
 
-from kora.__main__ import personal_identity
+from kora.__main__ import personal_access
 from kora.cli.personal import personal_command
+from kora.cli.personal_service import managed_service
+from kora.client.personal import PersonalRuntime, personal_security, security
 
 
 async def launch(
@@ -34,8 +38,6 @@ async def launch(
 
 
 async def serve(directory: Path) -> None:
-    import fcntl
-
     from kora.api.exchange import COMPONENT
     from kora.api.graph_deployment_worker import DeploymentPreparer
     from kora.conformance.capture import captured
@@ -102,15 +104,91 @@ async def serve(directory: Path) -> None:
         os.close(fd)
 
 
-if __name__ == "__main__":
-    if sys.argv[1] == "api":
-        asyncio.run(serve(Path(sys.argv[2])))
-    else:
+def inspectable(root: Path) -> None:
+    identity = security().identify(os.getpid())
+    assert identity is not None
+    data = os.open(root / ".kora-data", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(data, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with socket.socket() as endpoint, managed_service(root):
+            endpoint.bind(("127.0.0.1", 0))
+            endpoint.listen()
+            runtime = PersonalRuntime(
+                url=f"http://127.0.0.1:{endpoint.getsockname()[1]}",
+                pid=identity.pid,
+                pgid=identity.pid,
+                identity=identity,
+            )
+            sys.stdout.write(runtime.model_dump_json() + "\n")
+            sys.stdout.flush()
+            sys.stdin.read(1)
+    finally:
+        os.close(data)
+
+
+def interrupt_start(number: int) -> None:
+    child: asyncio.subprocess.Process | None = None
+
+    async def starting(
+        directory: Path,
+        environment: Mapping[str, str],
+        port: int,
+        output: int,
+        log: int,
+    ) -> asyncio.subprocess.Process:
+        nonlocal child
+        child = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-I",
+            "-c",
+            "import sys; print('started', flush=True); sys.stdin.read(1)",
+            cwd=directory,
+            env=environment,
+            start_new_session=True,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=log,
+        )
+        assert child.stdout is not None
+        assert await child.stdout.readline() == b"started\n"
+        signal.raise_signal(number)
+        return child
+
+    try:
         personal_command(
             os.environ,
-            personal_identity,
             True,
             port=0,
             codex=os.path.realpath(sys.executable),
-            launch=launch,
+            launch=starting,
         )
+    finally:
+        assert child is not None
+        assert child.returncode == -signal.SIGTERM
+        sys.stdout.write("reaped\n")
+        sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    with personal_security(personal_access()):
+        if sys.argv[1] == "inspect":
+            inspectable(Path(sys.argv[2]))
+        elif sys.argv[1] == "interrupt":
+            import typer
+
+            try:
+                interrupt_start(int(sys.argv[2]))
+            except typer.Exit as error:
+                sys.exit(error.exit_code)
+        elif sys.argv[1] == "api":
+            root = Path(sys.argv[2])
+            with managed_service(root):
+                asyncio.run(serve(root))
+        else:
+            personal_command(
+                os.environ,
+                True,
+                port=0,
+                codex=os.path.realpath(sys.executable),
+                launch=launch,
+            )
