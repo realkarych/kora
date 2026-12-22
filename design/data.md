@@ -23,6 +23,8 @@ Two graphs in the same namespace share a target when they use the same key. At s
 
 The metadata database holds graph versions, runs, instances, attempts, bindings, transitions, receipts, approvals and accounting. The artifact store holds retained content. The execution registry and supervisor journal describe physical work that may still be running. Diagnostic logs are insufficient to reconstruct any of them.
 
+On final shutdown, the [database](../src/kora/db/connection.py) clears each engine's compiled statement cache after disposing its pool. A route can retain the closed database. Its compiled queries can be released as soon as the last unit of work leaves, even if the caller's close deadline expired earlier. SQLite has separate reader and writer engines. PostgreSQL shares one engine for both roles.
+
 Each [run deadline check](../src/kora/engine/expiry_reads.py) reads the admission record and the matching run in one statement. It checks the scope, byte limits and receipt binding again on every read. On SQLite, [worker claim reads](../src/kora/db/worker_claims.py) check the row width and requested fields once before returning any fields. The row identifier used for that lookup stays inside the statement.
 
 Each [graph JSON reader](../src/kora/ir/graph_json.py) uses one string decoder per `ObjectReader.object()` call, including nested objects and arrays. Writers charge every key against the byte budget. Escaping preserves the identity of an ASCII key. For other keys, writers compare decoded names so a surrogate pair and the equivalent Unicode character cannot create duplicate fields.
