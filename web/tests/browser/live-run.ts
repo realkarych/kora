@@ -155,6 +155,7 @@ export async function liveRunChecks() {
     await page.goto(origin + '/console/runs/default/' + saved.run_id)
     const retry = page.getByRole('button', { name: 'Retry page' })
     await retry.waitFor()
+    await page.getByRole('button', { name: 'Account and access, reviewer' }).waitFor()
 
     assert(await page.getByText('Connection interrupted while loading events. Choose Retry page to check again and resume updates.').isVisible())
     assert.equal(await page.getByText('Delivery unknown.').count(), 0)
@@ -165,6 +166,34 @@ export async function liveRunChecks() {
 
     assert.equal(await retry.count(), 0)
     assert.deepEqual(diagnostics.events.map(event => event.kind), ['requestfailed', 'console'])
+  })
+  await journey('disabled', async (page, diagnostics) => {
+    const unavailable = page.getByText('Check your access in Account and access.')
+    const retry = page.getByRole('button', { name: 'Retry page' })
+    let reads = 0
+    await page.route(origin + '/api/v1/auth/current-session?**', route => route.abort('connectionfailed'))
+    await page.route(origin + root + 'runs/' + saved.run_id + '/events?**', route => {
+      reads++
+      return reads === 2 ? route.abort('connectionfailed') : route.fallback()
+    })
+    await page.clock.install({ time: 1000 })
+    await page.clock.pauseAt(5000)
+    await page.goto(origin + '/console/runs/default/' + saved.run_id)
+    await page.clock.runFor(10)
+    await unavailable.waitFor()
+
+    await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+    await retry.waitFor()
+
+    assert.equal(await page.locator('.history-notice p').innerText(),
+      'CLT001 Connection interrupted while loading events. Choose Retry page to check again.')
+
+    await retry.press('Enter')
+    await unavailable.waitFor()
+    await page.clock.runFor(10000)
+
+    assert.equal(reads, 3)
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['requestfailed', 'console', 'requestfailed', 'console'])
   })
   await journey('disabled', async (page, diagnostics) => {
     const run = saved.run_id

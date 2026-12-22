@@ -31,8 +31,8 @@ type View =
   | { kind: 'unlisted'; reload: false; retry: false }
   | Failure
 
-function Notice({ failure, finished }: { failure: Failure; finished: boolean }) {
-  const message = failure.message ?? (failure.latest && !finished
+function Notice({ failure, canPoll }: { failure: Failure; canPoll: boolean }) {
+  const message = failure.message ?? (failure.latest && canPoll
     ? 'Connection interrupted while loading events. Choose Retry page to check again and resume updates.'
     : 'Connection interrupted while loading events. Choose Retry page to check again.')
   return <>
@@ -299,8 +299,8 @@ export default function RunTimeline({
   const stale = (busy && !quiet) || checking || interrupted
   const finished = observedEnd !== undefined
   const cancelled = observedEnd === 'run.cancelled'
-  const live = !!page && !historical && !finished && !busy && !stale && !unlisted && !suspended
-    && access !== 'checking' && access !== 'unavailable'
+  const canPoll = !finished && !unlisted && !suspended && access !== 'checking' && access !== 'unavailable'
+  const live = canPoll && !!page && !historical && !busy && !stale
 
   useLayoutEffect(() => {
     if (!live) return
@@ -458,7 +458,7 @@ export default function RunTimeline({
         </>}
       </div>}
       <div className="history-notice" role="status" aria-atomic="true">
-        {view.kind === 'failed' ? <Notice failure={view} finished={finished} />
+        {view.kind === 'failed' ? <Notice failure={view} canPoll={canPoll} />
           : view.kind === 'unlisted' ? 'This namespace is no longer in your session.'
             : busy ? view.label : view.missing ?? (inspection === 'event-missing' ? missingEvent
               : page?.items.length === 0 ? 'No events yet.' : null)}
