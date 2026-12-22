@@ -66,8 +66,8 @@ _EXPECTATIONS = {
     ParameterRule.REQUIRED: "required field",
     ParameterRule.ADDITIONAL_PROPERTIES: "no additional properties",
     ParameterRule.UNIQUE_ITEMS: "unique items",
-    ParameterRule.ENUM: "enum",
-    ParameterRule.CONST: "const",
+    ParameterRule.ENUM: "one of the values allowed by params_schema",
+    ParameterRule.CONST: "the constant value required by params_schema",
     ParameterRule.ANY_OF: "at least one matching schema",
     ParameterRule.ONE_OF: "exactly one matching schema",
 }

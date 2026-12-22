@@ -9,6 +9,20 @@ from kora.ir.export import export_ir
 from tests.cli.test_compile_command import compile_json
 from tests.engine.graph_output_cases import child
 
+IMPLICIT_PARAMS = """from kora import graph, node
+from kora.artifacts import StructuredOutput
+
+@graph(namespace="example", runtime="local")
+def classify() -> None:
+    prediction = node.agent(
+        "score",
+        harness="codex",
+        prompt="Score these reviews.",
+        inputs={"data": "$params"},
+        output={"summary": StructuredOutput},
+        output_schema={"type": "number", "minimum": -1, "maximum": 1},
+    )
+"""
 EXAMPLE = Path(__file__).resolve().parents[2] / "examples/feedback/graph.py"
 
 
@@ -27,11 +41,16 @@ async def test_compile_feedback_graph() -> None:
     }
     graph = child(document, "graph")
     assert (graph["id"], graph["namespace"]) == ("feedback", "default")
-    assert graph["params"] == {"type": "object"}
+    assert graph["params"] == {
+        "type": "object",
+        "properties": {key: {"type": "string", "minLength": 1} for key in identifiers},
+        "required": identifiers,
+        "additionalProperties": False,
+    }
     assert graph["triggers"] == [{"kind": "manual"}]
     assert list(child(graph, "nodes")) == ["triage"]
     agent = child(graph, "nodes", "triage")
-    assert agent["source"] == {"file": "<source>", "line": 8}
+    assert agent["source"] == {"file": "<source>", "line": 22}
     assert agent["kind"] == "agent"
     assert agent["inputs"] == {"data": {"type": "StructuredOutput", "from": "$params"}}
     assert agent["outputs"] == {
@@ -56,26 +75,12 @@ async def test_compile_feedback_graph() -> None:
 
 def test_node_id_and_schema_come_from_source(tmp_path: Path) -> None:
     path = tmp_path / "graph.py"
-    path.write_text(
-        """from kora import graph, node
-from kora.artifacts import StructuredOutput
-
-@graph(namespace="example", runtime="local")
-def classify() -> None:
-    prediction = node.agent(
-        "score",
-        harness="codex",
-        prompt="Score these reviews.",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
-        output_schema={"type": "number", "minimum": -1, "maximum": 1},
-    )
-"""
-    )
+    path.write_text(IMPLICIT_PARAMS)
 
     compiled = compile_graph(path)
 
     assert isinstance(compiled, CompiledGraph)
+    assert child(compiled.document, "graph")["params"] == {"type": "object"}
     nodes = child(compiled.document, "graph", "nodes")
     assert list(nodes) == ["score"]
     assert child(nodes, "score", "config", "output_schema") == {
@@ -87,16 +92,33 @@ def classify() -> None:
 
 
 @pytest.mark.parametrize(
+    "params",
+    [
+        "load()",
+        "[]",
+        '{"type": "bad"}',
+        '{"type": "array"}',
+        '{"type": ["null", "number"]}',
+        '{"type":"object","type":"array"}',
+        "{}, params={}",
+    ],
+)
+def test_invalid_parameter_schema_is_refused(tmp_path: Path, params: str) -> None:
+    path = tmp_path / "graph.py"
+    path.write_text(
+        IMPLICIT_PARAMS.replace('runtime="local"', f'runtime="local", params={params}')
+    )
+
+    result = compile_graph(path)
+
+    assert isinstance(result, CompileFindings)
+    assert result.diagnostics.errors
+
+
+@pytest.mark.parametrize(
     ("old", "new"),
     [
         ('"codex"', '"claude"'),
-        ('runtime="local"', 'runtime="local", params=load()'),
-        ('runtime="local"', 'runtime="local", params=[]'),
-        ('runtime="local"', 'runtime="local", params={"type": "bad"}'),
-        ('runtime="local"', 'runtime="local", params={"type": "array"}'),
-        ('runtime="local"', 'runtime="local", params={"type": ["null", "number"]}'),
-        ('runtime="local"', 'runtime="local", params={"type":"object","type":"array"}'),
-        ('runtime="local"', 'runtime="local", params={}, params={}'),
         ('"triage"', '"not valid"'),
         ('"local"', '"remote"'),
         ('"data": "$params"', '"data": "another"'),
@@ -116,7 +138,9 @@ def classify() -> None:
 )
 def test_invalid_single_agent_is_refused(tmp_path: Path, old: str, new: str) -> None:
     path = tmp_path / "graph.py"
-    path.write_text(EXAMPLE.read_text().replace(old, new))
+    before, match, after = EXAMPLE.read_text().rpartition(old)
+    assert match
+    path.write_text(before + new + after)
 
     result = compile_graph(path)
 
@@ -142,14 +166,24 @@ def test_agent_output_requires_summary_key(tmp_path: Path, key: str) -> None:
 
 def test_schema_call_is_never_executed(tmp_path: Path) -> None:
     marker = tmp_path / "marker"
-    path = tmp_path / "graph.py"
     action = f'open("{marker}", "w")'
-    path.write_text(EXAMPLE.read_text().replace('"object"', action))
+    params, output = EXAMPLE.read_text().split("output_schema=")
+    sources = (
+        params.replace('"object"', action, 1) + "output_schema=" + output,
+        params + "output_schema=" + output.replace('"object"', action, 1),
+    )
+    path = tmp_path / "graph.py"
+    for source in sources:
+        path.write_text(source)
+        line = source[: source.index(action)].count("\n") + 1
 
-    result = compile_graph(path)
+        result = compile_graph(path)
 
-    assert isinstance(result, CompileFindings)
-    assert not marker.exists()
+        assert isinstance(result, CompileFindings)
+        (error,) = result.diagnostics.errors
+        assert error.location is not None
+        assert error.location.line == line
+        assert not marker.exists()
 
 
 @pytest.mark.parametrize(
@@ -174,3 +208,25 @@ def test_single_agent_diagnostics_explain_the_supported_form(
     assert expected in (finding.hint or finding.message)
     assert "private_keyword" not in finding.model_dump_json()
     assert "command" not in finding.message
+
+
+def test_identifier_diagnostics_explain_limits_without_echoing_values(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "graph.py"
+    invalid = "a" * 65
+    source = EXAMPLE.read_text()
+
+    for name in ("feedback", "triage", "default"):
+        path.write_text(source.replace(name, invalid, 1))
+
+        result = compile_graph(path)
+
+        assert isinstance(result, CompileFindings)
+        (finding,) = result.diagnostics.errors
+        assert finding.code == "DSL016"
+        assert (
+            "1 to 64 lowercase ASCII letters, digits, or underscores" in finding.message
+        )
+        assert "starting with a lowercase letter" in finding.message
+        assert invalid not in finding.model_dump_json()

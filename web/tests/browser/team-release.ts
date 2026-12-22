@@ -85,15 +85,19 @@ async function openVersion(page: Page, number: 1 | 2, version: string) {
 
 async function launch(page: Page, origin: string, version: string, params: Record<string, unknown>) {
   await openVersion(page, 2, version)
-  const editor = page.getByRole('textbox', { name: 'Parameters as a JSON object' })
-  assert.equal(await editor.inputValue(), '')
-  await editor.fill(JSON.stringify(params))
+  const raw = page.getByRole('textbox', { name: 'Parameters as a JSON object' })
+  const fields = await raw.count() ? [{ editor: raw, value: params }]
+    : Object.entries(params).map(([name, value]) => ({ editor: page.getByRole('textbox', { name }), value }))
+  for (const { editor, value } of fields) {
+    assert.equal(await editor.inputValue(), '')
+    await editor.fill(JSON.stringify(value))
+  }
   stage = 'rollback'
   send('selected')
   assert.equal((await receive()).type, 'rolled-back')
 
   assert.equal(await page.locator('.graph-version').textContent(), version)
-  assert.deepEqual(JSON.parse(await editor.inputValue()), params)
+  for (const { editor, value } of fields) assert.deepEqual(JSON.parse(await editor.inputValue()), value)
   stage = 'start'
   const [start] = await Promise.all([
     page.waitForResponse(origin + '/console/api/v1/namespaces/default/graphs/feedback/runs'),

@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from typing import NoReturn
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import typer
@@ -7,7 +8,11 @@ from pydantic import ValidationError
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.graphs import EXIT_USAGE, report
 from kora.cli.output import invalid_argument
-from kora.cli.parameters import NumericParameterError, trigger_parameters
+from kora.cli.parameters import (
+    NumericParameterError,
+    ParameterSyntaxError,
+    trigger_parameters,
+)
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
     read_client_settings,
@@ -46,6 +51,18 @@ def summary(result: ScheduleResult, action: str) -> str:
     return text
 
 
+def _invalid_timezone(as_json: bool) -> NoReturn:
+    invalid_argument(
+        "invalid --timezone (expected an IANA time zone)",
+        as_json,
+        details={
+            "field_path": "timezone",
+            "rule": "invalid_timezone",
+            "expected": "valid IANA timezone",
+        },
+    )
+
+
 def schedule_command(
     environment: Mapping[str, str],
     diagnostics: ProcessDiagnostics,
@@ -80,7 +97,7 @@ def schedule_command(
                     **({"params": trigger_parameters(params)} if params else {}),
                 }
             )
-        except NumericParameterError as error:
+        except (NumericParameterError, ParameterSyntaxError) as error:
             invalid_argument(error.message, as_json, details=error.details)
         except ValidationError as error:
             invalid = {
@@ -88,6 +105,8 @@ def schedule_command(
                 for issue in error.errors(include_input=False, include_context=False)
                 if issue["loc"]
             }
+            if "timezone" in invalid:
+                _invalid_timezone(as_json)
             flags = [
                 "--" + name.replace("_", "-") for name in fields if name in invalid
             ]
@@ -101,10 +120,7 @@ def schedule_command(
             try:
                 ZoneInfo(command.timezone)
             except (ZoneInfoNotFoundError, OSError, ValueError):
-                typer.echo(
-                    "kora: invalid --timezone (expected an IANA time zone)", err=True
-                )
-                raise typer.Exit(EXIT_USAGE) from None
+                _invalid_timezone(as_json)
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         async with settings.client(diagnostics) as client:
             return await client.schedule(command)

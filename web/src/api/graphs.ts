@@ -16,7 +16,7 @@ export type GraphView =
   | { kind: 'accepted'; run: string }
   | { kind: 'skipped' }
   | { kind: 'access-error'; status: 401 | 403; requestId: string | null }
-  | (ReadFailure & { validation?: string })
+  | (ReadFailure & { validation?: { field?: string; message: string } })
 
 const releaseKeys = ['graph', 'graph_version_id', 'number'] satisfies (keyof LaunchableGraph)[]
 const versionPattern = /^gv_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u
@@ -130,7 +130,9 @@ export async function graphRequest(namespace: string, action: Browse | Submissio
       const safe = (text: unknown, limit: number): text is string => typeof text === 'string'
         && text.length <= limit && exactMatch(/^[ -~]+$/u, text) && !text.includes(marker)
       if (safe(path, 256) && safe(rule, 64)) {
-        return { ...result, validation: path + ' — ' + rule + (safe(expected, 128) ? ' (' + expected + ')' : '') }
+        const field = /^params\.([A-Za-z_][A-Za-z0-9_]{0,63})$/u.exec(path)?.[1]
+        const hint = safe(expected, 128) && expected !== rule ? ' (' + expected + ')' : ''
+        return { ...result, validation: { field, message: path + ' — ' + rule + hint } }
       }
     }
     return result

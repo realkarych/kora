@@ -269,7 +269,10 @@ class ScheduleChange:
         now = self.clock.now()
         last = current.last if current is not None else None
         floor = now if last is None else max(now, last.scheduled_at)
-        next_fire = None if action == "pause" else spec.next_after(floor)
+        paused = action == "pause" or (
+            action == "set" and current is not None and current.next_fire is None
+        )
+        next_fire = None if paused else spec.next_after(floor)
         revision = 1 if current is None else current.revision + 1
         await save_cron(
             writer, graph, spec.model_dump(mode="json"), revision, now, next_fire

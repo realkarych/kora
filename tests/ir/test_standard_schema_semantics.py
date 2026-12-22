@@ -261,8 +261,16 @@ def test_standard_schema_native_cycles_refuse_without_changing_aliases() -> None
         ({"minProperties": 1}, {}, "properties >= 1"),
         ({"maxProperties": 0}, {"private": 1}, "properties <= 0"),
         ({"uniqueItems": True}, ["private", "private"], "unique items"),
-        ({"enum": ["private-schema-value"]}, "private", "enum"),
-        ({"const": "private-schema-value"}, "private", "const"),
+        (
+            {"enum": ["private-schema-value"]},
+            "private",
+            "one of the values allowed by params_schema",
+        ),
+        (
+            {"const": "private-schema-value"},
+            "private",
+            "the constant value required by params_schema",
+        ),
         ({"minimum": 10**130}, 0, None),
         (
             {"properties": {"sql": {}, "limit": {}}, "additionalProperties": False},

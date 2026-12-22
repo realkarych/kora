@@ -150,16 +150,23 @@ mkdir "$HOME/my-kora-graph" &&
 
 In `graph.py`, rename the function from `feedback` to `support_topics`. Edit the prompt to classify missing parcels as delivery issues. Keep the four message IDs and the two allowed topics in the output schema.
 
+**Publishing a new version with `kora deploy` immediately makes it the default for new, unpinned starts.** Save the version IDs so you can [roll back with `kora set-default`](design/interfaces.md#switch-the-default-version). Active runs keep their pinned versions.
+
 ```sh
 kora compile graph.py --format json >graph.json
 kora deploy graph.json
 kora launchable-graphs support_topics
-kora trigger support_topics --param 'M1="My parcel is missing."' --param 'M2="I was charged twice."' \
+kora trigger support_topics --idempotency-key support-topics-001 \
+  --param 'M1="My parcel is missing."' --param 'M2="I was charged twice."' \
   --param 'M3="Where is my invoice?"' --param 'M4="My shipment is late."'
 kora runs --graph support_topics
 ```
 
+If you lose the response, check `kora runs` and repeat the same trigger command with `--idempotency-key support-topics-001` and unchanged parameters to recover the original receipt. Use a fresh key for each new run.
+
 Replace `run_ID` with the ID from the trigger receipt. Check `kora events run_ID` until the run finishes. After `run.succeeded`, use `kora result run_ID --json` to check that M1 and M4 are `delivery` and M2 and M3 are `billing`.
+
+Even if a run fails or is cancelled, check `kora events run_ID` for the cause and `kora cost run_ID` for recorded usage. Keep a local copy of inputs over 16 KiB if you need to compare individual records later. The [input preview](design/interfaces.md#inspect-run-inputs) omits oversized inputs.
 
 ### Receive a signed webhook locally
 
@@ -189,6 +196,7 @@ In the second terminal keep `KORA_TOKEN` and `KORA_NAMESPACE`. Set `KORA_URL=htt
 ### More examples
 
 - [Run a local Codex workflow on macOS](design/verification.md#run-the-feedback-graph-on-a-mac) (or explore [`examples/weekly-report/graph.py`](examples/weekly-report/graph.py) and [`examples/match-request/graph.py`](examples/match-request/graph.py)) and inspect saved outputs and usage with `kora result run_ID --json` after restart.
+- [Compare two agents’ ticket matches](examples/compare-matches/graph.py) by cause and symptom.
 - [Publish a reviewed Git commit](design/interfaces.md#publish-a-graph-from-git) as a versioned graph release, and [switch the default version](design/interfaces.md#switch-the-default-version) to roll back future starts while active runs keep their pinned release.
 - [Check isolated team storage on Linux](design/verification.md#isolated-team-storage-on-linux) with `bash deploy/team/check.sh` against PostgreSQL and a versioned S3 bucket.
 

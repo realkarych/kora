@@ -11,17 +11,22 @@ from sqlalchemy import event, insert, update
 from kora.api.application import create_application
 from kora.api.console_assets import ConsoleAssets
 from kora.api.console_routes import REDEMPTION
+from kora.api.exchange import ApiExchange
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
+from kora.client import KoraClient
 from kora.conformance.capture import Capture
 from kora.db.connection import Database, DatabaseSettings
 from kora.db.tables import attempt, node_instance, run, usage_record
 from kora.db.tokens import revoke_token
 from kora.ir.json import JsonObject, parse_json_object
 from kora.models.console import LOGIN_LINK_PATH
+from kora.models.run_cancellation import CancelRunRequest
 from kora.models.run_cost import RunCostTree
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.standalone.console import InstalledConsole
+from tests.api.claim_support import admit_expiry_run, claim_api
+from tests.api.deployment_cases import NAMESPACE, evaluator
 from tests.api.run_read_support import (
     SOURCE_ROOT,
     VIEWER_CREDENTIAL,
@@ -30,6 +35,7 @@ from tests.api.run_read_support import (
 )
 from tests.api.support import RequestIds, api_capture, client_for, lifespan
 from tests.api.test_console_sessions import ORIGIN, SAME_ORIGIN
+from tests.api.test_run_cancellation import routes
 from tests.api.test_run_events import DisconnectableEventPage
 from tests.cli.process import kora
 from tests.client.support import running_app
@@ -42,14 +48,64 @@ from tests.engine.approval_cost_support import (
     coverage,
     usage_values,
 )
+from tests.engine.claim_support import ClaimCase
 from tests.mcp.session import start
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.team import LocalTeamAuthenticator, membership
 from tests.support.parity import uncovered_operations
 
-__all__ = ["api_capture"]
+__all__ = ["api_capture", "claim_api", "evaluator"]
 
 PATH = "/api/v1/namespaces/{ns}/runs/{run}/cost"
+
+
+@pytest.mark.asyncio
+async def test_cancellation_before_claim_settles_cost_across_restart(
+    database: Database,
+    claim_api: tuple[ClaimCase, AuthorityClock, ApiExchange],
+) -> None:
+    case, clock, worker_app = claim_api
+    await admit_expiry_run(database, case, "1h")
+    await token(database, case.binding.run.namespace_id)
+    run_id = "run_" + case.binding.run.run_id
+
+    def operator(store: Database) -> KoraClient:
+        app = create_application(
+            StaticTokenAuthenticator({}, store),
+            worker_app.diagnostics,
+            clock,
+            RequestIds(),
+            run_cancellation=routes(store, clock),
+            run_cost=RunCostRoute(store, clock),
+        )
+        return KoraClient("http://127.0.0.1", VIEWER_CREDENTIAL, asgi_app=app)
+
+    async with operator(database) as client:
+        before = (await client.get_run_cost(NAMESPACE, run_id)).response
+        preview = (await client.preview_run_cancellation(NAMESPACE, run_id)).response
+
+        await client.cancel_run(
+            NAMESPACE, run_id, CancelRunRequest(revision=preview.revision)
+        )
+        after = (await client.get_run_cost(NAMESPACE, run_id)).response
+    await database.close()
+    reopened = Database(database.settings)
+    try:
+        async with operator(reopened) as client:
+            restored = (await client.get_run_cost(NAMESPACE, run_id)).response
+    finally:
+        await reopened.close()
+
+    (queued,) = before.nodes[0].attempts
+    assert queued.status == "created"
+    assert queued.unsettled
+    assert after == restored
+    (cancelled,) = restored.nodes[0].attempts
+    assert cancelled.attempt_id == queued.attempt_id
+    assert cancelled.status == "cancelled"
+    assert not cancelled.unsettled
+    assert cancelled.cost.usd_estimate == "0"
+    assert cancelled.cost.completeness == "complete"
 
 
 @pytest.mark.asyncio

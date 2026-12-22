@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from kora.__main__ import main
 from kora.api.errors import definitive_error
 from kora.models.errors import ApiErrorCode
 from tests.cli.process import kora
@@ -89,6 +90,9 @@ async def test_events_show_only_present_node_and_attempt_ids() -> None:
     }
 
     human, machine = await cli_outputs(["events", RUN], json.dumps(page).encode())
+    limited, _ = await cli_outputs(
+        ["events", RUN, "--limit", "5"], json.dumps(page).encode()
+    )
 
     assert human.code == machine.code == 0
     assert human.stdout.decode().splitlines() == [
@@ -102,12 +106,14 @@ async def test_events_show_only_present_node_and_attempt_ids() -> None:
         "Next cursor more",
     ]
     assert json.loads(machine.stdout) == page
+    assert limited.stdout.decode().endswith(
+        f"Continue with kora events {RUN} --limit 5 --cursor more\n"
+    )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("command", "code", "status", "hint"),
-    [
+async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None:
+    cases: list[tuple[list[str], ApiErrorCode, bytes, bytes]] = [
         (
             ["result", RUN],
             ApiErrorCode.NOT_FOUND,
@@ -122,23 +128,44 @@ async def test_events_show_only_present_node_and_attempt_ids() -> None:
             b"Check the current default with kora launchable-graphs "
             b"feedback before retrying.\n",
         ),
+        (
+            ["cancel", RUN, "--preview"],
+            ApiErrorCode.APPROVAL_STALE,
+            b"HTTP/1.1 409 Conflict",
+            b"The preview is stale or the run is not cancellable. "
+            b"Preview the run again with kora cancel --preview.\n",
+        ),
+        (
+            ["inbox"],
+            ApiErrorCode.NOT_FOUND,
+            b"HTTP/1.1 404 Not Found",
+            b"Inbox requires a team installation "
+            b"(and commit-bound review routes for bound-inbox).\n",
+        ),
         (SET_DEFAULT, ApiErrorCode.NOT_FOUND, b"HTTP/1.1 404 Not Found", b""),
         (["result", RUN], ApiErrorCode.CONFLICT, b"HTTP/1.1 409 Conflict", b""),
-    ],
-)
-async def test_api_hints_are_command_specific_and_only_on_human_stderr(
-    command: list[str], code: ApiErrorCode, status: bytes, hint: bytes
-) -> None:
-    error = definitive_error(code, request_id="req_saved")
-    body = error.model_dump_json(indent=2).encode()
+    ]
+    for command in (
+        ["session", "--cursor", "private/value"],
+        ["events", RUN, "--limit", "0"],
+        ["artifacts", RUN, "--cursor", "private/value"],
+        ["actions", RUN, "--limit", "0"],
+        ["lineage", "art_" + "1" * 26, "--direction", "upstream", "--limit", "0"],
+        ["launchable-graphs", "--cursor", "private/value"],
+    ):
+        cases.append((command, ApiErrorCode.VALIDATION, b"HTTP/1.1 422 Invalid", b""))
 
-    human, machine = await cli_outputs(command, body, status)
+    for command, code, status, hint in cases:
+        error = definitive_error(code, request_id="req_saved")
+        body = error.model_dump_json(indent=2).encode()
 
-    assert human.code == machine.code == 1
-    assert human.stdout == b""
-    assert machine.stdout == body + b"\n"
-    assert human.stderr == f"kora: {code}: {error.error.message}\n".encode() + hint
-    assert machine.stderr == b""
+        human, machine = await cli_outputs(command, body, status)
+
+        assert human.code == machine.code == 1
+        assert human.stdout == b""
+        assert machine.stdout == body + b"\n"
+        assert human.stderr == f"kora: {code}: {error.error.message}\n".encode() + hint
+        assert machine.stderr == b""
 
 
 @pytest.mark.asyncio
@@ -149,10 +176,10 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr(
         (["deploy"], ["without external command files"]),
         (["api"], ["KORA_PERSONAL_CODEX", "working directory"]),
         (["doctor"], ["--state-root", "personal API"]),
-        (["schedule"], ["--param KEY=JSON"]),
+        (["schedule"], ["--param KEY=JSON", "keeps it paused", "gv_..."]),
         (["cancel"], ["private", "public events"]),
         (["mcp"], ["KORA_MCP_TOKEN", "kora_session"]),
-        (["inputs"], ["16 KiB", "32 levels"]),
+        (["inputs"], ["16 KiB", "32 levels", "local copy"]),
         (
             ["trigger"],
             [
@@ -310,8 +337,9 @@ async def test_launch_suggestion_includes_required_inputs_and_version(
     assert json.loads(machine.stdout) == document
     assert (
         f"kora trigger report --namespace default --graph-version {version} "
-        "--param items=<JSON> --param request=<JSON>"
+        "--param 'items=<JSON>' --param 'request=<JSON>'"
     ) in human.stdout.decode()
+    assert b"Replace <JSON> inside the quotes" in human.stdout
 
 
 @pytest.mark.asyncio
@@ -353,11 +381,15 @@ async def test_lineage_usage_names_direction_inline() -> None:
 
 
 @pytest.mark.asyncio
-async def test_cost_of_unstarted_attempt_does_not_claim_complete_zero() -> None:
+async def test_unsettled_cost_distinguishes_unstarted_attempts_from_subtotals() -> None:
     document = cost_document(run_payload(), "created", unsettled=True)
     body = json.dumps(document, default=str).encode()
+    cost = run_payload(models=[model_payload()], observed_at=NOW)
+    running = cost_document(cost, "running", unsettled=True)
+    running_body = json.dumps(running, default=str).encode()
 
     human, machine = await cli_outputs(["cost", RUN], body)
+    subtotal, raw = await cli_outputs(["cost", RUN], running_body)
 
     assert human.code == machine.code == 0
     assert json.loads(machine.stdout) == json.loads(body)
@@ -366,6 +398,9 @@ async def test_cost_of_unstarted_attempt_does_not_claim_complete_zero() -> None:
     assert b"USD 0" not in human.stdout
     assert b"\n  Step classify" in human.stdout
     assert b"\n    classify #1 created, unsettled" in human.stdout
+    assert subtotal.code == raw.code == 0
+    assert json.loads(raw.stdout) == json.loads(running_body)
+    assert subtotal.stdout.count(b"(in progress; unsettled)") == 3
 
 
 @pytest.mark.asyncio
@@ -390,6 +425,7 @@ async def test_subscription_cost_explains_partial_coverage_and_observation() -> 
         in human.stdout.decode()
     )
     assert b"Observed (oldest):" in human.stdout
+    assert b"in progress" not in human.stdout
 
 
 def cost_document(
@@ -590,3 +626,73 @@ async def test_personal_runs_omit_absent_target_and_account() -> None:
     assert b"initiator user personal" in human.stdout
     assert b"target" not in human.stdout
     assert b"account" not in human.stdout
+
+
+def test_invalid_list_options_are_reported_before_client_setup(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    instant = "2026-11-05T00:00:00Z"
+    invalid_ids = [
+        (["events", "private/value"], "run_id"),
+        (["inputs", "private\n"], "run_id"),
+        (["result", "private?"], "run_id"),
+        (["actions", "private.42"], "run_id"),
+        (["artifacts", "private value"], "run_id"),
+        (["cost", "privateé"], "run_id"),
+        (["cancel", "private" + "x" * 249, "--preview"], "run_id"),
+        (["cancel", "private/value", "--revision", "a" * 64], "run_id"),
+        (["artifact", "private/value"], "artifact_id"),
+        (["lineage", "", "--direction", "upstream"], "artifact_id"),
+    ]
+    cases = [
+        *invalid_ids,
+        (["runs", "--namespace", "private-value"], "namespace"),
+        (["runs", "--graph", "private-value"], "graph"),
+        (["runs", "--target", "private/value?"], "target"),
+        (["runs", "--status", "private-value"], "status"),
+        (["runs", "--since", "private-value"], "since"),
+        (["runs", "--until", "2026-02-30T00:00:00Z"], "until"),
+        (["runs", "--since", instant, "--until", instant], "interval"),
+        (["runs", "--limit", "101"], "limit"),
+        (["runs", "--limit", "private-value"], "limit"),
+        (["runs", "--cursor", "private/value"], "cursor"),
+        (["bound-inbox", "--cursor", "private"], "cursor"),
+        (
+            ["launchable-graphs", "report", "--graph-version", "private"],
+            "graph_version",
+        ),
+        (["cancel", RUN, "--preview", "--cursor", "private"], "cursor"),
+        (["inbox", "--cursor", "private"], "cursor"),
+        (["bound-inbox", "--status", "private"], "status"),
+    ]
+    results: list[tuple[int, str, str]] = []
+    human_ids: list[tuple[int, str, str]] = []
+
+    for command, _ in cases:
+        code = main([*command, "--json"], {})
+        out, err = capsys.readouterr()
+        results.append((code, out, err))
+    for command, _ in invalid_ids:
+        code = main(command, {})
+        out, err = capsys.readouterr()
+        human_ids.append((code, out, err))
+    human = main(["runs", "--limit", "private-value"], {})
+    output = capsys.readouterr()
+
+    for (_, field), (code, out, err) in zip(cases, results, strict=True):
+        assert (code, err) == (2, "")
+        error = json.loads(out)["error"]
+        assert error["code"] == "API003"
+        assert error["details"]["field_path"] == field
+        assert error["details"]["expected"]
+        assert error["details"]["rule"]
+        assert "private" not in out
+    for (_, field), (code, out, err) in zip(invalid_ids, human_ids, strict=True):
+        assert (code, out) == (2, "")
+        assert f"invalid {field}" in err
+        assert "1-255 ASCII letters, digits, underscores or hyphens" in err
+        assert "private" not in err
+    assert human == 2
+    assert output.out == ""
+    assert "invalid --limit" in output.err
+    assert "private" not in output.err

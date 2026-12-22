@@ -1,6 +1,6 @@
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import type { SessionResult } from './api/currentSession'
-import { delivery, localMessages } from './historyFailure'
+import { localMessages } from './historyFailure'
 import { HistoryTime } from './EventInspector'
 import { boundEnabled } from './api/boundInbox'
 import { restoreFocus, type Browse } from './runNavigation'
@@ -34,7 +34,7 @@ function AccessError({ result }: { result: Exclude<SessionResult, { kind: 'ready
           : 'Could not read your access. Choose Retry to check again.'}</p>
     </> : <>
       <p><code>{result.code}</code> {localMessages[result.code]}</p>
-      <p>{delivery(result)}</p>
+      <p>{result.reason === 'destination_policy' ? 'Request not sent.' : 'Choose Retry to check access again.'}</p>
     </>}
     {result.requestId && <p>Request <code>{result.requestId}</code></p>}
     {bodyId && bodyId !== result.requestId && <p>Error request <code>{bodyId}</code></p>}

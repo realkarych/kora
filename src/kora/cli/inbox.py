@@ -3,10 +3,12 @@ from collections.abc import Mapping
 from typing import cast
 
 import typer
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from kora.cli.app import CLI_COMPONENT
+from kora.cli.filters import check_page
 from kora.cli.graphs import EXIT_USAGE, report
+from kora.cli.output import invalid_argument
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
     read_client_settings,
@@ -19,7 +21,12 @@ from kora.client.transport import (
     InboxResult,
 )
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
-from kora.protocols.inbox import BoundApprovalFilter, BoundInboxAnswer, InboxAnswer
+from kora.protocols.inbox import BoundApprovalFilter, BoundInboxAnswer, InboxAnswer, Key
+
+INBOX_HINTS = {
+    "API001": "Inbox requires a team installation "
+    "(and commit-bound review routes for bound-inbox)."
+}
 
 FINISHED = CATALOG.register(
     EventSpec(
@@ -57,6 +64,8 @@ def inbox_command(
             )
             raise typer.Exit(EXIT_USAGE) from None
 
+    check_page(namespace, cursor, as_json, cursor_type=TypeAdapter(Key))
+
     async def call() -> InboxResult:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         ns = read_namespace(environment, namespace)
@@ -70,6 +79,7 @@ def inbox_command(
         as_json,
         lambda result: json.dumps(result.document, indent=2),
         lambda result: result.document,
+        api_hints=INBOX_HINTS,
     )
 
 
@@ -93,8 +103,15 @@ def bound_inbox_command(
         typer.echo("kora: cursor and status apply only to the list", err=True)
         raise typer.Exit(EXIT_USAGE)
     if status is not None and status not in BOUND_STATUSES:
-        typer.echo("kora: invalid bound approval status filter", err=True)
-        raise typer.Exit(EXIT_USAGE)
+        invalid_argument(
+            "invalid bound approval status filter (--status)",
+            as_json,
+            details={
+                "field_path": "status",
+                "rule": "invalid_status",
+                "expected": "pending, approved, rejected, expired, invalidated or all",
+            },
+        )
     resolved_status = None if status is None else cast(BoundApprovalFilter, status)
     answer: BoundInboxAnswer | None = None
     if reply is not None:
@@ -111,6 +128,8 @@ def bound_inbox_command(
                 err=True,
             )
             raise typer.Exit(EXIT_USAGE) from None
+
+    check_page(namespace, cursor, as_json, cursor_type=TypeAdapter(Key))
 
     async def call() -> (
         BoundInboxPageResult | BoundInboxReviewResult | BoundInboxReceiptResult
@@ -133,4 +152,5 @@ def bound_inbox_command(
         as_json,
         lambda result: json.dumps(result.document, indent=2),
         lambda result: result.document,
+        api_hints=INBOX_HINTS,
     )

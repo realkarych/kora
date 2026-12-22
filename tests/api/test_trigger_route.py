@@ -8,6 +8,7 @@ from sqlalchemy import insert, update
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.cel_eval.thread import Evaluator
+from kora.client import KoraClient
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.identifiers import IdentifierGenerator
@@ -16,7 +17,8 @@ from kora.db.tables import api_token, graph_version, namespace
 from kora.ir.agent_secrets import NamespaceSecretPolicy
 from kora.ir.json import JsonObject, parse_json_object
 from kora.models.errors import ApiErrorEnvelope, ValidationDetails
-from kora.models.runs import AcceptedRun, SkippedRun
+from kora.models.graphs import OpaqueObject
+from kora.models.runs import AcceptedRun, SkippedRun, TriggerRequest
 from kora.protocols.authentication import Principal
 from tests.api.deployment_cases import (
     ALLOW_AGENT_SECRETS,
@@ -333,18 +335,29 @@ async def test_trigger_route_skips_on_overlap(
     app = application(
         database, api_capture, deployment_services(database, preparer, HARNESS)
     )
+    await deployed(database, evaluator, namespace_id, with_overlap("skip"))
+    token = headers["Authorization"].removeprefix("Bearer ")
+    request = TriggerRequest(params=OpaqueObject())
 
-    async with client_for(app) as client:
-        await deployed(database, evaluator, namespace_id, with_overlap("skip"))
+    async with (
+        client_for(app) as client,
+        KoraClient("http://127.0.0.1", token, asgi_app=app) as operator,
+    ):
         first = await client.post(
             RUNS, json={"params": {}}, headers=keyed(headers, "k1")
         )
         skipped = await client.post(
             RUNS, json={"params": {}}, headers=keyed(headers, "k2")
         )
+        replay = await operator.trigger(NAMESPACE, GRAPH, request, "k1")
+        overlap = await operator.trigger(NAMESPACE, GRAPH, request, "k3")
 
     assert first.status_code == 201
     assert skipped.status_code == 200
+    assert replay.replayed
+    assert replay.document == first.json()
+    assert not overlap.replayed
+    assert overlap.document == skipped.json()
     assert SkippedRun.model_validate(skipped.json()) == SkippedRun(
         outcome="skipped", reason="overlap", run_id=None
     )
