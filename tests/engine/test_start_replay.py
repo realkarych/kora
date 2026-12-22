@@ -1,4 +1,5 @@
 import asyncio
+import re
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -6,7 +7,7 @@ from pathlib import Path
 from traceback import walk_tb
 
 import pytest
-from sqlalchemy import delete, event, text, update
+from sqlalchemy import delete, event, insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.connection import Database, Dialect, Lifecycle
@@ -34,6 +35,7 @@ from kora.ir.json import JsonValue
 from kora.protocols.authentication import NamespaceGrant, Principal
 from tests.db.closing import ConnectionLedger, until
 from tests.db.seed import FakeClock, Seeder
+from tests.db.test_expiry_query_work import query_plan
 from tests.engine.lock_support import DEADLINE, DeliberateRollback
 from tests.engine.start_support import KEY, PRIVATE, replay_scenario
 from tests.support.databases import copy_sqlite_template
@@ -177,6 +179,44 @@ async def test_manual_start_candidate_preserves_replay_precedence(
     assert all("FROM inbound_event" in statement for statement in statements)
 
 
+def assert_scoped_version_read(statement: str, *, explicit: bool) -> None:
+    sql = re.sub(r"\$\d+::(?:VARCHAR|INTEGER)", "?", " ".join(statement.split()))
+    projection, selector = sql.split(" FROM graph_version WHERE ", 1)
+    assert re.fullmatch(
+        r"SELECT CASE WHEN \(.+\) THEN graph_version\.id END AS \w+", projection
+    )
+    assert "status" not in projection
+    assert set(re.findall(r"graph_version\.(\w+)", projection)) == {"id", "number"}
+    for excluded in ("graph_version.ir", "execution_contract", "resources"):
+        assert excluded not in sql
+    scope = (
+        "graph_version.graph_id = (SELECT graph.id FROM graph "
+        "WHERE graph.id = ? AND graph.namespace_id = ?) AND "
+    )
+    assert selector.startswith(scope)
+    condition = selector.removeprefix(scope)
+    if explicit:
+        assert "status" not in sql
+        assert condition in (
+            "graph_version.id = ? LIMIT ?",
+            "graph_version.id = ? LIMIT ? OFFSET ?",
+        )
+    else:
+        assert sql.count("graph_version.status") == 1
+        fallback = (
+            "graph_version.number = coalesce((SELECT graph_default.number "
+            "FROM graph_default WHERE graph_default.graph_id = ?), "
+            "(SELECT graph_version.number FROM graph_version "
+            "WHERE graph_version.graph_id = ? AND graph_version.status != 'trial' "
+            "ORDER BY graph_version.number DESC "
+        )
+        assert condition.startswith(fallback)
+        assert condition.removeprefix(fallback) in (
+            "LIMIT ?)) LIMIT ?",
+            "LIMIT ? OFFSET ?)) LIMIT ? OFFSET ?",
+        )
+
+
 @pytest.mark.asyncio
 async def test_manual_start_candidate_uses_only_scoped_scalar_reads(
     database: Database,
@@ -185,16 +225,34 @@ async def test_manual_start_candidate_uses_only_scoped_scalar_reads(
     scope = scenario.identity
     request = prepare_manual_start_request(scope.namespace_id, scope.graph_id, {})
     async with database.transaction() as connection:
-        newest = await Seeder(connection).graph_version(
+        seed = Seeder(connection)
+        newest = await seed.graph_version(
             scope.graph_id, number=2, ir={"private": PRIVATE * 50_000}
         )
+        with await connection.execute(
+            select(graph_version).where(graph_version.c.id == scenario.version_id)
+        ) as original:
+            fields = dict(original.mappings().one())
+        await connection.execute(
+            insert(graph_version),
+            [
+                fields | {"id": seed.new_id(), "number": number, "status": "trial"}
+                for number in range(3, 1003)
+            ],
+        )
+        await connection.exec_driver_sql("ANALYZE graph_version")
     before = await scenario.snapshot()
+    parameters: list[tuple[object, ...]] = []
+    postgres = database.dialect is Dialect.POSTGRESQL
 
     async with database.read_snapshot() as connection:
-        async with observed_statements(connection) as statements:
+        async with observed_statements(
+            connection, bound_parameters=parameters
+        ) as statements:
             result = await read_manual_start_candidate(
                 connection, scenario.principal, request, NEW_KEY
             )
+        plan = await query_plan(connection, postgres, (statements[1], parameters[1]))
     after = await scenario.snapshot()
 
     assert result.replay == StartReplay(ReplayOutcome.ABSENT)
@@ -202,18 +260,13 @@ async def test_manual_start_candidate_uses_only_scoped_scalar_reads(
     assert result.is_new_for(request.identity.request_digest, NEW_KEY)
     assert len(statements) == 2
     assert statements[0].startswith("SELECT inbound_event.start_outcome")
-    candidate = statements[1]
-    assert candidate.startswith("SELECT CASE")
-    assert "ORDER BY graph_version.number DESC" in candidate
-    assert "LIMIT" in candidate
-    assert "graph.namespace_id = " in candidate
-    for excluded in (
-        "graph_version.ir",
-        "execution_contract",
-        "resources",
-        "graph_version.status",
-    ):
-        assert excluded not in candidate
+    assert_scoped_version_read(statements[1], explicit=False)
+    bindings = (scope.graph_id, scope.namespace_id, scope.graph_id)
+    if postgres:
+        assert parameters[1][-5:] == (*bindings, 1, 1)
+    else:
+        assert parameters[1][-8:] == (*bindings, scope.graph_id, 1, 0, 1, 0)
+    assert any("ix_graph_version_released" in line for line in plan)
     assert before == after
     assert database.units_in_flight() == 0
 
