@@ -70,19 +70,22 @@ export async function runTopologyChecks(output: string) {
     await page.goto(origin + '/console/session')
     await page.getByRole('button', { name: 'Graphs', exact: true }).click()
     await inbox.waitFor()
+    await page.getByText(/No published graphs yet/u).waitFor()
 
     assert(await commits.isVisible())
 
     await nav.getByRole('button', { name: 'Runs' }).click()
     await commits.waitFor()
+    const empty = page.getByText(/No runs in this namespace/u)
+    await empty.waitFor()
 
     assert(await inbox.isVisible())
 
     review = false
-    const result = page.waitForResponse(session)
+    const result = page.waitForEvent('requestfinished', request => request.url() === session)
     await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
     await result
-    await page.locator('.run-list').waitFor()
+    await empty.waitFor()
 
     assert.equal(await inbox.count(), 0)
     assert.equal(await commits.count(), 0)
@@ -106,6 +109,7 @@ export async function runTopologyChecks(output: string) {
     })
     await page.goto(origin + '/console/session')
     await page.getByRole('button', { name: 'Graphs', exact: true }).click()
+    await nav.getByRole('button', { name: 'Commit reviews' }).waitFor()
     await page.getByRole('button', { name: 'route_ticket Version 2' }).click()
     const pending = page.waitForRequest(submission)
 
