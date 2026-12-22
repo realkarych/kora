@@ -41,6 +41,7 @@ export async function evaluationChecks(output: string) {
     const decision = { action: 'reject', plan_id: plan, plan_digest: digest, environment, actor_id: '4'.repeat(26), at, reason }
     const posts: unknown[] = []
     let revoked = false
+    let malformed = false
     let expired = false
     let rollingBack = false
     let rolledBack = false
@@ -71,6 +72,8 @@ export async function evaluationChecks(output: string) {
         }
       } else if (revoked && request.url() !== url) {
         await route.fulfill({ status: 403, json: {} })
+      } else if (malformed && request.url() !== url) {
+        await route.fulfill({ json: { report: null } })
       } else if (expired && request.url() !== url) {
         expiredRequests++
         await route.fulfill({ status: 409, json: {} })
@@ -99,7 +102,30 @@ export async function evaluationChecks(output: string) {
     const submit = page.getByRole('button', { name: 'Confirm · Reject candidate' })
     await reject.press('Enter')
     assert(await field.evaluate(input => document.activeElement === input))
+    await field.fill('Checked the courier case')
+    await field.press('Enter')
+    await submit.press('Enter')
+    const invalid = page.getByText(/Use a single line/u)
+    await invalid.waitFor()
+    assert.equal(await field.getAttribute('aria-invalid'), 'true')
+    assert(await field.evaluate(input => document.activeElement === input))
+    assert.equal(await field.inputValue(), 'Checked the courier case\n')
+    await field.fill('Draft')
+    await invalid.waitFor({ state: 'hidden' })
+    const pasted = await field.evaluate(input => {
+      const clipboardData = new DataTransfer()
+      clipboardData.setData('text/plain', 'Review\tfailed')
+      return input.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+    })
+    assert.equal(pasted, false)
+    await invalid.waitFor()
+    assert.equal(await field.inputValue(), 'Draft')
+    await submit.press('Enter')
+    assert(await field.evaluate(input => document.activeElement === input))
+    assert(await page.getByText(message, { exact: true }).isVisible())
+    assert.equal(posts.length, 0)
     await field.fill(reason)
+    await invalid.waitFor({ state: 'hidden' })
     report.report_digest = 'd'.repeat(64)
     await submit.press('Enter')
     await page.getByText(/Evidence, selection or access changed/u).waitFor()
@@ -148,6 +174,16 @@ export async function evaluationChecks(output: string) {
     expired = false
     await refresh.press('Enter')
     await page.getByText(example.id, { exact: true }).waitFor()
+    malformed = true
+    await refresh.press('Enter')
+    await page.getByText(/Could not verify this evaluation/u).waitFor()
+    assert.equal(await page.getByText(message, { exact: true }).count(), 0)
+    assert.equal(await page.getByText(reason).count(), 0)
+    assert.equal(await page.getByRole('link', { name: 'Open A run' }).count(), 0)
+    malformed = false
+    await refresh.press('Enter')
+    await page.getByText(example.id, { exact: true }).locator('..').press('Enter')
+    await page.getByText(message, { exact: true }).waitFor()
     revoked = true
     await page.getByRole('button', { name: 'Refresh evaluations' }).press('Enter')
     await page.getByText(/Access changed/u).waitFor()

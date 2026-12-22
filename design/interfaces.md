@@ -175,7 +175,7 @@ Use the following operations under `/api/v1/namespaces/{ns}/graphs/support_topic
 
 The [wire models](../src/kora/models/evaluations.py) bound the command to 32 KiB, the response to 256 KiB and the listing to the newest 32 plans. Viewer can see selection metadata. Opening a report also requires transcript access. Each plan includes up to eight pairs and seven action receipts. An expired report returns 409. Fetch the listing separately for emergency rollback.
 
-Every command includes `action`, a caller-chosen `key` of up to 64 ASCII letters, digits, dots, underscores or hyphens starting with a letter or digit, and the current `expected_revision`. Except for `propose`, include `plan_id` and `plan_digest` from the listing or rollback offer. Supply a nonblank reason of at most 256 characters where required.
+Every command includes `action`, a caller-chosen `key` of up to 64 ASCII letters, digits, dots, underscores or hyphens starting with a letter or digit, and the current `expected_revision`. Except for `propose`, include `plan_id` and `plan_digest` from the listing or rollback offer. Where required, supply a nonblank reason of at most 256 characters on one line without ASCII control characters.
 
 | Action | Additional fields | Current authority |
 | --- | --- | --- |

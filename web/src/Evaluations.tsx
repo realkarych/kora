@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { csrfToken, sessionRequest } from './api/currentSession'
 import { checked, receipt, type Action, type Evaluations, type Observation, type Report } from './api/evaluations'
 import { valid, type Status } from './api/candidates'
@@ -20,6 +20,7 @@ const messages: Record<string, string> = {
   proposed: 'A separate decision maker must confirm the frozen plan.',
   confirmed: 'An operator can start the paired runs when the graph is free.',
   running: 'Runs in progress. Refresh for the latest evidence.',
+  settling: 'The latest result is provisional while the worker closes and evidence is saved.',
   stopping: 'Stopping after the current attempt closes.',
   stale: 'The selection, access or installation changed. This plan cannot authorize a release.',
   wrong_topic: 'A candidate response has the wrong topic.', cancelled: 'A run was cancelled.',
@@ -123,11 +124,20 @@ function proposal(field: HTMLTextAreaElement | null): string {
   return text
 }
 
+function hasControl(text: string) {
+  for (const char of text) {
+    if (char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127) return true
+  }
+  return false
+}
+
 export default function EvaluationPanel({ namespace, version, marker, expire, unconfirmed }: Props) {
   const [view, setView] = useState<View>()
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const [choice, setChoice] = useState<Action>()
+  const [invalidReason, setInvalidReason] = useState(false)
+  const reasonError = useId()
   const controller = useRef<AbortController | null>(null)
   const submitting = useRef(false)
   const focus = useRef<HTMLDivElement>(null)
@@ -138,6 +148,11 @@ export default function EvaluationPanel({ namespace, version, marker, expire, un
   const data = view?.data
   const plan = data?.report?.plan.id
   const rollback = data?.rollback
+
+  function choose(action: Action) {
+    setInvalidReason(false)
+    setChoice(action)
+  }
 
   useLayoutEffect(() => () => {
     if (submitting.current) unconfirmed()
@@ -296,17 +311,32 @@ export default function EvaluationPanel({ namespace, version, marker, expire, un
       <div className="eval-buttons">
         {data.report?.actions.map(action => <button key={action} type="button" disabled={busy}
           className={action === 'reject' || action === 'stop' ? '' : 'primary'}
-          onClick={() => { if (action === 'start') void load(plan, action); else setChoice(action) }}>{labels[action]}</button>)}
-        {rollback?.can_rollback && <button type="button" disabled={busy} onClick={() => { setChoice('rollback') }}>Roll back to v{rollback.previous_number}</button>}
+          onClick={() => { if (action === 'start') void load(plan, action); else choose(action) }}>{labels[action]}</button>)}
+        {rollback?.can_rollback && <button type="button" disabled={busy} onClick={() => { choose('rollback') }}>Roll back to v{rollback.previous_number}</button>}
       </div>
-      {choice && <form className="eval-decision" onSubmit={event => {
+      {choice && <form key={choice} className="eval-decision" onSubmit={event => {
         event.preventDefault()
-        if (reason.current?.value.trim()) void load(plan, choice)
-        else reason.current?.focus()
+        const value = reason.current?.value ?? ''
+        if (invalidReason || !value.trim() || hasControl(value)) {
+          setInvalidReason(true)
+          reason.current?.focus()
+          return
+        }
+        void load(plan, choice)
       }} onKeyDown={event => { if (event.key === 'Escape') setChoice(undefined) }}>
         <strong>{labels[choice]}</strong>
         {(choice === 'release' || choice === 'rollback') && <p>Change the default for future unpinned starts only. Accepted runs, pinned forms and schedules keep their versions.</p>}
-        <label>Decision reason<textarea ref={reason} required maxLength={256} disabled={busy} autoComplete="off" rows={2} /></label>
+        <label>Decision reason<textarea ref={reason} required maxLength={256} disabled={busy} autoComplete="off" rows={2}
+          aria-invalid={invalidReason} aria-describedby={invalidReason ? reasonError : undefined}
+          onChange={event => { setInvalidReason(hasControl(event.currentTarget.value)) }}
+          onPaste={event => {
+            if (hasControl(event.clipboardData.getData('text/plain'))) {
+              event.preventDefault()
+              setInvalidReason(true)
+              event.currentTarget.focus()
+            }
+          }} /></label>
+        {invalidReason && <p role="alert" id={reasonError} className="eval-reasons">Use a single line of text without tabs or control characters.</p>}
         <div className="eval-buttons"><button type="submit" className="primary" disabled={busy}>Confirm · {labels[choice]}</button>
           <button type="button" disabled={busy} onClick={() => { setChoice(undefined) }}>Cancel</button></div>
       </form>}

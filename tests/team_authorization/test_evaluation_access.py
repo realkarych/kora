@@ -128,6 +128,12 @@ async def test_frozen_config_and_web_authority(
         untrusted = await browser.get(path, params=query)
         no_csrf = await browser.post(path, headers=SAME_ORIGIN, json=body)
         self_review = await browser.post(EVAL, headers=pilot.author, json=body)
+        multiline = await browser.post(
+            EVAL, headers=pilot.maker, json=body | {"reason": "Reviewed\ntwice"}
+        )
+        control = await browser.post(
+            EVAL, headers=pilot.maker, json=body | {"reason": "Reviewed\ttwice"}
+        )
         wrong = await browser.post(
             EVAL,
             headers=pilot.author,
@@ -166,6 +172,7 @@ async def test_frozen_config_and_web_authority(
         expired = await browser.get(path, params=query, headers=SAME_ORIGIN)
 
         assert first.status_code == status.status_code == listing.status_code == 200
+        assert multiline.status_code == control.status_code == 422
         assert (
             untrusted.status_code
             == no_csrf.status_code
