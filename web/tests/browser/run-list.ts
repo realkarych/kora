@@ -307,10 +307,11 @@ export async function runListChecks(output: string) {
     assert.equal(await page.getByText(/Graph service account|Target history/u).count(), 0)
     assert.match(await page.locator('.run-list li time').innerText(), /GMT/u)
     assert(await page.getByText('Version …' + run.graph_version_id.slice(-6)).isVisible())
+
     await page.setViewportSize({ width: 360, height: 740 })
     for (const selector of ['.run-created .run-state', '.run-created time']) {
       const box = await page.locator(selector).boundingBox()
-      assert(box)
+      if (!box) throw new Error('Missing run card field')
 
       await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
       await button('Show run inputs').waitFor()
@@ -318,10 +319,13 @@ export async function runListChecks(output: string) {
 
       assert(copy && copy.width >= 36 && copy.height >= 36)
       assert.equal(page.url(), origin + '/console/runs/default/' + run.run_id)
+
       await page.goBack()
       await page.getByText(run.graph_version_id).waitFor()
     }
+
     await page.setViewportSize({ width: 1280, height: 900 })
+
     await button('Open run by ID').click()
     await page.getByLabel('Run ID in default').fill(run.run_id)
     await page.keyboard.press('Enter')

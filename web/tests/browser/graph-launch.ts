@@ -73,6 +73,65 @@ function refusal(status: number, code: string) {
   } } }
 }
 
+async function refreshDuringStart() {
+  for (const busy of [false, true]) {
+    await journey('disabled', async (page, diagnostics) => {
+      const next = { ...card, number: 8, graph_version_id: 'gv_' + '0'.repeat(26) }
+      const headers = { 'X-Kora-Start': 'request' }
+      const field = page.getByRole('textbox', { name: /messages/u })
+      const button = (name: string) => page.getByRole('button', { name, exact: true })
+      const requests: { body: string | null; key: string | null }[] = []
+      const release = new AbortController()
+      const held = once(release.signal, 'abort')
+      let reads = 0
+      await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
+      await page.route(origin + details, route => route.fulfill({ headers, json: ++reads === 1 ? card : next }))
+      await page.route(origin + details + '?graph_version=' + graph.graph_version_id, route => route.fulfill({ headers, json: card }))
+      await page.route(origin + start, async (route, request) => {
+        requests.push({ body: request.postData(), key: await request.headerValue('idempotency-key') })
+        await held
+        await route.fulfill(busy && requests.length === 1 ? refusal(503, 'API011')
+          : { json: { outcome: 'skipped', reason: 'overlap', run_id: null } })
+      })
+      await page.goto(origin + session)
+      await button('default').click()
+      await button('weekly_report Version 7').click()
+      await field.fill('[123]')
+      const starting = page.waitForRequest(origin + start)
+      await button('Start run').click()
+      await starting
+
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event('focus'))
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      const during = reads
+      release.abort()
+      await button('Switch to v8').waitFor()
+
+      assert.equal(during, 1)
+      assert.equal(reads, 2)
+      assert.equal(requests.length, 1)
+      assert.equal(await field.inputValue(), '[123]')
+      assert.equal(await page.locator('.graph-version').innerText(), graph.graph_version_id)
+      if (busy) {
+        assert(await button('Retry same request').isVisible())
+        assert(requests[0]?.key)
+
+        await button('Retry same request').click()
+        await page.getByText(/Skipped because/u).waitFor()
+
+        assert.equal(requests.length, 2)
+        assert.deepEqual(requests[1], requests[0])
+        assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console'])
+      } else {
+        assert(await page.getByText(/Skipped because/u).isVisible())
+        diagnostics.check()
+      }
+    })
+  }
+}
+
 async function changedDefault() {
   await journey('disabled', async (page, diagnostics) => {
     const next = { ...graph, number: 8, graph_version_id: 'gv_' + '0'.repeat(26), params_schema: {} }
@@ -293,6 +352,7 @@ async function reloadChecks() {
 }
 
 export async function graphLaunchChecks(output: string) {
+  await refreshDuringStart()
   await changedDefault()
   await rejectionChecks(output)
   await reloadChecks()

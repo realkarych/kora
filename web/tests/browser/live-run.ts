@@ -123,6 +123,39 @@ async function sessionReadChecks() {
 export async function liveRunChecks() {
   await sessionReadChecks()
   await journey('disabled', async (page, diagnostics) => {
+    const run = saved.run_id
+    const active = events(run, false)
+    const [newest, step, started] = active.items
+    assert(newest && step && started)
+    const waiting = { ...step, attempt_id: null }
+    const queued = { ...step, kind: 'node.queued', id: newest.id }
+    const finished = { ...step, kind: 'node.succeeded', id: 'event_02' + '0'.repeat(24) }
+    let items = [waiting, started]
+    const dialog = page.getByRole('dialog', { name: 'Node instance' })
+    const marker = dialog.locator('li:has(.source-marker) strong')
+    await page.route(origin + root + 'runs/' + run + '/events?**', route => route.fulfill({ json: { ...active, items } }))
+    await page.clock.install({ time: 1000 })
+    await page.clock.pauseAt(5000)
+    await page.goto(origin + '/console/runs/default/' + run)
+    await page.clock.runFor(10)
+    await page.getByRole('button', { name: 'Inspect step ' + String(step.node_instance_id), exact: true }).press('Enter')
+    await dialog.waitFor()
+
+    items = [queued, waiting, started]
+    await page.clock.runFor(2500)
+    await marker.getByText('node.queued').waitFor()
+
+    assert.equal(await dialog.locator('.inspected-id').innerText(), step.node_instance_id)
+
+    items = [finished, queued]
+    await page.clock.runFor(2500)
+    await page.getByText(/The selected step or attempt has changed/u).waitFor()
+
+    assert.equal(await dialog.count(), 0)
+    diagnostics.check()
+  })
+
+  await journey('disabled', async (page, diagnostics) => {
     const path = origin + root + 'runs/' + saved.run_id + '/events'
     const latest = events(saved.run_id, false)
     await page.route(path + '?limit=20', route => route.fulfill({ json: { ...latest, next_cursor: 'older' } }))

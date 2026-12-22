@@ -26,7 +26,7 @@ const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 type Scope = { namespace: string; run: string }
 type Failure = ReturnType<typeof historyFailure>
 type DisplayedPage = { page: ListRunEventsResponse; cursor: string | null }
-type Inspection = Selection & { stepId?: string }
+type Inspection = Selection & { stepId?: string; marker?: Pick<Selection, 'event' | 'recorded'> }
 const changedStep = 'The selected step or attempt has changed. Inspect the step again.'
 const missingEvent = 'The inspected event or its attempt is no longer on this page.'
 type Origin = Readonly<{ usage: boolean; cursor: string | null; selection: Inspection & { attempt: string }; offset: number }>
@@ -50,8 +50,11 @@ function Notice({ failure, canPoll }: { failure: Failure; canPoll: boolean }) {
 
 function checkedSelection(page: ListRunEventsResponse, selection: Inspection | null) {
   if (!selection) return null
-  const source = page.items.find(item => item.id === selection.event)
-  if (!source || source.node_instance_id !== selection.node || source.attempt_id !== selection.recorded) return null
+  const opening = page.items.find(item => item.id === selection.event)
+  if (!opening || opening.node_instance_id !== selection.node || opening.attempt_id !== selection.recorded) return null
+  const marker = selection.marker
+  const source = marker ? page.items.find(item => item.id === marker.event) : opening
+  if (!source || source.node_instance_id !== selection.node || (marker && source.attempt_id !== marker.recorded)) return null
   if (selection.stepId && source.kind !== 'branch.selected') {
     const latest = page.items.find(item => item.node_instance_id === selection.node && item.kind.startsWith('node.'))
     if (latest !== source) {
@@ -59,7 +62,7 @@ function checkedSelection(page: ListRunEventsResponse, selection: Inspection | n
         || latest.id <= source.id || (source.node_path && latest.node_path && source.node_path !== latest.node_path)
         || (source.attempt_id && latest.attempt_id !== source.attempt_id)
         || (selection.attempt && selection.attempt !== latest.attempt_id)) return null
-      return { ...selection, event: latest.id, recorded: latest.attempt_id }
+      return { ...selection, marker: { event: latest.id, recorded: latest.attempt_id } }
     }
   }
   if (selection.attempt === null || source.attempt_id === selection.attempt) return selection
@@ -233,6 +236,7 @@ export default function RunTimeline({
     const admitted = csrfToken()
     if (admitted !== marker) { expire(); return }
     const revalidate = action === 'focus'
+    if (revalidate) setInitialGraph(undefined)
     if (action === 'traverse') moving.current = { previous: requested.current, revalidating: false }
     if (moving.current && revalidate) moving.current.revalidating = true
     if (action === 'initial') {
@@ -375,7 +379,8 @@ export default function RunTimeline({
     {!attempt && (historical ? 'Earlier page · ' : 'Latest page · ')}Observed <HistoryTime timestamp={page.observed_at} />
   </div>
   const keepSummary = view.kind === 'ready' || quiet || (busy && view.revalidating)
-  const source = page?.items.find(event => event.id === selection?.event)
+  const selectedEvent = selection?.marker?.event ?? selection?.event
+  const source = page?.items.find(event => event.id === selectedEvent)
   const inspectingStep = selection?.stepId ?? origin?.selection.stepId
   const showActions = (!source && !origin) || !!inspectingStep
   const cursor = page?.next_cursor
@@ -423,6 +428,9 @@ export default function RunTimeline({
   const inspectable = permitted && (view.kind === 'ready' || quiet) && !stale
   const paging = busy && !!page && !view.revalidating && !quiet
   const topology = useTopology(scope, page, inspectable || (permitted && paging))
+  useLayoutEffect(() => {
+    if (initialGraph && graph.current) setInitialGraph(undefined)
+  }, [initialGraph, topology.definition])
   const filtered = topology.definition && !origin && nodeFilter && page?.items.some(item => item.node_instance_id === nodeFilter)
     ? nodeFilter : null
   if (nodeFilter && !filtered) filter(null)

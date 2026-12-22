@@ -168,9 +168,11 @@ export async function runInspectionChecks(output: string) {
     assert(await dialog.getByText('reroute, report').isVisible())
     assert.equal(await dialog.getByText('triage', { exact: true }).count(), 4)
     assert.equal(await dialog.locator('.source-marker').textContent(), 'Inspecting')
+
     await dialog.getByRole('button', { name: /Inspect attempt/u }).press('Enter')
 
     assert(await dialog.getByText('Elapsed 1m 5s from queue').isVisible())
+
     respond = route => route.fulfill({ json: inputs })
 
     await button('Run inputs').press('Enter')
@@ -178,16 +180,19 @@ export async function runInspectionChecks(output: string) {
 
     assert.match(await preview.innerText(), /123/u)
     assert.equal(await page.locator('#event-inspector').count(), 0)
+
     await page.keyboard.press('Escape')
 
     await page.route(origin + root + 'launchable-graphs/feedback', route => route.fulfill({
       headers: { 'X-Kora-Start': 'request' },
       json: { graph: pin.graph, graph_version_id: pin.graph_version_id, number: 8, params_schema: {} },
     }))
+
     await button('New run on default').click()
     await page.getByText('Pinned version · v8').waitFor()
 
     assert(await button('Start run').isVisible())
+
     await page.goBack()
     await button('Graph runs').press('Enter')
     await page.getByText(/No runs match/u).waitFor()

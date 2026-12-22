@@ -49,6 +49,7 @@ function FailureMessage({ failure, starting }: { failure: Failure; starting: boo
 export default function GraphCatalog({ ref, initialGraph, namespace, marker, expire, close, visit, runs }: Props) {
   const [filter, setFilter] = useState('')
   const panel = useRef<HTMLElement>(null)
+  const refreshAfterStart = useRef(false)
   const recheck = useRef<(() => void) | null>(null)
   const [position, setPosition] = useState<string | null>(null)
   const [selected, setSelected] = useState<LaunchableGraph | string | null>(initialGraph ?? null)
@@ -127,7 +128,11 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
 
   useLayoutEffect(() => {
     const focus = () => {
-      if (document.visibilityState !== 'visible' || !current() || pending) return
+      if (document.visibilityState !== 'visible' || !current()) return
+      if (pending) {
+        refreshAfterStart.current = true
+        return
+      }
       if (panel.current) recheck.current ??= rememberRecheck(panel.current)
       flushSync(refresh)
     }
@@ -210,18 +215,26 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
     const result = await graphRequest(namespace, action, marker, controller.signal)
     if (request.current !== controller || !current()) return
     request.current = null
+    const revalidate = refreshAfterStart.current
+    refreshAfterStart.current = false
     if (result.kind === 'accepted') {
       if (!visit(result.run)) window.location.assign(`/console/runs/${namespace}/${result.run}`)
-    } else if ('status' in result && result.status === 401) {
-      expire()
-    } else if (result.kind === 'client-error' || (result.kind === 'api-error' && result.status >= 500)) {
+      return
+    }
+    if ('status' in result && result.status === 401) { expire(); return }
+    if (result.kind === 'client-error' || (result.kind === 'api-error' && result.status >= 500)) {
       setOutcome({ kind: 'unknown', retry: action, failure: result })
     } else if ('status' in result && (outcome?.kind === 'unknown' || result.status === 403 || result.status === 404)) {
       setDraft(new Map())
       setView({ kind: 'refused', failure: result })
       setOutcome(outcome?.kind === 'unknown' || result.status === 403 ? { kind: 'unconfirmed' } : null)
+      return
     } else if (result.kind === 'api-error' || result.kind === 'skipped') {
       setOutcome(result)
+    }
+    if (revalidate) {
+      if (panel.current) recheck.current = rememberRecheck(panel.current)
+      refresh()
     }
   }
 
