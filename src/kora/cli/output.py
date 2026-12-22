@@ -4,10 +4,14 @@ from collections.abc import Callable, Mapping
 from typing import NoReturn
 
 import typer
+from pydantic import TypeAdapter, ValidationError
 
+from kora.cel.cost import DATA_BYTES, DATA_VALUES
 from kora.client import ApiError
+from kora.ir.node import EventReason, ExecutionFailureReason
 from kora.observability.policy import truncate
 
+FAILURE_REASON = TypeAdapter(EventReason)
 ApiHint = str | Callable[[], str]
 UNSAFE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]"
@@ -31,6 +35,32 @@ def namespace_option(namespace: str | None) -> str:
     return "" if namespace is None else f" --namespace {safe_text(namespace)}"
 
 
+def result_failure(error: ApiError) -> EventReason | None:
+    record = error.body.get("error")
+    if error.code != "API002" or not isinstance(record, dict):
+        return None
+    details = record.get("details")
+    if not isinstance(details, dict) or details.get("reason") not in (
+        "run_failed",
+        "run_cancelled",
+    ):
+        return None
+    try:
+        return FAILURE_REASON.validate_python(details.get("failure_reason"))
+    except ValidationError:
+        return None
+
+
+def failure_message(reason: EventReason) -> str:
+    text = f"  failure_reason: {reason.value}"
+    if reason is ExecutionFailureReason.CEL_BOUND_EXCEEDED:
+        text += (
+            f"\n  CEL limits are {DATA_VALUES} values and {DATA_BYTES} bytes. "
+            "Reduce the data used by the branch condition."
+        )
+    return text
+
+
 def api_message(error: ApiError, hints: Mapping[str, ApiHint] | None) -> str:
     record = error.body.get("error")
     if not isinstance(record, dict):
@@ -45,6 +75,9 @@ def api_message(error: ApiError, hints: Mapping[str, ApiHint] | None) -> str:
             value = details.get(key)
             if isinstance(value, str):
                 lines.append(f"  {key}: {safe_text(value)}")
+        failure = result_failure(error)
+        if failure is not None:
+            lines.append(failure_message(failure))
         reason = details.get("reason")
         if isinstance(reason, str) and hints and f"{error.code}.{reason}" in hints:
             hint_key = f"{error.code}.{reason}"

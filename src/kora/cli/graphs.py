@@ -22,6 +22,7 @@ from kora.cli.output import (
 from kora.cli.parameters import (
     NumericParameterError,
     ParameterSyntaxError,
+    run_parameter_issue,
     trigger_parameters,
 )
 from kora.cli.wait import (
@@ -31,7 +32,7 @@ from kora.cli.wait import (
     wait_for_result,
     wait_seconds,
 )
-from kora.client import ApiError, ClientError
+from kora.client import ApiError, ClientError, KoraClient
 from kora.client.documents import (
     NAMESPACE,
     DocumentProblem,
@@ -75,6 +76,11 @@ EXIT_USAGE = 2
 EXIT_CONFIGURATION = 78
 CONFIGURATION_PREFIX = "kora: invalid client configuration"
 DOCUMENT_PREFIX = "kora: invalid graph document"
+DEPLOY_BUSY = "Request failed during deploy. Retry with the same graph."
+START_BUSY = (
+    "Request failed during start. Retry with the same --idempotency-key and inputs "
+    "if supplied. Without a key, check for an existing run before retrying."
+)
 Result = TypeVar("Result")
 DEPLOY_FINISHED: EventSpec = CATALOG.register(
     EventSpec(
@@ -220,6 +226,63 @@ def report(
     typer.echo(json.dumps(document(result)) if as_json else summary(result))
 
 
+async def deploy_with_retry(
+    client: KoraClient, deployment: GraphDeployment
+) -> DeployedGraphVersion:
+    for delay in (0.1, 0.25, 0.5):
+        try:
+            return await client.deploy(deployment.namespace, deployment.request)
+        except ApiError as error:
+            if error.status != 503 or error.code != "API011":
+                raise
+        await asyncio.sleep(delay)
+    return await client.deploy(deployment.namespace, deployment.request)
+
+
+def _preflight(
+    deployment: GraphDeployment, params: JsonObject, options: str, as_json: bool
+) -> None:
+    issue = run_parameter_issue(deployment.request.ir, params)
+    if issue is None:
+        return
+    message = "Request validation failed."
+    if not as_json:
+        expectation = (
+            f" Expected {safe_text(issue.expected)}." if issue.expected else ""
+        )
+        message = (
+            f"API003: {issue.field_path} ({issue.rule}).{expectation} "
+            "No deployment was attempted. Check graph.params in the source. "
+            "Inspect any existing default with "
+            f"kora launchable-graphs {deployment.request.graph}{options}."
+        )
+    invalid_argument(
+        message,
+        as_json,
+        exit_code=EXIT_FAILURE,
+        details={
+            "field_path": issue.field_path,
+            "rule": issue.rule,
+            "expected": issue.expected,
+        },
+    )
+
+
+def _deployment_notice(graph: str, deployed: DeployedGraphVersion, options: str) -> str:
+    response = deployed.response
+    version = response.graph_version_id
+    label = f"graph version {version} (number {response.number})"
+    if response.reused:
+        return f"Reused {label}. Deployment left the default unchanged."
+    return (
+        f"Published {label} and made it the default.\n"
+        f"Check the current default with kora launchable-graphs {graph}{options}.\n"
+        "To roll back, replace gv_PREVIOUS with the ID from the previous receipt.\n"
+        f"  kora set-default {graph} --graph-version gv_PREVIOUS "
+        f"--expected-graph-version {version}{options}"
+    )
+
+
 def deploy_command(
     environment: Mapping[str, str],
     diagnostics: ProcessDiagnostics,
@@ -230,7 +293,7 @@ def deploy_command(
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         deployment = _deployment(path, diagnostics, as_json)
         async with settings.client(diagnostics) as client:
-            return await client.deploy(deployment.namespace, deployment.request)
+            return await deploy_with_retry(client, deployment)
 
     report(
         diagnostics,
@@ -239,6 +302,7 @@ def deploy_command(
         as_json,
         _summary,
         lambda deployed: deployed.document,
+        api_hints={"API011": DEPLOY_BUSY},
     )
 
 
@@ -428,28 +492,36 @@ def trigger_command(
             CLI_CREDENTIAL_VARIABLE,
             personal_default=isinstance(target, Path),
         )
+        deployment = None
+        if isinstance(target, Path):
+            deployment = _deployment(target, diagnostics, as_json)
+            namespace = deployment.namespace
+            if options.namespace is not None or NAMESPACE_VARIABLE in environment:
+                if read_namespace(environment, options.namespace) != namespace:
+                    invalid_argument(
+                        "namespace does not match the graph document", as_json
+                    )
+            graph = deployment.request.graph
+        else:
+            graph = target
+            namespace = read_namespace(environment, options.namespace)
+        follow_up = namespace_option(namespace) + state_option(settings.state_dir)
+        if deployment is not None:
+            _preflight(deployment, params, follow_up, as_json)
+
         start = request
+        deployed = None
         async with settings.client(diagnostics) as client:
-            if isinstance(target, Path):
-                deployment = _deployment(target, diagnostics, as_json)
-                namespace = deployment.namespace
-                if options.namespace is not None or NAMESPACE_VARIABLE in environment:
-                    if read_namespace(environment, options.namespace) != namespace:
-                        invalid_argument(
-                            "namespace does not match the graph document", as_json
-                        )
-                graph = deployment.request.graph
-                deployed = await client.deploy(namespace, deployment.request)
+            if deployment is not None:
+                hints["API011"] = (
+                    DEPLOY_BUSY + " Reuse the same --idempotency-key if supplied."
+                )
+                deployed = await deploy_with_retry(client, deployment)
                 start = TriggerRequest(
                     params=params,
                     graph_version=deployed.response.graph_version_id,
                     allow_unenforced_secrets=options.allow_unenforced_secrets,
                 )
-            else:
-                graph = target
-                namespace = read_namespace(environment, options.namespace)
-
-            follow_up = namespace_option(namespace) + state_option(settings.state_dir)
             inspect = f"kora launchable-graphs {safe_text(graph)}{follow_up}"
             if start.graph_version is not None:
                 inspect += f" --graph-version {safe_text(start.graph_version)}"
@@ -457,7 +529,13 @@ def trigger_command(
                 f"Check the parameter schema with {inspect}. "
                 "Retry with the same --idempotency-key if supplied."
             )
-            triggered = await client.trigger(namespace, graph, start, key)
+            hints["API011"] = START_BUSY
+            try:
+                triggered = await client.trigger(namespace, graph, start, key)
+            except (ApiError, ClientError):
+                if deployed is not None and not as_json:
+                    _stderr(_deployment_notice(graph, deployed, follow_up))
+                raise
             receipt = triggered.response
             if seconds is None or isinstance(receipt, SkippedRun):
                 return triggered

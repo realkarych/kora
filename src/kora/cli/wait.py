@@ -5,10 +5,18 @@ from pathlib import Path
 
 import typer
 
-from kora.cli.output import ApiHint, invalid_argument, namespace_option, safe_text
+from kora.cli.output import (
+    ApiHint,
+    failure_message,
+    invalid_argument,
+    namespace_option,
+    result_failure,
+    safe_text,
+)
 from kora.client import ApiError, ClientError, KoraClient
 from kora.client.errors import Failure
 from kora.client.transport import SavedRunResult
+from kora.models.run_events import RunEvent
 
 TERMINAL = frozenset({"run.succeeded", "run.failed", "run.cancelled"})
 
@@ -117,6 +125,35 @@ def result_hints(
     return hints
 
 
+def _report_terminal(
+    terminal: RunEvent, events: tuple[RunEvent, ...], error: ApiError | ClientError
+) -> None:
+    reported = result_failure(error) if isinstance(error, ApiError) else None
+    reason = reported or terminal.reason
+    kinds = (
+        ("node.failed", "attempt.failed")
+        if terminal.kind == "run.failed"
+        else ("node.cancelled", "attempt.cancelled")
+    )
+    node = None
+    for event in events:
+        if event.kind not in kinds or event.node_path is None:
+            continue
+        if event.reason is None:
+            if node is None and event.kind == kinds[0]:
+                node = event
+        elif reason is None or event.reason == reason:
+            node = event
+            break
+    if node is not None and reason is None:
+        reason = node.reason
+    path = terminal.node_path or (node.node_path if node else None)
+    if reported is None and reason is not None:
+        typer.echo(failure_message(reason), err=True)
+    if path is not None:
+        typer.echo(f"  node_path: {path}", err=True)
+
+
 async def wait_for_result(
     client: KoraClient,
     namespace: str,
@@ -136,12 +173,17 @@ async def wait_for_result(
                 if graph_version is not None and page.graph_version_id != graph_version:
                     raise ClientError(Failure.SCHEMA)
                 terminal = next(
-                    (event.kind for event in page.items if event.kind in TERMINAL), None
+                    (event for event in page.items if event.kind in TERMINAL), None
                 )
                 if terminal is not None:
-                    result = await client.get_run_result(namespace, run_id)
+                    try:
+                        result = await client.get_run_result(namespace, run_id)
+                    except (ApiError, ClientError) as error:
+                        if not as_json and terminal.kind != "run.succeeded":
+                            _report_terminal(terminal, page.items, error)
+                        raise
                     if (
-                        terminal != "run.succeeded"
+                        terminal.kind != "run.succeeded"
                         or result.response.graph_version_id != page.graph_version_id
                     ):
                         raise ClientError(Failure.SCHEMA)

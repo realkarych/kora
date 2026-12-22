@@ -36,7 +36,7 @@ from kora.engine.lease_recovery import close_undispatched_attempt
 from kora.engine.locks import COMPONENT, Scope, ScopeKind
 from kora.engine.team_execution import TeamExecution
 from kora.engine.writer_mode import writable_postgres_transaction
-from kora.ir.node import ExecutionFailureReason
+from kora.ir.node import EventReason
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import clear_exception_details
 
@@ -225,7 +225,7 @@ async def _settle_queued(
 async def _settle_run(
     context: ExpiryContext,
     queued: QueuedTeamAttempt | None,
-    reason: ExecutionFailureReason | None,
+    reason: EventReason | None,
 ) -> RunSettlementState:
     saved = await read_expiry_run(context)
     if saved is None:
@@ -309,7 +309,7 @@ async def settle_run(
     context: ExpiryContext,
     *,
     queued: QueuedTeamAttempt | None = None,
-    reason: ExecutionFailureReason | None = None,
+    reason: EventReason | None = None,
 ) -> RunSettlementState:
     async with settlement_transition(context):
         result = await _settle_run(context, queued, reason)

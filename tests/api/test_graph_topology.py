@@ -16,7 +16,7 @@ from kora.ir.graph_json import GraphValueFailure, GraphValueRejected, TextBudget
 from kora.ir.json import JsonObject
 from kora.models.graph_topology import GraphTopology
 from kora.models.launchable_graphs import LaunchableGraph
-from tests.api.deployment_cases import HARNESS, preparer
+from tests.api.deployment_cases import HARNESS, preparer, skeleton_ir
 from tests.api.run_read_support import VIEWER_CREDENTIAL, authorization, token
 from tests.api.support import api_capture, application, deployment_services
 from tests.api.test_launchable_graphs import PATH, PRIVATE, publish
@@ -135,14 +135,19 @@ async def test_read_retired_release_through_each_client(
                 ],
                 "edges": [
                     {"source": "agent", "target": "gate", "kinds": ["control"]},
-                    {"source": "gate", "target": "approve", "kinds": ["input"]},
+                    {
+                        "source": "gate",
+                        "target": "approve",
+                        "kinds": ["input"],
+                        "input": "gate",
+                    },
                 ],
             },
             "subgraphs": {},
         }
     )
     assert b"agent -> gate  control" in human.stdout
-    assert b"gate -> approve  input" in human.stdout
+    assert b"gate -> approve  input (gate)" in human.stdout
     assert PRIVATE.encode() not in human.stdout + cli.stdout + stderr
     assert all(r.status_code == 422 for r in refused)
     assert mcp[1]["isError"] is True
@@ -167,6 +172,14 @@ def test_topology_preserves_branch_targets_and_shared_inputs() -> None:
     projected = project_topology(RELEASE, graph)
     edges = {(edge.source, edge.target): edge.kinds for edge in projected.root.edges}
 
+    assert [
+        (edge.source, edge.input)
+        for edge in projected.root.edges
+        if edge.target == "join" and edge.input
+    ] == [
+        ("right", "second"),
+        ("left", "first"),
+    ]
     assert edges == {
         ("find", "decide"): ("input",),
         ("find", "left"): ("input",),
@@ -218,6 +231,10 @@ def test_inconsistent_topology_is_refused() -> None:
         (nodes, [{**edge, "kinds": ["control", "branch"]}]),
         ([call, other], [edge]),
         (nodes, [edge, edge]),
+        (nodes, [edge, {**edge, "input": "left"}]),
+        (nodes, [{**edge, "input": "left"}, {**edge, "input": "left"}]),
+        (nodes, [{**edge, "input": "untrusted-name"}]),
+        (nodes, [{**edge, "kinds": ["control"], "input": "left"}]),
         (nodes, [{**edge, "kinds": ["input", "input"]}]),
         (nodes, [{**edge, "target": "$fail_attempt"}]),
     )
@@ -257,3 +274,22 @@ async def test_clients_reject_topology_for_another_version() -> None:
         },
         private=VERSION,
     )
+
+
+def test_topology_keeps_distinct_bindings_from_one_source() -> None:
+    ir = skeleton_ir(graph="report", namespace="default")
+    gate = child(ir, "graph", "nodes", "approve", "inputs", "gate")
+    child(ir, "graph", "nodes", "approve")["inputs"] = {
+        "left": gate,
+        "right": {"type": "StructuredOutput", "from": "agent", "output": "summary"},
+        "again": dict(gate),
+    }
+    graph = GraphDocument.model_validate(ir).graph
+
+    view = project_topology(RELEASE, graph)
+
+    assert [(e.source, e.input) for e in view.root.edges if e.target == "approve"] == [
+        ("gate", "left"),
+        ("agent", "right"),
+        ("gate", "again"),
+    ]

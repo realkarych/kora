@@ -9,6 +9,7 @@ from kora.ir.record import IrRecord
 
 
 class ExecutionFailureReason(StrEnum):
+    CEL_BOUND_EXCEEDED = "cel_bound_exceeded"
     WORKER_SHUTDOWN = "worker_shutdown"
     NONZERO_EXIT = "nonzero_exit"
     INVALID_TOPIC = "invalid_topic"
@@ -39,6 +40,9 @@ class ErrorClass(StrEnum):
     INFRASTRUCTURE = "infrastructure"
     CANCELLED = "cancelled"
     CONFIG_ERROR = "config_error"
+
+
+EventReason = ErrorClass | ExecutionFailureReason
 
 
 class ToolPolicy(IrRecord):

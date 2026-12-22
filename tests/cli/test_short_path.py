@@ -14,7 +14,11 @@ from pathlib import Path
 import pytest
 
 from kora.__main__ import main, personal_access
-from kora.api.errors import definitive_error
+from kora.api.errors import (
+    DependencyRetryContext,
+    definitive_error,
+    dependency_unavailable,
+)
 from kora.client.personal import (
     PersonalRuntime,
     personal_security,
@@ -22,7 +26,7 @@ from kora.client.personal import (
     state_root,
     verify_service,
 )
-from kora.models.errors import ApiErrorCode
+from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.run_result import RunResult
 from tests.api.support import storage_dir
 from tests.api.test_personal_authoring import ISSUE, SOURCE
@@ -251,7 +255,19 @@ async def test_wait_stops_on_failure_cancellation_or_skip() -> None:
         if path == b"runs":
             reply(writer, skip if kind == "skip" else ACCEPTED)
         elif path == b"events":
-            reply(writer, event_page(kind))
+            page = json.loads(event_page(kind))
+            reason = "cancelled" if kind == "run.cancelled" else "unknown_message_id"
+            terminal = page["items"][0]
+            terminal["reason"] = reason
+            page["items"].append(
+                {
+                    **terminal,
+                    "id": "event_" + "2" * 26,
+                    "kind": kind.replace("run.", "node."),
+                    "node_path": "rank",
+                }
+            )
+            reply(writer, json.dumps(page).encode())
         else:
             reply(writer, error, b"HTTP/1.1 409 Conflict")
 
@@ -275,6 +291,11 @@ async def test_wait_stops_on_failure_cancellation_or_skip() -> None:
             assert human.stdout == machine.stderr == b""
             assert f"kora events {RUN} --namespace team".encode() in human.stderr
             assert machine.stdout == error + b"\n"
+            assert b"node_path: rank" in human.stderr
+            expected = (
+                b"cancelled" if kind == "run.cancelled" else b"unknown_message_id"
+            )
+            assert b"failure_reason: " + expected in human.stderr
         kind = "skip"
         requests.clear()
 
@@ -607,12 +628,12 @@ async def test_personal_start_closes_descriptors_inherited_during_spawn(
 async def test_run_pins_deployed_documents_and_honors_explicit_credentials(
     tmp_path: Path,
 ) -> None:
-    graph = {"namespace": "team", "id": "report"}
+    graph = {"namespace": "team", "id": "report", "params": {"type": "object"}}
     document = json.dumps({"graph": graph}, separators=(",", ":")).encode()
     compiled = tmp_path / "graph.json"
     compiled.write_bytes(document)
     yaml = tmp_path / "graph.yaml"
-    yaml.write_text("graph: {namespace: team, id: report}\n")
+    yaml.write_text("graph: {namespace: team, id: report, params: {type: object}}\n")
     deployed = json.dumps(
         {
             "graph_version_id": VERSION,
@@ -931,3 +952,192 @@ async def test_control_resumes_verification_and_stop_after_descriptor_pressure(
 
             assert service == runtime
             assert token == CREDENTIAL
+
+
+@pytest.mark.asyncio
+async def test_run_checks_release_parameters_before_publish_and_reports_start_refusal(
+    storage_dir: Path, tmp_path: Path
+) -> None:
+    first = tmp_path / "release1.py"
+    first.write_text(SOURCE.replace("Route guide", "Route documentation"))
+    second = tmp_path / "release2.py"
+    second.write_text(SOURCE)
+    directory = storage_dir / ".local/share/kora/personal"
+    profile = ["--namespace", "default", "--state-dir", str(directory)]
+    run = ["run", str(second), *profile, "--idempotency-key", "release-test"]
+    inspect = ["launchable-graphs", "route_issue", *profile]
+    large = ["--param", "issue=" + json.dumps("private-canary" * 5100)]
+    started = await start_personal(storage_dir)
+    try:
+        release = await kora(
+            ["deploy", str(first), "--state-dir", str(directory), "--json"], {}
+        )
+        previous = json.loads(release.stdout)["graph_version_id"]
+
+        missing = await kora([*run, "--json"], {})
+        before = await kora([*inspect, "--json"], {})
+        failed = await kora([*run, *large], {})
+        after = await kora([*inspect, "--json"], {})
+        current = json.loads(after.stdout)["graph_version_id"]
+        reused = await kora([*run, *large], {})
+        machine = await kora([*run, *large, "--json"], {})
+        rollback = [
+            "set-default",
+            "route_issue",
+            "--graph-version",
+            previous,
+            "--expected-graph-version",
+            current,
+            *profile,
+        ]
+        restored = await kora([*rollback, "--json"], {})
+    finally:
+        stopped = await kora(["down", "--state-dir", str(directory)], {})
+
+    assert (
+        started.code == stopped.code == release.code == before.code == after.code == 0
+    )
+    assert missing.code == failed.code == reused.code == machine.code == 1
+    assert missing.stderr == machine.stderr == failed.stdout == reused.stdout == b""
+    local = json.loads(missing.stdout)["error"]
+    assert local["code"] == "API003"
+    assert local["details"] == {
+        "field_path": "params.issue",
+        "rule": "required",
+        "expected": "required field",
+    }
+    assert json.loads(before.stdout)["graph_version_id"] == previous
+    assert json.loads(before.stdout)["number"] == 1
+    assert json.loads(after.stdout)["number"] == 2
+    assert previous != current
+    message = failed.stderr.decode()
+    assert (
+        f"Published graph version {current} (number 2) and made it the default"
+        in message
+    )
+    assert shlex.join(["kora", *inspect]) in message
+    assert shlex.join(["kora", *rollback]) in message.replace("gv_PREVIOUS", previous)
+    assert f"Reused graph version {current} (number 2)".encode() in reused.stderr
+    assert b"default unchanged" in reused.stderr
+    assert b"set-default" not in reused.stderr
+    assert ApiErrorEnvelope.model_validate_json(machine.stdout).error.code == "API003"
+    assert "byte_limit" in machine.stdout.decode()
+    assert b"private-canary" not in failed.stderr + reused.stderr + machine.stdout
+    assert restored.code == 0
+    assert json.loads(restored.stdout)["graph_version_id"] == previous
+
+
+@pytest.mark.parametrize(
+    ("params", "path", "rule"),
+    [
+        ([], "params.issue", "required"),
+        (
+            ['issue="ok"', 'private_key="private-value"'],
+            "params",
+            "additionalProperties",
+        ),
+        (['issue=["private-value"]'], "params.issue", "type"),
+        (['issue=""'], "params.issue", "minLength"),
+        (['issue="private-value"'], "params.issue", "enum"),
+    ],
+)
+def test_run_schema_rejection_is_local_and_omits_inputs(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    params: list[str],
+    path: str,
+    rule: str,
+) -> None:
+    graph = tmp_path / "release.py"
+    graph.write_text(SOURCE.replace('"minLength": 1', '"minLength": 1, "enum": ["ok"]'))
+    env = {"KORA_URL": "http://127.0.0.1:1", "KORA_TOKEN": CREDENTIAL}
+    args = ["run", str(graph), *(arg for param in params for arg in ("--param", param))]
+
+    code = main([*args, "--json"], env)
+    machine = capsys.readouterr()
+    human = main(args, env)
+    text = capsys.readouterr()
+
+    assert code == human == 1
+    assert machine.err == text.out == ""
+    record = json.loads(machine.out)["error"]
+    assert record["origin"] == "client"
+    assert record["code"] == "API003"
+    assert record["details"]["field_path"] == path
+    assert record["details"]["rule"] == rule
+    assert "API003" in text.err
+    assert "No deployment" in text.err
+    assert "private" not in text.err + machine.out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["deploy", "run"])
+async def test_busy_deployment_retries_only_the_same_version_request(
+    tmp_path: Path, command: str
+) -> None:
+    document = b'{"graph":{"namespace":"team","id":"report"}}'
+    graph = tmp_path / "report.json"
+    graph.write_bytes(document)
+    deployment = json.dumps(
+        {
+            "graph_version_id": VERSION,
+            "number": 2,
+            "ir_digest": hashlib.sha256(document).hexdigest(),
+            "execution_contract_digest": "e" * 64,
+            "deployment_digest": "d" * 64,
+            "reused": False,
+            "warnings": [],
+        }
+    ).encode()
+    busy = (
+        dependency_unavailable(
+            DependencyRetryContext.PROVEN_PRE_EFFECT, request_id="req_busy"
+        )
+        .model_dump_json()
+        .encode()
+    )
+    requests: list[bytes] = []
+    bodies: list[bytes] = []
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        raw = await read_request(reader)
+        action = raw.split()[1].rsplit(b"/", 1)[1]
+        requests.append(action)
+        if action == b"versions":
+            bodies.append(raw.partition(b"\r\n\r\n")[2])
+            if not exhausted and len(requests) == 2:
+                reply(writer, deployment, b"HTTP/1.1 201 Created")
+                return
+        reply(writer, busy, b"HTTP/1.1 503 Service Unavailable")
+
+    async with peer(handle) as api:
+        env = {"KORA_URL": api.url, "KORA_TOKEN": CREDENTIAL}
+        args = [command, str(graph)]
+        exhausted = False
+
+        result = await kora(args, env)
+        first = requests.copy()
+        requests.clear()
+        exhausted = True
+        failure = await kora(args, env)
+        machine = await kora([*args, "--json"], env)
+
+    if command == "deploy":
+        assert first == [b"versions"] * 2
+        assert result.code == 0
+        assert result.stderr == b""
+        assert VERSION.encode() in result.stdout
+    else:
+        assert first == [b"versions", b"versions", b"runs"]
+        assert result.code == 1
+        assert result.stdout == b""
+        assert b"failed during start" in result.stderr
+        assert b"same --idempotency-key" in result.stderr
+        assert b"made it the default" in result.stderr
+    assert requests == [b"versions"] * 8
+    assert len(set(bodies)) == 1
+    assert failure.code == machine.code == 1
+    assert failure.stdout == machine.stderr == b""
+    assert b"failed during deploy" in failure.stderr
+    assert b"failed during start" not in failure.stderr
+    assert machine.stdout == busy + b"\n"

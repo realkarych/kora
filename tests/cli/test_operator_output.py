@@ -9,7 +9,9 @@ import pytest
 from kora.__main__ import main
 from kora.api.errors import definitive_error
 from kora.cli.output import safe_text
-from kora.cli.parameters import trigger_parameters
+from kora.cli.parameters import run_parameter_issue, trigger_parameters
+from kora.ir.json import JsonObject
+from kora.ir.parameter_issue import ParameterIssue, ParameterRule
 from kora.models.errors import ApiErrorCode
 from tests.cli.process import kora
 from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
@@ -269,6 +271,58 @@ async def test_result_conflicts_offer_status_specific_next_steps(
     assert f"reason: {reason}" in message
     assert "next_action: check_runs_or_events" in message
     assert all(f"kora {step} {RUN}" in message for step in steps)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["artifact_invalid", "private-content"])
+async def test_human_result_shows_only_known_failure_reasons(reason: str) -> None:
+    error = definitive_error(ApiErrorCode.CONFLICT, request_id="req_saved")
+    record = error.model_dump(mode="json")
+    record["error"]["details"] = {
+        "reason": "run_failed",
+        "failure_reason": reason,
+        "next_action": "check_runs_or_events",
+    }
+    body = json.dumps(record).encode()
+
+    human, machine = await cli_outputs(["result", RUN], body, b"HTTP/1.1 409 Conflict")
+
+    assert human.code == machine.code == 1
+    assert human.stdout == machine.stderr == b""
+    assert machine.stdout == body + b"\n"
+    assert b"private-content" not in human.stderr
+    if reason == "artifact_invalid":
+        assert b"failure_reason: artifact_invalid" in human.stderr
+    else:
+        assert b"failure_reason:" not in human.stderr
+
+
+def test_run_parameters_follow_only_referenced_type_contracts() -> None:
+    ir: JsonObject = {
+        "graph": {
+            "params": {
+                "type": "object",
+                "properties": {"issue": {"$ref": "urn:kora:artifact:Issue"}},
+            }
+        },
+        "type_contracts": {
+            "Issue": {"schema": {"$ref": "urn:kora:artifact:Issue:Id"}},
+            "Issue/Id": {"schema": {"type": "string", "minLength": 2}},
+            "Unused": {"schema": {"$ref": "urn:kora:artifact:Unused"}},
+        },
+    }
+
+    valid = run_parameter_issue(ir, {"issue": "id"})
+    invalid = run_parameter_issue(ir, {"issue": "x"})
+    absent = run_parameter_issue({"graph": {}}, {"private": "payload"})
+
+    assert valid is None
+    assert invalid == ParameterIssue(
+        "params.issue", ParameterRule.MIN_LENGTH, "length >= 2"
+    )
+    assert absent is not None
+    assert absent.field_path == "params"
+    assert absent.rule == ParameterRule.ADDITIONAL_PROPERTIES
 
 
 @pytest.mark.asyncio

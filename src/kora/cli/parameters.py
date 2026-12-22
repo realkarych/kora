@@ -4,6 +4,17 @@ from functools import partial
 
 from kora.client.parameters import invalid_numeric_path, numeric_message
 from kora.ir.json import JsonObject, JsonValue
+from kora.ir.parameter_issue import ParameterIssue, ParameterRule
+from kora.ir.schema_catalogue import builtin_schema
+from kora.ir.schema_locations import Location, schema_sites
+from kora.ir.schema_validation import REFERENCE_KEYWORDS
+from kora.ir.standard_parameter_preparation import (
+    PARAMETER_INTERPRETATION,
+    StandardParameterInput,
+    prepare_standard_parameters,
+    validate_standard_parameters,
+)
+from kora.ir.standard_schema_policy import SchemaDomain, SchemaRefused, domain_limits
 from kora.ir.vcs_ref_json import NumericParameterError as NumericLiteralError
 from kora.ir.vcs_ref_json import (
     canonical_bytes,
@@ -149,3 +160,61 @@ def _too_large(position: int) -> ParameterSyntaxError:
     return ParameterSyntaxError(
         position, "byte_limit", "at most 4 MiB", "combined parameters exceed 4 MiB"
     )
+
+
+def _parameter_documents(schema: JsonObject, contracts: JsonValue) -> list[JsonObject]:
+    if not isinstance(contracts, dict):
+        return []
+    documents: dict[str, JsonObject] = {}
+    pending = [schema]
+    while pending:
+        for site, _ in schema_sites(pending.pop(), Location(())):
+            if not isinstance(site, dict):
+                continue
+            for keyword in REFERENCE_KEYWORDS:
+                ref = site.get(keyword)
+                if not isinstance(ref, str) or not ref.startswith("urn:kora:artifact:"):
+                    continue
+                name = (
+                    ref.partition("#")[0]
+                    .removeprefix("urn:kora:artifact:")
+                    .replace(":", "/")
+                )
+                contract = contracts.get(name)
+                if name in documents or not isinstance(contract, dict):
+                    continue
+                revision = contract.get("builtin_revision")
+                root = (
+                    builtin_schema(name, revision)
+                    if isinstance(revision, str)
+                    else contract.get("schema")
+                )
+                if isinstance(root, dict):
+                    documents[name] = dict(root)
+                    pending.append(documents[name])
+    return [{"name": key, "schema": documents[key]} for key in sorted(documents)]
+
+
+def run_parameter_issue(ir: JsonObject, params: JsonObject) -> ParameterIssue | None:
+    refusal = ParameterIssue("params", ParameterRule.SCHEMA)
+    graph = ir.get("graph")
+    if not isinstance(graph, dict):
+        return refusal
+    schema = graph.get(
+        "params", {"type": "object", "properties": {}, "additionalProperties": False}
+    )
+    if not isinstance(schema, dict):
+        return refusal
+    domain = SchemaDomain.PARAMETERS
+    try:
+        prepared = prepare_standard_parameters(
+            StandardParameterInput(
+                {"interpretation": PARAMETER_INTERPRETATION, "schema": schema},
+                _parameter_documents(schema, ir.get("type_contracts")),
+                {"profile": domain.value, "limits": domain_limits(domain)},
+            )
+        )
+    except SchemaRefused:
+        return refusal
+    decision = validate_standard_parameters(dict(params), prepared)
+    return None if decision.outcome == "valid" else decision.issue or refusal

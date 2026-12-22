@@ -1055,6 +1055,7 @@ async def test_safe_event_details_and_graph_across_clients(
             ("attempt.failed", {"reason": "unknown_candidate_id"}),
             ("attempt.failed", {"reason": "duplicate_candidate_id"}),
             ("node.failed", {"reason": "config_error"}),
+            ("node.failed", {"reason": "cel_bound_exceeded"}),
             ("run.failed", {"deadline": {"reason": "timeout"}}),
             ("run.cancelled", {"reason": "worker_shutdown"}),
             ("run.cancellation_requested", {"reason": "nonzero_exit"}),
@@ -1119,6 +1120,7 @@ async def test_safe_event_details_and_graph_across_clients(
         "unknown_candidate_id",
         "duplicate_candidate_id",
         "config_error",
+        "cel_bound_exceeded",
         "timeout",
         "cancelled",
         None,
@@ -1131,6 +1133,7 @@ async def test_safe_event_details_and_graph_across_clients(
     assert b"node=internal reason=nonzero_exit" in cli.stdout
     assert b"node=internal reason=unknown_candidate_id" in cli.stdout
     assert b"node=internal reason=duplicate_candidate_id" in cli.stdout
+    assert b"node=internal reason=cel_bound_exceeded" in cli.stdout
     assert cli.stderr == b""
     assert cast("JsonObject", reply["result"])["structuredContent"] == remote.json()
     assert (

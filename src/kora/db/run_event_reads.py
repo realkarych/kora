@@ -274,6 +274,28 @@ async def read_event_details(
     return {row[0]: EventDetails(*row[1:]) for row in result}
 
 
+async def read_terminal_event(
+    connection: AsyncConnection, namespace_id: str, run_id: str, status: str
+) -> EventDetails | None:
+    sqlite = connection.dialect.name == SQLITE
+    fields = SQLITE_FIELDS if sqlite else POSTGRES_FIELDS
+    scope = (*SCOPE, SQLITE_SCOPE) if sqlite else SCOPE
+    statement = (
+        select(fields["id"])
+        .select_from(SQLITE_SOURCE if sqlite else POSTGRES_SOURCE)
+        .where(*scope, fields["kind"] == "run." + status)
+        .order_by(fields["id"].desc())
+        .limit(1)
+    )
+    identity = await connection.scalar(
+        statement, {"namespace_id": namespace_id, "run_id": run_id}
+    )
+    if not isinstance(identity, str) or identity == CORRUPT_EVENT_KEY:
+        return None
+    details = await read_event_details(connection, namespace_id, run_id, (identity,))
+    return details.get(identity)
+
+
 async def read_result_status(
     connection: AsyncConnection, namespace_id: str, run_id: str
 ) -> str | None:

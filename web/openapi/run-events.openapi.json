@@ -379,6 +379,7 @@
       },
       "ExecutionFailureReason": {
         "enum": [
+          "cel_bound_exceeded",
           "worker_shutdown",
           "nonzero_exit",
           "invalid_topic",
@@ -642,6 +643,20 @@
       "ResultConflictDetails": {
         "additionalProperties": false,
         "properties": {
+          "failure_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ErrorClass"
+              },
+              {
+                "$ref": "#/components/schemas/ExecutionFailureReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
+          },
           "next_action": {
             "const": "check_runs_or_events",
             "title": "Next Action",
@@ -1037,6 +1052,18 @@
       "TopologyEdge": {
         "additionalProperties": false,
         "properties": {
+          "input": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input"
+          },
           "kinds": {
             "items": {
               "enum": [

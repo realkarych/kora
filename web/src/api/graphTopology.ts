@@ -21,11 +21,13 @@ function validNode(value: unknown): value is TopologyNode {
 }
 
 function validEdge(value: unknown): value is TopologyEdge {
-  return isRecord(value) && hasExactKeys(value, ['source', 'target', 'kinds'])
+  return isRecord(value) && hasExactKeys(value, Object.hasOwn(value, 'input')
+    ? ['source', 'target', 'kinds', 'input'] : ['source', 'target', 'kinds'])
     && name(value.source) && (name(value.target) || value.target === '$fail_attempt')
     && Array.isArray(value.kinds) && value.kinds.length > 0 && value.kinds.length <= edgeKinds.size
     && value.kinds.every((kind: unknown) => typeof kind === 'string' && edgeKinds.has(kind))
     && new Set(value.kinds).size === value.kinds.length
+    && (value.input == null || (name(value.input) && value.kinds.includes('input')))
 }
 
 type Link = Pick<TopologyEdge, 'source' | 'target'>
@@ -59,11 +61,19 @@ function body(value: unknown, nested: boolean): GraphBody | null {
     || !Array.isArray(edges) || !edges.every(validEdge)) return null
   const index = new Map(nodes.map(node => [node.id, node]))
   if (index.size !== nodes.length) return null
-  const seen = new Set<string>()
-  for (const { source, target, kinds } of edges) {
+  const seen = new Map<string, TopologyEdge>()
+  const ports = new Set<string>()
+  for (const edge of edges) {
+    const { source, target, kinds, input } = edge
     const key = source + '/' + target
-    if (seen.has(key)) return null
-    seen.add(key)
+    const previous = seen.get(key)
+    if (previous && (!previous.input || !input || previous.kinds.join() !== kinds.join())) return null
+    seen.set(key, edge)
+    if (input) {
+      const port = target + '/' + input
+      if (ports.has(port)) return null
+      ports.add(port)
+    }
     const branch = kinds.includes('branch')
     if (branch && index.get(source)?.kind !== 'branch') return null
     if (target === '$fail_attempt' ? !nested || !branch || kinds.length !== 1 : branch && !kinds.includes('control')) return null

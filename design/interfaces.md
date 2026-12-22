@@ -97,6 +97,8 @@ kora trigger support_topic --namespace default --graph-version gv_ID \
   --param 'message="Late delivery"' --idempotency-key ticket-123 --json
 ```
 
+Before publishing, `kora run` checks the supplied parameters against the local graph schema. A refusal exits with status 1 and `API003` without publishing a version or changing the default. The service still validates each start. If deployment succeeds and the start request fails, human output identifies the published or reused version. A newly published version became the default even if the start failed. Use the printed [rollback command](#switch-the-default-version) with the ID from the previous receipt. The CLI preserves the API error envelope with `--json`.
+
 For authoring MCP, call `kora_compile` with the extracted Python file’s `path` and `format` set to `json`. On success, write the compiled document in `structuredContent` to a local JSON file without reordering keys. Call `kora_deploy` with that file’s path, such as `{"path": "/work/release/graph.json"}`. The deploy tool reads the compiled file itself. Use [operating MCP](#start-a-published-graph) for inspection and submission.
 
 For an existing compiled YAML definition, use `kora deploy graph.yaml --json` or pass the same path to `kora_deploy`. Both clients accept one regular UTF-8 file up to 4 MiB. They read JSON first. The `.yaml` and `.yml` extensions also allow a single YAML 1.2 document with string keys and JSON values. Dates and timestamps stay strings. Quote text that resembles a boolean, number or null. Tags, anchors, aliases, merge keys, duplicate keys and nonfinite numbers are rejected locally.
@@ -212,6 +214,8 @@ The API checks namespace access, the request body and selectors before a list, d
 
 Writes still fail fast when the preparation slot is busy. If a write competes with queued reads, the next reader gives a retry up to 50 milliseconds to take the free slot. A full queue, an expired wait or preparer shutdown returns HTTP 503 (`API011`). Retry the read with the same selectors. Once admitted, a read that exceeds its time or size budget returns HTTP 409 (`read_budget_exceeded`).
 
+On HTTP 503 (`API011`), `kora deploy` and the deployment step of `kora run` retry the same version request up to three times, waiting 100, 250 and 500 milliseconds. The CLI never retries a start automatically. If the service stays busy, human output identifies the failed step. Retry a start with the same idempotency key and arguments.
+
 The CLI, operating MCP and [console](../web/tests/browser/graph-launch.ts) reject the entire [catalog page](../tests/client/test_graph_pages.py) with `CLT003` if graph names repeat or arrive out of order, two graphs share a `graph_version_id`, the page exceeds the requested limit, or `next_cursor` repeats the supplied cursor. Different graphs can have the same version number. An empty page with a new cursor is valid.
 
 ### Inspect a graph version
@@ -224,12 +228,12 @@ kora launchable-graphs weekly_report --graph-version gv_ID --topology --json
 
 This calls `GET /api/v1/namespaces/default/launchable-graphs/weekly_report/topology?graph_version=gv_ID` in the default namespace. The Python client exposes `await client.get_graph_topology("default", "weekly_report", graph_version="gv_ID")`. In operating MCP, pass `namespace`, `graph`, `graph_version` and `topology=true` to `kora_launchable_graphs`. The [same release and access checks](../tests/api/test_graph_topology.py) apply to retired versions. Unknown, inaccessible or incompatible versions return 404. A missing, repeated or malformed selector returns 422. Exceeding the five-second or 1 MiB read budget returns 409 without a partial map.
 
-The response identifies `graph`, `graph_version_id` and `number`. It contains a `root` body and a `subgraphs` object keyed by definition name. Each body contains these arrays in identifier order.
+The response identifies `graph`, `graph_version_id` and `number`. It contains a `root` body and a `subgraphs` object keyed by definition name. Each body contains two arrays.
 
-- `nodes` gives each local `id`, its `kind` and the referenced `body` name for a subgraph or fan-out call. Other nodes have a null body.
-- `edges` gives one record per `source` and `target` pair within the body. Its `kinds` combine `input` for a producer, `control` for an explicit dependency and `branch` for a possible destination. A subgraph branch can target the action `$fail_attempt`. It has no node instance.
+- `nodes` lists steps in identifier order with each local `id`, its `kind` and the referenced `body` name for a subgraph or fan-out call. Other nodes have a null body.
+- `edges` links each `source` to a `target` within the body. The `kinds` combine `input` for a producer, `control` for an explicit dependency and `branch` for a possible destination. For input bindings, the optional `input` field names the target port. Bindings appear in declaration order for each target, including separate ports fed by the same source. A subgraph branch can target the action `$fail_attempt`. It has no node instance.
 
-The projection omits input names, conditions, commands and configuration. Only a recorded branch selection identifies a chosen target. A missing event on one page leaves the step's state unknown.
+The projection omits input values, conditions, commands and configuration. Only a recorded branch selection identifies a chosen target. A missing event on one page leaves the step's state unknown.
 
 ### Schedule a weekly report
 
@@ -345,6 +349,8 @@ Read history with `kora events run_ID` or operating MCP `kora_runs` with `mode="
 
 Each page includes `graph`, `graph_version_id` and `graph_version_number` from the run's pinned version. Public [run events](../src/kora/models/run_events.py) include the event ID, kind, time, actor, run ID and any node instance and attempt IDs. An event may also include the graph step's `node_path`, a `branch.selected` list of `selected_targets`, or an allowlisted `reason` such as `nonzero_exit`, `unknown_message_id` or `worker_shutdown`. A report that selects an unknown or repeated candidate records `unknown_candidate_id` or `duplicate_candidate_id` on the failed attempt, node and run. A service shutdown that interrupts a worker records `worker_shutdown` on those events. The projection excludes raw payloads, prompts, stderr and operator cancellation text. Cancellation reports `cancelled`.
 
+A branch that exceeds a CEL data limit during projection or evaluation records `cel_bound_exceeded` on the failed node. The evaluation allows at most 256 values and 4,096 bytes across projected variables. Containers count as values. For example, `inputs.choice.ids` in the [request matcher](../examples/match-request/graph.py) can hold 253 short IDs when the three enclosing containers fit within the byte limit.
+
 If a subgraph branch reads output bytes that differ from the published size or digest, the scheduler records `branch.output_rejected` with reason `integrity_error` once per branch instance. The branch stays pending until the scheduler can verify the output or execution stops. The event omits the output and its digest.
 
 The CLI and MCP reject an entire [event page](../tests/client/test_event_identity.py) if any row identifies a different run. Both return `CLT003` without printing the unrelated events.
@@ -352,6 +358,8 @@ The CLI and MCP reject an entire [event page](../tests/client/test_event_identit
 Installations with a result reader expose the saved JSON output of a successful run through `kora result run_ID --json` and `kora_result`. Both return the run, graph version, node path, public `attempt_id` (the same `att_` identifier used in history, costs and artifacts), status, output, usage and coverage. An Inbox item's stored attempt ID remains unprefixed. Usage rows have an empty `source`. Reads are limited to five seconds and 1 MiB.
 
 For `GET /api/v1/namespaces/{ns}/runs/{run}/result`, an absent run, an inaccessible namespace or a run outside it returns 404 (`API001`). A Viewer gets 409 (`API002`) for a run without a successful outcome. The error has `details.next_action` set to `check_runs_or_events` and `details.reason` set to `run_in_progress` for pending or running, `run_failed` for failed or `run_cancelled` for cancelled. Of these result conflicts, only `run_in_progress` sets `retryable` to true. This check precedes any output read. Reading successful output requires `transcripts` and returns 403 without that grant. A missing saved result still returns 404. Check `kora runs` or `kora events run_ID` for the outcome.
+
+For a failed or cancelled run, `details.failure_reason` carries the allowlisted terminal event reason when available, such as `duplicate_candidate_id`, `artifact_invalid`, `cel_bound_exceeded` or `cancelled`. Kora omits this field for runs in progress and when no safe reason is available. The CLI and operating MCP preserve the detail. In human output, `kora run`, `kora trigger --wait` and `kora result --wait` also show the failing `node_path` when the polled events identify it.
 
 To diagnose a failed run, find the failing step with `kora events run_ID`, list any published outputs with `kora artifacts run_ID` and check the submitted parameters with `kora inputs run_ID` if you have transcript access.
 

@@ -158,6 +158,7 @@ async def test_two_slots_isolate_failed_output_and_refuse_foreign_seal(
     assert missing.value.status == 409
     assert json.loads(missing.value.content)["error"]["details"] == {
         "reason": "run_in_progress" if refusal else "run_failed",
+        **({} if refusal else {"failure_reason": "artifact_invalid"}),
         "next_action": "check_runs_or_events",
     }
     assert failures == ([409] if refusal else [])
@@ -255,6 +256,11 @@ async def test_stop_interrupts_both_live_turns_and_closes_their_grants(
                     "reason": "run_failed"
                     if target in replies.started
                     else "run_in_progress",
+                    **(
+                        {"failure_reason": "worker_shutdown"}
+                        if target in replies.started
+                        else {}
+                    ),
                     "next_action": "check_runs_or_events",
                 }
                 if target in replies.started:

@@ -9,7 +9,7 @@ from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.tables import artifact_version, attempt, node_instance
 from kora.dsl import CompiledGraph, compile_graph
 from kora.engine.attempt_publication import BranchGate, inputs_current, published_input
-from kora.engine.branch_selection import BranchInputs, select_branch
+from kora.engine.branch_selection import BranchFailure, BranchInputs, select_branch
 from kora.engine.dependency_settlement import DependencySettlementState
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_version_identity import read_graph_version_identity
@@ -29,16 +29,17 @@ EXAMPLE = Path("examples/match-request/graph.py").resolve()
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("ids", "expected"),
+    ("ids", "expected", "failure"),
     [
-        (["A"], "link"),
-        (["B"], "review"),
-        ([], None),
-        (["A"] * 257, None),
+        (["A"], "link", None),
+        (["B"], "review", None),
+        ([], None, "config_error"),
+        (["A"] * 257, None, "cel_bound_exceeded"),
+        (["A" * 4096], None, "cel_bound_exceeded"),
     ],
 )
 async def test_branch_uses_only_projected_values_and_guards_target_reactivation(
-    database: Database, ids: list[str], expected: str | None
+    database: Database, ids: list[str], expected: str | None, failure: str | None
 ) -> None:
     compiled = compile_graph(EXAMPLE)
     assert isinstance(compiled, CompiledGraph)
@@ -157,7 +158,11 @@ async def test_branch_uses_only_projected_values_and_guards_target_reactivation(
         )
         altered = await inputs_current(writer, run_id, (published,), gate)
 
-    assert selected == expected
+    if failure is not None:
+        assert isinstance(selected, BranchFailure)
+        assert selected.reason == failure
+    else:
+        assert selected == expected
     assert not pending
     assert not altered
     assert active is (expected == "link")
@@ -168,7 +173,7 @@ async def test_branch_uses_only_projected_values_and_guards_target_reactivation(
         assert saved["decide"]["branch_selection"] is None
         assert any(
             row["kind"] == "node.failed"
-            and row["payload"] == {"node_path": "decide", "reason": "config_error"}
+            and row["payload"] == {"node_path": "decide", "reason": failure}
             for row in events
         )
     for path, state in states.items():

@@ -107,3 +107,40 @@ async def test_body_worker_failure_cannot_start_a_new_iteration(
     assert nodes["loop"]["subgraph_attempt"] == 1
     assert nodes["after"]["status"] == "upstream_failed"
     assert capacity == EMPTY
+
+
+@pytest.mark.asyncio
+async def test_subgraph_branch_projection_preserves_cel_limit_reason(
+    database: Database,
+) -> None:
+    ir = loop_ir(2, "10m")
+    nodes = child(ir, "graph", "subgraphs", "trial", "nodes")
+    schema = child(nodes, "find", "config", "output_schema")
+    schema["required"] = ["stop", "left", "ids"]
+    child(schema, "properties")["ids"] = {
+        "type": "array",
+        "items": {"type": "string"},
+    }
+    child(nodes, "decide", "config")["cases"] = [
+        {"when": "size(inputs.choice.ids) == 1", "to": ["left"]}
+    ]
+    graph = await prepared_graph_case(database, ir, "loop", 2, subgraph_retries=True)
+    loop = Loop(graph, database, {})
+    assert await loop.step()
+    assert await loop.step()
+    await loop.finish("loop@1.seed")
+    assert await loop.step()
+    ids = b",".join([b'"A"'] * 254)
+    await loop.finish("loop@1.find", b'{"left":true,"stop":true,"ids":[' + ids + b"]}")
+
+    changed = await loop.step()
+    _, rows, events = await graph.promotion.snapshot(database)
+
+    assert changed
+    decision = next(row for row in rows if row["node_path"] == "loop@1.decide")
+    assert decision["status"] == "failed"
+    assert decision["branch_selection"] is None
+    assert [row["payload"] for row in events if row["kind"] == "node.failed"] == [
+        {"node_path": "loop@1.decide", "reason": "cel_bound_exceeded"}
+    ]
+    assert database.units_in_flight() == 0

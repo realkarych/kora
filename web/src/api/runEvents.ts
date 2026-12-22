@@ -18,7 +18,7 @@ const reasons = new Set<string>([
   'harness_error', 'command_failed', 'timeout', 'events_exhausted', 'budget_exhausted', 'artifact_invalid',
   'attempt_failed', 'approval_rejected', 'approval_expired', 'candidate_moved', 'wait_expired', 'stalled',
   'provider_limited', 'protected_path_modified', 'secret_leak', 'integrity_error', 'infrastructure',
-  'cancelled', 'config_error', 'worker_shutdown', 'nonzero_exit', 'invalid_topic', 'unknown_message_id',
+  'cel_bound_exceeded', 'cancelled', 'config_error', 'worker_shutdown', 'nonzero_exit', 'invalid_topic', 'unknown_message_id',
   'duplicate_message_id', 'missing_message_id', 'unknown_candidate_id', 'duplicate_candidate_id',
 ] satisfies NonNullable<RunEvent['reason']>[])
 const systemActorKeys = ['kind', 'component']

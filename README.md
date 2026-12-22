@@ -141,7 +141,7 @@ These are Kora's architectural guarantees across shipped and target layers (see 
 
 ### Personal CLI quickstart
 
-With Kora installed and the [feedback example](examples/feedback/graph.py) saved as `graph.py`, run these two commands on an Apple silicon Mac. Sign in to Codex 0.179.0 with ChatGPT first. Each new run uses your subscription.
+With Kora installed and the [feedback example](examples/feedback/graph.py) saved as `graph.py`, run these two commands on an Apple silicon Mac. Sign in to Codex 0.179.0 with ChatGPT first. Each new run uses your subscription. `kora run graph.py` compiles and deploys the graph automatically. You can skip a separate `kora deploy` step.
 
 ```sh
 kora up
@@ -160,7 +160,7 @@ Check the saved answer against the four messages. Expect `delivery` for M1 and M
 
 - If a required input is missing, correct it and reuse the same idempotency key. An `API003` refusal leaves the key available. If you lose the response after acceptance, retry with the same key, graph and inputs. Choose a new key for new work.
 - `run`, `trigger --wait` and `result --wait` wait up to 120 seconds by default. Set `--timeout` to 1–600 seconds. A timeout or Ctrl-C stops waiting and leaves the run active. Follow the printed `kora events` or `kora result --wait` command with its namespace and state directory. If you use `--json`, reuse the reported run ID and namespace and select the same service with `KORA_STATE_DIR` or `--state-dir`.
-- Explicit `KORA_URL` and `KORA_TOKEN` take precedence together. For personal use, leave both unset. Set `KORA_STATE_DIR` to select another private directory or use `--state-dir` on `up`, `run`, `down`, `deploy`, `trigger`, `events`, `result`, `launchable-graphs` and `open`. Only `up`, `run` and `down` use the default directory automatically.
+- Explicit `KORA_URL` and `KORA_TOKEN` take precedence together. For personal use, leave both unset. Set `KORA_STATE_DIR` to select another private directory or use `--state-dir` on `up`, `run`, `down`, `deploy`, `set-default`, `trigger`, `events`, `result`, `launchable-graphs` and `open`. Only `up`, `run` and `down` use the default directory automatically.
 
 #### Install from a trusted checkout
 
@@ -221,6 +221,15 @@ kora trigger support_topics --wait --idempotency-key support-topics-001 \
 ```
 
 Omit `--wait` to get the start receipt immediately. Stop a foreground `kora api` with Ctrl-C.
+
+### Gate a release on saved runs
+
+Save the [comparison request](design/evals.md#compare-saved-runs) for two versions of `weekly_report` as `comparison.json`. A completed comparison exits successfully even when cases regress. Use `jq -e` in CI to fail on any regression or incomplete case.
+
+```sh
+kora eval compare weekly_report --namespace default --json <comparison.json >report.json &&
+  jq -e '.counts.regressed == 0 and .counts.incomplete == 0' report.json
+```
 
 ### Open the console from automation
 
