@@ -73,7 +73,7 @@ def swap_at_lock(data: Path) -> None:
     sys.addaudithook(swap)
 
 
-def swap_after_commit(directory: Path) -> None:
+def swap_during_bootstrap(directory: Path, *, after_commit: bool) -> None:
     from kora.api.exchange import COMPONENT
     from kora.conformance.capture import captured
     from kora.observability import LoggingSettings
@@ -84,7 +84,12 @@ def swap_after_commit(directory: Path) -> None:
     clock = SystemClock()
 
     def swap(name: str, arguments: tuple[object, ...]) -> None:
-        if name == "open" and arguments[0] == data.name and (data / "kora.db").exists():
+        if name != "open" or arguments[0] != data.name:
+            return
+        if not after_commit:
+            if (data / "kora.db-shm").exists():
+                swap_data(data)
+        elif (data / "kora.db").exists():
             try:
                 asyncio.get_running_loop()
             except RuntimeError:
@@ -102,8 +107,12 @@ def swap_after_commit(directory: Path) -> None:
             ):
                 raise AssertionError("swapped state accepted")
         except StartupRefused:
-            assert os.fstat(1).st_size > 0
-            sys.stderr.write("refused after credential flush\n")
+            if after_commit:
+                assert os.fstat(1).st_size > 0
+                sys.stderr.write("refused after credential flush\n")
+            else:
+                assert os.fstat(1).st_size == 0
+                sys.stderr.write("refused after schema read\n")
 
 
 async def serve(directory: Path, status: ControlStatus) -> None:
@@ -324,8 +333,10 @@ if __name__ == "__main__":
                     swap_data(data)
                 elif sys.argv[3:] == ["swap-at-lock"]:
                     swap_at_lock(data)
-                if sys.argv[3:] == ["swap-after-commit"]:
-                    swap_after_commit(root)
+                if sys.argv[3:] in (["swap-after-schema"], ["swap-after-commit"]):
+                    swap_during_bootstrap(
+                        root, after_commit=sys.argv[3] == "swap-after-commit"
+                    )
                 else:
                     asyncio.run(serve(root, state))
         else:

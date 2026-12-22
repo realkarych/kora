@@ -41,6 +41,11 @@
 +      robust_close(pFile, p->fd, __LINE__);
 +    }
 +    koraFreeUnused(p);
+@@ -43545,2 +43575,2 @@
+-  return pFile->pInode!=0 &&
+-      (osStat(pFile->zPath, &buf)!=0
++  return pFile->pInode!=0 && (koraScopedStat(pFile->koraAuthority, pFile->zPath, &buf)!=0
++         || buf.st_dev!=pFile->pInode->fileId.dev
 @@ -43931 +43961,3 @@
 -    if( unixFileLock(pFile, &lock) && rc==SQLITE_OK ){
 +    int unlockFailed = unixFileLock(pFile, &lock);

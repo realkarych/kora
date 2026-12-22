@@ -531,9 +531,39 @@ async def test_personal_start_rejects_swapped_directories_before_bootstrap(
         "swap-before-sqlite",
     )
     cases = [(tmp_path / mode, mode) for mode in modes]
+    retry_home = tmp_path / "swap-after-schema"
+    directory = retry_home / ".local/share/kora/personal"
+    data = directory / ".kora-data"
+    original_data = directory / "original"
+    credentials = directory / "credentials"
+    profile = {"KORA_STATE_DIR": str(directory)}
 
     results = [await start_personal(home, mode=mode) for home, mode in cases]
+    refused = await start_personal(retry_home, mode="swap-after-schema")
+    log = (directory / "service.log").read_bytes()
+    issued = credentials.exists()
+    published = (directory / "runtime.json").exists()
+    closed = {entry.name for entry in original_data.iterdir()}
+    data.rmdir()
+    original_data.rename(data)
+    restarted = await start_personal(retry_home)
+    try:
+        session = await kora(["session", "--json"], profile)
+    finally:
+        stopped = await kora(["down", "--json"], profile)
 
+    assert refused.code == 78
+    assert refused.stdout == b""
+    assert b"startup failed" in refused.stderr
+    assert b"refused after schema read" in log
+    assert not issued
+    assert not published
+    assert closed == {"artifacts", "workspaces", "kora.db"}
+    assert restarted.code == session.code == stopped.code == 0
+    assert json.loads(restarted.stdout)["started"] is True
+    assert json.loads(session.stdout)["items"][0]["name"] == "default"
+    assert json.loads(stopped.stdout)["stopped"] is True
+    assert len(credentials.read_bytes().splitlines()) == 2
     for (home, mode), result in zip(cases, results, strict=True):
         root = home / ".local/share/kora/personal"
         moved = root.with_name("original") if mode == "swap-root" else root / "original"

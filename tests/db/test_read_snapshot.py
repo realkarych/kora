@@ -291,6 +291,7 @@ def test_sqlite_sidecars_follow_the_open_directory_across_rename(
                     connection.execute("SELECT * FROM sqlite_schema").fetchall()
                 live = set(entry.name for entry in moved.iterdir())
                 other = set(entry.name for entry in root.iterdir())
+            closed = set(entry.name for entry in moved.iterdir())
             (moved / path.name).rename(moved / "saved.db")
             with (
                 closing(GuardedConnection()) as fallback,
@@ -307,6 +308,7 @@ def test_sqlite_sidecars_follow_the_open_directory_across_rename(
         assert connection.settled()
         assert fallback.settled()
         assert slots.acquire(blocking=False)
+        assert closed == {"kora.db"}
         if mode == "WAL":
             assert active == ("wal",)
             assert live == {"kora.db", "kora.db-wal", "kora.db-shm"}
