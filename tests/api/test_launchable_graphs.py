@@ -7,7 +7,7 @@ from sqlalchemy import event, update
 from sqlalchemy.util import await_
 
 from kora.api.application import create_application
-from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.graph_deployment_worker import MAX_READ_WAITERS, DeploymentPreparer
 from kora.api.launchable_graphs import page_entries
 from kora.client import KoraClient
 from kora.conformance.capture import Capture
@@ -29,10 +29,13 @@ from tests.api.support import (
     client_for,
     deployment_services,
 )
-from tests.api.test_run_events import ObservedCurrentAuthenticator
+from tests.api.test_run_events import (
+    DisconnectableEventPage,
+    ObservedCurrentAuthenticator,
+)
 from tests.cli.process import kora
 from tests.client.support import running_app
-from tests.db.closing import ConnectionLedger
+from tests.db.closing import ConnectionLedger, until
 from tests.db.seed import Seeder
 from tests.engine.graph_output_cases import child
 from tests.mcp.session import start
@@ -283,6 +286,70 @@ async def test_graph_pages_recheck_authority_and_bind_namespace_and_limit(
 
 
 @pytest.mark.asyncio
+async def test_concurrent_graph_reads_wait_without_holding_snapshots(
+    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+) -> None:
+    async with database.transaction() as writer:
+        ns = await Seeder(writer).namespace()
+    await token(database, ns)
+    app = application(
+        database, api_capture, deployment_services(database, preparer, HARNESS)
+    )
+    async with KoraClient(
+        "http://127.0.0.1", VIEWER_CREDENTIAL, asgi_app=app
+    ) as author:
+        older = await publish(author)
+        current = await publish(author, revision=2)
+    ledger = ConnectionLedger(database)
+    card = PATH + "/report"
+    dropped = DisconnectableEventPage(
+        card, headers=[(b"authorization", authorization()["Authorization"].encode())]
+    )
+    async with client_for(app) as client, asyncio.TaskGroup() as group:
+        client.headers.update(authorization())
+
+        async with preparer.hold():
+            disconnect = group.create_task(dropped.run(app))
+            await until(lambda: preparer.waiting_reads == 1)
+            dropped.dropped.set()
+            await disconnect
+            after_disconnect = preparer.waiting_reads
+            details = group.create_task(client.get(f"{card}?graph_version={current}"))
+            topology = group.create_task(
+                client.get(f"{card}/topology?graph_version={older}")
+            )
+            pages = [
+                group.create_task(client.get(PATH)) for _ in range(MAX_READ_WAITERS - 2)
+            ]
+            await until(lambda: preparer.waiting_reads == MAX_READ_WAITERS)
+            overflow = await client.get(card)
+            waiting = preparer.waiting_reads
+            connections = ledger.outstanding
+            units = database.units_in_flight()
+            write = await client.put(
+                "/api/v1/namespaces/default/graphs/report/default-version",
+                json={"graph_version": older, "expected_graph_version": current},
+            )
+
+    assert dropped.status == 503
+    assert after_disconnect == 0
+    assert overflow.status_code == 503
+    assert overflow.json()["error"]["code"] == "API011"
+    assert waiting == MAX_READ_WAITERS
+    assert connections == units == 0
+    assert write.status_code == 503
+    assert write.json()["error"]["code"] == "API011"
+    assert details.result().status_code == topology.result().status_code == 200
+    assert details.result().json()["graph_version_id"] == current
+    assert topology.result().json()["graph_version_id"] == older
+    assert all(page.result().status_code == 200 for page in pages)
+    assert not preparer.busy
+    assert (
+        preparer.waiting_reads == ledger.outstanding == database.units_in_flight() == 0
+    )
+
+
+@pytest.mark.asyncio
 async def test_graph_details_refuse_corruption_and_release_preparation(
     database: Database, preparer: DeploymentPreparer, api_capture: Capture
 ) -> None:
@@ -298,8 +365,13 @@ async def test_graph_details_refuse_corruption_and_release_preparation(
         await publish(author)
 
     async with client_for(app) as client:
-        async with preparer.hold():
-            busy = await client.get(PATH + "/report", headers=authorization())
+        async with preparer.hold(), asyncio.TaskGroup() as group:
+            pending = group.create_task(
+                client.get(PATH + "/report", headers=authorization())
+            )
+            await until(lambda: preparer.waiting_reads == 1)
+            busy = await pending
+            remaining = preparer.waiting_reads
         async with database.transaction() as writer:
             await writer.execute(update(graph_version).values(ir_digest="0" * 64))
         damaged = await client.get(PATH + "/report", headers=authorization())
@@ -310,6 +382,8 @@ async def test_graph_details_refuse_corruption_and_release_preparation(
         page = await client.get(PATH, headers=authorization())
 
     assert busy.status_code == 503
+    assert busy.json()["error"]["code"] == "API011"
+    assert remaining == 0
     assert damaged.status_code == damaged_page.status_code == 500
     assert PRIVATE not in damaged.text
     assert retired.status_code == 404

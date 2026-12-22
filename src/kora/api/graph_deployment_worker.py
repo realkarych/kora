@@ -5,6 +5,8 @@ from contextlib import asynccontextmanager
 from types import TracebackType
 from typing import Self, TypeVar
 
+from anyio import CancelScope
+
 from kora.api.graph_deployment import (
     DeploymentPreparation,
     DeploymentRefusal,
@@ -21,6 +23,7 @@ from kora.ir.json import JsonObject
 from kora.protocols.time import Clock
 
 THREAD_NAME = "kora-deploy-preparation"
+MAX_READ_WAITERS = 4
 T = TypeVar("T")
 
 
@@ -97,12 +100,17 @@ class DeploymentPreparer:
         self._parameter_binding = parameter_binding
         self._owner = owner
         self._slot = asyncio.Semaphore(1)
+        self._read_waiters: set[CancelScope] = set()
         self._worker: PreparationThread | None = None
         self._evaluator: Evaluator | None = None
 
     @property
     def busy(self) -> bool:
         return self._slot.locked()
+
+    @property
+    def waiting_reads(self) -> int:
+        return len(self._read_waiters)
 
     async def _open(self) -> Evaluator:
         return Evaluator(self._clock.now, self._owner)
@@ -132,6 +140,8 @@ class DeploymentPreparer:
         evaluator, self._evaluator = self._evaluator, None
         if worker is None:
             return
+        for waiter in self._read_waiters:
+            waiter.cancel()
         try:
             async with self.hold():
                 if evaluator is not None:
@@ -146,15 +156,40 @@ class DeploymentPreparer:
         async with self._slot:
             yield
 
+    async def _acquire_read(self, deadline: float) -> bool:
+        if self.waiting_reads >= MAX_READ_WAITERS:
+            return False
+        with CancelScope(deadline=deadline) as waiter:
+            self._read_waiters.add(waiter)
+            try:
+                await self._slot.acquire()
+            finally:
+                self._read_waiters.remove(waiter)
+        if waiter.cancelled_caught:
+            return False
+        if self._worker is None or asyncio.get_running_loop().time() >= deadline:
+            self._slot.release()
+            return False
+        return True
+
     @asynccontextmanager
-    async def reserve(self) -> AsyncGenerator[PreparationReservation | None]:
+    async def reserve(
+        self, *, read_deadline: float | None = None
+    ) -> AsyncGenerator[PreparationReservation | None]:
         worker, evaluator = self._worker, self._evaluator
         if worker is None or evaluator is None:
+            if read_deadline is not None:
+                yield None
+                return
             raise RuntimeError("The deployment preparer is not open.")
-        if self._slot.locked():
+        if read_deadline is None:
+            if self._slot.locked():
+                yield None
+                return
+            await self._slot.acquire()
+        elif not await self._acquire_read(read_deadline):
             yield None
             return
-        await self._slot.acquire()
         reservation = PreparationReservation(worker, evaluator, self._slot)
         try:
             yield reservation

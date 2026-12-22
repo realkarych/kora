@@ -31,6 +31,7 @@ from kora.db.namespace_reads import granted_namespace_id
 from kora.db.run_event_page_v1 import ACTOR_BYTES
 from kora.db.run_list import InvalidRunVersion, RunListRecord, read_run_page
 from kora.engine.authorization import NamespaceOperation, authorized_namespace_ids
+from kora.ir.parameter_issue import ParameterIssue, ParameterRule
 from kora.ir.vcs_ref_json import decode_strict_json
 from kora.models.errors import ApiErrorCode, WireRecord
 from kora.models.run_events import CURSOR_BYTES, TokenEventActor
@@ -48,6 +49,25 @@ from kora.protocols.identity import Instant
 from kora.protocols.time import Clock
 
 TARGET = TypeAdapter(TargetKey | None)
+TIMESTAMP = "a UTC RFC 3339 timestamp such as 2026-11-05T00:00:00Z"
+FILTER_ISSUES: dict[tuple[str | int, ...], ParameterIssue] = {
+    ("graph",): ParameterIssue(
+        "graph",
+        ParameterRule.INVALID_ID,
+        "1-64 lowercase ASCII letters, digits or underscores, starting with a letter",
+    ),
+    ("target",): ParameterIssue(
+        "target",
+        ParameterRule.INVALID_ID,
+        "a target key up to 256 characters, such as repo:orders/123",
+    ),
+    ("status",): ParameterIssue(
+        "status", ParameterRule.ENUM, "pending, running, succeeded, failed or cancelled"
+    ),
+    ("since",): ParameterIssue("since", ParameterRule.INVALID_TIMESTAMP, TIMESTAMP),
+    ("until",): ParameterIssue("until", ParameterRule.INVALID_TIMESTAMP, TIMESTAMP),
+    (): ParameterIssue("until", ParameterRule.INVALID_INTERVAL, "since < until"),
+}
 FINISHED = CATALOG.register(
     EventSpec(
         "api.run_list.finished",
@@ -84,10 +104,14 @@ class RunListPosition(WireRecord):
 def page_selector(
     raw: bytes, namespace: str
 ) -> tuple[RunListFilters, tuple[datetime, str] | None]:
-    values = page_parameters(
-        raw, 3 * (CURSOR_BYTES + 512), len(RunListQuery.model_fields), events=False
-    )
-    query = RunListQuery.from_parameters(values)
+    values = page_parameters(raw, 3 * (CURSOR_BYTES + 512), events=False)
+    try:
+        query = RunListQuery.from_parameters(values)
+    except ValidationError as error:
+        location = error.errors(include_input=False, include_context=False)[0]["loc"]
+        if issue := FILTER_ISSUES.get(location):
+            raise InvalidPageParameter(issue) from None
+        raise
     filters = RunListFilters.model_validate(query.model_dump(exclude={"cursor"}))
     cursor = query.cursor
     if cursor is None:

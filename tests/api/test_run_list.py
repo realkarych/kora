@@ -199,30 +199,57 @@ async def test_run_page_bounds_and_bad_filters(
         )
     await token(database, ns)
     app = _app(database, api_capture)
-    invalid = [
-        "limit=0",
-        "limit=101",
-        "limit=01",
-        "limit=1&limit=2",
-        "status=unknown",
-        "graph=",
-        "target=secret%3A%2F%2Fkey",
-        "target=" + "a" * 257,
-        "unknown=1",
-        "since=2026-01-01",
-        "until=2026-02-30T00:00:00Z",
-        "since=2026-10-20T12:00:00-01:00",
-        f"since={UNTIL}&until={SINCE}",
-        "follow=true",
-        "cursor=not_a_cursor",
-        "cursor=" + "a" * 8193,
-    ]
+    limit = ("limit", "invalid_limit", "integer from 1 to 100")
+    cursor = ("cursor", "invalid_cursor", "cursor from the same query")
+    graph_error = (
+        "graph",
+        "invalid_id",
+        "1-64 lowercase ASCII letters, digits or underscores, starting with a letter",
+    )
+    target = (
+        "target",
+        "invalid_id",
+        "a target key up to 256 characters, such as repo:orders/123",
+    )
+    status = ("status", "enum", "pending, running, succeeded, failed or cancelled")
+    timestamp = "a UTC RFC 3339 timestamp such as 2026-11-05T00:00:00Z"
+    interval = ("until", "invalid_interval", "since < until")
+    invalid = {
+        "limit=0": limit,
+        "limit=101": limit,
+        "limit=01": limit,
+        "limit=1&limit=2": ("limit", "unsupported_option", "supply only once"),
+        "status=unknown": status,
+        "status=success": status,
+        "status=running&status=private": (
+            "status",
+            "unsupported_option",
+            "supply only once",
+        ),
+        "graph=": graph_error,
+        "graph=private-name": graph_error,
+        "graph=%C3%A9": graph_error,
+        "target=secret%3A%2F%2Fkey": target,
+        "target=" + "a" * 257: target,
+        "since=2026-01-01": ("since", "invalid_timestamp", timestamp),
+        "until=private": ("until", "invalid_timestamp", timestamp),
+        "until=2026-02-30T00:00:00Z": ("until", "invalid_timestamp", timestamp),
+        "since=2026-02-30T00:00:00Z": ("since", "invalid_timestamp", timestamp),
+        "since=2026-10-20T12:00:00-01:00": ("since", "invalid_timestamp", timestamp),
+        f"since={UNTIL}&until={SINCE}": interval,
+        f"since={SINCE}&until={SINCE}": interval,
+        "follow=true": ("follow", "unsupported_option", "omit follow"),
+        "cursor=not_a_cursor": cursor,
+        "cursor=" + "a" * 8193: cursor,
+    }
     async with client_for(app) as client:
         client.headers.update(authorization())
 
         default = await client.get(PATH)
         maximum = await client.get(PATH, params={"limit": 100})
         bad = [await client.get(PATH + "?" + query) for query in invalid]
+        unknown = await client.get(PATH + "?private-key=private&private-key=private")
+        extra = await client.get(PATH + "?unknown=1")
         body = await client.request("GET", PATH, content=b"private")
         last = await client.get(
             PATH, params={"limit": 100, "cursor": maximum.json()["next_cursor"]}
@@ -233,25 +260,23 @@ async def test_run_page_bounds_and_bad_filters(
     assert maximum.json()["items"][0]["run_id"] == "run_" + ids[0]
     assert last.json()["items"][0]["run_id"] == "run_" + ids[1]
     assert last.json()["next_cursor"] is None
-    assert all(response.status_code == 422 for response in [*bad, body])
+    assert all(response.status_code == 422 for response in [*bad, body, unknown, extra])
     assert all(response.headers["cache-control"] == "no-store" for response in bad)
-    for response in bad[:3]:
+    for response, (field, rule, expected) in zip(bad, invalid.values(), strict=True):
+        assert response.json()["error"]["code"] == "API003"
         assert response.json()["error"]["details"] == {
-            "field_path": "limit",
-            "rule": "invalid_limit",
-            "expected": "integer from 1 to 100",
+            "field_path": field,
+            "rule": rule,
+            "expected": expected,
         }
-    assert bad[-3].json()["error"]["details"] == {
-        "field_path": "follow",
-        "rule": "unsupported_option",
-        "expected": "omit follow",
-    }
-    for response in bad[-2:]:
-        assert response.json()["error"]["details"] == {
-            "field_path": "cursor",
-            "rule": "invalid_cursor",
-            "expected": "cursor from the same query",
-        }
+    assert unknown.json()["error"]["details"] == extra.json()["error"]["details"] == {}
+    output = "".join(response.text for response in [*bad, unknown, extra]) + str(
+        api_capture.finish()
+    )
+    assert all(
+        value not in output
+        for value in ("private", "success", "secret://key", "2026-02-30")
+    )
     assert database.units_in_flight() == 0
 
 

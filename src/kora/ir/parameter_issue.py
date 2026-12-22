@@ -34,6 +34,8 @@ class ParameterRule(StrEnum):
     NUMBER_RANGE = "number_range"
     INVALID_CURSOR = "invalid_cursor"
     INVALID_LIMIT = "invalid_limit"
+    INVALID_TIMESTAMP = "invalid_timestamp"
+    INVALID_INTERVAL = "invalid_interval"
     UNSUPPORTED_OPTION = "unsupported_option"
     INVALID_TIMEZONE = "invalid_timezone"
 

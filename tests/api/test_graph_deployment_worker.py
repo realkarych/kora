@@ -167,6 +167,50 @@ async def test_preparer_stops_its_thread_when_opening_fails(
 
 
 @pytest.mark.asyncio
+async def test_shutdown_refuses_waiting_reads_before_the_slot_is_released(
+    make_cel_owner: CelOwnerFactory,
+) -> None:
+    owner = make_cel_owner(Settings())
+    preparer = DeploymentPreparer(
+        AuthorityClock(),
+        owner,
+        parameter_binding=parameter_binding(),
+        binding=publication_binding(),
+    )
+    opened = asyncio.Event()
+    shutdown = asyncio.Event()
+
+    async def serve() -> None:
+        async with preparer:
+            opened.set()
+            await shutdown.wait()
+
+    async def read() -> bool:
+        deadline = asyncio.get_running_loop().time() + 60
+        async with preparer.reserve(read_deadline=deadline) as reservation:
+            return reservation is not None
+
+    async with asyncio.TaskGroup() as group:
+        group.create_task(serve())
+        await opened.wait()
+        async with preparer.hold():
+            pending = group.create_task(read())
+            await until(lambda: preparer.waiting_reads == 1)
+            shutdown.set()
+            admitted = await asyncio.wait_for(pending, 5)
+            during_shutdown = await read()
+    after_shutdown = await read()
+
+    assert not admitted
+    assert not during_shutdown
+    assert not after_shutdown
+    assert preparer.waiting_reads == 0
+    assert not preparer.busy
+    assert preparation_threads() == []
+    assert_settled(owner)
+
+
+@pytest.mark.asyncio
 async def test_reservation_keeps_its_slot_until_cancelled_work_ends(
     make_cel_owner: CelOwnerFactory,
 ) -> None:

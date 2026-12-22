@@ -2,6 +2,7 @@ import asyncio
 import base64
 import re
 from collections.abc import Callable, Iterator
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from functools import partial
 from typing import Literal
@@ -13,6 +14,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from kora.api.exchange import COMPONENT, current_exchange
+from kora.api.graph_deployment_worker import PreparationReservation
 from kora.api.graph_services import GraphServices
 from kora.api.graph_topology import project_topology
 from kora.api.run_event_query import RAW_QUERY_BYTES, CanonicalId
@@ -275,9 +277,15 @@ class LaunchableGraphsRoute:
             raise RuntimeError("a personal principal is required")
         try:
             snapshot_deadline = deadline - RESPONSE_RESERVE_SECONDS
-            async with self.services.database.read_snapshot(
-                deadline=snapshot_deadline
-            ) as connection:
+            async with AsyncExitStack() as stack:
+                reservation = await stack.enter_async_context(
+                    self.services.preparer.reserve(read_deadline=snapshot_deadline)
+                )
+                if reservation is None:
+                    return refusal(ApiErrorCode.UNAVAILABLE), 0
+                connection = await stack.enter_async_context(
+                    self.services.database.read_snapshot(deadline=snapshot_deadline)
+                )
                 namespace = await granted_namespace_id(
                     connection,
                     ns,
@@ -330,7 +338,7 @@ class LaunchableGraphsRoute:
                         namespace, entry.graph_id, entry.version.version_id
                     )
                     details = await self.checked_details(
-                        connection, ns, scope, row, topology=topology
+                        reservation, connection, ns, scope, row, topology=topology
                     )
                     if details is ApiErrorCode.NOT_FOUND:
                         continue
@@ -382,6 +390,7 @@ class LaunchableGraphsRoute:
 
     async def checked_details(
         self,
+        reservation: PreparationReservation,
         connection: AsyncConnection,
         ns: str,
         scope: GraphResourceScope,
@@ -389,20 +398,17 @@ class LaunchableGraphsRoute:
         *,
         topology: bool = False,
     ) -> CheckedDetails | ApiErrorCode:
-        async with self.services.preparer.reserve() as reservation:
-            if reservation is None:
-                return ApiErrorCode.UNAVAILABLE
-            snapshot = await acquire_graph_snapshot(
-                connection, scope, START_PREPARATION.snapshot
+        snapshot = await acquire_graph_snapshot(
+            connection, scope, START_PREPARATION.snapshot
+        )
+        return await reservation.run(
+            partial(
+                describe,
+                self.services.selection,
+                ns,
+                row,
+                scope,
+                snapshot,
+                topology=topology,
             )
-            return await reservation.run(
-                partial(
-                    describe,
-                    self.services.selection,
-                    ns,
-                    row,
-                    scope,
-                    snapshot,
-                    topology=topology,
-                )
-            )
+        )

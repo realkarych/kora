@@ -192,13 +192,16 @@ def test_schema_call_is_never_executed(tmp_path: Path) -> None:
         ('"data"', '"tickets"', "DSL003", 'inputs={"data": "$params"}'),
         ("output_schema=", "private_keyword=", "DSL011", "output_schema"),
         ("_classify = ", "", "DSL016", "Assign the node.agent(...)"),
+        ("node.agent", "node.agnet", "DSL016", "Unsupported node.* operation"),
+        ("_classify = ", "if True:\n        _classify = ", "DSL016", "Control flow"),
     ],
 )
 def test_single_agent_diagnostics_explain_the_supported_form(
     tmp_path: Path, original: str, replacement: str, code: str, expected: str
 ) -> None:
     path = tmp_path / "feedback.py"
-    path.write_text(EXAMPLE.read_text().replace(original, replacement, 1))
+    source = EXAMPLE.read_text()
+    path.write_text(source.replace(original, replacement, 1))
 
     result = compile_graph(path)
 
@@ -206,6 +209,8 @@ def test_single_agent_diagnostics_explain_the_supported_form(
     (finding,) = result.diagnostics.errors
     assert finding.code == code
     assert expected in (finding.hint or finding.message)
+    assert finding.location is not None
+    assert finding.location.line == source[: source.index(original)].count("\n") + 1
     assert "private_keyword" not in finding.model_dump_json()
     assert "command" not in finding.message
 

@@ -98,7 +98,10 @@ class ParameterDetails(WireRecord):
         StrictStr,
         Field(
             max_length=256,
-            pattern=r"^(?:params(?:\.[A-Za-z_][A-Za-z0-9_]{0,63}|\[[0-9]{1,6}\])*|cursor|limit|follow|timezone)$",
+            pattern=(
+                r"^(?:params(?:\.[A-Za-z_][A-Za-z0-9_]{0,63}|\[[0-9]{1,6}\])*"
+                r"|cursor|limit|follow|timezone|graph|target|status|since|until)$"
+            ),
         ),
     ]
     rule: ParameterRule

@@ -2,7 +2,7 @@ import re
 from datetime import datetime
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, StrictInt, StrictStr, model_validator
+from pydantic import Field, StrictInt, StrictStr, field_validator, model_validator
 
 from kora.models.launchable_graphs import GraphName, VersionId
 from kora.models.run_events import ULID_PATTERN, EventCursor, RunIdentity
@@ -67,6 +67,13 @@ class RunListFilters(BoundaryModel):
     since: UtcFilter | None = None
     until: UtcFilter | None = None
     limit: RunLimit = RUN_LIST_DEFAULT
+
+    @field_validator("since", "until")
+    @classmethod
+    def check_timestamp(cls, value: str | None) -> str | None:
+        if value is not None:
+            datetime.fromisoformat(value)
+        return value
 
     @model_validator(mode="after")
     def check_interval(self) -> Self:
