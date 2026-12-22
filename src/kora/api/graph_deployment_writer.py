@@ -35,6 +35,7 @@ from kora.db.graph_read_admission import GraphVersionReadAdmission
 from kora.db.graph_value_json import GraphValueFailure, GraphValueRejected
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.namespace_reads import read_namespace_secret_policy
+from kora.db.protection import guard_default
 from kora.db.team_authentication import TeamDirectory
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_version_identity import GraphVersionDigests
@@ -170,7 +171,9 @@ async def _publish(
             connection, graph_id, digests.deployment_digest
         )
         if equal is not None:
+            await guard_default(connection, graph_id, reuse=equal.version_id)
             return PublishedGraphVersion(equal.version_id, equal.number, digests, True)
+        await clear_graph_default(connection, graph_id)
     number = await latest_version_number(connection, graph_id) + 1
     version_id = identifiers.new()
     attachment = attach_graph_deployment_references(
@@ -200,8 +203,6 @@ async def _publish(
         graph_publication_admission_statement(dialect),
         binds.admission_values(admission),
     )
-    if not created:
-        await clear_graph_default(connection, graph_id)
     return PublishedGraphVersion(version_id, number, digests, False)
 
 

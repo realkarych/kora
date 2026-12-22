@@ -19,7 +19,7 @@ from kora.db.connection import Database
 from kora.db.first_claim_basis import FirstClaimBasis, read_first_claim_basis
 from kora.db.identifiers import encode
 from kora.db.migrations import current_revision
-from kora.db.run_list_v1 import RUN_LIST_REVISION
+from kora.db.protection_v1 import PROTECTION_REVISION
 from kora.db.tables import first_claim_catalog_tables
 from kora.models.graphs import DeployResponse
 from kora.models.run_events import RunEventPage
@@ -280,7 +280,7 @@ async def ordinary_claim_state(directory: Path, dispatcher_id: str) -> dict[str,
     finally:
         await database.close_sqlite_serving()
 
-    assert revision == RUN_LIST_REVISION
+    assert revision == PROTECTION_REVISION
     [source] = rows["attempt_claim_read_admission"]
     [stored] = rows["attempt_first_claim_basis"]
     assert stored["dispatcher_id"] == dispatcher_id

@@ -13,7 +13,7 @@ from anyio.lowlevel import checkpoint_if_cancelled
 from mcp import MCPError, types
 from mcp.server import Server, ServerRequestContext
 from mcp.server.stdio import stdio_server
-from pydantic import ValidationError
+from pydantic import Field, StrictStr, ValidationError
 
 from kora.client import ApiError, ClientError, KoraClient
 from kora.client.documents import GraphDocumentError, read_graph_deployment
@@ -45,9 +45,18 @@ from kora.mcp.operating import (
     OperatingTools,
 )
 from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_error
+from kora.models.candidates import Revision
+from kora.models.errors import WireRecord
 from kora.models.launchable_graphs import SetDefaultCommand
 from kora.observability import ProcessDiagnostics
 
+
+class StageArguments(WireRecord):
+    path: StrictStr = Field(min_length=1)
+    expected_revision: Revision
+
+
+STAGE_TOOL = "kora_stage_candidate"
 SET_DEFAULT_TOOL = "kora_set_default"
 DEPLOY_TOOL = "kora_deploy"
 DEPLOY_SCHEMA: dict[str, object] = {
@@ -127,6 +136,12 @@ class AuthoringTools:
                     "starts. Supply the current default as expected_graph_version.",
                     input_schema=SetDefaultCommand.model_json_schema(),
                 ),
+                types.Tool(
+                    name=STAGE_TOOL,
+                    description="Stage compiled JSON or YAML from a local path "
+                    "as a trial only. Use the revision from kora_candidates.",
+                    input_schema=StageArguments.model_json_schema(),
+                ),
             ]
         )
 
@@ -155,25 +170,38 @@ class AuthoringTools:
             self.finished(SET_DEFAULT_TOOL, "ok", "none")
             return tool_result(selected.document)
         path: object = arguments.get("path")
-        if params.name != DEPLOY_TOOL or set(arguments) != {"path"}:
+        stage = None
+        if params.name == STAGE_TOOL:
+            try:
+                stage = StageArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error("Invalid path or protection revision.")
+        elif params.name != DEPLOY_TOOL or set(arguments) != {"path"}:
             return usage_error(f"Call {DEPLOY_TOOL} with exactly one path argument.")
         if not isinstance(path, str) or not path:
             return usage_error("The path argument must be a nonempty string.")
         try:
             deployment = await asyncio.to_thread(read_graph_deployment, Path(path))
-            deployed = await self.client.deploy(
-                deployment.namespace, deployment.request
-            )
+            if stage is not None:
+                deployed = await self.client.stage_candidate(
+                    deployment.namespace,
+                    deployment.request,
+                    expected_revision=stage.expected_revision,
+                )
+            else:
+                deployed = await self.client.deploy(
+                    deployment.namespace, deployment.request
+                )
         except GraphDocumentError as error:
-            self.finished(DEPLOY_TOOL, "document_error", error.problem.value)
+            self.finished(params.name, "document_error", error.problem.value)
             return usage_error(f"The graph document is invalid: {error.problem.value}.")
         except ApiError as error:
-            self.finished(DEPLOY_TOOL, "api_error", error.code)
+            self.finished(params.name, "api_error", error.code)
             return tool_result(error.body, is_error=True)
         except ClientError as error:
-            self.finished(DEPLOY_TOOL, "client_error", error.code)
+            self.finished(params.name, "client_error", error.code)
             return tool_result(cast("JsonObject", error.envelope()), is_error=True)
-        self.finished(DEPLOY_TOOL, "ok", "none")
+        self.finished(params.name, "ok", "none")
         return tool_result(deployed.document)
 
     async def compile(self, arguments: dict[str, object]) -> types.CallToolResult:

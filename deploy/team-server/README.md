@@ -2,6 +2,8 @@
 
 This directory packages the decoupled `kora serve-team` control plane and `kora worker` runtime images alongside PostgreSQL 16 and RustFS object storage. The steps below start the control plane. Browser sign-in needs an OIDC override, and the bundled worker cannot execute team runs. See [Verification and limitations](#verification-and-limitations) and the separate [storage integration harness](../team/).
 
+For a synthetic OIDC stand, the installation owner can [protect one graph and stage prompt candidates](../../design/interfaces.md#stage-a-team-release-candidate). Supply `KORA_TEAM_GRAPH_PROTECTION` only to the server through a trusted override. Removing the variable leaves an existing protection in force. Use the documented deactivation command to resume ordinary publication.
+
 ## Image Profile and Pinned Artifacts
 
 Both runtime targets build on `ubuntu:24.04` (glibc 2.39) with `x86_64` CPython 3.11.18 and run as non-root UID/GID `10001:10001` with a read-only root filesystem, dropped Linux capabilities, and `no-new-privileges:true`. This matches the candidate profile checked by [`_linux_serving_barrier.py`](../../src/kora/api/_linux_serving_barrier.py).

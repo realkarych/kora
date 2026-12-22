@@ -26,7 +26,7 @@ from tests.db.test_run_input_storage_migration import SENTINEL, UpgradeObservati
 from tests.support.databases import encoded_sqlite_settings, sqlite_settings
 
 PREDECESSOR = "0020"
-HEAD_REVISION = "run_list_0040"
+HEAD_REVISION = "graph_protection_0041"
 WIDE = 4 * 1024 * 1024
 INDEXES = {SQLITE_RUN_LOCATOR_INDEX, SQLITE_RUN_INPUT_LOCATOR_INDEX}
 RUN_INDEXES = {"ix_run_status_id", "ix_run_namespace_created_at_id"}
@@ -196,7 +196,7 @@ async def test_run_input_locators_exclude_noncanonical_historical_keys(
 
         assert observed_encoding == encoding
         assert report.to_revision == HEAD_REVISION
-        assert report.steps == 20
+        assert report.steps == 21
         assert before == after
         assert len(after[0]) == len(keys) - 1
         assert len(after[1]) == len(keys) - 2
@@ -236,7 +236,7 @@ async def test_run_input_locator_migration_preserves_existing_schema_and_values(
         assert (report.from_revision, report.to_revision, report.steps) == (
             PREDECESSOR,
             HEAD_REVISION,
-            20,
+            21,
         )
         assert (repeat.from_revision, repeat.to_revision, repeat.steps) == (
             HEAD_REVISION,
@@ -322,7 +322,7 @@ async def test_run_input_locator_conflict_rolls_back_first_index_and_revision(
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             PREDECESSOR,
             HEAD_REVISION,
-            20,
+            21,
         )
         assert recovered_indexes == original_indexes | INDEXES | RUN_INDEXES
         assert before == after

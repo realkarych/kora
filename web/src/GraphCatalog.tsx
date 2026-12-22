@@ -1,4 +1,5 @@
 import Icon from './Icon'
+import ReleaseCandidates from './ReleaseCandidates'
 import { useNavigationLock } from './navigationLock'
 import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
 import { flushSync } from 'react-dom'
@@ -336,6 +337,9 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
             <dt>Version</dt><dd>v{view.details.number}</dd>
           </dl>
           {view.access === 'request' && <p><Icon name="info" />Starting a run pins it to the version shown here.</p>}
+          {document.querySelector('meta[name="kora-auth-mode"]')?.getAttribute('content') === 'oidc'
+            && <ReleaseCandidates key={view.details.graph_version_id} namespace={namespace} graph={view.details.graph}
+              version={view.details.graph_version_id} marker={marker} expire={expire} />}
           <details data-disclosure="schema"><summary data-focus="schema">{view.full ? 'Full release with input schema' : 'Published input schema'}</summary>
             <pre role="region" tabIndex={0} aria-label="Published input schema">{view.schema}</pre></details>
         </aside>

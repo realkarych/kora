@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { join } from 'node:path'
 import type { Page, Route } from 'playwright'
+import { candidateChecks } from './candidates.ts'
 import { boundInboxChecks } from './bound-inbox.ts'
 import { runInspectionChecks } from './run-inspection.ts'
 import { journey, runListChecks } from './run-list.ts'
@@ -610,6 +611,7 @@ async function reloadChecks() {
 }
 
 export async function graphLaunchChecks(output: string) {
+  await candidateChecks()
   await rejectionAfterRefresh()
   await checkLocalValidation(output)
   await checkParameterSources()

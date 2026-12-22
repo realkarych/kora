@@ -123,7 +123,7 @@ async def test_claim_source_revision_refuses_downgrade(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("predecessor", "steps"), [("0025", 15), ("0026", 14)])
+@pytest.mark.parametrize(("predecessor", "steps"), [("0025", 16), ("0026", 15)])
 async def test_claim_source_migration_preserves_legacy_without_admission(
     empty_database_settings: DatabaseSettings, predecessor: str, steps: int
 ) -> None:
@@ -167,7 +167,7 @@ async def test_claim_source_migration_preserves_legacy_without_admission(
         async with database.migration_connection() as writer:
             with pytest.raises(
                 RuntimeError,
-                match="^restore a compatible backup to downgrade run lists$",
+                match="^restore a compatible backup to downgrade graph protection$",
             ):
                 await writer.run_sync(downgrade)
         async with database.read_transaction() as reader:
@@ -177,14 +177,14 @@ async def test_claim_source_migration_preserves_legacy_without_admission(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         predecessor,
-        "run_list_0040",
+        "graph_protection_0041",
         steps,
     )
     assert after == before
     assert offset is None
     assert admitted == []
     assert differences == []
-    assert version == "run_list_0040"
+    assert version == "graph_protection_0041"
     if predecessor == "0026":
         assert_attempt_schema_extension(
             schema_before, schema_after, database.dialect, worker_slots=True

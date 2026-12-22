@@ -1,4 +1,4 @@
-from sqlalchemy import bindparam, text
+from sqlalchemy import Connection, Table, bindparam, text
 from sqlalchemy.dialects.postgresql import dialect as postgres_dialect
 from sqlalchemy.dialects.sqlite import dialect as sqlite_dialect
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -8,6 +8,7 @@ from kora.db.artifact_reads_v1 import ARTIFACT_READS_REVISION
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.first_claim_basis import claim_basis_revision, first_claim_basis_available
 from kora.db.graph_default_v1 import GRAPH_DEFAULT_REVISION
+from kora.db.protection_v1 import PROTECTION_REVISION
 from kora.db.run_list_v1 import RUN_LIST_REVISION
 from kora.db.tables import metadata
 from kora.db.team_authorization_v1 import (
@@ -53,17 +54,21 @@ _SQLITE_SHAPE = text("""
     bindparam("definitions", expanding=True, value=tuple(_SQLITE_DDL.items()))
 )
 
-_POSTGRES_COLUMNS = tuple(
-    f"{table.name}.{column.name}:{kind}:{int(column.nullable is True)}"
-    for table in sorted(_TABLES, key=lambda item: item.name)
-    for column in table.columns
-    for kind in (
-        column.type.compile(dialect=postgres_dialect())
-        .split(" COLLATE")[0]
-        .lower()
-        .replace("varchar", "character varying"),
+
+def _columns(tables: tuple[Table, ...]) -> tuple[str, ...]:
+    return tuple(
+        f"{table.name}.{column.name}:{kind}:{int(column.nullable is True)}"
+        for table in sorted(tables, key=lambda item: item.name)
+        for column in table.columns
+        for kind in (
+            column.type.compile(dialect=postgres_dialect())
+            .split(" COLLATE")[0]
+            .lower()
+            .replace("varchar", "character varying"),
+        )
     )
-)
+
+
 _POSTGRES_CONSTRAINTS = (
     "ck_graph_account_revision_revision_domain:CHECK (revision >= 1 AND revision "
     "<= 2147483647)",
@@ -121,7 +126,7 @@ _POSTGRES_SHAPE = text("""
     )
     SELECT
         EXISTS (SELECT 1 FROM revision) AND NOT EXISTS (SELECT 1 FROM owned),
-        (SELECT count(*) = 6 AND bool_and(
+        (SELECT count(*) = :objects AND bool_and(
             relnamespace = expected_schema AND relowner = expected_owner
             AND pg_catalog.pg_table_is_visible(oid) AND relpersistence = 'p'
             AND relkind = CASE WHEN relname = :owner_index THEN 'i' ELSE 'r' END
@@ -158,9 +163,9 @@ _POSTGRES_SHAPE = text("""
             FROM pg_catalog.pg_constraint c JOIN teams t ON t.oid = c.conrelid
             WHERE c.contype <> 'n' ORDER BY c.conname COLLATE "C"
         ) = CAST(:constraints AS text[])
-        AND (SELECT count(*) = 8 AND count(*) FILTER (
+        AND (SELECT count(*) = :indexes AND count(*) FILTER (
             WHERE i.indexrelid = pg_catalog.to_regclass(:owner_index)
-        ) = 1 AND bool_and(
+        ) = :special AND bool_and(
             i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate
             AND i.indpred IS NULL AND i.indexprs IS NULL
             AND CASE WHEN i.indexrelid = pg_catalog.to_regclass(:owner_index)
@@ -173,7 +178,10 @@ _POSTGRES_SHAPE = text("""
     """).bindparams(
     bindparam("names", expanding=True, value=(*_NAMES, TEAM_OWNER_INDEX)),
     owner_index=TEAM_OWNER_INDEX,
-    columns=_POSTGRES_COLUMNS,
+    objects=6,
+    indexes=8,
+    special=1,
+    columns=_columns(_TABLES),
     constraints=_POSTGRES_CONSTRAINTS,
 )
 
@@ -195,6 +203,7 @@ async def team_authorization_available(connection: AsyncConnection) -> bool:
         WEBHOOK_BINDING_REVISION,
         ARTIFACT_READS_REVISION,
         RUN_LIST_REVISION,
+        PROTECTION_REVISION,
     )
     if not current:
         await first_claim_basis_available(connection)
@@ -205,3 +214,57 @@ async def team_authorization_available(connection: AsyncConnection) -> bool:
     ):
         raise ClaimSourcesRejected()
     return current
+
+
+_PROTECTED = tuple(
+    metadata.tables[name] for name in ("graph_protection", "release_candidate")
+)
+_PROTECTION_SQLITE = _SQLITE_SHAPE.bindparams(
+    bindparam(
+        "definitions",
+        expanding=True,
+        value=tuple(
+            (
+                table.name,
+                str(CreateTable(table).compile(dialect=sqlite_dialect())).strip(),
+            )
+            for table in _PROTECTED
+        ),
+    )
+)
+_PROTECTION_POSTGRES = _POSTGRES_SHAPE.bindparams(
+    bindparam("names", expanding=True, value=tuple(table.name for table in _PROTECTED)),
+    owner_index="",
+    objects=2,
+    indexes=5,
+    special=0,
+    columns=_columns(_PROTECTED),
+    constraints=(
+        "ck_graph_protection_positive_revision:CHECK (revision > 0)",
+        "ck_release_candidate_ir_size:CHECK (length(ir::text) >= 1 AND "
+        "length(ir::text) <= 131072)",
+        "ck_release_candidate_positive_number:CHECK (number > 0)",
+        "fk_graph_protection_baseline_id_graph_version:FOREIGN KEY "
+        "(baseline_id) REFERENCES graph_version(id)",
+        "fk_graph_protection_graph_id_graph:FOREIGN KEY (graph_id) "
+        "REFERENCES graph(id)",
+        "fk_graph_protection_namespace_id_namespace:FOREIGN KEY "
+        "(namespace_id) REFERENCES namespace(id)",
+        "fk_release_candidate_author_id_team_identity:FOREIGN KEY "
+        "(author_id) REFERENCES team_identity(id)",
+        "fk_release_candidate_graph_id_graph_protection:FOREIGN KEY "
+        "(graph_id, revision) REFERENCES graph_protection(graph_id, revision)",
+        "pk_graph_protection:PRIMARY KEY (revision)",
+        "pk_release_candidate:PRIMARY KEY (id)",
+        "uq_graph_protection_graph_id_revision:UNIQUE (graph_id, revision)",
+        "uq_release_candidate_graph_id_content_digest:UNIQUE (graph_id, "
+        "content_digest)",
+        "uq_release_candidate_graph_id_number:UNIQUE (graph_id, number)",
+    ),
+)
+
+
+def protection_available(connection: Connection) -> bool:
+    if connection.dialect.name == SQLITE:
+        return connection.execute(_PROTECTION_SQLITE).one() == (2, 2, 0)
+    return connection.execute(_PROTECTION_POSTGRES).one()[1] is True

@@ -69,6 +69,7 @@ from kora.models.artifacts import (
     LineageDirection,
     LineagePage,
 )
+from kora.models.candidates import Candidate, CandidateStatus, StageCandidate
 from kora.models.console import (
     CODE_PATTERN,
     LOGIN_LINK_PATH,
@@ -160,6 +161,7 @@ from kora.protocols.worker_heartbeats import (
 
 OPENAPI_PATH: str = "/api/v1/openapi.json"
 OPENAPI_RESPONSE_BYTES: int = 4 * 1024 * 1024
+CANDIDATES_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/candidates"
 GRAPH_DEFAULT_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/default-version"
 GRAPH_VERSIONS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/versions"
 DEPLOY_RESPONSE_BYTES: int = 2 * 1024 * 1024
@@ -277,6 +279,18 @@ class ScheduleResult:
 @dataclass(frozen=True, slots=True)
 class WebhookResult:
     response: WebhookResponse
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class StagedCandidate:
+    response: Candidate
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateListing:
+    response: CandidateStatus
     document: JsonObject
 
 
@@ -701,6 +715,60 @@ class KoraClient:
             response_limit=DEPLOY_RESPONSE_BYTES,
             body=body,
             success=CREATED_OR_OK,
+        )
+
+    async def stage_candidate(
+        self, namespace: str, request: DeployRequest, *, expected_revision: int
+    ) -> StagedCandidate:
+        if not NAMESPACE.fullmatch(namespace):
+            raise ValueError("invalid namespace")
+        body = StageCandidate.model_validate(
+            request.model_dump(mode="json") | {"expected_revision": expected_revision}
+        ).model_dump(mode="json")
+
+        def decode(value: JsonObject) -> StagedCandidate:
+            response = Candidate.model_validate(value)
+            ir = render_object(body["ir"], TextBudget(MAX_DOCUMENT_BYTES))
+            if (
+                response.graph != request.graph
+                or response.registered_revision > expected_revision
+                or response.ir_digest != sha256(ir.encode("ascii")).hexdigest()
+            ):
+                raise ValueError("The receipt identifies a different candidate.")
+            return StagedCandidate(response, value)
+
+        return await self._request_json(
+            "POST",
+            CANDIDATES_PATH.format(ns=namespace, graph=request.graph),
+            decode,
+            body=body,
+            response_limit=16384,
+        )
+
+    async def candidates(self, namespace: str, graph: str) -> CandidateListing:
+        if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
+            raise ValueError("invalid namespace or graph")
+
+        def decode(value: JsonObject) -> CandidateListing:
+            status = CandidateStatus.model_validate(value)
+            rows = status.candidates
+            if (
+                status.graph != graph
+                or any(
+                    row.graph != graph or row.registered_revision > status.revision
+                    for row in rows
+                )
+                or any(a.number <= b.number for a, b in pairwise(rows))
+                or len({row.candidate_id for row in rows}) != len(rows)
+            ):
+                raise ValueError("The candidate history is inconsistent.")
+            return CandidateListing(status, value)
+
+        return await self._request_json(
+            "GET",
+            CANDIDATES_PATH.format(ns=namespace, graph=graph),
+            decode,
+            response_limit=65536,
         )
 
     async def set_default(self, command: SetDefaultCommand) -> GraphDefault:

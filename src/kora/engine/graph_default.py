@@ -5,6 +5,7 @@ from sqlalchemy import literal, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.graph_defaults import default_number, save_graph_default
+from kora.db.protection import GraphProtected, guard_default
 from kora.db.tables import api_token, graph, graph_version, graph_version_read_admission
 from kora.db.team_authentication import TeamDirectory
 from kora.db.tokens import REVOKED
@@ -119,6 +120,11 @@ class GraphDefaultChange:
         )
         if matches is None:
             return DefaultChangeRefusal.CONFLICT
-        if target != self.expected:
-            await save_graph_default(writer, graph_id, self.number, clock.now())
+        try:
+            if target != self.expected:
+                await save_graph_default(writer, graph_id, self.number, clock.now())
+            else:
+                await guard_default(writer, graph_id)
+        except GraphProtected:
+            return DefaultChangeRefusal.FORBIDDEN
         return None

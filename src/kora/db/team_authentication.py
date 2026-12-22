@@ -105,7 +105,7 @@ class TeamDirectory:
         owner: str,
         namespace_id: str,
         token_id: str | None,
-        access: Literal["review", "cancel"],
+        access: Literal["review", "cancel", "stage", "view", "release"],
         *,
         lock: bool,
     ) -> datetime | None:
@@ -114,6 +114,16 @@ class TeamDirectory:
         source = self.identity.join(self.membership, grant.owner_id == person.id)
         if token_id is not None:
             source = source.join(self.token, token.owner_id == person.id)
+        viewer = grant.viewer.is_(True)
+        editor = grant.editor.is_(True)
+        transcripts = grant.transcripts.is_(True)
+        required = {
+            "cancel": viewer & grant.operator.is_(True),
+            "review": viewer & transcripts & grant.approve.is_(True),
+            "stage": editor,
+            "view": viewer,
+            "release": editor & viewer & transcripts,
+        }
         statement = (
             select(person.id if token_id is None else token.expires_at)
             .select_from(source)
@@ -121,10 +131,7 @@ class TeamDirectory:
                 person.id == owner,
                 person.enabled.is_(True),
                 grant.namespace_id == namespace_id,
-                grant.viewer.is_(True),
-                grant.operator.is_(True)
-                if access == "cancel"
-                else grant.transcripts.is_(True) & grant.approve.is_(True),
+                required[access],
             )
         )
         if token_id is not None:

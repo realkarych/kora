@@ -19,7 +19,11 @@ from kora.api.errors import (
     request_rejection,
 )
 from kora.api.exchange import current_exchange
-from kora.api.graph_deployment import DeploymentFindings, DeploymentRefusal
+from kora.api.graph_deployment import (
+    DeploymentFindings,
+    DeploymentRefusal,
+    PreparedDeployment,
+)
 from kora.api.graph_deployment_limits import MAX_REQUEST_BYTES
 from kora.api.graph_deployment_writer import (
     GraphDeploymentTarget,
@@ -35,6 +39,7 @@ from kora.db.namespace_reads import (
     granted_namespace_id,
     read_namespace_secret_policy,
 )
+from kora.db.protection import GraphProtected
 from kora.engine.authorization import NamespaceOperation, authorized_namespace_ids
 from kora.engine.graph_command_manifests import GraphDeploymentSelectors
 from kora.ir.agent_secrets import NamespaceSecretPolicy
@@ -195,29 +200,14 @@ REFUSALS: dict[DeploymentRefusal, RequestRejection] = {
 }
 
 
-async def _deploy(
+async def prepare_submission(
     services: GraphServices,
-    clock: Clock,
-    request: Request,
-    principal: Principal,
-    names: tuple[str, str],
-    team: bool,
-) -> ApiErrorEnvelope | Response:
+    namespace_id: str,
+    namespace_name: str,
+    graph: str,
+    body: DeployRequest,
+) -> PreparedDeployment | ApiErrorEnvelope:
     request_id = current_exchange().request_id
-    namespace_name, graph = names
-    namespace_id = await authorized_namespace(
-        services.database, principal, namespace_name, NamespaceOperation.PUBLISH
-    )
-    if namespace_id is None:
-        return definitive_error(ApiErrorCode.FORBIDDEN, request_id=request_id)
-    if services.preparer.write_busy():
-        return dependency_unavailable(
-            DependencyRetryContext.PROVEN_PRE_EFFECT, request_id=request_id
-        )
-    try:
-        body = await read_json_body(request, DeployRequest, MAX_REQUEST_BYTES)
-    except BodyRejected as rejected:
-        return request_rejection(rejected.reason, request_id=request_id)
     selectors = GraphDeploymentSelectors(
         authorized_namespace_name=namespace_name,
         route_graph=graph,
@@ -242,6 +232,37 @@ async def _deploy(
         )
     if isinstance(outcome, DeploymentRefusal):
         return request_rejection(REFUSALS[outcome], request_id=request_id)
+    return outcome
+
+
+async def _deploy(
+    services: GraphServices,
+    clock: Clock,
+    request: Request,
+    principal: Principal,
+    names: tuple[str, str],
+    team: bool,
+) -> ApiErrorEnvelope | Response:
+    request_id = current_exchange().request_id
+    namespace_name, graph = names
+    namespace_id = await authorized_namespace(
+        services.database, principal, namespace_name, NamespaceOperation.PUBLISH
+    )
+    if namespace_id is None:
+        return definitive_error(ApiErrorCode.FORBIDDEN, request_id=request_id)
+    if services.preparer.write_busy():
+        return dependency_unavailable(
+            DependencyRetryContext.PROVEN_PRE_EFFECT, request_id=request_id
+        )
+    try:
+        body = await read_json_body(request, DeployRequest, MAX_REQUEST_BYTES)
+    except BodyRejected as rejected:
+        return request_rejection(rejected.reason, request_id=request_id)
+    outcome = await prepare_submission(
+        services, namespace_id, namespace_name, graph, body
+    )
+    if isinstance(outcome, ApiErrorEnvelope):
+        return outcome
     try:
         published = await publish_graph_deployment(
             services.database,
@@ -250,7 +271,7 @@ async def _deploy(
             identifiers=services.identifiers,
             at=clock.now(),
         )
-    except PublicationRefused:
+    except (PublicationRefused, GraphProtected):
         return definitive_error(ApiErrorCode.FORBIDDEN, request_id=request_id)
     except NamespacePolicyChanged:
         return dependency_unavailable(

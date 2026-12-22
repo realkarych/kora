@@ -621,7 +621,7 @@ class ConsoleRoutes:
 
         return read
 
-    async def cancellation_session(
+    async def operation_session(
         self, request: Request
     ) -> tuple[Callable[[], bool], bool] | Response:
         if not self.same_origin(request) or "authorization" in request.headers:

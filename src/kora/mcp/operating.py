@@ -14,6 +14,7 @@ from kora.client.transport import (
     BoundInboxReceiptResult,
     BoundInboxReviewResult,
     CancelledRun,
+    CandidateListing,
     ComparedEvals,
     CurrentSession,
     GraphDetails,
@@ -85,6 +86,7 @@ ACTIONS_TOOL = "kora_actions"
 ARTIFACTS_TOOL = "kora_artifacts"
 ARTIFACT_TOOL = "kora_artifact"
 LINEAGE_TOOL = "kora_lineage"
+CANDIDATES_TOOL = "kora_candidates"
 LAUNCHABLE_TOOL = "kora_launchable_graphs"
 TRIGGER_SCHEMA: dict[str, object] = {
     "type": "object",
@@ -140,6 +142,11 @@ class BoundInboxArguments(WireRecord):
 class BoundAnswerArguments(BoundInboxAnswer):
     namespace: StrictStr
     item: Key
+
+
+class CandidateArguments(WireRecord):
+    namespace: GraphName
+    graph: GraphName
 
 
 class GraphArguments(WireRecord):
@@ -330,6 +337,11 @@ class OperatingTools:
                         "for a published artifact."
                     ),
                     input_schema=LineageArguments.model_json_schema(),
+                ),
+                types.Tool(
+                    name=CANDIDATES_TOOL,
+                    description="Read team protection and trial history.",
+                    input_schema=CandidateArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name=LAUNCHABLE_TOOL,
@@ -547,6 +559,14 @@ class OperatingTools:
                 self.client.respond_bound_inbox(
                     bound_reply.namespace, bound_reply.item, bound_answer
                 ),
+            )
+        if params.name == CANDIDATES_TOOL:
+            try:
+                query = CandidateArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error("Invalid namespace or graph.")
+            return await self.invoke(
+                CANDIDATES_TOOL, self.client.candidates(query.namespace, query.graph)
             )
         if params.name == LAUNCHABLE_TOOL:
             try:
@@ -814,6 +834,7 @@ class OperatingTools:
             | BoundInboxPageResult
             | BoundInboxReviewResult
             | BoundInboxReceiptResult
+            | CandidateListing
             | GraphListing
             | GraphDetails
             | GraphMap
