@@ -19,6 +19,7 @@ from kora.standalone.team_http_worker_loop import (
     read_http_worker_settings,
 )
 from kora.standalone.team_server import (
+    TEAM_GRAPH_PROTECTION_ENV,
     TEAM_NAMESPACE_ENV,
     TEAM_OIDC_AUTH_ENDPOINT_ENV,
     TEAM_OIDC_CLIENT_ID_ENV,
@@ -82,6 +83,7 @@ EXPECTED_SERVER_ENV = frozenset(
 )
 OPTIONAL_SERVER_GROUPS = frozenset(
     {
+        TEAM_GRAPH_PROTECTION_ENV,
         TEAM_OIDC_ISSUER_ENV,
         TEAM_OIDC_CLIENT_ID_ENV,
         TEAM_OIDC_AUTH_ENDPOINT_ENV,
@@ -458,8 +460,11 @@ def test_compose_env_vars_match_readers_and_isolate_worker_secrets(
 
     assert set(server_env) == EXPECTED_SERVER_ENV
     assert set(server_env).isdisjoint(OPTIONAL_SERVER_GROUPS)
+    assert server_settings.protection is None
+    assert TEAM_GRAPH_PROTECTION_ENV not in env_example
     assert set(worker_env) == EXPECTED_WORKER_ENV
     assert set(worker_env).isdisjoint(FORBIDDEN_WORKER_ENV)
+    assert set(worker_env).isdisjoint(OPTIONAL_SERVER_GROUPS)
     for key in worker_env:
         assert not key.startswith(("KORA_DATABASE_", "KORA_TEAM_S3_", "AWS_"))
         assert not key.startswith("POSTGRES_")
@@ -514,6 +519,7 @@ def test_readme_env_vars_and_cli_commands_match_source() -> None:
 
     assert documented_env
     assert documented_env <= known_env
+    assert TEAM_GRAPH_PROTECTION_ENV in documented_env
     assert "KORA_CA_BUNDLE_HOST_PATH" in documented_env
     assert "GET /healthz" in readme
     assert oidc_constants <= documented_env

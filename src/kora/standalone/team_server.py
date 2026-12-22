@@ -135,6 +135,7 @@ TEAM_OIDC_AUTH_ENDPOINT_ENV: Final = "KORA_TEAM_OIDC_AUTH_ENDPOINT"
 TEAM_OIDC_EXCHANGE_ENDPOINT_ENV: Final = "KORA_TEAM_OIDC_TOKEN_ENDPOINT"
 TEAM_OIDC_PUBLIC_KEY_ENV: Final = "KORA_TEAM_OIDC_PUBLIC_KEY_FILE"
 TEAM_REVIEW_REPOSITORIES_ENV: Final = "KORA_TEAM_REVIEW_REPOSITORIES"
+TEAM_GRAPH_PROTECTION_ENV: Final = "KORA_TEAM_GRAPH_PROTECTION"
 
 DEFAULT_NAMESPACE: Final = "default"
 DEFAULT_RUNTIME: Final = "local"
@@ -481,7 +482,7 @@ def read_team_server_settings(
     oidc = _read_oidc_settings(environment)
     worker_binding = _read_worker_binding(environment)
     try:
-        protection = parse_protection(environment.get("KORA_TEAM_GRAPH_PROTECTION"))
+        protection = parse_protection(environment.get(TEAM_GRAPH_PROTECTION_ENV))
     except ValueError:
         raise TeamServerConfigError("invalid_graph_protection") from None
 
