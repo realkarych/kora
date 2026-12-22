@@ -12,6 +12,7 @@ from sqlalchemy.exc import DBAPIError
 
 from kora.api.serving import sqlite_schema_ready_for_serving
 from kora.cli.app import credential_output_available
+from kora.client.personal import binding, state_root
 from kora.db.bootstrap import (
     BootstrapOutcome,
     BootstrapResult,
@@ -35,7 +36,11 @@ from kora.db.first_claim_catalog import SqliteCatalogAcquisition
 from kora.db.migrations import upgrade_database
 from kora.observability import ProcessDiagnostics
 from kora.protocols.time import Clock
-from kora.runner.filesystem import FilesystemError, open_created_directory
+from kora.runner.filesystem import (
+    FilesystemError,
+    open_created_directory,
+    open_local_directory,
+)
 from kora.sqlite.driver import Error as SQLiteError
 from kora.sqlite.driver import NativeRetirement
 
@@ -176,14 +181,34 @@ def prepare_local_state(
 
 
 @contextmanager
-def own_personal_state(
-    parent: Path, clock: Clock, diagnostics: ProcessDiagnostics, output: TextIO | None
-) -> Generator[DatabaseSettings, None, None]:
+def personal_state_lock(
+    parent: Path, managed_binding: str | None
+) -> Generator[None, None, None]:
     if os.getpgrp() != os.getpid():
         raise GroupLeaderRequired
-    with closing(open_created_directory(parent / ".kora-data")) as owner:
+    open_data = (
+        open_created_directory if managed_binding is None else open_local_directory
+    )
+    with closing(open_data(parent / ".kora-data")) as owner:
         try:
             fcntl.flock(owner.descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise StateLocked from error
+        if managed_binding is not None:
+            with state_root(parent) as root:
+                if binding(root, owner.descriptor, 2).hex() != managed_binding:
+                    raise StartupRefused
+        yield
+
+
+@contextmanager
+def own_personal_state(
+    parent: Path,
+    clock: Clock,
+    diagnostics: ProcessDiagnostics,
+    output: TextIO | None,
+    *,
+    managed_binding: str | None = None,
+) -> Generator[DatabaseSettings, None, None]:
+    with personal_state_lock(parent, managed_binding):
         yield prepare_local_state(parent, clock, diagnostics, output)

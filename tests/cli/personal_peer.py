@@ -7,8 +7,10 @@ import socket
 import sys
 import threading
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryFile
 
 import typer
 
@@ -17,10 +19,13 @@ from kora.cli.personal import ServiceProcess, personal_command, spawn_service
 from kora.cli.personal_service import ControlStatus, managed_service
 from kora.client.personal import (
     MANAGED,
+    MANAGED_BINDING,
     PersonalRuntime,
+    binding,
     control_directory,
     personal_security,
     security,
+    state_root,
 )
 
 
@@ -32,9 +37,17 @@ def launch(
 ) -> ServiceProcess:
     assert port == 0
     assert environment["KORA_PERSONAL_CODEX"] == os.path.realpath(sys.executable)
-    interrupt = [str(os.getpid()), sys.argv[2]] if sys.argv[1] == "bootstrap" else []
+    if sys.argv[1] == "fail-ignored":
+        return spawn_service(
+            ["-I", "-c", "raise SystemExit(1)"], environment, output, log
+        )
+    extra: list[str] = []
+    if sys.argv[1] == "bootstrap":
+        extra = [str(os.getpid()), sys.argv[2]]
+    elif sys.argv[1] in {"swap-root", "swap-data", "swap-before-lock"}:
+        extra = [sys.argv[1]]
     return spawn_service(
-        ["-m", "tests.cli.personal_peer", "api", environment[MANAGED], *interrupt],
+        ["-m", "tests.cli.personal_peer", "api", environment[MANAGED], *extra],
         environment,
         output,
         log,
@@ -48,7 +61,11 @@ async def serve(directory: Path, status: ControlStatus) -> None:
     from kora.db.bootstrap import publish
     from kora.db.connection import Database
     from kora.observability import LoggingSettings
-    from kora.standalone._startup import prepare_database, prepare_directory
+    from kora.standalone._startup import (
+        personal_state_lock,
+        prepare_database,
+        prepare_directory,
+    )
     from tests.api.personal_mcp import running_worker
     from tests.api.test_report_scenario import recorded_service
     from tests.cel_eval.isolated import isolated_owner
@@ -61,10 +78,8 @@ async def serve(directory: Path, status: ControlStatus) -> None:
     assert Path.cwd() == directory
     clock = AuthorityClock()
     interrupt = len(sys.argv) == 5
-    settings, exists = prepare_directory(directory)
-    fd = os.open(directory / ".kora-data", os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with personal_state_lock(directory, os.environ[MANAGED_BINDING]):
+        settings, exists = prepare_directory(directory)
         issued = await prepare_database(settings, exists, clock)
         if interrupt:
             parent = int(sys.argv[3])
@@ -76,6 +91,8 @@ async def serve(directory: Path, status: ControlStatus) -> None:
             assert await asyncio.to_thread(status.stopping.wait, 10)
         publish(issued, sys.stdout)
         sys.stdout.flush()
+        if len(sys.argv) == 4:
+            return
         if interrupt:
             drained = asyncio.Event()
             asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, drained.set)
@@ -119,8 +136,6 @@ async def serve(directory: Path, status: ControlStatus) -> None:
                     await stop.wait()
             finally:
                 await database.close_sqlite_serving()
-    finally:
-        os.close(fd)
 
 
 def inspectable(root: Path) -> None:
@@ -129,7 +144,9 @@ def inspectable(root: Path) -> None:
     data = os.open(root / ".kora-data", os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(data, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with socket.socket() as endpoint, managed_service(root) as status:
+        with state_root(root) as directory:
+            expected = binding(directory, data, 2).hex()
+        with socket.socket() as endpoint, managed_service(root, expected) as status:
             endpoint.bind(("127.0.0.1", 0))
             endpoint.listen()
             runtime = PersonalRuntime(
@@ -202,15 +219,62 @@ def interrupt_start(number: int) -> None:
         sys.stdout.flush()
 
 
+def late_descriptor() -> None:
+    with (
+        ThreadPoolExecutor(max_workers=1) as worker,
+        TemporaryFile(buffering=0) as target,
+    ):
+        fd = target.fileno()
+
+        def inherit(name: str, arguments: tuple[object, ...]) -> None:
+            if name == "os.posix_spawn":
+                worker.submit(os.dup2, 1, fd).result(timeout=5)
+
+        sys.addaudithook(inherit)
+        child = spawn_service(
+            [
+                "-I",
+                "-c",
+                "import os, sys; print(os.path.exists('/dev/fd/' + sys.argv[1]))",
+                str(fd),
+            ],
+            {},
+            1,
+            2,
+        )
+        _, status = os.waitpid(child.pid, 0)
+
+        assert os.path.sameopenfile(1, fd)
+        assert os.get_inheritable(fd)
+        assert os.waitstatus_to_exitcode(status) == 0
+        assert child.exited()
+
+
 if __name__ == "__main__":
     with personal_security(personal_access()):
-        if sys.argv[1] in ("inspect", "pressure"):
+        if sys.argv[1] == "late-fd":
+            late_descriptor()
+        elif sys.argv[1] in ("inspect", "pressure"):
             inspectable(Path(sys.argv[2]))
         elif sys.argv[1] == "api":
             root = Path(sys.argv[2])
-            with managed_service(root) as state:
+            data = root / ".kora-data"
+            if sys.argv[3:] == ["swap-root"]:
+                moved = root.rename(root.with_name("original"))
+                root.mkdir(mode=0o700)
+                (moved / data.name).rename(data)
+            elif sys.argv[3:] == ["swap-data"]:
+                data.rename(root / "original")
+                data.mkdir(mode=0o700)
+            with managed_service(root, os.environ[MANAGED_BINDING]) as state:
+                if sys.argv[3:] == ["swap-before-lock"]:
+                    data.rename(root / "original")
+                    data.mkdir(mode=0o700)
                 asyncio.run(serve(root, state))
         else:
+            ignored = sys.argv[1] in {"fail-ignored", "retry-ignored"}
+            if ignored:
+                signal.signal(signal.SIGCHLD, signal.SIG_IGN)
             try:
                 if sys.argv[1] == "interrupt":
                     interrupt_start(int(sys.argv[2]))
@@ -224,3 +288,6 @@ if __name__ == "__main__":
                     )
             except typer.Exit as error:
                 sys.exit(error.exit_code)
+            finally:
+                if ignored:
+                    assert signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN

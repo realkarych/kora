@@ -470,6 +470,7 @@ def serve_personal(
     *,
     console_settings: PersonalConsole | None,
     webhook_secrets: Path | None = None,
+    managed_binding: str | None = None,
 ) -> int:
     service: PersonalService | None = None
     console: InstalledConsole | None = None
@@ -502,7 +503,9 @@ def serve_personal(
                 return _refuse_personal(
                     diagnostics, log, classify_executable_error(error)
                 )
-        with own_personal_state(Path.cwd(), clock, diagnostics, sys.stdout) as settings:
+        with own_personal_state(
+            Path.cwd(), clock, diagnostics, sys.stdout, managed_binding=managed_binding
+        ) as settings:
             return serve_sqlite(
                 settings,
                 port,

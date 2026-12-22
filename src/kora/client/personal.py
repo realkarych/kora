@@ -23,6 +23,7 @@ CREDENTIALS = "credentials"
 DATA = ".kora-data"
 PRIVATE_LIMIT = 4096
 MANAGED = "KORA_PERSONAL_MANAGED"
+MANAGED_BINDING = "KORA_PERSONAL_BINDING"
 
 
 @dataclass(frozen=True, slots=True)

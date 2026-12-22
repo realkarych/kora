@@ -34,9 +34,9 @@ __all__ = ["storage_dir"]
 
 
 async def start_personal(
-    home: Path, interrupt: signal.Signals | None = None
+    home: Path, interrupt: signal.Signals | None = None, *, mode: str = "up"
 ) -> ProcessResult:
-    args = ["up"] if interrupt is None else ["bootstrap", str(int(interrupt))]
+    args = [mode] if interrupt is None else ["bootstrap", str(int(interrupt))]
     return await collect_cli(
         asyncio.create_task(
             asyncio.create_subprocess_exec(
@@ -487,6 +487,8 @@ def test_static_deployment_refuses_author_execution_and_unsafe_documents(
 @pytest.mark.asyncio
 async def test_failed_start_releases_private_state(tmp_path: Path) -> None:
     directory = tmp_path / "state"
+    home = tmp_path / "ignored"
+    credentials = home / ".local/share/kora/personal/credentials"
     args = [
         "up",
         "--state-dir",
@@ -496,6 +498,10 @@ async def test_failed_start_releases_private_state(tmp_path: Path) -> None:
     ]
 
     failure = await kora(args, {})
+    ignored = await start_personal(home, mode="fail-ignored")
+    left_credentials = credentials.exists()
+    retry = await start_personal(home, mode="retry-ignored")
+    stopped = await kora(["down", "--json"], {"HOME": str(home)})
 
     assert failure.code == 78
     assert b"startup failed" in failure.stderr
@@ -503,6 +509,51 @@ async def test_failed_start_releases_private_state(tmp_path: Path) -> None:
     assert not (directory / "runtime.json").exists()
     assert not (directory / "credentials").exists()
     assert stat.S_IMODE((directory / "service.log").stat().st_mode) == 0o600
+    assert ignored.code == 78
+    assert b"startup failed" in ignored.stderr
+    assert ignored.stdout == b""
+    assert not left_credentials
+    assert retry.code == stopped.code == 0
+    assert json.loads(retry.stdout)["started"] is True
+    assert json.loads(stopped.stdout)["stopped"] is True
+    assert len(credentials.read_bytes().splitlines()) == 2
+
+
+@pytest.mark.asyncio
+async def test_personal_start_rejects_swapped_directories_before_bootstrap(
+    tmp_path: Path,
+) -> None:
+    modes = ("swap-root", "swap-data", "swap-before-lock")
+    cases = [(tmp_path / mode, mode) for mode in modes]
+
+    results = [await start_personal(home, mode=mode) for home, mode in cases]
+
+    for (home, mode), result in zip(cases, results, strict=True):
+        root = home / ".local/share/kora/personal"
+        moved = root.with_name("original") if mode == "swap-root" else root / "original"
+        original = moved if mode == "swap-root" else root
+        assert moved.is_dir()
+        assert (original / "service.log").exists()
+        assert result.code == 78
+        assert b"startup failed" in result.stderr
+        assert result.stdout == b""
+        assert not list((root / ".kora-data").iterdir())
+        for directory in (root, original):
+            assert not (directory / "credentials").exists()
+            assert not (directory / "runtime.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_personal_start_closes_descriptors_inherited_during_spawn(
+    tmp_path: Path,
+) -> None:
+    mode = "late-fd"
+
+    result = await start_personal(tmp_path, mode=mode)
+
+    assert result.code == 0
+    assert result.stderr == b""
+    assert result.stdout == b"False\n"
 
 
 @pytest.mark.asyncio

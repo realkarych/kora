@@ -26,9 +26,11 @@ from kora.client.personal import (
     DATA,
     LOG,
     MANAGED,
+    MANAGED_BINDING,
     RUNTIME,
     STATE_VARIABLE,
     PersonalRuntime,
+    binding,
     personal_directory,
     personal_token,
     private_descriptor,
@@ -45,13 +47,21 @@ from kora.ir.json import parse_json_object
 class ServiceProcess:
     pid: int
     returncode: int | None = None
+    reaped: bool = False
 
-    def poll(self) -> int | None:
-        if self.returncode is None:
+    def exited(self) -> bool:
+        if self.reaped:
+            return True
+        try:
             finished, status = os.waitpid(self.pid, os.WNOHANG)
-            if finished:
-                self.returncode = os.waitstatus_to_exitcode(status)
-        return self.returncode
+        except ChildProcessError:
+            self.reaped = True
+            return True
+        if not finished:
+            return False
+        self.returncode = os.waitstatus_to_exitcode(status)
+        self.reaped = True
+        return True
 
     def signal_group(self, number: signal.Signals) -> None:
         try:
@@ -61,10 +71,11 @@ class ServiceProcess:
 
 
 Launch = Callable[[Mapping[str, str], int, int | None, int], ServiceProcess]
-SpawnAction = (
-    tuple[Literal[0], int, str, int, int]
-    | tuple[Literal[1], int]
-    | tuple[Literal[2], int, int]
+SpawnAction = tuple[Literal[0], int, str, int, int] | tuple[Literal[2], int, int]
+SERVICE_LAUNCHER = (
+    "import os, sys\n"
+    "os.closerange(3, max(map(int, os.listdir('/dev/fd'))) + 1)\n"
+    "os.execv(sys.argv[1], sys.argv[1:])"
 )
 START_TIMEOUT = 20.0
 STOP_TIMEOUT = 20.0
@@ -167,12 +178,12 @@ async def _stop(root: int, service: PersonalRuntime) -> None:
 
 async def _reap(child: ServiceProcess, timeout: float) -> None:
     async with asyncio.timeout(timeout):
-        while child.poll() is None:
+        while not child.exited():
             await asyncio.sleep(0.05)
 
 
 async def _terminate(child: ServiceProcess, root: int, *, issuing: bool) -> None:
-    if child.poll() is not None:
+    if child.exited():
         return
     try:
         if issuing:
@@ -189,7 +200,7 @@ async def _terminate(child: ServiceProcess, root: int, *, issuing: bool) -> None
                     "Shutdown pending first credential publication. "
                     "Keep the state directory intact."
                 ) from None
-        if child.poll() is None:
+        if not child.exited():
             try:
                 child.signal_group(signal.SIGKILL)
             except ProcessLookupError:
@@ -214,7 +225,7 @@ async def _bound_port(log: int, child: ServiceProcess) -> int:
                 port: object = record.get("port")
                 if type(port) is int and 1 <= port <= 65535:
                     return port
-        if child.poll() is not None:
+        if child.exited():
             raise PersonalError(
                 "Personal API startup failed. Check the macOS personal installation, "
                 "native Codex version, state directory and port."
@@ -236,14 +247,17 @@ def spawn_service(
         else (os.POSIX_SPAWN_DUP2, output, 1),
         (os.POSIX_SPAWN_DUP2, log, 2),
     ]
-    with os.scandir("/dev/fd") as descriptors:
-        for entry in descriptors:
-            descriptor = int(entry.name)
-            if descriptor > 2 and os.get_inheritable(descriptor):
-                actions.append((os.POSIX_SPAWN_CLOSE, descriptor))
     pid = os.posix_spawn(
         sys.executable,
-        [sys.executable, *arguments],
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            SERVICE_LAUNCHER,
+            sys.executable,
+            *arguments,
+        ],
         environment,
         file_actions=actions,
     )
@@ -276,11 +290,18 @@ async def _start(
     variables[CODEX] = codex_path(environment, codex)
     variables[MANAGED] = str(directory)
     with ExitStack() as files:
+        data = files.enter_context(
+            private_descriptor(DATA, parent=root, directory=True)
+        )
         log = files.enter_context(
             private_descriptor(LOG, parent=root, flags=os.O_CREAT | os.O_RDWR)
         )
         fcntl.flock(log, fcntl.LOCK_EX | fcntl.LOCK_NB)
         os.ftruncate(log, 0)
+        variables[MANAGED_BINDING] = binding(root, data, log).hex()
+        if signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN:
+            signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+            files.callback(signal.signal, signal.SIGCHLD, signal.SIG_IGN)
         try:
             personal_token(root)
         except FileNotFoundError:

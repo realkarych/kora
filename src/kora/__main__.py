@@ -977,11 +977,16 @@ def serve_api(
         except ServingFailure as error:
             return refuse(log, error.reason, EXIT_CONFIGURATION)
         from kora.cli.personal_service import managed_service
-        from kora.client.personal import MANAGED
+        from kora.client.personal import MANAGED, MANAGED_BINDING
 
         clock = SystemClock()
         managed = environment.get(MANAGED)
-        with managed_service(Path(managed)) if managed is not None else nullcontext():
+        expected = environment.get(MANAGED_BINDING, "")
+        with (
+            managed_service(Path(managed), expected)
+            if managed is not None
+            else nullcontext()
+        ):
             return serve_personal(
                 Path(personal),
                 port,
@@ -991,6 +996,7 @@ def serve_api(
                 serving_deployment_preparer(clock),
                 console_settings=console_settings,
                 webhook_secrets=Path(hook_directory) if hook_directory else None,
+                managed_binding=expected if managed is not None else None,
             )
 
     try:

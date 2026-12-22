@@ -134,7 +134,9 @@ def _shutdown_guard(
 
 
 @contextmanager
-def managed_service(directory: Path) -> Generator[ControlStatus, None, None]:
+def managed_service(
+    directory: Path, expected: str
+) -> Generator[ControlStatus, None, None]:
     if os.getsid(0) != os.getpid():
         os.setsid()
     identity = security().identify(os.getpid())
@@ -151,12 +153,14 @@ def managed_service(directory: Path) -> Generator[ControlStatus, None, None]:
             socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener,
             ExitStack() as working_directory,
         ):
+            proof = binding(root, data, 2)
+            if proof.hex() != expected:
+                raise ValueError("Personal state changed during startup")
             previous = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
             working_directory.callback(os.close, previous)
             working_directory.callback(os.fchdir, previous)
             os.fchdir(root)
             fcntl.flock(2, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            proof = binding(root, data, 2)
             listener.bind(str(endpoint))
             listener.listen(8)
             listener.setblocking(False)
