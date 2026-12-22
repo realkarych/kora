@@ -112,6 +112,22 @@ async def test_review_reader_removes_private_config_on_cancellation(
     assert not spec.cwd.exists()
 
 
+def run_head_probe(
+    root: Path, parent: Path, mode: str
+) -> subprocess.CompletedProcess[bytes]:
+    alias = root / "alias"
+    alias.symlink_to(parent, target_is_directory=True)
+    environment = {"TMPDIR": str(alias), "HOME": str(root), "PATH": os.environ["PATH"]}
+    command = (sys.executable, "-m", "tests.plugins.vcs.test_git_review_reader")
+    return subprocess.run(
+        (*command, str(root), mode),
+        cwd=Path(__file__).resolve().parents[3],
+        env=environment,
+        capture_output=True,
+        timeout=30,
+    )
+
+
 @pytest.mark.parametrize("provider", ["team", "shared"])
 def test_head_lookup_uses_a_canonical_isolated_home(
     tmp_path: Path, provider: str
@@ -119,20 +135,24 @@ def test_head_lookup_uses_a_canonical_isolated_home(
     root = tmp_path.resolve()
     parent = root / "parent"
     git(root, "init", "-q", str(parent))
-    alias = root / "alias"
-    alias.symlink_to(parent, target_is_directory=True)
-    environment = {"TMPDIR": str(alias), "HOME": str(root), "PATH": os.environ["PATH"]}
-    command = (sys.executable, "-m", "tests.plugins.vcs.test_git_review_reader")
 
-    result = subprocess.run(
-        (*command, str(root), provider),
-        cwd=Path(__file__).resolve().parents[3],
-        env=environment,
-        capture_output=True,
-        timeout=30,
-    )
+    result = run_head_probe(root, parent, provider)
 
     assert result.returncode == 0, result.stderr
+
+
+def test_review_reader_rejects_ambiguous_discovery_ceiling_at_startup(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path.resolve()
+    parent = root / f"invalid{os.pathsep}parent"
+    parent.mkdir()
+    git(root, "init", "-q", "--bare", str(root / "orders.git"))
+
+    result = run_head_probe(root, parent, "invalid-home")
+
+    assert result.returncode == 0, result.stderr
+    assert not list(parent.iterdir())
 
 
 async def check_isolation(root: Path, capture: Capture, review: bool) -> None:
@@ -195,9 +215,14 @@ def test_review_reader_refuses_unsafe_paths_and_dangling_links(
 
 
 if __name__ == "__main__":
-    with captured(
-        CONFORMANCE_COMPONENT, LoggingSettings(), "head-probe", utc_now
-    ) as diagnostics:
-        asyncio.run(
-            check_isolation(Path(sys.argv[1]), diagnostics, sys.argv[2] == "team")
-        )
+    root = Path(sys.argv[1])
+    if sys.argv[2] == "invalid-home":
+        paths = {REPO: str(root / "orders.git")}
+        with pytest.raises(KoraProtocolError) as failure:
+            GitHeadReader.for_repositories(paths, os.get_exec_path())
+        assert failure.value.code == "vcs_config_invalid"
+    else:
+        with captured(
+            CONFORMANCE_COMPONENT, LoggingSettings(), "head-probe", utc_now
+        ) as diagnostics:
+            asyncio.run(check_isolation(root, diagnostics, sys.argv[2] == "team"))

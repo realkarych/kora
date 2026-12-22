@@ -96,6 +96,13 @@ CONFIG_SCHEMA: Final[JsonObject] = parse_json_object(
 )
 
 
+def _head_home(temporary: str) -> Path:
+    home = Path(temporary).resolve(strict=True)
+    if os.pathsep in str(home.parent):
+        raise ToolRefused("git_home_invalid")
+    return home
+
+
 class GitHeadReader(LocalRepositories[PinnedRemote], ReadsHeads):
     """Read branch heads from pinned local Git repositories."""
 
@@ -113,7 +120,7 @@ class GitHeadReader(LocalRepositories[PinnedRemote], ReadsHeads):
         remotes: dict[str, PinnedRemote] = {}
         try:
             with tempfile.TemporaryDirectory(prefix="kora-git-") as temporary:
-                home = Path(temporary).resolve(strict=True)
+                home = _head_home(temporary)
                 git = resolve_git_tools(search_path, home).git
                 for repo, path in paths.items():
                     remote = ReviewRepository(path)
@@ -134,9 +141,7 @@ class GitHeadReader(LocalRepositories[PinnedRemote], ReadsHeads):
         name = f"refs/heads/{ref.branch}"
         try:
             with tempfile.TemporaryDirectory(prefix="kora-git-head-") as temporary:
-                home = Path(temporary).resolve(strict=True)
-                if os.pathsep in str(home.parent):
-                    self.refuse(ctx, "vcs_remote_unreachable")
+                home = _head_home(temporary)
                 environment = git_environment(
                     self.git, str(home), trusted_options(str(home / "hooks"), ())
                 )
@@ -163,7 +168,7 @@ class GitHeadReader(LocalRepositories[PinnedRemote], ReadsHeads):
                         stderr_limit=4096,
                     )
                 )
-        except OSError:
+        except (OSError, ToolRefused):
             self.refuse(ctx, "vcs_remote_unreachable")
         self.require_same(remote, ctx)
         if outcome.stdout_overflow:

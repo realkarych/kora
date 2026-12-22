@@ -35,14 +35,21 @@ from tests.engine.test_bound_approval import (
 from tests.plugins.authentication.team import membership
 from tests.plugins.authentication.test_oidc import client, signer
 from tests.plugins.vcs.git_support import REPO, git
+from tests.support.parity import schema_operations, uncovered_operations
 from tests.team_authorization.commit_review import (
     ReviewInstallation,
     review_installation,
 )
 from tests.team_authorization.test_bound_inbox_session import review_state
 from tests.team_authorization.test_git_release import tools
-from tests.team_authorization.test_team_browser import mutation
+from tests.team_authorization.test_team_browser import SCHEMA, mutation
 from tests.team_authorization.test_team_clients import pair
+from tests.team_authorization.test_team_parity import (
+    CLASSIFIED_TEAM_OPERATIONS,
+    EXPECTED_STATIC_PARITY_GAPS,
+    SOURCE_ROOT,
+    TEAM_ADMIN_OPERATIONS,
+)
 
 __all__ = [
     "api_capture",
@@ -52,6 +59,30 @@ __all__ = [
     "signer",
     "storage_dir",
 ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True], ids=["default", "reviews"])
+async def test_stock_team_openapi_and_client_parity(
+    review_installation: ReviewInstallation, enabled: bool
+) -> None:
+    expected = CLASSIFIED_TEAM_OPERATIONS | TEAM_ADMIN_OPERATIONS
+    if enabled:
+        expected |= {
+            ("GET", "/api/v1/namespaces/{}/inbox/bound"),
+            ("GET", "/api/v1/namespaces/{}/inbox/bound/{}"),
+            ("POST", "/api/v1/namespaces/{}/inbox/bound/{}/respond"),
+        }
+    async with review_installation.browser(enabled=enabled) as browser:
+        token = await issue_cli(browser)
+        headers = {"authorization": "Bearer " + token.token}
+
+        response = await browser.get(SCHEMA, headers=headers)
+        paths = child(response.json(), "paths")
+
+    assert response.status_code == 200
+    assert schema_operations(paths) == expected
+    assert uncovered_operations(paths, SOURCE_ROOT) == EXPECTED_STATIC_PARITY_GAPS
 
 
 @pytest.mark.asyncio
