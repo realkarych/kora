@@ -10,14 +10,25 @@ from pydantic import MISSING, ValidationError
 from sqlalchemy import select, update
 
 from kora.api.agent_execution import AgentExecution, AgentExecutionRefused
+from kora.api.console_routes import CSRF, SESSION
 from kora.api.exchange import COMPONENT
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.client import ClientError, KoraClient
-from kora.db.tables import approval_request, artifact_version, run, run_inputs, wait
+from kora.db.tables import (
+    approval_request,
+    artifact_version,
+    experiment,
+    experiment_action,
+    experiment_ticket,
+    run,
+    run_inputs,
+    wait,
+)
 from kora.db.team_authentication import TeamDirectory
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.evaluations import (
     Classification,
+    EvaluationReceipt,
     EvaluationReport,
     EvaluationRules,
     Observation,
@@ -35,6 +46,7 @@ from kora.standalone.team_worker import TeamTurn
 from kora.standalone.worker_cancellation import report_closure
 from tests.api.deployment_cases import preparer
 from tests.api.support import storage_dir
+from tests.api.test_console_sessions import SAME_ORIGIN
 from tests.cli.process import kora
 from tests.client.support import (
     CREDENTIAL,
@@ -58,7 +70,9 @@ from tests.team_authorization.evaluation_stand import (
     open_pilot,
 )
 from tests.team_authorization.test_candidates import BASE, PATH, SOURCE, STAGE, document
+from tests.team_authorization.test_experiments import URL, Draws, approve, designate
 from tests.team_authorization.test_git_release import operate, tools
+from tests.team_authorization.test_team_browser import mutation
 from tests.team_authorization.test_team_worker import TeamCase, case
 
 __all__ = ["api_capture", "case", "client", "preparer", "signer", "storage_dir"]
@@ -517,6 +531,58 @@ def check_report_bindings(report: EvaluationReport) -> None:
             type(evidence).model_validate(raw)
 
 
+async def check_experiment_refusal(
+    pilot: Pilot,
+    directory: TeamDirectory,
+    proposal: EvaluationReceipt,
+    report: EvaluationReport,
+    draws: Draws,
+) -> None:
+    assert "release" in report.actions
+    reviewer = await designate(pilot, directory)
+    body = approve(proposal, report, reviewer)
+    browser = pilot.browser
+    session = pilot.team.console.sessions.start_team(pilot.case.colleague)
+    assert session is not None
+    database = pilot.case.service.database
+    async with database.read_snapshot() as reader:
+        before = set(await reader.scalars(select(run.c.id)))
+
+    refused = await browser.post(URL, headers=pilot.maker, json=body)
+    delivery = await browser.post(
+        URL,
+        headers=pilot.author,
+        json={
+            "action": "deliver",
+            "key": "checked-delivery",
+            "plan_id": proposal.plan_id,
+            "digest": proposal.plan_digest,
+            "ticket": "1" * 32,
+            "source": pilot.suite.cases[0].params.model_dump(),
+        },
+    )
+    browser.cookies.set(SESSION, session[0])
+    browser.cookies.set(CSRF, session[1].csrf)
+    catalog = await browser.get(
+        "/console" + BASE + "/launchable-graphs/support_topic", headers=SAME_ORIGIN
+    )
+    console = await browser.post("/console" + URL, headers=mutation(browser), json=body)
+    browser.cookies.clear()
+    unchanged = await pilot.report(proposal)
+
+    assert refused.status_code == console.status_code == delivery.status_code == 409
+    assert catalog.status_code == 200
+    assert catalog.json()["graph_version_id"] == report.plan.baseline.version
+    assert "X-Kora-Start" in catalog.headers
+    assert "X-Kora-Experiments" not in catalog.headers
+    assert draws.bits == [1]
+    assert unchanged == report
+    async with database.read_snapshot() as reader:
+        assert set(await reader.scalars(select(run.c.id))) == before
+        for table in (experiment, experiment_ticket, experiment_action):
+            assert await reader.scalar(select(1).select_from(table).limit(1)) is None
+
+
 @pytest.mark.asyncio
 async def test_checked_pairs(
     case: TeamCase,
@@ -526,6 +592,7 @@ async def test_checked_pairs(
     tmp_path: Path,
 ) -> None:
     suite = SUITE.model_copy(update={"cases": SUITE.cases[:2]})
+    draws = Draws(1)
     async with open_pilot(
         case,
         directory,
@@ -534,6 +601,7 @@ async def test_checked_pairs(
         tmp_path,
         suite,
         RULES,
+        randomness=draws,
         baseline=GRAPH,
         recorded=recording(case),
     ) as pilot:
@@ -580,6 +648,7 @@ async def test_checked_pairs(
 
         assert report.eligible, report.model_dump_json()
         check_report_bindings(report)
+        await check_experiment_refusal(pilot, directory, proposal, report, draws)
         pair = report.pairs[1]
         assert isinstance(pair.baseline.output, QuotedClassification)
         assert isinstance(pair.candidate.output, QuotedClassification)

@@ -44,6 +44,7 @@ export async function evaluationChecks(output: string) {
     const posts: unknown[] = []
     let quoted = false
     let absent = false
+    let passing = false
     let revoked = false
     let malformed = false
     let expired = false
@@ -86,17 +87,22 @@ export async function evaluationChecks(output: string) {
         if (detail && report.state === 'running') report.report_digest = report.report_digest === digest ? 'f'.repeat(64) : digest
         const rollback = expired && !rolledBack ? { plan_id: plan, plan_digest: digest, can_rollback: true, previous_version: trial.version, previous_number: 2 } : null
         const snapshot = quoted ? {
-          ...report, blockers: absent ? ['unmatched_quote'] : report.blockers, plan: { ...report.plan, rules: { ...report.plan.rules, check: 'support_topic.quote.v1' } },
+          ...report, plan: { ...report.plan, rules: { ...report.plan.rules, check: 'support_topic.quote.v1' } },
+          eligible: passing, actions: passing ? ['release'] : report.actions,
+          blockers: passing ? [] : absent ? ['unmatched_quote'] : report.blockers,
+          scores: passing ? { ...report.scores, candidate: 1, candidate_paired: 1, regressions: 0 } : report.scores,
           pairs: report.pairs.map(pair => ({
-            ...pair,
+            ...pair, change: passing ? 'still_passing' : pair.change,
             baseline: { ...pair.baseline, output: { topic: 'delivery', quote: 'courier' }, evidence: quoteFacts(message, [26, 33]) },
-            candidate: absent
-              ? { ...pair.candidate, output: { topic: 'delivery', quote: 'refunded' }, evidence: quoteFacts(message, []) }
-              : { ...pair.candidate, output: { topic: 'billing', quote: 'paid' }, evidence: quoteFacts(message, [12, 16]) },
+            candidate: passing
+              ? { ...pair.candidate, outcome: 'pass', output: { topic: 'delivery', quote: 'three days late' }, evidence: quoteFacts(message, [37, 52]) }
+              : absent
+                ? { ...pair.candidate, output: { topic: 'delivery', quote: 'refunded' }, evidence: quoteFacts(message, []) }
+                : { ...pair.candidate, output: { topic: 'billing', quote: 'paid' }, evidence: quoteFacts(message, [12, 16]) },
           })),
         } : report
         await route.fulfill({ json: { ...base, can_propose: expired, rollback, can_read: !revoked, items: [item],
-          report: detail ? { ...snapshot, history: posts.length ? [decision] : [] } : null } })
+          report: detail ? { ...snapshot, history: !passing && posts.length ? [decision] : [] } : null } })
       }
     })
 
@@ -185,6 +191,18 @@ export async function evaluationChecks(output: string) {
       await page.getByText(/A candidate quote is absent/u).waitFor()
     }
 
+    absent = false
+    passing = true
+    await page.getByRole('button', { name: 'Refresh evaluations' }).press('Enter')
+    await page.getByRole('button', { name: 'Release candidate', exact: true }).waitFor()
+    if (!await page.locator('.quote-source').first().isVisible()) await selection.press('Enter')
+
+    assert.deepEqual(await page.locator('.quote-source mark').allTextContents(), ['courier', 'three days late'])
+    for (const name of ['Experiments', 'Blind labels', 'Plan experiment']) {
+      assert.equal(await page.getByRole('button', { name, exact: true }).count(), 0)
+    }
+
+    passing = false
     quoted = false
     report.actions = ['stop']
     item.state = report.state = 'running'

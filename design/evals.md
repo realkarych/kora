@@ -98,7 +98,7 @@ A finished, unexpired report is eligible only if every pair has two verified res
 
 ### Optional synthetic experiment
 
-A passing paired plan can authorize [one synthetic series](experiments.md). Once authorized, its frozen role and verified final report govern release of that candidate. A descriptive decision requires explicit acceptance of uncertainty when the result is inconclusive. A safety or integrity failure blocks either path.
+Only a passing `support_topic.exact.v1` pair on the original single-step classifier can authorize [one synthetic series](experiments.md). A passing checked pair retains the manual release and rollback flow without experiment controls or ticket allocation. Once authorized, its frozen role and verified final report govern release of that candidate. A descriptive decision requires explicit acceptance of uncertainty when the result is inconclusive. A safety or integrity failure blocks either path.
 
 ### Planned execution
 
