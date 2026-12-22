@@ -441,6 +441,7 @@ export default function RunTimeline({
   const artifacts = inspectable && document.querySelector('meta[name="kora-artifacts"]')?.getAttribute('content') === 'enabled'
   const canReadInputs = access !== 'denied' && !inputsDenied
   const denyInputs = () => { setInputsDenied(true) }
+  const artifactScope = { ...scope, denyInputs: canReadInputs ? denyInputs : undefined }
   const compare = artifacts && canReadInputs && page?.items.some(event => event.kind === 'node.failed')
   const showCost = (view.kind === 'ready' && !stale) || quiet
   const cost = showCost && !suspended && !origin && <RunCost
@@ -551,7 +552,7 @@ export default function RunTimeline({
         {!source && !origin && page && inspectable && <div className="run-inspections" role="group" aria-label="Run inspection">
           <RunVersion scope={scope} page={page} />
           {canReadInputs && <RunInputs scope={scope} page={page} deny={denyInputs} />}
-          {artifacts && <RunArtifacts {...scope} denyInputs={canReadInputs ? denyInputs : undefined}
+          {artifacts && <RunArtifacts {...artifactScope}
             compareInputs={compare && <RunInputs scope={scope} page={page} compare deny={denyInputs} />} />}
           <ActionStatus {...scope} />
           <RunCancellation {...scope} events={page.items} finished={finished} refresh={reloadLatest} uncertain={setUncertainCancellation} />
@@ -603,7 +604,7 @@ export default function RunTimeline({
           {!suspended && source && selection && <EventInspector key={selection.stepId ?? source.id} source={source} events={page.items}
             stepActions={stepActions(source, selection.attempt)} stepId={selection.stepId} freshness={freshness()} cost={cost}
             artifacts={artifacts && selection.attempt && <RunArtifacts key={selection.attempt}
-              {...scope} attempt={selection.attempt} node={selection.node} />}
+              {...artifactScope} attempt={selection.attempt} node={selection.node} />}
             finished={finished} attempt={selection.attempt} busy={busy} close={close} follow={startFollowing}
             choose={attempt => { select({ ...selection, attempt }) }}>
             {destination}
@@ -617,7 +618,7 @@ export default function RunTimeline({
               returning.current = origin
               void load(origin.cursor, 'traverse')
             }}>
-            {artifacts && <RunArtifacts {...scope} attempt={origin.selection.attempt} node={origin.selection.node} />}
+            {artifacts && <RunArtifacts {...artifactScope} attempt={origin.selection.attempt} node={origin.selection.node} />}
             {destination}
           </AttemptHistory>}
         </div>}

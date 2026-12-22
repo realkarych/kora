@@ -58,7 +58,17 @@ function parse(text: string): unknown {
   }
 }
 
+function numeric(value: unknown): value is number | bigint {
+  return typeof value === 'number' || typeof value === 'bigint'
+}
+
+function compareNumbers(left: number | bigint, right: number | bigint) {
+  if (typeof left !== typeof right && Number(left) === Number(right)) return 0
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
 function sameValue(value: unknown, option: unknown): boolean {
+  if (numeric(value) && numeric(option)) return compareNumbers(value, option) === 0
   if (Array.isArray(option)) {
     return Array.isArray(value) && option.length === value.length && option.every((item: unknown, i) => sameValue(value[i], item))
   }
@@ -71,7 +81,7 @@ function sameValue(value: unknown, option: unknown): boolean {
 
 function matchesType(type: string, value: unknown) {
   if (type === 'integer') return typeof value === 'bigint' || Number.isInteger(value)
-  if (type === 'number') return typeof value === 'bigint' || typeof value === 'number'
+  if (type === 'number') return numeric(value)
   if (type === 'array') return Array.isArray(value)
   if (type === 'object') return isRecord(value)
   if (type === 'null') return value === null
@@ -89,10 +99,10 @@ function fieldError({ types, rules }: Field, value: unknown, text: string) {
     if (typeof rules.minLength === 'number' && length < rules.minLength) return 'Minimum length is ' + String(rules.minLength) + '.'
     if (typeof rules.maxLength === 'number' && length > rules.maxLength) return 'Maximum length is ' + String(rules.maxLength) + '.'
   }
-  if (typeof value === 'number' || typeof value === 'bigint') {
+  if (numeric(value)) {
     const { minimum, maximum } = rules
-    if ((typeof minimum === 'number' || typeof minimum === 'bigint') && value < minimum) return 'Enter at least ' + String(minimum) + '.'
-    if ((typeof maximum === 'number' || typeof maximum === 'bigint') && value > maximum) return 'Enter at most ' + String(maximum) + '.'
+    if (numeric(minimum) && compareNumbers(value, minimum) < 0) return 'Enter at least ' + String(minimum) + '.'
+    if (numeric(maximum) && compareNumbers(value, maximum) > 0) return 'Enter at most ' + String(maximum) + '.'
   }
   if (Array.isArray(rules.enum) && !rules.enum.some((option: unknown) => sameValue(value, option))) {
     return 'Use one of the allowed values in the published schema.'
@@ -192,9 +202,17 @@ export default function GraphParameters({ details, draft, change, submit, locked
         if (errors.size) {
           const remaining = new Map(errors)
           remaining.delete(name)
-          if (remaining.get(null) === duplicate || remaining.get(null) === oversized) remaining.delete(null)
-          if (name === null) {
-            for (const field of inputs) if (!draft.get(field.name)?.trim()) remaining.delete(field.name)
+          if (remaining.get(null) === oversized) remaining.delete(null)
+          if ((name === null && remaining.size) || errors.get(null) === duplicate) {
+            const additional = parse(updated.get(null) ?? '')
+            remaining.delete(null)
+            if (isRecord(additional)) {
+              for (const field of inputs) {
+                if (!Object.hasOwn(additional, field.name)) continue
+                if (!updated.get(field.name)?.trim()) remaining.delete(field.name)
+                else if (errors.get(null) === duplicate) remaining.set(null, duplicate)
+              }
+            }
           }
           setErrors(remaining)
         }

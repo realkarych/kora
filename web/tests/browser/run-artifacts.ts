@@ -264,9 +264,51 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   }
 
   grant.transcripts = true
-  event.kind = 'node.started'
   list = [source]
+  read = route => route.fulfill({ json: { ...detail, preview_redacted: true, preview_source: null } })
+  await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+  await dialog.waitFor({ state: 'detached' })
+  await button(page, 'Show run inputs').waitFor()
+  await page.locator('.inspect-event').press('Enter')
+  await page.locator('.relation').press('Enter')
+  await button(page, 'Run inputs').waitFor()
+
+  await press(page, 'Show attempt artifacts')
+  await output.press('Enter')
+  await dialog.getByText(/Preview redacted/u).waitFor()
+  await escape(page)
+  await dialog.waitFor({ state: 'detached' })
+
+  await checkKeyboardFocus(button(page, 'Show attempt artifacts'))
+  assert.equal(await button(page, 'Run inputs').count(), 0)
+  assert.equal(await page.getByText(/Open an earlier summary/u).count(), 0)
+
+  await escape(page)
+  await button(page, 'Show run artifacts').waitFor()
+
+  assert.equal(await button(page, 'Show run inputs').count(), 0)
+
   read = route => route.fulfill({ json: detail })
+  await press(page, 'Show run artifacts')
+  await output.press('Enter')
+  await preview.waitFor()
+
+  assert.equal(await compare.count(), 0)
+  assert.equal(await dialog.getByRole('button', { name: 'Show run inputs' }).count(), 0)
+  assert.equal(requests.filter(request => request === path + 'inputs').length, 3)
+
+  await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+  await dialog.waitFor({ state: 'detached' })
+  await button(page, 'Show run inputs').waitFor()
+  await page.locator('.inspect-event').press('Enter')
+  await button(page, 'Run inputs').waitFor()
+  await press(page, 'Run artifacts')
+  await output.press('Enter')
+  await preview.waitFor()
+
+  assert(await compare.isVisible())
+
+  event.kind = 'node.started'
 
   await page.reload()
   await press(page, 'Show run artifacts')
@@ -496,7 +538,9 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.deepEqual(diagnostics.events.map(event => event.kind), ['requestfailed'])
 
   list = [{ ...source, id: 'art_' + key(0), attempt_id: 'att_' + key(4) }]
+  read = route => route.fulfill({ json: { ...detail, preview_redacted: true, preview_source: null } })
   next = 'more'
+  await button(page, 'Show run inputs').waitFor()
   await page.locator('.inspect-event').press('Enter')
   await page.locator('.relation').press('Enter')
   await press(page, 'Follow this attempt')
@@ -518,11 +562,19 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
 
   assert(await output.evaluate(element => element === document.activeElement))
   assert.equal(await page.locator('#event-inspector:modal').count(), 0)
+
+  await output.press('Enter')
+  await dialog.getByText(/Preview redacted/u).waitFor()
   await escape(page)
   await page.locator('#event-inspector:modal').waitFor()
+
   assert(await button(page, 'Show attempt artifacts').evaluate(element => element === document.activeElement))
+
   await escape(page)
   await page.setViewportSize({ width: 1280, height: 900 })
+  await button(page, 'Show run artifacts').waitFor()
+
+  assert.equal(await button(page, 'Show run inputs').count(), 0)
 
   await press(page, 'Show external actions')
   const link = dialog.getByRole('link', { name: /draft PR #17/u })

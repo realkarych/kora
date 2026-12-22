@@ -162,6 +162,8 @@ async function checkParameterSources() {
     const properties = {
       cost: { type: ['number'] }, credit: { type: ['number', 'null'] }, budget: { type: 'integer' },
       limit: { type: 'integer', maximum: 'exactLimit' }, choice: { type: 'integer', enum: ['exactChoice'] },
+      decimal: { type: 'number', enum: [9007199254740992] }, exponent: { type: 'number', enum: [9007199254740992] },
+      ceiling: { type: 'integer', maximum: 1e23 },
     }
     const params_schema = { required: ['cost', 'credit'], properties }
     const release = JSON.stringify({ ...graph, params_schema })
@@ -182,6 +184,24 @@ async function checkParameterSources() {
     await page.goto(origin + session)
     await button('default').press('Enter')
     await button('weekly_report Version 7').press('Enter')
+
+    await button('Start run').press('Enter')
+
+    assert.deepEqual(await errors.allTextContents(), ['Enter a number.', 'Enter a number or null.'])
+
+    await extra.fill('{"other":1}')
+
+    assert.deepEqual(await errors.allTextContents(), ['Enter a number.', 'Enter a number or null.'])
+    assert.equal(await field('cost').getAttribute('aria-invalid'), 'true')
+    assert.equal(await field('credit').getAttribute('aria-invalid'), 'true')
+
+    await extra.fill('{"credit":null}')
+
+    assert.deepEqual(await errors.allTextContents(), ['Enter a number.'])
+    assert.equal(await field('cost').getAttribute('aria-invalid'), 'true')
+    assert.equal(await field('credit').getAttribute('aria-invalid'), 'false')
+
+    await extra.fill('')
     await field('credit').fill('"oops"')
 
     await button('Start run').press('Enter')
@@ -214,6 +234,10 @@ async function checkParameterSources() {
     assert.deepEqual(await errors.allTextContents(), ['Supply each parameter only once.'])
     assert.equal(submissions.length, 0)
 
+    await field('cost').fill('1.5')
+
+    assert.equal(await extra.getAttribute('aria-invalid'), 'true')
+
     await field('budget').fill('')
 
     assert.equal(await extra.getAttribute('aria-invalid'), 'false')
@@ -224,14 +248,17 @@ async function checkParameterSources() {
     assert.deepEqual(await errors.allTextContents(), ['Enter at most 9007199254740992.'])
     assert.equal(submissions.length, 0)
 
-    const additional = '{"budget":4,"limit":9007199254740992,"unknown":9007199254740995}'
+    const additional = '{"budget":4,"limit":9007199254740992,"unknown":9007199254740995,"ceiling":100000000000000000000000}'
+    await field('decimal').fill('9007199254740992.0')
+    await field('exponent').fill('9.007199254740992e15')
     await extra.fill(additional)
 
     await button('Start run').press('Enter')
     await page.getByText(/Skipped because/u).waitFor()
 
     assert.equal(submissions.length, 1)
-    assert(submissions[0]?.includes('"cost":1.25,"credit":null,"choice":9007199254740993,' + additional.slice(1)))
+    assert(submissions[0]?.includes('"cost":1.5,"credit":null,"choice":9007199254740993,'
+      + '"decimal":9007199254740992.0,"exponent":9.007199254740992e15,' + additional.slice(1)))
     diagnostics.check()
   })
 }
