@@ -105,7 +105,7 @@ from kora.models.run_cancellation import (
     CancelRunRequest,
 )
 from kora.models.run_cost import COST_BYTES, RunCostTree
-from kora.models.run_events import DEFAULT_LIMIT, PAGE_BYTES, RunEventPage
+from kora.models.run_events import DEFAULT_LIMIT, PAGE_BYTES, EventReason, RunEventPage
 from kora.models.run_inputs import INPUTS_BYTES, RunInputs
 from kora.models.run_list import (
     RUN_LIST_BYTES,
@@ -184,6 +184,7 @@ CANCEL_CURSOR = TypeAdapter(CancellationCursor)
 RUN_COST_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cost"
 RUN_INPUTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/inputs"
 RUN_RESULT_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/result"
+FAILURE_REASON = TypeAdapter(EventReason | None)
 BOUND_INBOX_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound"
 BOUND_REVIEW_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound/{item}"
 BOUND_ANSWER_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound/{item}/respond"
@@ -2082,6 +2083,14 @@ class KoraClient:
     ) -> ApiError:
         try:
             error = ApiErrorFields.model_validate(value.get("error"))
+            failure_reason = None
+            if (
+                error.code == ApiErrorCode.CONFLICT
+                and "failure_reason" in error.details
+            ):
+                reason = FAILURE_REASON.validate_python(error.details["failure_reason"])
+                if error.details.get("reason") in ("run_failed", "run_cancelled"):
+                    failure_reason = reason
             expected_status = API_STATUSES.get(error.code)
             if expected_status is not None:
                 if expected_status != status:
@@ -2098,7 +2107,14 @@ class KoraClient:
             if exchange.request_id is not None and original != exchange.request_id
             else None,
         )
-        return ApiError(status, error.code, value, content, correlation)
+        return ApiError(
+            status,
+            error.code,
+            value,
+            content,
+            correlation,
+            failure_reason=failure_reason,
+        )
 
     def _safe_id(self, value: str) -> str | None:
         if REQUEST_ID.fullmatch(value) and self._token not in value:

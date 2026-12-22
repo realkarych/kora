@@ -4,7 +4,9 @@ import { join } from 'node:path'
 import { appearance, journey, origin, root } from './run-list.ts'
 import { costReport } from './run-cost.ts'
 import { eventGraph, saved } from './run-result.ts'
-import { checkKeyboardFocus } from './page.ts'
+import { checkKeyboardFocus, contextFor, Diagnostics } from './page.ts'
+import { webRoot } from './build.ts'
+import { Ownership, checkCleanup } from './ownership.ts'
 
 const run = saved.run_id
 const url = origin + '/console/runs/default/' + run
@@ -365,7 +367,228 @@ async function checkMapLabelsAndJoins() {
   }, false, true)
 }
 
+function chain(names: string[]) {
+  return {
+    nodes: names.map(id => ({ id, kind: 'agent', body: null })),
+    edges: names.slice(1).map((target, i) => ({ source: names[i], target, kinds: ['input'] })),
+  }
+}
+
+async function checkMobileBack(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const steps = ['normalize', 'group', 'summarize', 'daily_report']
+    const body = chain([...Array.from({ length: 11 }, (_, i) => 'step_' + String(i)), 'social_daily_metrics', ...steps])
+    const items = [row(18, 'run.succeeded'), { ...row(17, 'node.succeeded', 'daily_report', 16), attempt_id: saved.attempt_id }]
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
+    await page.route(version, route => route.fulfill({ json: { ...topology, root: body } }))
+    await page.route(origin + root + 'runs/' + run + '/result', route => route.fulfill({ json: { ...saved, node_path: 'daily_report' } }))
+    await page.route(origin + root + 'launchable-graphs/' + pin.graph, route => route.fulfill({
+      headers: { 'X-Kora-Start': 'request' },
+      json: { graph: pin.graph, number: 2, graph_version_id: pin.graph_version_id, params_schema: {} },
+    }))
+    await page.setViewportSize({ width: 360, height: 800 })
+    await page.goto(url)
+    const report = page.locator('#map-daily_report[aria-pressed="true"]')
+    await report.waitFor()
+
+    assert.equal(await page.locator('.map-steps').evaluate(element => element.scrollTop), 0)
+
+    for (const [mode, selection] of [['Steps', 'suggested'], ['Graph', 'manual'], ['Steps', 'manual']] as const) {
+      if (mode === 'Graph') {
+        await page.locator('#map-social_daily_metrics').press('Enter')
+        for (const view of ['Graph', 'Steps', 'Graph']) await button(view).press('Enter')
+        for (const step of steps) await button(step).press('Enter')
+      } else await button(mode).press('Enter')
+      await button('View run result').press('Enter')
+      await button('New run on default').press('Enter')
+      await button('Start run').waitFor()
+
+      await page.goBack()
+      await report.waitFor()
+      await page.waitForFunction(() => {
+        const card = document.getElementById('map-daily_report')?.getBoundingClientRect()
+        const plot = document.querySelector('.map-steps, .map-plot')?.getBoundingClientRect()
+        return card && plot && card.top >= Math.max(0, plot.top) && card.bottom <= Math.min(innerHeight, plot.bottom)
+          && card.left >= plot.left && card.right <= plot.right
+      })
+
+      assert.equal(await button(mode).getAttribute('aria-pressed'), 'true')
+      assert.equal(await page.locator('#step-title').innerText(), 'daily_report')
+      await page.screenshot({ path: join(output, 'back-' + mode + '-' + selection + '.png') })
+    }
+
+    await button('Graph').press('Enter')
+    const reloaded = page.waitForResponse(version)
+
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await reloaded
+    await page.locator('.map-steps').waitFor()
+
+    assert.equal(await button('Steps').getAttribute('aria-pressed'), 'true')
+    diagnostics.check()
+  }, false, true)
+}
+
+async function checkLargeMap(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const body = chain(Array.from({ length: 24 }, (_, i) => 'step_' + String(i)))
+    const items = [row(5, 'run.failed'), row(4, 'node.failed', 'step_18', 18), row(3, 'node.running', 'step_20', 20)]
+    const zoom = page.locator('.zoom-level')
+    const centered = (id: string) => page.locator('#map-' + id).evaluate(element => {
+      const card = element.getBoundingClientRect()
+      const plot = element.closest('.map-plot')?.getBoundingClientRect()
+      return plot && card.width >= 190 && Math.abs(card.left + card.right - plot.left - plot.right) < 2
+    })
+    await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
+    await page.route(version, route => route.fulfill({ json: { ...topology, root: body } }))
+    await page.setViewportSize({ width: 1440, height: 900 })
+
+    await page.goto(url)
+    await zoom.waitFor()
+
+    assert.equal(await zoom.innerText(), '100%')
+    assert(await centered('step_18'))
+    await page.screenshot({ path: join(output, 'graph-large.png') })
+
+    await page.getByRole('button', { name: 'Fit graph' }).press('Enter')
+
+    assert(parseInt(await zoom.innerText(), 10) < 60)
+    assert(await page.locator('.map-plot').evaluate(plot => {
+      const bounds = plot.getBoundingClientRect()
+      return Array.from(plot.querySelectorAll('.map-node')).every(node => {
+        const card = node.getBoundingClientRect()
+        return card.left >= bounds.left && card.right <= bounds.right
+      })
+    }))
+
+    await page.setViewportSize({ width: 360, height: 800 })
+    await page.reload()
+    await page.locator('#map-step_0').press('Enter')
+
+    await page.getByRole('button', { name: 'Graph', exact: true }).press('Enter')
+    await zoom.waitFor()
+
+    assert(await centered('step_18'))
+    assert.equal(await page.locator('#step-title').innerText(), 'step_0')
+    diagnostics.check()
+  }, false, true)
+}
+
+async function checkBindings(output: string) {
+  const owner = new Ownership()
+  const diagnostics = new Diagnostics()
+  try {
+    const site = await owner.startServer('development', webRoot)
+    const context = await contextFor(await owner.startBrowser(), site, diagnostics)
+    const page = await context.newPage()
+    const relations = page.locator('.step-overview .map-relation')
+    const labels = page.locator('.edge-label')
+    const fixture = site + '/tests/browser/graph-bindings.html'
+    const checkSpacing = async (count: number) => {
+      assert.equal(await labels.count(), count)
+      assert(await labels.evaluateAll(elements => {
+        const boxes = elements.map(element => element.getBoundingClientRect())
+        return boxes.every((a, index) => a.width > 0 && a.height > 0 && boxes.slice(index + 1).every(b =>
+          a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top))
+      }))
+    }
+    await page.goto(fixture)
+
+    await page.locator('#map-compare').press('Enter')
+    await page.getByRole('heading', { name: 'Depends on' }).waitFor()
+
+    assert.deepEqual(await relations.allTextContents(), ['left: symptom', 'right: cause'])
+    assert.deepEqual(await labels.allTextContents(), ['left', 'right', 'right', 'left'])
+    await checkSpacing(4)
+    assert(await labels.evaluateAll(elements => {
+      const boxes = elements.map(element => element.getBoundingClientRect())
+      const [left, right, secondRight, secondLeft] = boxes
+      return left && right && secondLeft && secondRight && right.bottom < left.top
+        && left.bottom < secondRight.top && secondRight.bottom < secondLeft.top
+    }))
+    await page.screenshot({ path: join(output, 'graph-bindings.png') })
+
+    await page.locator('.zoom-level').press('Enter')
+
+    assert.equal(await page.locator('.zoom-level').innerText(), '100%')
+    await checkSpacing(4)
+
+    await page.locator('#map-contrast').press('Enter')
+
+    assert.deepEqual(await relations.allTextContents(), ['right: cause', 'left: symptom'])
+
+    await page.locator('#map-compare').press('Enter')
+    await page.setViewportSize({ width: 360, height: 800 })
+    await page.locator('.map-steps').waitFor()
+    await page.emulateMedia({ colorScheme: 'dark' })
+
+    assert.deepEqual(await relations.allTextContents(), ['left: symptom', 'right: cause'])
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await page.screenshot({ path: join(output, 'graph-bindings-mobile.png') })
+
+    await relations.first().press('Enter')
+
+    assert.equal(await page.locator('#step-title').innerText(), 'symptom')
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+    for (const [name, count] of [['three', 6], ['four', 8], ['retry', 8], ['sharedJoins', 8]] as const) {
+      await page.goto(fixture + '?' + name)
+      await page.locator('#map-one').waitFor()
+      await page.evaluate(async () => { await document.fonts.ready })
+
+      await page.locator('.zoom-level').press('Enter')
+
+      assert.equal(await page.locator('.zoom-level').innerText(), '100%')
+      await checkSpacing(count)
+      if (name === 'three') {
+        assert(await labels.evaluateAll(elements => {
+          const paths = document.querySelectorAll<SVGPathElement>('.edges path')
+          return elements.every((label, index) => {
+            const path = paths[index]
+            if (!path || !(label instanceof HTMLElement)) return false
+            const midpoint = path.getPointAtLength(path.getTotalLength() / 2)
+            return Math.abs(label.offsetLeft - midpoint.x) < 1 && Math.abs(label.offsetTop - midpoint.y) < 1
+          })
+        }))
+      }
+
+      await page.getByRole('button', { name: 'Fit graph' }).press('Enter')
+
+      assert.notEqual(await page.locator('.zoom-level').innerText(), '100%')
+      await checkSpacing(count)
+      await page.screenshot({ path: join(output, 'graph-bindings-' + name + '.png') })
+    }
+
+    await page.goto(fixture + '?shared')
+    await page.locator('#map-compare').waitFor()
+
+    await page.locator('.zoom-level').press('Enter')
+    await page.locator('#map-compare').press('Enter')
+
+    assert.deepEqual(await relations.allTextContents(), ['left: report', 'right: report'])
+    assert.deepEqual(await labels.allTextContents(), ['left', 'right'])
+    assert.equal(await page.locator('#map-compare .port.input').count(), 2)
+    assert.equal(await page.locator('.edges path').count(), 2)
+    await checkSpacing(2)
+    await page.screenshot({ path: join(output, 'graph-bindings-shared.png') })
+
+    await relations.last().press('Enter')
+    await page.getByRole('button', { name: 'Fit graph' }).press('Enter')
+
+    assert.deepEqual(await relations.allTextContents(), ['left: compare', 'right: compare'])
+    await checkSpacing(2)
+    diagnostics.check()
+    await context.close()
+  } finally {
+    checkCleanup(await owner.close())
+  }
+}
+
 export async function runTopologyChecks(output: string) {
+  await checkBindings(output)
+  await checkMobileBack(output)
+  await checkLargeMap(output)
   await checkMapViewport(output)
   await checkUnchangedPlot()
   await checkMapNavigation(output)
@@ -836,7 +1059,18 @@ export async function runTopologyChecks(output: string) {
     await page.route(version, route => route.fulfill({ json: { ...topology, root: { nodes, edges } } }))
 
     await page.goto(url)
+    await button('Actual size, current zoom 100%').waitFor()
+
+    assert(await page.locator('#map-step_0').evaluate(element => {
+      const plot = element.closest('.map-plot')?.getBoundingClientRect()
+      const card = element.getBoundingClientRect()
+      return plot && card.left >= plot.left && card.right <= plot.right
+    }))
+
+    await button('Fit graph').press('Enter')
+
     await fits()
+
     await button('Find step').press('Enter')
 
     assert.equal(await page.getByRole('dialog').getByRole('listitem').count(), 50)
@@ -854,7 +1088,9 @@ export async function runTopologyChecks(output: string) {
       const rect = element.getBoundingClientRect()
       return outer && rect.width >= 150 && rect.left >= outer.left && rect.right <= outer.right
     }))
+
     await button('Fit graph').click()
+
     await fits()
     diagnostics.check()
   }, false, true)

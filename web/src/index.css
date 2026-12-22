@@ -679,6 +679,7 @@ input::placeholder, textarea::placeholder { color: var(--soft); opacity: 1; }
 .graph-parameters .parameter :is([role="alert"], .parameter-error) { margin: 6px 0 0; color: var(--danger); }
 .graph-parameters h3 { margin: 0 0 4px; font-size: 16px; line-height: 24px; }
 .graph-parameters > p, .parameter > p { color: var(--muted); max-width: 72ch; white-space: pre-line; }
+.parameter > .parameter-error { white-space: pre-wrap; }
 .parameter { margin: 24px 0 0; }
 .parameter label { display: flex; align-items: baseline; gap: 6px 12px; flex-wrap: wrap; font-weight: 700; }
 .parameter label code { font-size: 14px; line-height: 20px; }

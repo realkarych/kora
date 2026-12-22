@@ -15,6 +15,7 @@ from kora.models.launchable_graphs import GRAPH_RESPONSE_BYTES, LaunchableGraph
 def project_body(body: GraphBody, budget: TextBudget) -> TopologyBody:
     nodes: list[TopologyNode] = []
     links: dict[tuple[str, str], set[LinkKind]] = {}
+    bindings: list[tuple[str, str, str]] = []
 
     def link(source: str, target: str, kind: LinkKind) -> None:
         pair = (source, target)
@@ -35,9 +36,13 @@ def project_body(body: GraphBody, budget: TextBudget) -> TopologyBody:
             )
         )
         if node.inputs is not MISSING:
-            for ref in node.inputs.values():
+            for port, ref in node.inputs.items():
                 if ref.from_ is not MISSING and ref.from_ in body.nodes:
+                    if "input" in links.get((ref.from_, name), ()):
+                        budget.reserve(len(ref.from_) + len(name) + 32)
+                    budget.reserve(len(port) + 11)
                     link(ref.from_, name, "input")
+                    bindings.append((ref.from_, name, port))
         if node.depends_on is not MISSING:
             for parent in node.depends_on:
                 link(parent, name, "control")
@@ -53,6 +58,16 @@ def project_body(body: GraphBody, budget: TextBudget) -> TopologyBody:
         edges=tuple(
             TopologyEdge(source=source, target=target, kinds=tuple(sorted(kinds)))
             for (source, target), kinds in sorted(links.items())
+            if "input" not in kinds
+        )
+        + tuple(
+            TopologyEdge(
+                source=source,
+                target=target,
+                kinds=tuple(sorted(links[source, target])),
+                input=port,
+            )
+            for source, target, port in bindings
         ),
     )
 

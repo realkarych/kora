@@ -148,11 +148,18 @@ async def test_two_live_agents_feed_one_verified_report(
                     command = await delivered.get()
                 finally:
                     service.stop()
+            topology = await client.get_graph_topology(
+                "default", deploy.graph, graph_version=version
+            )
             result = (await client.get_run_result("default", run_id)).response
             cost = (await client.get_run_cost("default", run_id)).response
     finally:
         await database.close_sqlite_serving()
 
+    ports = {"cause": "left", "symptom": "right"}
+    assert [(e.source, e.target, e.input) for e in topology.response.root.edges] == [
+        (name, "compare", ports[name]) for name in (first, second)
+    ]
     assert delivered.empty()
     assert len(turns) == 2
     assert (other.node_path, command.node_path) == (second, "compare")

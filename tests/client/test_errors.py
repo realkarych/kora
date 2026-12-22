@@ -47,7 +47,10 @@ INVALID_PREFIX: bytes = (
 async def test_client_preserves_api_error_payload_and_additive_fields(
     code: bytes,
 ) -> None:
-    body = ERROR_BODY.replace(b"API002", code)
+    body = ERROR_BODY.replace(b"API002", code).replace(
+        b'"added":true',
+        b'"added":true,"reason":"run_failed","failure_reason":"cel_bound_exceeded"',
+    )
 
     async def handle(reader: Reader, writer: Writer) -> None:
         await read_request(reader)
@@ -105,6 +108,15 @@ async def test_client_keeps_only_safe_server_request_ids(
     ("status", "payload", "headers", "reason"),
     [
         (ERROR_STATUS, b'{"error":{"code":"API002"}}', (), Failure.STATUS_ENVELOPE),
+        (
+            ERROR_STATUS,
+            ERROR_BODY.replace(
+                b'"added":true',
+                b'"reason":"run_failed","failure_reason":{"private":"content"}',
+            ),
+            (),
+            Failure.STATUS_ENVELOPE,
+        ),
         (b"HTTP/1.1 400 Bad Request", ERROR_BODY, (), Failure.STATUS_ENVELOPE),
         (ERROR_STATUS, b"<html>", (), Failure.STATUS_ENVELOPE),
         (

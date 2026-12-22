@@ -69,6 +69,98 @@ async function appearance(page: Page, directory: string, name: string) {
   await page.setViewportSize({ width: 1280, height: 900 })
 }
 
+async function checkActiveArtifacts(page: Page) {
+  const pin = { graph: 'report', graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDN', graph_version_number: 1 }
+  const envelope = { observed_at: at, next_cursor: null }
+  const event = (index: number, kind: string, step: string | null) => ({
+    id: 'event_' + key(index), kind, node_path: step, run_id: run, at,
+    actor: { kind: 'system', component: 'scheduler' }, attempt_id: null,
+    node_instance_id: step ? 'node_' + key(step === 'diagnose' ? 2 : step === 'publish' ? 4 : 3) : null,
+  })
+  const items = [event(1, 'node.running', 'diagnose')]
+  const artifact = { ...source, node_path: 'diagnose' }
+  const row = page.getByRole('button', { name: /weekly_report · StructuredOutput/u })
+  const refresh = button(page, 'Refresh')
+  const requests: string[] = []
+  const poll = async () => {
+    const reading = page.waitForResponse(origin + path + 'events?**')
+    await page.clock.runFor(2500)
+    await reading
+    await page.locator('.refreshing[data-visible="true"]').waitFor({ state: 'hidden' })
+    await page.clock.runFor(250)
+  }
+  await page.route(origin + path + 'events?**', route => route.fulfill({ json: { ...pin, ...envelope, items } }))
+  await page.route(origin + path + 'artifacts?**', route => {
+    requests.push(new URL(route.request().url()).search)
+    return route.fulfill({ json: { ...envelope, items: items.length > 1 ? [artifact] : [] } })
+  })
+  await page.route(origin + base + 'artifacts/' + artifact.id, route => route.fulfill({ json: { ...detail, ...artifact } }))
+  await page.route(origin + base + 'artifacts/' + artifact.id + '/lineage?**', route => route.fulfill({
+    json: { ...envelope, artifact_id: artifact.id, direction: 'upstream', items: [] },
+  }))
+  await page.clock.install({ time: 1000 })
+  await page.clock.pauseAt(5000)
+  await page.goto(url)
+  await page.clock.runFor(10)
+  await press(page, 'Show run artifacts')
+  await page.getByText('No published artifacts on this page.').waitFor()
+  await refresh.focus()
+
+  items.unshift(event(3, 'node.running', 'verify_quote'), event(2, 'node.succeeded', 'diagnose'))
+  await poll()
+  await row.waitFor()
+  await poll()
+
+  assert.deepEqual(requests, ['?limit=100', '?limit=100'])
+  await checkKeyboardFocus(refresh)
+
+  await refresh.press('Enter')
+  await row.press('Enter')
+  await button(page, 'Upstream').waitFor()
+  items.unshift(event(4, 'node.succeeded', 'verify_quote'))
+  await poll()
+
+  assert.equal(requests.length, 3)
+  assert(await button(page, 'Upstream').isVisible())
+
+  await press(page, 'Upstream')
+  await page.getByText(/No related artifacts/u).waitFor()
+  items.unshift(event(5, 'node.failed', 'publish'))
+  await poll()
+
+  assert.equal(requests.length, 3)
+  assert(await page.getByText(/No related artifacts/u).isVisible())
+
+  await escape(page)
+  await page.locator('dialog.inspection').waitFor({ state: 'detached' })
+  await press(page, 'Show run artifacts')
+  await row.waitFor()
+  const visibility = (state: 'hidden' | 'visible') => page.evaluate(state => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: state })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, state)
+  items.unshift(event(6, 'run.failed', null))
+
+  await page.clock.runFor(2250)
+  await page.locator('.history-list').getByText('run.failed', { exact: true }).waitFor()
+  await visibility('hidden')
+  await page.clock.runFor(500)
+
+  assert.equal(requests.length, 4)
+
+  const final = page.waitForResponse(origin + path + 'artifacts?**')
+
+  await visibility('visible')
+  await page.clock.runFor(250)
+  await final
+  await visibility('hidden')
+  await visibility('visible')
+  await page.clock.runFor(5000)
+
+  assert.equal(requests.length, 5)
+  assert(await row.isVisible())
+}
+
 export async function runArtifactChecks(browser: Browser, directory: string) {
   const diagnostics = new Diagnostics()
   const context = await contextFor(browser, origin, diagnostics)
@@ -207,27 +299,50 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await preview.innerText(), '{"message_ids":["M1"]}')
   assert(!requests.includes(path + 'inputs'))
 
+  await page.setViewportSize({ width: 1500, height: 900 })
+
   await compare.press('Enter')
   await inputs.waitFor()
 
+  const compared = page.locator('.input-comparison')
+  const panes = () => compared.locator('pre').evaluateAll(elements => elements.map(element => {
+    const { left, right, top, bottom } = element.getBoundingClientRect()
+    return { left, right, top, bottom }
+  }))
+  const [left, right] = await panes()
+  assert(left && right && left.right < right.left && left.top === right.top && right.bottom <= 900)
+  assert.equal(await compared.getByRole('region', { name: 'JSON preview' }).innerText(), '{"message_ids":["M1"]}')
   assert.match(await inputs.innerText(), /M2/u)
   await checkKeyboardFocus(page.getByRole('heading', { name: 'Run inputs' }))
   assert.equal(requests.at(-1), path + 'inputs')
   assert.equal(page.url(), url)
   await page.screenshot({ path: join(directory, 'compare-run-inputs.png') })
 
-  await press(page, 'Back to artifact')
-  await inputs.waitFor({ state: 'detached' })
+  await page.setViewportSize({ width: 360, height: 800 })
+  await page.emulateMedia({ colorScheme: 'dark' })
 
+  const [above, below] = await panes()
+  assert(above && below && above.bottom < below.top && above.right <= 360 && below.right <= 360)
+  assert(await compared.evaluate(element => element.scrollWidth <= element.clientWidth))
+  await page.screenshot({ path: join(directory, 'compare-run-inputs-mobile.png') })
+
+  await press(page, 'Back to artifact')
+  await compared.waitFor({ state: 'detached' })
+
+  assert.equal(await inputs.count(), 0)
   await checkKeyboardFocus(compare)
   assert.equal(await preview.innerText(), '{"message_ids":["M1"]}')
   assert.equal(page.url(), url)
 
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.emulateMedia({ colorScheme: 'light' })
   await compare.press('Enter')
   await inputs.waitFor()
-  await escape(page)
-  await inputs.waitFor({ state: 'detached' })
 
+  await escape(page)
+  await compared.waitFor({ state: 'detached' })
+
+  assert.equal(await inputs.count(), 0)
   await checkKeyboardFocus(compare)
   assert.equal(requests.filter(request => request === path + 'inputs').length, 2)
 
@@ -772,5 +887,10 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await page.locator('.history-list, dialog').count(), 0)
   assert.deepEqual(diagnostics.events.slice(1 + statuses.length * 2).map(event => event.kind),
     ['requestfailed', 'requestfailed', 'http', 'console'])
+  const priorEvents = diagnostics.events.length
+
+  await checkActiveArtifacts(page)
+
+  assert.deepEqual(diagnostics.events.slice(priorEvents), [])
   await context.close()
 }

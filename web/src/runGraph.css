@@ -120,6 +120,10 @@
 .edge-label {
   position: absolute;
   transform: translate(-50%, -50%);
+  max-width: 68px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   padding: 2px 7px;
   border: 1px solid var(--line);
   border-radius: 5px;
@@ -292,6 +296,7 @@
   text-align: left;
 }
 .step-overview .map-relation { width: 100%; }
+.map-relation > span { overflow-wrap: anywhere; }
 .map-relation .node-kind { width: 24px; height: 24px; border-radius: 6px; }
 .map-relation .node-kind svg { width: 15px; height: 15px; }
 .map-relation > svg { flex: none; color: var(--muted); margin-left: auto; }

@@ -2,7 +2,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, StrictInt, StrictStr, model_validator
 
-from kora.ir.node import ErrorClass, ExecutionFailureReason
+from kora.ir.node import EventReason as EventReason
 from kora.ir.scalars import BranchTarget, NodeId
 from kora.models.errors import WireRecord
 from kora.models.runs import GraphVersionReference
@@ -35,7 +35,6 @@ class TokenEventActor(WireRecord):
     token_id: Identifier
 
 
-EventReason = ErrorClass | ExecutionFailureReason
 EventTargets = Annotated[tuple[BranchTarget, ...], Field(max_length=64)]
 EventNodePath = Annotated[
     StrictStr,

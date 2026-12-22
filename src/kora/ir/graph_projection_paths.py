@@ -12,6 +12,7 @@ from kora.cel.projection import (
     Cutter,
     Key,
     PathSet,
+    ProjectionBoundExceeded,
     ProjectionStep,
     Trie,
     ascii_sorted,
@@ -42,8 +43,11 @@ class ProjectionFailure(Enum):
 
 
 class ProjectionRejected(Exception):
-    def __init__(self, reason: ProjectionFailure) -> None:
+    def __init__(
+        self, reason: ProjectionFailure, *, bound_exceeded: bool = False
+    ) -> None:
         self.reason: ProjectionFailure = reason
+        self.bound_exceeded = bound_exceeded
         super().__init__(reason.value)
 
 
@@ -242,8 +246,11 @@ def cut_parameter_value(
 ) -> JsonObject:
     try:
         cut = Cutter(admission).cut(value, plan)
-    except BoundError:
-        raise ProjectionRejected(ProjectionFailure.DATA) from None
+    except BoundError as error:
+        raise ProjectionRejected(
+            ProjectionFailure.DATA,
+            bound_exceeded=isinstance(error, ProjectionBoundExceeded),
+        ) from None
     if not isinstance(cut, dict):
         raise ProjectionRejected(ProjectionFailure.ROUTE)
     return cut

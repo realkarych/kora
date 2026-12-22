@@ -122,6 +122,17 @@ DEBUG_KINDS = frozenset(
 )
 
 
+def event_reason(fields: EventDetails) -> EventReason | None:
+    for raw in (fields.reason, fields.error_class, fields.deadline, fields.failure):
+        if not isinstance(raw, str):
+            continue
+        try:
+            return REASON.validate_json(raw)
+        except ValidationError:
+            continue
+    return None
+
+
 def _debug_fields(event: RunEvent, fields: EventDetails | None) -> RunEvent:
     if fields is None:
         return event
@@ -135,15 +146,8 @@ def _debug_fields(event: RunEvent, fields: EventDetails | None) -> RunEvent:
         except ValidationError:
             return event
     else:
-        for raw in (fields.reason, fields.error_class, fields.deadline, fields.failure):
-            if not isinstance(raw, str):
-                continue
-            try:
-                reason = REASON.validate_json(raw)
-            except ValidationError:
-                continue
-            break
-        else:
+        reason = event_reason(fields)
+        if reason is None:
             return event
     return RunEvent(
         id=event.id,

@@ -86,6 +86,7 @@ def launchable_command(
                 for edge in body.edges:
                     lines.append(
                         f"  {edge.source} -> {edge.target}  {', '.join(edge.kinds)}"
+                        + (f" ({edge.input})" if edge.input else "")
                     )
             return "\n".join(lines)
         if isinstance(result, GraphDetails):

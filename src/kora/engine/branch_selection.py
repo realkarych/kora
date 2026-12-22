@@ -4,7 +4,12 @@ from hashlib import sha256
 from sqlalchemy import select, update
 
 from kora.cel_eval.binding import BindingUnavailable
-from kora.cel_eval.errors import ErrorContext, EvaluationError, EvaluatorUnavailable
+from kora.cel_eval.errors import (
+    ErrorContext,
+    ErrorKind,
+    EvaluationError,
+    EvaluatorUnavailable,
+)
 from kora.cel_eval.evaluate import ResultType
 from kora.cel_eval.thread import Evaluator
 from kora.db.tables import artifact_version, node_instance
@@ -31,6 +36,7 @@ from kora.ir.graph_projection_paths import (
     prepare_parameter_cut_paths,
 )
 from kora.ir.json import JsonObject
+from kora.ir.node import ErrorClass, EventReason, ExecutionFailureReason
 from kora.ir.structured_output import (
     StructuredOutputValidationError,
     parse_structured_output_json,
@@ -55,6 +61,11 @@ class BranchInputs:
     params: JsonObject
 
 
+@dataclass(frozen=True, slots=True)
+class BranchFailure:
+    reason: EventReason
+
+
 async def select_branch(
     context: ExpiryContext,
     version: CheckedGraphVersionIdentity,
@@ -62,7 +73,7 @@ async def select_branch(
     inputs: BranchInputs,
     agent_attempt: str,
     owner_id: str,
-) -> str | None:
+) -> str | BranchFailure:
     context.locks.require_connection(context.connection)
     context.require_capacity()
     if (
@@ -121,7 +132,14 @@ async def select_branch(
         limits,
         f"graph.nodes.{route.owner}.config.cases[0].when",
     )
-    selected = None if result is None else route.positive if result else route.negative
+    selection = (
+        result
+        if isinstance(result, BranchFailure)
+        else route.positive
+        if result
+        else route.negative
+    )
+    selected = selection if isinstance(selection, str) else None
     now = normalise_timestamp(context.clock())
     node = node_instance.c
     status = "succeeded" if selected else "failed"
@@ -157,11 +175,16 @@ async def select_branch(
         )
     await context.event(
         f"node.{status}",
-        {"node_path": route.owner, "reason": None if selected else "config_error"},
+        {
+            "node_path": route.owner,
+            "reason": selection.reason.value
+            if isinstance(selection, BranchFailure)
+            else None,
+        },
         now,
         owner_id,
     )
-    return selected
+    return selection
 
 
 async def evaluate_branch(
@@ -177,8 +200,7 @@ async def evaluate_branch(
     field: str,
     *,
     condition: bool = True,
-) -> bool | str | None:
-    selected = None
+) -> bool | str | BranchFailure:
     checked = site.checked
     try:
         summary = parse_structured_output_json(inputs.summary).value
@@ -213,8 +235,12 @@ async def evaluate_branch(
             )
         finally:
             await evaluator.close()
-    except ProjectionRejected:
-        failure = "projection_unavailable"
+    except ProjectionRejected as error:
+        failure = (
+            ErrorKind.BOUND_EXCEEDED
+            if error.bound_exceeded
+            else ErrorKind.PROJECTION_UNAVAILABLE
+        )
     except (
         InventoryAdmissionExhausted,
         StructuredOutputValidationError,
@@ -226,14 +252,17 @@ async def evaluate_branch(
         if (condition and isinstance(result, bool)) or (
             not condition and isinstance(result, str)
         ):
-            selected = result
-            failure = None
-        elif isinstance(result, EvaluationError):
-            failure = result.kind.value
-        else:
-            failure = "wrong_result_type"
-    if failure is not None:
-        diagnostics = current_diagnostics()
-        if diagnostics is not None:
-            diagnostics.logger(COMPONENT).emit(FAILED, field=field, reason=failure)
-    return selected
+            return result
+        failure = (
+            result.kind
+            if isinstance(result, EvaluationError)
+            else ErrorKind.WRONG_RESULT_TYPE
+        )
+    diagnostics = current_diagnostics()
+    if diagnostics is not None:
+        diagnostics.logger(COMPONENT).emit(FAILED, field=field, reason=failure.value)
+    return BranchFailure(
+        ExecutionFailureReason.CEL_BOUND_EXCEEDED
+        if failure is ErrorKind.BOUND_EXCEEDED
+        else ErrorClass.CONFIG_ERROR
+    )

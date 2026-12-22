@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Comparison graph</title>
+  </head>
+  <body>
+    <main class="run-timeline">
+      <div class="run-workspace" data-mapped="true" id="graph"></div>
+    </main>
+    <script type="module">
+      import { createElement } from 'react'
+      import { createRoot } from 'react-dom/client'
+      import RunGraph from '/src/RunGraph.tsx'
+      import '/src/index.css'
+      import '/src/console.css'
+
+      const fixtures = {
+        shared: {
+          sources: ['report'],
+          inputs: [['report', 'compare', 'left'], ['report', 'compare', 'right']],
+        },
+        two: {
+          sources: ['cause', 'symptom'],
+          inputs: [
+            ['symptom', 'compare', 'left'], ['cause', 'compare', 'right'],
+            ['cause', 'contrast', 'right'], ['symptom', 'contrast', 'left'],
+          ],
+        },
+        three: {
+          sources: ['a', 'b', 'c', 'd'],
+          inputs: [
+            ['a', 'one', 'left'], ['b', 'one', 'right'],
+            ['c', 'two', 'left'], ['d', 'two', 'right'],
+            ['d', 'three', 'left'], ['a', 'three', 'right'],
+          ],
+        },
+        four: {
+          sources: ['a', 'b', 'c', 'd', 'e'],
+          inputs: [
+            ['a', 'one', 'left'], ['e', 'one', 'right'],
+            ['a', 'two', 'left'], ['b', 'two', 'right'],
+            ['d', 'three', 'left'], ['b', 'three', 'right'],
+            ['b', 'four', 'left'], ['c', 'four', 'right'],
+          ],
+        },
+        sharedJoins: {
+          sources: ['a', 'b', 'c', 'd', 'e'],
+          inputs: [
+            ['d', 'one', 'left'], ['e', 'one', 'right'],
+            ['b', 'two', 'left'], ['c', 'two', 'right'],
+            ['b', 'three', 'left'], ['b', 'three', 'right'],
+            ['a', 'four', 'left'], ['a', 'four', 'right'],
+          ],
+        },
+        retry: {
+          sources: ['a', 'b', 'c', 'd', 'e'],
+          inputs: [
+            ['d', 'one', 'left'], ['e', 'one', 'right'],
+            ['b', 'two', 'left'], ['c', 'two', 'right'],
+            ['a', 'three', 'left'], ['c', 'three', 'right'],
+            ['a', 'four', 'left'], ['b', 'four', 'right'],
+          ],
+        },
+      }
+      const { sources, inputs } = fixtures[location.search.slice(1) || 'two']
+      const targets = [...new Set(inputs.map(([, target]) => target))]
+      const root = {
+        nodes: [...sources, ...targets].map(id => ({ id, kind: 'agent', body: null })),
+        edges: inputs.map(([source, target, input]) => ({ source, target, kinds: ['input'], input })),
+        layers: new Map([...sources.map(id => [id, 0]), ...targets.map(id => [id, 1])]),
+      }
+      createRoot(document.getElementById('graph')).render(createElement(RunGraph, {
+        definition: { root, subgraphs: new Map() }, events: [], version: 'test',
+      }))
+    </script>
+  </body>
+</html>

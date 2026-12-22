@@ -12,6 +12,7 @@ from kora.api.run_event_route import (
     READ_BUDGET,
     authorized_run,
     bounded_run_read,
+    event_reason,
     refusal,
 )
 from kora.db.connection import (
@@ -19,8 +20,9 @@ from kora.db.connection import (
     DatabaseSnapshotFailure,
     DatabaseSnapshotRejected,
 )
-from kora.db.run_event_reads import read_result_status
+from kora.db.run_event_reads import read_result_status, read_terminal_event
 from kora.engine.authorization import NamespaceOperation, permits
+from kora.ir.node import ErrorClass
 from kora.models.errors import (
     ApiErrorCode,
     ReadProjectionDetails,
@@ -104,6 +106,15 @@ class RunResultRoute:
                 if isinstance(target, Response):
                     return target, 0
                 status = await read_result_status(connection, *target)
+                failure = None
+                if status in ("failed", "cancelled"):
+                    fields = await read_terminal_event(connection, *target, status)
+                    if fields is not None:
+                        failure = (
+                            ErrorClass.CANCELLED
+                            if status == "cancelled"
+                            else event_reason(fields)
+                        )
             scoped.set()
             if request.scope.get("query_string") or (body.done() and not body.result()):
                 return refusal(ApiErrorCode.VALIDATION), 0
@@ -117,6 +128,7 @@ class RunResultRoute:
                     if status == "cancelled"
                     else "run_in_progress",
                     next_action="check_runs_or_events",
+                    failure_reason=failure,
                 )
                 return refusal(ApiErrorCode.CONFLICT, conflict), 0
             principal = current_exchange().principal

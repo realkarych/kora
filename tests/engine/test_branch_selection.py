@@ -9,7 +9,7 @@ from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.tables import artifact_version, attempt, node_instance
 from kora.dsl import CompiledGraph, compile_graph
 from kora.engine.attempt_publication import BranchGate, inputs_current, published_input
-from kora.engine.branch_selection import BranchInputs, select_branch
+from kora.engine.branch_selection import BranchFailure, BranchInputs, select_branch
 from kora.engine.dependency_settlement import DependencySettlementState
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_version_identity import read_graph_version_identity
@@ -20,7 +20,9 @@ from kora.ir.vcs_ref_json import canonical_bytes
 from tests.db.seed import FakeClock, Seeder
 from tests.engine.dependency_settlement_support import DependencyCase
 from tests.engine.graph_output_cases import child
+from tests.engine.join_support import prepared_graph_case
 from tests.engine.promotion_support import PromotionCase, insert_pending
+from tests.engine.subgraph_support import Loop, loop_ir
 from tests.engine.test_graph_execution_contract import LIMITS
 from tests.engine.test_readiness import save_readiness_source
 
@@ -29,16 +31,17 @@ EXAMPLE = Path("examples/match-request/graph.py").resolve()
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("ids", "expected"),
+    ("ids", "expected", "failure"),
     [
-        (["A"], "link"),
-        (["B"], "review"),
-        ([], None),
-        (["A"] * 257, None),
+        (["A"], "link", None),
+        (["B"], "review", None),
+        ([], None, "config_error"),
+        (["A"] * 257, None, "cel_bound_exceeded"),
+        (["A" * 4096], None, "cel_bound_exceeded"),
     ],
 )
 async def test_branch_uses_only_projected_values_and_guards_target_reactivation(
-    database: Database, ids: list[str], expected: str | None
+    database: Database, ids: list[str], expected: str | None, failure: str | None
 ) -> None:
     compiled = compile_graph(EXAMPLE)
     assert isinstance(compiled, CompiledGraph)
@@ -157,7 +160,11 @@ async def test_branch_uses_only_projected_values_and_guards_target_reactivation(
         )
         altered = await inputs_current(writer, run_id, (published,), gate)
 
-    assert selected == expected
+    if failure is not None:
+        assert isinstance(selected, BranchFailure)
+        assert selected.reason == failure
+    else:
+        assert selected == expected
     assert not pending
     assert not altered
     assert active is (expected == "link")
@@ -168,7 +175,7 @@ async def test_branch_uses_only_projected_values_and_guards_target_reactivation(
         assert saved["decide"]["branch_selection"] is None
         assert any(
             row["kind"] == "node.failed"
-            and row["payload"] == {"node_path": "decide", "reason": "config_error"}
+            and row["payload"] == {"node_path": "decide", "reason": failure}
             for row in events
         )
     for path, state in states.items():
@@ -180,4 +187,41 @@ async def test_branch_uses_only_projected_values_and_guards_target_reactivation(
             assert saved[path]["status"] == (
                 "skipped" if expected else "upstream_failed"
             )
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_subgraph_branch_projection_preserves_cel_limit_reason(
+    database: Database,
+) -> None:
+    ir = loop_ir(2, "10m")
+    nodes = child(ir, "graph", "subgraphs", "trial", "nodes")
+    schema = child(nodes, "find", "config", "output_schema")
+    schema["required"] = ["stop", "left", "ids"]
+    child(schema, "properties")["ids"] = {
+        "type": "array",
+        "items": {"type": "string"},
+    }
+    child(nodes, "decide", "config")["cases"] = [
+        {"when": "size(inputs.choice.ids) == 1", "to": ["left"]}
+    ]
+    graph = await prepared_graph_case(database, ir, "loop", 2, subgraph_retries=True)
+    loop = Loop(graph, database, {})
+    assert await loop.step()
+    assert await loop.step()
+    await loop.finish("loop@1.seed")
+    assert await loop.step()
+    ids = b",".join([b'"A"'] * 254)
+    await loop.finish("loop@1.find", b'{"left":true,"stop":true,"ids":[' + ids + b"]}")
+
+    changed = await loop.step()
+    _, rows, events = await graph.promotion.snapshot(database)
+
+    assert changed
+    decision = next(row for row in rows if row["node_path"] == "loop@1.decide")
+    assert decision["status"] == "failed"
+    assert decision["branch_selection"] is None
+    assert [row["payload"] for row in events if row["kind"] == "node.failed"] == [
+        {"node_path": "loop@1.decide", "reason": "cel_bound_exceeded"}
+    ]
     assert database.units_in_flight() == 0

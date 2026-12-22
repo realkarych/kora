@@ -28,6 +28,7 @@ from kora.ir.diagnostics import (
     Text1024,
     closed_fields,
 )
+from kora.ir.node import EventReason
 from kora.ir.parameter_issue import MAX_EXPECTED_LENGTH, ParameterRule
 from kora.protocols.worker_heartbeats import (
     DispatcherEvidenceDetails,
@@ -114,6 +115,9 @@ class ParameterDetails(WireRecord):
 class ResultConflictDetails(WireRecord):
     reason: Literal["run_in_progress", "run_failed", "run_cancelled"]
     next_action: Literal["check_runs_or_events"]
+    failure_reason: EventReason | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class LimitScope(WireRecord):

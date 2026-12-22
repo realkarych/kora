@@ -5,7 +5,9 @@ from typing import NoReturn
 
 import typer
 
+from kora.cel.cost import DATA_BYTES, DATA_VALUES
 from kora.client import ApiError
+from kora.ir.node import EventReason, ExecutionFailureReason
 from kora.observability.policy import truncate
 
 ApiHint = str | Callable[[], str]
@@ -31,6 +33,16 @@ def namespace_option(namespace: str | None) -> str:
     return "" if namespace is None else f" --namespace {safe_text(namespace)}"
 
 
+def failure_message(reason: EventReason) -> str:
+    text = f"  failure_reason: {reason.value}"
+    if reason is ExecutionFailureReason.CEL_BOUND_EXCEEDED:
+        text += (
+            f"\n  CEL limits are {DATA_VALUES} values and {DATA_BYTES} bytes. "
+            "Reduce the data used by the branch condition."
+        )
+    return text
+
+
 def api_message(error: ApiError, hints: Mapping[str, ApiHint] | None) -> str:
     record = error.body.get("error")
     if not isinstance(record, dict):
@@ -45,6 +57,8 @@ def api_message(error: ApiError, hints: Mapping[str, ApiHint] | None) -> str:
             value = details.get(key)
             if isinstance(value, str):
                 lines.append(f"  {key}: {safe_text(value)}")
+        if error.failure_reason is not None:
+            lines.append(failure_message(error.failure_reason))
         reason = details.get("reason")
         if isinstance(reason, str) and hints and f"{error.code}.{reason}" in hints:
             hint_key = f"{error.code}.{reason}"

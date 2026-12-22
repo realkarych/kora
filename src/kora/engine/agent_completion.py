@@ -19,7 +19,7 @@ from kora.db.tables import (
 from kora.db.types import normalise_timestamp
 from kora.engine.approval_cost import ApprovalCostUnavailable
 from kora.engine.approval_cost_totals import ApprovalCostOverflow
-from kora.engine.branch_selection import BranchInputs, select_branch
+from kora.engine.branch_selection import BranchFailure, BranchInputs, select_branch
 from kora.engine.claim_snapshot import PreparedClaimSnapshot, claim_inputs_current
 from kora.engine.completion import decide_attempt_completion
 from kora.engine.completion_models import (
@@ -65,7 +65,7 @@ from kora.engine.run_settlement import (
 from kora.ir import ErrorClass
 from kora.ir.inbox import inbox_step
 from kora.ir.json import JsonObject
-from kora.ir.node import ExecutionFailureReason
+from kora.ir.node import EventReason, ExecutionFailureReason
 from kora.observability.errors import raise_safe
 from kora.protocols.authentication import Principal
 from kora.protocols.evidence import (
@@ -399,7 +399,7 @@ async def _advance_successor(
     attempt_id: str,
     inputs: BranchInputs | None,
     team: bool,
-) -> bool:
+) -> bool | BranchFailure:
     scope = authority.scope
     stored = await acquire_graph_version(
         authority.connection,
@@ -446,7 +446,7 @@ async def _advance_successor(
     ):
         raise AgentCompletionRefused()
     node = node_instance.c
-    selected = dependents[0].path if success else None
+    selected: str | BranchFailure | None = dependents[0].path if success else None
     for target in dependents:
         identity = (
             await authority.connection.execute(
@@ -487,6 +487,8 @@ async def _advance_successor(
             )
         if review is not None and success:
             await open_review(authority, checked, review, identity)
+    if isinstance(selected, BranchFailure):
+        return selected
     if selected is not None:
         await authority.mark(authority.clock())
     return selected is not None
@@ -848,10 +850,9 @@ async def finish_agent(
             personal_codex,
             reason=reason,
         )
-        if (
-            kind == "agent"
-            and graph is not None
-            and await _advance_successor(
+        failure: EventReason | None = reason
+        if kind == "agent" and graph is not None:
+            successor = await _advance_successor(
                 authority,
                 current.node.node_path,
                 *graph,
@@ -860,9 +861,14 @@ async def finish_agent(
                 inputs,
                 not personal_codex,
             )
+            if isinstance(successor, BranchFailure):
+                failure = successor.reason
+            elif successor:
+                return
+        if (
+            await settle_run(authority, reason=failure)
+            is not RunSettlementState.SETTLED
         ):
-            return
-        if await settle_run(authority, reason=reason) is not RunSettlementState.SETTLED:
             raise AgentCompletionRefused()
     except (
         ValueError,

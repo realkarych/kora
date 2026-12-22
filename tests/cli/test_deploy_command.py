@@ -12,10 +12,14 @@ import pytest
 
 from kora.__main__ import main
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.cli.graphs import deploy_with_retry
+from kora.client import ApiError, KoraClient
+from kora.client.documents import graph_deployment
+from kora.client.transport import DeployedGraphVersion
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.models.errors import ApiErrorEnvelope
-from kora.models.graphs import DeployResponse
+from kora.models.graphs import DeployRequest, DeployResponse
 from tests.api.deployment_cases import (
     HARNESS,
     deployment_token,
@@ -155,6 +159,55 @@ async def test_cli_deploy_without_files(
     assert plain_refusal.stderr.startswith(b"kora: API003: ")
     assert b"KORA_TOKEN" not in human.stderr + machine.stderr + refusal.stderr
     assert token.encode() not in human.stderr + machine.stderr + refusal.stderr
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_busy_deployment_releases_the_slot_before_retry_or_cancellation(
+    database: Database,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    cancel: bool,
+) -> None:
+    token = await deployment_token(database)
+    app = application(
+        database, api_capture, deployment_services(database, preparer, HARNESS)
+    )
+    deployment = graph_deployment(skeleton_ir())
+    refused = asyncio.Event()
+    attempts: list[DeployRequest] = []
+    errors: list[tuple[int, str]] = []
+
+    class ConcurrentClient(KoraClient):
+        async def deploy(
+            self, namespace: str, request: DeployRequest
+        ) -> DeployedGraphVersion:
+            attempts.append(request)
+            if len(attempts) == 1:
+                async with preparer.hold():
+                    try:
+                        return await super().deploy(namespace, request)
+                    except ApiError as error:
+                        errors.append((error.status, error.code))
+                        refused.set()
+                        raise
+            return await super().deploy(namespace, request)
+
+    async with ConcurrentClient("http://127.0.0.1", token, asgi_app=app) as client:
+        async with asyncio.TaskGroup() as tasks:
+            pending = tasks.create_task(deploy_with_retry(client, deployment))
+            await asyncio.wait_for(refused.wait(), BOUND)
+            if cancel:
+                pending.cancel()
+
+    assert errors == [(503, "API011")]
+    assert attempts == [deployment.request] * (1 if cancel else 2)
+    assert pending.cancelled() is cancel
+    if not cancel:
+        assert pending.result().response.number == 1
+        assert not pending.result().response.reused
+    assert not preparer.busy
+    assert database.units_in_flight() == 0
 
 
 @asynccontextmanager

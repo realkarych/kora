@@ -11,7 +11,7 @@ from kora.db.identifiers import is_identifier
 from kora.db.tables import artifact_version, attempt, event, node_instance
 from kora.db.types import normalise_timestamp
 from kora.engine.attempt_publication import PublishedInput, published_input
-from kora.engine.branch_selection import BranchInputs, evaluate_branch
+from kora.engine.branch_selection import BranchFailure, BranchInputs, evaluate_branch
 from kora.engine.dependency_rules import FAILURES, FINISHED, DependencyOutcome
 from kora.engine.dependency_settlement import (
     DependencySettlementState,
@@ -346,7 +346,7 @@ async def route(
 
     async def evaluate(
         expression: str, suffix: tuple[str | int, ...], *, condition: bool
-    ) -> bool | str | None:
+    ) -> bool | str | BranchFailure:
         site = next(
             (item for item in plan.sites if item.path == (*path, *suffix)), None
         )
@@ -367,13 +367,18 @@ async def route(
         )
 
     decision = await evaluate(case.when, ("cases", 0, "when"), condition=True)
-    selected = None if decision is None else first if decision else second
+    failure = decision if isinstance(decision, BranchFailure) else None
+    selected = None if failure else first if decision else second
     if selected == "$fail_attempt":
         reason = case.reason if decision else config.else_reason
         suffix = ("cases", 0, "reason") if decision else ("else_reason",)
-        if reason is MISSING or not isinstance(
-            await evaluate(reason, suffix, condition=False), str
-        ):
+        outcome = (
+            BranchFailure(ErrorClass.CONFIG_ERROR)
+            if reason is MISSING
+            else await evaluate(reason, suffix, condition=False)
+        )
+        if isinstance(outcome, BranchFailure):
+            failure = outcome
             selected = None
     now = normalise_timestamp(context.clock())
     state = await observe_run_expiry(context, observed_at=now)
@@ -420,7 +425,7 @@ async def route(
         target.instance_path,
         identity,
         "succeeded" if selected else "failed",
-        None if selected else "config_error",
+        failure.reason.value if failure else None,
         now,
     )
     if selected == "$fail_attempt":

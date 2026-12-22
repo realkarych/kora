@@ -28,6 +28,9 @@ class TopologyEdge(WireRecord):
     source: GraphName
     target: GraphName | Literal["$fail_attempt"]
     kinds: tuple[LinkKind, ...] = Field(min_length=1, max_length=3)
+    input: GraphName | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class TopologyBody(WireRecord):
@@ -56,13 +59,26 @@ class GraphTopology(LaunchableGraph):
                         raise ValueError("Missing subgraph body.")
                     if name is not None:
                         calls.add(name, node.body)
-            links: set[tuple[str, str]] = set()
+            links: dict[tuple[str, str], TopologyEdge] = {}
+            ports: set[tuple[str, str]] = set()
             order = TopologicalSorter[str]()
             for edge in body.edges:
                 source, target = edge.source, edge.target
-                if (source, target) in links or len(set(edge.kinds)) != len(edge.kinds):
+                previous = links.get((source, target))
+                if len(set(edge.kinds)) != len(edge.kinds) or (
+                    previous is not None
+                    and (
+                        previous.input is None
+                        or edge.input is None
+                        or previous.kinds != edge.kinds
+                    )
+                ):
                     raise ValueError("Repeated graph link.")
-                links.add((source, target))
+                links[source, target] = edge
+                if edge.input is not None:
+                    if "input" not in edge.kinds or (target, edge.input) in ports:
+                        raise ValueError("Invalid input binding.")
+                    ports.add((target, edge.input))
                 if source not in nodes or (
                     "branch" in edge.kinds and nodes[source].kind != "branch"
                 ):

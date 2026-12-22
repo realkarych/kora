@@ -88,6 +88,24 @@ function matchesType(type: string, value: unknown) {
   return typeof value === type
 }
 
+function enumError(options: unknown[]) {
+  const fallback = 'Use one of the allowed values in the published schema.'
+  if (!options.length || options.length > 8) return fallback
+  const values: string[] = []
+  for (const option of options) {
+    if (typeof option === 'string') {
+      if (option.length > 120 || /[\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(option)) return fallback
+      values.push(JSON.stringify(option))
+    } else if (option === null || typeof option === 'boolean' || typeof option === 'bigint' || Number.isFinite(option)) {
+      values.push(String(option))
+    } else return fallback
+  }
+  const choices = values.join(values.length === 2 ? ' or ' : ', ')
+  if (choices.length > 120) return fallback
+  if (values.length === 1) return 'Use ' + choices + '.'
+  return (values.length === 2 ? 'Choose ' : 'Choose one of ') + choices + '.'
+}
+
 function fieldError({ types, rules }: Field, value: unknown, text: string) {
   if (types.length && !types.some(type => matchesType(type, value))) {
     const hint = 'Enter ' + types.map(type => typeHints.get(type)).join(' or ') + '.'
@@ -105,7 +123,7 @@ function fieldError({ types, rules }: Field, value: unknown, text: string) {
     if (numeric(maximum) && compareNumbers(value, maximum) > 0) return 'Enter at most ' + String(maximum) + '.'
   }
   if (Array.isArray(rules.enum) && !rules.enum.some((option: unknown) => sameValue(value, option))) {
-    return 'Use one of the allowed values in the published schema.'
+    return enumError(rules.enum)
   }
 }
 

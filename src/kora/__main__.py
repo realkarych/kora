@@ -1724,12 +1724,13 @@ def compose_application(
             ),
         ],
         namespace: str | None = typer.Option(None, "--namespace"),
+        state_dir: StateDir = None,
         as_json: bool = typer.Option(False, "--json", help="Print the API response."),
     ) -> None:
         from kora.cli.graphs import set_default_command
 
         set_default_command(
-            environment,
+            profile(state_dir),
             diagnostics,
             namespace,
             graph,

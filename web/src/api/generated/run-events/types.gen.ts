@@ -182,7 +182,7 @@ export type ErrorClass = 'harness_error' | 'command_failed' | 'timeout' | 'event
 /**
  * ExecutionFailureReason
  */
-export type ExecutionFailureReason = 'worker_shutdown' | 'nonzero_exit' | 'invalid_topic' | 'unknown_message_id' | 'duplicate_message_id' | 'missing_message_id' | 'unknown_candidate_id' | 'duplicate_candidate_id';
+export type ExecutionFailureReason = 'cel_bound_exceeded' | 'worker_shutdown' | 'nonzero_exit' | 'invalid_topic' | 'unknown_message_id' | 'duplicate_message_id' | 'missing_message_id' | 'unknown_candidate_id' | 'duplicate_candidate_id';
 
 /**
  * GraphTopology
@@ -317,6 +317,10 @@ export type ReadProjectionDetails = {
  * ResultConflictDetails
  */
 export type ResultConflictDetails = {
+    /**
+     * Failure Reason
+     */
+    failure_reason?: ErrorClass | ExecutionFailureReason | null;
     /**
      * Next Action
      */
@@ -531,6 +535,10 @@ export type TopologyBody = {
  * TopologyEdge
  */
 export type TopologyEdge = {
+    /**
+     * Input
+     */
+    input?: string | null;
     /**
      * Kinds
      */

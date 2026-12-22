@@ -21,7 +21,7 @@ type PanelProps<T> = {
   triggerId?: string
   identity?: string
   shortcut?: 'Version' | 'Inputs' | 'Artifacts' | 'Actions'
-  compareInputs?: ReactNode
+  compareInputs?: (value: T) => ReactNode
   returnLabel?: string
   hidden?: boolean
   dismissed?: () => void
@@ -29,6 +29,8 @@ type PanelProps<T> = {
   ready?: (value: T) => void
   hideInputs?: boolean
   initial: Task<T>
+  revision?: string
+  refresh?: Task<T>
   explain?: (failure: InspectionFailure) => string | undefined
   retryLabel?: string
   smaller?: (load: Load<T>) => void
@@ -59,7 +61,7 @@ function PanelContent<T>({ value, load, children }: {
 }
 
 export function RunPanel<T>({ identity, shortcut, compareInputs, returnLabel, triggerId, hidden, dismissed: onDismiss, scope, label, title, initial,
-  ready, deniedOnClose, hideInputs, explain, retryLabel, smaller, reset, back, applying, children }: PanelProps<T>) {
+  revision, refresh, ready, deniedOnClose, hideInputs, explain, retryLabel, smaller, reset, back, applying, children }: PanelProps<T>) {
   const [view, show] = useState<Inspection<T> | 'loading' | null>(null)
   const titleId = useId()
   const trigger = useRef<HTMLButtonElement>(null)
@@ -68,6 +70,8 @@ export function RunPanel<T>({ identity, shortcut, compareInputs, returnLabel, tr
   const body = useRef<HTMLDivElement>(null)
   const pending = useRef<AbortController | null>(null)
   const returning = useRef<ReturnPoint | undefined>(undefined)
+  const observed = useRef(revision)
+  const background = useRef(false)
   const visible = view !== null
   const { marker, expire } = scope
 
@@ -79,6 +83,7 @@ export function RunPanel<T>({ identity, shortcut, compareInputs, returnLabel, tr
   useLayoutEffect(() => {
     const panel = dialog.current
     if (!panel?.open || !view) return
+    if (background.current && view !== 'loading' && view.kind === 'ready') return
     const point = view !== 'loading' && view.kind === 'ready' && returning.current
     const target = point && document.getElementById(point.id)
     if (point && target && panel.contains(target) && body.current) {
@@ -90,13 +95,15 @@ export function RunPanel<T>({ identity, shortcut, compareInputs, returnLabel, tr
     }
   }, [view])
 
-  const load: Load<T> = (task, restore) => {
+  function load(task: Task<T>, restore?: ReturnPoint, quiet = false) {
     if (marker !== csrfToken()) { expire(); return }
     pending.current?.abort()
     const controller = new AbortController()
     pending.current = controller
     returning.current = restore
-    show('loading')
+    observed.current = revision
+    background.current = quiet
+    if (!quiet) show('loading')
     void task(controller.signal).then(result => {
       if (controller.signal.aborted) return
       if (marker !== csrfToken() || (result.kind === 'failed' && result.status === 401)) {
@@ -109,6 +116,26 @@ export function RunPanel<T>({ identity, shortcut, compareInputs, returnLabel, tr
       show(result)
     })
   }
+
+  useLayoutEffect(() => {
+    if (!refresh || !revision || (observed.current && revision <= observed.current)
+      || !view || view === 'loading' || view.kind !== 'ready' || pending.current) return
+    let timer: number | undefined
+    const schedule = () => {
+      window.clearTimeout(timer)
+      if (document.visibilityState !== 'visible') return
+      timer = window.setTimeout(() => {
+        if (dialog.current?.open && !pending.current && document.visibilityState === 'visible'
+          && observed.current !== revision) load(refresh, undefined, true)
+      }, 200)
+    }
+    schedule()
+    document.addEventListener('visibilitychange', schedule)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', schedule)
+    }
+  })
 
   function start() {
     if (dialog.current && !dialog.current.open) dialog.current.showModal()
@@ -131,7 +158,7 @@ export function RunPanel<T>({ identity, shortcut, compareInputs, returnLabel, tr
     }
   }
   const locked = applying && view === 'loading'
-  const compare = view && view !== 'loading' && view.kind === 'ready' && compareInputs
+  const compare = view && view !== 'loading' && view.kind === 'ready' && compareInputs?.(view.value)
   return <>
     {!hidden && <button type="button" id={triggerId} ref={trigger} data-inspect={shortcut} aria-haspopup="dialog"
       aria-label={label} title={label} onClick={start}>
@@ -223,13 +250,14 @@ function ArtifactRow({ item, edge, open }: { item: Artifact; edge?: Edge; open: 
 }
 
 type Props = RunScope & {
+  completion?: string
   attempt?: string
   node?: string | null
-  compareInputs?: ReactNode
+  compareInputs?: (item: Detail) => ReactNode
   denyInputs?: () => void
 }
 
-export default function RunArtifacts({ compareInputs, denyInputs, ...scope }: Props) {
+export default function RunArtifacts({ completion, compareInputs, denyInputs, ...scope }: Props) {
   const [selection, select] = useState<Selection>(first)
   const [path, setPath] = useState<Frame[]>([])
   const latest = path.at(-1)
@@ -248,9 +276,12 @@ export default function RunArtifacts({ compareInputs, denyInputs, ...scope }: Pr
   }
 
   return <RunPanel scope={scope} title={title} shortcut={scope.attempt || !local ? undefined : 'Artifacts'}
-    hideInputs={!denyInputs}
+    hideInputs={!denyInputs} revision={completion}
+    refresh={completion && !scope.attempt && selection.kind === 'list' && !selection.position.cursors.length
+      ? read(scope, selection) : undefined}
     ready={screen => { if (screen.kind === 'detail' && screen.item.run_id === scope.run && screen.item.preview_redacted) denyInputs?.() }}
-    compareInputs={local && selection.kind === 'detail' && compareInputs}
+    compareInputs={screen => screen.kind === 'detail' && screen.item.run_id === scope.run
+      && !screen.item.preview_redacted && compareInputs?.(screen.item)}
     label={scope.attempt ? 'Show attempt artifacts' : 'Show run artifacts'}
     initial={read(scope, first)} reset={() => { select(first); setPath([]) }}
     smaller={selection.kind !== 'detail' && selection.position.limit > 10 ? load => { restart(10, load) } : undefined}
