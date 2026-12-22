@@ -656,7 +656,19 @@ body:has(.account-dialog[open]) { overflow: hidden; }
   white-space: pre-wrap;
   font: 12px/18px var(--font-mono);
 }
-.default-version {
+input::placeholder, textarea::placeholder { color: var(--soft); opacity: 1; }
+.graph-parameters .version-change {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+  padding: 12px;
+  border-left: 3px solid var(--attention);
+  color: var(--attention);
+  background: var(--attention-bg);
+}
+.pinned-version {
   display: inline-block;
   padding: 2px 8px;
   margin-bottom: 8px;

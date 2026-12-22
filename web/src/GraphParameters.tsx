@@ -16,6 +16,7 @@ type Props = {
   pending: boolean
   failure?: { field?: string; alert: ReactNode }
   canStart: boolean
+  switchVersion?: { number: number; open: (button: HTMLButtonElement) => void }
 }
 
 const maximum = 4 * 1024 * 1024
@@ -61,7 +62,7 @@ function jsonError(text: string, fallback: string) {
   return fallback
 }
 
-export default function GraphParameters({ details, draft, change, submit, locked, pending, failure, canStart }: Props) {
+export default function GraphParameters({ details, draft, change, submit, locked, pending, failure, canStart, switchVersion }: Props) {
   const [error, setError] = useState<{ name: string | null; message: string } | null>(null)
   const form = useRef<HTMLFormElement>(null)
   const schema = details.params_schema
@@ -134,7 +135,12 @@ export default function GraphParameters({ details, draft, change, submit, locked
   return <form ref={form} className="graph-parameters" autoComplete="off" aria-label="Run parameters"
     onSubmit={event => { event.preventDefault(); send() }}>
     <h3>Run parameters</h3>
-    <span className="default-version">Default version · v{details.number}</span>
+    <span className="pinned-version">Pinned version · v{details.number}</span>
+    {switchVersion && <div className="version-change" role="status">
+      <strong>v{switchVersion.number} is now the default. This form stays pinned to v{details.number}.</strong>
+      <button type="button" disabled={pending} data-focus="switch-version"
+        onClick={event => { switchVersion.open(event.currentTarget) }}>Switch to v{switchVersion.number}</button>
+    </div>}
     {canStart && <p id="parameter-help">Use JSON values. Kora checks the inputs when you start the run.</p>}
     {inputs.map(({ name, type, description, required }, index) =>
       <div key={name} className="parameter">
@@ -154,6 +160,6 @@ export default function GraphParameters({ details, draft, change, submit, locked
     </div>}
     {error?.name === null && !extra && <p id="input-error" tabIndex={-1} role="alert">{error.message}</p>}
     {!error && rejected === undefined && failure?.alert}
-    {canStart && <button type="submit" className="primary" data-focus="start" aria-disabled={locked} hidden={locked && !pending}><Icon name="play" />Start run</button>}
+    {canStart && <button type="submit" className="primary" data-focus="start" aria-disabled={locked} hidden={locked && !pending}><Icon name="play" />Start run{switchVersion && ` on v${String(details.number)}`}</button>}
   </form>
 }

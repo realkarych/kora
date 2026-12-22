@@ -9,7 +9,9 @@ export type Selection = {
 }
 
 type Reading = { cursor: string | null; selection: Selection | null }
-type Position = Reading & { usage: boolean; offset: number }
+export type Viewport = { x: number; y: number; zoom: number }
+export type GraphPosition = { version: string; body: string; selected?: string | null; viewport?: Viewport }
+type Position = Reading & { usage: boolean; offset: number; graph?: GraphPosition }
 type Return = { path: string; entry: string; position: Position }
 
 export type RunListPosition = RunQuery & { namespace: string; selected: string; offset: number }
@@ -145,11 +147,11 @@ export class RunNavigation {
 
   private entry: string | null = null
   private path = window.location.pathname
-  private displayed: Reading | null = null
+  private displayed: (Reading & { graph: () => GraphPosition | undefined }) | null = null
   private previous: Return | null = null
   private incoming: Position | null = null
 
-  display(reading: Reading | null) {
+  display(reading: typeof this.displayed) {
     this.displayed = reading
   }
 
@@ -172,7 +174,8 @@ export class RunNavigation {
     const destination = this.previous
     this.previous = this.entry && this.displayed
       ? { entry: this.entry, path: this.path, position: {
-        ...this.displayed, offset, usage: document.querySelector<HTMLDetailsElement>('.run-output .run-usage')?.open ?? false,
+        ...this.displayed, graph: this.displayed.graph(), offset,
+        usage: document.querySelector<HTMLDetailsElement>('.run-output .run-usage')?.open ?? false,
       } }
       : null
     this.incoming = destination && destination.entry === entry && destination.path === path

@@ -48,7 +48,6 @@
 .run-list button { min-height: 44px; }
 .run-filters button[type="submit"] { margin-right: 8px; }
 .run-filters button[type="button"] { background: transparent; border-color: transparent; color: var(--muted); }
-.run-filters input::placeholder { color: var(--soft); }
 .run-list .initiator { white-space: nowrap; }
 .run-list li button strong { overflow-wrap: break-word; }
 .run-list li > div { min-width: 0; }
@@ -108,7 +107,9 @@
 @media (max-width: 1080px) {
   .runs-columns { display: none; }
   .run-list ol { border-top: 1px solid var(--line); border-radius: 12px; }
-  .run-list li { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; }
+  .run-list li { position: relative; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px; }
+  .run-list button[data-run]::after { content: ""; position: absolute; inset: 0; }
+  .run-target button { position: relative; }
   .run-created span { display: block; }
   .run-target, .run-initiator, .run-account { display: flex; align-items: baseline; gap: 0 12px; flex-wrap: wrap; }
   .run-target { grid-column: 1 / -1; align-items: center; }

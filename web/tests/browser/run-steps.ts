@@ -762,9 +762,11 @@ export async function runStepChecks(directory: string) {
 
     assert.equal(await page.locator('.history-freshness').count(), 0)
 
-    assert.equal(await dialog.count(), 0)
+    assert.equal(await dialog.locator('li:has(.source-marker) strong').innerText(), 'node.succeeded')
+    assert.equal(await dialog.locator('.inspected-id').textContent(), node)
     assert.deepEqual(await page.locator('.run-steps li code').allTextContents(), [node, peer])
 
+    await page.keyboard.press('Escape')
     await opener.press('Enter')
     await dialog.getByRole('button', { name: /Inspect attempt/u }).filter({ hasText: retry }).press('Enter')
     assert.equal(await dialog.getByRole('button', { name: 'Follow this attempt' }).count(), 0)

@@ -1,6 +1,7 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
+import type { Viewport as MapView } from './runNavigation'
 import type { TopologyNode } from './api/generated/run-events'
-import { nodeHeight, nodeWidth, type Layout, type Point, type Position } from './graphLayout'
+import { nodeHeight, nodeWidth, portOffset, type Layout, type Point, type Position } from './graphLayout'
 import { kinds, type Evidence } from './stepEvidence'
 import Icon from './Icon'
 import RunState from './RunState'
@@ -8,6 +9,8 @@ import { EventKind } from './EventInspector'
 
 export type Overlay = (id: string) => Evidence | null | undefined
 type Props = {
+  ref: Ref<MapView>
+  initialView?: MapView
   layout: Layout
   evidence: Overlay
   selected?: string
@@ -37,12 +40,15 @@ function NodeCard({ item, data, active, list, choose }: {
     style={list ? undefined : { left: x, top: y, width: nodeWidth, height: nodeHeight }}
     onClick={() => { choose(node.id) }}>
     <span className="node-heading"><NodeKind kind={node.kind} /><span>
-      <b>{node.id}</b><small>{kinds[node.kind][0]}{list && data?.duration && <span>· {data.duration}</span>}</small>
+      <b>{!list && node.id.length > 14
+        ? <><span>{node.id.slice(0, -7)}</span>{node.id.slice(-7)}</> : node.id}</b>
+      <small>{kinds[node.kind][0]}{list && data?.duration && <span>· {data.duration}</span>}</small>
     </span></span>
     <span className="node-status"><NodeStatus data={data} />
       {!list && data?.duration && <span className="node-duration">{data.duration}</span>}
     </span>
-    {!list && incoming.length > 0 && <i className="port input" />}
+    {!list && incoming.map((edge, index) => <i className="port input" key={edge.source}
+      style={{ top: nodeHeight / 2 - 1 + portOffset(index, incoming.length) }} />)}
     {!list && outgoing.some(edge => edge.target !== '$fail_attempt') && <i className="port output" />}
   </button>
 }
@@ -74,10 +80,11 @@ function Connections({ layout, evidence, main }: Pick<Props, 'layout' | 'evidenc
   </>
 }
 
-function Viewport({ layout, evidence, selected, choose }: Omit<Props, 'list'>) {
+function Viewport({ ref, initialView, layout, evidence, selected, choose }: Omit<Props, 'list'>) {
   const canvas = useRef<HTMLDivElement>(null)
   const [bounds, resize] = useState({ width: 0, height: 0 })
-  const [view, move] = useState(initial)
+  const [view, move] = useState(initialView ?? initial)
+  useImperativeHandle(ref, () => view, [view])
   const [main, simplify] = useState(false)
   const [full, expand] = useState(false)
   const [failed, warn] = useState(false)
@@ -164,7 +171,7 @@ function Viewport({ layout, evidence, selected, choose }: Omit<Props, 'list'>) {
     onPointerDown={event => {
       if (!event.isPrimary || event.button !== 0) return
       if (event.target instanceof Element && event.target.closest('button, select')) {
-        if (scale < .6 && event.target.closest('.map-node')) event.preventDefault()
+        if (event.target.closest('.map-node')) event.preventDefault()
         return
       }
       drag.current = { x: event.clientX - view.x, y: event.clientY - view.y, pointer: event.pointerId }

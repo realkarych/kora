@@ -6,13 +6,13 @@ import {
 } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
 
-export type Browse = { kind: 'default'; graph: string } | { kind: 'list'; position: string | null } | { kind: 'details'; selected: LaunchableGraph }
+export type Browse = { kind: 'default'; graph: string } | { kind: 'list'; position: string | null } | { kind: 'details'; selected: LaunchableGraph; pinned?: boolean }
 export type Submission = { kind: 'start'; selected: LaunchableGraph; key: string; body: string }
 type StartAccess = 'request' | 'denied' | 'unavailable'
 export type GraphView =
   | { kind: 'page'; page: LaunchableGraphs }
-  | { kind: 'release'; details: LaunchableGraphDetails; schema: string; full: boolean; access: StartAccess }
-  | { kind: 'changed' }
+  | { kind: 'release'; details: LaunchableGraphDetails; schema: string; full: boolean; access: StartAccess; currentDefault?: LaunchableGraph }
+  | { kind: 'changed'; currentDefault: LaunchableGraph }
   | { kind: 'accepted'; run: string }
   | { kind: 'skipped' }
   | { kind: 'access-error'; status: 401 | 403; requestId: string | null }
@@ -56,7 +56,9 @@ function parseResponse(namespace: string, action: Browse | Submission, status: n
       || !('params_schema' in value) || !isRecord(value.params_schema)
       || !validJsonUnicode(value.params_schema)) throw new RunEventsFailure('schema')
     if (selected && (value.graph_version_id !== selected.graph_version_id || value.number !== selected.number)) {
-      return { kind: 'changed' }
+      if (action.kind === 'details' && action.pinned) throw new RunEventsFailure('schema')
+      const { graph, number, graph_version_id } = value
+      return { kind: 'changed', currentDefault: { graph, number, graph_version_id } }
     }
     const details = { ...value, params_schema: value.params_schema }
     const schema = original ?? JSON.stringify(details.params_schema, null, 2)
@@ -94,7 +96,9 @@ export async function graphRequest(namespace: string, action: Browse | Submissio
         : action.kind === 'details' ? `launchable-graphs/${action.selected.graph}` : 'launchable-graphs'
     const url = new URL(`${root}/${path}`, origin)
     const headers = new Headers({ Accept: 'application/json' })
-    if (action.kind === 'list') {
+    if (action.kind === 'details' && action.pinned) {
+      url.searchParams.set('graph_version', action.selected.graph_version_id)
+    } else if (action.kind === 'list') {
       url.searchParams.set('limit', '100')
       if (action.position !== null) {
         if (!cursor(action.position)) throw new RunEventsFailure('destination_policy')

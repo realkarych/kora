@@ -46,7 +46,88 @@ const history = {
   ],
 }
 
+async function checkMapNavigation() {
+  await journey('disabled', async (page, diagnostics) => {
+    const nodes = ['cause', 'solution', 'compare'].map(id => ({ id, kind: 'agent', body: null }))
+    const edges = ['cause', 'solution'].map(source => ({ source, target: 'compare', kinds: ['input'] }))
+    const items = [row(5, 'run.succeeded'), { ...row(4, 'node.succeeded', 'compare', 3), attempt_id: saved.attempt_id },
+      row(3, 'node.succeeded', 'solution', 2), row(2, 'node.succeeded', 'cause', 1), row(1, 'run.started')]
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const cause = page.locator('#map-cause')
+    const inspect = button('Inspect step and attempts')
+    const zoom = page.locator('.zoom-level')
+    const title = page.locator('#step-title')
+    await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
+    await page.route(version, route => route.fulfill({ json: { ...topology, root: { nodes, edges } } }))
+    await page.route(version, route => route.fulfill({ status: 503, json: {
+      error: { code: 'API011', message: 'Required service is unavailable.', details: {}, request_id: 'req_busy', location: null, retryable: true },
+    } }), { times: 1 })
+    await page.route(origin + root + 'runs/' + run + '/result', route => route.fulfill({ json: { ...saved, node_path: 'compare' } }))
+    await page.route(origin + root + 'launchable-graphs/' + pin.graph, route => route.fulfill({
+      headers: { 'X-Kora-Start': 'request' },
+      json: { graph: pin.graph, number: 2, graph_version_id: pin.graph_version_id, params_schema: {} },
+    }))
+    await page.goto(url)
+    await button('Retry graph').waitFor()
+
+    assert.match(await page.locator('.graph-notice').innerText(), /temporarily busy.*API011/u)
+    await button('Retry graph').click()
+    await page.locator('#map-compare').click()
+    await button('View run result').press('Enter')
+
+    await checkKeyboardFocus(page.locator('#run-result'))
+    const ports = await page.locator('path[data-wire]').evaluateAll(paths => paths.map(path => path.getAttribute('d')?.split(' ').at(-1)))
+    assert.equal(new Set(ports).size, 2)
+
+    await button('Fit graph').click()
+    await button('Zoom in').click()
+    await button('Zoom in').click()
+    const scale = await zoom.innerText()
+    await cause.click()
+
+    assert.equal(scale, '148%')
+    assert.equal(await title.innerText(), 'cause')
+    for (const open of [true, false]) {
+      if (!open) await button('Close step details').click()
+
+      await button('New run on default').click()
+      await button('Start run').waitFor()
+      await page.goBack()
+      await cause.waitFor()
+
+      assert.equal(await zoom.innerText(), scale)
+      assert.equal(await title.isVisible(), open)
+      if (open) assert.equal(await title.innerText(), 'cause')
+    }
+
+    await button('Fit graph').click()
+    await cause.press('Enter')
+    await page.setViewportSize({ width: 1440, height: 950 })
+    await inspect.focus()
+    await page.setViewportSize({ width: 761, height: 950 })
+
+    await checkKeyboardFocus(inspect)
+    for (const [from, to, mode] of [[899, 740, 'step'], [480, 820, 'node']] as const) {
+      await page.setViewportSize({ width: from, height: 950 })
+      await cause.focus()
+
+      await page.setViewportSize({ width: to, height: 950 })
+      await page.locator('.map-' + mode).first().waitFor()
+
+      await checkKeyboardFocus(cause)
+    }
+
+    await button('Find step').focus()
+    await page.setViewportSize({ width: 740, height: 950 })
+    await page.locator('.map-step').first().waitFor()
+
+    await checkKeyboardFocus(button('Find step'))
+    assert.deepEqual(diagnostics.events.map(item => item.kind), ['http', 'console'])
+  }, false, true)
+}
+
 export async function runTopologyChecks(output: string) {
+  await checkMapNavigation()
   await journey('enabled', async (page, diagnostics) => {
     const session = origin + '/api/v1/auth/current-session?limit=100'
     const nav = page.getByRole('navigation', { name: 'Namespace pages' })

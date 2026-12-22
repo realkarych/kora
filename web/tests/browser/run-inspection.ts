@@ -171,6 +171,13 @@ export async function runInspectionChecks(output: string) {
     await dialog.getByRole('button', { name: /Inspect attempt/u }).press('Enter')
 
     assert(await dialog.getByText('Elapsed 1m 5s from queue').isVisible())
+    respond = route => route.fulfill({ json: inputs })
+
+    await button('Run inputs').press('Enter')
+    await preview.waitFor()
+
+    assert.match(await preview.innerText(), /123/u)
+    assert.equal(await page.locator('#event-inspector').count(), 0)
     await page.keyboard.press('Escape')
 
     await page.route(origin + root + 'launchable-graphs/feedback', route => route.fulfill({
@@ -178,7 +185,7 @@ export async function runInspectionChecks(output: string) {
       json: { graph: pin.graph, graph_version_id: pin.graph_version_id, number: 8, params_schema: {} },
     }))
     await button('New run on default').click()
-    await page.getByText('Default version · v8').waitFor()
+    await page.getByText('Pinned version · v8').waitFor()
 
     assert(await button('Start run').isVisible())
     await page.goBack()

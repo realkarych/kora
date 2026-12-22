@@ -11,6 +11,10 @@ export type Position = Point & { node: TopologyNode; incoming: TopologyEdge[]; o
 export type Wire = { edge: TopologyEdge; secondary: boolean; path: string; label?: Point }
 export type Layout = { nodes: Map<string, Position>; wires: Wire[]; width: number; height: number; inset: number; mainInset: number }
 
+export function portOffset(index: number, count: number) {
+  return (index - (count - 1) / 2) * Math.min(24, (nodeHeight - 24) / Math.max(1, count - 1))
+}
+
 function rows(body: GraphBody) {
   const columns: TopologyNode[][] = []
   for (const node of body.nodes) {
@@ -58,6 +62,11 @@ export function graphLayout(body: GraphBody): Layout {
     nodes.get(edge.source)?.outgoing.push(edge)
     nodes.get(edge.target)?.incoming.push(edge)
   }
+  const ports = new Map<TopologyEdge, number>()
+  for (const { incoming } of nodes.values()) {
+    const ordered = [...incoming].sort((a, b) => (nodes.get(a.source)?.y ?? 0) - (nodes.get(b.source)?.y ?? 0))
+    ordered.forEach((edge, index) => ports.set(edge, portOffset(index, ordered.length)))
+  }
   const indirect = indirectLinks(nodes)
   let mainInset = 16
   const lanes = [0, 0]
@@ -65,7 +74,7 @@ export function graphLayout(body: GraphBody): Layout {
     const from = nodes.get(edge.source), to = nodes.get(edge.target)
     if (!from || !to || edge.target === failedAttempt) continue
     const x = from.x + nodeWidth, y = from.y + nodeHeight / 2
-    const end = to.x, bottom = to.y + nodeHeight / 2
+    const end = to.x, bottom = to.y + nodeHeight / 2 + (ports.get(edge) ?? 0)
     const branch = edge.kinds.includes('branch')
     if (end - x <= 116) {
       const bend = (end - x) * .56

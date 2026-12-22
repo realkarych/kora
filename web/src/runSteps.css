@@ -45,6 +45,7 @@
 .inspector-content .event-attempt { margin-top: 4px; }
 .inspector-content .event-attempt code { display: inline; color: var(--text); }
 .attempt-choice { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 8px; }
+.step-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
 .attempt-choice > span { color: var(--accent); font-weight: bold; }
 .inspector-content .relation:hover .attempt-choice > span { text-decoration: underline; text-underline-offset: 4px; }
 .inspector-content .original-event { padding-top: 16px; border-top: 1px solid var(--line-gray); }
