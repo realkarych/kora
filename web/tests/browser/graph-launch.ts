@@ -78,7 +78,8 @@ async function checkLocalValidation(output: string) {
     const properties = {
       budget: { type: 'number', maximum: 50 }, ticket: { type: 'string', minLength: 2, maxLength: 5 },
       region: { type: 'string', enum: ['north', 'east'] }, seats: { type: 'integer', minimum: 1 },
-      rush: { type: 'boolean' }, teams: { type: 'array' }, options: { type: 'object' },
+      category: { type: 'string', enum: ['standard', 'suite'] }, large: { enum: ['x'.repeat(121)] },
+      mixed: { enum: [null, { size: 1 }] }, rush: { type: 'boolean' }, teams: { type: 'array' }, options: { type: 'object' },
     }
     const params_schema = { required: ['budget', 'ticket', 'region', 'seats', 'rush'], properties, additionalProperties: false }
     const button = (name: string) => page.getByRole('button', { name, exact: true })
@@ -108,7 +109,7 @@ async function checkLocalValidation(output: string) {
     await checkKeyboardFocus(field('budget'))
     assert.equal(await page.getByRole('alert').innerText(), 'Check 5 fields before starting the run.')
     assert.deepEqual(await errors.allTextContents(), ['Enter a number.', 'Minimum length is 2.',
-      'Use one of the allowed values in the published schema.', 'Enter at least 1.', 'Enter true or false.'])
+      'Choose "north" or "east".', 'Enter at least 1.', 'Enter true or false.'])
     assert(await errors.first().evaluate(error => error.getBoundingClientRect().bottom <= innerHeight))
     assert.equal(await page.locator('[aria-invalid="true"]').count(), 5)
     assert(await errors.evaluateAll(nodes => nodes.every(node => node.id && document.getElementById(node.id) === node
@@ -142,6 +143,22 @@ async function checkLocalValidation(output: string) {
     assert.equal(submissions.length, 0)
 
     await field('budget').fill('49.75')
+    await field('category').fill('"deluxe"')
+    await field('large').fill('1')
+    await field('mixed').fill('false')
+
+    await button('Start run').press('Enter')
+
+    await checkKeyboardFocus(field('category'))
+    const fallback = 'Use one of the allowed values in the published schema.'
+    assert.deepEqual(await errors.allTextContents(), ['Choose "standard" or "suite".', fallback, fallback])
+    assert(await errors.first().evaluate(error => error.getBoundingClientRect().bottom <= innerHeight))
+    assert.equal(submissions.length, 0)
+    await page.screenshot({ path: join(output, 'launch-enum.png') })
+
+    await field('category').fill('"suite"')
+    await field('large').fill('')
+    await field('mixed').fill('')
 
     await button('Start run').press('Enter')
     await page.getByText(/API003/u).waitFor()
@@ -219,7 +236,7 @@ async function checkParameterSources() {
     await button('Start run').press('Enter')
 
     assert.deepEqual(await errors.allTextContents(), ['Enter at most 9007199254740992.',
-      'Use one of the allowed values in the published schema.', 'Enter an integer.'])
+      'Use 9007199254740993.', 'Enter an integer.'])
     assert.equal(await extra.getAttribute('aria-invalid'), 'true')
     assert.equal(submissions.length, 0)
 

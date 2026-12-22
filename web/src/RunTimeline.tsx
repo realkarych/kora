@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from '
 import { flushSync } from 'react-dom'
 import type { ListRunEventsResponse, RunEvent } from './api/generated/run-events'
 import EventInspector, { Actor, AttemptHistory, EventDetails, EventKind, HistoryTime } from './EventInspector'
-import { eventReason, terminal } from './runStates'
+import { eventReason, settlement, terminal } from './runStates'
 import Icon from './Icon'
 import RunIdentity from './RunIdentity'
 import RunGraph from './RunGraph'
@@ -439,6 +439,9 @@ export default function RunTimeline({
     ? nodeFilter : null
   if (nodeFilter && !filtered) filter(null)
   const artifacts = inspectable && document.querySelector('meta[name="kora-artifacts"]')?.getAttribute('content') === 'enabled'
+  const completion = artifacts && page && !historical && (live || finished)
+    ? page.items.find(event => (event.kind.startsWith('node.') && settlement(event))
+      || (event.kind === observedEnd && !event.node_instance_id && !event.attempt_id))?.id : undefined
   const canReadInputs = access !== 'denied' && !inputsDenied
   const denyInputs = () => { setInputsDenied(true) }
   const artifactScope = { ...scope, denyInputs: canReadInputs ? denyInputs : undefined }
@@ -552,8 +555,8 @@ export default function RunTimeline({
         {!source && !origin && page && inspectable && <div className="run-inspections" role="group" aria-label="Run inspection">
           <RunVersion scope={scope} page={page} />
           {canReadInputs && <RunInputs scope={scope} page={page} deny={denyInputs} />}
-          {artifacts && <RunArtifacts {...artifactScope}
-            compareInputs={compare && <RunInputs scope={scope} page={page} compare deny={denyInputs} />} />}
+          {artifacts && <RunArtifacts {...artifactScope} completion={completion}
+            compareInputs={item => compare && <RunInputs scope={scope} page={page} compare={item} deny={denyInputs} />} />}
           <ActionStatus {...scope} />
           <RunCancellation {...scope} events={page.items} finished={finished} refresh={reloadLatest} uncertain={setUncertainCancellation} />
           {cancelled && <RunCleanup {...scope} uncertain={setUncertainCancellation} />}

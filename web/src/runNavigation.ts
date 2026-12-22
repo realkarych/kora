@@ -10,7 +10,13 @@ export type Selection = {
 
 type Reading = { cursor: string | null; selection: Selection | null }
 export type Viewport = { x: number; y: number; zoom: number }
-export type GraphPosition = { version: string; body: string; selected?: string | null; viewport?: Viewport }
+export type GraphPosition = {
+  version: string
+  body: string
+  selected?: string | null
+  mode?: 'graph' | 'steps'
+  viewport?: Viewport
+}
 type Position = Reading & { usage: boolean; offset: number; graph?: GraphPosition }
 type Return = { path: string; entry: string; position: Position }
 

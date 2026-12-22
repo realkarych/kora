@@ -63,6 +63,17 @@ function Comparison({ item }: { item: Detail }) {
   </>
 }
 
+export function ArtifactPreview({ item }: { item: Detail }) {
+  if (item.preview_redacted) return <p>Preview redacted. Transcript access is required.</p>
+  if (item.preview_source === null) return <p>{item.type_name === 'AgentSession'
+    ? 'Inline previews are not recorded for AgentSession artifacts.' : 'No preview was recorded.'}</p>
+  return <>
+    <p className="inspection-caption">{item.preview_source === 'inline' ? 'Inline' : 'Derived payload'} · {item.preview_truncated
+      ? 'Preview truncated. Content omitted.' : 'Complete'}</p>
+    {!item.preview_truncated && <Evidence label="JSON preview" text={item.preview} />}
+  </>
+}
+
 type Props = { item: Detail; follow: (direction: Direction) => void }
 
 export default function ArtifactDetail({ item, follow }: Props) {
@@ -76,14 +87,7 @@ export default function ArtifactDetail({ item, follow }: Props) {
     </div>
     {!item.preview_redacted && item.preview_source !== null && !item.preview_truncated && <Comparison item={item} />}
     <h3>JSON preview</h3>
-    {item.preview_redacted ? <p>Preview redacted. Transcript access is required.</p>
-      : item.preview_source === null ? <p>{item.type_name === 'AgentSession'
-        ? 'Inline previews are not recorded for AgentSession artifacts.' : 'No preview was recorded.'}</p>
-        : <>
-          <p className="inspection-caption">{item.preview_source === 'inline' ? 'Inline' : 'Derived payload'} · {item.preview_truncated
-            ? 'Preview truncated. Content omitted.' : 'Complete'}</p>
-          {!item.preview_truncated && <Evidence label="JSON preview" text={item.preview} />}
-        </>}
+    <ArtifactPreview item={item} />
     <h3>Producer</h3>
     <dl>
       <dt>Run</dt><dd><code>{item.run_id}</code></dd>

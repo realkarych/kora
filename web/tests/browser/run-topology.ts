@@ -4,7 +4,9 @@ import { join } from 'node:path'
 import { appearance, journey, origin, root } from './run-list.ts'
 import { costReport } from './run-cost.ts'
 import { eventGraph, saved } from './run-result.ts'
-import { checkKeyboardFocus } from './page.ts'
+import { checkKeyboardFocus, contextFor, Diagnostics } from './page.ts'
+import { webRoot } from './build.ts'
+import { Ownership, checkCleanup } from './ownership.ts'
 
 const run = saved.run_id
 const url = origin + '/console/runs/default/' + run
@@ -365,7 +367,142 @@ async function checkMapLabelsAndJoins() {
   }, false, true)
 }
 
+function chain(names: string[]) {
+  return {
+    nodes: names.map(id => ({ id, kind: 'agent', body: null })),
+    edges: names.slice(1).map((target, i) => ({ source: names[i], target, kinds: ['input'] })),
+  }
+}
+
+async function checkMobileBack(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const steps = ['normalize', 'group', 'summarize', 'daily_report']
+    const body = chain([...Array.from({ length: 11 }, (_, i) => 'step_' + String(i)), 'social_daily_metrics', ...steps])
+    const items = [row(18, 'run.succeeded'), { ...row(17, 'node.succeeded', 'daily_report', 16), attempt_id: saved.attempt_id }]
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
+    await page.route(version, route => route.fulfill({ json: { ...topology, root: body } }))
+    await page.route(origin + root + 'runs/' + run + '/result', route => route.fulfill({ json: { ...saved, node_path: 'daily_report' } }))
+    await page.route(origin + root + 'launchable-graphs/' + pin.graph, route => route.fulfill({
+      headers: { 'X-Kora-Start': 'request' },
+      json: { graph: pin.graph, number: 2, graph_version_id: pin.graph_version_id, params_schema: {} },
+    }))
+    await page.setViewportSize({ width: 360, height: 800 })
+    await page.goto(url)
+    await page.locator('#map-social_daily_metrics').press('Enter')
+    for (const mode of ['Graph', 'Steps', 'Graph']) await button(mode).press('Enter')
+    for (const step of steps) await button(step).press('Enter')
+
+    for (const mode of ['Graph', 'Steps']) {
+      if (mode === 'Steps') await button(mode).press('Enter')
+      await button('View run result').press('Enter')
+      await button('New run on default').press('Enter')
+      await button('Start run').waitFor()
+
+      await page.goBack()
+      await page.locator('#map-daily_report[aria-pressed="true"]').waitFor()
+
+      assert.equal(await button(mode).getAttribute('aria-pressed'), 'true')
+      await page.waitForFunction(() => {
+        const card = document.getElementById('map-daily_report')?.getBoundingClientRect()
+        const plot = document.querySelector('.map-steps, .map-plot')?.getBoundingClientRect()
+        return card && plot && card.top >= Math.max(0, plot.top) && card.bottom <= Math.min(innerHeight, plot.bottom)
+          && card.left >= plot.left && card.right <= plot.right
+      })
+      assert.equal(await page.locator('#step-title').innerText(), 'daily_report')
+      await page.screenshot({ path: join(output, 'back-' + mode + '.png') })
+    }
+
+    await button('Graph').press('Enter')
+    const reloaded = page.waitForResponse(version)
+
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await reloaded
+    await page.locator('.map-steps').waitFor()
+
+    assert.equal(await button('Steps').getAttribute('aria-pressed'), 'true')
+    diagnostics.check()
+  }, false, true)
+}
+
+async function checkLargeMap(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const body = chain(Array.from({ length: 24 }, (_, i) => 'step_' + String(i)))
+    const items = [row(5, 'run.failed'), row(4, 'node.failed', 'step_18', 18), row(3, 'node.running', 'step_20', 20)]
+    const zoom = page.locator('.zoom-level')
+    await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
+    await page.route(version, route => route.fulfill({ json: { ...topology, root: body } }))
+    await page.setViewportSize({ width: 1440, height: 900 })
+
+    await page.goto(url)
+    await zoom.waitFor()
+
+    assert.equal(await zoom.innerText(), '100%')
+    assert(await page.locator('#map-step_18').evaluate(element => {
+      const card = element.getBoundingClientRect()
+      const plot = element.closest('.map-plot')?.getBoundingClientRect()
+      return plot && card.width >= 190 && Math.abs(card.left + card.right - plot.left - plot.right) < 2
+    }))
+    await page.screenshot({ path: join(output, 'graph-large.png') })
+
+    await page.getByRole('button', { name: 'Fit graph' }).press('Enter')
+
+    assert(parseInt(await zoom.innerText(), 10) < 60)
+    assert(await page.locator('.map-plot').evaluate(plot => {
+      const bounds = plot.getBoundingClientRect()
+      return Array.from(plot.querySelectorAll('.map-node')).every(node => {
+        const card = node.getBoundingClientRect()
+        return card.left >= bounds.left && card.right <= bounds.right
+      })
+    }))
+    diagnostics.check()
+  }, false, true)
+}
+
+async function checkBindings(output: string) {
+  const owner = new Ownership()
+  const diagnostics = new Diagnostics()
+  try {
+    const site = await owner.startServer('development', webRoot)
+    const context = await contextFor(await owner.startBrowser(), site, diagnostics)
+    const page = await context.newPage()
+    const relations = page.locator('.step-overview .map-relation')
+    const labels = page.locator('.edge-label')
+    await page.goto(site + '/tests/browser/graph-bindings.html')
+
+    await page.locator('#map-compare').press('Enter')
+    await page.getByRole('heading', { name: 'Depends on' }).waitFor()
+
+    assert.deepEqual(await relations.allTextContents(), ['left: symptom', 'right: cause'])
+    assert.deepEqual(await labels.allTextContents(), ['left', 'right'])
+    assert(await labels.evaluateAll(elements => {
+      const [left, right] = elements.map(element => element.getBoundingClientRect())
+      return left && right && left.top > right.bottom
+    }))
+    await page.screenshot({ path: join(output, 'graph-bindings.png') })
+
+    await page.setViewportSize({ width: 360, height: 800 })
+    await page.locator('.map-steps').waitFor()
+    await page.emulateMedia({ colorScheme: 'dark' })
+
+    assert.deepEqual(await relations.allTextContents(), ['left: symptom', 'right: cause'])
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await page.screenshot({ path: join(output, 'graph-bindings-mobile.png') })
+
+    await relations.first().press('Enter')
+
+    assert.equal(await page.locator('#step-title').innerText(), 'symptom')
+    diagnostics.check()
+    await context.close()
+  } finally {
+    checkCleanup(await owner.close())
+  }
+}
+
 export async function runTopologyChecks(output: string) {
+  await checkBindings(output)
+  await checkMobileBack(output)
+  await checkLargeMap(output)
   await checkMapViewport(output)
   await checkUnchangedPlot()
   await checkMapNavigation(output)
@@ -836,6 +973,14 @@ export async function runTopologyChecks(output: string) {
     await page.route(version, route => route.fulfill({ json: { ...topology, root: { nodes, edges } } }))
 
     await page.goto(url)
+    await button('Actual size, current zoom 100%').waitFor()
+
+    assert(await page.locator('#map-step_0').evaluate(element => {
+      const plot = element.closest('.map-plot')?.getBoundingClientRect()
+      const card = element.getBoundingClientRect()
+      return plot && card.left >= plot.left && card.right <= plot.right
+    }))
+    await button('Fit graph').press('Enter')
     await fits()
     await button('Find step').press('Enter')
 

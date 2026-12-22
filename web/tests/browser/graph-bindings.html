@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Comparison graph</title>
+  </head>
+  <body>
+    <main class="run-timeline">
+      <div class="run-workspace" data-mapped="true" id="graph"></div>
+    </main>
+    <script type="module">
+      import { createElement } from 'react'
+      import { createRoot } from 'react-dom/client'
+      import RunGraph from '/src/RunGraph.tsx'
+      import '/src/index.css'
+      import '/src/console.css'
+
+      const root = {
+        nodes: ['cause', 'symptom', 'compare'].map(id => ({ id, kind: 'agent', body: null })),
+        edges: [
+          { source: 'symptom', target: 'compare', kinds: ['input'], input: 'left' },
+          { source: 'cause', target: 'compare', kinds: ['input'], input: 'right' },
+        ],
+        layers: new Map([['cause', 0], ['symptom', 0], ['compare', 1]]),
+      }
+      createRoot(document.getElementById('graph')).render(createElement(RunGraph, {
+        definition: { root, subgraphs: new Map() }, events: [], version: 'test',
+      }))
+    </script>
+  </body>
+</html>
