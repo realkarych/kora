@@ -313,7 +313,12 @@ class PersonalService:
                 single_claim=True,
                 agent_transition=claims.transition,
                 worker_usage=WorkerUsageRoute(
-                    database, READ, clock, ids, lock_timeout_ms=1000
+                    database,
+                    READ,
+                    clock,
+                    ids,
+                    lock_timeout_ms=1000,
+                    personal_pi=self.harness == "pi",
                 ),
                 worker_heartbeat=WorkerHeartbeatRoute(
                     database,

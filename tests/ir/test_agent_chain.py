@@ -55,7 +55,7 @@ def test_static_summary_reference_is_an_order_independent_typed_edge(
     assert check_deployment_document(document, PERSONAL, DEFAULT_POLICY).deployable
     for installation in (
         DeploymentSelection("codex", UNENFORCED),
-        DeploymentSelection("codex", UNENFORCED, team_codex=True),
+        DeploymentSelection("codex", UNENFORCED, team_agent=True),
     ):
         rejected = check_deployment_document(document, installation, DEFAULT_POLICY)
         assert not rejected.deployable
@@ -136,3 +136,23 @@ def test_submitted_ir_cannot_weaken_the_required_data_dependency(
 
     assert not authored.diagnostics.valid
     assert not deployed.deployable
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["feedback", "ci-triage", "weekly-report", "match-request", "compare-matches"],
+)
+def test_personal_pi_uses_the_same_graph_shapes_with_an_exact_selection(
+    name: str, tmp_path: Path
+) -> None:
+    original = EXAMPLE.parents[1] / name / "graph.py"
+    source = tmp_path / "graph.py"
+    source.write_text(original.read_text().replace('harness="codex"', 'harness="pi"'))
+    installation = DeploymentSelection("pi", UNENFORCED, personal=True)
+
+    result = compile_graph(source)
+
+    assert isinstance(result, CompiledGraph)
+    document = GraphDocument.model_validate(result.document)
+    assert check_deployment_document(document, installation, DEFAULT_POLICY).deployable
+    assert not check_deployment_document(document, PERSONAL, DEFAULT_POLICY).deployable

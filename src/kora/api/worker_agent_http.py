@@ -652,7 +652,7 @@ class WorkerAgentHttpRoute:
                 )
                 try:
                     session = dict(body.result.session)
-                    checked_session_metadata(session)
+                    checked_session_metadata(session, harness=self.team.harness)
                     artifacts = await self.store.save(
                         context,
                         loaded.claim,

@@ -52,7 +52,6 @@ from kora.models.team_http_worker import (
 from kora.models.worker_claims import WorkerClaim
 from kora.models.worker_usage import UsageReport
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
-from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal_result import (
     prepare_agent_artifacts,
     source_digest,
@@ -216,7 +215,10 @@ def _worker_app(
         store=service.records.storage if store is None else store,
         prepare_request=lambda item: (
             prepare_team_request(
-                item, worker.installation, version=CODEX_VERSION
+                item,
+                worker.installation,
+                version=worker.channel.version,
+                harness=worker.channel.harness,
             ).payload
         ),
         runtimes={"local": service.capabilities},
@@ -239,7 +241,10 @@ async def _open_harness(
         async with asyncio.timeout(30):
             claim = await worker.next_claim()
         payload = prepare_team_request(
-            claim, worker.installation, version=CODEX_VERSION
+            claim,
+            worker.installation,
+            version=worker.channel.version,
+            harness=worker.channel.harness,
         ).payload
         digest = sha256(payload).hexdigest()
         app = _worker_app(case, worker, store=store)
@@ -316,6 +321,7 @@ async def _run_turn_and_report(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex", "pi"])
 async def test_http_worker_seals_completes_and_persists_result_across_reconnect(
     case: TeamCase,
     storage_dir: Path,
@@ -356,6 +362,7 @@ async def test_http_worker_seals_completes_and_persists_result_across_reconnect(
             storage_dir / "store",
             case.service.clock,
             case.service.diagnostics,
+            harness=case.service.harness,
         )
         app = await case.routes(restarted)
         async with (
@@ -495,6 +502,7 @@ async def test_http_worker_rejects_mismatched_binding_and_request_digest(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex", "pi"])
 async def test_http_worker_refuses_disabled_graph_account_on_seal(
     case: TeamCase,
 ) -> None:
@@ -1100,6 +1108,7 @@ async def test_late_completion_recognizes_only_the_exact_cancelled_grant(
         "unknown_version",
     ],
 )
+@pytest.mark.parametrize("team_harness", ["codex", "pi"])
 async def test_http_success_requires_a_completed_tool_free_turn(
     case: TeamCase, change: str
 ) -> None:

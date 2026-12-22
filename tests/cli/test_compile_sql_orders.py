@@ -155,7 +155,7 @@ def test_compile_sql_orders_graph_matches_ir_and_pydantic_schemas(
     [
         DeploymentSelection("claude", UNENFORCED),
         DeploymentSelection("codex", UNENFORCED, personal=True),
-        DeploymentSelection("codex", UNENFORCED, team_codex=True),
+        DeploymentSelection("codex", UNENFORCED, team_agent=True),
     ],
 )
 def test_deployment_profiles_still_refuse_bound_vcs_approval(

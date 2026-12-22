@@ -75,7 +75,7 @@ def installed_root_admission(
         initial_admission_limits(
             worker,
             personal_codex=selection.personal,
-            team_codex=selection.team_codex,
+            team_codex=selection.team_agent,
         ),
         ClaimRuntimeSelection("local", "git", capabilities.default_stall_after),
         selection,

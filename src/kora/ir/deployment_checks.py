@@ -75,7 +75,7 @@ class DeploymentSelection:
     runtime: RuntimeEnforcement
     personal: bool = False
     report_parameter_issue: Callable[[bytes], ParameterIssue | None] | None = None
-    team_codex: bool = False
+    team_agent: bool = False
     selection_parameter_issue: Callable[[bytes], ParameterIssue | None] | None = None
     reads_heads: bool = False
 
@@ -284,8 +284,8 @@ def installation_findings(
                 hint=INSTALLATION_HINT,
             )
         )
-    if selection.team_codex and (
-        selection.harness != "codex"
+    if selection.team_agent and (
+        selection.harness not in ("codex", "pi")
         or selection.personal
         or graph.subgraphs is not MISSING
         or not _literal_agent_graph(document, team=True)
@@ -293,19 +293,19 @@ def installation_findings(
         checks.collector.add(
             Diagnostic(
                 code="IR028",
-                message="The graph is incompatible with team Codex execution.",
+                message="The graph is incompatible with team agent execution.",
                 path=("graph", "nodes"),
                 hint=(
-                    "Use one local Codex step with a literal prompt, "
+                    "Use one local agent step with a literal prompt, "
                     "one $params input and a summary schema."
                 ),
             )
         )
-    if not selection.team_codex and inbox_graph(graph.nodes):
+    if not selection.team_agent and inbox_graph(graph.nodes):
         checks.collector.add(
             Diagnostic(
                 code="IR028",
-                message="Inbox review requires team Codex execution.",
+                message="Inbox review requires team agent execution.",
                 path=("graph", "nodes"),
             )
         )

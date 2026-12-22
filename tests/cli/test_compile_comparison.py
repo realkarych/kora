@@ -35,7 +35,7 @@ def test_comparison_uses_explicit_inputs_and_requires_personal_execution(
     other = [
         check_deployment_document(document, profile, DEFAULT_POLICY)
         for profile in (
-            DeploymentSelection("codex", UNENFORCED, team_codex=True),
+            DeploymentSelection("codex", UNENFORCED, team_agent=True),
             DeploymentSelection("codex", UNENFORCED),
         )
     ]

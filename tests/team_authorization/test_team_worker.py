@@ -6,6 +6,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
+from typing import Literal
 from unittest.mock import create_autospec
 
 import httpx
@@ -54,6 +55,7 @@ from kora.plugins.harness.codex.app_server_usage import ConfirmedUsage, TokenCou
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.terminal_result import project_terminal_result
 from kora.plugins.harness.codex.usage_events import CodexUsageEvents, UsageStamp
+from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.protocols.evidence import (
     ClosureEvidence,
     DispatcherClosure,
@@ -197,6 +199,9 @@ class RecordedSupervisor:
         prompt = rendered["prompt"]
         assert isinstance(prompt, str)
         assert json.loads(prompt.split("Input data (JSON)\n")[1]) == PARAMS
+        version = self.installation.harness.implementation_version
+        harness = "pi" if version == PI_SUITE_VERSION else "codex"
+        assert config["harness"] == harness
         assert config["tool_policy"] == {"deny": ["*"]}
         assert request["secret_aliases"] == {}
         assert request["resources"] == []
@@ -239,12 +244,14 @@ class RecordedSupervisor:
         ledger = UsageLedger()
         ledger.observe(event.data)
         result = SessionResult(
-            harness="codex",
-            installed_version=CODEX_VERSION,
+            harness=harness,
+            installed_version=version,
             session_id=None,
             billing_class="subscription" if self.personal else "api_key",
             stop_reason="failed" if self.error_code is not None else "completed",
-            terminal_reason=terminal.data.terminal_reason,
+            terminal_reason="completed"
+            if harness == "pi"
+            else terminal.data.terminal_reason,
             api_error_status=terminal.http_status,
             error_class=terminal.failure_class,
             error_summary=None,
@@ -340,6 +347,7 @@ class TeamCase:
 
 @pytest_asyncio.fixture
 async def case(
+    team_harness: Literal["codex", "pi"],
     database: Database,
     directory: TeamDirectory,
     storage_dir: Path,
@@ -371,7 +379,9 @@ async def case(
     credential = WorkerCredential(identity.principal, BEARER)
     registered = registration(identity)
     root = storage_dir / "store"
-    service = TeamService(database, namespace, root, clock, api_capture.diagnostics)
+    service = TeamService(
+        database, namespace, root, clock, api_capture.diagnostics, harness=team_harness
+    )
     ids = service.identifiers
 
     def provider(version: str) -> FirstAgentProvider:
@@ -383,13 +393,14 @@ async def case(
         execution_domain_id=registered.execution_domain_id,
         runtime=provider("local"),
         vcs=provider("git"),
-        harness=provider(CODEX_VERSION),
+        harness=provider(PI_SUITE_VERSION if team_harness == "pi" else CODEX_VERSION),
     )
     runner = RecordedSupervisor(
         registered, installation, ANSWER, registry=storage_dir / "registry"
     )
     compiled = await compile_json(Path("examples/feedback/graph.py").resolve())
     ir = ObjectReader(compiled.stdout.decode(), allow_whitespace=True).object()
+    child(ir, "graph", "nodes", "triage", "config")["harness"] = team_harness
     transport = create_autospec(AsyncClient, instance=True)
 
     async def login(browser: AsyncClient, subject: str) -> dict[str, str]:
@@ -418,6 +429,7 @@ async def case(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex", "pi"])
 async def test_team_worker_runs_and_reopens_saved_result(
     case: TeamCase,
     directory: TeamDirectory,
@@ -457,6 +469,7 @@ async def test_team_worker_runs_and_reopens_saved_result(
             storage_dir / "store",
             service.clock,
             service.diagnostics,
+            harness=service.harness,
         )
         app = await case.routes(restarted)
         async with (
@@ -513,6 +526,7 @@ async def test_revoked_claim_cannot_be_sealed_or_sent_to_a_personal_worker(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fault", ["revoked", "schema", "subscription", "closure"])
+@pytest.mark.parametrize("team_harness", ["codex", "pi"])
 async def test_untrusted_or_revoked_results_are_never_published(
     case: TeamCase, fault: str
 ) -> None:
@@ -630,6 +644,7 @@ async def test_team_service_rejects_a_foreign_grant_and_a_personal_database(
         "after_heartbeat",
     ],
 )
+@pytest.mark.parametrize("team_harness", ["codex", "pi"])
 async def test_operator_cancel_keeps_usage_and_waits_for_worker_closure(
     case: TeamCase, timing: str
 ) -> None:
@@ -1178,6 +1193,7 @@ async def test_rollback_keeps_an_accepted_run_and_its_reopened_result_on_b(
             storage_dir / "store",
             service.clock,
             service.diagnostics,
+            harness=service.harness,
         )
         app = await case.routes(restarted)
         async with (

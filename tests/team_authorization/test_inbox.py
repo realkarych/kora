@@ -55,6 +55,9 @@ async def configure(team: TeamCase, directory: TeamDirectory) -> None:
     team.ir.update(
         ObjectReader(compiled.stdout.decode(), allow_whitespace=True).object()
     )
+    child(team.ir, "graph", "nodes", "triage", "config")["harness"] = (
+        team.service.harness
+    )
     async with team.service.database.transaction() as writer:
         await writer.execute(
             update(directory.membership)
@@ -70,6 +73,7 @@ INBOX = "/api/v1/namespaces/default/inbox"
 @pytest.mark.parametrize(
     "action", ["approve", "reject", "expired", "changed", "recovery", "wait"]
 )
+@pytest.mark.parametrize("team_harness", ["codex", "pi"])
 async def test_review(case: TeamCase, directory: TeamDirectory, action: str) -> None:
     await configure(case, directory)
     async with case.open() as (worker, browser):
@@ -171,6 +175,7 @@ async def test_review(case: TeamCase, directory: TeamDirectory, action: str) -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex", "pi"])
 async def test_review_clients(
     case: TeamCase,
     directory: TeamDirectory,

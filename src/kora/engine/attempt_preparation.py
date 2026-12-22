@@ -47,7 +47,7 @@ def _compatible(
     if (
         declares_agent_secrets(document)
         or not installation_findings(document, installation).valid
-        or not supported_attempt_policy(policy, installed_team=installation.team_codex)
+        or not supported_attempt_policy(policy, installed_team=installation.team_agent)
         or document.runtime.protected_paths not in (MISSING, ())
     ):
         raise ClaimWireRejected()

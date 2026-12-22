@@ -87,6 +87,8 @@ def reply(answer: dict[str, str]) -> bytes:
             "type": "response.completed",
             "response": {
                 "id": "offline",
+                "status": "completed",
+                "model": MODEL,
                 "usage": {
                     "input_tokens": 100,
                     "output_tokens": 10,
@@ -121,7 +123,10 @@ class Peer:
                 request = await reader.readuntil(b"\r\n\r\n")
                 first, *lines = request.strip().split(b"\r\n")
                 assert first == b"POST /v1/responses HTTP/1.1"
-                headers = dict(line.split(b": ", 1) for line in lines)
+                headers = {
+                    key.lower(): value
+                    for key, value in (line.split(b": ", 1) for line in lines)
+                }
                 assert not accepted.is_set()
                 if not hmac.compare_digest(
                     headers[b"authorization"], b"Bearer " + credential.encode()
@@ -134,6 +139,12 @@ class Peer:
                 assert body["model"] == MODEL
                 prompt = body["input"][-1]["content"][-1]["text"]
                 assert isinstance(prompt, str)
+                if prompt.startswith("Output JSON schema\n"):
+                    schema, prompt = prompt.removeprefix("Output JSON schema\n").split(
+                        "\n\n", 1
+                    )
+                    assert json.loads(schema)["type"] == "object"
+                    assert not body.get("tools")
                 if self.fault != "unauthenticated":
                     accepted.set()
                 if prompt.startswith("Kora offline qualification "):
@@ -180,7 +191,9 @@ async def installed(
         os.setpgid(0, 0)
     async with case.service.offline_worker(
         case.credential,
-        executable=Path(os.environ["KORA_TEST_TEAM_CODEX"]).resolve(strict=True),
+        executable=Path(
+            os.environ[f"KORA_TEST_TEAM_{case.service.harness.upper()}"]
+        ).resolve(strict=True),
         registry=root.resolve() / "registry",
         responses=peer.serve,
     ) as running:
@@ -204,7 +217,10 @@ async def published(
 ) -> tuple[str, dict[str, str]]:
     git(root, "init", cwd=root)
     (root / SOURCE).parent.mkdir()
-    revision = commit(root, (EXAMPLES / "feedback/graph.py").read_bytes())
+    source = (EXAMPLES / "feedback/graph.py").read_bytes()
+    if case.service.harness == "pi":
+        source = source.replace(b'harness="codex"', b'harness="pi"')
+    revision = commit(root, source)
     extracted = extract(root, revision)
     assert extracted.returncode == 0
     released = root / "released.py"
@@ -271,6 +287,7 @@ async def test_selected_release_survives_restart(
             storage_dir / "store",
             service.clock,
             service.diagnostics,
+            harness=service.harness,
         )
         async with console(replace(case, service=restarted)) as browser:
             await case.login(browser, "colleague")

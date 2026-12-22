@@ -243,9 +243,15 @@ def prepare_personal_request(
 
 
 def prepare_team_request(
-    claim: WorkerClaim, installation: FirstAgentInstallation, *, version: str
+    claim: WorkerClaim,
+    installation: FirstAgentInstallation,
+    *,
+    version: str,
+    harness: Literal["codex", "pi"] = "codex",
 ) -> PersonalRequest:
-    return _literal_request(claim, installation, version=version, team=True)
+    return _literal_request(
+        claim, installation, version=version, team=True, harness=harness
+    )
 
 
 def prepare_docker_team_request(

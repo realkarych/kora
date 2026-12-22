@@ -412,7 +412,7 @@ def _read_worker_binding(
     harness = environment.get(TEAM_WORKER_HARNESS_ENV, DEFAULT_HARNESS)
     if runtime != DEFAULT_RUNTIME:
         raise TeamServerConfigError("unsupported_worker_runtime")
-    if harness != DEFAULT_HARNESS:
+    if harness not in ("codex", "pi"):
         raise TeamServerConfigError("unsupported_worker_harness")
     return TeamWorkerBindingSettings(
         worker_id=worker_id,
@@ -700,7 +700,12 @@ def build_team_server_apps(
     capabilities = LocalRuntimeConfiguration(state_root=None).capabilities()
     runtimes = {"local": capabilities}
     limits = profile.limits
-    selection = replace(deployment_selection("codex", capabilities), team_codex=True)
+    harness = (
+        settings.worker_binding.harness
+        if settings.worker_binding is not None
+        else DEFAULT_HARNESS
+    )
+    selection = replace(deployment_selection(harness, capabilities), team_agent=True)
 
     controller: TeamServerController | None = None
     execution: TeamExecution | None = None

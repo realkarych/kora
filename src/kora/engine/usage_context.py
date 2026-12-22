@@ -22,6 +22,7 @@ def prepare_usage_context(
     node_path: str,
     *,
     max_ir_bytes: int,
+    personal_pi: bool = False,
 ) -> UsageContext:
     document = read_document(checked.canonical_ir, TextBudget(max_ir_bytes))
     selected = document.graph.nodes.get(node_path)
@@ -44,7 +45,8 @@ def prepare_usage_context(
                 {("price_table", "subscription"), ("price_table", "api_key")}
             )
         elif (
-            family == "pi"
+            personal_pi
+            and family == "pi"
             and isinstance(selected, AgentNode)
             and literal_agent_config(selected)
         ):

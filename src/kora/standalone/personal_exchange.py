@@ -227,7 +227,10 @@ class PersonalClaims(WorkerClaimsRoute):
             if body.phase == "seal":
                 if self.execution.team is not None:
                     payload = prepare_team_request(
-                        claim, self.installation, version=CODEX_VERSION
+                        claim,
+                        self.installation,
+                        version=self.channel.version,
+                        harness=self.channel.harness,
                     ).payload
                 elif claim.execution_context.kind == "command":
                     if self.channel.report is None:

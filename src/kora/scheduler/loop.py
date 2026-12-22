@@ -82,7 +82,7 @@ def bounded_claim_scheduler(
         not admission.installed
         or type(capacity) is not int
         or capacity <= 0
-        or (capacity != 1 and (team is not None or admission.installation.team_codex))
+        or (capacity != 1 and (team is not None or admission.installation.team_agent))
     ):
         raise ValueError("a bounded admission profile is required")
     return Scheduler(
@@ -98,7 +98,7 @@ def subgraph_tick(
     page_size: int = 100,
     pending_heads: PendingHeadObserver | None = None,
 ) -> Tick:
-    if admission.installed or admission.installation.team_codex:
+    if admission.installed or admission.installation.team_agent:
         raise ValueError("subgraph scheduling requires ordinary admission")
     return _claim_tick(
         admission,
@@ -139,7 +139,7 @@ def _claim_tick(
             identifiers,
             admission.selection.runtime,
             personal_codex=admission.installation.personal,
-            team=team if admission.installation.team_codex else None,
+            team=team if admission.installation.team_agent else None,
             sources=limits.sources,
         ),
         pending_heads=pending_heads,

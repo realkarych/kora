@@ -236,7 +236,7 @@ def _facts(
     )
     if not findings.valid:
         return InstallationRefusal(findings)
-    if selection.personal or selection.team_codex:
+    if selection.personal or selection.team_agent:
         parameters = request.parameter_bytes()
         if len(parameters) > MAX_CODEX_PARAMETER_BYTES:
             return ParameterIssue(
