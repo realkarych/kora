@@ -24,6 +24,7 @@ from kora.models.evaluations import (
     Classification,
     EvaluationPlan,
     Observation,
+    Outcome,
     Scores,
     Target,
     TopicCase,
@@ -94,10 +95,10 @@ async def observe(
     case, target, _ = cell(plan, slot)
     identity = row.run_id
     namespace = plan.namespace_id
-    output = Observation(run_id="run_" + identity, outcome="missing")
+    run_id = "run_" + identity
     parent = await storage.parent(connection, namespace, identity)
     if parent is None:
-        return output
+        return Observation(run_id=run_id, outcome="missing")
     if (
         parent.graph_id != plan.graph_id
         or parent.graph_version_id != target.version[3:]
@@ -105,15 +106,14 @@ async def observe(
         or parent.revision != plan.account_revision
         or parent.account_graph != plan.graph_id
     ):
-        return output.model_copy(update={"outcome": "changed"})
+        return Observation(run_id=run_id, outcome="changed")
+    unavailable = Observation(run_id=run_id, outcome="unavailable")
     try:
         costs = await read_attempt_costs(connection, namespace, identity)
         events = await storage.event_count(connection, identity, plan.events_per_run)
-        output = Observation(
-            outcome="unavailable",
-            run_id="run_" + identity,
-            attempts=tuple("att_" + item.attempt_id for item in costs[:2]),
-            events=events,
+        attempts = tuple("att_" + item.attempt_id for item in costs[:2])
+        unavailable = Observation(
+            outcome="unavailable", run_id=run_id, attempts=attempts, events=events
         )
         as_of = parent.finished_at or now
         for saved in costs:
@@ -124,17 +124,27 @@ async def observe(
                 as_of = max(as_of, model.usage.observed_at)
         if as_of > now:
             raise CostReadRefused()
-        cost = cost_tree("run_" + identity, as_of, costs).cost
-        output = output.model_copy(update={"cost": cost})
+        cost = cost_tree(run_id, as_of, costs).cost
+
+        def measured(outcome: Outcome) -> Observation:
+            return Observation(
+                outcome=outcome,
+                run_id=run_id,
+                attempts=attempts,
+                events=events,
+                cost=cost,
+            )
+
+        unavailable = measured("unavailable")
         ledger.extend(costs)
         if (
             len(costs) > plan.attempts_per_run
             or events > plan.events_per_run
             or any(item.number != 1 for item in costs)
         ):
-            return output.model_copy(update={"outcome": "limit"})
+            return measured("limit")
         if parent.status in ("pending", "running", "cancelled", "failed"):
-            return output.model_copy(update={"outcome": parent.status})
+            return measured(parent.status)
         if (
             parent.status != "succeeded"
             or len(costs) != 1
@@ -142,7 +152,7 @@ async def observe(
             or costs[0].attempt.status != "succeeded"
             or costs[0].attempt.unsettled
         ):
-            return output
+            return unavailable
         retention = classify_retention_snapshot(
             parent.retention_version, parent.retention
         )
@@ -150,29 +160,29 @@ async def observe(
             period != "forever" and (now - parent.created_at).days >= int(period[:-1])
             for period in (retention.transcripts, retention.artifact_payloads)
         ):
-            return output.model_copy(update={"outcome": "missing"})
+            return measured("missing")
         params: JsonObject = {"message": case.params.message}
         expected = prepare_manual_start_request(
             namespace, plan.graph_id, params, graph_version_id=target.version[3:]
         )
         if not await input_matches(connection, plan, slot, identity):
-            return output.model_copy(update={"outcome": "changed"})
+            return measured("changed")
         saved = await read(
             connection, namespace, identity, params, target.prompt_digest
         )
         if saved is None:
-            return output.model_copy(update={"outcome": "missing"})
+            return measured("missing")
         result, summary, session = saved
         if (
-            result.run_id != output.run_id
-            or result.attempt_id != output.attempts[0]
+            result.run_id != run_id
+            or result.attempt_id != attempts[0]
             or result.graph_version_id != target.version
             or result.node_path != "classify"
             or not summary.version_id
             or not session.version_id
             or not isinstance(model := summary.validation_result.get("model"), str)
         ):
-            return output.model_copy(update={"outcome": "changed"})
+            return measured("changed")
         answer = Classification.model_validate(dict(result.output))
         binding = [
             fingerprint(result),
@@ -183,14 +193,14 @@ async def observe(
             parent.finished_at.isoformat(),
         ]
         return Observation(
-            run_id=output.run_id,
-            attempts=output.attempts,
+            run_id=run_id,
+            attempts=attempts,
             output=answer,
             model=model,
             summary_id=summary.version_id,
             session_id=session.version_id,
             events=events,
-            cost=output.cost,
+            cost=cost,
             evidence_digest=sha256(json.dumps(binding).encode()).hexdigest(),
             outcome="pass"
             if same_descriptor(dict(result.output), {"topic": case.expected.topic})
@@ -203,7 +213,7 @@ async def observe(
         ApprovalCostOverflow,
         ValueError,
     ):
-        return output.model_copy(update={"outcome": "unavailable"})
+        return unavailable
 
 
 async def compare(
