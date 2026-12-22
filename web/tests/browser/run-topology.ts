@@ -389,28 +389,33 @@ async function checkMobileBack(output: string) {
     }))
     await page.setViewportSize({ width: 360, height: 800 })
     await page.goto(url)
-    await page.locator('#map-social_daily_metrics').press('Enter')
-    for (const mode of ['Graph', 'Steps', 'Graph']) await button(mode).press('Enter')
-    for (const step of steps) await button(step).press('Enter')
+    const report = page.locator('#map-daily_report[aria-pressed="true"]')
+    await report.waitFor()
 
-    for (const mode of ['Graph', 'Steps']) {
-      if (mode === 'Steps') await button(mode).press('Enter')
+    assert.equal(await page.locator('.map-steps').evaluate(element => element.scrollTop), 0)
+
+    for (const [mode, selection] of [['Steps', 'suggested'], ['Graph', 'manual'], ['Steps', 'manual']] as const) {
+      if (mode === 'Graph') {
+        await page.locator('#map-social_daily_metrics').press('Enter')
+        for (const view of ['Graph', 'Steps', 'Graph']) await button(view).press('Enter')
+        for (const step of steps) await button(step).press('Enter')
+      } else await button(mode).press('Enter')
       await button('View run result').press('Enter')
       await button('New run on default').press('Enter')
       await button('Start run').waitFor()
 
       await page.goBack()
-      await page.locator('#map-daily_report[aria-pressed="true"]').waitFor()
-
-      assert.equal(await button(mode).getAttribute('aria-pressed'), 'true')
+      await report.waitFor()
       await page.waitForFunction(() => {
         const card = document.getElementById('map-daily_report')?.getBoundingClientRect()
         const plot = document.querySelector('.map-steps, .map-plot')?.getBoundingClientRect()
         return card && plot && card.top >= Math.max(0, plot.top) && card.bottom <= Math.min(innerHeight, plot.bottom)
           && card.left >= plot.left && card.right <= plot.right
       })
+
+      assert.equal(await button(mode).getAttribute('aria-pressed'), 'true')
       assert.equal(await page.locator('#step-title').innerText(), 'daily_report')
-      await page.screenshot({ path: join(output, 'back-' + mode + '.png') })
+      await page.screenshot({ path: join(output, 'back-' + mode + '-' + selection + '.png') })
     }
 
     await button('Graph').press('Enter')
@@ -430,6 +435,11 @@ async function checkLargeMap(output: string) {
     const body = chain(Array.from({ length: 24 }, (_, i) => 'step_' + String(i)))
     const items = [row(5, 'run.failed'), row(4, 'node.failed', 'step_18', 18), row(3, 'node.running', 'step_20', 20)]
     const zoom = page.locator('.zoom-level')
+    const centered = (id: string) => page.locator('#map-' + id).evaluate(element => {
+      const card = element.getBoundingClientRect()
+      const plot = element.closest('.map-plot')?.getBoundingClientRect()
+      return plot && card.width >= 190 && Math.abs(card.left + card.right - plot.left - plot.right) < 2
+    })
     await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
     await page.route(version, route => route.fulfill({ json: { ...topology, root: body } }))
     await page.setViewportSize({ width: 1440, height: 900 })
@@ -438,11 +448,7 @@ async function checkLargeMap(output: string) {
     await zoom.waitFor()
 
     assert.equal(await zoom.innerText(), '100%')
-    assert(await page.locator('#map-step_18').evaluate(element => {
-      const card = element.getBoundingClientRect()
-      const plot = element.closest('.map-plot')?.getBoundingClientRect()
-      return plot && card.width >= 190 && Math.abs(card.left + card.right - plot.left - plot.right) < 2
-    }))
+    assert(await centered('step_18'))
     await page.screenshot({ path: join(output, 'graph-large.png') })
 
     await page.getByRole('button', { name: 'Fit graph' }).press('Enter')
@@ -455,6 +461,16 @@ async function checkLargeMap(output: string) {
         return card.left >= bounds.left && card.right <= bounds.right
       })
     }))
+
+    await page.setViewportSize({ width: 360, height: 800 })
+    await page.reload()
+    await page.locator('#map-step_0').press('Enter')
+
+    await page.getByRole('button', { name: 'Graph', exact: true }).press('Enter')
+    await zoom.waitFor()
+
+    assert(await centered('step_18'))
+    assert.equal(await page.locator('#step-title').innerText(), 'step_0')
     diagnostics.check()
   }, false, true)
 }
@@ -474,13 +490,20 @@ async function checkBindings(output: string) {
     await page.getByRole('heading', { name: 'Depends on' }).waitFor()
 
     assert.deepEqual(await relations.allTextContents(), ['left: symptom', 'right: cause'])
-    assert.deepEqual(await labels.allTextContents(), ['left', 'right'])
+    assert.deepEqual(await labels.allTextContents(), ['left', 'right', 'right', 'left'])
     assert(await labels.evaluateAll(elements => {
-      const [left, right] = elements.map(element => element.getBoundingClientRect())
-      return left && right && left.top > right.bottom
+      const boxes = elements.map(element => element.getBoundingClientRect())
+      const [left, right, secondRight, secondLeft] = boxes
+      return left && right && secondLeft && secondRight && right.bottom < left.top
+        && left.bottom < secondRight.top && secondRight.bottom < secondLeft.top
     }))
     await page.screenshot({ path: join(output, 'graph-bindings.png') })
 
+    await page.locator('#map-contrast').press('Enter')
+
+    assert.deepEqual(await relations.allTextContents(), ['right: cause', 'left: symptom'])
+
+    await page.locator('#map-compare').press('Enter')
     await page.setViewportSize({ width: 360, height: 800 })
     await page.locator('.map-steps').waitFor()
     await page.emulateMedia({ colorScheme: 'dark' })
@@ -980,8 +1003,11 @@ export async function runTopologyChecks(output: string) {
       const card = element.getBoundingClientRect()
       return plot && card.left >= plot.left && card.right <= plot.right
     }))
+
     await button('Fit graph').press('Enter')
+
     await fits()
+
     await button('Find step').press('Enter')
 
     assert.equal(await page.getByRole('dialog').getByRole('listitem').count(), 50)
@@ -999,7 +1025,9 @@ export async function runTopologyChecks(output: string) {
       const rect = element.getBoundingClientRect()
       return outer && rect.width >= 150 && rect.left >= outer.left && rect.right <= outer.right
     }))
+
     await button('Fit graph').click()
+
     await fits()
     diagnostics.check()
   }, false, true)

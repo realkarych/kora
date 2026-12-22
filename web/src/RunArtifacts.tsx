@@ -120,10 +120,21 @@ export function RunPanel<T>({ identity, shortcut, compareInputs, returnLabel, tr
   useLayoutEffect(() => {
     if (!refresh || !revision || (observed.current && revision <= observed.current)
       || !view || view === 'loading' || view.kind !== 'ready' || pending.current) return
-    const timer = window.setTimeout(() => {
-      if (dialog.current?.open && !pending.current && document.visibilityState === 'visible') load(refresh, undefined, true)
-    }, 200)
-    return () => { window.clearTimeout(timer) }
+    let timer: number | undefined
+    const schedule = () => {
+      window.clearTimeout(timer)
+      if (document.visibilityState !== 'visible') return
+      timer = window.setTimeout(() => {
+        if (dialog.current?.open && !pending.current && document.visibilityState === 'visible'
+          && observed.current !== revision) load(refresh, undefined, true)
+      }, 200)
+    }
+    schedule()
+    document.addEventListener('visibilitychange', schedule)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', schedule)
+    }
   })
 
   function start() {

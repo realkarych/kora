@@ -80,7 +80,8 @@ async function checkLocalValidation(output: string) {
       budget: { type: 'number', maximum: 50 }, ticket: { type: 'string', minLength: 2, maxLength: 5 },
       region: { type: 'string', enum: ['north', 'east'] }, seats: { type: 'integer', minimum: 1 },
       category: { type: 'string', enum: ['standard', 'suite'] }, large: { enum: ['x'.repeat(121)] },
-      mixed: { enum: [null, { size: 1 }] }, rush: { type: 'boolean' }, teams: { type: 'array' }, options: { type: 'object' },
+      spacing: { type: 'string', enum: ['a  b', 'a   b'] }, mixed: { enum: [null, { size: 1 }] },
+      rush: { type: 'boolean' }, teams: { type: 'array' }, options: { type: 'object' },
     }
     const params_schema = { required: ['budget', 'ticket', 'region', 'seats', 'rush'], properties, additionalProperties: false }
     const button = (name: string) => page.getByRole('button', { name, exact: true })
@@ -146,19 +147,22 @@ async function checkLocalValidation(output: string) {
     await field('budget').fill('49.75')
     await field('category').fill('"deluxe"')
     await field('large').fill('1')
+    await field('spacing').fill('"a b"')
     await field('mixed').fill('false')
 
     await button('Start run').press('Enter')
 
     await checkKeyboardFocus(field('category'))
     const fallback = 'Use one of the allowed values in the published schema.'
-    assert.deepEqual(await errors.allTextContents(), ['Choose "standard" or "suite".', fallback, fallback])
+    assert.deepEqual(await errors.allTextContents(), ['Choose "standard" or "suite".', fallback, 'Choose "a  b" or "a   b".', fallback])
+    assert.equal(await errors.nth(2).innerText(), 'Choose "a  b" or "a   b".')
     assert(await errors.first().evaluate(error => error.getBoundingClientRect().bottom <= innerHeight))
     assert.equal(submissions.length, 0)
     await page.screenshot({ path: join(output, 'launch-enum.png') })
 
     await field('category').fill('"suite"')
     await field('large').fill('')
+    await field('spacing').fill('"a  b"')
     await field('mixed').fill('')
 
     await button('Start run').press('Enter')

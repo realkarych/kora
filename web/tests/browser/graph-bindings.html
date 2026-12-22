@@ -17,12 +17,14 @@
       import '/src/console.css'
 
       const root = {
-        nodes: ['cause', 'symptom', 'compare'].map(id => ({ id, kind: 'agent', body: null })),
+        nodes: ['cause', 'symptom', 'compare', 'contrast'].map(id => ({ id, kind: 'agent', body: null })),
         edges: [
           { source: 'symptom', target: 'compare', kinds: ['input'], input: 'left' },
           { source: 'cause', target: 'compare', kinds: ['input'], input: 'right' },
+          { source: 'cause', target: 'contrast', kinds: ['input'], input: 'right' },
+          { source: 'symptom', target: 'contrast', kinds: ['input'], input: 'left' },
         ],
-        layers: new Map([['cause', 0], ['symptom', 0], ['compare', 1]]),
+        layers: new Map([['cause', 0], ['symptom', 0], ['compare', 1], ['contrast', 1]]),
       }
       createRoot(document.getElementById('graph')).render(createElement(RunGraph, {
         definition: { root, subgraphs: new Map() }, events: [], version: 'test',

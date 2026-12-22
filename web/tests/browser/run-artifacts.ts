@@ -135,11 +135,26 @@ async function checkActiveArtifacts(page: Page) {
   await page.locator('dialog.inspection').waitFor({ state: 'detached' })
   await press(page, 'Show run artifacts')
   await row.waitFor()
+  const visibility = (state: 'hidden' | 'visible') => page.evaluate(state => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: state })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, state)
+  items.unshift(event(6, 'run.failed', null))
+
+  await page.clock.runFor(2250)
+  await page.locator('.history-list').getByText('run.failed', { exact: true }).waitFor()
+  await visibility('hidden')
+  await page.clock.runFor(500)
+
+  assert.equal(requests.length, 4)
+
   const final = page.waitForResponse(origin + path + 'artifacts?**')
 
-  items.unshift(event(6, 'run.failed', null))
-  await poll()
+  await visibility('visible')
+  await page.clock.runFor(250)
   await final
+  await visibility('hidden')
+  await visibility('visible')
   await page.clock.runFor(5000)
 
   assert.equal(requests.length, 5)
@@ -313,20 +328,21 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
 
   await press(page, 'Back to artifact')
   await compared.waitFor({ state: 'detached' })
-  assert.equal(await inputs.count(), 0)
 
+  assert.equal(await inputs.count(), 0)
   await checkKeyboardFocus(compare)
-  await page.setViewportSize({ width: 1280, height: 900 })
-  await page.emulateMedia({ colorScheme: 'light' })
   assert.equal(await preview.innerText(), '{"message_ids":["M1"]}')
   assert.equal(page.url(), url)
 
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.emulateMedia({ colorScheme: 'light' })
   await compare.press('Enter')
   await inputs.waitFor()
+
   await escape(page)
   await compared.waitFor({ state: 'detached' })
-  assert.equal(await inputs.count(), 0)
 
+  assert.equal(await inputs.count(), 0)
   await checkKeyboardFocus(compare)
   assert.equal(requests.filter(request => request === path + 'inputs').length, 2)
 
