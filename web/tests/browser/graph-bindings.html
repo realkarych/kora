@@ -16,15 +16,21 @@
       import '/src/index.css'
       import '/src/console.css'
 
+      const larger = new URLSearchParams(location.search).has('three')
+      const sources = larger ? ['a', 'b', 'c', 'd'] : ['cause', 'symptom']
+      const targets = larger ? ['one', 'two', 'three'] : ['compare', 'contrast']
+      const inputs = larger ? [
+        ['a', 'one', 'left'], ['b', 'one', 'right'],
+        ['c', 'two', 'left'], ['d', 'two', 'right'],
+        ['d', 'three', 'left'], ['a', 'three', 'right'],
+      ] : [
+        ['symptom', 'compare', 'left'], ['cause', 'compare', 'right'],
+        ['cause', 'contrast', 'right'], ['symptom', 'contrast', 'left'],
+      ]
       const root = {
-        nodes: ['cause', 'symptom', 'compare', 'contrast'].map(id => ({ id, kind: 'agent', body: null })),
-        edges: [
-          { source: 'symptom', target: 'compare', kinds: ['input'], input: 'left' },
-          { source: 'cause', target: 'compare', kinds: ['input'], input: 'right' },
-          { source: 'cause', target: 'contrast', kinds: ['input'], input: 'right' },
-          { source: 'symptom', target: 'contrast', kinds: ['input'], input: 'left' },
-        ],
-        layers: new Map([['cause', 0], ['symptom', 0], ['compare', 1], ['contrast', 1]]),
+        nodes: [...sources, ...targets].map(id => ({ id, kind: 'agent', body: null })),
+        edges: inputs.map(([source, target, input]) => ({ source, target, kinds: ['input'], input })),
+        layers: new Map([...sources.map(id => [id, 0]), ...targets.map(id => [id, 1])]),
       }
       createRoot(document.getElementById('graph')).render(createElement(RunGraph, {
         definition: { root, subgraphs: new Map() }, events: [], version: 'test',
