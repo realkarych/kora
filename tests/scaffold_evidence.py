@@ -20,19 +20,18 @@ from scripts.ci.lane_plan import (
     MACOS_ONLY_LAUNCH_LANES,
     MACOS_PI_SEQUENCE_LANE,
     MACOS_PI_TOOLS_LANE,
-    MAXIMUM_LANES,
     SPECIAL_LANES,
     SPLIT_STORAGE_ENVIRONMENTS,
     STORAGE_EXTRA_INSTALLED_LANE,
     STORAGE_SOURCE_LANE,
     TABLE,
-    UBUNTU_PYTHON_FLOOR,
-    UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES,
     Child,
     Durations,
     Plan,
     Table,
     assign,
+    general_lane_limit,
+    general_lanes,
     identity,
     junit_milliseconds,
     load_table,
@@ -228,22 +227,12 @@ def environment_key(operating_system: str, python: str) -> str:
     return f"{operating_system}-{python}"
 
 
-def general_lane_limit(key: str) -> int:
-    if key == UBUNTU_PYTHON_FLOOR:
-        return UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES
-    return MAXIMUM_LANES
-
-
 def artifact_name(
     run_attempt: str, operating_system: str, python: str, lane: str
 ) -> str:
     if COUNT.fullmatch(run_attempt) is None:
         raise EvidenceFailure("scaffold run attempt is invalid")
     return f"scaffold-tests-attempt-{run_attempt}-{operating_system}-{python}-{lane}"
-
-
-def general_lanes(count: int) -> tuple[str, ...]:
-    return tuple(f"general-{index}" for index in range(1, count + 1))
 
 
 def special_lanes(operating_system: str, python: str) -> tuple[str, ...]:

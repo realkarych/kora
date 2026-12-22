@@ -7,7 +7,7 @@ from scripts.ci.lane_plan import (
     MAXIMUM_LANES,
     TABLE,
     TARGET_MILLISECONDS,
-    UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES,
+    UBUNTU_MAXIMUM_LANES,
     Plan,
     PlanFailure,
     Record,
@@ -259,8 +259,8 @@ def test_a_single_test_above_the_target_gets_a_child_of_its_own() -> None:
     [
         (MAXIMUM_LANES - 1, MAXIMUM_LANES),
         (MAXIMUM_LANES, MAXIMUM_LANES),
-        (MAXIMUM_LANES, UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES),
-        (UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES, UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES),
+        (MAXIMUM_LANES, UBUNTU_MAXIMUM_LANES),
+        (UBUNTU_MAXIMUM_LANES, UBUNTU_MAXIMUM_LANES),
     ],
 )
 def test_lane_count_accepts_the_lanes_at_the_bound(
@@ -277,7 +277,7 @@ def test_lane_count_accepts_the_lanes_at_the_bound(
     assert sorted(placed(plan)) == sorted(nodes)
 
 
-@pytest.mark.parametrize("limit", [MAXIMUM_LANES, UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES])
+@pytest.mark.parametrize("limit", [MAXIMUM_LANES, UBUNTU_MAXIMUM_LANES])
 def test_lane_count_refuses_more_than_the_lane_bound(limit: int) -> None:
     nodes, durations = uniform_suite(3 * (limit + 1))
 
@@ -413,8 +413,9 @@ def recorded_lane(
     *,
     attempt: str | None = None,
     system: str = "ubuntu-24.04",
+    python: str = "3.11.18",
 ) -> Path:
-    directory = timing_lane_directory(root, lane, attempt, system=system)
+    directory = timing_lane_directory(root, lane, attempt, system=system, python=python)
     directory.mkdir()
     write_receipt(directory, run, attempt=attempt or "1")
     (directory / "child-1.exit").write_text("0\n")
@@ -426,16 +427,33 @@ def recorded_lane(
     return directory
 
 
+@pytest.mark.parametrize("python", ["3.11.18", "3.15.3"])
+def test_timing_import_includes_the_last_ubuntu_lane(
+    tmp_path: Path, python: str
+) -> None:
+    key = f"ubuntu-24.04-{python}"
+    nodes = module_nodes("tests/test_a.py", 2)
+    recorded_lane(tmp_path, "general-24", nodes, 0.25, python=python)
+
+    table = recorded_table(tmp_path, validated_collection, frozenset({key}))
+
+    assert table.environments == {key: {"tests/test_a.py": Record(500, 2)}}
+
+
 @pytest.mark.parametrize(
     ("lane", "system", "python"),
     [
+        ("general-25", "ubuntu-24.04", "3.11.18"),
+        ("general-25", "ubuntu-24.04", "3.15.3"),
+        ("general-24", "ubuntu-24.04", "3.14.0"),
+        ("general-24", "macos-15", "3.11.18"),
         ("storage-source", "ubuntu-24.04", "3.15.3"),
         ("storage-installed-2", "ubuntu-24.04", "3.15.3"),
         ("local-runtime-2", "macos-15", "3.15.3"),
         ("local-runtime-2", "ubuntu-24.04", "3.14.0"),
     ],
 )
-def test_timing_import_rejects_a_special_lane_outside_its_environment(
+def test_timing_import_rejects_a_lane_outside_its_environment(
     tmp_path: Path, lane: str, system: str, python: str
 ) -> None:
     artifact = timing_lane_directory(tmp_path, lane, "2", system=system, python=python)
