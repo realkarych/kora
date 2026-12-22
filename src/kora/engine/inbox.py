@@ -3,10 +3,12 @@ from dataclasses import dataclass
 from datetime import timedelta
 from hashlib import sha256
 
+from pydantic import MISSING
 from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.cost_reads import bounded_text, read_approval_cost
+from kora.db.run_input_reads import RunInputBinding
 from kora.db.tables import (
     approval_request,
     artifact_version,
@@ -23,13 +25,15 @@ from kora.engine.approval_cost import calculate_approval_cost
 from kora.engine.expiry_context import ExpiryContext, bounded_json
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_version_identity import CheckedGraphVersionIdentity
+from kora.engine.quote_evidence import read_quote
 from kora.engine.run_settlement import RunSettlementState, settle_run
+from kora.ir.checked_review import KINDS
 from kora.ir.cost import RunCost
 from kora.ir.inbox import InboxStep
 from kora.ir.structured_output import same_descriptor
 from kora.protocols.authentication import Principal
 from kora.protocols.boundary import BoundaryModel
-from kora.protocols.inbox import InboxAnswer, InboxItem, Key
+from kora.protocols.inbox import InboxAnswer, InboxItem, Key, QuoteBinding, QuoteFacts
 
 FORM_BYTES = 16_384
 
@@ -102,11 +106,19 @@ async def evidence(connection: AsyncConnection, run_id: str, agent: str) -> Evid
     )
 
 
+def consumed_versions(item: InboxItem) -> JsonObject:
+    refs: JsonObject = {"result": item.result_id}
+    if item.proof is not MISSING:
+        refs["evidence"] = item.proof.report_id
+    return refs
+
+
 async def open_review(
     context: ExpiryContext,
     checked: CheckedGraphVersionIdentity,
     step: InboxStep,
     node_id: str,
+    proof: QuoteBinding | MISSING = MISSING,
 ) -> None:
     connection, scope = context.connection, context.scope
     context.require_capacity()
@@ -125,7 +137,8 @@ async def open_review(
     ):
         raise StaleReview()
     item = InboxItem(
-        version=1,
+        version=1 if proof is MISSING else 3,
+        proof=proof,
         id=node_id,
         run_id="run_" + context.run_id,
         graph=name,
@@ -176,7 +189,7 @@ async def open_review(
         .where(node_instance.c.id == node_id)
         .values(
             status="waiting",
-            consumed_versions={"result": item.result_id},
+            consumed_versions=consumed_versions(item),
             updated_at=now,
         )
     )
@@ -209,7 +222,8 @@ class Pending:
             wait.c,
             approval_request.c,
         )
-        nodes = select(node.id).where(node.run_id == self.run_id).limit(3).cte()
+        count = 2 if self.item.proof is MISSING else len(KINDS)
+        nodes = select(node.id).where(node.run_id == self.run_id).limit(count + 1).cte()
         ids = select(nodes.c.id)
         stopped = (
             select(1)
@@ -239,7 +253,7 @@ class Pending:
         )
         checked = select(1).where(
             stopped.exists(),
-            ~ids.offset(2).exists(),
+            ~ids.offset(count).exists(),
             ~select(1)
             .where(
                 physical.node_instance_id.in_(ids), physical.id != self.item.attempt_id
@@ -258,6 +272,24 @@ class Pending:
         )
         if await connection.scalar(checked) is None:
             raise StaleReview()
+
+    async def verified_quote(self, connection: AsyncConnection) -> QuoteFacts | MISSING:
+        if self.item.proof is MISSING:
+            return MISSING
+        scope = self.scope
+        try:
+            return await read_quote(
+                connection,
+                RunInputBinding(
+                    scope.namespace_id, scope.graph_id, scope.version_id, self.run_id
+                ),
+                self.item.result_id,
+                self.item.result_digest,
+                binding=self.item.proof,
+                reviewing=True,
+            )
+        except ValueError:
+            raise StaleReview() from None
 
     async def verify(self, connection: AsyncConnection) -> RunCost:
         await self.require_inventory(connection)
@@ -412,7 +444,7 @@ async def pending(
             )
             or wake != opened + timedelta(hours=1)
             or binding != {"review": item.revision()}
-            or consumed != {"result": item.result_id}
+            or consumed != consumed_versions(item)
             or not same_descriptor(
                 delivery,
                 {
@@ -455,6 +487,7 @@ async def resolve_review(
         return None
     if reply is not None and not expired:
         await review.verify(connection)
+        await review.verified_quote(connection)
     else:
         await review.require_inventory(connection)
     now = normalise_timestamp(context.clock())

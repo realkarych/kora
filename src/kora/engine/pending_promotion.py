@@ -28,6 +28,7 @@ from kora.engine.run_promotion_read import (
     PromotionReadLimits,
     read_pending_promotion_scope,
 )
+from kora.ir.checked_review import KINDS
 from kora.ir.personal_dag import MAX_NODES
 
 MAX_PROMOTION_NODES = 4
@@ -41,6 +42,7 @@ class PendingPromotion:
     clock: Clock
     identifiers: IdentifierGenerator
     personal_codex: bool = False
+    checked_reviews: bool = False
 
     async def process(
         self, run_id: str, *, deadline: float, stopped: Callable[[], bool]
@@ -73,8 +75,16 @@ class PendingPromotion:
                 max_ir_bytes=self.graph.graph.resources.logical.ir_bytes,
                 max_top_level_nodes=MAX_NODES
                 if self.personal_codex
+                else len(KINDS)
+                if self.checked_reviews
                 else MAX_PROMOTION_NODES,
             )
+            if (
+                not self.personal_codex
+                and len(materialization.nodes) > MAX_PROMOTION_NODES
+                and {node.path: node.kind for node in materialization.nodes} != KINDS
+            ):
+                return PromotionOutcome.REFUSED
             del acquired, graph, checked
             if stopped():
                 return PromotionOutcome.REFUSED

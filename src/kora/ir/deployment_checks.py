@@ -12,6 +12,7 @@ from kora.ir.agent_secrets import (
 from kora.ir.approval_defaults import validate_approval_defaults
 from kora.ir.approval_predicates import validate_approval_response_predicates
 from kora.ir.branch_expressions import validate_branch_expressions
+from kora.ir.checked_review import checked_review
 from kora.ir.cli_approval_installation import cli_approval_installation_findings
 from kora.ir.config import AgentConfig, CommandConfig
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
@@ -80,6 +81,7 @@ class DeploymentSelection:
     selection_parameter_issue: Callable[[bytes], ParameterIssue | None] | None = None
     reads_heads: bool = False
     runtime_name: str = LOCAL_RUNTIME
+    recorded_codex: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,11 +287,29 @@ def installation_findings(
                 hint=INSTALLATION_HINT,
             )
         )
+    checked = checked_review(document) is not None
+    if checked and (
+        not selection.team_agent
+        or not selection.recorded_codex
+        or selection.runtime_name != LOCAL_RUNTIME
+        or selection.harness != "codex"
+        or selection.personal
+    ):
+        checks.collector.add(
+            Diagnostic(
+                code="IR028",
+                message="Checked review requires the recorded team Codex installation.",
+                path=("graph", "nodes"),
+            )
+        )
     if selection.team_agent and (
         selection.harness not in ("codex", "pi")
         or selection.personal
         or graph.subgraphs is not MISSING
-        or not _literal_agent_graph(document, team=True, runtime=selection.runtime_name)
+        or not (
+            checked
+            or _literal_agent_graph(document, team=True, runtime=selection.runtime_name)
+        )
     ):
         checks.collector.add(
             Diagnostic(
@@ -351,7 +371,7 @@ def approval_installation_findings(
     document: GraphDocument, *, reads_heads: bool = False
 ) -> DiagnosticCollection:
     collector = DiagnosticCollector()
-    if inbox_graph(document.graph.nodes):
+    if inbox_graph(document.graph.nodes) or checked_review(document) is not None:
         return collector.finish()
     for name, node in document.graph.nodes.items():
         if not isinstance(node, HumanInputNode):

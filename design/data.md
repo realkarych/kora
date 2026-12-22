@@ -45,6 +45,8 @@ Proposing a [recorded plan](evals.md#paired-staging-evaluations) revalidates the
 
 `eval_suite` preserves the first submitter for a suite digest. `eval_plan` stores the frozen synthetic document, state, confirmation and operator. `eval_job` serializes active work per graph. `eval_observation` binds each slot to a unique run and a fingerprint of the settled evidence. It stores no duplicate answer payload. Ordinary run retention applies. Report access ends at the earlier of 30 days and the configured transcript or artifact limit. The synthetic definition remains part of the installation's private history. Missing retained originals block release.
 
+The checked graph stores two small inline versions on `quote_source` in `artifact_version`. The structured report identifies the run, source paths, input digest, consumed summary version, summary digest and first match. The system receipt records the closed built-in. Both reference the same summary through `artifact_lineage`. The review and branch bind exact consumed versions. The message stays in the original run inputs. Events and approval forms carry identifiers and digests without copying the message or quote.
+
 `eval_action` stores replay keys, request digests and receipts. Each accepted action writes a team audit event in the same transaction. Release atomically activates the trial, selects its number and appends the next protection revision. Rollback selects the exact previous active version and appends another revision. Both preserve the installation settings digest. An A to C to A round trip invalidates every plan pinned to the old revision.
 
 ### Subgraph iterations

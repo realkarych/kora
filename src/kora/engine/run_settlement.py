@@ -170,7 +170,7 @@ class QueuedTeamAttempt:
     node_id: str
     node_path: str
     attempt_id: str
-    review: tuple[str, str] | None = None
+    successors: tuple[tuple[str, str], ...] = ()
 
     def require_profile(self) -> None:
         if self.team.confirmed() is not True:
@@ -193,10 +193,7 @@ async def _settle_queued(
         context, queued.attempt_id, refused_at=now, revoked_runtime=queued.team.runtime
     ):
         return RunSettlementState.UNCHANGED
-    for entry in ((queued.node_id, queued.node_path), queued.review):
-        if entry is None:
-            continue
-        node_id, path = entry
+    for node_id, path in ((queued.node_id, queued.node_path), *queued.successors):
         await context.connection.execute(
             update(node_instance)
             .where(

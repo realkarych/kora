@@ -28,6 +28,7 @@ from kora.engine.graph_command_manifests import GraphDeploymentSelectors
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_snapshot import acquire_graph_snapshot
 from kora.engine.team_execution import TeamExecution, supported_attempt_policy
+from kora.ir.checked_review import ANSWER_SCHEMA
 from kora.ir.json import JsonObject
 from kora.ir.structured_output import same_descriptor
 from kora.models.candidates import Candidate
@@ -44,6 +45,11 @@ GRAPH = "support_topic"
 CHECKER = sha256(
     b"kora.support_topic.exact.v1:classify.summary:full-json:all-repeats"
 ).hexdigest()
+QUOTE_CHECKER = sha256(
+    b"kora.support_topic.quote.v1:classify.summary.topic:quote_in_input.v1:all-repeats"
+).hexdigest()
+
+
 OUTPUT: JsonObject = {
     "type": "object",
     "properties": {
@@ -169,7 +175,9 @@ async def target(
                 "additionalProperties": False,
             },
         )
-        or not same_descriptor(config.get("output_schema"), OUTPUT)
+        or not same_descriptor(
+            config.get("output_schema"), ANSWER_SCHEMA if profile.checked else OUTPUT
+        )
         or graph.get("id") != GRAPH
         or graph.get("namespace") != ns
         or set(graph) - {"nodes", "id", "namespace", "params", "triggers", "source"}
@@ -268,7 +276,8 @@ class Environment:
         selected, ir = await candidate(writer, graph_id, identity[3:])
         profile = prompt_profile(ir, "codex")
         if (
-            profile.shape != record.shape_digest
+            profile.checked != (rules.check == "support_topic.quote.v1")
+            or profile.shape != record.shape_digest
             or profile.prompt == record.prompt_digest
             or await active_version_by_deployment_digest(
                 writer, graph_id, selected.deployment_digest
@@ -345,7 +354,7 @@ class Environment:
             settings_digest=record.settings_digest,
             suite_digest=record.suite_digest,
             rules_digest=record.rules_digest,
-            checker_digest=CHECKER,
+            checker_digest=QUOTE_CHECKER if profile.checked else CHECKER,
             profile_digest=self.team.recorded_profile or "",
             policy_digest=digest,
             max_runs=2 * rules.repeats * len(suite.cases),
@@ -380,7 +389,12 @@ class Environment:
             or record.settings_digest != plan.settings_digest
             or record.suite_digest != plan.suite_digest
             or record.rules_digest != plan.rules_digest
-            or plan.checker_digest != CHECKER
+            or plan.checker_digest
+            != (
+                QUOTE_CHECKER
+                if plan.rules.check == "support_topic.quote.v1"
+                else CHECKER
+            )
             or plan.profile_digest != self.team.recorded_profile
             or self.team.confirmed() is not True
             or not await self.team.available_for(connection, namespace_id, lock=lock)
@@ -419,12 +433,14 @@ class Environment:
         selected, ir = await candidate(
             connection, graph_id, plan.candidate.candidate_id[3:]
         )
+        profile = prompt_profile(ir, "codex")
         if (
             selected != plan.candidate
             or selected.ir_digest != plan.trial.ir_digest
             or selected.execution_contract_digest != plan.trial.contract_digest
             or selected.deployment_digest != plan.trial.deployment_digest
-            or prompt_profile(ir, "codex").shape != record.shape_digest
+            or profile.shape != record.shape_digest
+            or profile.checked != (plan.checker_digest == QUOTE_CHECKER)
         ):
             raise Conflict()
         for material, status in ((plan.baseline, "active"), (plan.trial, "trial")):
@@ -435,5 +451,9 @@ class Environment:
                 GraphResourceScope(namespace_id, graph_id, material.version[3:]),
                 status,
             )
-            if checked != material or (status == "trial" and saved != ir):
+            if (
+                checked != material
+                or prompt_profile(saved, "codex").shape != record.shape_digest
+                or (status == "trial" and saved != ir)
+            ):
                 raise Conflict()

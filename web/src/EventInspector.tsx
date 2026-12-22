@@ -62,6 +62,12 @@ export function EventDetails({ event }: { event: RunEvent }) {
     {event.kind === 'branch.selected' && event.selected_targets && <span className="event-targets">
       Selected targets <code>{event.selected_targets.join(', ') || 'None'}</code>
     </span>}
+    {reason === 'manual_source_verification' && <span className="event-reason">
+      The quote was absent from the original message. Verify the source manually. No approval was requested.
+    </span>}
+    {reason === 'artifact_invalid' && event.node_path === 'quote_source' && <span className="event-reason">
+      Kora could not verify the source or answer. Check the saved input and quote before trying again.
+    </span>}
     {reason && <span className="event-reason">Reason <code>{reason}</code></span>}
   </>
 }

@@ -46,15 +46,28 @@ from kora.engine.pending_promotion import MAX_PROMOTION_NODES
 from kora.engine.run_promotion_read import PromotionReadLimits
 from kora.engine.run_settlement import QueuedTeamAttempt, RunSettlementState, settle_run
 from kora.engine.team_execution import TeamExecution
+from kora.ir.checked_review import KINDS
 from kora.ir.personal_dag import MAX_NODES
 from kora.protocols.policy import is_node_path
 
 
 async def admit_staging_inventory(
-    connection: AsyncConnection, run_id: str, *, personal_codex: bool = False
+    connection: AsyncConnection,
+    run_id: str,
+    *,
+    personal_codex: bool = False,
+    checked_reviews: bool = False,
 ) -> bool:
     node = node_instance.c
-    limit = MAX_NODES if personal_codex else MAX_PROMOTION_NODES
+    if personal_codex and checked_reviews:
+        return False
+    limit = (
+        MAX_NODES
+        if personal_codex
+        else len(KINDS)
+        if checked_reviews
+        else MAX_PROMOTION_NODES
+    )
     staged_node = and_(
         node.top_level.is_(True),
         node.subgraph_attempt == 1,
@@ -153,7 +166,7 @@ async def admit_staging_inventory(
         parent.target_held_since.is_(None),
         ids.exists(),
         ~ids.offset(limit).exists(),
-        ~ids.where(inventory.c.branch.is_(False)).offset(3).exists()
+        ~ids.where(inventory.c.branch.is_(False)).offset(limit - 1).exists()
         if not personal_codex
         else ids.where(inventory.c.branch.is_(False)).exists(),
         ~ids.where(inventory.c.branch.is_(True)).offset(1).exists()
@@ -164,6 +177,17 @@ async def admit_staging_inventory(
         permitted_waits,
         ~unsupported_wait.exists(),
     )
+    if checked_reviews:
+        permitted_nodes = or_(
+            *(
+                and_(node.node_path == name, node.kind == kind)
+                for name, kind in KINDS.items()
+            )
+        )
+        admitted = admitted.where(
+            ids.offset(len(KINDS) - 1).exists(),
+            ~select(1).where(node.run_id == run_id, ~permitted_nodes).exists(),
+        )
     return await connection.scalar(admitted) is not None
 
 
@@ -223,8 +247,7 @@ class StagingMaintenance:
         ):
             return None
         node = node_instance.c
-        review = and_(
-            node.kind == "human_input",
+        pending = and_(
             node.status == "pending",
             node.current_attempt_id.is_(None),
             node.attempt_count == 0,
@@ -234,22 +257,29 @@ class StagingMaintenance:
         )
         siblings = (
             await writer.execute(
-                select(node.id, node.node_path, review.label("review"))
+                select(node.id, node.node_path, node.kind, pending.label("pending"))
                 .where(node.run_id == parent.id, node.kind != "agent")
-                .limit(2)
+                .limit(len(KINDS))
             )
         ).all()
-        successor = None
-        if siblings:
-            sibling = siblings[0]
-            if (
-                len(siblings) != 1
-                or sibling.review is not True
-                or not is_identifier(sibling.id)
-                or not is_node_path(sibling.node_path)
-            ):
-                return None
-            successor = (sibling.id, sibling.node_path)
+        if any(
+            sibling.pending is not True
+            or not is_identifier(sibling.id)
+            or not is_node_path(sibling.node_path)
+            for sibling in siblings
+        ):
+            return None
+        if (
+            siblings
+            and not (len(siblings) == 1 and siblings[0].kind == "human_input")
+            and not (
+                team.checked_reviews
+                and {entry.node_path: entry.kind for entry in siblings}
+                == {key: kind for key, kind in KINDS.items() if kind != "agent"}
+            )
+        ):
+            return None
+        successors = tuple((entry.id, entry.node_path) for entry in siblings)
         other_nodes = (
             select(1).where(node.run_id == parent.id).limit(1).offset(1 + len(siblings))
         )
@@ -281,6 +311,7 @@ class StagingMaintenance:
                 for value in (row.id, row.current_attempt_id)
             )
             or not is_node_path(row.node_path)
+            or (len(successors) > 1 and row.node_path != "classify")
         ):
             return None
         admission = await read_claim_source_admission(
@@ -299,7 +330,7 @@ class StagingMaintenance:
                 raise GraphAccountRejected() from None
             raise
         return QueuedTeamAttempt(
-            team, row.id, row.node_path, row.current_attempt_id, successor
+            team, row.id, row.node_path, row.current_attempt_id, successors
         )
 
     async def _parent(self, reader: AsyncConnection, run_id: str) -> ClaimRun | None:
@@ -394,7 +425,11 @@ class StagingMaintenance:
                         not cancelled_early
                         and not review
                         and not await admit_staging_inventory(
-                            writer, run_id, personal_codex=self.personal_codex
+                            writer,
+                            run_id,
+                            personal_codex=self.personal_codex,
+                            checked_reviews=self.team is not None
+                            and self.team.checked_reviews,
                         )
                     ):
                         return False

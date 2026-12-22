@@ -22,6 +22,10 @@ ADR-0021 splits an external observation into three steps. Capture the subject, i
 
 The [scheduler callback](../src/kora/api/evaluation_runner.py) resumes the durable job and admits at most one outstanding slot. It yields to outstanding work in the namespace. Launch uses ordinary preparation, capacity, run account, retention and event writes with an internal slot key. A trial start requires a recorded Codex execution binding, exact material, the running job and its plan identity. The run and slot binding commit together. A receipt retry or an internal attempt cannot add another observation.
 
+On [checked graphs](../src/kora/engine/checked_review.py), agent completion verifies the pinned graph and saved sources and executes the built-in check, branch and terminal transition in the same transaction. It compares the unmodified text literally, with no normalization, whitespace folding or case conversion. The first match supplies a zero-based half-open span in Unicode code points. Absence gives an empty span and fails the run with `manual_source_verification`. Invalid evidence is a technical failure. Neither failure requests approval.
+
+For a match on an ordinary run, open a one-hour Inbox wait. On either side of a recorded evaluation, verify the internal run key and slot, skip the review and retain the checked answer. A completed evaluation slot never creates a wait, approval or human response. Retry and restart use the durable node states, branch selection and slot identity.
+
 A plan allows 10 to 600 seconds in total, one attempt per run, up to 32 events per run with headroom for closure, and a maximum of 30 seconds for a recorded turn. Recheck the pinned worker, account, rights, inputs and plan at admission and dispatch. The recorded worker verifies its exact supervisor instance and response-map profile. Revocation, timeouts and operator stop close admission. Use the ordinary run cancellation and closure protocols before freeing the slot. After a restart re-read the job and its last slot. An incompatible worker cannot claim the run.
 
 ### Weekly occurrences

@@ -1,3 +1,4 @@
+import { answer, facts, proof, type Answer, type Proof, type QuoteFacts } from './quoteEvidence'
 import { csrfToken, sessionRequest } from './currentSession'
 import { apiFailure, allowedBrowserOrigin, exactMatch, hasExactKeys, instant, isRecord, localFailure, namespacePattern,
   readResponse, runBudget, validJsonUnicode, validRunEventsScope, type ReadFailure } from './runEvents'
@@ -9,10 +10,11 @@ const digests = ['result_digest', 'session_digest', 'schema_digest', 'graph_dige
 const ids = ['id', 'attempt_id', 'result_id', 'session_id'] as const
 const names = ['agent', 'graph', 'step'] as const
 type Item = Record<typeof digests[number] | typeof ids[number] | typeof names[number], string> & {
-  version: 1; run_id: string; graph_version_id: string; question: string; deadline: string
-}
+  run_id: string; graph_version_id: string; question: string; deadline: string
+} & ({ version: 1; proof?: never } | { version: 3; proof: Proof })
 type Cost = { usd_estimate: string | null; pricing_status: string; completeness: string }
-export type Review = { kind: 'review'; item: Item; revision: string; result: RunResult; cost: Cost; json: string }
+export type Review = { kind: 'review'; item: Item; revision: string; result: RunResult; cost: Cost; json: string
+  checked?: { output: Answer; evidence: QuoteFacts } }
 export type View = Review | { kind: 'page'; items: Item[]; next: string | null }
   | { kind: 'finished'; status: 'succeeded' | 'failed' }
   | { kind: 'error'; message: string; code?: string; requestId?: string | null; errorRequestId?: string | null; run?: string }
@@ -29,8 +31,9 @@ function digest(value: unknown): value is string {
 }
 
 function item(ns: string, value: unknown): value is Item {
-  return isRecord(value) && value.version === 1 && hasExactKeys(value,
-    ['version', 'question', 'deadline', 'run_id', 'graph_version_id', ...digests, ...ids, ...names])
+  return isRecord(value) && (value.version === 1 || (value.version === 3 && proof(value.proof)
+    && value.graph === 'support_topic' && value.agent === 'classify' && value.step === 'review')) && hasExactKeys(value,
+    ['version', 'question', 'deadline', 'run_id', 'graph_version_id', ...digests, ...ids, ...names, ...(value.version === 3 ? ['proof'] : [])])
     && ids.every(id => key(value[id])) && digests.every(field => digest(value[field]))
     && names.every(field => typeof value[field] === 'string' && exactMatch(namespacePattern, value[field]))
     && typeof value.question === 'string' && value.question.trim() !== '' && Array.from(value.question).length <= 512
@@ -62,7 +65,12 @@ function decode(ns: string, action: Action, text: string): View {
     if (action.kind === 'read' && item(ns, data.item) && data.item.id === action.id && digest(data.revision)
       && validResult(data.result, data.item.run_id, data.item.graph_version_id)
       && data.result.attempt_id === 'att_' + data.item.attempt_id && data.result.node_path === data.item.agent && cost(data.cost)) {
-      return { kind: 'review', item: data.item, revision: data.revision, result: data.result, cost: data.cost,
+      let checked: Review['checked']
+      if (data.item.version === 3) {
+        if (!answer(data.result.output) || !facts(data.evidence, data.result.output, data.item.proof)) throw new Error('Invalid quote evidence')
+        checked = { output: data.result.output, evidence: data.evidence }
+      } else if ('evidence' in data) throw new Error('Unexpected quote evidence')
+      return { kind: 'review', checked, item: data.item, revision: data.revision, result: data.result, cost: data.cost,
         json: raw ? text : JSON.stringify(data.result.output, null, 2) }
     }
     if (action.kind === 'submit' && data.id === action.id && data.decision === action.decision) {

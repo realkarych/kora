@@ -1,7 +1,7 @@
 from dataclasses import dataclass, replace
 from hashlib import sha256
 
-from pydantic import ValidationError
+from pydantic import MISSING, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -29,6 +29,7 @@ from kora.engine.attempt_inputs import AttemptInputsRejected
 from kora.engine.report_inputs import BranchValue, SummarySource
 from kora.engine.run_input_values import RunInputValueRejected
 from kora.ir.agent_chain import AgentChain
+from kora.ir.checked_review import QuoteUnavailable
 from kora.ir.command_result import CommandResultValidationError
 from kora.ir.cost import UsageCoverage, UsageRow
 from kora.ir.feedback import ReportTarget
@@ -448,12 +449,17 @@ class AgentRecords:
         run_id: str,
         params: JsonObject,
         prompt_digest: str,
+        failed_evaluation: bool = False,
     ) -> tuple[RunResult, AgentArtifact, AgentArtifact] | None:
         if self.team_namespace != namespace_id:
             raise RunResultUnavailable()
         try:
             records = await read_agent_records(
-                connection, namespace_id, run_id, self.rules
+                connection,
+                namespace_id,
+                run_id,
+                self.rules,
+                failed_evaluation=failed_evaluation,
             )
             if not records:
                 return None
@@ -552,8 +558,22 @@ class AgentRecords:
                 return None
             saved = records[0]
             summary, session = saved.artifacts
+            if summary.facts is not None:
+                await self._check_input(
+                    namespace_id,
+                    saved,
+                    {"message": summary.facts.message},
+                    prompt_digest=summary.facts.proof.prompt_digest,
+                )
             if reviewing is not None and (
-                summary.version_id != reviewing.result_id
+                (
+                    reviewing.proof is not MISSING
+                    and (
+                        summary.facts is None or summary.facts.proof != reviewing.proof
+                    )
+                )
+                or (reviewing.proof is MISSING and summary.facts is not None)
+                or summary.version_id != reviewing.result_id
                 or session.version_id != reviewing.session_id
                 or summary.digest != reviewing.result_digest
                 or session.digest != reviewing.session_digest
@@ -637,6 +657,7 @@ _READ_FAILURES = (
     InvalidTransform,
     AgentArtifactError,
     AgentRecordsRefused,
+    QuoteUnavailable,
     FirstAgentMismatch,
     KoraProtocolError,
     PersonalResultError,

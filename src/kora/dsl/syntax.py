@@ -17,6 +17,7 @@ from kora.dsl.pydantic_schema import (
     parse_model_classes,
 )
 from kora.dsl.source import SOURCE_LABEL, SourceRefusal
+from kora.ir.checked_review import ANSWER_SCHEMA, QUOTE, RULE, SOURCE, valid_params
 from kora.ir.contracts import SCHEMA_DIALECT, permits_parameter_object
 from kora.ir.feedback import (
     FEEDBACK_COMMAND,
@@ -37,6 +38,7 @@ from kora.ir.personal_dag import (
     target_groups,
 )
 from kora.ir.scalars import Duration, Expression, HarnessName, NodeId
+from kora.ir.structured_output import same_descriptor
 from kora.ir.text import PLACEHOLDERS, utf8_length
 from kora.ir.topology import BranchNode
 from kora.ir.transforms import InvalidTransform, path_text
@@ -123,6 +125,7 @@ class ParameterGraph:
     last_line: int
     join: ReportTarget | None
     review: InboxStep | None
+    checked: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -344,7 +347,13 @@ def check_graph_statements(function: ast.FunctionDef, *, branching: bool) -> Non
             ):
                 continue
             operation = call.func.attr
-            if operation not in ("agent", "command", "transform", "human_input"):
+            if operation not in (
+                "agent",
+                "command",
+                "transform",
+                "human_input",
+                "check",
+            ):
                 raise SourceRefusal(
                     "Unsupported node.* operation. Check the node method name.",
                     call.lineno,
@@ -719,6 +728,87 @@ def parameter_agent(
     )
 
 
+def checked_step(
+    function: ast.FunctionDef,
+    reserved: frozenset[str],
+    initial: ParameterAgent,
+    params: JsonObject,
+) -> InboxStep:
+    if function.name != "support_topic" or not valid_params(params):
+        raise SourceRefusal(
+            "Use support_topic with one required message string.",
+            function.lineno,
+            "DSL016",
+        )
+    agent = initial.agent
+    if (
+        agent.name != "classify"
+        or agent.harness != "codex"
+        or not same_descriptor(initial.output_schema, ANSWER_SCHEMA)
+    ):
+        raise SourceRefusal(
+            "Require Codex classify, topic and a quote of 1 to 160 characters.",
+            agent.line,
+            "DSL016",
+        )
+    proof, check = assignment(function.body[1], reserved | {initial.binding})
+    node_call(check, "check", check.lineno)
+    args = fields(check, {"rule", "inputs", "source", "quote"})
+    for value, expected in (
+        (check.args[0], "quote_source"),
+        (args["rule"], RULE),
+        (args["source"], SOURCE),
+        (args["quote"], QUOTE),
+    ):
+        if literal(value, value.lineno) != expected:
+            raise SourceRefusal(
+                f"Use {expected} for this quote check.", value.lineno, "DSL003"
+            )
+    inputs = args["inputs"]
+    refs = (
+        {
+            literal(key, inputs.lineno): value
+            for key, value in zip(inputs.keys, inputs.values, strict=True)
+        }
+        if isinstance(inputs, ast.Dict)
+        else {}
+    )
+    if (
+        not isinstance(inputs, ast.Dict)
+        or len(inputs.keys) != 2
+        or refs.keys() != {"data", "answer"}
+        or literal(refs["data"], inputs.lineno) != "$params"
+    ):
+        raise SourceRefusal(
+            "Bind data to $params and answer to classify's summary.",
+            inputs.lineno,
+            "DSL003",
+        )
+    _output_binding(refs["answer"], {initial.binding}, "summary")
+    last = function.body[2]
+    if not isinstance(last, ast.Expr) or not is_node_call(last.value, "human_input"):
+        raise SourceRefusal(
+            "End the checked graph with node.human_input.", last.lineno, "DSL016"
+        )
+    step = last.value
+    review = fields(step, {"result", "question", "evidence"})
+    _output_binding(review["evidence"], {proof}, "report")
+    question = literal(review["question"], step.lineno)
+    if (
+        ir_literal(step.args[0], NODE_ID) != "review"
+        or not is_name(review["result"], initial.binding)
+        or not question.strip()
+        or len(question) > 512
+        or not question.isprintable()
+    ):
+        raise SourceRefusal(
+            "Use review with the original agent and a short printable question.",
+            step.lineno,
+            "DSL003",
+        )
+    return InboxStep("classify", "review", question)
+
+
 def parameter_graph(
     function: ast.FunctionDef,
     decorator: ast.Call,
@@ -759,7 +849,10 @@ def parameter_graph(
     branch = None
     review = None
     last = function.body[-1]
-    if (
+    checked = _checked_graph(function.body)
+    if checked:
+        review = checked_step(function, reserved_names, initial, params)
+    elif (
         len(function.body) == 2
         and isinstance(last, ast.Expr)
         and is_node_call(last.value, "human_input")
@@ -828,6 +921,7 @@ def parameter_graph(
         last.lineno,
         join,
         review,
+        checked,
     )
 
 
@@ -1590,7 +1684,17 @@ def graph_function(
     )
 
 
+def _checked_graph(body: list[ast.stmt]) -> bool:
+    return (
+        len(body) == 3
+        and isinstance(body[1], ast.Assign)
+        and is_node_call(body[1].value, "check")
+    )
+
+
 def _legacy_graph(body: list[ast.stmt], branching: bool) -> bool:
+    if _checked_graph(body):
+        return True
     last = body[-1]
     if isinstance(last, ast.Expr) and is_node_call(last.value, "human_input"):
         return len(body) == 2

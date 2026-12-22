@@ -9,7 +9,7 @@ from kora.api.agent_execution import AgentExecutionRefused
 from kora.ir.cost import UsageCoverage, UsageRow
 from kora.ir.graph_json import ObjectReader
 from kora.ir.node import ErrorClass
-from kora.models.evaluations import Classification
+from kora.models.evaluations import Classification, QuotedClassification
 from kora.models.first_agent import FirstAgentInstallation
 from kora.models.workers import WorkerRegistration
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
@@ -54,7 +54,15 @@ class RecordedTopics:
             MODEL,
             self.installation.model_dump(mode="json"),
             self.registration.model_dump(mode="json"),
-            [(key, value.topic) for key, value in self.replies],
+            [
+                (
+                    key,
+                    value.model_dump()
+                    if isinstance(value, QuotedClassification)
+                    else value.topic,
+                )
+                for key, value in self.replies
+            ],
         ]
         return sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
 

@@ -302,9 +302,12 @@ export default function RunTimeline({
         setView({ kind: 'ready', displayed: { page: result.page, cursor }, checkingAccess: revalidate, missing: confirmed ? undefined : missing })
       } else {
         const position = restoring.current
+        const linked = action === 'initial' && result.page.items.find(item => item.attempt_id && '#' + item.attempt_id === window.location.hash)
         select(current => {
           if (typeof current === 'string') return current
-          const before: Inspection | null = position?.selection ?? current
+          const before: Inspection | null = position?.selection ?? current ?? (linked ? {
+            event: linked.id, node: linked.node_instance_id, recorded: linked.attempt_id, attempt: linked.attempt_id,
+          } : null)
           const confirmed = checkedSelection(result.page, before)
           if (before && !confirmed) return before.stepId ? 'step-changed' : 'event-missing'
           return confirmed

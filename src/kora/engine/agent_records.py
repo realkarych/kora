@@ -1,6 +1,6 @@
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import cast
 
@@ -57,6 +57,7 @@ from kora.engine.graph_version_identity import (
     read_graph_version_identity,
 )
 from kora.engine.heartbeat_evidence import HeartbeatRecovery
+from kora.engine.quote_evidence import read_quote
 from kora.engine.readiness import ReadinessNode, graph_readiness
 from kora.engine.report_inputs import BranchValue, SummarySource, report_digest
 from kora.engine.run_input_reads import ReadRunInput
@@ -64,7 +65,9 @@ from kora.engine.run_input_values import RunInputValueRejected, decode_run_input
 from kora.ir.agent_chain import AgentChain, agent_chain
 from kora.ir.agent_session import AgentSessionValidationError, parse_agent_session_json
 from kora.ir.agent_session_validation import MAX_LOGICAL_BYTES
+from kora.ir.checked_review import KINDS, checked_review
 from kora.ir.cost import BillingClass, UsageCoverage, UsageRow
+from kora.ir.document import GraphDocument
 from kora.ir.feedback import (
     ReportMode,
     ReportTarget,
@@ -93,6 +96,7 @@ from kora.ir.topology import AgentNode, CommandNode, Graph
 from kora.ir.vcs_ref_json import JsonRefusal, decode_strict_json
 from kora.observability.errors import raise_safe
 from kora.protocols.first_agent import SummaryReference
+from kora.protocols.inbox import QuoteFacts
 from kora.protocols.storage_models import ContentRef
 from kora.protocols.time import Clock
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor, ClaimSystem
@@ -119,6 +123,7 @@ class AgentArtifact:
     payload: bytes | None = None
     version_id: str | None = None
     draft_source: SummarySource | None = None
+    facts: QuoteFacts | None = None
 
     def branch_value(self, producer: str, data: bytes) -> BranchValue:
         return BranchValue(
@@ -194,6 +199,7 @@ async def _targets(
     team_namespace: str | None = None,
     kind: str = "agent",
     running: bool = False,
+    failed_evaluation: bool = False,
 ) -> tuple[RowMapping, ...]:
     node = node_instance.c
     active = attempt.c
@@ -251,7 +257,14 @@ async def _targets(
         .where(
             run.c.namespace_id == namespace_id,
             run.c.id == run_id,
-            run.c.status == ("running" if publishing or running else "succeeded"),
+            run.c.status
+            == (
+                "running"
+                if publishing or running
+                else "failed"
+                if failed_evaluation
+                else "succeeded"
+            ),
             node.kind == kind,
             node.top_level.is_(True),
             node.status.in_(("queued", "running") if publishing else ("succeeded",)),
@@ -311,8 +324,15 @@ async def _contracts(
     limits: GraphVersionIdentityLimits,
     output_contract: tuple[JsonObject, ...] | None = None,
     summary_version: str | None = None,
+    *,
     plan: "DagPlan | None" = None,
-) -> tuple[dict[str, str], ReportTarget | AgentChain | None, str]:
+    team: bool,
+) -> tuple[
+    dict[str, str],
+    ReportTarget | AgentChain | None,
+    str,
+    CheckedGraphVersionIdentity | None,
+]:
     checked = (
         plan.version
         if plan is not None
@@ -322,7 +342,22 @@ async def _contracts(
         raise AgentRecordsRefused()
     outputs = checked.values.execution_contract.get("outputs")
     nodes = _object(_object(checked.values.ir.get("graph")).get("nodes"))
-    if plan is not None:
+    checked_step = team and len(nodes) == len(KINDS)
+    successor: ReportTarget | AgentChain | None = None
+    if checked_step:
+        if (
+            plan is not None
+            or checked_review(GraphDocument.model_validate(checked.values.ir)) is None
+            or not isinstance(outputs, list)
+            or len(outputs) != 6
+            or target["kind"] != "agent"
+            or target["node_path"] != "classify"
+            or target["number"] != 1
+            or target["subgraph_attempt"] != 1
+        ):
+            raise AgentRecordsRefused()
+        _check_agent_inputs(target, {})
+    elif plan is not None:
         if (
             target["subgraph_attempt"] != 1
             or target["number"] != 1
@@ -334,14 +369,12 @@ async def _contracts(
             or _object(nodes.get(target["node_path"])).get("kind") != target["kind"]
         ):
             raise AgentRecordsRefused()
-        successor = None
     else:
         commands = [
             name
             for name, node in nodes.items()
             if _object(node).get("kind") == "command"
         ]
-        successor: ReportTarget | AgentChain | None = None
         review = inbox_step(nodes) is not None
         chain = None
         if len(nodes) == 2 and not commands and not review:
@@ -459,7 +492,7 @@ async def _contracts(
         raise AgentRecordsRefused()
     config = _object(_object(nodes[target["node_path"]]).get("config"))
     harness = required_text(config.get("harness")) if target["kind"] == "agent" else ""
-    return results, successor, harness
+    return results, successor, harness, checked if checked_step else None
 
 
 def _validation(
@@ -570,6 +603,8 @@ async def _pair(
     target: RowMapping,
     rules: AgentRecordRules,
     plan: "DagPlan | None" = None,
+    *,
+    reviewing: bool = False,
 ) -> (
     tuple[tuple[AgentArtifact, AgentArtifact], ReportTarget | AgentChain | None, str]
     | None
@@ -622,18 +657,34 @@ async def _pair(
     if items.keys() != {first, second}:
         raise AgentRecordsRefused()
     artifacts = (items[first], items[second])
-    contracts, successor, harness = await _contracts(
+    contracts, successor, harness, checked = await _contracts(
         connection,
         namespace_id,
         target,
         rules.limits,
         plan=plan,
+        team=rules.team_namespace is not None,
         summary_version=artifacts[0].version_id if target["kind"] == "agent" else None,
     )
     _check(target, run_id, artifacts, contracts)
     expected = _validation(target, artifacts, rules)
     if any(item.validation_result != expected for item in artifacts):
         raise AgentRecordsRefused()
+    if checked is not None:
+        if rules.team_namespace != namespace_id:
+            raise AgentRecordsRefused()
+        summary = artifacts[0]
+        facts = await read_quote(
+            connection,
+            RunInputBinding(
+                namespace_id, checked.pin.graph_id, checked.pin.version_id, run_id
+            ),
+            required_text(summary.version_id),
+            summary.digest,
+            reviewing=reviewing,
+            checked=checked,
+        )
+        artifacts = (replace(summary, facts=facts), artifacts[1])
     return artifacts, successor, harness
 
 
@@ -770,17 +821,21 @@ async def read_agent_records(
     rules: AgentRecordRules,
     *,
     running: bool = False,
+    failed_evaluation: bool = False,
 ) -> tuple[SavedAgentRecords, ...]:
     targets = await _targets(
         connection,
         namespace_id,
         run_id,
         running=running,
+        failed_evaluation=failed_evaluation,
         team_namespace=rules.team_namespace,
     )
     records: dict[str, SavedAgentRecords] = {}
     for target in targets:
-        pair = await _pair(connection, namespace_id, run_id, target, rules)
+        pair = await _pair(
+            connection, namespace_id, run_id, target, rules, reviewing=running
+        )
         if pair is None:
             if len(targets) == 1:
                 return ()
@@ -788,6 +843,8 @@ async def read_agent_records(
         attempt_id = required_text(target["attempt_id"])
         path = required_text(target["node_path"])
         if path in records:
+            raise AgentRecordsRefused()
+        if failed_evaluation and (pair[0][0].facts is None or pair[0][0].facts.matched):
             raise AgentRecordsRefused()
         records[path] = SavedAgentRecords(
             target,
@@ -1077,13 +1134,14 @@ async def publish_agent_records(
         ):
             raise AgentRecordsRefused()
         plan = await _dag_plan(connection, claim.namespace_id, target, rules)
-        contracts, successor, harness = await _contracts(
+        contracts, successor, harness, _ = await _contracts(
             connection,
             claim.namespace_id,
             target,
             rules.limits,
             publication.output_contract,
             plan=plan,
+            team=rules.team_namespace is not None,
         )
         if (
             plan is None

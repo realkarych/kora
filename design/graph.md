@@ -30,9 +30,23 @@ The [feedback example](../examples/feedback/graph.py) uses a single named Codex 
 
 In the [team review example](../examples/review/graph.py), bind the agent call to a variable and end the function with `node.human_input("review", result=_classify, question="Accept the classifications for this report?")`. Give the step a distinct name and a nonblank, printable question of up to 512 characters. The compiler binds the question to the agent's summary. The team installation accepts this exact two-step form with an Inbox channel, one-hour timeout and failure on expiry. Personal execution and the command approval example have separate admission rules.
 
+The [checked review example](../examples/checked-review/README.md) adds one closed form for synthetic recorded Codex staging. Use the literal `support_topic` graph, the required `message` parameter and the exact `classify.summary` schema in [graph.py](../examples/checked-review/graph.py). Supply a topic of `billing`, `delivery` or `other` and a nonblank quote of 1 to 160 Unicode code points.
+
+```python
+proof = node.check(
+    "quote_source", rule="quote_in_input.v1",
+    inputs={"data": "$params", "answer": _classify.summary},
+    source="data.message", quote="answer.quote",
+)
+node.human_input("review", result=_classify, evidence=proof.report,
+                 question="Accept the topic for this request?")
+```
+
+The compiler emits a built-in command with a system `CommandResult` and a `StructuredOutput` report. The paths identify the required string fields of the two named object inputs. Missing fields, nulls, optional references and alternative paths are invalid. The generated branch consumes `quote_source.report` as the required `proof` input. Its single CEL case `inputs.proof.matched` leads to `review`. The explicit alternative leads to a terminal failure for manual source verification. Both targets depend on the branch. Only this fixed topology is accepted, including when submitting IR directly. Neither built-in starts a process.
+
 ### Keep schemas compact
 
-The personal examples also run with [Pi](verification.md#pi-with-a-chatgpt-subscription). Set `harness="pi"` on each agent and deploy to a Pi service. All agents must match the selected harness. This applies to single agents, checked report steps, branches, comparisons and the two-step draft check. A team installation accepts only one tool-free agent and an optional Inbox review.
+The personal examples also run with [Pi](verification.md#pi-with-a-chatgpt-subscription). Set `harness="pi"` on each agent and deploy to a Pi service. All agents must match the selected harness. This applies to single agents, checked report steps, branches, comparisons and the two-step draft check. A team installation accepts one tool-free agent with an optional Inbox review. Only the recorded Codex stand admits the additional quote check and its fixed branch.
 
 For a personal Codex or Pi graph, pass Pydantic `BaseModel` subclasses to `params` and `output_schema`. The compiler generates the JSON Schema keys, required field lists and object constraints for you. The class declarations count toward the token limit, but the generated schema does not. Keep `params` so Kora can validate input before a run.
 

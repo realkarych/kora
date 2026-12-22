@@ -4,6 +4,7 @@ from pydantic import MISSING
 
 from kora.ir.agent_chain import agent_chain
 from kora.ir.candidate_selection import candidate_selection_graph, draft_vcs_channel
+from kora.ir.checked_review import ROUTE, checked_review
 from kora.ir.config import AgentConfig, NodeLimits, Retry
 from kora.ir.declarations import IrSourceLocation
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
@@ -314,7 +315,11 @@ def validate_first_slice_configuration(
 ) -> FirstSliceConfigurationResult:
     checks = ConfigurationChecks()
     graph = document.graph
-    checks.topology(graph)
+    if checked_review(document) is not None:
+        checks.branch = ROUTE
+        checks.ordering_checked = len(graph.nodes)
+    else:
+        checks.topology(graph)
     if checks.candidate_selection and not draft_vcs_channel(document.runtime):
         checks.refuse(
             "Candidate selection graphs require a draft VCS approval channel.",

@@ -42,6 +42,8 @@ The session response marks the eligible namespace on the current page with `X-Ko
 
 On **Your session**, choose **Inbox** beside the namespace. Servers that offer only the unbound Inbox also support **Review in Inbox** on a waiting run. The [review](../web/src/Inbox.tsx) shows the question, remaining time, saved JSON, cost and coverage. Expand **Run usage** and **Versions and SHA-256 digests** to inspect the measurements and their sources. Kora checks the output schema and saved bytes. The person judges the answer's quality.
 
+For [checked reviews](../examples/checked-review/README.md), compare the proposed topic and quote with the full original message. The first exact match is highlighted. **Quote sources** identifies the input, output and report. **Inspect attempt** opens the run and selects that attempt when it appears on the authorized page. A literal match does not establish that the topic is correct. The same evidence appears on each side of a checked evaluation, alongside its expected topic. Evaluation decisions apply to the candidate only.
+
 On a run page, **Refresh question** rereads only the question attached to that run. To review a different run, choose **Your session** and open **Inbox**. The question and saved result must match the run ID and graph version in the selected queue entry or run history before the console offers a decision.
 
 A 403 on the saved result closes the review and clears the draft as soon as the status arrives, even if the response body is unreadable. A malformed response alone does not revoke review access. The run history stays available, and the next session check can restore the option to review. A refusal from Inbox alone can reflect missing approval rights and does not sign the reviewer out.

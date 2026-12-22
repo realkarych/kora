@@ -26,6 +26,7 @@ from kora.engine.branch_selection import (
     choose_targets,
     prior_branch_failure,
 )
+from kora.engine.checked_review import advance_review
 from kora.engine.claim_snapshot import PreparedClaimSnapshot, claim_inputs_current
 from kora.engine.completion import decide_attempt_completion
 from kora.engine.completion_models import (
@@ -72,6 +73,7 @@ from kora.engine.run_settlement import (
     settle_run,
 )
 from kora.ir import ErrorClass
+from kora.ir.checked_review import KINDS
 from kora.ir.inbox import inbox_step
 from kora.ir.json import JsonObject
 from kora.ir.node import EventReason, ExecutionFailureReason
@@ -437,6 +439,16 @@ async def _advance_successor(
     review = (
         inbox_step(object_at(checked.values.ir, ["graph", "nodes"])) if team else None
     )
+    if team and len(readiness.nodes) == len(KINDS) and agent == "classify":
+        return await advance_review(
+            authority,
+            checked,
+            readiness,
+            limits.projection,
+            attempt_id,
+            success,
+            inputs,
+        )
     if team and (review is None or readiness.nodes[0].path != agent or len(nodes) != 2):
         raise AgentCompletionRefused()
     node = node_instance.c

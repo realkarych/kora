@@ -64,7 +64,9 @@ from kora.engine.run_input_reads import ReadRunInput
 from kora.engine.run_input_values import decode_run_input_value
 from kora.engine.start_records import MAX_PARAMS_BYTES
 from kora.engine.team_execution import TeamExecution, supported_attempt_policy
+from kora.ir.checked_review import checked_review
 from kora.ir.cost import PriceRevision
+from kora.ir.document import GraphDocument
 from kora.ir.graph_json import ObjectReader, TextBudget
 from kora.ir.inbox import inbox_step
 from kora.ir.json import JsonObject
@@ -376,7 +378,15 @@ def _prepare_claim_snapshot(
         and team.namespace_id is not None
         and (
             team.namespace_id != scope.namespace_id
-            or (len(nodes) != 1 and inbox_step(nodes) is None)
+            or (
+                len(nodes) != 1
+                and inbox_step(nodes) is None
+                and not (
+                    team.checked_reviews
+                    and binding.node_path == "classify"
+                    and checked_review(GraphDocument.model_validate(raw)) is not None
+                )
+            )
             or "subgraphs" in cast(JsonObject, raw["graph"])
             or "secrets" in raw
         )

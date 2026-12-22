@@ -29,6 +29,8 @@ from kora.engine.graph_accounts import GraphAccounts
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_snapshot import acquire_graph_snapshot
 from kora.engine.locks import Scope, ScopeKind, TransitionLocks
+from kora.ir.checked_review import checked_review
+from kora.ir.document import GraphDocument
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import decode_strict_json
 from kora.models.errors import WireRecord
@@ -102,6 +104,7 @@ class PromptProfile:
     prompt: str
     content: str
     source: str | None
+    checked: bool
 
 
 def prompt_profile(ir: str, harness: str) -> PromptProfile:
@@ -112,9 +115,17 @@ def prompt_profile(ir: str, harness: str) -> PromptProfile:
     if not isinstance(graph_data, dict):
         raise ProtectionRejected()
     nodes = graph_data.get("nodes")
-    if not isinstance(nodes, dict) or len(nodes) != 1:
+    if not isinstance(nodes, dict) or not nodes:
         raise ProtectionRejected()
-    node = next(iter(nodes.values()))
+    if len(nodes) == 1:
+        node = next(iter(nodes.values()))
+    elif (
+        harness == "codex"
+        and checked_review(GraphDocument.model_validate(document)) is not None
+    ):
+        node = nodes["classify"]
+    else:
+        raise ProtectionRejected()
     if not isinstance(node, dict) or not isinstance(config := node.get("config"), dict):
         raise ProtectionRejected()
     if harness not in ("codex", "pi") or config.get("harness") != harness:
@@ -133,6 +144,7 @@ def prompt_profile(ir: str, harness: str) -> PromptProfile:
         prompt_digest,
         sha256((shape + prompt_digest).encode()).hexdigest(),
         source.removeprefix("sha256:") if isinstance(source, str) else None,
+        len(nodes) != 1,
     )
 
 

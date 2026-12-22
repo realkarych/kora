@@ -3,6 +3,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from hashlib import sha256
 
+from pydantic import MISSING
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.evaluation_plan import Conflict
@@ -26,6 +27,7 @@ from kora.models.evaluations import (
     Message,
     Observation,
     Outcome,
+    QuotedClassification,
     Scores,
     Target,
     TopicCase,
@@ -35,7 +37,7 @@ from kora.models.evaluations import (
 from kora.models.run_result import RunResult
 
 EvidenceReader = Callable[
-    [AsyncConnection, str, str, JsonObject, str],
+    [AsyncConnection, str, str, JsonObject, str, bool],
     Awaitable[tuple[RunResult, AgentArtifact, AgentArtifact] | None],
 ]
 
@@ -169,10 +171,22 @@ async def inspect_run(
             or any(item.number != 1 for item in costs)
         ):
             return measured("limit")
-        if parent.status in ("pending", "running", "cancelled", "failed"):
+        checked = plan.rules.check == "support_topic.quote.v1"
+        failed_check = (
+            checked
+            and parent.status == "failed"
+            and len(costs) == 1
+            and costs[0].attempt.status == "succeeded"
+        )
+        if not failed_check and parent.status in (
+            "pending",
+            "running",
+            "cancelled",
+            "failed",
+        ):
             return measured(parent.status)
         if (
-            parent.status != "succeeded"
+            (parent.status != "succeeded" and not failed_check)
             or len(costs) != 1
             or parent.finished_at is None
             or costs[0].attempt.status != "succeeded"
@@ -199,7 +213,7 @@ async def inspect_run(
         ):
             return measured("changed")
         saved = await read(
-            connection, namespace, identity, params, target.prompt_digest
+            connection, namespace, identity, params, target.prompt_digest, failed_check
         )
         if saved is None:
             return measured("missing")
@@ -214,7 +228,27 @@ async def inspect_run(
             or not isinstance(model := summary.validation_result.get("model"), str)
         ):
             return measured("changed")
-        answer = Classification.model_validate(dict(result.output))
+        facts = summary.facts
+        if checked:
+            quoted = QuotedClassification.model_validate(dict(result.output))
+            if (
+                expected_topic is None
+                or facts is None
+                or facts.message != source.message
+                or facts.proof.prompt_digest != target.prompt_digest
+                or facts.proof.execution_contract != target.contract_digest
+                or not quoted.quote.strip()
+                or facts.matched != (quoted.quote in source.message)
+                or facts.matched == failed_check
+            ):
+                return measured("changed")
+            answer = quoted
+            passed = facts.matched and quoted.topic == expected_topic.topic
+        else:
+            answer = Classification.model_validate(dict(result.output))
+            passed = expected_topic is None or same_descriptor(
+                dict(result.output), {"topic": expected_topic.topic}
+            )
         binding = [
             fingerprint(result),
             summary.digest,
@@ -227,16 +261,14 @@ async def inspect_run(
             run_id=run_id,
             attempts=attempts,
             output=answer,
+            evidence=facts if facts is not None else MISSING,
             model=model,
             summary_id=summary.version_id,
             session_id=session.version_id,
             events=events,
             cost=cost,
             evidence_digest=sha256(json.dumps(binding).encode()).hexdigest(),
-            outcome="pass"
-            if expected_topic is None
-            or same_descriptor(dict(result.output), {"topic": expected_topic.topic})
-            else "fail",
+            outcome="pass" if passed else "fail",
         )
     except (
         RunResultUnavailable,
@@ -299,7 +331,14 @@ async def compare(
             if result.outcome not in ("pass", "fail"):
                 blockers.append(result.outcome)
             elif not baseline and result.outcome != "pass":
-                blockers.append("wrong_topic")
+                if result.evidence is not MISSING and not result.evidence.matched:
+                    blockers.append("unmatched_quote")
+                if (
+                    result.output is None
+                    or result.output.topic
+                    != plan.suite.cases[pair % len(plan.suite.cases)].expected.topic
+                ):
+                    blockers.append("wrong_topic")
             results[baseline] = result
             digests.append(fingerprint(result))
         left, right = results[True], results[False]

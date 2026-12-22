@@ -136,6 +136,7 @@ def _claim_tick(
             clock,
             identifiers,
             personal_codex=admission.installation.personal,
+            checked_reviews=admission.installation.recorded_codex,
         ),
         admission,
         StagingMaintenance(

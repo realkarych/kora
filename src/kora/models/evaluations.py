@@ -2,7 +2,7 @@ import json
 from hashlib import sha256
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, StrictBool, StrictInt, StrictStr, model_validator
+from pydantic import MISSING, Field, StrictBool, StrictInt, StrictStr, model_validator
 
 from kora.ir.cost import RunCost
 from kora.models.candidates import Candidate, Revision
@@ -13,6 +13,7 @@ from kora.models.launchable_graphs import VersionId
 from kora.models.run_events import ULID_PATTERN, AttemptIdentity, RunIdentity
 from kora.models.team_admin import UlidId
 from kora.protocols.identity import Instant
+from kora.protocols.inbox import QuoteFacts
 
 PlanId = Annotated[StrictStr, Field(pattern=f"^ev_{ULID_PATTERN}$")]
 CandidateId = Annotated[StrictStr, Field(pattern=f"^rc_{ULID_PATTERN}$")]
@@ -70,6 +71,10 @@ class Classification(WireRecord):
     topic: Literal["delivery", "billing", "other"]
 
 
+class QuotedClassification(Classification):
+    quote: Annotated[StrictStr, Field(min_length=1, max_length=160, repr=False)]
+
+
 class TopicCase(WireRecord):
     id: CaseId
     params: Message
@@ -89,7 +94,7 @@ class TopicSuite(WireRecord):
 
 
 class EvaluationRules(WireRecord):
-    check: Literal["support_topic.exact.v1"]
+    check: Literal["support_topic.exact.v1", "support_topic.quote.v1"]
     repeats: Annotated[StrictInt, Field(ge=1, le=2)]
     seconds: Annotated[StrictInt, Field(ge=10, le=600)]
     require_price: StrictBool
@@ -195,13 +200,29 @@ class Observation(WireRecord):
     outcome: Outcome
     run_id: RunIdentity | None = None
     attempts: tuple[AttemptIdentity, ...] = Field(default=(), max_length=2)
-    output: Classification | None = None
+    output: QuotedClassification | Classification | None = None
+    evidence: QuoteFacts | MISSING = MISSING
     summary_id: UlidId | None = None
     session_id: UlidId | None = None
     evidence_digest: Sha256Hex | None = None
     model: Annotated[StrictStr, Field(max_length=256)] | None = None
     events: Annotated[StrictInt, Field(ge=0, le=33)] = 0
     cost: RunCost | None = None
+
+    @model_validator(mode="after")
+    def checked_evidence(self) -> Self:
+        if isinstance(self.output, QuotedClassification):
+            if (
+                self.evidence is MISSING
+                or not self.run_id
+                or not self.summary_id
+                or len(self.attempts) != 1
+            ):
+                raise ValueError("Missing quote evidence")
+            self.evidence.verify(self.run_id, self.summary_id, self.output.model_dump())
+        elif self.evidence is not MISSING:
+            raise ValueError("Unexpected quote evidence")
+        return self
 
 
 class TopicPair(WireRecord):

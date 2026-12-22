@@ -165,6 +165,8 @@ Verify `unprotected` and a higher revision before removing the setting. Deactiva
 
 The [offline example](../examples/support-topic/evals/README.md) uses a trusted local composition with one protected `support_topic` graph and a recorded Codex worker. The default installation leaves this surface disabled. Pi installations can stage Pi candidates but cannot run these recorded evaluations or make these release decisions. The API accepts JSON documents only. Keep file paths on the client.
 
+A [checked pair](evals.md#paired-staging-evaluations) uses the same routes with `rules.check` set to `support_topic.quote.v1`. Its observations include the typed topic and quote plus verified `evidence` on complete answers. A candidate can block release with `wrong_topic`, `unmatched_quote` or both. The API rereads the original sources at decision time.
+
 Use the following operations under `/api/v1/namespaces/{ns}/graphs/support_topic`. The OIDC Console uses the same operations under `/console/api/v1` with a live session, same-origin checks and CSRF protection. Responses use `no-store`.
 
 | HTTP | CLI | Operating MCP | Python client |
@@ -547,6 +549,8 @@ The [Inbox handler](../src/kora/api/inbox.py) is available in the team service. 
 | `kora inbox --namespace default --json` | `kora_inbox(namespace="default")` | Up to 25 items in ID order. Pass `next_cursor` as `--cursor` or `cursor` to continue, including after an empty page |
 | `kora inbox ID --namespace default --json` | `kora_inbox(namespace="default", item=ID)` | The question, revision, saved step result and cost snapshot. The result's success describes the agent step while the run waits |
 | `kora respond ID --namespace default --revision SHA --decision approve --comments "Checked" --json` | `kora_respond(namespace="default", item=ID, revision=SHA, decision="approve", comments="Checked")` | Item ID, decision and terminal run status |
+
+The same operations support [checked review](../examples/checked-review/README.md). Use `await client.inbox(ns, item)` in Python. A version 3 item includes the proof binding. Only its detail returns `evidence` with the exact message, match, positions, source paths, input digest and proof. The saved output contains the topic and quote. Positions are a zero-based half-open range of Unicode code points in the original message. Version 1 items and their revisions stay unchanged.
 
 The CLI and MCP check that [question IDs](../tests/client/test_inbox_pages.py) increase strictly after the requested cursor. A non-null `next_cursor` must advance and cover every visible ID. It can pass the last visible question when later questions have expired. An inconsistent page returns `CLT003`.
 

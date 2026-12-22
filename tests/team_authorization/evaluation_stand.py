@@ -273,6 +273,9 @@ async def open_pilot(
     suite: TopicSuite = SUITE,
     rules: EvaluationRules = RULES,
     randomness: Randomness = token_bytes,
+    *,
+    baseline: str = SOURCE,
+    recorded: RecordedTopics | None = None,
 ) -> AsyncGenerator[Pilot]:
     service = case.service
     async with service.database.transaction() as writer:
@@ -281,8 +284,8 @@ async def open_pilot(
             .where(directory.membership.c.namespace_id == service.namespace_id)
             .values(editor=True, transcripts=True)
         )
-    runner = replay(case) if service.harness == "codex" else case.runner
-    source = SOURCE.replace('harness="codex"', f'harness="{service.harness}"')
+    runner = recorded or (replay(case) if service.harness == "codex" else case.runner)
+    source = baseline.replace('harness="codex"', f'harness="{service.harness}"')
     async with stand_worker(case, runner) as (worker, owner):
         bootstrap = await case.routes(service)
         async with (

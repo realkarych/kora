@@ -2,8 +2,9 @@ from datetime import UTC
 from hashlib import sha256
 from typing import Annotated, Literal, cast
 
-from pydantic import Field, StrictStr
+from pydantic import MISSING, Field, StrictBool, StrictInt, StrictStr, model_validator
 
+from kora.ir.checked_review import digest, quote_report
 from kora.ir.json import JsonObject, JsonObjectField
 from kora.ir.node import ErrorClass
 from kora.ir.scalars import NodeId
@@ -25,8 +26,39 @@ BoundApprovalFilter = Literal[
 ]
 
 
+class QuoteBinding(BoundaryModel):
+    report_id: Key
+    receipt_id: Key
+    report_digest: Sha256
+    receipt_digest: Sha256
+    report_contract: Sha256
+    receipt_contract: Sha256
+    execution_contract: Sha256
+    prompt_digest: Sha256
+
+
+class QuoteFacts(BoundaryModel):
+    message: Annotated[StrictStr, Field(min_length=1, max_length=65536, repr=False)]
+    matched: StrictBool
+    positions: tuple[StrictInt, StrictInt] | tuple[()]
+    source: Literal["$params.message"] = "$params.message"
+    quote: Literal["classify.summary.quote"] = "classify.summary.quote"
+    source_digest: Sha256
+    proof: QuoteBinding
+
+    def verify(self, run_id: str, summary_id: str, answer: JsonObject) -> None:
+        report = quote_report({"message": self.message}, answer, run_id[4:], summary_id)
+        if (
+            self.source_digest != report["source_digest"]
+            or self.matched != report["matched"]
+            or list(self.positions) != report["positions"]
+            or self.proof.report_digest != digest(report)
+        ):
+            raise ValueError("Mismatched quote evidence")
+
+
 class InboxItem(BoundaryModel):
-    version: Literal[1]
+    version: Literal[1, 3]
     id: Key
     run_id: Annotated[StrictStr, Field(pattern=r"^run_[0-7][0-9A-HJKMNP-TV-Z]{25}$")]
     graph: Step
@@ -46,6 +78,17 @@ class InboxItem(BoundaryModel):
     source_digest: Sha256
     graph_digest: Sha256
     cost_digest: Sha256
+    proof: QuoteBinding | MISSING = MISSING
+
+    @model_validator(mode="after")
+    def require_binding(self) -> "InboxItem":
+        if (self.version == 3) != (self.proof is not MISSING) or (
+            self.version == 3
+            and (self.graph, self.agent, self.step)
+            != ("support_topic", "classify", "review")
+        ):
+            raise ValueError("Incompatible review binding")
+        return self
 
     def revision(self) -> str:
         return sha256(self.model_dump_json().encode()).hexdigest()
