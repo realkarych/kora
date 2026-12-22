@@ -73,6 +73,39 @@ def swap_at_lock(data: Path) -> None:
     sys.addaudithook(swap)
 
 
+def swap_after_commit(directory: Path) -> None:
+    from kora.api.exchange import COMPONENT
+    from kora.conformance.capture import captured
+    from kora.observability import LoggingSettings
+    from kora.protocols.time import SystemClock
+    from kora.standalone._startup import StartupRefused, own_personal_state
+
+    data = directory / ".kora-data"
+    clock = SystemClock()
+
+    def swap(name: str, arguments: tuple[object, ...]) -> None:
+        if name == "open" and arguments[0] == data.name and (data / "kora.db").exists():
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                swap_data(data)
+
+    with captured(COMPONENT, LoggingSettings(), "recorded", clock.now) as capture:
+        sys.addaudithook(swap)
+        try:
+            with own_personal_state(
+                directory,
+                clock,
+                capture.diagnostics,
+                sys.stdout,
+                managed_binding=os.environ[MANAGED_BINDING],
+            ):
+                raise AssertionError("swapped state accepted")
+        except StartupRefused:
+            assert os.fstat(1).st_size > 0
+            sys.stderr.write("refused after credential flush\n")
+
+
 async def serve(directory: Path, status: ControlStatus) -> None:
     from kora.api.exchange import COMPONENT
     from kora.api.graph_deployment_worker import DeploymentPreparer
@@ -291,7 +324,10 @@ if __name__ == "__main__":
                     swap_data(data)
                 elif sys.argv[3:] == ["swap-at-lock"]:
                     swap_at_lock(data)
-                asyncio.run(serve(root, state))
+                if sys.argv[3:] == ["swap-after-commit"]:
+                    swap_after_commit(root)
+                else:
+                    asyncio.run(serve(root, state))
         else:
             ignored = sys.argv[1] in {"fail-ignored", "retry-ignored"}
             if ignored:

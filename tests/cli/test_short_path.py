@@ -836,23 +836,35 @@ async def test_accepted_wait_errors_retain_read_targets_and_direct_results() -> 
 async def test_interrupted_first_bootstrap_preserves_the_committed_credentials(
     tmp_path: Path,
 ) -> None:
-    for number in (signal.SIGTERM, signal.SIGHUP):
-        home = tmp_path / number.name
+    for number in (signal.SIGTERM, signal.SIGHUP, None):
+        mode = "swap-after-commit" if number is None else "bootstrap"
+        home = tmp_path / (mode if number is None else number.name)
         directory = home / ".local/share/kora/personal"
+        data = directory / ".kora-data"
         credentials = directory / "credentials"
         profile = {"KORA_STATE_DIR": str(directory)}
 
-        interrupted = await start_personal(home, number)
+        interrupted = await start_personal(home, number, mode=mode)
         issued = credentials.read_bytes()
         published = (directory / "runtime.json").exists()
+        log = (directory / "service.log").read_bytes()
+        if number is None:
+            data.rmdir()
+            (directory / "original").rename(data)
         restarted = await start_personal(home)
         try:
             session = await kora(["session", "--json"], profile)
         finally:
             stopped = await kora(["down", "--json"], profile)
 
-        assert interrupted.code == 128 + number
-        assert interrupted.stdout == interrupted.stderr == b""
+        if number is None:
+            assert interrupted.code == 78
+            assert interrupted.stdout == b""
+            assert b"startup failed" in interrupted.stderr
+            assert b"refused after credential flush" in log
+        else:
+            assert interrupted.code == 128 + number
+            assert interrupted.stdout == interrupted.stderr == b""
         assert not published
         assert restarted.code == session.code == stopped.code == 0
         assert json.loads(restarted.stdout)["started"] is True
@@ -860,6 +872,9 @@ async def test_interrupted_first_bootstrap_preserves_the_committed_credentials(
         assert json.loads(stopped.stdout)["stopped"] is True
         assert issued == credentials.read_bytes()
         assert len(issued.splitlines()) == 2
+        for line in issued.splitlines():
+            if line.partition(b"=")[2] in log + interrupted.stderr:
+                raise AssertionError("personal credential present in diagnostics")
         assert stat.S_IMODE(credentials.stat().st_mode) == 0o600
 
 

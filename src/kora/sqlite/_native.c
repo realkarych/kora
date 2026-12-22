@@ -69,12 +69,18 @@ static int closeDatabase(NativeDb *db) {
   if (db->open.markerPending) {
     result = SQLITE_BUSY;
   } else if (db->connection) {
-    KoraOpen *previous = koraSwapMigrationIo(&db->open);
+    KoraOpen *previous = koraSwapDirectoryIo(&db->open);
     if (db->open.migration && sqlite3_get_autocommit(db->connection))
       koraMigrationEmptyWal(&db->open);
     result = sqlite3_close(db->connection);
-    koraMigrationIo = previous;
+    koraDirectoryIo = previous;
     if (result == SQLITE_OK) db->connection = NULL;
+  }
+  if (result == SQLITE_OK && db->open.boundPath) {
+    sqlite3_free(db->open.boundPath);
+    db->open.boundPath = NULL;
+    osClose(db->open.directory);
+    db->open.directory = -1;
   }
   PyThread_release_lock(db->lifetime);
   koraSettleFd(db->main);
@@ -153,15 +159,28 @@ static PyObject *openDatabaseOwner(PyObject *module, PyObject *args) {
   }
   int flags = (readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) |
               SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_EXRESCODE;
-  if (journal != Py_None) flags |= SQLITE_OPEN_NOFOLLOW;
+  char *boundPath = NULL;
+  if (directory >= 0 && !custody) {
+    boundPath = sqlite3_mprintf("%s", path);
+    if (!boundPath) return PyErr_NoMemory();
+    directory = fcntl(directory, F_DUPFD_CLOEXEC, 3);
+    if (directory < 0) {
+      sqlite3_free(boundPath);
+      return dbError(SQLITE_CANTOPEN, "SQLite directory is unavailable");
+    }
+  }
+  if (journal != Py_None || boundPath) flags |= SQLITE_OPEN_NOFOLLOW;
   db->opener = pthread_self();
   db->open = (KoraOpen){&db->main, approveMain, admit,
                        journal == Py_None ? NULL : Py_NewRef(journal), directory,
                        prepare ? path : NULL, pool, reuseOnly, 0, custody, authorityJournal, marker, 0, 0};
+  db->open.boundPath = boundPath;
   int result;
   Py_BEGIN_ALLOW_THREADS
   koraOpen = &db->open;
+  KoraOpen *previous = koraSwapDirectoryIo(&db->open);
   result = sqlite3_open_v2(path, &db->connection, flags, NULL);
+  koraDirectoryIo = previous;
   koraOpen = NULL;
   db->open.preparePath = NULL;
   if (result == SQLITE_OK) result = sqlite3_busy_timeout(db->connection, timeout);
@@ -291,9 +310,9 @@ static PyObject *commitMigration(PyObject *module, PyObject *capsule) {
   scope->committing = 1;
   int result;
   Py_BEGIN_ALLOW_THREADS
-  KoraOpen *previous = koraSwapMigrationIo(scope);
+  KoraOpen *previous = koraSwapDirectoryIo(scope);
   result = sqlite3_exec(db->connection, "COMMIT", NULL, NULL, NULL);
-  koraMigrationIo = previous;
+  koraDirectoryIo = previous;
   Py_END_ALLOW_THREADS
   scope->committing = 0;
   if (result != SQLITE_OK || !sqlite3_get_autocommit(db->connection))
@@ -318,10 +337,10 @@ static PyObject *checkpointMigration(PyObject *module, PyObject *args) {
   int log = -1, written = -1, result;
   scope->markerSync = -1;
   Py_BEGIN_ALLOW_THREADS
-  KoraOpen *previous = koraSwapMigrationIo(scope);
+  KoraOpen *previous = koraSwapDirectoryIo(scope);
   result = sqlite3_wal_checkpoint_v2(db->connection, "main", SQLITE_CHECKPOINT_FULL,
                                      &log, &written);
-  koraMigrationIo = previous;
+  koraDirectoryIo = previous;
   Py_END_ALLOW_THREADS
   if (result != SQLITE_OK || log != written || log < committed ||
       (log > 0 && scope->markerSync != 1) || !scope->wal || !scope->shm ||
@@ -458,9 +477,9 @@ static int closeChild(PyObject *capsule, const char *name, int (*close)(void *))
       PyCapsule_SetName(capsule, closedCapsuleName) != 0) return SQLITE_MISUSE;
   int result;
   Py_BEGIN_ALLOW_THREADS
-  KoraOpen *previous = koraSwapMigrationIo(&db->open);
+  KoraOpen *previous = koraSwapDirectoryIo(&db->open);
   result = close(resource);
-  koraMigrationIo = previous;
+  koraDirectoryIo = previous;
   Py_END_ALLOW_THREADS
   Py_DECREF(database);
   return result;
@@ -530,9 +549,9 @@ static PyObject *prepareStatement(PyObject *module, PyObject *args) {
   const char *tail = NULL;
   int result;
   Py_BEGIN_ALLOW_THREADS
-  KoraOpen *previous = koraSwapMigrationIo(&db->open);
+  KoraOpen *previous = koraSwapDirectoryIo(&db->open);
   result = sqlite3_prepare_v2(db->connection, sql, -1, &statement, &tail);
-  koraMigrationIo = previous;
+  koraDirectoryIo = previous;
   Py_END_ALLOW_THREADS
   if (result == SQLITE_OK) {
     while (isspace((unsigned char)*tail)) tail++;
@@ -585,9 +604,9 @@ static PyObject *statementValues(PyObject *capsule, int columns) {
     if (!db) return NULL;
     int result;
     Py_BEGIN_ALLOW_THREADS
-    KoraOpen *previous = koraSwapMigrationIo(&db->open);
+    KoraOpen *previous = koraSwapDirectoryIo(&db->open);
     result = sqlite3_step(statement);
-    koraMigrationIo = previous;
+    koraDirectoryIo = previous;
     Py_END_ALLOW_THREADS
     if (result == SQLITE_DONE) Py_RETURN_NONE;
     if (result != SQLITE_ROW) return dbError(result, sqlite3_errmsg(sqlite3_db_handle(statement)));
@@ -804,7 +823,9 @@ static PyObject *openBlob(PyObject *module, PyObject *args) {
   sqlite3_blob *blob;
   int result;
   Py_BEGIN_ALLOW_THREADS
+  KoraOpen *previous = koraSwapDirectoryIo(&db->open);
   result = sqlite3_blob_open(db->connection, "main", table, column, row, 0, &blob);
+  koraDirectoryIo = previous;
   Py_END_ALLOW_THREADS
   if (result != SQLITE_OK) return dbError(result, sqlite3_errstr(result));
   PyObject *capsule = newChild(blob, blobCapsuleName, destroyBlob, database);
@@ -838,7 +859,9 @@ static PyObject *beginOrdinaryUpgrade(PyObject *module, PyObject *args) {
   int result, reusable = 0, currentHead = 0;
   Py_BEGIN_ALLOW_THREADS
   sqlite3_mutex_enter(sqlite3_db_mutex(owner->connection));
+  KoraOpen *previous = koraSwapDirectoryIo(&owner->open);
   result = upgradeBeginNative(owner, full, fullfsync, preview, &reusable, &currentHead);
+  koraDirectoryIo = previous;
   sqlite3_mutex_leave(sqlite3_db_mutex(owner->connection));
   Py_END_ALLOW_THREADS
   if (result == SQLITE_OK) return PyLong_FromLong(currentHead ? 2 : 1);

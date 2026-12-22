@@ -3,33 +3,46 @@
 enum { KORA_SHM = -1 };
 static KoraFd *koraFiles;
 
-static int koraOpenFile(const char *path, int flags, mode_t mode) {
-  int fd;
-  do {
-    fd = osOpen(path, flags | O_CLOEXEC | O_NONBLOCK, mode);
-  } while (fd < 0 && errno == EINTR);
-  return fd;
+static const char *koraBoundName(const KoraOpen *scope, const char *path) {
+  size_t length = strlen(scope->boundPath);
+  if (!strncmp(path, scope->boundPath, length)) {
+    const char *suffix = path + length;
+    if (!*suffix || !strcmp(suffix, "-wal") || !strcmp(suffix, "-shm") ||
+        !strcmp(suffix, "-journal")) return strrchr(path, '/') + 1;
+  }
+  errno = EINVAL;
+  return NULL;
 }
 
-static int koraOpenMainFile(const char *path, int flags, mode_t mode) {
-  if (koraOpen->directory < 0 || koraOpen->custody) return koraOpenFile(path, flags, mode);
-  const char *name = strrchr(path, '/');
-  if (!name || !name[1]) {
-    errno = EINVAL;
-    return -1;
-  }
+static int koraScopedStat(const KoraOpen *scope, const char *path, struct stat *info) {
+  if (!scope || !scope->boundPath) return osStat(path, info);
+  const char *name = koraBoundName(scope, path);
+  return name ? fstatat(scope->directory, name, info, AT_SYMLINK_NOFOLLOW) : -1;
+}
+
+static int koraJournalMissing(const KoraOpen *scope, const char *path) {
+  if (!scope || !scope->boundPath) return osAccess(path, F_OK);
+  struct stat info;
+  return koraScopedStat(scope, path, &info);
+}
+
+static int koraOpenFile(const KoraOpen *scope, const char *path, int flags, mode_t mode) {
+  const char *name = scope->boundPath ? koraBoundName(scope, path) : path;
+  if (!name) return -1;
+  flags |= O_CLOEXEC | O_NONBLOCK;
   int fd;
   do {
-    fd = openat(koraOpen->directory, name + 1, flags | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, mode);
+    fd = scope->boundPath ? openat(scope->directory, name, flags | O_NOFOLLOW, mode)
+                          : osOpen(name, flags, mode);
   } while (fd < 0 && errno == EINTR);
   return fd;
 }
 
 static int koraOpenMain(const char *path, int flags, mode_t mode) {
-  int fd = koraOpenMainFile(path, flags, mode);
+  int fd = koraOpenFile(koraOpen, path, flags, mode);
   if (fd < 0 && errno == ENOENT && koraOpen->preparePath && (flags & O_RDWR)) {
-    fd = koraOpenMainFile(koraOpen->preparePath, flags | O_CREAT | O_EXCL, 0600);
-    if (fd < 0 && errno == EEXIST) fd = koraOpenMainFile(path, flags, mode);
+    fd = koraOpenFile(koraOpen, koraOpen->preparePath, flags | O_CREAT | O_EXCL, 0600);
+    if (fd < 0 && errno == EEXIST) fd = koraOpenFile(koraOpen, path, flags, mode);
   }
   return fd;
 }
@@ -42,7 +55,7 @@ static const char *koraJournalName(const KoraOpen *scope) {
 }
 
 static int koraOpenJournalFile(const KoraOpen *scope, const char *path, int flags, mode_t mode) {
-  if (!scope->authorityJournal && !scope->marker) return koraOpenFile(path, flags, mode);
+  if (!scope->authorityJournal && !scope->marker) return koraOpenFile(scope, path, flags, mode);
   int fd;
   do {
     fd = openat(scope->directory, koraJournalName(scope),
@@ -126,9 +139,9 @@ static int koraBlockedIdentity(const struct stat *hint) {
   return koraConflict(&key, 1);
 }
 
-static int koraBlockedPath(const char *path) {
+static int koraBlockedPath(const KoraOpen *scope, const char *path) {
   struct stat hint;
-  if (osStat(path, &hint) != 0) return 0;
+  if (koraScopedStat(scope, path, &hint) != 0) return 0;
   unixEnterMutex();
   int blocked = koraBlockedIdentity(&hint);
   unixLeaveMutex();
@@ -313,6 +326,32 @@ static int koraMigrationOpen(KoraOpen *scope, KoraFd *child, int role) {
   if (role == KORA_SHM) child->unmap = 1;
   koraCloseSidecar(child, main);
   return -1;
+}
+
+static int koraBoundAccess(KoraOpen *scope, const char *path, int flags, int *exists) {
+  const char *name = koraBoundName(scope, path);
+  if (!name) return SQLITE_IOERR_ACCESS;
+  if (flags == SQLITE_ACCESS_EXISTS) {
+    struct stat info;
+    if (fstatat(scope->directory, name, &info, AT_SYMLINK_NOFOLLOW)) {
+      if (errno != ENOENT) return SQLITE_IOERR_ACCESS;
+      *exists = 0;
+    } else {
+      if (!S_ISREG(info.st_mode)) return SQLITE_IOERR_ACCESS;
+      *exists = info.st_size > 0;
+    }
+  } else {
+    *exists = !faccessat(scope->directory, name, W_OK | R_OK, AT_SYMLINK_NOFOLLOW);
+  }
+  return SQLITE_OK;
+}
+
+static int koraBoundDelete(KoraOpen *scope, const char *path, int sync) {
+  const char *name = koraBoundName(scope, path);
+  if (!name || !strcmp(path, scope->boundPath)) return SQLITE_IOERR_DELETE;
+  if (unlinkat(scope->directory, name, 0))
+    return errno == ENOENT ? SQLITE_IOERR_DELETE_NOENT : SQLITE_IOERR_DELETE;
+  return sync && full_fsync(scope->directory, 0, 0) ? SQLITE_IOERR_DIR_FSYNC : SQLITE_OK;
 }
 
 static int koraMigrationAccess(KoraOpen *scope, int role, int *exists) {

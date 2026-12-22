@@ -205,8 +205,6 @@ def prepare_local_state(
                 owner=owner,
             )
         )
-        if owner is not None:
-            require_data_directory(settings.sqlite_path.parent, owner)
     except (
         OSError,
         FilesystemError,
@@ -223,6 +221,11 @@ def prepare_local_state(
                     masks.callback(diagnostics.register_secret(value).release)
             publish(result, CredentialOutput(output))
             output.flush()
+    if owner is not None:
+        try:
+            require_data_directory(settings.sqlite_path.parent, owner)
+        except (OSError, FilesystemError) as error:
+            raise StartupRefused from error
     return settings
 
 

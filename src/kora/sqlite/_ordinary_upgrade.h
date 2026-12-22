@@ -51,7 +51,10 @@ static int upgradeEmpty(sqlite3 *db) {
 }
 
 static int upgradeFile(const char *name, struct stat *info) {
-  if (lstat(name, info)) return errno == ENOENT ? 0 : -1;
+  int sidecar = koraDirectoryIo && koraDirectoryIo->boundPath &&
+    strcmp(name, koraDirectoryIo->boundPath);
+  if (sidecar ? koraScopedStat(koraDirectoryIo, name, info) : lstat(name, info))
+    return errno == ENOENT ? 0 : -1;
   return S_ISREG(info->st_mode) && info->st_nlink == 1 ? 1 : -1;
 }
 
