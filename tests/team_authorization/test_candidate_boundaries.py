@@ -283,6 +283,10 @@ async def test_protection_rejects_different_selection_and_compiled_harness(
     await stand.configure(settings)
     with pytest.raises(ProtectionRejected):
         await other.configure(settings)
+    async with stand.http(settings) as http:
+        mismatched = await http.post(
+            STAGE, headers=headers(stand.editor), json=candidate
+        )
     async with other.http(settings) as http:
         status = await http.get(STAGE, headers=headers(stand.editor))
         denied = await http.post(STAGE, headers=headers(stand.editor), json=candidate)
@@ -291,6 +295,7 @@ async def test_protection_rejects_different_selection_and_compiled_harness(
 
     assert status.json()["mode"] == "locked"
     assert not status.json()["can_stage"]
+    assert mismatched.status_code == 422
     assert denied.status_code == 409
     assert saved == []
 

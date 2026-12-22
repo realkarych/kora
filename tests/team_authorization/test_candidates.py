@@ -484,12 +484,16 @@ async def test_protection_survives_restart_and_requires_an_explicit_cas_to_unloc
     @asynccontextmanager
     async def restart(
         command: ProtectionSettings | None,
+        *,
+        harness: str | None = None,
     ) -> AsyncGenerator[httpx.AsyncClient]:
         env = (
             environment
             if command is None
             else environment | {key: command.model_dump_json()}
         )
+        if harness is not None:
+            env = env | {"KORA_TEAM_WORKER_HARNESS": harness}
         settings = read_team_server_settings(env, port=stand.listener.getsockname()[1])
         async with open_team_server(
             settings,
@@ -522,6 +526,10 @@ async def test_protection_survives_restart_and_requires_an_explicit_cas_to_unloc
     reject_writer = False
     async with restart(config) as initial:
         receipt = await initial.post(STAGE, json=stand.candidate)
+    alternate = "pi" if stand.services.selection.harness == "codex" else "codex"
+    with pytest.raises(TeamServerConfigError, match="graph_protection_refused"):
+        async with restart(config, harness=alternate):
+            pytest.fail("another harness reused protection")
     async with restart(config) as reopened:
         same = await reopened.post(STAGE, json=stand.candidate)
     with pytest.raises(TeamServerConfigError, match="graph_protection_refused"):
