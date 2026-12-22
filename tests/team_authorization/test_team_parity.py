@@ -100,6 +100,7 @@ STATIC_PARITY_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/v1/namespaces/{}/graphs/{}/versions"),
         ("PUT", "/api/v1/namespaces/{}/graphs/{}/default-version"),
         ("POST", "/api/v1/namespaces/{}/graphs/{}/runs"),
+        ("POST", "/api/v1/namespaces/{}/graphs/{}/evals/compare"),
         ("GET", "/api/v1/namespaces/{}/graphs/{}/triggers"),
         ("PUT", "/api/v1/namespaces/{}/graphs/{}/triggers/weekly"),
         ("POST", "/api/v1/namespaces/{}/graphs/{}/triggers/weekly/pause"),
@@ -464,7 +465,7 @@ async def test_team_openapi_excludes_worker_routes_and_classifies_every_operatio
 
 
 @pytest.mark.asyncio
-async def test_serve_team_exposes_run_list_only_on_oidc_primary(
+async def test_serve_team_exposes_run_list_and_eval_compare_only_on_oidc_primary(
     database: Database,
     api_capture: Capture,
     client: OidcClient,
@@ -486,6 +487,7 @@ async def test_serve_team_exposes_run_list_only_on_oidc_primary(
         tls_cert_file=storage_dir / "cert",
         tls_key_file=storage_dir / "key",
     )
+    artifacts = AgentArtifacts(storage_dir / "artifacts")
     async with AsyncClient(trust_env=False) as transport:
         team = team_routes(
             ORIGIN,
@@ -500,23 +502,39 @@ async def test_serve_team_exposes_run_list_only_on_oidc_primary(
             settings,
             database,
             namespace_id,
-            AgentArtifacts(storage_dir / "artifacts"),
+            artifacts,
             clock,
             api_capture.diagnostics,
             preparer,
             team=team,
         )
+        worker_only = build_team_server_apps(
+            replace(settings, worker_port=None),
+            database,
+            namespace_id,
+            artifacts,
+            clock,
+            api_capture.diagnostics,
+            preparer,
+        )
 
     assert apps.worker is not None
+    assert worker_only.worker is None
     assert isinstance(apps.primary.application, FastAPI)
-    assert isinstance(apps.worker.application, FastAPI)
     public, hidden = _route_inventory(apps.primary.application)
-    worker_public, worker_hidden = _route_inventory(apps.worker.application)
     runs = ("GET", "/api/v1/namespaces/{}/runs")
     mirror = ("GET", "/console/api/v1/namespaces/{}/runs")
+    compare = ("POST", "/api/v1/namespaces/{}/graphs/{}/evals/compare")
     assert runs in public
     assert mirror in hidden
-    assert not {runs, mirror}.intersection(worker_public + worker_hidden)
+    assert compare in public
+    assert all(not path.endswith("/evals/compare") for _, path in hidden)
+    for worker in (apps.worker, worker_only.primary):
+        assert isinstance(worker.application, FastAPI)
+        worker_public, worker_hidden = _route_inventory(worker.application)
+        worker_routes = worker_public + worker_hidden
+        assert not {runs, mirror}.intersection(worker_routes)
+        assert all(not path.endswith("/evals/compare") for _, path in worker_routes)
 
 
 @pytest.mark.asyncio
