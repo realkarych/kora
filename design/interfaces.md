@@ -192,6 +192,8 @@ kora schedule resume weekly_report
 
 Each command accepts `--namespace` and `--json`. The operating MCP tool `kora_schedule` takes `namespace`, `graph` and `action`. For `set`, pass `graph_version`, `day` (`mon` through `sun`), `time` (24-hour `HH:MM`), `timezone` (IANA name) and optional `params` (defaults to `{}`). All four operations require a user bearer credential. See [schedule permissions](trust.md#schedule-permissions).
 
+If `kora schedule set` lacks required options, it lists the missing flags on stderr and exits with status 2, even with `--json`. With all four options present, `--json` reports an invalid value as `API003` on stdout without echoing the value.
+
 | Action | HTTP under `/api/v1/namespaces/{ns}/graphs/{graph}` | Effect |
 | --- | --- | --- |
 | `set` | `PUT /triggers/weekly` | Send the five settings including `params` as JSON. Validate the release and inputs before saving. New schedules start active. Updating a paused schedule saves the new settings and keeps `paused=true` until explicit `resume`. Repeating the same settings with the same credential preserves the cursor and pause state. |

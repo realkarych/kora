@@ -13,9 +13,10 @@ from pathlib import Path
 import typer
 
 from kora.__main__ import personal_access
-from kora.cli.personal import personal_command
+from kora.cli.personal import ServiceProcess, personal_command, spawn_service
 from kora.cli.personal_service import ControlStatus, managed_service
 from kora.client.personal import (
+    MANAGED,
     PersonalRuntime,
     control_directory,
     personal_security,
@@ -23,28 +24,20 @@ from kora.client.personal import (
 )
 
 
-async def launch(
-    directory: Path,
+def launch(
     environment: Mapping[str, str],
     port: int,
-    output: int,
+    output: int | None,
     log: int,
-) -> asyncio.subprocess.Process:
+) -> ServiceProcess:
     assert port == 0
     assert environment["KORA_PERSONAL_CODEX"] == os.path.realpath(sys.executable)
     interrupt = [str(os.getpid()), sys.argv[2]] if sys.argv[1] == "bootstrap" else []
-    return await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        "tests.cli.personal_peer",
-        "api",
-        str(directory),
-        *interrupt,
-        env=environment,
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=output,
-        stderr=log,
-        start_new_session=True,
+    return spawn_service(
+        ["-m", "tests.cli.personal_peer", "api", environment[MANAGED], *interrupt],
+        environment,
+        output,
+        log,
     )
 
 
@@ -64,7 +57,8 @@ async def serve(directory: Path, status: ControlStatus) -> None:
     from tests.support.output_bindings import publication_binding
     from tests.support.parameter_bindings import parameter_binding
 
-    assert os.getpid() == os.getpgrp()
+    assert os.getpid() == os.getpgrp() == os.getsid(0)
+    assert Path.cwd() == directory
     clock = AuthorityClock()
     interrupt = len(sys.argv) == 5
     settings, exists = prepare_directory(directory)
@@ -165,30 +159,31 @@ def inspectable(root: Path) -> None:
 
 
 def interrupt_start(number: int) -> None:
-    child: asyncio.subprocess.Process | None = None
+    child: ServiceProcess | None = None
 
-    async def starting(
-        directory: Path,
+    def starting(
         environment: Mapping[str, str],
         port: int,
-        output: int,
+        output: int | None,
         log: int,
-    ) -> asyncio.subprocess.Process:
+    ) -> ServiceProcess:
         nonlocal child
-        child = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-I",
-            "-c",
-            "import sys; print('started', flush=True); sys.stdin.read(1)",
-            cwd=directory,
-            env=environment,
-            start_new_session=True,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=log,
-        )
-        assert child.stdout is not None
-        assert await child.stdout.readline() == b"started\n"
+        read, write = os.pipe()
+        with os.fdopen(read, "rb") as ready:
+            try:
+                child = spawn_service(
+                    [
+                        "-I",
+                        "-c",
+                        "import signal; print('started', flush=True); signal.pause()",
+                    ],
+                    environment,
+                    write,
+                    log,
+                )
+            finally:
+                os.close(write)
+            assert ready.readline() == b"started\n"
         signal.raise_signal(number)
         return child
 

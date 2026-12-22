@@ -980,8 +980,8 @@ def serve_api(
         from kora.client.personal import MANAGED
 
         clock = SystemClock()
-        managed = environment.get(MANAGED) == "1"
-        with managed_service(Path.cwd()) if managed else nullcontext():
+        managed = environment.get(MANAGED)
+        with managed_service(Path(managed)) if managed is not None else nullcontext():
             return serve_personal(
                 Path(personal),
                 port,

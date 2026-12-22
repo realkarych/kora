@@ -413,15 +413,23 @@ async def test_schedule_invalid_flag_without_value_disclosure(option: str) -> No
         "--graph-version": "gv_" + "2" * 26,
     }
     fields[option] = "private-value"
-    arguments = [part for pair in fields.items() for part in pair]
+    arguments = ["schedule", "set", "report", "--namespace", "default"]
+    arguments.extend(part for pair in fields.items() for part in pair)
+    field = option.removeprefix("--").replace("-", "_")
 
-    result = await kora(
-        ["schedule", "set", "report", "--namespace", "default", *arguments], {}
-    )
+    result = await kora(arguments, {})
+    machine = await kora([*arguments, "--json"], {})
 
     assert result.code == 2
     assert f"invalid {option}" in result.stderr.decode()
     assert b"private-value" not in result.stderr
+    assert (machine.code, machine.stderr) == (2, b"")
+    assert b"private-value" not in machine.stdout
+    error = json.loads(machine.stdout)["error"]
+    assert error["code"] == "API003"
+    assert error["details"]["field_path"] == field
+    assert error["details"]["rule"] == f"invalid_{field}"
+    assert error["details"]["expected"]
 
 
 @pytest.mark.asyncio

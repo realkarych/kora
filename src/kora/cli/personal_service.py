@@ -135,6 +135,8 @@ def _shutdown_guard(
 
 @contextmanager
 def managed_service(directory: Path) -> Generator[ControlStatus, None, None]:
+    if os.getsid(0) != os.getpid():
+        os.setsid()
     identity = security().identify(os.getpid())
     if identity is None:
         raise ValueError("Missing personal service identity")
@@ -147,7 +149,12 @@ def managed_service(directory: Path) -> Generator[ControlStatus, None, None]:
             state_root(directory) as root,
             private_descriptor(DATA, parent=root, directory=True) as data,
             socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener,
+            ExitStack() as working_directory,
         ):
+            previous = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+            working_directory.callback(os.close, previous)
+            working_directory.callback(os.fchdir, previous)
+            os.fchdir(root)
             fcntl.flock(2, fcntl.LOCK_EX | fcntl.LOCK_NB)
             proof = binding(root, data, 2)
             listener.bind(str(endpoint))

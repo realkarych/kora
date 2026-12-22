@@ -24,10 +24,13 @@ from kora.client.personal import (
 )
 from kora.models.errors import ApiErrorCode
 from kora.models.run_result import RunResult
+from tests.api.support import storage_dir
 from tests.api.test_personal_authoring import ISSUE, SOURCE
 from tests.cli.process import collect_cli, kora
 from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
 from tests.support.observability import ProcessResult
+
+__all__ = ["storage_dir"]
 
 
 async def start_personal(
@@ -52,12 +55,13 @@ async def start_personal(
 
 @pytest.mark.asyncio
 async def test_personal_run_corrects_and_replays_one_pinned_start(
+    storage_dir: Path,
     tmp_path: Path,
 ) -> None:
-    directory = tmp_path / ".local/share/kora/personal"
+    directory = storage_dir / ".local/share/kora/personal"
     graph = tmp_path / "graph.py"
     graph.write_text(SOURCE, encoding="utf-8")
-    home = {"HOME": str(tmp_path)}
+    home = {"HOME": str(storage_dir)}
     profile = {"KORA_STATE_DIR": str(directory)}
     args = ["run", str(graph), "--json", "--idempotency-key", "issue-42"]
     param = ["--param", "issue=" + json.dumps(ISSUE)]
@@ -65,9 +69,11 @@ async def test_personal_run_corrects_and_replays_one_pinned_start(
     database = directory / ".kora-data/kora.db"
     runtime = directory / "runtime.json"
 
-    first = await start_personal(tmp_path)
+    first = await start_personal(storage_dir)
     try:
         metadata = runtime.read_bytes()
+        with personal_security(personal_access()), state_root(directory) as root:
+            verify_service(root, PersonalRuntime.model_validate_json(metadata))
         changed = json.loads(metadata)
         changed["identity"]["start_time"] += 1
         runtime.write_text(json.dumps(changed))
@@ -84,6 +90,7 @@ async def test_personal_run_corrects_and_replays_one_pinned_start(
         )
         missing = await kora(args, home)
         corrected = await kora([*args, *param], home)
+        saved = RunResult.model_validate_json(corrected.stdout)
         replayed = await kora([*args, *param], profile)
         human = await kora(
             [
@@ -93,7 +100,7 @@ async def test_personal_run_corrects_and_replays_one_pinned_start(
                 str(directory),
                 *args[3:],
                 "--graph-version",
-                json.loads(corrected.stdout)["graph_version_id"],
+                saved.graph_version_id,
                 *param,
             ],
             {},
@@ -110,7 +117,6 @@ async def test_personal_run_corrects_and_replays_one_pinned_start(
             ],
             {},
         )
-        saved = RunResult.model_validate_json(corrected.stdout)
         result = await kora(["result", saved.run_id, "--wait", "--json"], profile)
         direct = await kora(["result", saved.run_id, "--json"], profile)
         pinned = await kora(
@@ -131,6 +137,7 @@ async def test_personal_run_corrects_and_replays_one_pinned_start(
     finally:
         stopped = await kora(["down", "--json"], home)
     idle = await kora(["down", "--json"], profile)
+    log = (directory / "service.log").read_bytes()
 
     assert refused.code == 78
     assert b"Cannot verify" in refused.stderr
@@ -167,7 +174,6 @@ async def test_personal_run_corrects_and_replays_one_pinned_start(
     assert mode == stat.S_IMODE(credentials.stat().st_mode) == 0o600
     assert secrets == credentials.read_bytes()
     assert len(secrets.splitlines()) == 2
-    log = (directory / "service.log").read_bytes()
     for line in secrets.splitlines():
         assert line.partition(b"=")[2] not in log + refused.stderr
     for response in (
@@ -646,9 +652,7 @@ async def test_personal_access_refuses_mixed_and_stale_records(tmp_path: Path) -
 
 @pytest.mark.asyncio
 async def test_interrupted_up_reaps_the_unpublished_service(tmp_path: Path) -> None:
-    directory = tmp_path / "state"
-    variables = {"PATH": os.environ["PATH"], "KORA_STATE_DIR": str(directory)}
-    for number in (signal.SIGTERM, signal.SIGHUP):
+    async def interrupt(directory: Path, number: signal.Signals) -> ProcessResult:
         launch = asyncio.create_task(
             asyncio.create_subprocess_exec(
                 sys.executable,
@@ -656,19 +660,36 @@ async def test_interrupted_up_reaps_the_unpublished_service(tmp_path: Path) -> N
                 "tests.cli.personal_peer",
                 "interrupt",
                 str(int(number)),
-                env=variables,
+                env={"PATH": os.environ["PATH"], "KORA_STATE_DIR": str(directory)},
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
         )
+        return await collect_cli(launch, 20)
 
-        interrupted = await collect_cli(launch, 20)
+    existing = tmp_path / "existing"
+    existing.mkdir(mode=0o700)
+    credentials = existing / "credentials"
+    saved = f"KORA_TOKEN={CREDENTIAL}\nKORA_MCP_TOKEN=other\n".encode()
+    credentials.touch(mode=0o600)
+    credentials.write_bytes(saved)
+    cases = [
+        (tmp_path / "first", signal.SIGTERM),
+        (tmp_path / "second", signal.SIGHUP),
+        (existing, signal.SIGTERM),
+    ]
 
+    results = [await interrupt(directory, number) for directory, number in cases]
+
+    for (directory, number), interrupted in zip(cases, results, strict=True):
         assert interrupted.code == 128 + number
         assert interrupted.stdout == b"reaped\n"
         assert interrupted.stderr == b""
         assert not (directory / "runtime.json").exists()
-        assert not (directory / "credentials").exists()
+        if directory == existing:
+            assert credentials.read_bytes() == saved
+        else:
+            assert not (directory / "credentials").exists()
 
 
 def test_private_profile_refuses_inherited_access_before_bootstrap(

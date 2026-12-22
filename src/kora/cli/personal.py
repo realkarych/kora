@@ -7,11 +7,13 @@ import shutil
 import signal
 import stat
 import sys
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from types import FrameType
+from typing import Literal
 from uuid import uuid4
 
 import httpx
@@ -38,9 +40,32 @@ from kora.client.personal import (
 )
 from kora.ir.json import parse_json_object
 
-Launch = Callable[
-    [Path, Mapping[str, str], int, int, int], Awaitable[asyncio.subprocess.Process]
-]
+
+@dataclass(slots=True)
+class ServiceProcess:
+    pid: int
+    returncode: int | None = None
+
+    def poll(self) -> int | None:
+        if self.returncode is None:
+            finished, status = os.waitpid(self.pid, os.WNOHANG)
+            if finished:
+                self.returncode = os.waitstatus_to_exitcode(status)
+        return self.returncode
+
+    def signal_group(self, number: signal.Signals) -> None:
+        try:
+            os.killpg(self.pid, number)
+        except ProcessLookupError:
+            os.kill(self.pid, number)
+
+
+Launch = Callable[[Mapping[str, str], int, int | None, int], ServiceProcess]
+SpawnAction = (
+    tuple[Literal[0], int, str, int, int]
+    | tuple[Literal[1], int]
+    | tuple[Literal[2], int, int]
+)
 START_TIMEOUT = 20.0
 STOP_TIMEOUT = 20.0
 CONFIGURATION = 78
@@ -140,17 +165,21 @@ async def _stop(root: int, service: PersonalRuntime) -> None:
     os.unlink(RUNTIME, dir_fd=root)
 
 
-async def _terminate(
-    child: asyncio.subprocess.Process, root: int, *, issuing: bool
-) -> None:
-    if child.returncode is not None:
+async def _reap(child: ServiceProcess, timeout: float) -> None:
+    async with asyncio.timeout(timeout):
+        while child.poll() is None:
+            await asyncio.sleep(0.05)
+
+
+async def _terminate(child: ServiceProcess, root: int, *, issuing: bool) -> None:
+    if child.poll() is not None:
         return
     try:
         if issuing:
-            child.terminate()
+            os.kill(child.pid, signal.SIGTERM)
         else:
-            os.killpg(child.pid, signal.SIGTERM)
-        await asyncio.wait_for(child.wait(), STOP_TIMEOUT)
+            child.signal_group(signal.SIGTERM)
+        await _reap(child, STOP_TIMEOUT)
     except TimeoutError:
         if issuing:
             try:
@@ -160,17 +189,17 @@ async def _terminate(
                     "Shutdown pending first credential publication. "
                     "Keep the state directory intact."
                 ) from None
-        if child.returncode is None:
+        if child.poll() is None:
             try:
-                os.killpg(child.pid, signal.SIGKILL)
+                child.signal_group(signal.SIGKILL)
             except ProcessLookupError:
                 pass
-        await asyncio.wait_for(child.wait(), 5)
+        await _reap(child, 5)
     except ProcessLookupError:
-        await asyncio.wait_for(child.wait(), 5)
+        await _reap(child, 5)
 
 
-async def _bound_port(log: int, child: asyncio.subprocess.Process) -> int:
+async def _bound_port(log: int, child: ServiceProcess) -> int:
     deadline = asyncio.get_running_loop().time() + START_TIMEOUT
     offset = 0
     while asyncio.get_running_loop().time() < deadline:
@@ -185,7 +214,7 @@ async def _bound_port(log: int, child: asyncio.subprocess.Process) -> int:
                 port: object = record.get("port")
                 if type(port) is int and 1 <= port <= 65535:
                     return port
-        if child.returncode is not None:
+        if child.poll() is not None:
             raise PersonalError(
                 "Personal API startup failed. Check the macOS personal installation, "
                 "native Codex version, state directory and port."
@@ -194,27 +223,38 @@ async def _bound_port(log: int, child: asyncio.subprocess.Process) -> int:
     raise PersonalError("Timed out starting the personal API.")
 
 
-async def _launch(
-    directory: Path,
+def spawn_service(
+    arguments: list[str],
     environment: Mapping[str, str],
-    port: int,
-    output: int,
+    output: int | None,
     log: int,
-) -> asyncio.subprocess.Process:
-    return await asyncio.create_subprocess_exec(
+) -> ServiceProcess:
+    actions: list[SpawnAction] = [
+        (os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
+        (os.POSIX_SPAWN_OPEN, 1, os.devnull, os.O_WRONLY, 0)
+        if output is None
+        else (os.POSIX_SPAWN_DUP2, output, 1),
+        (os.POSIX_SPAWN_DUP2, log, 2),
+    ]
+    with os.scandir("/dev/fd") as descriptors:
+        for entry in descriptors:
+            descriptor = int(entry.name)
+            if descriptor > 2 and os.get_inheritable(descriptor):
+                actions.append((os.POSIX_SPAWN_CLOSE, descriptor))
+    pid = os.posix_spawn(
         sys.executable,
-        "-I",
-        "-m",
-        "kora",
-        "api",
-        "--port",
-        str(port),
-        cwd=directory,
-        env=environment,
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=output,
-        stderr=log,
-        start_new_session=True,
+        [sys.executable, *arguments],
+        environment,
+        file_actions=actions,
+    )
+    return ServiceProcess(pid)
+
+
+def _launch(
+    environment: Mapping[str, str], port: int, output: int | None, log: int
+) -> ServiceProcess:
+    return spawn_service(
+        ["-I", "-m", "kora", "api", "--port", str(port)], environment, output, log
     )
 
 
@@ -234,7 +274,7 @@ async def _start(
         if key in environment
     }
     variables[CODEX] = codex_path(environment, codex)
-    variables[MANAGED] = "1"
+    variables[MANAGED] = str(directory)
     with ExitStack() as files:
         log = files.enter_context(
             private_descriptor(LOG, parent=root, flags=os.O_CREAT | os.O_RDWR)
@@ -248,18 +288,11 @@ async def _start(
                 private_descriptor(CREDENTIALS, parent=root, flags=CREATE)
             )
         else:
-            output = asyncio.subprocess.DEVNULL
+            output = None
         ready = False
         child = None
         try:
-            launching = asyncio.ensure_future(
-                launch(directory, variables, port, output, log)
-            )
-            try:
-                child = await asyncio.shield(launching)
-            except asyncio.CancelledError:
-                child = await launching
-                raise
+            child = launch(variables, port, output, log)
             bound = await _bound_port(log, child)
             identity = security().identify(child.pid)
             if identity is None or port not in (0, bound):
@@ -278,9 +311,7 @@ async def _start(
             if not ready:
                 if child is not None:
                     cleanup = asyncio.create_task(
-                        _terminate(
-                            child, root, issuing=output != asyncio.subprocess.DEVNULL
-                        )
+                        _terminate(child, root, issuing=output is not None)
                     )
                     while not cleanup.done():
                         try:
@@ -288,10 +319,7 @@ async def _start(
                         except asyncio.CancelledError:
                             continue
                     cleanup.result()
-                if (
-                    output != asyncio.subprocess.DEVNULL
-                    and os.fstat(output).st_size == 0
-                ):
+                if output is not None and os.fstat(output).st_size == 0:
                     os.unlink(CREDENTIALS, dir_fd=root)
 
 
