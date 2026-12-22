@@ -10,7 +10,7 @@ For personal use, `kora up` starts or reuses a private loopback service. `kora d
 
 `kora up` selects Codex by default. `kora up --pi` selects [Pi with ChatGPT](verification.md#pi-with-a-chatgpt-subscription). `KORA_PERSONAL_PI` selects Pi by absolute executable path for `up` and `api`. Combining Pi and Codex selectors fails. The running service records its selection in private lifecycle metadata. A request for a different harness requires a restart or a separate state directory. Graph deployment, triggers, results, cancellation and cost use the same HTTP, CLI and MCP operations for both harnesses.
 
-For an already bound team HTTP worker, `KORA_TEAM_WORKER_HARNESS` accepts `codex` (default) or `pi`. Bind the corresponding runtime, worker, incarnation and execution domain. This setting cannot qualify a supervisor or authorize live provider access. See [installed team execution](trust.md#installed-team-execution).
+For team HTTP deployments, `KORA_TEAM_WORKER_HARNESS` selects `codex` (default) or `pi`. Alone it selects the graph profile for authoring without a worker. Execution still requires a matching runtime, worker, incarnation and execution domain. This setting cannot qualify a supervisor or authorize live provider access. See [installed team execution](trust.md#installed-team-execution).
 
 ## Operating Kora through an agent
 
@@ -109,7 +109,7 @@ The [two-commit test](../tests/team_authorization/test_git_release.py) uses sepa
 
 ### Stage a team release candidate
 
-Use a local OIDC team stand with synthetic data and no worker binding. [Upgrade the database](data.md) to `graph_protection_0041`. Publish A first, for example [support_topic](../examples/support-topic/graph.py), and enable its graph account. A must be the active default with one team Codex or Pi step matching the installation, a literal prompt, no tools or secrets and a structured result. Protection is optional. Other graphs keep the usual publication and default selection behavior.
+Use a local OIDC team stand with synthetic data and no worker binding. For Pi set `KORA_TEAM_WORKER_HARNESS=pi` and use `harness="pi"` in the graph. [Upgrade the database](data.md) to `graph_protection_0041`. Publish A first, for example [support_topic](../examples/support-topic/graph.py), and enable its graph account. A must be the active default with one team Codex or Pi step matching the installation, a literal prompt, no tools or secrets and a structured result. Protection is optional. Other graphs keep the usual publication and default selection behavior.
 
 Run `kora candidates support_topic --namespace default --json` with Editor or Viewer access. Give the installation owner the returned `namespace_id`, `graph_id`, `default_version` and `revision`. A graph without protection history starts at revision zero.
 

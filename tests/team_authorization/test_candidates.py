@@ -428,6 +428,7 @@ async def test_isolated_prompt_registration_preserves_every_released_identity(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex", "pi"])
 async def test_protection_survives_restart_and_requires_an_explicit_cas_to_unlock(
     stand: Stand,
     database: Database,
@@ -446,9 +447,11 @@ async def test_protection_survives_restart_and_requires_an_explicit_cas_to_unloc
         "KORA_TEAM_TLS_CERT_FILE": str(tls.certificate),
         "KORA_TEAM_TLS_KEY_FILE": str(tls.key),
     }
+    if stand.services.selection.harness == "pi":
+        environment["KORA_TEAM_WORKER_HARNESS"] = "pi"
     editor = headers(stand.editor)
     key = "KORA_TEAM_GRAPH_PROTECTION"
-    changed = document(tmp_path, SOURCE.replace("Return", "Changed. Return"))
+    changed = document(tmp_path, stand.source.replace("Return", "Changed. Return"))
     disable = DeactivateGraph(
         action="deactivate",
         namespace_id=config.namespace_id,

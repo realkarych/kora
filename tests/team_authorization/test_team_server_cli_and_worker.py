@@ -423,6 +423,12 @@ def test_serve_team_refuses_invalid_tls_origin_admin_and_partial_worker(
         read_team_server_settings({**env, INSTANCE_ADMIN_ENV: "not-json"})
     with pytest.raises(TeamServerConfigError, match="incomplete_worker_binding"):
         read_team_server_settings({**env, TEAM_WORKER_ID_ENV: "worker-1"})
+    with pytest.raises(TeamServerConfigError, match="incomplete_worker_binding"):
+        read_team_server_settings(
+            {**env, TEAM_WORKER_HARNESS_ENV: "pi", TEAM_WORKER_ID_ENV: "worker-1"}
+        )
+    with pytest.raises(TeamServerConfigError, match="unsupported_worker_harness"):
+        read_team_server_settings({**env, TEAM_WORKER_HARNESS_ENV: "unknown"})
     with pytest.raises(TeamServerConfigError, match="invalid_host"):
         read_team_server_settings(env, host="::1")
     with pytest.raises(TeamServerConfigError, match="invalid_host"):

@@ -211,15 +211,13 @@ async def test_candidate_errors_have_bounded_responses_and_roll_back(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("harness", "team", "personal"),
-    [("unknown", True, False), ("pi", False, False), ("codex", True, True)],
+    ("harness", "team"),
+    [("unknown", True), ("pi", False)],
 )
 async def test_only_supported_team_selections_can_enable_protection(
-    stand: Stand, harness: str, team: bool, personal: bool
+    stand: Stand, harness: str, team: bool
 ) -> None:
-    selection = replace(
-        stand.services.selection, harness=harness, team_agent=team, personal=personal
-    )
+    selection = replace(stand.services.selection, harness=harness, team_agent=team)
     other = replace(stand, services=replace(stand.services, selection=selection))
     await stand.configure(stand.settings)
 
@@ -234,6 +232,21 @@ async def test_only_supported_team_selections_can_enable_protection(
     assert status.json()["mode"] == "locked"
     assert not status.json()["can_stage"]
     assert denied.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_personal_selection_cannot_reuse_team_protection(stand: Stand) -> None:
+    selection = replace(stand.services.selection, personal=True)
+    other = replace(stand, services=replace(stand.services, selection=selection))
+    await stand.configure(stand.settings)
+
+    with pytest.raises(ProtectionRejected):
+        await other.configure(stand.settings)
+
+    with pytest.raises(
+        ValueError, match="Team sign-in requires a separate application"
+    ):
+        other.app(stand.settings)
 
 
 @pytest.mark.asyncio
