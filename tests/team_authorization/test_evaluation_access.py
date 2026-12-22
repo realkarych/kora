@@ -36,6 +36,7 @@ from tests.team_authorization.evaluation_stand import (
     connected,
     open_pilot,
     replay,
+    stand_worker,
 )
 from tests.team_authorization.test_candidates import (
     GRAPH,
@@ -48,6 +49,26 @@ from tests.team_authorization.test_team_browser import mutation
 from tests.team_authorization.test_team_worker import TeamCase, case
 
 __all__ = ["api_capture", "case", "client", "preparer", "signer", "storage_dir"]
+
+
+@pytest.mark.asyncio
+async def test_stand_worker_reopens_after_failed_setup(case: TeamCase) -> None:
+    unknown = replace(case.credential, token=case.service.identifiers.new())
+    invalid = replace(case, credential=unknown)
+    supervisor = replay(case)
+
+    with pytest.RaisesGroup(AgentExecutionRefused):
+        async with stand_worker(invalid, supervisor):
+            pytest.fail("An unregistered credential opened the worker")
+    async with stand_worker(case, supervisor) as (worker, owner):
+        claim = await worker.claim()
+
+    assert claim is None
+    assert owner.done()
+    assert not owner.cancelled()
+    assert worker.stop.is_set()
+    assert not worker.execution.confirmed()
+    assert case.service.scheduler is None
 
 
 @pytest.mark.asyncio

@@ -17,6 +17,8 @@ Use `KORA_TEST_DATABASES=sqlite,postgresql` for both engines with the repository
 
 [The stand](../../../tests/team_authorization/evaluation_stand.py) compiles [the original graph](../graph.py), grants the graph account, registers an immutable candidate, proposes a frozen plan and has a second team member confirm it. The recorded worker matches a digest of the rendered prompt and input against a fixed response map. The expected label and the rule stay with the API. Each slot has a new run, grant and attempt.
 
+The stand keeps worker registration and embedded claims in a dedicated task. Keep HTTPS clients in separate tasks so cancelling a connection attempt cannot invalidate a healthy worker. Cancelling the worker task itself blocks release until the installation revalidates the recorded profile and evidence.
+
 | Case | Expected | A | First B | Corrected B |
 | --- | --- | --- | --- | --- |
 | double-charge | billing | delivery | billing | billing |

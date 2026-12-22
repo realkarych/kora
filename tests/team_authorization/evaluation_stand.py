@@ -13,11 +13,13 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy import select, update
 
+from kora.api.agent_execution import AgentExecutionRefused
 from kora.api.console_assets import ConsoleAssets
 from kora.api.exchange import COMPONENT
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.graph_protection import ProtectGraph
 from kora.api.team_routes import TeamRoutes
+from kora.client import KoraClient
 from kora.conformance.capture import Capture, captured
 from kora.db.tables import eval_plan, graph
 from kora.db.team_authentication import TeamDirectory
@@ -33,11 +35,12 @@ from kora.models.evaluations import (
     fingerprint,
 )
 from kora.models.team_admin import IdentityAllowlistEntry
+from kora.models.worker_claims import WorkerClaimRequest, WorkerClaimResponse
 from kora.observability import Level, LoggingSettings
 from kora.plugins.authentication.oidc_identity import OidcClient
 from kora.standalone.recorded_topics import RecordedTopics
 from kora.standalone.team_authentication import team_routes
-from kora.standalone.team_worker import TeamWorker
+from kora.standalone.team_worker import TeamSupervisor, TeamWorker
 from tests.api.support import lifespan
 from tests.api.test_console_sessions import ORIGIN
 from tests.client.support import write_tls_material
@@ -112,10 +115,66 @@ def replay(case: TeamCase) -> RecordedTopics:
     )
 
 
+ClaimRequest = tuple[str, WorkerClaimRequest, asyncio.Future[WorkerClaimResponse]]
+
+
+@dataclass
+class StandClaims(KoraClient):
+    owner: asyncio.Task[None]
+    requests: asyncio.Queue[ClaimRequest | None]
+
+    async def claim_worker(
+        self, worker_id: str, request: WorkerClaimRequest
+    ) -> WorkerClaimResponse:
+        if self.owner.done() or self.owner.cancelling():
+            raise AgentExecutionRefused()
+        response = asyncio.Future[WorkerClaimResponse]()
+        self.requests.put_nowait((worker_id, request, response))
+        try:
+            await asyncio.wait(
+                (response, self.owner), return_when=asyncio.FIRST_COMPLETED
+            )
+        except asyncio.CancelledError:
+            self.owner.cancel()
+            raise
+        if not response.done():
+            raise AgentExecutionRefused()
+        return response.result()
+
+
+@asynccontextmanager
+async def stand_worker(
+    case: TeamCase, supervisor: TeamSupervisor
+) -> AsyncGenerator[tuple[TeamWorker, asyncio.Task[None]]]:
+    ready = asyncio.Future[TeamWorker]()
+    requests = asyncio.Queue[ClaimRequest | None](maxsize=1)
+
+    async def serve_worker() -> None:
+        async with case.service.worker(
+            case.credential, case.runner.installation, case.runner.worker, supervisor
+        ) as worker:
+            ready.set_result(worker)
+            while (claim := await requests.get()) is not None:
+                worker_id, request, response = claim
+                response.set_result(
+                    await worker.claims.claim_worker(worker_id, request)
+                )
+
+    async with asyncio.TaskGroup() as tasks:
+        owner = tasks.create_task(serve_worker())
+        try:
+            worker = await asyncio.shield(ready)
+            yield replace(worker, claims=StandClaims(owner, requests)), owner
+        finally:
+            if not owner.done() and not owner.cancelling():
+                requests.put_nowait(None)
+
+
 @dataclass
 class Pilot:
     case: TeamCase
     worker: TeamWorker
+    worker_owner: asyncio.Task[None]
     browser: httpx.AsyncClient
     author: dict[str, str]
     maker: dict[str, str]
@@ -221,9 +280,7 @@ async def open_pilot(
         )
     runner = replay(case) if service.harness == "codex" else case.runner
     source = SOURCE.replace('harness="codex"', f'harness="{service.harness}"')
-    async with service.worker(
-        case.credential, case.runner.installation, case.runner.worker, runner
-    ) as worker:
+    async with stand_worker(case, runner) as (worker, owner):
         bootstrap = await case.routes(service)
         async with (
             lifespan(bootstrap),
@@ -277,6 +334,7 @@ async def open_pilot(
                 yield Pilot(
                     case,
                     worker,
+                    owner,
                     browser,
                     author,
                     maker,
