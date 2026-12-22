@@ -1,3 +1,4 @@
+import os
 import tempfile
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
@@ -32,7 +33,7 @@ from kora.plugins.vcs.git.plans import (
     is_publish_branch,
     publish_plan,
 )
-from kora.plugins.vcs.git.remotes import check_bare
+from kora.plugins.vcs.git.remotes import ReviewRepository, check_bare
 from kora.plugins.vcs.git.source import GitInspectionSources
 from kora.plugins.vcs.git.tools import GitTools, ToolRefused, resolve_git_tools
 from kora.plugins.vcs.local import (
@@ -48,7 +49,6 @@ from kora.plugins.vcs.local import (
     local_events,
     located_remote,
     refusal,
-    remote_path,
 )
 from kora.protocols.common import BoundaryModel, ProtocolContext
 from kora.protocols.deadlines import NANOSECONDS_PER_SECOND
@@ -112,23 +112,12 @@ class GitHeadReader(LocalRepositories[PinnedRemote], ReadsHeads):
     ) -> "GitHeadReader":
         remotes: dict[str, PinnedRemote] = {}
         try:
-            with tempfile.TemporaryDirectory(prefix="kora-git-") as home:
-                git = resolve_git_tools(search_path, Path(home)).git
+            with tempfile.TemporaryDirectory(prefix="kora-git-") as temporary:
+                home = Path(temporary).resolve(strict=True)
+                git = resolve_git_tools(search_path, home).git
                 for repo, path in paths.items():
-                    if not path.startswith("/") or remote_path(path) != path:
-                        configuration_refused("remote_form_refused")
-                    root = Path(path)
-                    if (
-                        (root / ".git").exists()
-                        or (root / "commondir").exists()
-                        or any(
-                            (root / entry).is_symlink()
-                            for entry in ("config", "HEAD", "objects", "refs")
-                        )
-                    ):
-                        configuration_refused("remote_path_aliased")
-                    remote = PinnedRemote(path)
-                    check_bare(path, git, Path(home))
+                    remote = ReviewRepository(path)
+                    check_bare(path, git, home)
                     if remote.state() != "same":
                         configuration_refused("remote_changed")
                     remotes[repo] = remote
@@ -144,11 +133,16 @@ class GitHeadReader(LocalRepositories[PinnedRemote], ReadsHeads):
             self.refuse(ctx, "vcs_request_invalid")
         name = f"refs/heads/{ref.branch}"
         try:
-            with tempfile.TemporaryDirectory(prefix="kora-git-head-") as home:
+            with tempfile.TemporaryDirectory(prefix="kora-git-head-") as temporary:
+                home = Path(temporary).resolve(strict=True)
+                if os.pathsep in str(home.parent):
+                    self.refuse(ctx, "vcs_remote_unreachable")
                 environment = git_environment(
-                    self.git, home, trusted_options(f"{home}/hooks", ())
+                    self.git, str(home), trusted_options(str(home / "hooks"), ())
                 )
-                environment["GIT_CEILING_DIRECTORIES"] = str(Path(home).parent)
+                environment["GIT_CEILING_DIRECTORIES"] = str(home.parent)
+                if isinstance(remote, ReviewRepository):
+                    environment["GIT_CONFIG_GLOBAL"] = remote.ownership_config(home)
                 outcome = await self.launcher.run(
                     LaunchSpec(
                         argv=(
@@ -161,7 +155,7 @@ class GitHeadReader(LocalRepositories[PinnedRemote], ReadsHeads):
                             remote.path,
                             name,
                         ),
-                        cwd=Path(home),
+                        cwd=home,
                         env=environment,
                         stdin=None,
                         timeout_ns=HEAD_TIMEOUT_NS,

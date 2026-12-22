@@ -1,13 +1,15 @@
 import json
+from dataclasses import replace
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import insert, select, update
 
 from kora.db.tables import approval_request, event, node_instance, team_membership, wait
 from kora.engine.graph_accounts import GraphAccounts
 from kora.ir.json import JsonObject
 from kora.models.inbox import BoundInboxPage, BoundInboxReview
 from kora.standalone.team_server import (
+    TEAM_NAMESPACE_ENV,
     TEAM_REVIEW_REPOSITORIES_ENV,
     TeamServerConfigError,
     read_team_server_settings,
@@ -22,6 +24,7 @@ from tests.api.test_console_bound_inbox import (
 )
 from tests.api.test_console_sessions import ORIGIN, SAME_ORIGIN
 from tests.cli.process import kora
+from tests.db.seed import Seeder
 from tests.engine.graph_output_cases import child
 from tests.engine.test_bound_approval import (
     GATE_DIGEST_A,
@@ -29,13 +32,14 @@ from tests.engine.test_bound_approval import (
     delete_branch,
     push_new_commit,
 )
+from tests.plugins.authentication.team import membership
 from tests.plugins.authentication.test_oidc import client, signer
 from tests.plugins.vcs.git_support import REPO, git
 from tests.team_authorization.commit_review import (
     ReviewInstallation,
     review_installation,
 )
-from tests.team_authorization.test_bound_inbox_session import assert_pending
+from tests.team_authorization.test_bound_inbox_session import review_state
 from tests.team_authorization.test_git_release import tools
 from tests.team_authorization.test_team_browser import mutation
 from tests.team_authorization.test_team_clients import pair
@@ -205,7 +209,7 @@ async def test_stock_head_change_invalidates_after_review(
             headers=mutation(browser),
             json=body | {"revision": "0" * 64},
         )
-        await assert_pending(case.database)
+        after_stale = await review_state(case.database)
         response = await browser.post(
             path + "/respond", headers=mutation(browser), json=body
         )
@@ -221,6 +225,7 @@ async def test_stock_head_change_invalidates_after_review(
         events = (await reader.scalars(select(event.c.kind))).all()
 
     assert stale.status_code == response.status_code == replay.status_code == 409
+    after_stale.assert_pending()
     assert response.json()["error"]["code"] == "API006"
     assert saved.json()["item"]["status"] == request.status == "invalidated"
     assert request.observed_head_sha == moved
@@ -254,7 +259,7 @@ async def test_stock_unavailable_and_replaced_repository_can_retry(
         replaced = await browser.post(
             path + "/respond", headers=mutation(browser), json=body
         )
-        await assert_pending(case.database)
+        before_recovery = await review_state(case.database)
         world.remote.rename(world.root / "replacement.git")
         saved.rename(world.remote)
         accepted = await browser.post(
@@ -262,6 +267,7 @@ async def test_stock_unavailable_and_replaced_repository_can_retry(
         )
 
     assert unavailable.status_code == replaced.status_code == 503
+    before_recovery.assert_pending()
     assert (
         unavailable.json()["error"]["code"]
         == replaced.json()["error"]["code"]
@@ -298,12 +304,13 @@ async def test_stock_git_failure_cannot_invalidate_or_redirect_a_review(
             path + "/respond", headers=mutation(browser), json=body
         )
         damaged.write_bytes(original)
-        await assert_pending(installation.case.database)
+        before_retry = await review_state(installation.case.database)
         accepted = await browser.post(
             path + "/respond", headers=mutation(browser), json=body
         )
 
     assert refused.status_code == 503
+    before_retry.assert_pending()
     assert refused.json()["error"]["code"] == "API011"
     assert accepted.status_code == 200
     assert accepted.json()["observed_head_sha"] == world.base
@@ -334,9 +341,54 @@ async def test_stock_revoked_authority_cannot_read_or_decide(
             path + "/respond", headers=mutation(browser), json=body
         )
         listing = await browser.get(BOUND, headers=SAME_ORIGIN)
+    state = await review_state(case.database)
 
     assert denied.status_code == listing.status_code == 403
-    await assert_pending(case.database)
+    state.assert_pending()
+
+
+@pytest.mark.asyncio
+async def test_stock_review_is_pinned_even_with_reviewer_grants_in_both_namespaces(
+    review_installation: ReviewInstallation,
+) -> None:
+    installation = review_installation
+    case = installation.case
+    opened = await installation.open_wait()
+    path = f"{BOUND}/{opened.approval_id}"
+    async with case.database.transaction() as writer:
+        seed = Seeder(writer)
+        namespace = await seed.namespace("other")
+        grant = membership(namespace, viewer=True, transcripts=True, approve=True)
+        await writer.execute(
+            insert(team_membership).values(
+                owner_id=case.owner, **grant.model_dump(), **seed.stamps()
+            )
+        )
+    other = replace(
+        installation,
+        environment=installation.environment | {TEAM_NAMESPACE_ENV: "other"},
+    )
+    async with installation.browser() as browser:
+        detail = await browser.get(path, headers=SAME_ORIGIN)
+        body = {"revision": detail.json()["revision"], "decision": "approve"}
+        token = await issue_cli(browser)
+    async with other.browser() as browser:
+        headers = {"authorization": "Bearer " + token.token}
+
+        allowed = await browser.get(
+            PUBLIC.replace("/default/", "/other/"), headers=headers
+        )
+        listing = await browser.get(PUBLIC, headers=headers)
+        review = await browser.get(path, headers=SAME_ORIGIN)
+        decision = await browser.post(
+            path + "/respond", headers=mutation(browser), json=body
+        )
+    state = await review_state(case.database)
+
+    assert allowed.status_code == 200
+    assert listing.status_code == review.status_code == decision.status_code == 403
+    assert opened.approval_id not in listing.text + review.text + decision.text
+    state.assert_pending()
 
 
 @pytest.mark.asyncio
@@ -359,10 +411,11 @@ async def test_stock_unknown_repo_and_client_supplied_target_are_refused(
         unavailable = await browser.post(
             path + "/respond", headers=mutation(browser), json=body
         )
+    state = await review_state(case.database)
 
     assert injected.status_code == 422
     assert unavailable.status_code == 503
-    await assert_pending(case.database)
+    state.assert_pending()
 
 
 @pytest.mark.asyncio
@@ -396,14 +449,17 @@ async def test_stock_rejects_invalid_configuration(
         for key, value in environment.items()
         if not key.startswith("KORA_TEAM_OIDC_")
     }
+    failures: list[str] = []
 
-    with pytest.raises(TeamServerConfigError, match="review_requires_oidc"):
+    with pytest.raises(TeamServerConfigError) as missing:
         read_team_server_settings(without_oidc)
     for raw in invalid:
         with pytest.raises(TeamServerConfigError) as failure:
             read_team_server_settings(environment | {TEAM_REVIEW_REPOSITORIES_ENV: raw})
+        failures.append(str(failure.value))
 
-        assert str(failure.value) == "invalid_review_repositories"
+    assert str(missing.value) == "review_requires_oidc"
+    assert failures == ["invalid_review_repositories"] * len(invalid)
 
 
 @pytest.mark.asyncio
@@ -423,7 +479,8 @@ async def test_stock_missing_digest_map_cannot_stand_for_no_gates(
         denied = await browser.post(
             path + "/respond", headers=mutation(browser), json=body
         )
+    state = await review_state(case.database)
 
     assert denied.status_code == 409
     assert denied.json()["error"]["code"] == "API006"
-    await assert_pending(case.database)
+    state.assert_pending()

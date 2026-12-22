@@ -1,7 +1,7 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import pytest
 from httpx import AsyncClient
@@ -58,7 +58,19 @@ async def link_session(browser: AsyncClient) -> TokenReceipt:
     return token
 
 
-async def assert_pending(database: Database) -> None:
+@dataclass(frozen=True)
+class ReviewState:
+    request: tuple[object, ...]
+    writer_free: bool
+    in_flight: int
+
+    def assert_pending(self) -> None:
+        assert self.request == ("pending", None, None)
+        assert self.writer_free
+        assert self.in_flight == 0
+
+
+async def review_state(database: Database) -> ReviewState:
     async with database.read_transaction() as reader:
         state = (
             await reader.execute(
@@ -69,9 +81,13 @@ async def assert_pending(database: Database) -> None:
                 )
             )
         ).one()
-    assert state == ("pending", None, None)
-    assert database.writer_is_free()
-    assert database.units_in_flight() == 0
+    return ReviewState(
+        tuple(state), database.writer_is_free(), database.units_in_flight()
+    )
+
+
+async def assert_pending(database: Database) -> None:
+    (await review_state(database)).assert_pending()
 
 
 @pytest.mark.asyncio
