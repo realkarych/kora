@@ -194,22 +194,45 @@ export default function RunGraph({
 
   useLayoutEffect(() => {
     const query = window.matchMedia('(max-width: 760px)')
-    const stacked = window.matchMedia('(max-width: 1000px)')
+    let frame = 0
+    let scrolledAway: Element | null = null
+    const trackScroll = () => {
+      const active = document.activeElement
+      if (!active?.closest('.step-overview, .map-node, .map-step')) return
+      const rect = active.getBoundingClientRect()
+      scrolledAway = rect.bottom <= 0 || rect.top >= window.innerHeight ? active : null
+    }
+    const reset = () => { scrolledAway = null }
     const changed = () => {
       const active = document.activeElement
       const node = active?.matches('.map-node, .map-step') && active.id
       flushSync(() => { switchMode(query.matches) })
-      if (node && !active?.isConnected && document.activeElement === document.body) restoreFocus(document.getElementById(node))
+      if (node && !active?.isConnected && document.activeElement === document.body) {
+        const replacement = document.getElementById(node)
+        if (active === scrolledAway) replacement?.focus({ preventScroll: true })
+        else restoreFocus(replacement)
+      }
     }
     const reveal = () => {
+      cancelAnimationFrame(frame)
       const active = document.activeElement
-      if (active?.closest('.step-overview')) active.scrollIntoView({ block: 'nearest' })
+      if (active === scrolledAway || !active?.closest('.step-overview, .map-node, .map-step')) return
+      frame = requestAnimationFrame(() => {
+        if (active !== document.activeElement) return
+        const rect = active.getBoundingClientRect()
+        if (rect.top < 8 || rect.bottom > window.innerHeight - 8) active.scrollIntoView({ block: 'nearest' })
+      })
     }
     query.addEventListener('change', changed)
-    stacked.addEventListener('change', reveal)
+    window.addEventListener('resize', reveal)
+    window.addEventListener('scroll', trackScroll)
+    document.addEventListener('focusin', reset)
     return () => {
       query.removeEventListener('change', changed)
-      stacked.removeEventListener('change', reveal)
+      window.removeEventListener('resize', reveal)
+      window.removeEventListener('scroll', trackScroll)
+      document.removeEventListener('focusin', reset)
+      cancelAnimationFrame(frame)
     }
   }, [])
 

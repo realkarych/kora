@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { join } from 'node:path'
 import { appearance, journey, origin, root } from './run-list.ts'
 import { costReport } from './run-cost.ts'
 import { eventGraph, saved } from './run-result.ts'
@@ -46,12 +47,152 @@ const history = {
   ],
 }
 
-async function checkMapNavigation() {
+async function checkMapViewport(output: string) {
   await journey('disabled', async (page, diagnostics) => {
-    const nodes = ['cause', 'solution', 'compare'].map(id => ({ id, kind: 'agent', body: null }))
-    const edges = ['cause', 'solution'].map(source => ({ source, target: 'compare', kinds: ['input'] }))
+    const items = [row(3, 'run.succeeded'), { ...row(2, 'node.succeeded', 'triage', 1), attempt_id: saved.attempt_id }, row(1, 'run.started')]
+    const body = { nodes: [{ id: 'triage', kind: 'agent', body: null }], edges: [] }
+    const triage = page.locator('#map-triage')
+    await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
+    await page.route(version, route => route.fulfill({ json: { ...topology, root: body } }))
+    await page.route(origin + root + 'runs/' + run + '/result', route => route.fulfill({ json: { ...saved, node_path: 'triage' } }))
+    await page.setViewportSize({ width: 320, height: 256 })
+    await page.goto(url)
+    await triage.waitFor()
+    await page.evaluate(async () => { await document.fonts.ready })
+    await page.getByRole('button', { name: 'Graph', exact: true }).press('Enter')
+
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Tab')
+
+    await checkKeyboardFocus(triage)
+
+    await page.keyboard.press('Space')
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Tab')
+
+    await checkKeyboardFocus(page.getByRole('button', { name: 'Close step details' }))
+
+    await page.keyboard.press('Enter')
+
+    await checkKeyboardFocus(triage)
+
+    await page.setViewportSize({ width: 761, height: 256 })
+    await page.waitForFunction(() => {
+      const card = document.getElementById('map-triage')?.getBoundingClientRect()
+      const plot = document.querySelector('.map-plot')?.getBoundingClientRect()
+      return card && plot && card.left >= plot.left && card.right <= plot.right
+        && card.top >= Math.max(4, plot.top) && card.bottom <= Math.min(innerHeight - 4, plot.bottom)
+    })
+
+    await checkKeyboardFocus(triage)
+    assert.equal(await triage.locator('b').innerText(), 'triage')
+    await page.screenshot({ path: join(output, 'graph-widen.png') })
+    diagnostics.check()
+  }, false, true)
+
+  await journey('disabled', async (page, diagnostics) => {
+    const graph = page.getByRole('button', { name: 'Graph', exact: true })
+    const hint = page.getByText('Zoom in or use Steps to read labels.')
+    const title = page.locator('#step-title')
+    await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, route => route.fulfill({ json: topology }))
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto(url)
+    await graph.press('Enter')
+    await graph.evaluate(element => { element.scrollIntoView({ block: 'start' }) })
+    await page.locator('#map-link').press('Enter')
+    await page.getByRole('button', { name: 'Actual size, current zoom 100%' }).waitFor()
+
+    await page.setViewportSize({ width: 844, height: 390 })
+    await page.waitForFunction(() => {
+      const plot = document.querySelector('.map-plot')?.getBoundingClientRect()
+      const cards = document.querySelectorAll('.map-node')
+      const heading = document.getElementById('step-title')?.getBoundingClientRect()
+      return plot && heading && heading.bottom <= innerHeight - 4 && cards.length === 4 && Array.from(cards).every(card => {
+        const rect = card.getBoundingClientRect()
+        return rect.left >= plot.left && rect.right <= plot.right && rect.top >= plot.top && rect.bottom <= plot.bottom
+      })
+    })
+
+    await checkKeyboardFocus(title)
+    assert.equal(await title.innerText(), 'link')
+    assert.equal(await hint.isVisible(), false)
+    await page.screenshot({ path: join(output, 'graph-landscape.png') })
+
+    await page.setViewportSize({ width: 844, height: 256 })
+    await page.waitForFunction(() => {
+      const heading = document.getElementById('step-title')?.getBoundingClientRect()
+      return heading && heading.top >= 4 && heading.bottom <= innerHeight - 4
+    })
+
+    await checkKeyboardFocus(title)
+
+    await page.setViewportSize({ width: 360, height: 740 })
+    await page.locator('.map-step').first().waitFor()
+    await graph.press('Enter')
+    await hint.waitFor()
+
+    assert(await page.getByRole('button', { name: 'Fit graph' }).isVisible())
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.locator('.graph-stage').screenshot({ path: join(output, 'graph-narrow.png') })
+
+    await page.locator('.zoom-level').press('Enter')
+
+    assert.equal(await hint.isVisible(), false)
+
+    await page.getByRole('button', { name: 'Fit graph' }).press('Enter')
+    await hint.waitFor()
+
+    assert(await page.locator('.map-node').first().isVisible())
+    diagnostics.check()
+  }, false, true)
+}
+
+async function checkUnchangedPlot() {
+  await journey('disabled', async (page, diagnostics) => {
+    const nodes = rootBody.nodes.slice(0, 2)
+    const edges = rootBody.edges.slice(0, 1)
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const zoom = button('Zoom in')
+    const position = () => page.evaluate(() => {
+      const plot = document.querySelector('.map-plot')
+      return {
+        width: plot?.clientWidth, height: plot?.clientHeight, offset: scrollY,
+        zoom: document.querySelector('.zoom-level')?.textContent,
+        transform: document.querySelector<HTMLElement>('.map-plane')?.style.transform,
+      }
+    })
+    await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, route => route.fulfill({ json: { ...topology, root: { nodes, edges } } }))
+    await page.setViewportSize({ width: 360, height: 630 })
+    await page.goto(url)
+    await button('Graph').press('Enter')
+    await page.getByRole('region', { name: 'Graph canvas' }).press('ArrowRight')
+    await zoom.press('Enter')
+    await zoom.press('Enter')
+    await page.evaluate(async () => {
+      await document.fonts.ready
+      window.scrollTo(0, document.documentElement.scrollHeight)
+    })
+    const before = await position()
+
+    await page.setViewportSize({ width: 360, height: 629 })
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => { resolve() }))))
+
+    assert.equal(before.zoom, '82%')
+    assert(before.offset > 630)
+    assert(await zoom.evaluate(element => element === document.activeElement && element.getBoundingClientRect().bottom < 0))
+    assert.deepEqual(await position(), before)
+    diagnostics.check()
+  }, false, true)
+}
+
+async function checkMapNavigation(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const nodes = ['cause', 'symptom', 'compare'].map(id => ({ id, kind: 'agent', body: null }))
+    const edges = ['cause', 'symptom'].map(source => ({ source, target: 'compare', kinds: ['input'] }))
     const items = [row(5, 'run.succeeded'), { ...row(4, 'node.succeeded', 'compare', 3), attempt_id: saved.attempt_id },
-      row(3, 'node.succeeded', 'solution', 2), row(2, 'node.succeeded', 'cause', 1), row(1, 'run.started')]
+      row(3, 'node.succeeded', 'symptom', 2), row(2, 'node.succeeded', 'cause', 1), row(1, 'run.started')]
     const button = (name: string) => page.getByRole('button', { name, exact: true })
     const cause = page.locator('#map-cause')
     const inspect = button('Inspect step and attempts')
@@ -115,6 +256,27 @@ async function checkMapNavigation() {
 
     assert.equal(await zoom.innerText(), fit)
     assert.equal(await title.innerText(), 'compare')
+
+    await page.setViewportSize({ width: 1440, height: 960 })
+    await button('Fit graph').click()
+    await button('Actual size, current zoom 106%').waitFor()
+
+    await button('Zoom in').click()
+    await button('Zoom in').click()
+    await page.locator('.graph-stage').evaluate(element => { element.scrollIntoView({ block: 'center' }) })
+
+    assert.equal(await zoom.innerText(), '153%')
+    const symptom = page.locator('#map-symptom')
+    assert(await symptom.getByText('Succeeded', { exact: true }).isVisible())
+    assert(await symptom.evaluate(card => {
+      const rect = card.getBoundingClientRect()
+      const tools = document.querySelector('.canvas-tools')?.getBoundingClientRect()
+      const status = card.querySelector('.node-status')?.getBoundingClientRect()
+      return tools && tools.bottom < rect.top && status && [rect, status].every(box =>
+        [box.left + 24, box.x + box.width / 2, box.right - 24].every(x =>
+          [box.top + 2, box.y + box.height / 2, box.bottom - 2].every(y => card.contains(document.elementFromPoint(x, y)))))
+    }))
+    await page.screenshot({ path: join(output, 'graph-zoom.png') })
 
     await cause.press('Enter')
     await page.setViewportSize({ width: 1440, height: 950 })
@@ -204,7 +366,9 @@ async function checkMapLabelsAndJoins() {
 }
 
 export async function runTopologyChecks(output: string) {
-  await checkMapNavigation()
+  await checkMapViewport(output)
+  await checkUnchangedPlot()
+  await checkMapNavigation(output)
   await checkMapLabelsAndJoins()
   await journey('enabled', async (page, diagnostics) => {
     const session = origin + '/api/v1/auth/current-session?limit=100'

@@ -676,7 +676,7 @@ input::placeholder, textarea::placeholder { color: var(--soft); opacity: 1; }
   background: var(--fill-gray);
   color: var(--accent);
 }
-.graph-parameters .parameter [role="alert"] { margin: 6px 0 0; }
+.graph-parameters .parameter :is([role="alert"], .parameter-error) { margin: 6px 0 0; color: var(--danger); }
 .graph-parameters h3 { margin: 0 0 4px; font-size: 16px; line-height: 24px; }
 .graph-parameters > p, .parameter > p { color: var(--muted); max-width: 72ch; white-space: pre-line; }
 .parameter { margin: 24px 0 0; }

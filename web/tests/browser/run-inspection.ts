@@ -123,7 +123,16 @@ export async function runInspectionChecks(output: string) {
 
     assert.match(await alert.innerText(), /transcript access/u)
     assert.doesNotMatch(await alert.innerText(), /private/u)
+
     await page.keyboard.press('Escape')
+    await button('Show run inputs').waitFor({ state: 'detached' })
+
+    assert.equal(await preview.count(), 0)
+
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await button('Show run inputs').waitFor()
+
+    assert.equal(await dialog.count(), 0)
 
     await button('Show cost by attempt').click()
     await ledger.getByText('triage #2 · running').waitFor()

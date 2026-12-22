@@ -269,7 +269,8 @@
   }
   .run-timeline .timeline-actions button, .run-timeline .run-tools button { height: auto; }
   .graph-stage .canvas-tools button, .graph-stage .map-find, .graph-tabs button { min-height: 40px; min-width: 40px; }
-  .map-links { left: 62px; height: 40px; }
+  .map-links { height: 40px; }
+  .graph-stage .map-find { top: 6px; }
 }
 
 .run-brand .console-nav button[aria-current]:disabled { color: var(--accent); opacity: 1; }
@@ -370,7 +371,7 @@
 .run-timeline .inspection[open], .run-timeline .account-dialog[open] { box-shadow: var(--float); }
 .run-timeline .inspection[open] { border-radius: 13px; border-color: var(--line); }
 .run-timeline .inspection-head { border-color: var(--line); }
-.inspection-body .inspection-switch button { background: var(--surface); }
+.inspection-body .inspection-switch > button { background: var(--surface); }
 .run-cost :is(.cost-total, .cost-model) { border-radius: 8px; }
 .run-cost .cost-total { background: var(--selected); }
 
