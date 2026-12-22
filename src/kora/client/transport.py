@@ -80,6 +80,14 @@ from kora.models.console import (
 )
 from kora.models.errors import HTTP_STATUSES, ApiErrorCode, require_api_error_fields
 from kora.models.eval_compare import REPORT_BYTES, EvalCompareRequest, EvalReport
+from kora.models.evaluations import (
+    EVALUATION_BYTES,
+    EvaluationCommand,
+    EvaluationReceipt,
+    Evaluations,
+    PlanId,
+    fingerprint,
+)
 from kora.models.graph_topology import GraphTopology
 from kora.models.graphs import DeployRequest, DeployResponse
 from kora.models.inbox import (
@@ -161,6 +169,7 @@ from kora.protocols.worker_heartbeats import (
 
 OPENAPI_PATH: str = "/api/v1/openapi.json"
 OPENAPI_RESPONSE_BYTES: int = 4 * 1024 * 1024
+EVALUATIONS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/evals"
 CANDIDATES_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/candidates"
 GRAPH_DEFAULT_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/default-version"
 GRAPH_VERSIONS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/versions"
@@ -287,6 +296,18 @@ class WebhookResult:
 class StagedCandidate:
     response: Candidate
     document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationListing:
+    response: Evaluations
+    document: JsonObject = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationAction:
+    response: EvaluationReceipt
+    document: JsonObject = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -743,6 +764,70 @@ class KoraClient:
             CANDIDATES_PATH.format(ns=namespace, graph=request.graph),
             decode,
             body=body,
+            response_limit=16384,
+        )
+
+    async def evaluations(
+        self, namespace: str, graph: str, *, plan: str | None = None
+    ) -> EvaluationListing:
+        if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        if plan is not None:
+            TypeAdapter(PlanId).validate_python(plan)
+
+        def decode(value: JsonObject) -> EvaluationListing:
+            status = Evaluations.model_validate(value)
+            report = status.report
+            if (
+                (report.plan.id if report else None) != plan
+                or (
+                    report
+                    and (
+                        report.plan.namespace != namespace
+                        or report.plan.candidate.graph != graph
+                        or any(
+                            row.plan_digest != fingerprint(report.plan)
+                            for row in status.items
+                            if row.plan_id == plan
+                        )
+                    )
+                )
+                or any(a.number <= b.number for a, b in pairwise(status.items))
+            ):
+                raise ValueError("The evaluation history is inconsistent.")
+            return EvaluationListing(status, value)
+
+        return await self._request_json(
+            "GET",
+            EVALUATIONS_PATH.format(ns=namespace, graph=graph),
+            decode,
+            query=(("plan", plan),) if plan else (),
+            response_limit=EVALUATION_BYTES,
+        )
+
+    async def evaluation_action(
+        self, namespace: str, graph: str, command: EvaluationCommand
+    ) -> EvaluationAction:
+        if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+        def decode(value: JsonObject) -> EvaluationAction:
+            receipt = EvaluationReceipt.model_validate(value)
+            if (
+                receipt.action != command.action
+                or (command.plan_id and receipt.plan_id != command.plan_id)
+                or (command.plan_digest and receipt.plan_digest != command.plan_digest)
+                or receipt.report_digest != command.report_digest
+                or receipt.reason != command.reason
+            ):
+                raise ValueError("The receipt identifies a different evaluation.")
+            return EvaluationAction(receipt, value)
+
+        return await self._request_json(
+            "POST",
+            EVALUATIONS_PATH.format(ns=namespace, graph=graph),
+            decode,
+            body=command.model_dump(mode="json", exclude_none=True),
             response_limit=16384,
         )
 

@@ -40,6 +40,7 @@ from kora.ir.vcs_ref_json import (
 )
 from kora.mcp.operating import (
     EVAL_COMPARE_TOOL,
+    EVALUATION_ACTION_TOOL,
     SCHEDULE_TOOL,
     TRIGGER_TOOL,
     OperatingTools,
@@ -373,6 +374,7 @@ async def serve_stdio(
                     TRIGGER_TOOL,
                     SCHEDULE_TOOL,
                     EVAL_COMPARE_TOOL,
+                    EVALUATION_ACTION_TOOL,
                 ):
                     return usage_error(message)
                 return await tools.call_tool(context, params)

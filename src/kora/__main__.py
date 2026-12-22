@@ -2083,6 +2083,33 @@ def compose_application(
     app.add_typer(evaluations, name="eval")
 
     @evaluations.command(
+        name="reports",
+        help="List recorded staging evaluations or inspect a saved plan.",
+    )
+    def evaluation_reports(
+        graph: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        plan: str | None = typer.Option(None, "--plan"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.evaluations import reports_command
+
+        reports_command(environment, diagnostics, graph, namespace, plan, as_json)
+
+    @evaluations.command(
+        name="action",
+        help="Read a recorded staging command from stdin as JSON (up to 32 KiB).",
+    )
+    def evaluation_action(
+        graph: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.evaluations import action_command
+
+        action_command(environment, diagnostics, graph, namespace, as_json)
+
+    @evaluations.command(
         name="compare",
         help=(
             "Compare two pinned versions using saved runs. Read the comparison "

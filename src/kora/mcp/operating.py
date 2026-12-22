@@ -17,6 +17,8 @@ from kora.client.transport import (
     CandidateListing,
     ComparedEvals,
     CurrentSession,
+    EvaluationAction,
+    EvaluationListing,
     GraphDetails,
     GraphListing,
     GraphMap,
@@ -41,6 +43,7 @@ from kora.models.action_status import ActionsQuery
 from kora.models.artifacts import LineageDirection
 from kora.models.errors import WireRecord
 from kora.models.eval_compare import INVALID_REQUEST, EvalCompareRequest
+from kora.models.evaluations import EvaluationCommand, PlanId
 from kora.models.launchable_graphs import GraphName, VersionId
 from kora.models.run_cancellation import (
     CancellationCursor,
@@ -86,6 +89,8 @@ ACTIONS_TOOL = "kora_actions"
 ARTIFACTS_TOOL = "kora_artifacts"
 ARTIFACT_TOOL = "kora_artifact"
 LINEAGE_TOOL = "kora_lineage"
+EVALUATIONS_TOOL = "kora_evaluations"
+EVALUATION_ACTION_TOOL = "kora_evaluation_action"
 CANDIDATES_TOOL = "kora_candidates"
 LAUNCHABLE_TOOL = "kora_launchable_graphs"
 TRIGGER_SCHEMA: dict[str, object] = {
@@ -147,6 +152,14 @@ class BoundAnswerArguments(BoundInboxAnswer):
 class CandidateArguments(WireRecord):
     namespace: GraphName
     graph: GraphName
+
+
+class EvaluationsArguments(CandidateArguments):
+    plan: PlanId | None = None
+
+
+class EvaluationActionArguments(CandidateArguments):
+    command: EvaluationCommand
 
 
 class GraphArguments(WireRecord):
@@ -337,6 +350,24 @@ class OperatingTools:
                         "for a published artifact."
                     ),
                     input_schema=LineageArguments.model_json_schema(),
+                ),
+                types.Tool(
+                    name=EVALUATIONS_TOOL,
+                    description=(
+                        "List recorded staging evaluations or inspect "
+                        "one plan with transcript access."
+                    ),
+                    input_schema=EvaluationsArguments.model_json_schema(),
+                ),
+                types.Tool(
+                    name=EVALUATION_ACTION_TOOL,
+                    description=(
+                        "Submit a recorded staging action with the exact "
+                        "reviewed revision and a stable retry key. Confirmation, "
+                        "rejection, release and rollback require an explicit "
+                        "human decision."
+                    ),
+                    input_schema=EvaluationActionArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name=CANDIDATES_TOOL,
@@ -558,6 +589,30 @@ class OperatingTools:
                 params.name,
                 self.client.respond_bound_inbox(
                     bound_reply.namespace, bound_reply.item, bound_answer
+                ),
+            )
+        if params.name == EVALUATIONS_TOOL:
+            try:
+                lookup = EvaluationsArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error("Pass namespace, graph and an optional plan.")
+            return await self.invoke(
+                params.name,
+                self.client.evaluations(
+                    lookup.namespace, lookup.graph, plan=lookup.plan
+                ),
+            )
+        if params.name == EVALUATION_ACTION_TOOL:
+            try:
+                decision = EvaluationActionArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error(
+                    "Pass namespace, graph and a valid evaluation command."
+                )
+            return await self.invoke(
+                params.name,
+                self.client.evaluation_action(
+                    decision.namespace, decision.graph, decision.command
                 ),
             )
         if params.name == CANDIDATES_TOOL:
@@ -834,6 +889,8 @@ class OperatingTools:
             | BoundInboxPageResult
             | BoundInboxReviewResult
             | BoundInboxReceiptResult
+            | EvaluationListing
+            | EvaluationAction
             | CandidateListing
             | GraphListing
             | GraphDetails
