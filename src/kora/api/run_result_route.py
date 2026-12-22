@@ -49,10 +49,34 @@ class RunResultUnavailable(Exception):
     pass
 
 
+class ResultIdentityMismatch(Exception):
+    pass
+
+
+class ResultTooLarge(Exception):
+    pass
+
+
 @dataclass(frozen=True, slots=True)
 class RunResultRoute:
     database: Database
     reader: Callable[[str, str], Awaitable[RunResult | None]]
+
+    async def verified(
+        self, namespace_id: str, run_id: str, *, version_id: str | None = None
+    ) -> tuple[RunResult, bytes] | None:
+        result = await self.reader(namespace_id, run_id)
+        if result is None:
+            return None
+        if result.run_id != "run_" + run_id or (
+            version_id is not None and result.graph_version_id != version_id
+        ):
+            raise ResultIdentityMismatch()
+        checked = RunResult.model_validate(result.model_dump())
+        content = checked.model_dump_json().encode()
+        if len(content) > RESULT_BYTES:
+            raise ResultTooLarge()
+        return checked, content
 
     async def __call__(self, ns: str, run: str, request: Request) -> Response:
         return await bounded_run_read(
@@ -101,18 +125,15 @@ class RunResultRoute:
             ):
                 return refusal(ApiErrorCode.FORBIDDEN), 0
             async with asyncio.timeout_at(deadline):
-                result = await self.reader(*target)
+                result = await self.verified(*target)
             if result is None:
                 return refusal(ApiErrorCode.NOT_FOUND), 0
-            if result.run_id != run:
-                return refusal(ApiErrorCode.INTERNAL), 0
-            checked = RunResult.model_validate(result.model_dump())
-            content = checked.model_dump_json().encode()
-            if len(content) > RESULT_BYTES:
-                details = ReadProjectionDetails(
-                    reason="read_projection_too_large", run_id=run
-                )
-                return refusal(ApiErrorCode.CONFLICT, details), 0
+            _, content = result
+        except ResultTooLarge:
+            details = ReadProjectionDetails(
+                reason="read_projection_too_large", run_id=run
+            )
+            return refusal(ApiErrorCode.CONFLICT, details), 0
         except TimeoutError:
             return refusal(ApiErrorCode.CONFLICT, READ_BUDGET), 0
         except DatabaseSnapshotRejected as error:
@@ -121,7 +142,7 @@ class RunResultRoute:
             return refusal(ApiErrorCode.UNAVAILABLE), 0
         except RunResultUnavailable:
             return refusal(ApiErrorCode.UNAVAILABLE), 0
-        except ValidationError:
+        except (ResultIdentityMismatch, ValidationError):
             return refusal(ApiErrorCode.INTERNAL), 0
         return Response(
             content,

@@ -207,12 +207,19 @@ def refusal(
     | None = None,
 ) -> Response:
     message = MESSAGES[code]
-    if isinstance(details, ResultConflictDetails):
+    if (
+        code is ApiErrorCode.VALIDATION
+        and current_exchange().route == RouteName.EVAL_COMPARE
+    ):
+        message = "The comparison request must fit within 64 KiB."
+    elif isinstance(details, ResultConflictDetails):
         message = "The run has no successful result. Check runs or events."
     elif details is not None:
         route = current_exchange().route
         if route in (RouteName.RUN_RESULT, RouteName.CONSOLE_RESULT):
             message = "The saved result exceeded the read limit."
+        elif route == RouteName.EVAL_COMPARE:
+            message = "The comparison exceeded the read limit. Try fewer cases."
         elif route in (RouteName.RUN_INPUTS, RouteName.CONSOLE_INPUTS):
             message = "The run inputs exceeded the read limit."
         elif route in (RouteName.RUN_COST, RouteName.CONSOLE_COST):
@@ -263,7 +270,11 @@ async def authorized_run(
 
 
 async def watch_request(
-    request: Request, scoped: asyncio.Event, body: asyncio.Future[bool], remaining: int
+    request: Request,
+    scoped: asyncio.Event,
+    body: asyncio.Future[bool],
+    remaining: int,
+    capture: bytearray | None = None,
 ) -> ApiErrorCode:
     browser = current_exchange().authorize_run_read is not None
     while (message := await request.receive())["type"] != "http.disconnect":
@@ -271,6 +282,8 @@ async def watch_request(
         if remaining < 0 and (not browser or scoped.is_set()):
             await scoped.wait()
             return ApiErrorCode.VALIDATION
+        if capture is not None and remaining >= 0 and not body.done():
+            capture.extend(message.get("body", b""))
         if not body.done() and (remaining < 0 or not message.get("more_body", False)):
             body.set_result(remaining >= 0)
         del message
@@ -286,6 +299,7 @@ async def bounded_run_read(
     ],
     *,
     max_body: int = MAX_REQUEST_BYTES,
+    capture: bytearray | None = None,
 ) -> Response:
     exchange = current_exchange()
     loop = asyncio.get_running_loop()
@@ -304,7 +318,9 @@ async def bounded_run_read(
         return await load(deadline, scoped, body)
 
     page = asyncio.create_task(read())
-    ingress = asyncio.create_task(watch_request(request, scoped, body, max_body))
+    ingress = asyncio.create_task(
+        watch_request(request, scoped, body, max_body, capture)
+    )
     try:
         try:
             await asyncio.wait((page, ingress), return_when=asyncio.FIRST_COMPLETED)

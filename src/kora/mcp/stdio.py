@@ -38,7 +38,12 @@ from kora.ir.vcs_ref_json import (
     parameter_float,
     unique_object,
 )
-from kora.mcp.operating import SCHEDULE_TOOL, TRIGGER_TOOL, OperatingTools
+from kora.mcp.operating import (
+    EVAL_COMPARE_TOOL,
+    SCHEDULE_TOOL,
+    TRIGGER_TOOL,
+    OperatingTools,
+)
 from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_error
 from kora.models.launchable_graphs import SetDefaultCommand
 from kora.observability import ProcessDiagnostics
@@ -336,7 +341,11 @@ async def serve_stdio(
                 if _invalid_input.get():
                     return usage_error(INVALID_INPUT_MESSAGE)
                 message = _numeric_error.get()
-                if params.name in (TRIGGER_TOOL, SCHEDULE_TOOL) and message is not None:
+                if message is not None and params.name in (
+                    TRIGGER_TOOL,
+                    SCHEDULE_TOOL,
+                    EVAL_COMPARE_TOOL,
+                ):
                     return usage_error(message)
                 return await tools.call_tool(context, params)
 

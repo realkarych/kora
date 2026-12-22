@@ -14,7 +14,7 @@ Send MCP tool calls as UTF-8 JSON with unique keys in every object. The authorin
 
 The API checks the user's authorized agent session on each request. Inside a graph, agent nodes receive typed inputs and their configured tools. They have no access to Kora's management API, MCP server or operator credentials. The [graph service account](trust.md#graph-service-accounts) governs the work inside each run. A step that requires a person's decision still waits for that person.
 
-The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), [run discovery](#find-runs), run events, [run inputs](#inspect-run-inputs), [run cancellation](#cancel-a-run), costs, saved results, [external action status](#inspect-external-actions), [artifact metadata and lineage](#inspect-artifacts-and-lineage) and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
+The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), [run discovery](#find-runs), run events, [run inputs](#inspect-run-inputs), [run cancellation](#cancel-a-run), costs, saved results, [saved output comparisons](#compare-saved-outputs), [external action status](#inspect-external-actions), [artifact metadata and lineage](#inspect-artifacts-and-lineage) and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
 
 ## Trace a request
 
@@ -38,6 +38,7 @@ The authenticated `/api/v1/openapi.json` describes bearer-protected operations w
 | Cancel a run | `POST /api/v1/namespaces/{ns}/runs/{run}/cancel` | Recheck authority and revision under the run lock and report outstanding work |
 | Inspect run inputs | `GET /api/v1/namespaces/{ns}/runs/{run}/inputs` | Require current read and transcript access before previewing saved parameters |
 | Read a saved result | `GET /api/v1/namespaces/{ns}/runs/{run}/result` | Require a personal token with the namespace's current `transcripts` grant |
+| Compare saved outputs | `POST /api/v1/namespaces/{ns}/graphs/{graph}/evals/compare` | Check explicit run pairs against expected JSON with current read and transcript access |
 | Inspect external actions | `GET /api/v1/namespaces/{ns}/runs/{run}/actions` | Read the latest recorded draft request status for each approved commit binding |
 | List run artifacts | `GET /api/v1/namespaces/{ns}/runs/{run}/artifacts` | Page through published artifact summaries in ID order with current read access |
 | Inspect an artifact | `GET /api/v1/namespaces/{ns}/artifacts/{art}` | Return metadata and, only with result access, a bounded JSON preview |
@@ -301,6 +302,25 @@ Use `kora inputs run_ID [--namespace NS] [--json]`, operating MCP `kora_inputs(n
 For any run status, the [reader](../src/kora/api/run_inputs_route.py) checks namespace read access and the run's membership first. Missing or inaccessible namespaces and missing or foreign runs return 404 (`API001`). A Viewer without `transcripts` in that namespace receives 403 (`API005`). Both paths forbid caching and enforce a five-second deadline and a 1 MiB response limit.
 
 On success the response includes `run_id`, `graph`, `graph_version_id`, `graph_version_number`, `truncated` and `params`. The preview contains the complete saved parameter object up to 16 KiB and 32 levels, counting the outer object as level one. An empty object is a complete preview. Above either bound, `truncated` is true and `params` is null. The CLI without `--json` prints the parameters or a truncation notice. Keep a local copy of inputs over 16 KiB or deeper than 32 levels for record-by-record comparisons.
+
+### Compare saved outputs
+
+Use the [Friday report example](evals.md#compare-saved-runs) with any installation that serves saved results. The same [request](../src/kora/models/eval_compare.py) works through four interfaces.
+
+| Interface | Call |
+| --- | --- |
+| HTTP | `POST /api/v1/namespaces/{ns}/graphs/{graph}/evals/compare` with a user bearer token, `Content-Type: application/json` and no query |
+| CLI | `kora eval compare GRAPH [--namespace NS] [--json]` with the request on standard input |
+| Python | `await client.compare_evals(namespace, graph, EvalCompareRequest.decode(payload))` with UTF-8 bytes and `EvalCompareRequest` from `kora.models.eval_compare` |
+| Operating MCP | `kora_eval_compare` with `namespace`, `graph` and the request object as `comparison` |
+
+The body contains distinct `baseline_version_id` and `candidate_version_id` values (`gv_…`) and 1–8 ordered `cases`. Each case requires `id`, `baseline_run_id`, `candidate_run_id` (both `run_…`) and an `expected` JSON object. Use unique case IDs of 1–64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit. Use each run once. Keep the request within 64 KiB and each expected object within 16 KiB of compact JSON and 16 levels. Object key order is immaterial. Array order, keys, values and scalar types must match exactly, including booleans versus integers. Integer comparisons preserve all digits.
+
+The [API](../src/kora/api/eval_compare.py) checks current read access (team Viewer) and `transcripts` for the namespace. It verifies the scope of **all** runs before comparing any inputs, binds each to the same graph ID and its requested version and checks canonical full saved parameters within each pair. The input preview and CEL projection cannot establish equality. Only successful runs go through the saved-result reader. The service rechecks the credential and transcript access before returning the report. Responses forbid caching. There is no console or worker operation.
+
+HTTP 200 returns the graph, both versions, ordered cases with the same IDs, `baseline`, `candidate` and `change`, and `counts` for `total`, `baseline_passed`, `candidate_passed`, `fixed`, `regressed`, `still_passing`, `still_failing` and `incomplete`. The CLI with `--json`, Python `.document` and MCP structured content return that document. A completed comparison exits successfully even when cases regress or lack results. No response includes expected values, actual outputs or inputs.
+
+The entire comparison fails on missing or inaccessible references (404), missing transcript access (403), invalid requests or differing pins or parameters (422), or inconsistent saved identity or inputs (500). There is no partial report. The five-second read deadline covers the body and all pairs. Full parameters have an 8 MiB aggregate read limit, each saved result retains its 1 MiB limit and the report is bounded to 8 KiB. A budget refusal returns 409 with `read_budget_exceeded`. Try fewer cases. See the [access, limits and client parity tests](../tests/api/test_eval_compare.py).
 
 ### Find runs
 
