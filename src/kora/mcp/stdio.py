@@ -298,9 +298,6 @@ class _ServerInput(AsyncFile[str]):
                 return line
             if isinstance(request, dict) and request.get("method") == "tools/call":
                 params = request.get("params")
-                if isinstance(params, dict) and params.get("name") == EVAL_COMPARE_TOOL:
-                    params.pop("arguments", None)
-                    return json.dumps(request)
                 if isinstance(params, dict) and params.get("name") in (
                     TRIGGER_TOOL,
                     SCHEDULE_TOOL,
@@ -344,7 +341,11 @@ async def serve_stdio(
                 if _invalid_input.get():
                     return usage_error(INVALID_INPUT_MESSAGE)
                 message = _numeric_error.get()
-                if params.name in (TRIGGER_TOOL, SCHEDULE_TOOL) and message is not None:
+                if message is not None and params.name in (
+                    TRIGGER_TOOL,
+                    SCHEDULE_TOOL,
+                    EVAL_COMPARE_TOOL,
+                ):
                     return usage_error(message)
                 return await tools.call_tool(context, params)
 

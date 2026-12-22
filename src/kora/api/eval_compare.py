@@ -1,5 +1,5 @@
 import asyncio
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import partial
 
 from fastapi import FastAPI
@@ -29,9 +29,9 @@ from kora.db.run_event_reads import (
     run_event_scope,
 )
 from kora.db.run_input_reads import (
+    MIN_OBJECT_BYTES,
     RunInputBinding,
-    RunInputField,
-    acquire_run_input_on_connection,
+    read_params_preview,
 )
 from kora.engine.authorization import (
     NamespaceOperation,
@@ -132,21 +132,19 @@ async def _verify(
             if status is None:
                 return refusal(ApiErrorCode.INTERNAL)
             statuses[run] = status
-            if remaining < 2:
+            allowance = min(remaining, INPUT_LIMITS.params)
+            if allowance < MIN_OBJECT_BYTES:
                 return refusal(ApiErrorCode.CONFLICT, READ_BUDGET)
-            limits = replace(INPUT_LIMITS, params=min(remaining, INPUT_LIMITS.params))
-            payload = await acquire_run_input_on_connection(
+            payload = await read_params_preview(
                 connection,
                 RunInputBinding(namespace, graph_id, saved.version_id, run_id),
-                RunInputField.PARAMS,
-                limits,
+                INPUT_LIMITS,
+                allowance,
             )
             if payload is None:
-                if limits.params < INPUT_LIMITS.params:
-                    return refusal(ApiErrorCode.CONFLICT, READ_BUDGET)
-                return refusal(ApiErrorCode.INTERNAL)
+                return refusal(ApiErrorCode.CONFLICT, READ_BUDGET)
+            decode_run_input_value(payload, max_bytes=allowance)
             remaining -= len(payload)
-            decode_run_input_value(payload, max_bytes=limits.params)
             if baseline is not None and baseline != payload:
                 return _invalid("Each run pair must have identical saved parameters.")
             baseline = payload
@@ -236,10 +234,11 @@ class EvalCompareRoute:
                     principal is None
                     or current.owner != principal.owner
                     or current.token_id != principal.token_id
-                    or not permits(
-                        current, runs.namespace_id, NamespaceOperation.RESULT
-                    )
                 ):
+                    return refusal(ApiErrorCode.FORBIDDEN), 0
+                if not permits(current, runs.namespace_id, NamespaceOperation.READ):
+                    return refusal(ApiErrorCode.NOT_FOUND), 0
+                if not permits(current, runs.namespace_id, NamespaceOperation.RESULT):
                     return refusal(ApiErrorCode.FORBIDDEN), 0
             content = report.model_dump_json().encode()
             if len(content) > REPORT_BYTES:

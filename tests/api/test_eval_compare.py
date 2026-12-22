@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import event, insert, update
+from sqlalchemy import delete, event, insert, update
 from starlette.types import Message
 
 from kora.api.application import create_application
@@ -630,8 +630,9 @@ async def test_comparison_drains_the_active_reader_on_disconnect_or_cancellation
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("viewer", "status"), [(True, 403), (False, 404)])
 async def test_revocation_during_verified_reads_withholds_report(
-    database: Database, api_capture: Capture
+    database: Database, api_capture: Capture, viewer: bool, status: int
 ) -> None:
     saved = await saved_runs(database)
     auth = LocalTeamAuthenticator(database)
@@ -642,14 +643,14 @@ async def test_revocation_during_verified_reads_withholds_report(
     async def read(ns: str, run_id: str) -> RunResult | None:
         record = await saved.read(ns, run_id)
         if len(saved.reads) == 2:
-            auth.memberships["saved-actor"] = (membership(ns, viewer=True),)
+            auth.memberships["saved-actor"] = (membership(ns, viewer=viewer),)
         return record
 
     async with client_for(saved.app(api_capture, reader=read, auth=auth)) as client:
         response = await client.post(PATH, json=saved.document, headers=HEADERS)
 
     assert saved.reads == list(saved.records)
-    assert response.status_code == 403
+    assert response.status_code == status
     assert response.headers["cache-control"] == "no-store"
     assert all(
         word not in response.text for word in ("ticket-", EXPECTED_CANARY, "pass")
@@ -658,18 +659,51 @@ async def test_revocation_during_verified_reads_withholds_report(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("problem", "status"),
+    [("overflow", 409), ("missing", 500), ("invalid", 500), ("parent", 500)],
+)
 async def test_aggregate_input_budget_stops_before_artifact_storage(
-    database: Database, api_capture: Capture
+    database: Database, api_capture: Capture, problem: str, status: int
 ) -> None:
-    params = canonical_bytes({"data": "x" * (2 * 1024 * 1024)})
+    params = canonical_bytes({"data": PARAM, "padding": "x" * (2 * 1024 * 1024)})
+    assert 4 * 1024 * 1024 < 2 * len(params) < 8 * 1024 * 1024
     saved = await saved_runs(database, 2, params=params)
+    later_run = saved.request.cases[1].baseline_run_id[4:]
+    if problem != "overflow":
+        async with database.transaction() as writer:
+            if problem == "missing":
+                await writer.execute(
+                    delete(run_inputs).where(run_inputs.c.run_id == later_run)
+                )
+            elif problem == "invalid":
+                await writer.execute(
+                    update(run_inputs)
+                    .where(run_inputs.c.run_id == later_run)
+                    .values(params=b"x")
+                )
+            else:
+                await writer.execute(
+                    update(run)
+                    .where(run.c.id == later_run)
+                    .values(input_encoding_version=2)
+                )
     ledger = ConnectionLedger(database)
 
     async with client_for(saved.app(api_capture)) as client:
         response = await client.post(PATH, json=saved.document, headers=HEADERS)
 
-    assert response.status_code == 409
-    assert response.json()["error"]["details"] == {"reason": "read_budget_exceeded"}
-    assert "ticket-" not in response.text
+    assert response.status_code == status
+    error = response.json()["error"]
+    if status == 409:
+        assert error["code"] == "API002"
+        assert error["details"] == {"reason": "read_budget_exceeded"}
+    else:
+        assert error["code"] == "API010"
+        assert error["details"] == {}
+    observed = response.text + str(api_capture.finish())
+    assert all(
+        value not in observed for value in ("ticket-", PARAM, EXPECTED_CANARY, RAW)
+    )
     assert saved.reads == []
     assert ledger.outstanding == database.units_in_flight() == 0

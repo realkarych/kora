@@ -86,6 +86,7 @@ async def test_cli_and_mcp_refuse_lossy_numbers_before_sending() -> None:
         **PINS,
         "cases": [{**PAIR, "expected": {"n": 1e25, "label": CANARY}}],
     }
+    valid: JsonObject = {**PINS, "cases": [{**PAIR, "expected": {"label": CANARY}}]}
     attempted: list[bytes] = []
 
     async def unexpected(reader: Reader, writer: Writer) -> None:
@@ -112,13 +113,30 @@ async def test_cli_and_mcp_refuse_lossy_numbers_before_sending() -> None:
                     },
                 },
             )
+            metadata = await session.request(
+                "tools/call",
+                {
+                    "name": "kora_eval_compare",
+                    "_meta": {"ratio": 1e25},
+                    "arguments": {
+                        "namespace": "default",
+                        "graph": "feedback",
+                        "comparison": valid,
+                    },
+                },
+            )
+            following = await session.request("tools/list", {})
         finally:
             code, stderr = await session.close()
 
     assert cli.code == 2
     assert json.loads(cli.stdout)["error"]["code"] == "API003"
     assert code == 0
-    assert child(mcp, "result")["isError"] is True
+    for refused in (mcp, metadata):
+        result = child(refused, "result")
+        assert result["isError"] is True
+        assert "numeric literal" in str(result["content"])
+        assert CANARY not in str(result)
+    assert child(following, "result")["tools"]
     assert not attempted
     assert CANARY.encode() not in cli.stdout + cli.stderr + stderr
-    assert CANARY not in str(mcp)
