@@ -34,6 +34,19 @@ from kora.ir.personal_dag import MAX_NODES
 MAX_PROMOTION_NODES = 4
 
 
+def staging_node_limit(*, personal_codex: bool, checked_reviews: bool) -> int:
+    if checked_reviews:
+        return 0 if personal_codex else len(KINDS)
+    return MAX_NODES if personal_codex else MAX_PROMOTION_NODES
+
+
+def recorded_inventory(nodes: dict[str, str]) -> bool:
+    return nodes == KINDS or sorted(nodes.values()) in (
+        ["agent"],
+        ["agent", "human_input"],
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class PendingPromotion:
     database: Database
@@ -47,7 +60,10 @@ class PendingPromotion:
     async def process(
         self, run_id: str, *, deadline: float, stopped: Callable[[], bool]
     ) -> PromotionOutcome:
-        if not is_identifier(run_id) or stopped():
+        limit = staging_node_limit(
+            personal_codex=self.personal_codex, checked_reviews=self.checked_reviews
+        )
+        if not limit or not is_identifier(run_id) or stopped():
             return PromotionOutcome.REFUSED
         timer = asyncio.timeout_at(deadline)
         try:
@@ -73,16 +89,10 @@ class PendingPromotion:
             materialization = prepare_run_materialization(
                 checked,
                 max_ir_bytes=self.graph.graph.resources.logical.ir_bytes,
-                max_top_level_nodes=MAX_NODES
-                if self.personal_codex
-                else len(KINDS)
-                if self.checked_reviews
-                else MAX_PROMOTION_NODES,
+                max_top_level_nodes=limit,
             )
-            if (
-                not self.personal_codex
-                and len(materialization.nodes) > MAX_PROMOTION_NODES
-                and {node.path: node.kind for node in materialization.nodes} != KINDS
+            if self.checked_reviews and not recorded_inventory(
+                {node.path: node.kind for node in materialization.nodes}
             ):
                 return PromotionOutcome.REFUSED
             del acquired, graph, checked

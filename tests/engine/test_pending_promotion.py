@@ -1,6 +1,8 @@
 import asyncio
 from collections.abc import Generator
 from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
 
 import httpx
 import pytest
@@ -21,9 +23,11 @@ from kora.db.tables import (
     run_promotion_admission,
 )
 from kora.db.transactions import WRITER_LEASE
+from kora.dsl import CompiledGraph, compile_graph
 from kora.engine.graph_snapshot import GraphSnapshotLimits
 from kora.engine.pending_promotion import PendingPromotion
 from kora.engine.run_promotion import PromotionOutcome
+from kora.engine.staging_maintenance import admit_staging_inventory
 from kora.engine.start_capacity import Overlap
 from kora.models.graphs import DeployResponse
 from kora.models.runs import AcceptedRun
@@ -94,6 +98,78 @@ async def trigger(
     )
     assert response.status_code == 201
     return AcceptedRun.model_validate(response.json())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [3, 32])
+async def test_personal_transforms_cannot_promote_on_recorded_team(
+    database: Database,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    tmp_path: Path,
+    size: int,
+) -> None:
+    user = await seed_case(database, NAMESPACE)
+    headers = {"Authorization": str(user.request.authorization)}
+    services = deployment_services(database, preparer, "codex")
+    app = application(
+        database,
+        api_capture,
+        replace(services, selection=replace(services.selection, personal=True)),
+    )
+    path = tmp_path / "graph.py"
+    path.write_text(
+        "from kora import graph, node\n"
+        "from kora.artifacts import StructuredOutput\n"
+        f'@graph(namespace="{NAMESPACE}", runtime="local")\n'
+        f"def {GRAPH}():\n"
+        '    item = node.transform("copy", op="project", inputs={"data":"$params"}, '
+        'spec={"text":{"literal":"typed"}}, output_schema={"type":"object"})\n'
+    )
+    compiled = compile_graph(path)
+    assert isinstance(compiled, CompiledGraph), compiled
+    ir = compiled.document
+    nodes = child(ir, "graph", "nodes")
+    for index in range(1, size):
+        nodes[f"copy_{index}"] = nodes["copy"]
+    async with client_for(app) as client:
+        response = await client.post(
+            f"{graph_path(GRAPH)}/versions",
+            headers=headers,
+            json={"graph": GRAPH, "ir": ir, "resources": []},
+        )
+        assert response.status_code == 201, response.text
+        accepted = await trigger(client, headers)
+    identity = accepted.run_id.removeprefix("run_")
+    promotion = pending_promotion(database)
+    team = replace(promotion, checked_reviews=True)
+    personal = replace(promotion, personal_codex=True)
+    mixed = replace(team, personal_codex=True)
+    deadline = asyncio.get_running_loop().time() + 10
+
+    invalid = await mixed.process(identity, deadline=deadline, stopped=lambda: False)
+    refused = await team.process(identity, deadline=deadline, stopped=lambda: False)
+    applied = await personal.process(identity, deadline=deadline, stopped=lambda: False)
+    async with database.read_snapshot() as reader:
+        stored = set(
+            await reader.scalars(
+                select(node_instance.c.node_path).where(
+                    node_instance.c.run_id == identity
+                )
+            )
+        )
+        admitted = await admit_staging_inventory(reader, identity, personal_codex=True)
+        shared = await admit_staging_inventory(reader, identity, checked_reviews=True)
+        ambiguous = await admit_staging_inventory(
+            reader, identity, checked_reviews=True, personal_codex=True
+        )
+
+    assert invalid is refused is PromotionOutcome.REFUSED
+    assert applied is PromotionOutcome.APPLIED
+    assert stored == nodes.keys()
+    assert admitted
+    assert not shared
+    assert not ambiguous
 
 
 @pytest.mark.asyncio

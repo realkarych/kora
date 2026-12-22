@@ -5,7 +5,7 @@ import pytest
 
 from kora.dsl import CompiledGraph, CompileFindings, compile_graph
 from kora.ir.agent_secrets import UNENFORCED
-from kora.ir.checked_review import QuoteUnavailable, quote_report
+from kora.ir.checked_review import KINDS, QuoteUnavailable, quote_report
 from kora.ir.deployment_checks import (
     DeploymentSelection,
     check_authored_document,
@@ -59,6 +59,57 @@ def test_closed_branches_and_installation(checked_ir: JsonObject) -> None:
     assert child(nodes, "manual_source_verification", "inputs") == {"proof": report}
 
 
+def test_personal_transforms_cannot_substitute_for_checked_review(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "graph.py"
+    personal = DeploymentSelection("codex", UNENFORCED, personal=True)
+    source = (
+        EXAMPLE.read_text()
+        .split("    proof = ")[0]
+        .replace("from kora import graph, node", "from kora import branch, graph, node")
+        + """
+    proof = node.transform(
+        "quote_source", op="project", inputs={"answer": _classify.summary},
+        spec={"matched": {"literal": True}}, output={"report": StructuredOutput},
+        output_schema={
+            "type": "object",
+            "properties": {"matched": {"type": "boolean"}},
+            "required": ["matched"],
+        },
+    )
+    accept = node.transform(
+        "review", op="project", inputs={"answer": _classify.summary},
+        spec={"text": "answer.topic"}, output_schema={"type": "object"},
+    )
+    stop = node.transform(
+        "manual_source_verification", op="project",
+        inputs={"answer": _classify.summary},
+        spec={"text": "answer.quote"}, output_schema={"type": "object"},
+    )
+    branch(
+        "route_quote", inputs={"proof": proof.report}, when="inputs.proof.matched",
+        then=accept, otherwise=stop,
+    )
+"""
+    )
+    path.write_text(source)
+    compiled = compile_graph(path)
+    assert isinstance(compiled, CompiledGraph), compiled
+    document = GraphDocument.model_validate(compiled.document)
+    path.write_text(source.replace('op="project"', 'op="quote_in_input.v1"', 1))
+
+    local = check_deployment_document(document, personal, DEFAULT_POLICY)
+    shared = check_deployment_document(document, RECORDED, DEFAULT_POLICY)
+    reserved = compile_graph(path)
+
+    assert document.graph.nodes.keys() == KINDS.keys()
+    assert local.deployable
+    assert not shared.deployable
+    assert isinstance(reserved, CompileFindings)
+    assert reserved.diagnostics.errors[0].code == "DSL003"
+
+
 @pytest.mark.parametrize(
     ("path", "change"),
     [
@@ -106,6 +157,8 @@ def test_no_direct_ir_escape(
         ('"codex"', '"pi"'),
         ('"data.message"', 'open("never")'),
         ("node.check(", "node.command("),
+        ('rule="quote_in_input.v1"', "rule=some_rule"),
+        ('source="data.message"', "source=source_path"),
     ],
 )
 def test_static_diagnostics(tmp_path: Path, before: str, after: str) -> None:

@@ -2041,7 +2041,8 @@ def _dag(
             statement.value, "human_input"
         ):
             raise SourceRefusal(
-                "Use node.human_input only in the two-step Inbox graph.",
+                "Use node.human_input only in a two-step Inbox graph "
+                "or a checked review.",
                 statement.lineno,
             )
         if (

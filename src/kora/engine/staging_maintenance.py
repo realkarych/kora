@@ -42,12 +42,11 @@ from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.inbox import StaleReview, resolve_review
 from kora.engine.lease_recovery import close_undispatched_attempt, recover_expired_lease
 from kora.engine.locks import Scope, ScopeDeadlineExpired, ScopeKind, TransitionLocks
-from kora.engine.pending_promotion import MAX_PROMOTION_NODES
+from kora.engine.pending_promotion import recorded_inventory, staging_node_limit
 from kora.engine.run_promotion_read import PromotionReadLimits
 from kora.engine.run_settlement import QueuedTeamAttempt, RunSettlementState, settle_run
 from kora.engine.team_execution import TeamExecution
 from kora.ir.checked_review import KINDS
-from kora.ir.personal_dag import MAX_NODES
 from kora.protocols.policy import is_node_path
 
 
@@ -60,15 +59,11 @@ async def admit_staging_inventory(
     expected_nodes: dict[str, str] | None = None,
 ) -> bool:
     node = node_instance.c
-    if personal_codex and checked_reviews:
-        return False
-    limit = (
-        MAX_NODES
-        if personal_codex
-        else len(KINDS)
-        if checked_reviews
-        else MAX_PROMOTION_NODES
+    limit = staging_node_limit(
+        personal_codex=personal_codex, checked_reviews=checked_reviews
     )
+    if not limit:
+        return False
     staged_node = and_(
         node.top_level.is_(True),
         node.subgraph_attempt == 1,
@@ -188,10 +183,7 @@ async def admit_staging_inventory(
     actual = {path: kind for path, kind in rows}
     if expected_nodes is not None and actual != expected_nodes:
         return False
-    return actual == KINDS or sorted(actual.values()) in (
-        ["agent"],
-        ["agent", "human_input"],
-    )
+    return recorded_inventory(actual)
 
 
 async def retire_scheduling_mark(context: ExpiryContext) -> None:
