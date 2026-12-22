@@ -532,29 +532,52 @@ async function checkBindings(output: string) {
     assert.equal(await page.locator('#step-title').innerText(), 'symptom')
 
     await page.setViewportSize({ width: 1440, height: 900 })
-    await page.goto(fixture + '?three')
-    await page.locator('#map-three').waitFor()
-    await page.evaluate(async () => { await document.fonts.ready })
+    for (const [name, count] of [['three', 6], ['four', 8], ['retry', 8], ['sharedJoins', 8]] as const) {
+      await page.goto(fixture + '?' + name)
+      await page.locator('#map-one').waitFor()
+      await page.evaluate(async () => { await document.fonts.ready })
+
+      await page.locator('.zoom-level').press('Enter')
+
+      assert.equal(await page.locator('.zoom-level').innerText(), '100%')
+      await checkSpacing(count)
+      if (name === 'three') {
+        assert(await labels.evaluateAll(elements => {
+          const paths = document.querySelectorAll<SVGPathElement>('.edges path')
+          return elements.every((label, index) => {
+            const path = paths[index]
+            if (!path || !(label instanceof HTMLElement)) return false
+            const midpoint = path.getPointAtLength(path.getTotalLength() / 2)
+            return Math.abs(label.offsetLeft - midpoint.x) < 1 && Math.abs(label.offsetTop - midpoint.y) < 1
+          })
+        }))
+      }
+
+      await page.getByRole('button', { name: 'Fit graph' }).press('Enter')
+
+      assert.notEqual(await page.locator('.zoom-level').innerText(), '100%')
+      await checkSpacing(count)
+      await page.screenshot({ path: join(output, 'graph-bindings-' + name + '.png') })
+    }
+
+    await page.goto(fixture + '?shared')
+    await page.locator('#map-compare').waitFor()
 
     await page.locator('.zoom-level').press('Enter')
+    await page.locator('#map-compare').press('Enter')
 
-    assert.equal(await page.locator('.zoom-level').innerText(), '100%')
-    await checkSpacing(6)
-    assert(await labels.evaluateAll(elements => {
-      const paths = document.querySelectorAll<SVGPathElement>('.edges path')
-      return elements.every((label, index) => {
-        const path = paths[index]
-        if (!path || !(label instanceof HTMLElement)) return false
-        const midpoint = path.getPointAtLength(path.getTotalLength() / 2)
-        return Math.abs(label.offsetLeft - midpoint.x) < 1 && Math.abs(label.offsetTop - midpoint.y) < 1
-      })
-    }))
+    assert.deepEqual(await relations.allTextContents(), ['left: report', 'right: report'])
+    assert.deepEqual(await labels.allTextContents(), ['left', 'right'])
+    assert.equal(await page.locator('#map-compare .port.input').count(), 2)
+    assert.equal(await page.locator('.edges path').count(), 2)
+    await checkSpacing(2)
+    await page.screenshot({ path: join(output, 'graph-bindings-shared.png') })
 
+    await relations.last().press('Enter')
     await page.getByRole('button', { name: 'Fit graph' }).press('Enter')
 
-    assert.notEqual(await page.locator('.zoom-level').innerText(), '100%')
-    await checkSpacing(6)
-    await page.screenshot({ path: join(output, 'graph-bindings-three.png') })
+    assert.deepEqual(await relations.allTextContents(), ['left: compare', 'right: compare'])
+    await checkSpacing(2)
     diagnostics.check()
     await context.close()
   } finally {

@@ -1,7 +1,7 @@
 import { useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
 import type { Viewport as MapView } from './runNavigation'
 import type { TopologyNode } from './api/generated/run-events'
-import { labelLength, nodeHeight, nodeWidth, portOffset, portSize, type Layout, type Point, type Position } from './graphLayout'
+import { edgeKey, labelLength, nodeHeight, nodeWidth, portOffset, portSize, type Layout, type Point, type Position } from './graphLayout'
 import { kinds, type Evidence } from './stepEvidence'
 import Icon from './Icon'
 import RunState from './RunState'
@@ -53,7 +53,7 @@ function NodeCard({ item, data, active, list, choose }: {
     <span className="node-status"><NodeStatus data={data} />
       {!list && data?.duration && <span className="node-duration">{data.duration}</span>}
     </span>
-    {!list && incoming.map((edge, index) => <i className="port input" key={edge.source}
+    {!list && incoming.map((edge, index) => <i className="port input" key={edgeKey(edge)}
       style={{ top: nodeHeight / 2 - 1 + portOffset(index, incoming.length), scale: String(size / 8) }} />)}
     {!list && outgoing.some(edge => edge.target !== '$fail_attempt') && <i className="port output" />}
   </button>
@@ -66,7 +66,7 @@ function Connections({ layout, evidence, main }: Pick<Props, 'layout' | 'evidenc
   const paths = []
   for (const { edge, secondary, path, label } of layout.wires) {
     if (main && secondary) continue
-    const key = edge.source + '/' + edge.target
+    const key = edgeKey(edge)
     const chosen = edge.kinds.includes('branch') ? evidence(edge.source)?.branch?.selected_targets?.includes(edge.target) : undefined
     const skipped = chosen === false && evidence(edge.target)?.state === 'skipped'
     const status = chosen ? 'chosen' : skipped ? 'skipped' : secondary ? 'extra' : 'normal'
