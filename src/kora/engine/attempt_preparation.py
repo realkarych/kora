@@ -185,9 +185,7 @@ def prepare_attempt_admission(
             material.published_inputs,
             material.gate,
             material.body_timeout,
-            draft=installation.personal_codex
-            and node.kind == "agent"
-            and bool(artifacts),
+            draft=installation.personal and node.kind == "agent" and bool(artifacts),
         )
     except (ValueError, TypeError, RecursionError, OverflowError):
         del checked, readiness, params, binding, price, policy, selection, installation

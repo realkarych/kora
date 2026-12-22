@@ -54,7 +54,7 @@ from kora.models.worker_usage import UsageReport
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal_result import (
-    prepare_codex_artifacts,
+    prepare_agent_artifacts,
     source_digest,
 )
 from kora.protocols.common import ProtocolContext
@@ -297,7 +297,7 @@ async def _run_turn_and_report(
         ),
     )
     assert "report_result" in closed.permitted_actions
-    prepared = prepare_codex_artifacts(
+    prepared = prepare_agent_artifacts(
         turn.session,
         model=turn.model,
         price=harness.claim.price_table,

@@ -8,7 +8,8 @@ import signal
 import stat
 import sys
 import tempfile
-from collections.abc import Awaitable
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from itertools import count
 from pathlib import Path
 from typing import TypeVar
@@ -59,8 +60,12 @@ class _ShutdownUnconfirmed(PersonalTurnError):
 
 
 def verified_copy(source: Path, root: Path) -> Path:
-    target = root / "codex"
-    expected_size = 298985840
+    return copy_binary(source, root / "codex", 298985840, DARWIN_ARM64)
+
+
+def copy_binary(
+    source: Path, target: Path, expected_size: int, expected_digest: str
+) -> Path:
     digest = hashlib.sha256()
     fd = os.open(source, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     with os.fdopen(fd, "rb") as binary, target.open("xb") as copied:
@@ -75,7 +80,7 @@ def verified_copy(source: Path, root: Path) -> Path:
             digest.update(data)
             copied.write(data)
             remaining -= len(data)
-        if binary.read(1) or digest.hexdigest() != DARWIN_ARM64:
+        if binary.read(1) or digest.hexdigest() != expected_digest:
             raise PersonalTurnError("binary_mismatch")
     target.chmod(0o500)
     return target
@@ -239,16 +244,17 @@ async def run_gated_chatgpt_turn(
         await joined(finish_gate(gate, clock, registered))
 
 
-async def run_personal_turn(
+@asynccontextmanager
+async def personal_process(
     *,
     executable: Path,
-    prompt: str,
-    output_schema: JsonObject,
-    sink: EventSink,
+    profile: str,
+    copy: Callable[[Path, Path], Path],
+    build_launch: Callable[[Path, Path, Path], ProcessLaunch],
     deadline: float,
     stop: asyncio.Event,
-    closure: PersonalClosure | None = None,
-) -> ChatGPTTurn:
+    closure: PersonalClosure | None,
+) -> AsyncGenerator[tuple[GatedProcess, Path, Path]]:
     root = None
     try:
         if closure is not None:
@@ -264,13 +270,13 @@ async def run_personal_turn(
         if sys.platform != "darwin":
             raise PersonalTurnError("requires_macos")
         try:
-            home = (Path.home() / ".codex").resolve(strict=True)
+            home = (Path.home() / profile).resolve(strict=True)
         except (RuntimeError, OSError):
             raise PersonalTurnError("chatgpt_login_required") from None
         if not home.is_dir():
             raise PersonalTurnError("chatgpt_login_required")
-        root = Path(tempfile.mkdtemp(prefix="kora-codex-")).resolve()
-        verified = await joined(asyncio.to_thread(verified_copy, executable, root))
+        root = Path(tempfile.mkdtemp(prefix="kora-personal-")).resolve()
+        verified = await joined(asyncio.to_thread(copy, executable, root))
         workspace = root / "workspace"
         workspace.mkdir(mode=0o700)
         if stop.is_set():
@@ -282,7 +288,7 @@ async def run_personal_turn(
         cutoff = clock.monotonic_ns() + int(min(remaining, 10) * 1_000_000_000)
         descriptor = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
-            launch = personal_launch(verified, home, root)
+            launch = build_launch(verified, home, root)
             operation = new_operation_id()
             if closure is not None:
                 closure.request_launch()
@@ -296,36 +302,16 @@ async def run_personal_turn(
             )
         finally:
             os.close(descriptor)
-        return await run_gated_chatgpt_turn(
-            gate,
-            home=home,
-            workspace=workspace,
-            prompt=prompt,
-            output_schema=output_schema,
-            sink=sink,
-            deadline=deadline,
-            stop=stop,
-            closure=closure,
-        )
+        yield gate, home, workspace
     except _ShutdownUnconfirmed:
         root = None
         raise
-    except (
-        ChatGPTRefused,
-        NativeErrorRefused,
-        MessageRefused,
-        OutputRefused,
-        RpcError,
-        SessionRefused,
-        StartupError,
-        ToolRefused,
-        TurnError,
-        UsageError,
-        UsageEventRefused,
-    ) as error:
-        raise PersonalTurnError(error.reason.value) from None
     except (OSError, ChannelError, ProcessError, ValidationError):
-        raise PersonalTurnError("codex_process_unavailable") from None
+        raise PersonalTurnError(
+            "codex_process_unavailable"
+            if profile == ".codex"
+            else "pi_process_unavailable"
+        ) from None
     finally:
         try:
             if closure is not None and closure.awaiting_launch:
@@ -340,3 +326,50 @@ async def run_personal_turn(
                     await joined(asyncio.to_thread(shutil.rmtree, root))
                 except OSError:
                     raise PersonalTurnError("cleanup_failed") from None
+
+
+async def run_personal_turn(
+    *,
+    executable: Path,
+    prompt: str,
+    output_schema: JsonObject,
+    sink: EventSink,
+    deadline: float,
+    stop: asyncio.Event,
+    closure: PersonalClosure | None = None,
+) -> ChatGPTTurn:
+    try:
+        async with personal_process(
+            executable=executable,
+            profile=".codex",
+            copy=verified_copy,
+            build_launch=personal_launch,
+            deadline=deadline,
+            stop=stop,
+            closure=closure,
+        ) as (gate, home, workspace):
+            return await run_gated_chatgpt_turn(
+                gate,
+                home=home,
+                workspace=workspace,
+                prompt=prompt,
+                output_schema=output_schema,
+                sink=sink,
+                deadline=deadline,
+                stop=stop,
+                closure=closure,
+            )
+    except (
+        ChatGPTRefused,
+        NativeErrorRefused,
+        MessageRefused,
+        OutputRefused,
+        RpcError,
+        SessionRefused,
+        StartupError,
+        ToolRefused,
+        TurnError,
+        UsageError,
+        UsageEventRefused,
+    ) as error:
+        raise PersonalTurnError(error.reason.value) from None

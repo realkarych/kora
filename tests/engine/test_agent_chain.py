@@ -14,7 +14,7 @@ from kora.ir.json import JsonObject
 from tests.engine.graph_output_cases import child
 from tests.engine.join_support import LOCAL, JoinCase, join_ir, prepared_graph_case
 
-PERSONAL = replace(LOCAL, personal_codex=True)
+PERSONAL = replace(LOCAL, personal=True)
 
 
 async def chain(database: Database) -> JoinCase:

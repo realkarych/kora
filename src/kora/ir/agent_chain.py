@@ -15,7 +15,7 @@ def literal_agent_config(node: AgentNode) -> bool:
         and node.retry is MISSING
         and node.protected_paths is MISSING
         and node.preset is MISSING
-        and config.harness == "codex"
+        and config.harness in ("codex", "pi")
         and config.model_dump(mode="json", by_alias=True).keys()
         == {"harness", "workspace", "output_schema", "prompt"}
         and config.workspace.model_dump(mode="json", by_alias=True) == {"repo": "local"}

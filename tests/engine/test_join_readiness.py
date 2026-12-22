@@ -405,7 +405,7 @@ async def test_engine_join_does_not_enable_deployment_or_installed_admission(
     with pytest.raises(ReadinessRejected):
         prepare_readiness(checked, max_ir_bytes=MAX_IR)
     for profile in (
-        replace(LOCAL, personal_codex=True),
+        replace(LOCAL, personal=True),
         replace(LOCAL, team_codex=True),
     ):
         with pytest.raises(ClaimWireRejected):

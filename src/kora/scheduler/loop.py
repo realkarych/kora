@@ -138,7 +138,7 @@ def _claim_tick(
             clock,
             identifiers,
             admission.selection.runtime,
-            personal_codex=admission.installation.personal_codex,
+            personal_codex=admission.installation.personal,
             team=team if admission.installation.team_codex else None,
             sources=limits.sources,
         ),

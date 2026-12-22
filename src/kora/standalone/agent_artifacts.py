@@ -47,6 +47,7 @@ from kora.plugins.harness.codex.personal_result import (
     PersonalResultError,
     source_digest,
 )
+from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.plugins.storage.files import random_identity
 from kora.plugins.storage.local import LocalArtifactStorage, LocalStorageConfiguration
 from kora.protocols.artifact_type import BuiltinArtifactTypeBinding
@@ -186,6 +187,10 @@ def _session_bytes(
         or (
             metadata.get("harness") == "codex"
             and metadata.get("installed_version") != CODEX_VERSION
+        )
+        or (
+            metadata.get("harness") == "pi"
+            and metadata.get("installed_version") != PI_SUITE_VERSION
         )
         or value.get("transcript") != {"capture": "unavailable"}
     ):

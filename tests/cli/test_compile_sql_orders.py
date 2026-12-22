@@ -154,7 +154,7 @@ def test_compile_sql_orders_graph_matches_ir_and_pydantic_schemas(
     "selection",
     [
         DeploymentSelection("claude", UNENFORCED),
-        DeploymentSelection("codex", UNENFORCED, personal_codex=True),
+        DeploymentSelection("codex", UNENFORCED, personal=True),
         DeploymentSelection("codex", UNENFORCED, team_codex=True),
     ],
 )

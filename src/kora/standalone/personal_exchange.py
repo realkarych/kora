@@ -34,6 +34,7 @@ from kora.models.worker_claims import WorkerClaim, WorkerClaimRequest, decoded_c
 from kora.observability import ComponentLogger
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal_result import PersonalResult
+from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.protocols.activity import NoActivity
 from kora.protocols.authentication import Principal
 from kora.protocols.common import ProtocolContext
@@ -63,6 +64,12 @@ class PersonalChannel:
     draft: PersonalDraft | UnavailableDraft | None = None
     claim: WorkerClaim | None = None
     descriptor: ClaimRequestDescriptor | None = None
+
+    harness: Literal["codex", "pi"] = "codex"
+
+    @property
+    def version(self) -> str:
+        return PI_SUITE_VERSION if self.harness == "pi" else CODEX_VERSION
 
     def retire(self, claim: WorkerClaim) -> None:
         if (
@@ -180,7 +187,11 @@ class PersonalClaims(WorkerClaimsRoute):
         if fresh != self.channel.draft:
             raise RunResultUnavailable()
         request = prepare_personal_request(
-            claim, self.installation, version=CODEX_VERSION, draft=fresh
+            claim,
+            self.installation,
+            version=self.channel.version,
+            harness=self.channel.harness,
+            draft=fresh,
         )
         try:
             stored = await self.storage.read_request(context, descriptor)
@@ -226,7 +237,8 @@ class PersonalClaims(WorkerClaimsRoute):
                     payload = prepare_personal_request(
                         claim,
                         self.installation,
-                        version=CODEX_VERSION,
+                        version=self.channel.version,
+                        harness=self.channel.harness,
                         draft=self.channel.draft,
                     ).payload
                 if (

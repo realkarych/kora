@@ -69,7 +69,7 @@ from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal_result import (
     PersonalResult,
-    prepare_codex_artifacts,
+    prepare_agent_artifacts,
 )
 from kora.protocols.identity import ProcessIdentity
 from kora.protocols.worker_heartbeats import HeartbeatResponse, WorkerHeartbeat
@@ -275,7 +275,7 @@ class _FixtureExecutor:
             authorize=noop,
         )
         assert isinstance(turn, TeamTurn)
-        prepared = prepare_codex_artifacts(
+        prepared = prepare_agent_artifacts(
             turn.session,
             model=turn.model,
             price=claim.price_table,

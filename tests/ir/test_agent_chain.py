@@ -15,7 +15,7 @@ from tests.api.deployment_cases import DEFAULT_POLICY
 from tests.engine.graph_output_cases import child
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "examples/ci-triage/graph.py"
-PERSONAL = DeploymentSelection("codex", UNENFORCED, personal_codex=True)
+PERSONAL = DeploymentSelection("codex", UNENFORCED, personal=True)
 
 
 def compiled() -> JsonObject:

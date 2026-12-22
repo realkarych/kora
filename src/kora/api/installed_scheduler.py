@@ -74,7 +74,7 @@ def installed_root_admission(
         database,
         initial_admission_limits(
             worker,
-            personal_codex=selection.personal_codex,
+            personal_codex=selection.personal,
             team_codex=selection.team_codex,
         ),
         ClaimRuntimeSelection("local", "git", capabilities.default_stall_after),
@@ -84,5 +84,5 @@ def installed_root_admission(
         1,
         capabilities.max_concurrent,
         timedelta(seconds=1),
-        initial_root_only=not selection.personal_codex,
+        initial_root_only=not selection.personal,
     )

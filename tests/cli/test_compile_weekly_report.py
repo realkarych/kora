@@ -19,7 +19,7 @@ from tests.engine.graph_output_cases import child
 from tests.ir.standard_schema_cases import binding, source
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "examples/weekly-report/graph.py"
-PERSONAL = DeploymentSelection("codex", UNENFORCED, personal_codex=True)
+PERSONAL = DeploymentSelection("codex", UNENFORCED, personal=True)
 
 
 @pytest.fixture

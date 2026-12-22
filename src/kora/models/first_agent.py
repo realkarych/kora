@@ -1,7 +1,7 @@
 import re
 from dataclasses import dataclass
 from hashlib import sha256
-from typing import Annotated, Final
+from typing import Annotated, Final, Literal
 
 from pydantic import Field, StrictInt, StringConstraints
 
@@ -234,10 +234,11 @@ def prepare_personal_request(
     installation: FirstAgentInstallation,
     *,
     version: str,
+    harness: Literal["codex", "pi"] = "codex",
     draft: PersonalDraft | UnavailableDraft | None = None,
 ) -> PersonalRequest:
     return _literal_request(
-        claim, installation, version=version, team=False, draft=draft
+        claim, installation, version=version, team=False, harness=harness, draft=draft
     )
 
 
@@ -261,6 +262,7 @@ def _literal_request(
     *,
     version: str,
     team: bool,
+    harness: Literal["codex", "pi"] = "codex",
     runtime: str = "local",
     draft: PersonalDraft | UnavailableDraft | None = None,
 ) -> PersonalRequest:
@@ -292,7 +294,7 @@ def _literal_request(
         installation.harness.implementation_version != version
         or version == "fake-1"
         or config.keys() != keys
-        or config["harness"] != "codex"
+        or config["harness"] != harness
         or not isinstance(schema, dict)
         or not isinstance(prompt, str)
         or claim.execution_policy.get("values")
@@ -354,7 +356,7 @@ def _literal_request(
                 raise FirstAgentMismatch()
             rendered = draft.rendered(prompt, claim.params)
             bindings.append(draft.binding())
-    request = _expected_request(claim, installation, rendered, harness="codex")
+    request = _expected_request(claim, installation, rendered, harness=harness)
     request["input_bindings"] = bindings
     request["render_profile"] = "kora.literal-json.v1"
     return PersonalRequest(canonical_bytes(request), rendered, schema)

@@ -17,7 +17,7 @@ from kora.models.workers import WorkerRegistration
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal_result import (
     PersonalResultError,
-    prepare_codex_artifacts,
+    prepare_agent_artifacts,
 )
 from kora.protocols.deadline_records import parsed_instant
 from kora.protocols.evidence import ClosureEvidence, EvidenceScope
@@ -286,7 +286,7 @@ class TeamWorker:
             outcome = ErrorClass.HARNESS_ERROR
         else:
             try:
-                outcome = prepare_codex_artifacts(
+                outcome = prepare_agent_artifacts(
                     result,
                     model=turn.model,
                     price=claim.price_table,
