@@ -43,6 +43,13 @@ function page(value: unknown, position: string | null): value is LaunchableGraph
   return true
 }
 
+export function exactInteger(_: string, value: unknown, context?: { source?: string }): unknown {
+  if (typeof value === 'number' && !Number.isSafeInteger(value) && context?.source && /^-?[0-9]+$/u.test(context.source)) {
+    return BigInt(context.source)
+  }
+  return value
+}
+
 function parseResponse(namespace: string, action: Browse | Submission, status: number,
   value: unknown, original: string | null, access: string | null): GraphView {
   if (action.kind === 'list') {
@@ -122,9 +129,10 @@ export async function graphRequest(namespace: string, action: Browse | Submissio
     }, budget.check, exchange, marker, action.kind === 'start')
     const text = await response.text()
     let full = text.length > 65536
-    const value: unknown = JSON.parse(text, (_, item: unknown): unknown => {
+    const releaseBody = response.ok && (action.kind === 'details' || action.kind === 'default')
+    const value: unknown = JSON.parse(text, (key, item: unknown, context?: { source?: string }): unknown => {
       if (typeof item === 'number' && !Number.isSafeInteger(item)) full = true
-      return item
+      return releaseBody ? exactInteger(key, item, context) : item
     })
     const result = response.ok ? parseResponse(namespace, action, response.status, value, full ? text : null, access)
       : apiFailure(response.status, value, exchange, marker)

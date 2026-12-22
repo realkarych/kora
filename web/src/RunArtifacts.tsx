@@ -25,6 +25,9 @@ type PanelProps<T> = {
   returnLabel?: string
   hidden?: boolean
   dismissed?: () => void
+  deniedOnClose?: () => void
+  ready?: (value: T) => void
+  hideInputs?: boolean
   initial: Task<T>
   explain?: (failure: InspectionFailure) => string | undefined
   retryLabel?: string
@@ -56,7 +59,7 @@ function PanelContent<T>({ value, load, children }: {
 }
 
 export function RunPanel<T>({ identity, shortcut, compareInputs, returnLabel, triggerId, hidden, dismissed: onDismiss, scope, label, title, initial,
-  explain, retryLabel, smaller, reset, back, applying, children }: PanelProps<T>) {
+  ready, deniedOnClose, hideInputs, explain, retryLabel, smaller, reset, back, applying, children }: PanelProps<T>) {
   const [view, show] = useState<Inspection<T> | 'loading' | null>(null)
   const titleId = useId()
   const trigger = useRef<HTMLButtonElement>(null)
@@ -102,6 +105,7 @@ export function RunPanel<T>({ identity, shortcut, compareInputs, returnLabel, tr
       }
       if (!dialog.current?.open) return
       pending.current = null
+      if (result.kind === 'ready') ready?.(result.value)
       show(result)
     })
   }
@@ -116,11 +120,14 @@ export function RunPanel<T>({ identity, shortcut, compareInputs, returnLabel, tr
     pending.current?.abort()
     pending.current = null
     show(null)
+    const denied = !!view && view !== 'loading' && view.kind === 'failed' && view.status === 403
+    if (denied) deniedOnClose?.()
     onDismiss?.()
     reset?.()
     const active = document.activeElement
     if (active === document.body || active === trigger.current || dialog.current?.contains(active)) {
-      restoreFocus(trigger.current ?? document.querySelector<HTMLElement>('.run-header h1'))
+      const target = denied && deniedOnClose ? trigger.current?.closest('dialog')?.querySelector('h2') : trigger.current
+      restoreFocus(target ?? document.querySelector<HTMLElement>('.run-header h1'))
     }
   }
   const locked = applying && view === 'loading'
@@ -147,7 +154,7 @@ export function RunPanel<T>({ identity, shortcut, compareInputs, returnLabel, tr
         {shortcut && <div className="inspection-switch" role="group" aria-label="Switch inspection">
           {compare}
           {Array.from(document.querySelectorAll<HTMLButtonElement>('[data-inspect]'))
-            .filter(button => button.dataset.inspect !== shortcut && !(compare && button.dataset.inspect === 'Inputs'))
+            .filter(button => button.dataset.inspect !== shortcut && !((hideInputs || compare) && button.dataset.inspect === 'Inputs'))
             .map(button => <button key={button.dataset.inspect} type="button" aria-label={button.getAttribute('aria-label') ?? button.textContent}
               onClick={() => {
                 dialog.current?.close()
@@ -215,9 +222,14 @@ function ArtifactRow({ item, edge, open }: { item: Artifact; edge?: Edge; open: 
   </li>
 }
 
-type Props = RunScope & { attempt?: string; node?: string | null; compareInputs?: ReactNode }
+type Props = RunScope & {
+  attempt?: string
+  node?: string | null
+  compareInputs?: ReactNode
+  denyInputs?: () => void
+}
 
-export default function RunArtifacts({ compareInputs, ...scope }: Props) {
+export default function RunArtifacts({ compareInputs, denyInputs, ...scope }: Props) {
   const [selection, select] = useState<Selection>(first)
   const [path, setPath] = useState<Frame[]>([])
   const latest = path.at(-1)
@@ -236,6 +248,8 @@ export default function RunArtifacts({ compareInputs, ...scope }: Props) {
   }
 
   return <RunPanel scope={scope} title={title} shortcut={scope.attempt || !local ? undefined : 'Artifacts'}
+    hideInputs={!denyInputs}
+    ready={screen => { if (screen.kind === 'detail' && screen.item.run_id === scope.run && screen.item.preview_redacted) denyInputs?.() }}
     compareInputs={local && selection.kind === 'detail' && compareInputs}
     label={scope.attempt ? 'Show attempt artifacts' : 'Show run artifacts'}
     initial={read(scope, first)} reset={() => { select(first); setPath([]) }}
@@ -296,7 +310,7 @@ export default function RunArtifacts({ compareInputs, ...scope }: Props) {
             open={id => { go({ kind: 'detail', producer: producer(item) }, id) }} />
         })}</ul> : <p role="status">{selection.kind === 'lineage' ? <>
           No related artifacts on this page.
-          {local && !scope.attempt && !cursor && !position.cursors.length
+          {local && denyInputs && !scope.attempt && !cursor && !position.cursors.length
             && <> Run inputs are available with transcript access. For a failed step, check Inputs and look for earlier summaries in Artifacts.</>}
         </>
           : scope.attempt ? 'No artifacts for this attempt on this page.' : 'No published artifacts on this page.'}</p>}

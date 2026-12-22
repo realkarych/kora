@@ -142,6 +142,7 @@ async function checkLocalValidation(output: string) {
     assert.equal(submissions.length, 0)
 
     await field('budget').fill('49.75')
+
     await button('Start run').press('Enter')
     await page.getByText(/API003/u).waitFor()
 
@@ -153,6 +154,85 @@ async function checkLocalValidation(output: string) {
     assert(await page.getByText('Pinned version · v7').isVisible())
     assert.deepEqual(diagnostics.events.filter(event => event.kind === 'http').map(event => event.detail), ['422'])
     assert(diagnostics.events.every(event => event.kind === 'http' || event.kind === 'console'))
+  })
+}
+
+async function checkParameterSources() {
+  await journey('disabled', async (page, diagnostics) => {
+    const properties = {
+      cost: { type: ['number'] }, credit: { type: ['number', 'null'] }, budget: { type: 'integer' },
+      limit: { type: 'integer', maximum: 'exactLimit' }, choice: { type: 'integer', enum: ['exactChoice'] },
+    }
+    const params_schema = { required: ['cost', 'credit'], properties }
+    const release = JSON.stringify({ ...graph, params_schema })
+      .replace('"exactLimit"', '9007199254740992').replace('"exactChoice"', '9007199254740993')
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const field = (name: string) => page.getByRole('textbox', { name: new RegExp(name, 'u') })
+    const extra = field('Additional')
+    const errors = page.locator('.parameter-error')
+    const submissions: (string | null)[] = []
+    await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
+    await page.route(origin + details, route => route.fulfill({
+      headers: { 'X-Kora-Start': 'request' }, contentType: 'application/json', body: release,
+    }))
+    await page.route(origin + start, (route, request) => {
+      submissions.push(request.postData())
+      return route.fulfill({ json: { outcome: 'skipped', reason: 'overlap', run_id: null } })
+    })
+    await page.goto(origin + session)
+    await button('default').press('Enter')
+    await button('weekly_report Version 7').press('Enter')
+    await field('credit').fill('"oops"')
+
+    await button('Start run').press('Enter')
+
+    await checkKeyboardFocus(field('cost'))
+    assert.deepEqual(await errors.allTextContents(), ['Enter a number.', 'Enter a number or null.'])
+    assert.equal(submissions.length, 0)
+
+    await field('cost').fill('1.25')
+    await field('credit').fill('null')
+    await field('limit').fill('9007199254740993')
+    await field('choice').fill('9007199254740992')
+    await extra.fill('{"budget":false}')
+
+    await button('Start run').press('Enter')
+
+    assert.deepEqual(await errors.allTextContents(), ['Enter at most 9007199254740992.',
+      'Use one of the allowed values in the published schema.', 'Enter an integer.'])
+    assert.equal(await extra.getAttribute('aria-invalid'), 'true')
+    assert.equal(submissions.length, 0)
+
+    await field('limit').fill('')
+    await field('choice').fill('9007199254740993')
+    await field('budget').fill('3')
+    await extra.fill('{"budget":4,"limit":9007199254740993}')
+
+    await button('Start run').press('Enter')
+
+    await checkKeyboardFocus(extra)
+    assert.deepEqual(await errors.allTextContents(), ['Supply each parameter only once.'])
+    assert.equal(submissions.length, 0)
+
+    await field('budget').fill('')
+
+    assert.equal(await extra.getAttribute('aria-invalid'), 'false')
+    assert.equal(await errors.count(), 0)
+
+    await button('Start run').press('Enter')
+
+    assert.deepEqual(await errors.allTextContents(), ['Enter at most 9007199254740992.'])
+    assert.equal(submissions.length, 0)
+
+    const additional = '{"budget":4,"limit":9007199254740992,"unknown":9007199254740995}'
+    await extra.fill(additional)
+
+    await button('Start run').press('Enter')
+    await page.getByText(/Skipped because/u).waitFor()
+
+    assert.equal(submissions.length, 1)
+    assert(submissions[0]?.includes('"cost":1.25,"credit":null,"choice":9007199254740993,' + additional.slice(1)))
+    diagnostics.check()
   })
 }
 
@@ -501,6 +581,7 @@ async function reloadChecks() {
 export async function graphLaunchChecks(output: string) {
   await rejectionAfterRefresh()
   await checkLocalValidation(output)
+  await checkParameterSources()
   await refreshDuringStart()
   await changedDefault()
   await rejectionChecks(output)

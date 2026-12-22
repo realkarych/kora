@@ -235,17 +235,33 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert(grant)
   await compare.press('Enter')
   await inputs.waitFor()
-  grant.transcripts = false
+  read = route => route.fulfill({ json: { ...detail, ...summary, preview_redacted: true, preview_source: null } })
 
-  await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
-  await dialog.waitFor({ state: 'detached' })
-  await press(page, 'Show run artifacts')
-  await dialog.getByRole('button', { name: /summary · StructuredOutput/u }).press('Enter')
-  await preview.waitFor()
+  for (const transcripts of [false, true]) {
+    grant.transcripts = transcripts
 
-  assert.equal(await compare.count(), 0)
-  assert.equal(await inputs.count(), 0)
-  assert.equal(requests.filter(request => request === path + 'inputs').length, 3)
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await dialog.first().waitFor({ state: 'detached' })
+    await press(page, 'Show run artifacts')
+    const row = dialog.getByRole('button', { name: /summary · StructuredOutput/u })
+    await row.waitFor()
+
+    assert.equal(await dialog.getByRole('button', { name: 'Show run inputs' }).isVisible(), transcripts)
+
+    await row.press('Enter')
+    await dialog.getByText(/Preview redacted/u).waitFor()
+
+    assert.equal(await compare.count(), 0)
+    assert.equal(await button(page, 'Show run inputs').count(), 0)
+    assert.equal(await inputs.count(), 0)
+    assert.equal(await preview.count(), 0)
+    assert.equal(requests.filter(request => request === path + 'inputs').length, 3)
+
+    await press(page, '← Back')
+    await row.waitFor()
+
+    assert.equal(await dialog.getByRole('button', { name: 'Show run inputs' }).count(), 0)
+  }
 
   grant.transcripts = true
   event.kind = 'node.started'

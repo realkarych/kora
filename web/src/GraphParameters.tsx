@@ -1,13 +1,14 @@
 import Icon from './Icon'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { LaunchableGraphDetails } from './api/generated/run-events'
+import { exactInteger } from './api/graphs'
 import { isRecord, validJsonUnicode } from './api/runEvents'
 import { boundedJsonStructure } from './api/runEventsBody'
 import { restoreFocus } from './runNavigation'
 
 export type Draft = Map<string | null, string>
 type FieldErrors = Map<string | null, string>
-type Field = { name: string; required: boolean; type: string; description: string; rules: Record<string, unknown> }
+type Field = { name: string; required: boolean; types: string[]; description: string; rules: Record<string, unknown> }
 type Props = {
   details: LaunchableGraphDetails
   draft: Draft
@@ -21,6 +22,12 @@ type Props = {
 }
 
 const maximum = 4 * 1024 * 1024
+const duplicate = 'Supply each parameter only once.'
+const oversized = 'Reduce the request to 4 MiB or less.'
+const typeHints = new Map([
+  ['integer', 'an integer'], ['number', 'a number'], ['boolean', 'true or false'], ['null', 'null'],
+  ['string', 'a string in double quotes'], ['array', 'a JSON array in square brackets'], ['object', 'a JSON object with unique keys'],
+])
 
 function fields(schema: Record<string, unknown>): Field[] {
   const properties = isRecord(schema.properties) ? schema.properties : {}
@@ -31,9 +38,10 @@ function fields(schema: Record<string, unknown>): Field[] {
   return Array.from(names, name => {
     const entry = properties[name]
     const property = isRecord(entry) ? entry : {}
+    const declared: unknown[] = Array.isArray(property.type) ? property.type : [property.type]
     return {
       name, required: required.has(name), rules: property,
-      type: typeof property.type === 'string' ? property.type : 'JSON',
+      types: declared.filter((type): type is string => typeof type === 'string' && typeHints.has(type)),
       description: typeof property.description === 'string' ? property.description : '',
     }
   })
@@ -42,7 +50,7 @@ function fields(schema: Record<string, unknown>): Field[] {
 function parse(text: string): unknown {
   try {
     if (text.length > maximum || !boundedJsonStructure(text)) return undefined
-    const value: unknown = JSON.parse(text)
+    const value: unknown = JSON.parse(text, exactInteger)
     return validJsonUnicode(value) ? value : undefined
   } catch (error) {
     if (error instanceof SyntaxError) return undefined
@@ -61,26 +69,30 @@ function sameValue(value: unknown, option: unknown): boolean {
   return value === option
 }
 
-function fieldError({ type, rules }: Field, text: string) {
-  const value = parse(text)
-  if (type === 'integer' && (typeof value !== 'number' || (!Number.isInteger(value) && !/^-?[0-9]+$/u.test(text.trim())))) {
-    return 'Enter an integer.'
+function matchesType(type: string, value: unknown) {
+  if (type === 'integer') return typeof value === 'bigint' || Number.isInteger(value)
+  if (type === 'number') return typeof value === 'bigint' || typeof value === 'number'
+  if (type === 'array') return Array.isArray(value)
+  if (type === 'object') return isRecord(value)
+  if (type === 'null') return value === null
+  return typeof value === type
+}
+
+function fieldError({ types, rules }: Field, value: unknown, text: string) {
+  if (types.length && !types.some(type => matchesType(type, value))) {
+    const hint = 'Enter ' + types.map(type => typeHints.get(type)).join(' or ') + '.'
+    return types.some(type => type === 'string' || type === 'array' || type === 'object') ? jsonError(text, hint) : hint
   }
-  if (type === 'number' && typeof value !== 'number') return 'Enter a number.'
-  if (type === 'boolean' && typeof value !== 'boolean') return 'Enter true or false.'
-  if (type === 'null' && value !== null) return 'Enter null.'
-  if (type === 'string' && typeof value !== 'string') return jsonError(text, 'Enter a string in double quotes.')
-  if (type === 'array' && !Array.isArray(value)) return jsonError(text, 'Enter a JSON array in square brackets.')
-  if (type === 'object' && !isRecord(value)) return jsonError(text, 'Enter a JSON object with unique keys.')
   if (value === undefined) return jsonError(text, 'Enter a JSON value for this parameter. Put strings in double quotes.')
   if (typeof value === 'string' && (typeof rules.minLength === 'number' || typeof rules.maxLength === 'number')) {
     const length = Array.from(value).length
     if (typeof rules.minLength === 'number' && length < rules.minLength) return 'Minimum length is ' + String(rules.minLength) + '.'
     if (typeof rules.maxLength === 'number' && length > rules.maxLength) return 'Maximum length is ' + String(rules.maxLength) + '.'
   }
-  if (typeof value === 'number') {
-    if (typeof rules.minimum === 'number' && Number.isFinite(rules.minimum) && value < rules.minimum) return 'Enter at least ' + String(rules.minimum) + '.'
-    if (typeof rules.maximum === 'number' && Number.isFinite(rules.maximum) && value > rules.maximum) return 'Enter at most ' + String(rules.maximum) + '.'
+  if (typeof value === 'number' || typeof value === 'bigint') {
+    const { minimum, maximum } = rules
+    if ((typeof minimum === 'number' || typeof minimum === 'bigint') && value < minimum) return 'Enter at least ' + String(minimum) + '.'
+    if ((typeof maximum === 'number' || typeof maximum === 'bigint') && value > maximum) return 'Enter at most ' + String(maximum) + '.'
   }
   if (Array.isArray(rules.enum) && !rules.enum.some((option: unknown) => sameValue(value, option))) {
     return 'Use one of the allowed values in the published schema.'
@@ -122,16 +134,25 @@ export default function GraphParameters({ details, draft, change, submit, locked
     if (locked || !canStart) return
     const issues: FieldErrors = new Map()
     const entries = []
+    const other = draft.get(null)?.trim()
+    const additional = other ? parse(other) : {}
     for (const field of inputs) {
       const text = draft.get(field.name) ?? ''
-      if (!text.trim() && !field.required) continue
-      const error = fieldError(field, text)
-      if (error) issues.set(field.name, error)
-      else entries.push(JSON.stringify(field.name) + ':' + text)
+      const supplied = isRecord(additional) && Object.hasOwn(additional, field.name)
+      if (text.trim()) {
+        const error = fieldError(field, parse(text), text)
+        if (error) issues.set(field.name, error)
+        else entries.push(JSON.stringify(field.name) + ':' + text)
+        if (supplied) issues.set(null, duplicate)
+      } else if (supplied) {
+        const error = fieldError(field, additional[field.name], '')
+        if (error && !issues.has(null)) issues.set(null, error)
+      } else if (field.required) {
+        issues.set(field.name, fieldError(field, undefined, text) ?? 'Enter a value.')
+      }
     }
-    const other = draft.get(null)?.trim()
     if (other) {
-      if (!isRecord(parse(other))) {
+      if (!isRecord(additional)) {
         issues.set(null, jsonError(other, 'Enter one JSON object with unique keys. Use \\n for line breaks.') + ' For example, {"key": "value"}')
       } else {
         const contents = other.slice(1, -1).trim()
@@ -141,9 +162,9 @@ export default function GraphParameters({ details, draft, change, submit, locked
     const params = `{${entries.join(',')}}`
     const body = `{"graph_version":"${details.graph_version_id}","params":${params}}`
     if (new TextEncoder().encode(body).length > maximum) {
-      issues.set(null, 'Reduce the request to 4 MiB or less.')
+      issues.set(null, oversized)
     } else if (!issues.has(null) && !isRecord(parse(params))) {
-      issues.set(null, 'Supply each parameter only once.')
+      issues.set(null, duplicate)
     }
     focusError.current = issues.size > 0
     setErrors(issues)
@@ -171,7 +192,10 @@ export default function GraphParameters({ details, draft, change, submit, locked
         if (errors.size) {
           const remaining = new Map(errors)
           remaining.delete(name)
-          if (!extra) remaining.delete(null)
+          if (remaining.get(null) === duplicate || remaining.get(null) === oversized) remaining.delete(null)
+          if (name === null) {
+            for (const field of inputs) if (!draft.get(field.name)?.trim()) remaining.delete(field.name)
+          }
           setErrors(remaining)
         }
         change(updated)
@@ -191,15 +215,15 @@ export default function GraphParameters({ details, draft, change, submit, locked
     </div>}
     {canStart && <p id="parameter-help">Use JSON values. Kora checks the inputs when you start the run.</p>}
     {multiple && <p className="parameter-summary" role="alert">Check {errors.size} fields before starting the run.</p>}
-    {inputs.map(({ name, type, description, required }, index) =>
+    {inputs.map(({ name, types, description, required }, index) =>
       <div key={name} className="parameter">
         <label htmlFor={`parameter-${String(index)}`}>
           <code><bdi>{name || '""'}</bdi></code>
-          <span>{type}</span><strong>{required ? 'Required' : 'Optional'}</strong>
+          <span>{types.join(' or ') || 'JSON'}</span><strong>{required ? 'Required' : 'Optional'}</strong>
         </label>
         {description && <p id={'description-' + String(index)}><bdi>{description}</bdi></p>}
-        {canStart && editor(name, index, type === 'array' || type === 'object' ? 6 : 2,
-          type === 'array' ? '[…]' : type === 'string' ? '"…"' : type === 'object' ? '{…}' : '', required)}
+        {canStart && editor(name, index, types.includes('array') || types.includes('object') ? 6 : 2,
+          types.includes('array') ? '[…]' : types.includes('string') ? '"…"' : types.includes('object') ? '{…}' : '', required)}
       </div>)}
     {canStart && extra && <div className="parameter">
       <label htmlFor={`parameter-${String(inputs.length)}`}>

@@ -148,6 +148,45 @@ async function checkMapViewport(output: string) {
   }, false, true)
 }
 
+async function checkUnchangedPlot() {
+  await journey('disabled', async (page, diagnostics) => {
+    const nodes = rootBody.nodes.slice(0, 2)
+    const edges = rootBody.edges.slice(0, 1)
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const zoom = button('Zoom in')
+    const position = () => page.evaluate(() => {
+      const plot = document.querySelector('.map-plot')
+      return {
+        width: plot?.clientWidth, height: plot?.clientHeight, offset: scrollY,
+        zoom: document.querySelector('.zoom-level')?.textContent,
+        transform: document.querySelector<HTMLElement>('.map-plane')?.style.transform,
+      }
+    })
+    await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, route => route.fulfill({ json: { ...topology, root: { nodes, edges } } }))
+    await page.setViewportSize({ width: 360, height: 630 })
+    await page.goto(url)
+    await button('Graph').press('Enter')
+    await page.getByRole('region', { name: 'Graph canvas' }).press('ArrowRight')
+    await zoom.press('Enter')
+    await zoom.press('Enter')
+    await page.evaluate(async () => {
+      await document.fonts.ready
+      window.scrollTo(0, document.documentElement.scrollHeight)
+    })
+    const before = await position()
+
+    await page.setViewportSize({ width: 360, height: 629 })
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => { resolve() }))))
+
+    assert.equal(before.zoom, '82%')
+    assert(before.offset > 630)
+    assert(await zoom.evaluate(element => element === document.activeElement && element.getBoundingClientRect().bottom < 0))
+    assert.deepEqual(await position(), before)
+    diagnostics.check()
+  }, false, true)
+}
+
 async function checkMapNavigation(output: string) {
   await journey('disabled', async (page, diagnostics) => {
     const nodes = ['cause', 'symptom', 'compare'].map(id => ({ id, kind: 'agent', body: null }))
@@ -328,6 +367,7 @@ async function checkMapLabelsAndJoins() {
 
 export async function runTopologyChecks(output: string) {
   await checkMapViewport(output)
+  await checkUnchangedPlot()
   await checkMapNavigation(output)
   await checkMapLabelsAndJoins()
   await journey('enabled', async (page, diagnostics) => {

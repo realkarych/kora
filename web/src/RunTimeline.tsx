@@ -155,6 +155,7 @@ export default function RunTimeline({
   const [observedEnd, setObservedEnd] = useState<ReturnType<typeof terminal>>()
   const [revision, revise] = useState(0)
   const [usage, setUsage] = useState(false)
+  const [inputsDenied, setInputsDenied] = useState(false)
   const [uncertainCancellation, setUncertainCancellation] = useState(false)
   const [inspection, select] = useState<Inspection | 'step-changed' | 'event-missing' | null>(null)
   const graph = useRef<() => GraphPosition>(null)
@@ -236,7 +237,10 @@ export default function RunTimeline({
     const admitted = csrfToken()
     if (admitted !== marker) { expire(); return }
     const revalidate = action === 'focus'
-    if (revalidate) setInitialGraph(undefined)
+    if (revalidate) {
+      setInputsDenied(false)
+      setInitialGraph(undefined)
+    }
     if (action === 'traverse') moving.current = { previous: requested.current, revalidating: false }
     if (moving.current && revalidate) moving.current.revalidating = true
     if (action === 'initial') {
@@ -435,7 +439,9 @@ export default function RunTimeline({
     ? nodeFilter : null
   if (nodeFilter && !filtered) filter(null)
   const artifacts = inspectable && document.querySelector('meta[name="kora-artifacts"]')?.getAttribute('content') === 'enabled'
-  const compare = artifacts && access !== 'denied' && page?.items.some(event => event.kind === 'node.failed')
+  const canReadInputs = access !== 'denied' && !inputsDenied
+  const denyInputs = () => { setInputsDenied(true) }
+  const compare = artifacts && canReadInputs && page?.items.some(event => event.kind === 'node.failed')
   const showCost = (view.kind === 'ready' && !stale) || quiet
   const cost = showCost && !suspended && !origin && <RunCost
     syncing={busy}
@@ -475,10 +481,10 @@ export default function RunTimeline({
         View run result <Icon name="arrow" size={15} />
       </button>
     }
-    if (event.kind !== 'node.failed' || (access === 'denied' && !artifacts)) return null
+    if (event.kind !== 'node.failed' || (!canReadInputs && !artifacts)) return null
     return <div className="step-actions">
       {compare && <p>Open an earlier summary in Run artifacts to compare it with run inputs.</p>}
-      {access !== 'denied' && <button type="button" aria-haspopup="dialog" onClick={() => { jump('Inputs') }}>Run inputs</button>}
+      {canReadInputs && <button type="button" aria-haspopup="dialog" onClick={() => { jump('Inputs') }}>Run inputs</button>}
       {artifacts && <button type="button" aria-haspopup="dialog" onClick={() => { jump('Artifacts') }}>Run artifacts</button>}
     </div>
   }
@@ -544,8 +550,9 @@ export default function RunTimeline({
         {!source && cost}
         {!source && !origin && page && inspectable && <div className="run-inspections" role="group" aria-label="Run inspection">
           <RunVersion scope={scope} page={page} />
-          <RunInputs scope={scope} page={page} />
-          {artifacts && <RunArtifacts {...scope} compareInputs={compare && <RunInputs scope={scope} page={page} compare />} />}
+          {canReadInputs && <RunInputs scope={scope} page={page} deny={denyInputs} />}
+          {artifacts && <RunArtifacts {...scope} denyInputs={canReadInputs ? denyInputs : undefined}
+            compareInputs={compare && <RunInputs scope={scope} page={page} compare deny={denyInputs} />} />}
           <ActionStatus {...scope} />
           <RunCancellation {...scope} events={page.items} finished={finished} refresh={reloadLatest} uncertain={setUncertainCancellation} />
           {cancelled && <RunCleanup {...scope} uncertain={setUncertainCancellation} />}

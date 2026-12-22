@@ -5,10 +5,10 @@ import { RunPanel } from './RunArtifacts'
 
 type Props = { scope: RunScope; page: PinnedGraph }
 
-export function RunInputs({ scope, page, compare }: Props & { compare?: boolean }) {
+export function RunInputs({ scope, page, compare, deny }: Props & { compare?: boolean; deny: () => void }) {
   return <RunPanel scope={scope} shortcut={compare ? undefined : 'Inputs'} title="Run inputs" identity={scope.run}
     label={compare ? 'Compare with run inputs' : 'Show run inputs'} returnLabel={compare ? 'Back to artifact' : undefined}
-    initial={readInputs(scope, page)}
+    initial={readInputs(scope, page)} deniedOnClose={deny}
     retryLabel="Retry inputs" explain={failure => failure.status === 403
       ? 'You need transcript access in this namespace to read run inputs.' : undefined}>
     {({ json }) => json === null

@@ -104,6 +104,7 @@ function centered(layout: Layout, id: string) {
 function Viewport({ ref, initialView, layout, evidence, selected, choose }: Omit<Props, 'list'>) {
   const canvas = useRef<HTMLDivElement>(null)
   const plot = useRef<HTMLDivElement>(null)
+  const revealing = useRef<HTMLElement | null>(null)
   const [bounds, resize] = useState({ width: 0, height: 0 })
   const [view, move] = useState(initialView ?? initial)
   useImperativeHandle(ref, () => view, [view])
@@ -121,10 +122,13 @@ function Viewport({ ref, initialView, layout, evidence, selected, choose }: Omit
   useLayoutEffect(() => {
     const element = plot.current
     if (!element) return
+    let width = 0, height = 0
     const measure = () => {
-      const width = element.clientWidth, height = element.clientHeight
-      resize(current => current.width === width && current.height === height ? current : { width, height })
-      return { width, height }
+      if (width === element.clientWidth && height === element.clientHeight) return false
+      width = element.clientWidth
+      height = element.clientHeight
+      resize({ width, height })
+      return true
     }
     measure()
     const size = new ResizeObserver(measure)
@@ -134,9 +138,9 @@ function Viewport({ ref, initialView, layout, evidence, selected, choose }: Omit
       move(initial)
     }
     function refit() {
+      if (!measure()) return
       drag.current = null
       const active = document.activeElement
-      const { width, height } = measure()
       const focused = active?.matches('.map-node') && element?.contains(active) ? active : null
       const position = focused && fitScale(width, height, layout, margin) < .6
         ? centered(layout, focused.id.slice('map-'.length)) : undefined
@@ -152,8 +156,9 @@ function Viewport({ ref, initialView, layout, evidence, selected, choose }: Omit
   }, [layout, margin])
 
   useLayoutEffect(() => {
-    const active = document.activeElement
-    if (active?.matches('.map-node') && plot.current?.contains(active)) active.scrollIntoView({ block: 'nearest' })
+    const target = revealing.current
+    revealing.current = null
+    if (target && target === document.activeElement) target.scrollIntoView({ block: 'nearest' })
   }, [matrix])
 
   function zoom(factor: number) {
@@ -169,6 +174,7 @@ function Viewport({ ref, initialView, layout, evidence, selected, choose }: Omit
 
   function reveal(element: HTMLElement) {
     if (scale < .6) {
+      revealing.current = element
       actualSize(element.id.slice('map-'.length))
       return
     }
@@ -177,6 +183,7 @@ function Viewport({ ref, initialView, layout, evidence, selected, choose }: Omit
     const rect = element.getBoundingClientRect()
     if (rect.left < viewport.left + 10 || rect.right > viewport.right - 10
       || rect.top < viewport.top + 10 || rect.bottom > viewport.bottom - 10) {
+      revealing.current = element
       move({ ...view, x: view.x + (viewport.left + viewport.right - rect.left - rect.right) / 2,
         y: view.y + (viewport.top + viewport.bottom - rect.top - rect.bottom) / 2 })
     }
