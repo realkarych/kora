@@ -9,6 +9,7 @@ from tests.team_authorization.installed_codex import (
     preparer,
     signer,
     storage_dir,
+    test_native_profile_denies_a_sibling_directory,
     test_no_output_after_interruption,
     test_replacing_the_registry_stops_new_work,
     test_selected_release_survives_restart,
@@ -24,6 +25,7 @@ __all__ = [
     "storage_dir",
     "test_selected_release_survives_restart",
     "test_unconfirmed_access_keeps_service_closed",
+    "test_native_profile_denies_a_sibling_directory",
     "test_no_output_after_interruption",
     "test_replacing_the_registry_stops_new_work",
 ]

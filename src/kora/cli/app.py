@@ -101,7 +101,7 @@ def build_app() -> typer.Typer:
         name=PROGRAM_NAME,
         help=(
             "Start with kora up and kora run graph.py. For manual setup, set "
-            "KORA_PERSONAL_CODEX to the real executable "
+            "KORA_PERSONAL_CODEX or KORA_PERSONAL_PI to the real executable "
             "and run kora api from a private working directory. See kora api --help."
         ),
         add_completion=False,

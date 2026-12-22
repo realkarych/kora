@@ -229,7 +229,7 @@ async def _bound_port(log: int, child: ServiceProcess) -> int:
         if child.exited():
             raise PersonalError(
                 "Personal API startup failed. Check the macOS personal installation, "
-                "native Codex version, state directory and port."
+                "native agent version, state directory and port."
             )
         await asyncio.sleep(0.05)
     raise PersonalError("Timed out starting the personal API.")

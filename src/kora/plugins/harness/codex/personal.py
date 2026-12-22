@@ -160,7 +160,7 @@ async def finish_gate(
     *,
     interrupted: bool = False,
 ) -> None:
-    retirement_id = None
+    retirement_id = new_operation_id() if interrupted else None
     try:
         gate.close_gate()
         if gate.closed:
@@ -173,8 +173,7 @@ async def finish_gate(
                 if error.reason != ChannelFailure.DEADLINE:
                     raise
                 retirement_id = new_operation_id()
-        if interrupted or retirement_id is not None:
-            retirement_id = retirement_id or new_operation_id()
+        if retirement_id is not None:
             cutoff = clock.monotonic_ns() + 5_000_000_000
             gate.signal(signal.SIGKILL, cutoff)
             await gate.settle(cutoff)

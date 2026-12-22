@@ -144,7 +144,7 @@ class PluginListing:
             f"unavailable {item.protocol or '-'}.{item.name or '-'}: {item.code}"
             for item in failures
         )
-        lines.append("Personal Codex execution is built in and uses kora api.")
+        lines.append("Personal Codex execution is built in. Use kora up --pi for Pi.")
         return "\n".join(lines)
 
 

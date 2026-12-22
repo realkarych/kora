@@ -26,6 +26,7 @@ from kora.plugins.runtime.local.team_codex import (
     OfflineEndpoint,
     isolated_launch,
 )
+from kora.plugins.runtime.local.team_pi import isolated_pi_launch
 from kora.protocols.lifetime import ProcessRegistration
 from kora.runner.identity import IdentityState, NativeIdentityReader
 from kora.standalone.team_service import TeamService
@@ -377,7 +378,9 @@ async def test_no_output_after_interruption(
         assert worker.execution.confirmed() == (fault == "revoke")
 
 
-def test_native_profile_denies_a_sibling_directory(storage_dir: Path) -> None:
+def test_native_profile_denies_a_sibling_directory(
+    storage_dir: Path, team_harness: str
+) -> None:
     data = storage_dir / "private"
     data.mkdir(mode=0o700)
     inside = data / "allowed"
@@ -385,7 +388,8 @@ def test_native_profile_denies_a_sibling_directory(storage_dir: Path) -> None:
     inside.write_bytes(b"inside")
     outside.write_bytes(b"outside")
     cat = Path("/bin/cat")
-    launch = isolated_launch(cat, data, 8080, "offline", "sample")
+    prepare = isolated_pi_launch if team_harness == "pi" else isolated_launch
+    launch = prepare(cat, data, 8080, "offline", "sample")
 
     def read(path: Path) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(

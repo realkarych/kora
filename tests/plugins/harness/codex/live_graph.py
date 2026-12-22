@@ -54,8 +54,9 @@ def cli(directory: Path, env: dict[str, str], *arguments: str) -> JsonObject:
 
 @contextmanager
 def serving(
-    directory: Path, codex: Path, *, restart: bool
+    directory: Path, executable: Path, *, restart: bool, pi: bool = False
 ) -> Generator[dict[str, str], None, None]:
+    variable = "KORA_PERSONAL_PI" if pi else "KORA_PERSONAL_CODEX"
     credentials = directory / "credentials"
     path = directory / ("restart.log" if restart else "startup.log")
     with (
@@ -64,7 +65,7 @@ def serving(
     ):
         process = subprocess.Popen(
             (str(CLI), "api", "--port", "0"),
-            env={**environment(), "KORA_PERSONAL_CODEX": str(codex)},
+            env={**environment(), variable: str(executable)},
             cwd=directory,
             stdout=output,
             stderr=logs,
@@ -149,17 +150,30 @@ def execute(
     return result
 
 
-def main() -> None:
-    if len(sys.argv) != 3:
-        raise SystemExit("Expected a Codex binary and a new state directory.")
+def setup(example: Path) -> tuple[Path, Path, bool, JsonObject]:
+    pi = sys.argv[1:2] == ["--pi"]
+    args = sys.argv[2:] if pi else sys.argv[1:]
+    if len(args) != 2:
+        raise SystemExit("Expected [--pi] EXECUTABLE NEW_STATE_DIRECTORY.")
     os.umask(0o077)
-    directory = Path(sys.argv[2]).resolve()
+    directory = Path(args[1]).resolve()
     directory.mkdir(mode=0o700)
-    codex = Path(sys.argv[1]).absolute()
-    compiled = cli(directory, environment(), "compile", str(GRAPH), "--format", "json")
+    executable = Path(args[0]).absolute()
+    if pi:
+        source = example.read_text().replace('harness="codex"', 'harness="pi"')
+        example = directory / "graph.py"
+        example.write_text(source)
+    compiled = cli(
+        directory, environment(), "compile", str(example), "--format", "json"
+    )
+    return directory, executable, pi, compiled
+
+
+def main() -> None:
+    directory, executable, pi, compiled = setup(GRAPH)
     document = directory / "feedback.json"
     document.write_text(json.dumps(compiled))
-    with serving(directory, codex, restart=False) as env:
+    with serving(directory, executable, pi=pi, restart=False) as env:
         deploy = DeployResponse.model_validate(
             cli(directory, env, "deploy", str(document), "--json")
         )
@@ -171,7 +185,7 @@ def main() -> None:
         or results[0].attempt_id == results[1].attempt_id
     ):
         raise RuntimeError("runs shared an identity")
-    with serving(directory, codex, restart=True) as env:
+    with serving(directory, executable, pi=pi, restart=True) as env:
         for result in results:
             stored = cli(directory, env, "result", result.run_id, "--json")
             if RunResult.model_validate(stored) != result:

@@ -1431,7 +1431,7 @@ def build_plugins_app(invocation: "PluginDiscovery") -> typer.Typer:
 
     @app.command(
         "list",
-        help="List installed provider metadata. Personal Codex execution is built in.",
+        help="List installed provider metadata. Use kora up --pi for Pi.",
     )
     def list_plugins(
         as_json: Annotated[bool, typer.Option("--json")] = False,
