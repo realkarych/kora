@@ -90,7 +90,38 @@ export async function ready(page: Page): Promise<void> {
   await loaded.dispose()
 }
 
+export async function checkLogo(page: Page, theme: 'light' | 'dark'): Promise<void> {
+  const logo = page.getByRole('img', { name: 'kora', exact: true })
+
+  await logo.waitFor({ state: 'visible' })
+  const colors = await logo.evaluate(element => {
+    const mark = element.querySelector('path')
+    if (!mark) throw new Error('Expected a bison mark')
+    return [getComputedStyle(mark).fill, getComputedStyle(element).fill]
+  })
+
+  assert.deepEqual(colors, theme === 'light'
+    ? ['rgb(37, 87, 214)', 'rgb(21, 33, 57)']
+    : ['rgb(144, 175, 255)', 'rgb(237, 241, 249)'])
+}
+
+async function checkTabIcon(page: Page): Promise<void> {
+  const link = page.locator('link[rel="icon"]')
+
+  const source = await link.evaluate(async element => {
+    if (!(element instanceof HTMLLinkElement)) throw new Error('Expected a tab icon')
+    const icon = new Image()
+    icon.src = element.href
+    await icon.decode()
+    return icon.currentSrc
+  })
+
+  assert.match(source, /^data:image\/svg\+xml[,;]/u)
+}
+
 export async function semantics(page: Page): Promise<void> {
+  await checkLogo(page, 'light')
+  await checkTabIcon(page)
   assert.equal(await page.title(), 'kora')
   assert.equal(await page.locator('html').getAttribute('lang'), 'en')
   assert.equal(await page.getByRole('main').count(), 1)

@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { csrfToken, endSession, sessionPage, type SessionResult } from './api/currentSession'
+import KoraLogo from './KoraLogo'
 import { restoreFocus, type Browse, type RunNavigation } from './runNavigation'
 import RunTimeline from './RunTimeline'
 import SessionPanel, { SessionPreferences } from './SessionPanel'
@@ -178,12 +179,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
   return <main className="run-timeline" data-theme={theme}>
     <header className="run-header">
       <div className="run-brand">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-          strokeWidth="2" aria-hidden="true">
-          <path d="M5 6v12m0-6c8 0 6-7 12-7M5 12c8 0 6 7 12 7" />
-          <circle cx="18" cy="5" r="2" /><circle cx="18" cy="19" r="2" />
-        </svg>
-        <strong>kora</strong>
+        <KoraLogo compact />
         {!scope && !browser && enabled && <SessionPreferences theme={theme} chooseTheme={setTheme} signOut={() => { void signOut() }} />}
         {(scope || browser) && <><span>Namespace</span><code>{scope?.namespace ?? browser?.namespace}</code></>}
         {browser && <button className="graph-exit" type="button" onClick={() => { void signOut() }}>Sign out</button>}

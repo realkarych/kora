@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import type { Browser, BrowserContext, CDPSession, Locator, Page, Request, Response } from 'playwright'
 import { ArtifactLimit } from './artifacts.ts'
+import { checkLogo } from './page.ts'
 import { checkChoices, checkSessionEditor, checkShortName, chooseRun } from './session-run.ts'
 import { checkCleanup, childEnvironment, closeOwners, Ownership } from './ownership.ts'
 
@@ -1525,6 +1526,7 @@ async function accessJourney(): Promise<void> {
           await page.keyboard.press('Space')
           assert(await radio.isChecked())
           assert.equal(await page.getByRole('main').evaluate(el => getComputedStyle(el).colorScheme), theme)
+          await checkLogo(page, theme)
           await captureHistory(page, theme, width, true)
           await checkSessionEditor(page)
         }
@@ -1533,6 +1535,7 @@ async function accessJourney(): Promise<void> {
       assert.equal(await page.getByRole('main').evaluate(el => getComputedStyle(el).colorScheme), 'light dark')
       for (const colorScheme of ['light', 'dark'] as const) {
         await page.emulateMedia({ colorScheme })
+        await checkLogo(page, colorScheme)
         assert.equal(await page.getByRole('main').evaluate(el => getComputedStyle(el).color),
           colorScheme === 'light' ? 'rgb(26, 29, 33)' : 'rgb(231, 233, 238)')
       }

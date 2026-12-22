@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { validRunEventsScope } from './api/runEvents'
+import KoraLogo from './KoraLogo'
 import { RunNavigation } from './runNavigation'
 import RunPage from './RunPage'
 
@@ -58,7 +59,7 @@ export default function App() {
 
   return (
     <main>
-      <h1>kora</h1>
+      <h1><KoraLogo /></h1>
       <p>A control plane for coding-agent sessions.</p>
     </main>
   )
