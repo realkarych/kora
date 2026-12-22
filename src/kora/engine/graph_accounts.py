@@ -1,3 +1,4 @@
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
@@ -6,8 +7,11 @@ from sqlalchemy import Table, Text, and_, case, cast, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.claim_source_values import ClaimSourcesRejected
+from kora.db.evaluations_v1 import EVALUATIONS_REVISION
+from kora.db.first_claim_basis import claim_basis_revision
 from kora.db.identifiers import is_identifier
 from kora.db.tables import (
+    eval_observation,
     graph,
     graph_account_revision,
     graph_version,
@@ -158,11 +162,11 @@ class GraphAccounts:
         graph_id: str,
         *,
         lock: bool,
-    ) -> None:
+    ) -> int:
         await _require_graph(
             connection, namespace_id, graph_id, lock="shared" if lock else None
         )
-        await self._revision(connection, graph_id)
+        return await self._revision(connection, graph_id)
 
     async def insert_run(
         self, writer: AsyncConnection, values: dict[str, object]
@@ -259,6 +263,7 @@ class GraphAccounts:
         *,
         team: bool,
         lock: bool,
+        recorded: Callable[[AsyncConnection, str], Awaitable[bool]] | None = None,
     ) -> bool:
         if not await team_authorization_available(connection):
             return not team
@@ -278,4 +283,22 @@ class GraphAccounts:
                 await self.require_current(connection, namespace_id, graph_id, run_id)
         except GraphAccountRejected:
             return False
-        return True
+        if await claim_basis_revision(connection) != EVALUATIONS_REVISION:
+            return True
+        slot = eval_observation.c
+        key, trial, plan = (
+            await connection.execute(
+                select(run.c.idempotency_key, graph_version.c.status, slot.plan_id)
+                .select_from(
+                    run.join(
+                        graph_version, graph_version.c.id == run.c.graph_version_id
+                    ).outerjoin(eval_observation, slot.run_id == run.c.id)
+                )
+                .where(run.c.id == run_id)
+            )
+        ).one()
+        if plan is not None:
+            return recorded is not None and await recorded(connection, run_id)
+        return trial != "trial" and not (
+            isinstance(key, str) and key.startswith("evaluation ")
+        )

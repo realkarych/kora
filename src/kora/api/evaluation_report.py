@@ -1,0 +1,293 @@
+import json
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta
+from hashlib import sha256
+
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from kora.api.evaluation_plan import Conflict
+from kora.api.run_cost_route import cost_tree
+from kora.api.run_inputs_route import INPUT_LIMITS
+from kora.api.run_result_route import RunResultUnavailable
+from kora.db import evaluations as storage
+from kora.db.cost_reads import CostReadRefused
+from kora.db.retention import RetentionSnapshot, classify_retention_snapshot
+from kora.db.run_cost import RunCostLimit, SavedAttemptCost, read_attempt_costs
+from kora.db.run_input_reads import RunInputBinding, read_params_preview
+from kora.engine.agent_records import AgentArtifact
+from kora.engine.approval_cost_totals import ApprovalCostOverflow
+from kora.engine.start_records import prepare_manual_start_request
+from kora.ir.json import JsonObject
+from kora.ir.structured_output import same_descriptor
+from kora.models.eval_compare import case_change
+from kora.models.evaluations import (
+    Classification,
+    EvaluationPlan,
+    Observation,
+    Scores,
+    Target,
+    TopicCase,
+    TopicPair,
+    fingerprint,
+)
+from kora.models.run_result import RunResult
+
+EvidenceReader = Callable[
+    [AsyncConnection, str, str, JsonObject, str],
+    Awaitable[tuple[RunResult, AgentArtifact, AgentArtifact] | None],
+]
+
+
+def cell(plan: EvaluationPlan, slot: int) -> tuple[TopicCase, Target, bool]:
+    pair = slot // 2
+    baseline = slot % 2 == pair % 2
+    return (
+        plan.suite.cases[pair % len(plan.suite.cases)],
+        plan.baseline if baseline else plan.trial,
+        baseline,
+    )
+
+
+def key(plan: EvaluationPlan, slot: int) -> str:
+    return f"evaluation {plan.id} {slot}"
+
+
+async def observations(
+    connection: AsyncConnection, plan: EvaluationPlan
+) -> tuple[storage.Slot, ...]:
+    rows = await storage.slots(connection, plan.id[3:])
+    if len(rows) > plan.max_runs or any(
+        row.slot != idx for idx, row in enumerate(rows)
+    ):
+        raise Conflict()
+    return rows
+
+
+async def input_matches(
+    connection: AsyncConnection, plan: EvaluationPlan, slot: int, identity: str
+) -> bool:
+    case, target, _ = cell(plan, slot)
+    expected = prepare_manual_start_request(
+        plan.namespace_id,
+        plan.graph_id,
+        case.params.model_dump(),
+        graph_version_id=target.version[3:],
+    )
+    actual = await read_params_preview(
+        connection,
+        RunInputBinding(plan.namespace_id, plan.graph_id, target.version[3:], identity),
+        INPUT_LIMITS,
+        8192,
+    )
+    return expected.parameter_bytes() == actual
+
+
+async def observe(
+    connection: AsyncConnection,
+    read: EvidenceReader,
+    plan: EvaluationPlan,
+    row: storage.Slot,
+    now: datetime,
+    ledger: list[SavedAttemptCost],
+) -> Observation:
+    slot = row.slot
+    case, target, _ = cell(plan, slot)
+    identity = row.run_id
+    namespace = plan.namespace_id
+    output = Observation(run_id="run_" + identity, outcome="missing")
+    parent = await storage.parent(connection, namespace, identity)
+    if parent is None:
+        return output
+    if (
+        parent.graph_id != plan.graph_id
+        or parent.graph_version_id != target.version[3:]
+        or parent.idempotency_key != key(plan, slot)
+        or parent.revision != plan.account_revision
+        or parent.account_graph != plan.graph_id
+    ):
+        return output.model_copy(update={"outcome": "changed"})
+    try:
+        costs = await read_attempt_costs(connection, namespace, identity)
+        ledger.extend(costs)
+        events = await storage.event_count(connection, identity, plan.events_per_run)
+        output = Observation(
+            outcome="unavailable",
+            run_id="run_" + identity,
+            attempts=tuple("att_" + item.attempt_id for item in costs[:2]),
+            cost=cost_tree("run_" + identity, parent.finished_at or now, costs).cost,
+            events=events,
+        )
+        if (
+            len(costs) > plan.attempts_per_run
+            or events > plan.events_per_run
+            or any(item.number != 1 for item in costs)
+        ):
+            return output.model_copy(update={"outcome": "limit"})
+        if parent.status in ("pending", "running", "cancelled", "failed"):
+            return output.model_copy(update={"outcome": parent.status})
+        if (
+            parent.status != "succeeded"
+            or len(costs) != 1
+            or parent.finished_at is None
+            or costs[0].attempt.status != "succeeded"
+            or costs[0].attempt.unsettled
+        ):
+            return output
+        retention = classify_retention_snapshot(
+            parent.retention_version, parent.retention
+        )
+        if not isinstance(retention, RetentionSnapshot) or any(
+            period != "forever" and (now - parent.created_at).days >= int(period[:-1])
+            for period in (retention.transcripts, retention.artifact_payloads)
+        ):
+            return output.model_copy(update={"outcome": "missing"})
+        params: JsonObject = {"message": case.params.message}
+        expected = prepare_manual_start_request(
+            namespace, plan.graph_id, params, graph_version_id=target.version[3:]
+        )
+        if not await input_matches(connection, plan, slot, identity):
+            return output.model_copy(update={"outcome": "changed"})
+        saved = await read(
+            connection, namespace, identity, params, target.prompt_digest
+        )
+        if saved is None:
+            return output.model_copy(update={"outcome": "missing"})
+        result, summary, session = saved
+        if (
+            result.run_id != output.run_id
+            or result.attempt_id != output.attempts[0]
+            or result.graph_version_id != target.version
+            or result.node_path != "classify"
+            or not summary.version_id
+            or not session.version_id
+            or not isinstance(model := summary.validation_result.get("model"), str)
+        ):
+            return output.model_copy(update={"outcome": "changed"})
+        answer = Classification.model_validate(dict(result.output))
+        binding = [
+            fingerprint(result),
+            summary.digest,
+            session.digest,
+            summary.validation_result.get("source_binding_digest"),
+            expected.identity.request_digest,
+            parent.finished_at.isoformat(),
+        ]
+        return Observation(
+            run_id=output.run_id,
+            attempts=output.attempts,
+            output=answer,
+            model=model,
+            summary_id=summary.version_id,
+            session_id=session.version_id,
+            events=events,
+            cost=output.cost,
+            evidence_digest=sha256(json.dumps(binding).encode()).hexdigest(),
+            outcome="pass"
+            if same_descriptor(dict(result.output), {"topic": case.expected.topic})
+            else "fail",
+        )
+    except (
+        RunResultUnavailable,
+        CostReadRefused,
+        RunCostLimit,
+        ApprovalCostOverflow,
+        ValueError,
+    ):
+        return output.model_copy(update={"outcome": "unavailable"})
+
+
+async def compare(
+    connection: AsyncConnection,
+    read: EvidenceReader,
+    plan: EvaluationPlan,
+    job: storage.PlanRecord,
+    now: datetime,
+) -> tuple[list[TopicPair], Scores, list[str], str]:
+    rows = await observations(connection, plan)
+    totals: dict[bool, list[SavedAttemptCost]] = {True: [], False: []}
+    blockers: list[str] = []
+    if job.state != "finished":
+        blockers.append(job.state)
+    if job.stop_reason:
+        blockers.append(job.stop_reason)
+    pairs: list[TopicPair] = []
+    digests: list[str] = []
+    for pair in range(plan.max_runs // 2):
+        results: dict[bool, Observation] = {}
+        for slot in (pair * 2, pair * 2 + 1):
+            _, _, baseline = cell(plan, slot)
+            result = Observation(outcome="unstarted")
+            if slot < len(rows):
+                item = rows[slot]
+                result = await observe(
+                    connection, read, plan, item, now, totals[baseline]
+                )
+                if item.evidence != fingerprint(result):
+                    if item.evidence is None and result.outcome in (
+                        "pending",
+                        "running",
+                    ):
+                        pass
+                    elif result.outcome not in ("missing", "unavailable", "limit"):
+                        result = Observation(
+                            run_id=result.run_id,
+                            attempts=result.attempts,
+                            cost=result.cost,
+                            outcome="changed",
+                        )
+            if result.outcome not in ("pass", "fail"):
+                blockers.append(result.outcome)
+            elif not baseline and result.outcome != "pass":
+                blockers.append("wrong_topic")
+            results[baseline] = result
+            digests.append(fingerprint(result))
+        left, right = results[True], results[False]
+        change = case_change(
+            left.outcome if left.outcome in ("pass", "fail") else "missing",
+            right.outcome if right.outcome in ("pass", "fail") else "missing",
+        )
+        pairs.append(
+            TopicPair(
+                case_id=plan.suite.cases[pair % len(plan.suite.cases)].id,
+                repeat=1 + pair // len(plan.suite.cases),
+                baseline=left,
+                candidate=right,
+                change=change,
+            )
+        )
+    complete = [item for item in pairs if item.change != "incomplete"]
+    scores = Scores(
+        planned=len(pairs),
+        complete=len(complete),
+        baseline=sum(item.baseline.outcome == "pass" for item in pairs),
+        candidate=sum(item.candidate.outcome == "pass" for item in pairs),
+        baseline_paired=sum(item.baseline.outcome == "pass" for item in complete),
+        candidate_paired=sum(item.candidate.outcome == "pass" for item in complete),
+        regressions=sum(item.change == "regressed" for item in complete),
+        fixed=sum(item.change == "fixed" for item in complete),
+        baseline_cost=cost_tree("run_" + plan.id[3:], now, tuple(totals[True])).cost,
+        candidate_cost=cost_tree("run_" + plan.id[3:], now, tuple(totals[False])).cost,
+    )
+    if plan.rules.require_price and any(
+        cost.usd_estimate is None or cost.completeness != "complete"
+        for cost in (scores.baseline_cost, scores.candidate_cost)
+    ):
+        blockers.append("price_incomplete")
+    if (
+        job.started_at is not None
+        and job.finished_at is not None
+        and job.finished_at > job.started_at + timedelta(seconds=plan.rules.seconds)
+    ):
+        blockers.append("timeout")
+    report_digest = sha256(
+        json.dumps(
+            [
+                job.digest,
+                job.reviewer_id,
+                job.operator_id,
+                job.stop_reason,
+                digests,
+            ]
+        ).encode()
+    ).hexdigest()
+    return pairs, scores, list(dict.fromkeys(blockers)), report_digest

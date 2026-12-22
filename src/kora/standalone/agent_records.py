@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from hashlib import sha256
 
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
@@ -129,6 +130,8 @@ class AgentRecords:
         saved: SavedAgentRecords,
         params: JsonObject,
         draft: PersonalDraft | None = None,
+        *,
+        prompt_digest: str | None = None,
     ) -> None:
         summary = saved.artifacts[0]
         original = await self.storage.read_request(
@@ -163,6 +166,10 @@ class AgentRecords:
             or original.get("render_profile") != "kora.literal-json.v1"
             or not isinstance(config, dict)
             or not isinstance(prompt := config.get("prompt"), str)
+            or (
+                prompt_digest is not None
+                and sha256(prompt.encode()).hexdigest() != prompt_digest
+            )
             or not isinstance(rendered, dict)
             or rendered.get("prompt")
             != (
@@ -253,6 +260,45 @@ class AgentRecords:
                 )
             request, _ = await self._report_request(claim.namespace_id, saved, source)
             return request
+        except _READ_FAILURES:
+            raise_safe(RunResultUnavailable())
+
+    async def evaluation_result(
+        self,
+        connection: AsyncConnection,
+        namespace_id: str,
+        run_id: str,
+        params: JsonObject,
+        prompt_digest: str,
+    ) -> tuple[RunResult, AgentArtifact, AgentArtifact] | None:
+        if self.team_namespace != namespace_id:
+            raise RunResultUnavailable()
+        try:
+            records = await read_agent_records(
+                connection, namespace_id, run_id, self.rules
+            )
+            if not records:
+                return None
+            saved = records[0]
+            if len(records) != 1 or saved.successor is not None:
+                raise RunResultUnavailable()
+            await self._check_input(
+                namespace_id, saved, params, prompt_digest=prompt_digest
+            )
+            summary, session = saved.artifacts
+            usage = saved.usage(await self._load(namespace_id, session))
+            result = RunResult(
+                run_id="run_" + run_id,
+                graph_version_id="gv_"
+                + required_text(saved.target["graph_version_id"]),
+                node_path=required_text(saved.target["node_path"]),
+                attempt_id="att_" + summary.attempt_id,
+                status="succeeded",
+                output=OpaqueObject(await self._load(namespace_id, summary)),
+                usage=usage,
+                usage_coverage=saved.coverage,
+            )
+            return result, summary, session
         except _READ_FAILURES:
             raise_safe(RunResultUnavailable())
 

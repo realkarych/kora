@@ -50,6 +50,10 @@ class TeamExecution:
         None
     )
 
+    recorded_supervisor: Callable[[object], bool] | None = None
+    recorded_profile: str | None = None
+    recorded_claim: Callable[[AsyncConnection, str], Awaitable[bool]] | None = None
+
     async def available_for(
         self, connection: AsyncConnection, namespace_id: str, *, lock: bool
     ) -> bool:

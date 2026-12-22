@@ -180,6 +180,7 @@ class AgentExecution:
             authority.scope.graph_id,
             claim.run_id,
             team=team is not None,
+            recorded=team.recorded_claim if team else None,
             lock=True,
         )
         if team is None:

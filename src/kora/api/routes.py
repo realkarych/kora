@@ -27,6 +27,8 @@ class RouteName(StrEnum):
     CANDIDATES = "/api/v1/namespaces/{ns}/graphs/{graph}/candidates"
     CONSOLE_CANDIDATES = "/console" + CANDIDATES
     GRAPH_DEFAULT = "/api/v1/namespaces/{ns}/graphs/{graph}/default-version"
+    EVALUATIONS = "/api/v1/namespaces/{ns}/graphs/{graph}/evals"
+    CONSOLE_EVALUATIONS = "/console" + EVALUATIONS
     EVAL_COMPARE = "/api/v1/namespaces/{ns}/graphs/{graph}/evals/compare"
     GRAPH_RUNS = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
     TRIGGERS = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers"
@@ -140,6 +142,7 @@ CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
     RouteName.CONSOLE_GRAPHS: frozenset({"GET"}),
     RouteName.CONSOLE_GRAPH: frozenset({"GET"}),
     RouteName.CONSOLE_TOPOLOGY: frozenset({"GET"}),
+    RouteName.CONSOLE_EVALUATIONS: frozenset({"GET", "POST"}),
     RouteName.CONSOLE_CANDIDATES: frozenset({"GET", "POST"}),
     RouteName.CONSOLE_START: frozenset({"POST"}),
 }
@@ -156,6 +159,7 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.LAUNCHABLE_GRAPH: frozenset({"GET"}),
     RouteName.GRAPH_TOPOLOGY: frozenset({"GET"}),
     RouteName.GRAPH_VERSIONS: frozenset({"POST"}),
+    RouteName.EVALUATIONS: frozenset({"GET", "POST"}),
     RouteName.CANDIDATES: frozenset({"GET", "POST"}),
     RouteName.GRAPH_DEFAULT: frozenset({"PUT"}),
     RouteName.EVAL_COMPARE: frozenset({"POST"}),
@@ -207,6 +211,7 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.LAUNCHABLE_GRAPH,
         RouteName.GRAPH_TOPOLOGY,
         RouteName.GRAPH_VERSIONS,
+        RouteName.EVALUATIONS,
         RouteName.CANDIDATES,
         RouteName.GRAPH_DEFAULT,
         RouteName.EVAL_COMPARE,

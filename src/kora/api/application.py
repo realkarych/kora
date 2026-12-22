@@ -28,6 +28,7 @@ from kora.api.console_routes import (
 from kora.api.console_session_page import register_session_page, take_session_query
 from kora.api.errors import RequestRejection, definitive_error, request_rejection
 from kora.api.eval_compare import EvalCompareRoute
+from kora.api.evaluations import EvaluationRoutes
 from kora.api.exchange import ApiExchange, current_exchange, method_of
 from kora.api.graph_default_route import GraphDefaultRoute
 from kora.api.graph_deployment_route import deployment_handler
@@ -254,6 +255,7 @@ class ApiDispatch:
                     RouteName.CURRENT_SESSION,
                     RouteName.RUN_RESULT,
                     RouteName.EVAL_COMPARE,
+                    RouteName.EVALUATIONS,
                     RouteName.RUN_LIST,
                     RouteName.CANCEL_PREVIEW,
                     RouteName.CANCEL_RUN,
@@ -362,6 +364,7 @@ class ApiDispatch:
                     RouteName.ANSWER,
                     RouteName.RUN_RESULT,
                     RouteName.EVAL_COMPARE,
+                    RouteName.EVALUATIONS,
                     RouteName.LOGIN_LINKS,
                     RouteName.ADMIN_MEMBERSHIPS,
                     RouteName.ADMIN_MEMBERSHIP,
@@ -475,6 +478,7 @@ def create_application(
     console: ConsoleRoutes | None = None,
     team: TeamRoutes | None = None,
     protection: ProtectionSettings | None = None,
+    evaluations: EvaluationRoutes | None = None,
     inbox: InboxRoutes | None = None,
     bound_inbox: BoundInboxRoutes | None = None,
     team_admin: TeamAdminRoutes | None = None,
@@ -722,6 +726,8 @@ def create_application(
         )
 
         if team is not None:
+            if evaluations is not None:
+                evaluations.register(framework)
             CandidateRoutes(deployment, clock, protection, team.console).register(
                 framework
             )

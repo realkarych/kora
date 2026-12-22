@@ -1,0 +1,6 @@
+{
+  "check": "support_topic.exact.v1",
+  "repeats": 1,
+  "require_price": false,
+  "seconds": 300
+}

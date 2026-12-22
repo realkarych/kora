@@ -16,9 +16,18 @@ from kora.api.artifact_routes import (
     ArtifactLineageRoute,
     RunArtifactsRoute,
 )
+from kora.api.candidates import CandidateRoutes
+from kora.api.evaluation_plan import Environment
+from kora.api.evaluation_runner import EvaluationRunner
+from kora.api.evaluations import EvaluationRoutes
 from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_limits import READ
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.graph_protection import (
+    ProtectGraph,
+    ProtectionSettings,
+    configure_protection,
+)
 from kora.api.graph_services import GraphServices, deployment_selection
 from kora.api.inbox import InboxRoutes
 from kora.api.installed_scheduler import installed_root_admission
@@ -73,6 +82,7 @@ from kora.standalone.personal_exchange import (
     PersonalClaims,
     PersonalClient,
 )
+from kora.standalone.recorded_topics import RecordedTopics
 from kora.standalone.team_supervisor import qualify_offline_codex, qualify_offline_pi
 from kora.standalone.team_worker import TeamSupervisor, TeamWorker
 from kora.standalone.webhook_keys import webhook_keys
@@ -120,6 +130,7 @@ class TeamService:
         )
         self.execution: TeamExecution | None = None
         self.scheduler: Scheduler | None = None
+        self.evaluations: EvaluationRunner | None = None
 
     async def _check_database(self) -> None:
         async with self.database.read_snapshot() as reader:
@@ -134,13 +145,41 @@ class TeamService:
         team: TeamRoutes,
         *,
         webhook_secrets: Path | None = None,
+        protection: ProtectionSettings | None = None,
+        namespace: str = "default",
     ) -> ApiExchange:
         await self._check_database()
         deployment = GraphServices(
             self.database, preparer, self.selection, self.identifiers, self.execution
         )
+        if protection is not None:
+            await configure_protection(
+                deployment, self.clock, namespace, self.namespace_id, protection
+            )
+        self.evaluations = None
         if self.scheduler is not None and self.execution is not None:
-            self.scheduler.triggers = WeeklyRunner(deployment, self.clock).tick
+            weekly = WeeklyRunner(deployment, self.clock)
+            if (
+                isinstance(protection, ProtectGraph)
+                and self.selection.harness == "codex"
+                and self.execution.harness == "codex"
+                and self.execution.recorded_profile is not None
+            ):
+                routes = CandidateRoutes(
+                    deployment, self.clock, protection, team.console
+                )
+                self.evaluations = EvaluationRunner(
+                    Environment(routes, protection, self.execution, namespace),
+                    self.records.evaluation_result,
+                    self.profile.limits,
+                )
+
+            async def tick() -> bool:
+                if await weekly.tick():
+                    return True
+                return self.evaluations is not None and await self.evaluations.tick()
+
+            self.scheduler.triggers = tick
         return create_application(
             team.authenticator,
             self.diagnostics,
@@ -161,6 +200,10 @@ class TeamService:
             artifact_detail=ArtifactDetailRoute(self.database),
             artifact_lineage=ArtifactLineageRoute(self.database, self.clock),
             team=team,
+            protection=protection,
+            evaluations=EvaluationRoutes(self.evaluations)
+            if self.evaluations
+            else None,
             inbox=InboxRoutes(
                 team.console,
                 self.namespace_id,
@@ -219,6 +262,10 @@ class TeamService:
             or not complete_identity(registration.process)
             or registration.execution_domain_id != installation.execution_domain_id
             or installation.harness.implementation_version != channel.version
+            or (
+                type(supervisor) is RecordedTopics
+                and (self.harness != "codex" or self.selection.harness != "codex")
+            )
             or principal.kind != "service"
             or principal.owner != registration.name
             or principal.namespaces != (grant,)
@@ -233,6 +280,7 @@ class TeamService:
         def confirmed() -> bool:
             return (
                 self.execution is execution
+                and (not recorded or matches(supervisor))
                 and not stop.is_set()
                 and not task.done()
                 and not task.cancelling()
@@ -276,6 +324,21 @@ class TeamService:
                 return False
             return True
 
+        async def permits_recorded(connection: AsyncConnection, run_id: str) -> bool:
+            return self.evaluations is not None and await self.evaluations.permits(
+                connection, run_id
+            )
+
+        pinned = supervisor.profile if type(supervisor) is RecordedTopics else ""
+
+        def matches(instance: object) -> bool:
+            return (
+                instance is supervisor
+                and type(instance) is RecordedTopics
+                and instance.profile == pinned
+            )
+
+        recorded = type(supervisor) is RecordedTopics
         execution = TeamExecution(
             self.harness,
             registration.runtime,
@@ -285,6 +348,9 @@ class TeamService:
             confirmed,
             self.namespace_id,
             current,
+            recorded_supervisor=matches if recorded else None,
+            recorded_profile=pinned if recorded else None,
+            recorded_claim=permits_recorded if recorded else None,
         )
         database, clock, ids = self.database, self.clock, self.identifiers
         diagnostics = self.diagnostics
@@ -397,5 +463,6 @@ class TeamService:
                 finally:
                     self.scheduler = None
                     self.execution = None
+                    self.evaluations = None
                     stop.set()
                     scheduler.stop()

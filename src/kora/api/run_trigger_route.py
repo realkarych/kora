@@ -110,7 +110,7 @@ def public_outcome(outcome: StartOutcome) -> AcceptedRun | SkippedRun:
     return SkippedRun(outcome="skipped", reason="overlap", run_id=None)
 
 
-async def _prepare_facts(
+async def prepare_facts(
     selected: SelectedStartVersion,
     request: PreparedManualStartRequest,
     selection: DeploymentSelection,
@@ -144,7 +144,7 @@ def manual_start_preparation(
 
             operation = reservation.run(
                 partial(
-                    _prepare_facts,
+                    prepare_facts,
                     selected,
                     request,
                     services.selection,

@@ -174,8 +174,36 @@ async def _publish(
             await guard_default(connection, graph_id, reuse=equal.version_id)
             return PublishedGraphVersion(equal.version_id, equal.number, digests, True)
         await clear_graph_default(connection, graph_id)
+    return await store_graph_version(
+        connection,
+        dialect,
+        deployment,
+        target,
+        graph_id,
+        identifiers.new(),
+        at,
+        trial=False,
+        metadata=metadata,
+    )
+
+
+async def store_graph_version(
+    connection: AsyncConnection,
+    dialect: Dialect,
+    deployment: PreparedDeployment,
+    target: GraphDeploymentTarget,
+    graph_id: str,
+    version_id: str,
+    at: datetime,
+    *,
+    trial: bool,
+    metadata: PreparedGraphPublicationMetadata | None = None,
+) -> PublishedGraphVersion:
+    metadata = metadata or prepare_graph_publication_metadata(
+        dialect, target.principal, (), max_metadata_bytes=METADATA_BYTES
+    )
+    digests = deployment.inputs.logical.digests
     number = await latest_version_number(connection, graph_id) + 1
-    version_id = identifiers.new()
     attachment = attach_graph_deployment_references(
         deployment.inputs,
         GraphResourceScope(target.namespace_id, graph_id, version_id),
@@ -191,6 +219,8 @@ async def _publish(
         | binds.parameters()
         | metadata.parameters()
     )
+    if trial:
+        values["status"] = "trial"
     locator: object = await connection.scalar(
         graph_publication_insert_statement(dialect), values
     )

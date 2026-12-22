@@ -480,6 +480,7 @@ class WorkerClaimPoll:
                     target.run.graph_id,
                     target.run.id,
                     team=self.team is not None,
+                    recorded=self.team.recorded_claim if self.team else None,
                     lock=False,
                 )
             ):
