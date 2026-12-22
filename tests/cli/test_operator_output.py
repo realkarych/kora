@@ -145,6 +145,16 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
         (SET_DEFAULT, ApiErrorCode.NOT_FOUND, b"HTTP/1.1 404 Not Found", b""),
         (["result", RUN], ApiErrorCode.CONFLICT, b"HTTP/1.1 409 Conflict", b""),
     ]
+    for command in (
+        ["session", "--cursor", "private/value"],
+        ["events", RUN, "--limit", "0"],
+        ["artifacts", RUN, "--cursor", "private/value"],
+        ["actions", RUN, "--limit", "0"],
+        ["lineage", "art_" + "1" * 26, "--direction", "upstream", "--limit", "0"],
+        ["launchable-graphs", "--cursor", "private/value"],
+    ):
+        cases.append((command, ApiErrorCode.VALIDATION, b"HTTP/1.1 422 Invalid", b""))
+
     for command, code, status, hint in cases:
         error = definitive_error(code, request_id="req_saved")
         body = error.model_dump_json(indent=2).encode()
@@ -633,9 +643,7 @@ def test_invalid_list_options_are_reported_before_client_setup(
         (["runs", "--limit", "101"], "limit"),
         (["runs", "--limit", "private-value"], "limit"),
         (["runs", "--cursor", "private/value"], "cursor"),
-        (["session", "--cursor", "private/value"], "cursor"),
-        (["events", RUN, "--limit", "0"], "limit"),
-        (["artifacts", RUN, "--cursor", "private/value"], "cursor"),
+        (["bound-inbox", "--cursor", "private"], "cursor"),
         (
             ["launchable-graphs", "report", "--graph-version", "private"],
             "graph_version",

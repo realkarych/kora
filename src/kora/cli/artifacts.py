@@ -1,7 +1,7 @@
 from collections.abc import Mapping
 
 from kora.cli.app import CLI_COMPONENT
-from kora.cli.filters import check_page
+from kora.cli.filters import check_namespace
 from kora.cli.graphs import report
 from kora.cli.output import human_json, safe_text
 from kora.client.settings import (
@@ -130,7 +130,7 @@ def artifacts_command(
 ) -> None:
     """Run `kora artifacts` against the configured HTTP API."""
 
-    check_page(namespace, limit, cursor, as_json)
+    check_namespace(namespace, as_json)
 
     async def call() -> ListedArtifacts:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
@@ -190,7 +190,7 @@ def lineage_command(
 ) -> None:
     """Run `kora lineage` against the configured HTTP API."""
 
-    check_page(namespace, limit, cursor, as_json)
+    check_namespace(namespace, as_json)
 
     async def call() -> ListedArtifactLineage:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)

@@ -64,7 +64,7 @@ def inbox_command(
             )
             raise typer.Exit(EXIT_USAGE) from None
 
-    check_page(namespace, None, cursor, as_json, cursor_type=TypeAdapter(Key))
+    check_page(namespace, cursor, as_json, cursor_type=TypeAdapter(Key))
 
     async def call() -> InboxResult:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
@@ -129,7 +129,7 @@ def bound_inbox_command(
             )
             raise typer.Exit(EXIT_USAGE) from None
 
-    check_page(namespace, None, cursor, as_json, cursor_type=TypeAdapter(Key))
+    check_page(namespace, cursor, as_json, cursor_type=TypeAdapter(Key))
 
     async def call() -> (
         BoundInboxPageResult | BoundInboxReviewResult | BoundInboxReceiptResult

@@ -72,9 +72,7 @@ def cancel_command(
         )
         raise typer.Exit(EXIT_USAGE)
 
-    check_page(
-        namespace, None, cursor, as_json, cursor_type=TypeAdapter(CancellationCursor)
-    )
+    check_page(namespace, cursor, as_json, cursor_type=TypeAdapter(CancellationCursor))
 
     async def call() -> CancelledRun | RunCancellationPreview:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)

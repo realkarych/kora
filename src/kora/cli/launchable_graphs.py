@@ -6,7 +6,7 @@ import typer
 from pydantic import ValidationError
 
 from kora.cli.app import CLI_COMPONENT
-from kora.cli.filters import check_page, invalid_version, reject_filter
+from kora.cli.filters import check_namespace, invalid_version, reject_filter
 from kora.cli.graphs import EXIT_USAGE, report
 from kora.client.documents import NAMESPACE
 from kora.client.settings import (
@@ -46,7 +46,7 @@ def launchable_command(
         typer.echo("kora: page selectors apply only to the graph list", err=True)
         raise typer.Exit(EXIT_USAGE)
 
-    check_page(namespace, limit, cursor, as_json)
+    check_namespace(namespace, as_json)
     if graph is not None and not NAMESPACE.fullmatch(graph):
         reject_filter("graph", as_json)
     if graph_version is not None:

@@ -236,6 +236,8 @@ When a graph rejects parameters, a caller with namespace read access receives HT
 
 Run and event pages report `invalid_cursor` for an invalid or mismatched cursor, `invalid_limit` for a page size outside 1–100 and `unsupported_option` for a follow request. Weekly schedules report `invalid_timezone` for an unknown IANA time zone. These 422 responses identify the option by name and omit the supplied value.
 
+The CLI exits with status 2 for malformed `kora runs` filters and for malformed cursors on `cancel --preview`, `inbox` and `bound-inbox`. It checks these before connecting. For `launchable-graphs`, `session`, `events`, `actions`, `artifacts` and `lineage`, the API validates pagination. When the API rejects a page request with HTTP 422, the CLI exits with status 1 and preserves the `API003` response with `--json`.
+
 Apply namespace checks to every read, including later pages. Bind cursors to their request scope and stable position. Limit requested rows, bytes, work and in-flight reads. Reject an invalid position explicitly. A list or event envelope does not authorize fetching the transcript, credentials or raw artifact body.
 
 Read history with `kora events run_ID` or operating MCP `kora_runs` with `mode="events"`, `namespace` and `run_id`. If you have only the run ID, call `kora_session` with `{}` to find accessible namespaces. Select the run’s namespace and follow `next_cursor` with `cursor` for older events. Graph, target, time and status filters apply only to `mode="list"`.

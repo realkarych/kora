@@ -1,7 +1,7 @@
 from collections.abc import Mapping
 
 from kora.cli.app import CLI_COMPONENT
-from kora.cli.filters import check_page
+from kora.cli.filters import check_namespace
 from kora.cli.graphs import report
 from kora.cli.output import human_json, invalid_argument, safe_text
 from kora.client.settings import (
@@ -63,8 +63,6 @@ def session_command(
     cursor: str | None,
     as_json: bool,
 ) -> None:
-    check_page(None, None, cursor, as_json)
-
     async def call() -> CurrentSession:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         async with settings.client(diagnostics) as client:
@@ -216,7 +214,7 @@ def events_command(
             },
         )
 
-    check_page(namespace, limit, cursor, as_json)
+    check_namespace(namespace, as_json)
 
     async def call() -> ListedRunEvents:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
