@@ -35,6 +35,7 @@ from kora.ir.structured_json import encode_snapshot
 from kora.models.errors import ApiErrorEnvelope
 from kora.models.first_agent import prepare_team_request
 from kora.models.graphs import OpaqueObject
+from kora.models.run_events import RunEventPage
 from kora.models.run_result import RunResult
 from kora.models.team_http_worker import (
     MAX_COMPLETE_REQUEST_BYTES,
@@ -1088,12 +1089,23 @@ async def test_late_completion_recognizes_only_the_exact_cancelled_grant(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "change", ["failed", "turns", "harness", "incomplete", "denied"]
+    "change",
+    [
+        "failed",
+        "turns",
+        "harness",
+        "incomplete",
+        "denied",
+        "version",
+        "unknown_version",
+    ],
 )
 async def test_http_success_requires_a_completed_tool_free_turn(
     case: TeamCase, change: str
 ) -> None:
     async with _open_harness(case) as harness:
+        viewer = await case.login(harness.browser, "colleague")
+        path = f"/api/v1/namespaces/default/runs/{harness.run_id}"
         attempt_id = harness.claim.attempt_id
         async with TeamHttpWorkerClient(harness.origin, BEARER) as worker_client:
             await worker_client.seal(attempt_id, harness.seal_request())
@@ -1105,6 +1117,10 @@ async def test_http_success_requires_a_completed_tool_free_turn(
                 child(session, "metadata")["turns"] = 2
             elif change == "harness":
                 child(session, "metadata")["harness"] = "claude_code"
+            elif change in ("version", "unknown_version"):
+                child(session, "metadata")["installed_version"] = (
+                    "0.1.0" if change == "version" else None
+                )
             elif change == "incomplete":
                 child(session, "denials")["complete"] = False
             else:
@@ -1126,6 +1142,8 @@ async def test_http_success_requires_a_completed_tool_free_turn(
             completed = await worker_client.complete(
                 attempt_id, harness.complete_request(result=payload)
             )
+        history = await harness.browser.get(path + "/events", headers=viewer)
+        saved = await harness.browser.get(path + "/result", headers=viewer)
         async with case.service.database.read_transaction() as reader:
             status = await reader.scalar(select(attempt.c.status))
             count = await reader.scalar(
@@ -1137,3 +1155,14 @@ async def test_http_success_requires_a_completed_tool_free_turn(
     assert status == "failed"
     assert count == 0
     assert usage == 1
+    assert saved.status_code == 409
+    assert saved.json()["error"]["details"]["reason"] == "run_failed"
+    assert history.status_code == 200
+    page = RunEventPage.model_validate_json(history.content)
+    failed = [item for item in page.items if item.kind.endswith(".failed")]
+    assert [item.kind for item in failed] == [
+        "run.failed",
+        "node.failed",
+        "attempt.failed",
+    ]
+    assert all(item.reason == ErrorClass.ARTIFACT_INVALID for item in failed)
