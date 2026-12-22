@@ -1,5 +1,6 @@
 import asyncio
 import os
+import shutil
 import subprocess
 import sys
 from dataclasses import replace
@@ -196,22 +197,26 @@ async def check_isolation(root: Path, capture: Capture, review: bool) -> None:
     assert not spec.cwd.exists()
 
 
-@pytest.mark.parametrize("name", ["*", "broken\nname", ".git", "commondir"])
 def test_review_reader_refuses_unsafe_paths_and_dangling_links(
-    tmp_path: Path, kora_capture: Capture, name: str
+    tmp_path: Path, kora_capture: Capture
 ) -> None:
     world = make_world(tmp_path, kora_capture)
-    repository = world.remote
-    if name in (".git", "commondir"):
-        (repository / name).symlink_to(world.root / "missing")
-    else:
-        repository = repository.rename(world.root / name)
-    paths = {REPO: str(repository)}
+    repositories = {
+        name: shutil.copytree(world.remote, world.root / name)
+        for name in ("*", "broken\nname")
+    }
+    for entry in (".git", "commondir"):
+        repository = shutil.copytree(world.remote, world.root / f"dangling-{entry}")
+        (repository / entry).symlink_to(world.root / "missing")
+        repositories[entry] = repository
+    failures: dict[str, str] = {}
 
-    with pytest.raises(KoraProtocolError) as refused:
-        GitHeadReader.for_repositories(paths, os.get_exec_path())
+    for name, repository in repositories.items():
+        with pytest.raises(KoraProtocolError) as refused:
+            GitHeadReader.for_repositories({REPO: str(repository)}, os.get_exec_path())
+        failures[name] = refused.value.code
 
-    assert refused.value.code == "vcs_config_invalid"
+    assert failures == dict.fromkeys(repositories, "vcs_config_invalid")
 
 
 if __name__ == "__main__":

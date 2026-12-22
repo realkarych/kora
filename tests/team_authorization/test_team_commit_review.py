@@ -2,6 +2,7 @@ import json
 from dataclasses import replace
 
 import pytest
+from httpx import Response
 from sqlalchemy import insert, select, update
 
 from kora.db.tables import approval_request, event, node_instance, team_membership, wait
@@ -61,11 +62,7 @@ __all__ = [
 ]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("enabled", [False, True], ids=["default", "reviews"])
-async def test_stock_team_openapi_and_client_parity(
-    review_installation: ReviewInstallation, enabled: bool
-) -> None:
+def assert_stock_team_parity(response: Response, *, enabled: bool) -> None:
     expected = CLASSIFIED_TEAM_OPERATIONS | TEAM_ADMIN_OPERATIONS
     if enabled:
         expected |= {
@@ -73,14 +70,8 @@ async def test_stock_team_openapi_and_client_parity(
             ("GET", "/api/v1/namespaces/{}/inbox/bound/{}"),
             ("POST", "/api/v1/namespaces/{}/inbox/bound/{}/respond"),
         }
-    async with review_installation.browser(enabled=enabled) as browser:
-        token = await issue_cli(browser)
-        headers = {"authorization": "Bearer " + token.token}
-
-        response = await browser.get(SCHEMA, headers=headers)
-        paths = child(response.json(), "paths")
-
     assert response.status_code == 200
+    paths = child(response.json(), "paths")
     assert schema_operations(paths) == expected
     assert uncovered_operations(paths, SOURCE_ROOT) == EXPECTED_STATIC_PARITY_GAPS
 
@@ -94,11 +85,17 @@ async def test_stock_review_approval_and_restart(
     opened = await installation.open_wait()
     path = f"{BOUND}/{opened.approval_id}"
     async with installation.browser(enabled=False) as browser:
+        default_token = await issue_cli(browser)
+        default_schema = await browser.get(
+            SCHEMA, headers={"authorization": "Bearer " + default_token.token}
+        )
         disabled = await browser.get("/console/session")
         hidden = await browser.get(path, headers=SAME_ORIGIN)
         unbound = await browser.get(BOUND.removesuffix("/bound"), headers=SAME_ORIGIN)
     async with installation.browser() as browser:
         token = await issue_cli(browser)
+        headers = {"authorization": "Bearer " + token.token}
+        review_schema = await browser.get(SCHEMA, headers=headers)
         page = await browser.get("/console/session")
         listing = await browser.get(BOUND, headers=SAME_ORIGIN)
         detail = await browser.get(path, headers=SAME_ORIGIN)
@@ -113,13 +110,14 @@ async def test_stock_review_approval_and_restart(
             path + "/respond", headers=mutation(browser), json=body
         )
     async with installation.browser() as browser:
-        headers = {"authorization": "Bearer " + token.token}
         public = f"{PUBLIC}/{opened.approval_id}"
         repeated = await browser.post(public + "/respond", headers=headers, json=body)
         saved = await browser.get(public, headers=headers)
     async with case.database.read_transaction() as reader:
         row = (await reader.execute(select(approval_request))).one()
 
+    assert_stock_team_parity(default_schema, enabled=False)
+    assert_stock_team_parity(review_schema, enabled=True)
     assert MARKER not in disabled.text
     assert hidden.status_code == 404
     assert unbound.json()["items"] == []
