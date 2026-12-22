@@ -3,7 +3,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Literal, Protocol
 
-import typer
 from pydantic import Field, StrictBool, StrictInt, StrictStr
 
 from kora.cli.app import CLI_COMPONENT
@@ -156,30 +155,3 @@ class ListingError(Exception):
 
 class PluginDiscovery(Protocol):
     async def discover(self) -> PluginListing: ...
-
-
-def build_plugins_app(invocation: PluginDiscovery) -> typer.Typer:
-    import asyncio
-
-    app = typer.Typer(
-        help="Inspect installed providers.",
-        add_completion=False,
-        pretty_exceptions_enable=False,
-        rich_markup_mode=None,
-    )
-
-    @app.command("list", help="List installed provider metadata without construction.")
-    def list_plugins(
-        as_json: Annotated[bool, typer.Option("--json")] = False,
-        schema: Annotated[bool, typer.Option("--schema")] = False,
-    ) -> None:
-        try:
-            result = asyncio.run(invocation.discover())
-        except ListingError as error:
-            typer.echo(f"kora: provider discovery failed: {error.reason}", err=True)
-            raise typer.Exit(1) from None
-        typer.echo(result.render(as_json=as_json, schema=schema))
-        if result.failures:
-            raise typer.Exit(1)
-
-    return app

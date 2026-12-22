@@ -116,7 +116,12 @@ def format_lineage_page(page: LineagePage) -> str:
     ]
     if page.next_cursor is not None:
         lines.append(f"Next cursor {page.next_cursor}")
-    return "\n".join(lines) if lines else "No lineage edges."
+    if not lines:
+        return (
+            "No lineage edges. For a failed run, check kora inputs <run_id> "
+            "and kora artifacts <run_id> for missing IDs and saved summaries."
+        )
+    return "\n".join(lines)
 
 
 def artifacts_command(

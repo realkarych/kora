@@ -257,8 +257,9 @@ class OperatingTools:
                         "To confirm, pass preview=false and the exact revision. "
                         "Running attempts may still require verified cleanup. "
                         "API006 means the preview is stale or the run is ineligible. "
-                        "If cancellable=false, the run has finished or cannot be "
-                        "cancelled right now. Preview again before retrying."
+                        "Preview again for a stale revision. If cancellable=false, "
+                        "do not apply. A succeeded, failed or cancelled run has "
+                        "finished and can no longer be cancelled."
                     ),
                     input_schema=CancelArguments.model_json_schema(),
                 ),
@@ -684,8 +685,10 @@ class OperatingTools:
                 if not LIST_FILTERS.isdisjoint(arguments):
                     return usage_error(
                         "kora_runs in events mode does not accept list filters "
-                        "(graph, target, status, since, until); pass only namespace, "
-                        "run_id, and optional limit or cursor."
+                        '(graph, target, status, since, until). Pass mode="events", '
+                        "namespace, run_id and optional limit or cursor. Try\n"
+                        '{"mode": "events", "namespace": "default", '
+                        '"run_id": "run_01J00000000000000000000000"}'
                     )
                 try:
                     events = EventArguments.model_validate(arguments)
@@ -799,4 +802,17 @@ class OperatingTools:
             self.finished(tool, "client_error", error.code)
             return tool_result(cast("JsonObject", error.envelope()), is_error=True)
         self.finished(tool, "ok", "none")
-        return tool_result(result.document)
+        response = tool_result(result.document)
+        if isinstance(
+            result, RunCancellationPreview
+        ) and result.response.run_status in (
+            "succeeded",
+            "failed",
+            "cancelled",
+        ):
+            response.content.append(
+                types.TextContent(
+                    text="This run has finished and can no longer be cancelled."
+                )
+            )
+        return response

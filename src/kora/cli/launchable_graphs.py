@@ -109,7 +109,10 @@ def launchable_command(
                 f"Input schema\n{json.dumps(details.params_schema, indent=2)}\n"
                 f"kora trigger {details.graph} --namespace {ns} "
                 f"--graph-version {details.graph_version_id}{params}\n"
-                f"{guidance}"
+                f"{guidance}\n"
+                r"In single-quoted JSON, write apostrophes as \u0027. "
+                "For complex text, put the JSON value in a small file and use "
+                '--param "KEY=$(cat value.json)"'
             )
         lines = [
             f"{item.graph} v{item.number} {item.graph_version_id}"

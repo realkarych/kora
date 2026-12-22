@@ -6,6 +6,7 @@ from pydantic import TypeAdapter, ValidationError
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.filters import check_page, check_path_id
 from kora.cli.graphs import EXIT_USAGE, report
+from kora.cli.output import safe_text
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
     read_client_settings,
@@ -15,7 +16,8 @@ from kora.client.transport import CancelledRun, RunCancellationPreview
 from kora.models.run_cancellation import CancellationCursor, CancelRunRequest
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 
-PREVIEW_HINT = "Preview the run again with kora cancel --preview."
+FINISHED_HINT = "This run has finished and can no longer be cancelled."
+TERMINAL_STATUSES = frozenset({"succeeded", "failed", "cancelled"})
 FINISHED = CATALOG.register(
     EventSpec(
         "cli.cancel.finished",
@@ -46,9 +48,12 @@ def _summary(result: CancelledRun | RunCancellationPreview) -> str:
         *page.attempt_ids,
     ]
     if page.next_cursor:
-        lines.append(f"Next page --preview --cursor {page.next_cursor}")
-    if not page.cancellable:
-        lines.append(PREVIEW_HINT)
+        lines.append(
+            f"Next page with kora cancel {safe_text(page.run_id)} "
+            f"--preview --cursor {page.next_cursor}"
+        )
+    if page.run_status in TERMINAL_STATUSES:
+        lines.append(FINISHED_HINT)
     return "\n".join(lines)
 
 
@@ -74,6 +79,11 @@ def cancel_command(
         raise typer.Exit(EXIT_USAGE)
 
     check_page(namespace, cursor, as_json, cursor_type=TypeAdapter(CancellationCursor))
+    preview_command = f"kora cancel {safe_text(run_id)} --preview"
+    hints = {
+        "API006": "The preview is stale or the run is not cancellable. "
+        f"Preview the run again with {preview_command}."
+    }
 
     async def call() -> CancelledRun | RunCancellationPreview:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
@@ -84,6 +94,8 @@ def cancel_command(
                 page = await client.preview_run_cancellation(ns, run_id, cursor=cursor)
                 if preview:
                     return page
+                if page.response.run_status in TERMINAL_STATUSES:
+                    hints["API006"] = FINISHED_HINT
                 expected = page.response.revision
             try:
                 request = CancelRunRequest(revision=expected, reason=reason)
@@ -101,9 +113,6 @@ def cancel_command(
         as_json,
         _summary,
         lambda result: result.document,
-        api_hints={
-            "API006": "The preview is stale or the run is not cancellable. "
-            + PREVIEW_HINT
-        },
-        unknown_hint="Check the run with --preview before retrying.",
+        api_hints=hints,
+        unknown_hint=f"Check the run with {preview_command} before retrying.",
     )

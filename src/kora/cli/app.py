@@ -2,7 +2,6 @@ import fcntl
 import io
 import os
 import stat
-from importlib.metadata import PackageNotFoundError, version
 from typing import TextIO
 
 import typer
@@ -83,6 +82,8 @@ def credential_output_available(output: TextIO | None) -> bool:
 
 
 def kora_version() -> str:
+    from importlib.metadata import PackageNotFoundError, version
+
     try:
         return version(PROGRAM_NAME)
     except PackageNotFoundError:

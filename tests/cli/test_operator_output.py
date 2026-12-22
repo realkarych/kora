@@ -1,9 +1,14 @@
 import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from kora.__main__ import main
 from kora.api.errors import definitive_error
+from kora.cli.parameters import trigger_parameters
 from kora.models.errors import ApiErrorCode
 from tests.cli.process import kora
 from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
@@ -133,7 +138,7 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
             ApiErrorCode.APPROVAL_STALE,
             b"HTTP/1.1 409 Conflict",
             b"The preview is stale or the run is not cancellable. "
-            b"Preview the run again with kora cancel --preview.\n",
+            + f"Preview the run again with kora cancel {RUN} --preview.\n".encode(),
         ),
         (
             ["inbox"],
@@ -272,6 +277,8 @@ async def test_human_parameter_error_escapes_untrusted_text() -> None:
     assert b"rule: type" in human.stderr
     assert rb"expected: array\u001b[31m\u202e" in human.stderr
     assert b"payload marker" not in human.stderr
+    assert b"all required inputs with kora launchable-graphs report" in human.stderr
+    assert b"same --idempotency-key" in human.stderr
 
 
 @pytest.mark.asyncio
@@ -348,6 +355,31 @@ async def test_launch_suggestion_includes_required_inputs_and_version(
         "--param 'items=<JSON>' --param 'request=<JSON>'"
     ) in human.stdout.decode()
     assert b"Replace <JSON> inside the quotes" in human.stdout
+    assert rb"write apostrophes as \u0027" in human.stdout
+    assert b'--param "KEY=$(cat value.json)"' in human.stdout
+
+
+def test_zsh_preserves_apostrophes_in_trigger_parameters(tmp_path: Path) -> None:
+    shell = "/bin/zsh" if sys.platform == "darwin" else shutil.which("zsh") or "/bin/sh"
+    messages = ["J'ai", "'VIP'"]
+    (tmp_path / "value.json").write_text(json.dumps(messages), encoding="utf-8")
+    script = (
+        r"""printf '%s\n' --param 'inline=["J\u0027ai","\u0027VIP\u0027"]' """
+        '--param "file=$(cat value.json)"'
+    )
+
+    process = subprocess.run(
+        [shell, "-f", "-c", script],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
+    flags = process.stdout.decode().splitlines()
+    params = trigger_parameters(tuple(flags[1::2]))
+
+    assert flags[::2] == ["--param", "--param"]
+    assert params == {"inline": messages, "file": messages}
 
 
 @pytest.mark.asyncio
@@ -392,13 +424,23 @@ async def test_lineage_usage_names_direction_inline() -> None:
 async def test_unsettled_cost_distinguishes_unstarted_attempts_from_subtotals() -> None:
     document = cost_document(run_payload(), "created", unsettled=True)
     body = json.dumps(document, default=str).encode()
+    empty = json.dumps({**document, "nodes": []}, default=str).encode()
     cost = run_payload(models=[model_payload()], observed_at=NOW)
     running = cost_document(cost, "running", unsettled=True)
     running_body = json.dumps(running, default=str).encode()
+    cancelled = cost_document(run_payload(), "cancelled", unsettled=False)
+    cancelled["token_totals"] = document["token_totals"]
+    settled = json.dumps(cancelled, default=str).encode()
 
+    pending, ledger = await cli_outputs(["cost", RUN], empty)
     human, machine = await cli_outputs(["cost", RUN], body)
     subtotal, raw = await cli_outputs(["cost", RUN], running_body)
+    final, saved = await cli_outputs(["cost", RUN], settled)
 
+    assert pending.code == ledger.code == 0
+    assert pending.stdout.startswith(b"No attempts recorded.")
+    assert pending.stdout.index(b"interim") < pending.stdout.index(b"estimated USD 0")
+    assert json.loads(ledger.stdout) == json.loads(empty)
     assert human.code == machine.code == 0
     assert json.loads(machine.stdout) == json.loads(body)
     assert b"No attempts have started yet" in human.stdout
@@ -409,6 +451,10 @@ async def test_unsettled_cost_distinguishes_unstarted_attempts_from_subtotals() 
     assert subtotal.code == raw.code == 0
     assert json.loads(raw.stdout) == json.loads(running_body)
     assert subtotal.stdout.count(b"(in progress; unsettled)") == 3
+    assert final.code == saved.code == 0
+    assert json.loads(saved.stdout) == json.loads(settled)
+    assert b"estimated USD 0, complete coverage" in final.stdout
+    assert b"interim" not in final.stdout
 
 
 @pytest.mark.asyncio
@@ -457,6 +503,32 @@ def cost_document(
         "token_totals": totals,
         "nodes": [{"node_path": "classify", "cost": cost, "attempts": [attempt]}],
     }
+
+
+@pytest.mark.asyncio
+async def test_terminal_cancellation_preview_does_not_suggest_retrying() -> None:
+    page: dict[str, object] = {
+        "run_id": RUN,
+        "run_status": "succeeded",
+        "cancellable": False,
+        "revision": "a" * 64,
+        "affected_nodes": 0,
+        "affected_attempts": 0,
+        "outstanding_attempts": 0,
+        "offset": 0,
+        "node_ids": [],
+        "attempt_ids": [],
+        "next_cursor": None,
+    }
+
+    human, machine = await cli_outputs(
+        ["cancel", RUN, "--preview"], json.dumps(page).encode()
+    )
+
+    assert human.code == machine.code == 0
+    assert b"has finished and can no longer be cancelled" in human.stdout
+    assert b"preview" not in human.stdout.lower()
+    assert json.loads(machine.stdout) == page
 
 
 @pytest.mark.asyncio
@@ -538,10 +610,17 @@ async def test_lineage_escapes_controls_in_every_edge_label() -> None:
         "observed_at": at,
     }
 
-    human, machine = await cli_outputs(
-        ["lineage", anchor, "--direction", "upstream"], json.dumps(page).encode()
-    )
+    command = ["lineage", anchor, "--direction", "upstream"]
+    empty = {**page, "items": []}
 
+    human, machine = await cli_outputs(command, json.dumps(page).encode())
+    hint, raw = await cli_outputs(command, json.dumps(empty).encode())
+
+    assert hint.code == raw.code == 0
+    assert b"No lineage edges." in hint.stdout
+    assert b"kora inputs <run_id>" in hint.stdout
+    assert b"kora artifacts <run_id>" in hint.stdout
+    assert json.loads(raw.stdout) == empty
     assert human.code == machine.code == 0
     assert human.stderr == machine.stderr == b""
     assert json.loads(machine.stdout) == page

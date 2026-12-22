@@ -125,15 +125,20 @@ def report(
         raise typer.Exit(EXIT_CONFIGURATION) from None
     except GraphDocumentError as error:
         problem = error.problem.value
+        position = ""
+        if error.position is not None:
+            line, column = error.position
+            position = f" (line {line}, column {column})"
+        guidance = ""
         if not as_json:
             if error.missing:
                 problem = "file not found"
             elif error.problem is DocumentProblem.NOT_JSON:
-                problem = (
-                    "input is empty or not valid JSON. "
-                    "Check kora compile output and stderr."
-                )
-        _stderr(f"{DOCUMENT_PREFIX}: {problem}")
+                problem = "input is empty or not valid JSON"
+                guidance = ". Check kora compile output and stderr."
+            elif error.problem is DocumentProblem.NOT_YAML:
+                problem = "input is not valid YAML"
+        _stderr(f"{DOCUMENT_PREFIX}: {problem}{position}{guidance}")
         raise typer.Exit(EXIT_USAGE) from None
     except ApiError as error:
         logger.emit(finished, outcome="api_error", code=error.code)
@@ -238,7 +243,10 @@ def _trigger_summary(triggered: TriggeredRun) -> str:
     return (
         f"{action} run {response.run_id} "
         f"(graph version {response.graph_version_id}{existing})\n"
-        f"Next: kora events {response.run_id}  |  kora result {response.run_id}"
+        "Check progress\n"
+        f"  kora events {response.run_id}\n"
+        "Read the result after the run succeeds\n"
+        f"  kora result {response.run_id}"
     )
 
 
@@ -284,6 +292,13 @@ def trigger_command(
         as_json,
         _trigger_summary,
         lambda triggered: triggered.document,
+        api_hints={
+            "API003": (
+                "Check all required inputs with "
+                f"kora launchable-graphs {safe_text(options.graph)}. "
+                "Retry with the same --idempotency-key if supplied."
+            )
+        },
         unknown_hint="Kora may already have accepted this start. "
         + (
             "If you retry, use the same key and arguments."

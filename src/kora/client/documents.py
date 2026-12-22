@@ -9,7 +9,6 @@ from typing import cast
 
 from pydantic import ValidationError
 
-from kora.client.yaml_document import read_yaml_document
 from kora.ir.vcs_ref_json import finite_float, refuse_constant, unique_object
 from kora.models.graphs import DeployRequest
 
@@ -26,10 +25,17 @@ class DocumentProblem(StrEnum):
 
 
 class GraphDocumentError(ValueError):
-    def __init__(self, problem: DocumentProblem, *, missing: bool = False) -> None:
+    def __init__(
+        self,
+        problem: DocumentProblem,
+        *,
+        missing: bool = False,
+        position: tuple[int, int] | None = None,
+    ) -> None:
         super().__init__(problem.value)
         self.problem = problem
         self.missing = missing
+        self.position = position
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,8 +62,7 @@ def _regular_file_bytes(path: Path) -> bytes:
         os.close(descriptor)
 
 
-def _decode(data: bytes, yaml: bool) -> object:
-    text = data.decode("utf-8")
+def _decode(text: str, yaml: bool) -> object:
     try:
         return json.loads(
             text,
@@ -65,10 +70,25 @@ def _decode(data: bytes, yaml: bool) -> object:
             parse_constant=refuse_constant,
             parse_float=finite_float,
         )
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as error:
         if not yaml:
-            raise
-    return read_yaml_document(text)
+            raise GraphDocumentError(
+                DocumentProblem.NOT_JSON, position=(error.lineno, error.colno)
+            ) from None
+    except (ValueError, RecursionError):
+        problem = DocumentProblem.NOT_YAML if yaml else DocumentProblem.NOT_JSON
+        raise GraphDocumentError(problem) from None
+
+    from kora.client.yaml_document import YamlDocumentError, read_yaml_document
+
+    try:
+        return read_yaml_document(text)
+    except YamlDocumentError as error:
+        raise GraphDocumentError(
+            DocumentProblem.NOT_YAML, position=error.position
+        ) from None
+    except (ValueError, RecursionError):
+        raise GraphDocumentError(DocumentProblem.NOT_YAML) from None
 
 
 def _parsed(path: Path, yaml: bool) -> object:
@@ -81,10 +101,11 @@ def _parsed(path: Path, yaml: bool) -> object:
     if len(data) > MAX_DOCUMENT_BYTES:
         raise GraphDocumentError(DocumentProblem.TOO_LARGE)
     try:
-        return _decode(data, yaml)
-    except (ValueError, RecursionError):
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
         problem = DocumentProblem.NOT_YAML if yaml else DocumentProblem.NOT_JSON
         raise GraphDocumentError(problem) from None
+    return _decode(text, yaml)
 
 
 def _check_request_size(request: DeployRequest) -> None:

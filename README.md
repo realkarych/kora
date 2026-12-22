@@ -44,22 +44,14 @@ This is the *target* team workflow. See [Status](#status) for what runs today.
 For example, if `v1` of a flaky-test graph "fixes" a timing race by adding `time.sleep(2)` or `@pytest.mark.flaky(reruns=3)` to pass repeated runs, you update the team's testing skill, add a diff check rejecting added sleeps and retry markers, save that failing test and base commit SHA as a regression eval, and release `v2`.
 
 ```mermaid
-flowchart LR
-    T["Trigger: webhook, schedule, manual"] --> R["Pinned graph release"]
-    subgraph Candidate["Untrusted candidate (no push/merge creds)"]
-        A["Coding agent"] --> V["Independent deterministic checks"]
-    end
-    R --> A
-    V --> G{"Approval or zero-touch gate"}
-    subgraph Publisher["Privileged publisher"]
-        P["Publish (PR or merge)"]
-    end
-    G --> P
-    A -. "Failure / timeout" .-> F["Bug-fix PR: graph, check, skill, MCP + eval"]
-    V -. "Failed check" .-> F
-    G -. "Rejected / expired" .-> F
-    F --> E["Eval suite & release gate in Git"]
-    E --> R
+flowchart TD
+    T["Webhook, schedule or manual start"] --> R["Pinned graph release"]
+    R --> A["Agent without push credentials"]
+    A --> V["Independent checks"]
+    V --> G{"Ready to publish?"}
+    G -->|Approved or automatic| P["Privileged publisher"]
+    G -->|Failed or rejected| F["Fix graph and add eval"]
+    F --> R
 ```
 
 ### What this solves
@@ -85,7 +77,9 @@ Kora does not replace local coding agents (Claude Code, Codex, Cursor, or [Pi](d
 
 <h2 align="center"><a name="what-a-graph-looks-like"></a>🔀 What a graph looks like</h2>
 
-**Run a graph today** with the [weekly report](examples/weekly-report/graph.py) or [request matching](examples/match-request/graph.py) example.
+**Start with a working single agent** in [feedback/graph.py](examples/feedback/graph.py). Assign the agent call to a variable and pass the whole input object with `inputs={"data": "$params"}` to avoid `DSL003`.
+
+For a checked Python step, follow the [weekly report](examples/weekly-report/graph.py) and its [schema restrictions](design/graph.md#data-flow). In grouping mode, `feedback_report` requires a `groups` array with each `topic` restricted to `billing` or `delivery` by `enum` or `const`. An unrestricted string or another topic triggers `IR028`. For custom labels, use a standalone agent.
 
 *The example below illustrates the planned DSL.* A flaky CI test triggers a coding agent (`claude`, `codex` or `pi`). The graph wires together versioned skills, MCP servers, independent checks and publishing. The fields follow [`ir.schema.json`](knowledge/specs/ir.schema.json) and the [authoring roadmap](design/evals.md).
 
@@ -193,9 +187,40 @@ kora runs --graph support_topics
 
 If you lose the response, check `kora runs` and repeat the same trigger command with `--idempotency-key support-topics-001` and unchanged parameters to recover the original receipt. Use a fresh key for each new run.
 
-Replace `run_ID` with the ID from the trigger receipt. Check `kora events run_ID` until the run finishes. After `run.succeeded`, use `kora result run_ID --json` to check that M1 and M4 are `delivery` and M2 and M3 are `billing`.
+Replace `run_ID` with the receipt’s run ID. This example uses `jq` to poll the latest events up to 60 times. It reads the saved output only after success.
+
+```sh
+(
+  set -eu
+  run=run_ID
+  for attempt in $(seq 1 60); do
+    page=$(kora events "$run" --json)
+    state=$(printf '%s\n' "$page" | jq -r '
+      first(.items[].kind | select(. == "run.succeeded" or
+        . == "run.failed" or . == "run.cancelled")) // "waiting"')
+    case "$state" in
+      run.succeeded)
+        result=$(kora result "$run" --json)
+        printf '%s\n' "$result" | jq '.output'
+        printf '%s\n' "$result" | jq -e '.output == {
+          "M1":"delivery", "M2":"billing", "M3":"billing", "M4":"delivery"}'
+        exit 0 ;;
+      run.failed|run.cancelled) echo "$run $state" >&2; exit 1 ;;
+    esac
+    sleep 2
+  done
+  echo "Stopped waiting for $run. Check kora events $run." >&2
+  exit 1
+)
+```
+
+`run.succeeded` means execution completed. The final `jq -e` check compares the answer with four expected labels outside Kora. A mismatch prints `false` and exits with a nonzero status, even for a successful run.
 
 Even if a run fails or is cancelled, check `kora events run_ID` for the cause and `kora cost run_ID` for recorded usage. Keep a local copy of inputs over 16 KiB if you need to compare individual records later. The [input preview](design/interfaces.md#inspect-run-inputs) omits oversized inputs.
+
+### Open the console from automation
+
+For browser automation, send `POST /api/v1/auth/login-links` to `$KORA_URL` with `Authorization: Bearer $KORA_TOKEN`, `Content-Type: application/json` and the exact body `{"destination":"session"}`. For a specific run, use `{"namespace":"default","run_id":"run_01J00000000000000000000000"}` with your run ID instead. Open the single-use `url` from the 201 response on the same origin. Keep the link and token out of logs.
 
 ### Receive a signed webhook locally
 
@@ -216,11 +241,49 @@ After publishing `support_topics`, stop the HTTP service. Use a trusted certific
 )
 ```
 
-In the second terminal keep `KORA_TOKEN` and `KORA_NAMESPACE`. Set `KORA_URL=https://127.0.0.1:8000` and export it. For a private CA, also export `KORA_CA_BUNDLE` with the path to the issuing CA file. The browser verifies the certificate independently.
+In the second terminal keep `KORA_TOKEN` and `KORA_NAMESPACE`. For a private CA, first export `KORA_CA_BUNDLE` with the path to the issuing CA file. The browser verifies the certificate independently.
 
-1. Run `kora webhook set support_topics orders`. Use the returned binding ID to create `$base/webhook-keys/WEBHOOK_<binding_id>` with mode `0600`. Provision the [same private key](design/trust.md#webhook-permissions) to the sender.
-2. Send the four message parameters as one [signed JSON delivery](design/interfaces.md#receive-a-local-webhook) to `https://127.0.0.1:8000/api/v1/hooks/default/support_topics/orders`. Check the receipt and inspect the run with `kora events run_ID`.
-3. After the first delivery succeeds, try `kora webhook pause support_topics orders`. Pausing blocks new deliveries and retries. Use `kora webhook resume support_topics orders` to accept them again.
+Create a binding and provision its [signing key](design/trust.md#webhook-permissions) once. This example uses Python 3.9 or newer and refuses to overwrite an existing key.
+
+```sh
+export KORA_URL=https://127.0.0.1:8000
+binding=$(kora webhook set support_topics orders --json | jq -er '.items[0].binding_id') &&
+  key="$base/webhook-keys/WEBHOOK_$binding" &&
+  (umask 077; python3 - "$key" <<'PY'
+import base64, secrets, sys
+
+with open(sys.argv[1], "xb") as file:
+    file.write(b"whsec_" + base64.b64encode(secrets.token_bytes(32)))
+PY
+)
+```
+
+Send a [signed delivery](design/interfaces.md#receive-a-local-webhook) from the same terminal. The sender signs the exact bytes it posts and uses no bearer token.
+
+```sh
+python3 - "$key" <<'PY'
+import base64, hmac, http.client, os, ssl, sys, time
+from pathlib import Path
+
+key = base64.b64decode(Path(sys.argv[1]).read_bytes().removeprefix(b"whsec_"))
+body = b'{"M1":"Missing parcel","M2":"Double charge","M3":"Invoice?","M4":"Late shipment"}'
+delivery = "orders-001"
+stamp = str(int(time.time()))
+signed = f"{delivery}.{stamp}.".encode() + body
+signature = base64.b64encode(hmac.digest(key, signed, "sha256")).decode()
+tls = ssl.create_default_context(cafile=os.getenv("KORA_CA_BUNDLE"))
+client = http.client.HTTPSConnection("127.0.0.1", 8000, context=tls, timeout=10)
+client.request("POST", "/api/v1/hooks/default/support_topics/orders", body, {
+    "Content-Type": "application/json", "webhook-id": delivery,
+    "webhook-timestamp": stamp, "webhook-signature": "v1," + signature,
+})
+response = client.getresponse()
+print(response.status, response.read().decode())
+client.close()
+PY
+```
+
+A new run returns 201. Repeat the sender block with the same delivery ID and body to replay it. The 200 receipt can still say `pending` after completion. Check `kora events run_ID` for the current state and `kora result run_ID` after success. Change the delivery ID for new work. Use `kora webhook pause support_topics orders` to block deliveries and retries, then `kora webhook resume support_topics orders` to accept them again.
 
 ### More examples
 

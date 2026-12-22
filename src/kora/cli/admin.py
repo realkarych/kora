@@ -2,26 +2,26 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
 import typer
-from pydantic import ValidationError
 
 from kora.cli.app import CLI_COMPONENT
-from kora.models.team_admin import (
-    AdminAccountCommand,
-    AdminIdentitiesCommand,
-    AdminMembersCommand,
-    AdminTokensCommand,
-)
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 
 if TYPE_CHECKING:
     from kora.client.transport import AdminResult
+    from kora.models.team_admin import (
+        AdminAccountCommand,
+        AdminIdentitiesCommand,
+        AdminMembersCommand,
+        AdminTokensCommand,
+    )
 
-AdminCommand = (
-    AdminMembersCommand
-    | AdminAccountCommand
-    | AdminIdentitiesCommand
-    | AdminTokensCommand
-)
+    AdminCommand = (
+        AdminMembersCommand
+        | AdminAccountCommand
+        | AdminIdentitiesCommand
+        | AdminTokensCommand
+    )
+
 
 FINISHED: EventSpec = CATALOG.register(
     EventSpec(
@@ -105,12 +105,19 @@ def build_admin_app(
         return read_namespace(environment, option)
 
     def execute(
-        build: Callable[[], AdminCommand],
+        build: Callable[[], "AdminCommand"],
         as_json: bool,
         summary: Callable[["AdminResult"], str],
     ) -> None:
+        from pydantic import ValidationError
+
         from kora.cli.graphs import EXIT_USAGE, report
         from kora.client.settings import CLI_CREDENTIAL_VARIABLE, read_client_settings
+        from kora.models.team_admin import (
+            AdminAccountCommand,
+            AdminIdentitiesCommand,
+            AdminMembersCommand,
+        )
 
         async def call() -> "AdminResult":
             try:
@@ -142,6 +149,8 @@ def build_admin_app(
         namespace: str | None = typer.Option(None, "--namespace"),
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
+        from kora.models.team_admin import AdminMembersCommand
+
         execute(
             lambda: AdminMembersCommand(
                 action="list", namespace=resolve_namespace(namespace)
@@ -162,6 +171,8 @@ def build_admin_app(
         approve: bool = typer.Option(False, "--approve/--no-approve"),
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
+        from kora.models.team_admin import AdminMembersCommand
+
         execute(
             lambda: AdminMembersCommand(
                 action="set",
@@ -184,6 +195,8 @@ def build_admin_app(
         namespace: str | None = typer.Option(None, "--namespace"),
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
+        from kora.models.team_admin import AdminMembersCommand
+
         execute(
             lambda: AdminMembersCommand(
                 action="remove",
@@ -200,6 +213,8 @@ def build_admin_app(
         namespace: str | None = typer.Option(None, "--namespace"),
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
+        from kora.models.team_admin import AdminAccountCommand
+
         execute(
             lambda: AdminAccountCommand(
                 action="show", namespace=resolve_namespace(namespace), graph=graph
@@ -215,6 +230,8 @@ def build_admin_app(
         namespace: str | None = typer.Option(None, "--namespace"),
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
+        from kora.models.team_admin import AdminAccountCommand
+
         execute(
             lambda: AdminAccountCommand(
                 action="set",
@@ -233,6 +250,8 @@ def build_admin_app(
         enabled: bool = typer.Option(True, "--enabled/--disabled"),
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
+        from kora.models.team_admin import AdminIdentitiesCommand
+
         execute(
             lambda: AdminIdentitiesCommand(
                 action="create",
@@ -250,6 +269,8 @@ def build_admin_app(
         enabled: bool = typer.Option(..., "--enabled/--disabled"),
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
+        from kora.models.team_admin import AdminIdentitiesCommand
+
         execute(
             lambda: AdminIdentitiesCommand(
                 action="set", owner_id=owner_id, enabled=enabled
@@ -263,6 +284,8 @@ def build_admin_app(
         token_id: str,
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
+        from kora.models.team_admin import AdminTokensCommand
+
         execute(
             lambda: AdminTokensCommand(action="revoke", token_id=token_id),
             as_json,
