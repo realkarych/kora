@@ -523,7 +523,13 @@ async def test_failed_start_releases_private_state(tmp_path: Path) -> None:
 async def test_personal_start_rejects_swapped_directories_before_bootstrap(
     tmp_path: Path,
 ) -> None:
-    modes = ("swap-root", "swap-data", "swap-before-lock")
+    modes = (
+        "swap-root",
+        "swap-data",
+        "swap-before-lock",
+        "swap-at-lock",
+        "swap-before-sqlite",
+    )
     cases = [(tmp_path / mode, mode) for mode in modes]
 
     results = [await start_personal(home, mode=mode) for home, mode in cases]
@@ -538,6 +544,10 @@ async def test_personal_start_rejects_swapped_directories_before_bootstrap(
         assert b"startup failed" in result.stderr
         assert result.stdout == b""
         assert not list((root / ".kora-data").iterdir())
+        if mode == "swap-at-lock":
+            assert not list(moved.iterdir())
+        if mode == "swap-before-sqlite":
+            assert not (moved / "kora.db").exists()
         for directory in (root, original):
             assert not (directory / "credentials").exists()
             assert not (directory / "runtime.json").exists()

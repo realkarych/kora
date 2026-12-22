@@ -44,7 +44,7 @@ def launch(
     extra: list[str] = []
     if sys.argv[1] == "bootstrap":
         extra = [str(os.getpid()), sys.argv[2]]
-    elif sys.argv[1] in {"swap-root", "swap-data", "swap-before-lock"}:
+    elif sys.argv[1].startswith("swap-"):
         extra = [sys.argv[1]]
     return spawn_service(
         ["-m", "tests.cli.personal_peer", "api", environment[MANAGED], *extra],
@@ -52,6 +52,25 @@ def launch(
         output,
         log,
     )
+
+
+def swap_data(data: Path) -> None:
+    data.rename(data.with_name("original"))
+    data.mkdir(mode=0o700)
+
+
+def swap_at_lock(data: Path) -> None:
+    expected = data.stat()
+
+    def swap(name: str, arguments: tuple[object, ...]) -> None:
+        if (
+            name == "fcntl.flock"
+            and isinstance(arguments[0], int)
+            and os.path.samestat(os.fstat(arguments[0]), expected)
+        ):
+            swap_data(data)
+
+    sys.addaudithook(swap)
 
 
 async def serve(directory: Path, status: ControlStatus) -> None:
@@ -78,9 +97,11 @@ async def serve(directory: Path, status: ControlStatus) -> None:
     assert Path.cwd() == directory
     clock = AuthorityClock()
     interrupt = len(sys.argv) == 5
-    with personal_state_lock(directory, os.environ[MANAGED_BINDING]):
-        settings, exists = prepare_directory(directory)
-        issued = await prepare_database(settings, exists, clock)
+    with personal_state_lock(directory, os.environ[MANAGED_BINDING]) as data:
+        settings, exists = prepare_directory(directory, owner=data)
+        if sys.argv[3:] == ["swap-before-sqlite"]:
+            swap_data(directory / ".kora-data")
+        issued = await prepare_database(settings, exists, clock, owner=data)
         if interrupt:
             parent = int(sys.argv[3])
             assert os.getppid() == parent
@@ -264,12 +285,12 @@ if __name__ == "__main__":
                 root.mkdir(mode=0o700)
                 (moved / data.name).rename(data)
             elif sys.argv[3:] == ["swap-data"]:
-                data.rename(root / "original")
-                data.mkdir(mode=0o700)
+                swap_data(data)
             with managed_service(root, os.environ[MANAGED_BINDING]) as state:
                 if sys.argv[3:] == ["swap-before-lock"]:
-                    data.rename(root / "original")
-                    data.mkdir(mode=0o700)
+                    swap_data(data)
+                elif sys.argv[3:] == ["swap-at-lock"]:
+                    swap_at_lock(data)
                 asyncio.run(serve(root, state))
         else:
             ignored = sys.argv[1] in {"fail-ignored", "retry-ignored"}

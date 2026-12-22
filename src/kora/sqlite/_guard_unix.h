@@ -11,11 +11,25 @@ static int koraOpenFile(const char *path, int flags, mode_t mode) {
   return fd;
 }
 
+static int koraOpenMainFile(const char *path, int flags, mode_t mode) {
+  if (koraOpen->directory < 0 || koraOpen->custody) return koraOpenFile(path, flags, mode);
+  const char *name = strrchr(path, '/');
+  if (!name || !name[1]) {
+    errno = EINVAL;
+    return -1;
+  }
+  int fd;
+  do {
+    fd = openat(koraOpen->directory, name + 1, flags | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, mode);
+  } while (fd < 0 && errno == EINTR);
+  return fd;
+}
+
 static int koraOpenMain(const char *path, int flags, mode_t mode) {
-  int fd = koraOpenFile(path, flags, mode);
+  int fd = koraOpenMainFile(path, flags, mode);
   if (fd < 0 && errno == ENOENT && koraOpen->preparePath && (flags & O_RDWR)) {
-    fd = koraOpenFile(koraOpen->preparePath, flags | O_CREAT | O_EXCL, 0600);
-    if (fd < 0 && errno == EEXIST) fd = koraOpenFile(path, flags, mode);
+    fd = koraOpenMainFile(koraOpen->preparePath, flags | O_CREAT | O_EXCL, 0600);
+    if (fd < 0 && errno == EEXIST) fd = koraOpenMainFile(path, flags, mode);
   }
   return fd;
 }
