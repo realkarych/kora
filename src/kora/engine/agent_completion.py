@@ -20,7 +20,12 @@ from kora.db.tables import (
 from kora.db.types import normalise_timestamp
 from kora.engine.approval_cost import ApprovalCostUnavailable
 from kora.engine.approval_cost_totals import ApprovalCostOverflow
-from kora.engine.branch_selection import BranchFailure, BranchInputs, choose_targets
+from kora.engine.branch_selection import (
+    BranchFailure,
+    BranchInputs,
+    choose_targets,
+    prior_branch_failure,
+)
 from kora.engine.claim_snapshot import PreparedClaimSnapshot, claim_inputs_current
 from kora.engine.completion import decide_attempt_completion
 from kora.engine.completion_models import (
@@ -507,6 +512,12 @@ async def _advance_successor(
     if pending:
         await authority.mark(authority.clock())
         return True
+    if success and failure is None:
+        for target in readiness.nodes:
+            row = state[target.path]
+            if target.kind == "branch" and row.status == "failed":
+                failure = await prior_branch_failure(authority, row.id, target.path)
+                break
     return failure or False
 
 

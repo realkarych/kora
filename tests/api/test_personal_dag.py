@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from textwrap import dedent
+from typing import Literal
 
 import pytest
 import pytest_asyncio
@@ -39,6 +40,7 @@ from kora.models.graphs import DeployRequest, OpaqueObject
 from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.worker_claims import WorkerClaim
 from kora.observability import Level, LoggingSettings
+from kora.plugins.harness.pi.personal_stream import MODEL as PI_MODEL
 from kora.protocols.common import ProtocolContext
 from kora.protocols.time import SystemClock
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
@@ -109,7 +111,9 @@ class Scenario:
     prompts: dict[str, JsonObject]
     states: dict[str, str]
     credential: str = field(repr=False)
+    harness: Literal["codex", "pi"]
     run_id: str = ""
+    version: str = ""
     number: int = 0
 
     async def execute(
@@ -130,7 +134,7 @@ class Scenario:
         assert isinstance(compiled, CompiledGraph), compiled
         team = check_deployment_document(
             GraphDocument.model_validate(compiled.document),
-            DeploymentSelection("codex", UNENFORCED, team_agent=True),
+            DeploymentSelection(self.harness, UNENFORCED, team_agent=True),
             DEFAULT_POLICY,
         )
         assert not team.deployable
@@ -142,6 +146,7 @@ class Scenario:
             graph="workflow", ir=OpaqueObject(compiled.document), resources=()
         )
         release = (await self.client.deploy("default", deploy)).response
+        self.version = release.graph_version_id
         request = TriggerRequest(
             params=OpaqueObject(params), graph_version=release.graph_version_id
         )
@@ -223,6 +228,7 @@ async def running_scenario(
     records: type[AgentRecords] = AgentRecords,
     storage: type[AgentArtifacts] = AgentArtifacts,
     slots: int = 1,
+    harness: Literal["codex", "pi"] = "codex",
 ) -> AsyncGenerator[Scenario, None]:
     clock = SystemClock()
     settings, exists = prepare_directory(storage_dir)
@@ -239,7 +245,15 @@ async def running_scenario(
         return json.dumps(answers[name]), None
 
     service = recorded_service(
-        storage_dir, database, clock, api_capture, reply, [], delivered, slots=slots
+        storage_dir,
+        database,
+        clock,
+        api_capture,
+        reply,
+        [],
+        delivered,
+        slots=slots,
+        harness=harness,
     )
     service.records = records(
         database, storage(service.root / "artifacts"), clock, service.identifiers
@@ -263,6 +277,7 @@ async def running_scenario(
                     prompts,
                     {},
                     issued.cli_credential,
+                    harness,
                 )
     finally:
         await database.close_sqlite_serving()
@@ -1126,8 +1141,153 @@ def test_dag_rejects_invalid_references_and_control_edges(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
-async def test_restart_replays_named_versions_and_rejects_changed_binding(
+@pytest.mark.parametrize("sibling", [False, True])
+async def test_transform_branch_preserves_cel_limit_reason_and_topology_ports(
+    scenario: Scenario,
+    sibling: bool,
+) -> None:
+    body = """
+    seed = node.transform(
+        "seed", op="project", inputs={"p":"$params"},
+        spec={"ids":"p.ids"}, output_schema=Ids,
+    )
+    branch(
+        "route", inputs={"source":seed.output, "values":select(seed.output, "ids")},
+        cases=[
+            ("size(inputs.values) == 1", single),
+            ("size(inputs.source.ids) == 0", empty),
+        ],
+        default=many,
+    )
+    single = node.transform(
+        "single", op="project", inputs={"x":seed.output},
+        spec={"ids":"x.ids"}, output_schema=Ids,
+    )
+    empty = node.transform(
+        "empty", op="project", inputs={"x":seed.output},
+        spec={"ids":"x.ids"}, output_schema=Ids,
+    )
+    many = node.transform(
+        "many", op="project", inputs={"x":seed.output},
+        spec={"ids":"x.ids"}, output_schema=Ids,
+    )
+    """
+    expected = {
+        "seed": "succeeded",
+        "route": "failed",
+        "single": "upstream_failed",
+        "empty": "upstream_failed",
+        "many": "upstream_failed",
+    }
+    if sibling:
+        body += """
+    archive = node.transform(
+        "archive", op="project", inputs={"x":seed.output},
+        spec={"ids":"x.ids"}, output_schema=Ids,
+    )
+    """
+        expected["archive"] = "succeeded"
+    params: JsonObject = {"ids": ["A" for _ in range(257)]}
+
+    await scenario.execute(body, params, {}, fails=True)
+    history = (
+        await scenario.client.list_run_events("default", scenario.run_id)
+    ).response
+    topology = (
+        await scenario.client.get_graph_topology(
+            "default", "workflow", graph_version=scenario.version
+        )
+    ).response
+
+    assert [
+        (item.kind, item.node_path, item.reason)
+        for item in history.items
+        if item.kind.endswith(".failed")
+    ] == [
+        ("run.failed", None, "cel_bound_exceeded"),
+        ("node.failed", "route", "cel_bound_exceeded"),
+    ]
+    assert {edge.input for edge in topology.root.edges if edge.target == "route"} == {
+        "source",
+        "values",
+    }
+    assert all(
+        edge.input is None for edge in topology.root.edges if edge.source == "route"
+    )
+    assert scenario.states == expected
+
+
+@pytest.mark.asyncio
+async def test_pi_branch_consumes_named_agent_and_transform_outputs(
     storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
+) -> None:
+    body = """
+    classify = node.agent(
+        "classify", harness="pi", prompt="classify", inputs={"ticket":"$params"},
+        output={"decision":StructuredOutput}, output_schema=Note,
+    )
+    branch(
+        "route", inputs={"result":classify.decision},
+        when="inputs.result.text == 'accept'", then=accepted, otherwise=declined,
+    )
+    accepted = node.transform(
+        "accepted", op="project", inputs={"p":"$params"},
+        spec={"text":"p.text"}, output_schema=Note,
+    )
+    declined = node.transform(
+        "declined", op="project", inputs={"p":"$params"},
+        spec={"text":{"literal":"declined"}}, output_schema=Note,
+    )
+    audit = node.agent(
+        "audit", harness="pi", prompt="audit", trigger_rule="one_success",
+        inputs={"a":optional(accepted.output),"b":optional(declined.output)},
+        output_schema=Note,
+    )
+    """
+    params: JsonObject = {"text": "ticket"}
+    answers: dict[str, JsonObject] = {
+        "classify": {"text": "accept"},
+        "audit": {"text": "verified"},
+    }
+    mixed = storage_dir / "mixed.py"
+    mixed.write_text(HEADER + body.replace('harness="pi"', 'harness="codex"', 1))
+    compiled = compile_graph(mixed)
+    assert isinstance(compiled, CompiledGraph)
+    document = GraphDocument.model_validate(compiled.document)
+
+    mismatches = {
+        harness: [
+            issue.path
+            for issue in check_deployment_document(
+                document,
+                DeploymentSelection(harness, UNENFORCED, personal=True),
+                DEFAULT_POLICY,
+            ).diagnostics.errors
+            if issue.code == "IR018"
+        ]
+        for harness in ("codex", "pi")
+    }
+    async with running_scenario(
+        storage_dir, api_capture, preparer, harness="pi"
+    ) as active:
+        result = await active.execute(body, params, answers)
+
+    assert mismatches == {
+        "codex": [("graph", "nodes", "audit", "config", "harness")],
+        "pi": [("graph", "nodes", "classify", "config", "harness")],
+    }
+    assert result == answers["audit"]
+    assert active.prompts == {"classify": {"ticket": params}, "audit": {"a": params}}
+    assert active.states["declined"] == "skipped"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", ["codex", "pi"])
+async def test_restart_replays_named_versions_and_rejects_changed_binding(
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+    harness: Literal["codex", "pi"],
 ) -> None:
     body = """
     tags = node.agent(
@@ -1138,10 +1298,12 @@ async def test_restart_replays_named_versions_and_rejects_changed_binding(
         "unique", op="merge", inputs={"rows":select(tags.batch, "items")},
         spec={"mode":"concat","dedup_by":"customer_id"},output_schema=Batch,
     )
-    """
+    """.replace('harness="codex"', f'harness="{harness}"')
     first: JsonObject = {"id": "M1", "language": "es", "customer_id": "C1"}
     second: JsonObject = {"id": "M2", "language": "ru", "customer_id": "C1"}
-    async with running_scenario(storage_dir, api_capture, preparer) as active:
+    async with running_scenario(
+        storage_dir, api_capture, preparer, harness=harness
+    ) as active:
         result = await active.execute(body, {}, {"tags": {"items": [first, second]}})
     clock = SystemClock()
     settings, exists = prepare_directory(storage_dir)
@@ -1171,6 +1333,9 @@ async def test_restart_replays_named_versions_and_rejects_changed_binding(
 
             assert restored.cli_credential is None
             assert replay.output == result == {"items": [first]}
+            assert [row.model for row in replay.usage] == [
+                PI_MODEL if harness == "pi" else "fixture"
+            ]
             await no_result(client, active.run_id, 503)
     finally:
         await database.close_sqlite_serving()

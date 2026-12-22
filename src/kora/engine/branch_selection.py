@@ -14,10 +14,10 @@ from kora.cel_eval.errors import (
 from kora.cel_eval.evaluate import ResultType
 from kora.cel_eval.thread import Evaluator
 from kora.db.cost_reads import bounded_text, required_text
-from kora.db.tables import artifact_version, node_instance
+from kora.db.tables import artifact_version, event, node_instance
 from kora.db.types import normalise_timestamp
 from kora.engine.attempt_publication import published_input
-from kora.engine.expiry_context import ExpiryContext
+from kora.engine.expiry_context import ExpiryContext, bounded_json
 from kora.engine.graph_cel_facts import checked_saved_facts
 from kora.engine.graph_projection_paths import GraphProjectionReadLimits
 from kora.engine.graph_version_identity import CheckedGraphVersionIdentity
@@ -70,6 +70,27 @@ class BranchInputs:
 @dataclass(frozen=True, slots=True)
 class BranchFailure:
     reason: EventReason
+
+
+async def prior_branch_failure(
+    context: ExpiryContext, owner_id: str, name: str
+) -> BranchFailure | None:
+    payload = await context.connection.scalar(
+        select(bounded_json(event.c.payload, 512))
+        .where(
+            event.c.namespace_id == context.scope.namespace_id,
+            event.c.run_id == context.run_id,
+            event.c.node_instance_id == owner_id,
+            event.c.attempt_id.is_(None),
+            event.c.kind == "node.failed",
+        )
+        .order_by(event.c.id)
+        .limit(1)
+    )
+    for reason in (ExecutionFailureReason.CEL_BOUND_EXCEEDED, ErrorClass.CONFIG_ERROR):
+        if payload == {"node_path": name, "reason": reason.value}:
+            return BranchFailure(reason)
+    return None
 
 
 async def select_branch(

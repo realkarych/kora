@@ -301,7 +301,9 @@ def installation_findings(
             )
         )
     if selection.personal and (
-        graph.subgraphs is not MISSING or not _literal_agent_graph(document)
+        selection.harness not in ("codex", "pi")
+        or graph.subgraphs is not MISSING
+        or not _literal_agent_graph(document)
     ):
         checks.collector.add(
             Diagnostic(
