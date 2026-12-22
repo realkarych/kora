@@ -1,22 +1,27 @@
 import asyncio
 import json
-from dataclasses import asdict, dataclass
+import re
+from dataclasses import dataclass
 from functools import partial
 from hashlib import sha256
 from typing import Annotated, Literal
 
 from pydantic import Field, StrictInt, TypeAdapter
-from sqlalchemy import insert, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.graph_services import GraphServices
 from kora.api.launchable_graphs import CheckedDetails, describe
 from kora.api.run_trigger_limits import START_PREPARATION, START_READ_SECONDS
-from kora.db.graph_catalog import read_graph_entries
+from kora.db.graph_catalog import InvalidGraphEntry, read_graph_entries
 from kora.db.graph_value_json import ObjectReader
-from kora.db.protection import Protection, protection
+from kora.db.protection import (
+    Protection,
+    deployment_digest,
+    insert_protection,
+    lock_protection_graph,
+    protection,
+)
 from kora.db.protection_v1 import CANDIDATE_BYTES
-from kora.db.tables import graph, graph_protection, graph_version
 from kora.db.team_admin_queries import insert_team_audit_event
 from kora.db.team_authentication import TeamDirectory
 from kora.db.team_authorization_schema import protection_available
@@ -35,6 +40,15 @@ from kora.protocols.time import Clock
 
 class ProtectionRejected(ValueError):
     pass
+
+
+class WorkingVersionMissing(ValueError):
+    pass
+
+
+def supports_protection(services: GraphServices) -> bool:
+    selection = services.selection
+    return selection.team_codex and selection.harness == "codex"
 
 
 class InstallationChange(WireRecord):
@@ -87,14 +101,16 @@ def prompt_profile(ir: str) -> PromptProfile:
     if len(ir) > CANDIDATE_BYTES:
         raise ProtectionRejected()
     document = ObjectReader(ir).object()
-    graph_data = document["graph"]
+    graph_data = document.get("graph")
     if not isinstance(graph_data, dict):
         raise ProtectionRejected()
-    nodes = graph_data["nodes"]
+    nodes = graph_data.get("nodes")
     if not isinstance(nodes, dict) or len(nodes) != 1:
         raise ProtectionRejected()
     node = next(iter(nodes.values()))
     if not isinstance(node, dict) or not isinstance(config := node.get("config"), dict):
+        raise ProtectionRejected()
+    if config.get("harness") != "codex":
         raise ProtectionRejected()
     prompt = config.pop("prompt", None)
     if not isinstance(prompt, str) or any(0xD800 <= ord(c) <= 0xDFFF for c in prompt):
@@ -118,14 +134,10 @@ async def working_version(
 ) -> tuple[str, LaunchableGraph, str]:
     entries = await read_graph_entries(connection, namespace_id, name=name, limit=1)
     if not entries or (version := entries[0].version) is None:
-        raise ProtectionRejected()
-    digest = await connection.scalar(
-        select(graph_version.c.deployment_digest).where(
-            graph_version.c.id == version.version_id
-        )
-    )
-    if not isinstance(digest, str):
-        raise ProtectionRejected()
+        raise WorkingVersionMissing()
+    digest = await deployment_digest(connection, version.version_id)
+    if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
+        raise InvalidGraphEntry()
     return (
         entries[0].graph_id,
         LaunchableGraph(
@@ -141,18 +153,15 @@ async def _baseline(
     writer: AsyncConnection,
     services: GraphServices,
     namespace: str,
+    name: str,
     settings: ProtectGraph,
     revision: int,
 ) -> Protection:
     namespace_id, graph_id = settings.namespace_id, settings.graph_id
-    name = await writer.scalar(select(graph.c.name).where(graph.c.id == graph_id))
-    if not isinstance(name, str):
-        raise ProtectionRejected()
     current, release, digest = await working_version(writer, namespace_id, name)
     if (
         current != graph_id
         or release.graph_version_id != settings.expected_graph_version
-        or not services.selection.team_codex
     ):
         raise ProtectionRejected()
     await GraphAccounts().require_for_skip(writer, namespace_id, graph_id, lock=True)
@@ -212,12 +221,10 @@ async def configure_protection(
             ),
             deadline=deadline,
         )
-        found = await writer.scalar(
-            select(graph.c.id)
-            .where(graph.c.id == graph_id, graph.c.namespace_id == namespace_id)
-            .with_for_update()
-        )
-        if found is None or not await writer.run_sync(protection_available):
+        name = await lock_protection_graph(writer, namespace_id, graph_id)
+        if not isinstance(name, str) or not await writer.run_sync(protection_available):
+            raise ProtectionRejected()
+        if isinstance(settings, ProtectGraph) and not supports_protection(services):
             raise ProtectionRejected()
         latest = await protection(writer)
         previous = await protection(writer, graph_id)
@@ -229,7 +236,9 @@ async def configure_protection(
             raise ProtectionRejected()
         revision = latest.revision + 1 if latest else 1
         if isinstance(settings, ProtectGraph):
-            record = await _baseline(writer, services, namespace, settings, revision)
+            record = await _baseline(
+                writer, services, namespace, name, settings, revision
+            )
         else:
             if previous is None or not previous.enabled:
                 raise ProtectionRejected()
@@ -247,9 +256,7 @@ async def configure_protection(
                 False,
             )
         now = clock.now()
-        await writer.execute(
-            insert(graph_protection).values(**asdict(record), created_at=now)
-        )
+        await insert_protection(writer, record, now)
         payload: JsonObject = {
             "graph_id": graph_id,
             "revision": revision,

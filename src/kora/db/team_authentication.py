@@ -34,6 +34,16 @@ class Membership:
     approve: bool
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class CandidateAccess:
+    issuer: str
+    subject: str
+    viewer: bool
+    editor: bool
+    transcripts: bool
+    expires_at: datetime
+
+
 @dataclass(frozen=True, slots=True)
 class TokenAuthority:
     token_id: str
@@ -105,7 +115,7 @@ class TeamDirectory:
         owner: str,
         namespace_id: str,
         token_id: str | None,
-        access: Literal["review", "cancel", "stage", "view", "release"],
+        access: Literal["review", "cancel"],
         *,
         lock: bool,
     ) -> datetime | None:
@@ -114,16 +124,6 @@ class TeamDirectory:
         source = self.identity.join(self.membership, grant.owner_id == person.id)
         if token_id is not None:
             source = source.join(self.token, token.owner_id == person.id)
-        viewer = grant.viewer.is_(True)
-        editor = grant.editor.is_(True)
-        transcripts = grant.transcripts.is_(True)
-        required = {
-            "cancel": viewer & grant.operator.is_(True),
-            "review": viewer & transcripts & grant.approve.is_(True),
-            "stage": editor,
-            "view": viewer,
-            "release": editor & viewer & transcripts,
-        }
         statement = (
             select(person.id if token_id is None else token.expires_at)
             .select_from(source)
@@ -131,7 +131,10 @@ class TeamDirectory:
                 person.id == owner,
                 person.enabled.is_(True),
                 grant.namespace_id == namespace_id,
-                required[access],
+                grant.viewer.is_(True),
+                grant.operator.is_(True)
+                if access == "cancel"
+                else grant.transcripts.is_(True) & grant.approve.is_(True),
             )
         )
         if token_id is not None:
@@ -146,6 +149,52 @@ class TeamDirectory:
         if token_id is None:
             return datetime.max.replace(tzinfo=UTC)
         return value if isinstance(value, datetime) else None
+
+    async def candidate_access(
+        self,
+        connection: AsyncConnection,
+        owner: str,
+        namespace_id: str,
+        token_id: str | None,
+        *,
+        lock: bool,
+    ) -> CandidateAccess | None:
+        await self.require_schema(connection)
+        person, grant, token = self.identity.c, self.membership.c, self.token.c
+        source = self.identity.join(self.membership, grant.owner_id == person.id)
+        if token_id is not None:
+            source = source.join(self.token, token.owner_id == person.id)
+        statement = (
+            select(
+                person.issuer,
+                person.subject,
+                grant.viewer,
+                grant.editor,
+                grant.transcripts,
+                person.id if token_id is None else token.expires_at,
+            )
+            .select_from(source)
+            .where(
+                person.id == owner,
+                person.enabled.is_(True),
+                grant.namespace_id == namespace_id,
+            )
+        )
+        if token_id is not None:
+            statement = statement.where(
+                token.id == token_id, token.revoked_at.is_(None)
+            )
+        if lock:
+            statement = statement.with_for_update(read=True)
+        row = (await connection.execute(statement)).one_or_none()
+        if row is None or await self._bounded_owner(connection, owner) != owner:
+            return None
+        issuer, subject, viewer, editor, transcripts, expiry = row
+        if token_id is None:
+            expiry = datetime.max.replace(tzinfo=UTC)
+        if not isinstance(expiry, datetime):
+            raise TeamAuthorityInvalid()
+        return CandidateAccess(issuer, subject, viewer, editor, transcripts, expiry)
 
     async def permits_mutation(
         self,

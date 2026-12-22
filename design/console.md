@@ -78,7 +78,9 @@ Returning to the window hides the review during the access check. Keeping feedba
 
 ### Staging a prompt
 
-In the OIDC console open **Graphs**, select the working release and expand [Release candidates](../web/src/ReleaseCandidates.tsx). Inspect the protection revision, suite and rules digests and the latest trial receipts. On a [protected graph](interfaces.md#stage-a-team-release-candidate), a Viewer who also has Editor can paste the compiled JSON and choose **Stage for trial**. Keep a private copy of the JSON. Returning to the window rechecks access and discards the draft. The console checks the same session, graph, default, revision and current staging rights before sending. After an interruption, refresh the history before retrying. The launch form still uses the published version.
+In the OIDC console open **Graphs**, select the working release and expand [Release candidates](../web/src/ReleaseCandidates.tsx). Inspect the protection revision, suite and rules digests and the latest trial receipts. On a [protected graph](interfaces.md#stage-a-team-release-candidate), a Viewer who also has Editor can paste the compiled JSON and choose **Stage for trial**. Keep a private copy of the JSON. The console checks the same session, graph, default, revision and current staging rights before sending. The launch form still uses the published version.
+
+Returning to the window rechecks access and discards the draft. If that interrupts a submission, **Registration unconfirmed** stays visible after the refresh. Check the history before retrying. Kora never resubmits the draft automatically. The console rejects histories with duplicate IDs, trial numbers outside descending order or registration revisions newer than the graph's current protection revision.
 
 ### Starting a published graph
 

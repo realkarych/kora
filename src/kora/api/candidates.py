@@ -3,14 +3,20 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from fastapi import FastAPI
-from sqlalchemy import insert, select
-from sqlalchemy.engine import RowMapping
+from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from kora.api.console_routes import ConsoleRoutes
-from kora.api.errors import definitive_error, lock_timeout_error
+from kora.api.errors import (
+    DependencyRetryContext,
+    definitive_error,
+    dependency_unavailable,
+    internal_error,
+    lock_timeout_error,
+)
 from kora.api.exchange import current_exchange
 from kora.api.graph_deployment import PreparedDeployment
 from kora.api.graph_deployment_route import (
@@ -23,30 +29,54 @@ from kora.api.graph_protection import (
     ProtectGraph,
     ProtectionRejected,
     ProtectionSettings,
+    WorkingVersionMissing,
     prompt_profile,
+    supports_protection,
     working_version,
 )
 from kora.api.graph_services import GraphServices
 from kora.api.responses import error_response
 from kora.api.routes import RouteName
 from kora.api.run_trigger_limits import START_READ_SECONDS
-from kora.db.graph_catalog import GRAPH_NAME
+from kora.db.claim_source_values import ClaimSourcesRejected
+from kora.db.connection import DatabaseSnapshotRejected, DatabaseWriterRejected
+from kora.db.graph_catalog import GRAPH_NAME, InvalidGraphEntry
 from kora.db.graph_deployment_reads import active_version_by_deployment_digest
-from kora.db.namespace_reads import granted_namespace_id, read_namespace_secret_policy
+from kora.db.graph_value_json import GraphValueRejected
+from kora.db.namespace_reads import (
+    InvalidNamespacePolicy,
+    granted_namespace_id,
+    read_namespace_secret_policy,
+)
 from kora.db.protection import Protection, protection
 from kora.db.protection_v1 import CANDIDATE_BYTES
-from kora.db.tables import release_candidate as candidates
+from kora.db.release_candidates import (
+    CandidateStorageMismatch,
+    StoredCandidate,
+    candidate_by_content,
+    candidate_history,
+    insert_candidate,
+)
 from kora.db.team_admin_queries import insert_team_audit_event
-from kora.db.team_authentication import TeamDirectory
+from kora.db.team_authentication import (
+    CandidateAccess,
+    TeamAuthorityInvalid,
+    TeamDirectory,
+)
 from kora.db.team_authorization_schema import protection_available
 from kora.db.transactions import writer_transaction
 from kora.engine.authorization import (
     NamespaceOperation,
     authorized_namespace_ids,
-    permits,
 )
 from kora.engine.graph_accounts import GraphAccountRejected, GraphAccounts
-from kora.engine.locks import Scope, ScopeDeadlineExpired, ScopeKind, TransitionLocks
+from kora.engine.locks import (
+    LockError,
+    Scope,
+    ScopeDeadlineExpired,
+    ScopeKind,
+    TransitionLocks,
+)
 from kora.models.candidates import (
     MAX_CANDIDATES,
     Candidate,
@@ -60,7 +90,7 @@ from kora.protocols.authentication import Principal
 from kora.protocols.time import Clock
 
 
-class AccessLost(Exception):
+class SessionExpired(Exception):
     pass
 
 
@@ -72,46 +102,52 @@ class Access:
 
     def check(self) -> None:
         if self.active is not None and not self.active():
-            raise AccessLost()
+            raise SessionExpired()
+
+    async def current(
+        self, connection: AsyncConnection, namespace: str, clock: Clock, *, lock: bool
+    ) -> CandidateAccess:
+        self.check()
+        authority = await TeamDirectory().candidate_access(
+            connection,
+            self.principal.owner,
+            namespace,
+            None if self.browser else self.principal.token_id,
+            lock=lock,
+        )
+        self.check()
+        if authority is None or authority.expires_at <= clock.now():
+            raise TeamAuthorityInvalid()
+        return authority
 
     async def require_editor(
         self, writer: AsyncConnection, namespace: str, clock: Clock
     ) -> None:
-        user = self.principal
-        expires = await TeamDirectory().access_expiry(
-            writer,
-            user.owner,
-            namespace,
-            None if self.browser else user.token_id,
-            "stage",
-            lock=True,
-        )
+        authority = await self.current(writer, namespace, clock, lock=True)
+        if not authority.editor:
+            raise TeamAuthorityInvalid()
 
         def check() -> None:
             self.check()
-            if expires is None or expires <= clock.now():
-                raise AccessLost()
+            if authority.expires_at <= clock.now():
+                raise TeamAuthorityInvalid()
 
-        check()
         writer_transaction(writer).before_commit(check)
 
 
-def _receipt(row: RowMapping, name: str) -> Candidate:
+def _receipt(row: StoredCandidate, name: str) -> Candidate:
     return Candidate(
-        candidate_id="rc_" + row["id"],
+        candidate_id="rc_" + row.id,
         graph=name,
-        number=row["number"],
-        registered_revision=row["revision"],
-        author_id=row["author_id"],
-        created_at=row["created_at"],
-        ir_digest=row["ir_digest"],
-        execution_contract_digest=row["execution_contract_digest"],
-        deployment_digest=row["deployment_digest"],
-        source_digest=row["source_digest"],
+        number=row.number,
+        registered_revision=row.revision,
+        author_id=row.author_id,
+        created_at=row.created_at,
+        ir_digest=row.ir_digest,
+        execution_contract_digest=row.execution_contract_digest,
+        deployment_digest=row.deployment_digest,
+        source_digest=row.source_digest,
     )
-
-
-_METADATA = select(*(column for column in candidates.c if column.name != "ir"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,7 +161,7 @@ class CandidateRoutes:
         return (
             record.enabled
             and isinstance(self.settings, ProtectGraph)
-            and self.services.selection.team_codex
+            and supports_protection(self.services)
             and self.settings.digest() == record.settings_digest
             and self.settings.namespace_id == record.namespace_id
             and self.settings.graph_id == record.graph_id
@@ -139,20 +175,10 @@ class CandidateRoutes:
     async def status(
         self, access: Access, namespace: str, name: str
     ) -> CandidateStatus:
-        user = access.principal
-        editor = permits(user, namespace, NamespaceOperation.PUBLISH)
-        eligible = editor and permits(user, namespace, NamespaceOperation.RESULT)
         async with self.services.database.read_snapshot() as reader:
-            expires = await TeamDirectory().access_expiry(
-                reader,
-                user.owner,
-                namespace,
-                None if access.browser else user.token_id,
-                "release" if eligible else "stage" if editor else "view",
-                lock=False,
-            )
-            if expires is None or expires <= self.clock.now():
-                raise AccessLost()
+            authority = await access.current(reader, namespace, self.clock, lock=False)
+            if not (authority.viewer or authority.editor):
+                raise TeamAuthorityInvalid()
             graph_id, release, digest = await working_version(reader, namespace, name)
             record = await protection(reader, graph_id)
             ready = record is not None and self.configured(
@@ -165,24 +191,23 @@ class CandidateRoutes:
                     )
                 except GraphAccountRejected:
                     ready = False
-            reviewer = False
-            if ready and eligible and isinstance(self.settings, ProtectGraph):
-                for entry in self.settings.decision_makers:
-                    if (
-                        await TeamDirectory().owner(reader, entry.issuer, entry.subject)
-                        == user.owner
-                    ):
-                        reviewer = True
-                        break
-            rows = await reader.execute(
-                _METADATA.where(candidates.c.graph_id == graph_id)
-                .order_by(candidates.c.number.desc())
-                .limit(MAX_CANDIDATES)
+            reviewer = (
+                ready
+                and authority.editor
+                and authority.viewer
+                and authority.transcripts
+                and isinstance(self.settings, ProtectGraph)
+                and any(
+                    (entry.issuer, entry.subject)
+                    == (authority.issuer, authority.subject)
+                    for entry in self.settings.decision_makers
+                )
             )
-            history = tuple(_receipt(row, name) for row in rows.mappings())
+            rows = await candidate_history(reader, graph_id, MAX_CANDIDATES)
+            history = tuple(_receipt(row, name) for row in rows)
         access.check()
-        if expires <= self.clock.now():
-            raise AccessLost()
+        if authority.expires_at <= self.clock.now():
+            raise TeamAuthorityInvalid()
         return CandidateStatus(
             namespace_id=namespace,
             graph_id=graph_id,
@@ -196,7 +221,7 @@ class CandidateRoutes:
             else "unprotected",
             suite_digest=record.suite_digest if record and record.enabled else None,
             rules_digest=record.rules_digest if record and record.enabled else None,
-            can_stage=ready and editor,
+            can_stage=ready and authority.editor,
             decision_maker=reviewer,
             candidates=history,
         )
@@ -236,30 +261,19 @@ class CandidateRoutes:
             await GraphAccounts().require_for_skip(
                 writer, namespace, graph_id, lock=True
             )
-            fields = candidates.c
-            existing = (
-                (
-                    await writer.execute(
-                        _METADATA.add_columns(
-                            (fields.ir == logical.canonical_ir).label("matches")
-                        ).where(
-                            fields.graph_id == graph_id,
-                            fields.content_digest == profile.content,
-                        )
-                    )
-                )
-                .mappings()
-                .one_or_none()
+            prior = await candidate_by_content(
+                writer, graph_id, profile.content, logical.canonical_ir
             )
             digests = logical.digests
-            if existing is not None:
+            if prior is not None:
+                existing, matches = prior
                 if (
-                    existing["matches"] is not True
-                    or existing["deployment_digest"] != digests.deployment_digest
-                    or existing["ir_digest"] != digests.ir_digest
-                    or existing["execution_contract_digest"]
+                    not matches
+                    or existing.deployment_digest != digests.deployment_digest
+                    or existing.ir_digest != digests.ir_digest
+                    or existing.execution_contract_digest
                     != digests.execution_contract_digest
-                    or existing["source_digest"] != profile.source
+                    or existing.source_digest != profile.source
                 ):
                     return Code.CONFLICT
                 return _receipt(existing, name)
@@ -270,41 +284,27 @@ class CandidateRoutes:
                 is not None
             ):
                 return Code.CONFLICT
-            recent = (
-                await writer.execute(
-                    select(fields.number, fields.revision)
-                    .where(fields.graph_id == graph_id)
-                    .order_by(fields.number.desc())
-                    .limit(MAX_CANDIDATES)
-                )
-            ).all()
+            recent = await candidate_history(writer, graph_id, MAX_CANDIDATES)
             if len(recent) == MAX_CANDIDATES and recent[-1].revision == expected:
                 return Code.CONFLICT
             now = self.clock.now()
             identity = self.services.identifiers.new()
             user = access.principal
-            await writer.execute(
-                insert(candidates).values(
-                    id=identity,
-                    graph_id=graph_id,
-                    revision=expected,
-                    number=recent[0].number + 1 if recent else 1,
-                    author_id=user.owner,
-                    created_at=now,
-                    content_digest=profile.content,
-                    source_digest=profile.source,
-                    ir_digest=digests.ir_digest,
-                    deployment_digest=digests.deployment_digest,
-                    execution_contract_digest=digests.execution_contract_digest,
-                    ir=logical.canonical_ir,
-                )
+            record_to_insert = StoredCandidate(
+                id=identity,
+                graph_id=graph_id,
+                revision=expected,
+                number=recent[0].number + 1 if recent else 1,
+                author_id=user.owner,
+                created_at=now,
+                content_digest=profile.content,
+                source_digest=profile.source,
+                ir_digest=digests.ir_digest,
+                deployment_digest=digests.deployment_digest,
+                execution_contract_digest=digests.execution_contract_digest,
             )
-            saved = await writer.execute(
-                _METADATA.where(
-                    fields.id == identity, fields.ir == logical.canonical_ir
-                )
-            )
-            receipt = _receipt(saved.mappings().one(), name)
+            await insert_candidate(writer, record_to_insert, logical.canonical_ir)
+            receipt = _receipt(record_to_insert, name)
             await insert_team_audit_event(
                 writer,
                 self.services.identifiers,
@@ -353,6 +353,7 @@ class CandidateRoutes:
         if (
             not isinstance(self.settings, ProtectGraph)
             or self.settings.namespace_id != namespace
+            or not supports_protection(self.services)
         ):
             return Code.CONFLICT
         if request.headers.getlist("content-type") != ["application/json"]:
@@ -361,7 +362,9 @@ class CandidateRoutes:
         prepared = await prepare_submission(self.services, namespace, ns, name, body)
         if isinstance(prepared, ApiErrorEnvelope):
             return prepared
-        return await self.stage(access, namespace, prepared, body.expected_revision)
+        staged = await self.stage(access, namespace, prepared, body.expected_revision)
+        access.check()
+        return staged
 
     async def endpoint(self, request: Request, ns: str, graph: str) -> Response:
         request_id = current_exchange().request_id
@@ -369,14 +372,39 @@ class CandidateRoutes:
             result = await self.handle(request, ns, graph)
         except BodyRejected as error:
             result = error.envelope(request_id)
-        except AccessLost:
+        except SessionExpired:
+            result = Code.UNAUTHENTICATED
+        except TeamAuthorityInvalid:
             result = Code.FORBIDDEN
+        except WorkingVersionMissing:
+            result = Code.NOT_FOUND
         except ProtectionRejected:
-            result = Code.NOT_FOUND if request.method == "GET" else Code.VALIDATION
+            result = Code.VALIDATION
+        except (
+            InvalidGraphEntry,
+            CandidateStorageMismatch,
+            InvalidNamespacePolicy,
+            GraphValueRejected,
+            ValidationError,
+        ):
+            result = internal_error(request_id=request_id)
         except GraphAccountRejected:
             result = Code.CONFLICT
         except ScopeDeadlineExpired:
             result = lock_timeout_error(request_id=request_id)
+        except (
+            ClaimSourcesRejected,
+            DatabaseSnapshotRejected,
+            DatabaseWriterRejected,
+            SQLAlchemyError,
+            LockError,
+        ):
+            result = dependency_unavailable(
+                DependencyRetryContext.READ
+                if request.method == "GET"
+                else DependencyRetryContext.UNKNOWN_OUTCOME,
+                request_id=request_id,
+            )
         if isinstance(result, Response):
             return result
         if isinstance(result, Code):

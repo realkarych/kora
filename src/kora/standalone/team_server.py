@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.action_status import RunActionsRoute
@@ -73,6 +73,8 @@ from kora.db.connection import (
     Database,
     DatabaseConfigurationError,
     DatabaseSettings,
+    DatabaseSnapshotRejected,
+    DatabaseWriterRejected,
     Dialect,
     read_database_settings,
 )
@@ -662,7 +664,13 @@ async def verify_team_database(database: Database, namespace_name: str) -> str:
             row = await namespace_by_name(reader, namespace_name)
     except TeamServerConfigError:
         raise
-    except (DBAPIError, SQLAlchemyError, OSError):
+    except (
+        DatabaseSnapshotRejected,
+        DatabaseWriterRejected,
+        SQLAlchemyError,
+        OSError,
+        ValueError,
+    ):
         raise TeamServerConfigError("database_unavailable") from None
     if row is None:
         raise TeamServerConfigError("namespace_not_bootstrapped")
@@ -926,6 +934,8 @@ async def open_team_server(
                         )
                     except (
                         ValueError,
+                        DatabaseSnapshotRejected,
+                        DatabaseWriterRejected,
                         LockError,
                         SQLAlchemyError,
                     ):

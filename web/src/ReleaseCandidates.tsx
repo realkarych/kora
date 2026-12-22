@@ -1,9 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { csrfToken, sessionRequest } from './api/currentSession'
-import { allowedBrowserOrigin, exactMatch, instant, isRecord, namespacePattern, readResponse, runBudget } from './api/runEvents'
+import { allowedBrowserOrigin, exactMatch, hasExactKeys, instant, isRecord, namespacePattern, readResponse, runBudget } from './api/runEvents'
 import { boundedJsonStructure } from './api/runEventsBody'
 
-type Props = { namespace: string; graph: string; version: string; marker: string; expire: () => void }
+type Props = { namespace: string; graph: string; version: string; marker: string; expire: () => void; unconfirmed: () => void }
 type Trial = { candidate_id: string; author_id: string; created_at: string; number: number; registered_revision: number; deployment_digest: string }
 type Status = {
   graph_id: string; namespace_id: string
@@ -14,35 +14,60 @@ type Status = {
 const id = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u
 const digest = /^[a-f0-9]{64}$/u
 
-function trial(value: unknown, graph: string): value is Trial {
-  return isRecord(value) && value.graph === graph && typeof value.candidate_id === 'string'
-    && value.candidate_id.startsWith('rc_') && exactMatch(id, value.candidate_id.slice(3))
+const trialKeys = ['candidate_id', 'graph', 'number', 'registered_revision', 'author_id', 'created_at', 'ir_digest',
+  'execution_contract_digest', 'deployment_digest', 'source_digest']
+const statusKeys = ['namespace_id', 'graph_id', 'graph', 'default_version', 'revision', 'mode', 'suite_digest',
+  'rules_digest', 'can_stage', 'decision_maker', 'candidates']
+
+function integer(value: unknown, minimum = 1): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= minimum && value <= 2147483647
+}
+
+function hash(value: unknown): value is string {
+  return typeof value === 'string' && exactMatch(digest, value)
+}
+
+function trial(value: unknown, graph: string, revision: number): value is Trial {
+  return isRecord(value) && hasExactKeys(value, trialKeys) && value.graph === graph
+    && typeof value.candidate_id === 'string' && value.candidate_id.startsWith('rc_') && exactMatch(id, value.candidate_id.slice(3))
     && typeof value.author_id === 'string' && exactMatch(id, value.author_id)
-    && typeof value.number === 'number' && Number.isSafeInteger(value.number) && value.number > 0
-    && typeof value.registered_revision === 'number' && Number.isSafeInteger(value.registered_revision) && value.registered_revision > 0
-    && instant(value.created_at) && typeof value.deployment_digest === 'string' && exactMatch(digest, value.deployment_digest)
+    && integer(value.number) && integer(value.registered_revision) && value.registered_revision <= revision
+    && instant(value.created_at) && hash(value.deployment_digest) && hash(value.ir_digest)
+    && hash(value.execution_contract_digest) && (value.source_digest === null || hash(value.source_digest))
 }
 
 function valid(value: unknown, graph: string): value is Status {
-  return isRecord(value) && value.graph === graph && typeof value.can_stage === 'boolean' && typeof value.decision_maker === 'boolean'
-    && typeof value.graph_id === 'string' && exactMatch(id, value.graph_id)
-    && typeof value.namespace_id === 'string' && exactMatch(id, value.namespace_id)
-    && typeof value.default_version === 'string' && value.default_version.startsWith('gv_') && exactMatch(id, value.default_version.slice(3))
-    && typeof value.revision === 'number' && Number.isSafeInteger(value.revision) && value.revision >= 0
-    && (value.mode === 'protected' || value.mode === 'unprotected' || value.mode === 'locked')
-    && [value.suite_digest, value.rules_digest].every(item => value.mode === 'unprotected'
-      ? item === null : typeof item === 'string' && exactMatch(digest, item))
-    && Array.isArray(value.candidates) && value.candidates.length <= 32
-    && value.candidates.every((item: unknown) => trial(item, graph))
+  if (!isRecord(value) || !hasExactKeys(value, statusKeys) || value.graph !== graph
+    || typeof value.can_stage !== 'boolean' || typeof value.decision_maker !== 'boolean'
+    || typeof value.graph_id !== 'string' || !exactMatch(id, value.graph_id)
+    || typeof value.namespace_id !== 'string' || !exactMatch(id, value.namespace_id)
+    || typeof value.default_version !== 'string' || !value.default_version.startsWith('gv_') || !exactMatch(id, value.default_version.slice(3))
+    || !integer(value.revision, value.mode === 'unprotected' ? 0 : 1)
+    || (value.mode !== 'protected' && value.mode !== 'unprotected' && value.mode !== 'locked')
+    || (value.can_stage && value.mode !== 'protected') || (value.decision_maker && !value.can_stage)
+    || ![value.suite_digest, value.rules_digest].every(item => value.mode === 'unprotected' ? item === null : hash(item))
+    || !Array.isArray(value.candidates) || value.candidates.length > 32) return false
+  const seen = new Set<string>()
+  let previous = Infinity
+  for (const row of value.candidates) {
+    if (!trial(row, graph, value.revision) || row.number >= previous || seen.has(row.candidate_id)) return false
+    seen.add(row.candidate_id)
+    previous = row.number
+  }
+  return true
 }
 
-export default function ReleaseCandidates({ namespace, graph, version, marker, expire }: Props) {
+export default function ReleaseCandidates({ namespace, graph, version, marker, expire, unconfirmed }: Props) {
   const [status, setStatus] = useState<Status>()
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const request = useRef<AbortController | null>(null)
   const draft = useRef<HTMLTextAreaElement>(null)
-  useLayoutEffect(() => () => { request.current?.abort() }, [])
+  const submitting = useRef(false)
+  useLayoutEffect(() => () => {
+    if (submitting.current) unconfirmed()
+    request.current?.abort()
+  }, [unconfirmed])
 
   async function load(ir?: string) {
     if (request.current) return
@@ -53,7 +78,7 @@ export default function ReleaseCandidates({ namespace, graph, version, marker, e
     const budget = runBudget(owner.signal, 15000)
     setBusy(true)
     setMessage('')
-    let submitted = false
+    let receipt = ''
     try {
       if (!allowedBrowserOrigin(location.origin) || !exactMatch(namespacePattern, namespace) || !exactMatch(namespacePattern, graph)) {
         throw new Error()
@@ -84,7 +109,6 @@ export default function ReleaseCandidates({ namespace, graph, version, marker, e
         return current.value
       }
 
-      let receipt = ''
       if (ir !== undefined && status?.can_stage) {
         const body = `{"graph":"${graph}","expected_revision":${String(status.revision)},"resources":[],"ir":${ir}}`
         if (new TextEncoder().encode(body).length > 131072) {
@@ -102,15 +126,18 @@ export default function ReleaseCandidates({ namespace, graph, version, marker, e
           setMessage('Access or protection changed. Check the current release before staging.')
           return
         }
-        submitted = true
+        submitting.current = true
         const { response, value } = await exchange(body)
+        if (response.status >= 500) throw new Error()
         if (!response.ok) {
+          submitting.current = false
           setStatus(undefined)
           setMessage(response.status === 422 ? 'Check the compiled graph. Only a prompt change is allowed.'
             : 'Could not stage the candidate. Refresh to check protection and access.')
           return
         }
-        if (!trial(value, graph)) throw new Error()
+        if (!trial(value, graph, status.revision)) throw new Error()
+        submitting.current = false
         receipt = 'Registered for trial only · ' + value.candidate_id
       }
       setStatus(await readStatus())
@@ -118,10 +145,11 @@ export default function ReleaseCandidates({ namespace, graph, version, marker, e
     } catch {
       if (!owner.signal.aborted) {
         setStatus(undefined)
-        setMessage(submitted ? 'Registration unconfirmed. Refresh to check the history.'
-          : 'Check the compiled JSON and access, then refresh candidates.')
+        if (submitting.current) unconfirmed()
+        else setMessage(receipt || 'Check the compiled JSON and access, then refresh candidates.')
       }
     } finally {
+      submitting.current = false
       budget.release()
       request.current = null
       setBusy(false)
@@ -131,6 +159,7 @@ export default function ReleaseCandidates({ namespace, graph, version, marker, e
   return <details data-disclosure="candidates" className="release-trials" onToggle={event => {
     if (event.currentTarget.open) void load()
     else {
+      if (submitting.current) unconfirmed()
       request.current?.abort()
       setStatus(undefined)
     }

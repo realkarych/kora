@@ -34,7 +34,14 @@ from kora.client.documents import read_graph_deployment
 from kora.conformance.authentication import authentication_context
 from kora.conformance.capture import Capture, captured
 from kora.db.attempt_capacity import read_graph_cap_source
-from kora.db.connection import Database, Dialect
+from kora.db.connection import (
+    Database,
+    DatabaseSnapshotFailure,
+    DatabaseSnapshotRejected,
+    DatabaseWriterFailure,
+    DatabaseWriterRejected,
+    Dialect,
+)
 from kora.db.graph_defaults import clear_graph_default, save_graph_default
 from kora.db.protection import GraphProtected
 from kora.db.tables import (
@@ -59,6 +66,7 @@ from kora.standalone.team_server import (
     TeamServerConfigError,
     open_team_server,
     read_team_server_settings,
+    verify_team_database,
 )
 from tests.api.deployment_cases import preparer
 from tests.api.support import RequestIds, api_capture, deployment_services, storage_dir
@@ -439,7 +447,19 @@ async def test_protection_survives_restart_and_requires_an_explicit_cas_to_unloc
         expected_revision=1,
     )
 
+    def reject_registration(
+        connection: object, cursor: object, statement: str, *args: object
+    ) -> None:
+        if "INSERT INTO graph_protection" in statement:
+            raise DatabaseWriterRejected(DatabaseWriterFailure.UNAVAILABLE)
+
     def factory(db: Database, transport: httpx.AsyncClient) -> TeamRoutes:
+        if reject_writer:
+            sql_event.listen(
+                db.writer_engine.sync_engine,
+                "before_cursor_execute",
+                reject_registration,
+            )
         return team_routes(
             stand.origin,
             ConsoleAssets(b"doc", {}),
@@ -483,6 +503,11 @@ async def test_protection_survives_restart_and_requires_an_explicit_cas_to_unloc
     ):
         with pytest.raises(TeamServerConfigError, match="invalid_graph_protection"):
             read_team_server_settings(environment | {key: raw})
+    reject_writer = True
+    with pytest.raises(TeamServerConfigError, match="graph_protection_refused"):
+        async with restart(config):
+            pytest.fail("a rejected writer was accepted")
+    reject_writer = False
     async with restart(config) as initial:
         receipt = await initial.post(STAGE, json=stand.candidate)
     async with restart(config) as reopened:
@@ -794,7 +819,7 @@ async def test_protection_wins_after_ordinary_writer_preflight(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("intervening", "expected_code"),
-    [("replay", 200), ("revoke", 403), ("revision", 409)],
+    [("replay", 200), ("revoke", 403), ("token", 403), ("revision", 409)],
 )
 async def test_stage_checks_current_authority_and_revision_after_preparation(
     stand: Stand,
@@ -828,6 +853,14 @@ async def test_stage_checks_current_authority_and_revision_after_preparation(
                         update={"expected_revision": 1, "rules_digest": "f" * 64}
                     )
                 )
+            elif intervening == "token":
+                async with database.transaction() as writer:
+                    reviewer = await directory.owner(writer, ISSUER, "reviewer")
+                    await writer.execute(
+                        update(directory.token)
+                        .where(directory.token.c.owner_id == reviewer)
+                        .values(revoked_at=stand.clock.now())
+                    )
             else:
                 async with database.transaction() as writer:
                     await writer.execute(
@@ -908,6 +941,9 @@ async def test_authority_loss_and_cancellation_roll_back_insert_and_audit(
 
     if interruption == "cancel":
         assert pending.cancelled()
+    elif interruption == "logout":
+        assert pending.result().status_code == 401
+        assert pending.result().json()["error"]["code"] == "API009"
     else:
         assert pending.result().status_code == 403
     assert not rows
@@ -1061,3 +1097,23 @@ async def test_trial_capacity_and_history_survive_protection_changes(
         newest.json(),
         *(item.json() for item in reversed(receipts[1:32])),
     ]
+
+
+@pytest.mark.asyncio
+async def test_startup_refuses_unavailable_snapshot(database: Database) -> None:
+    engine = database.reader_engine.sync_engine
+
+    def reject(
+        connection: object, cursor: object, statement: str, *args: object
+    ) -> None:
+        if "FROM namespace" in statement:
+            raise DatabaseSnapshotRejected(DatabaseSnapshotFailure.UNAVAILABLE)
+
+    sql_event.listen(engine, "before_cursor_execute", reject)
+    try:
+        with pytest.raises(TeamServerConfigError, match="database_unavailable"):
+            await verify_team_database(database, "default")
+    finally:
+        sql_event.remove(engine, "before_cursor_execute", reject)
+
+    assert database.units_in_flight() == 0

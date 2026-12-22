@@ -1,9 +1,10 @@
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import datetime
 
-from sqlalchemy import bindparam, select
+from sqlalchemy import bindparam, insert, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.db.tables import graph, graph_protection
+from kora.db.tables import graph, graph_protection, graph_version
 from kora.db.team_authorization_schema import protection_available
 
 
@@ -72,3 +73,29 @@ async def guard_default(
     latest = await protection(writer, graph_id)
     if latest is not None and latest.enabled and latest.baseline_id != reuse:
         raise GraphProtected()
+
+
+async def lock_protection_graph(
+    writer: AsyncConnection, namespace_id: str, graph_id: str
+) -> str | None:
+    return await writer.scalar(
+        select(graph.c.name)
+        .where(graph.c.id == graph_id, graph.c.namespace_id == namespace_id)
+        .with_for_update()
+    )
+
+
+async def deployment_digest(connection: AsyncConnection, version_id: str) -> str | None:
+    return await connection.scalar(
+        select(graph_version.c.deployment_digest).where(
+            graph_version.c.id == version_id
+        )
+    )
+
+
+async def insert_protection(
+    writer: AsyncConnection, record: Protection, created_at: datetime
+) -> None:
+    await writer.execute(
+        insert(graph_protection).values(**asdict(record), created_at=created_at)
+    )

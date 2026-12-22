@@ -143,6 +143,8 @@ POST takes the deploy JSON object (`graph`, compiled `ir`, empty `resources`) pl
 
 Success returns HTTP 200 with an `rc_` ID, graph, trial number, registration revision, author ID, timestamp and digests. After a lost response, check the newest 32 receipts or resubmit the identical document with the current revision. Replay preserves the original author and receipt even across protection updates. Different source or deployment evidence for the same trial conflicts. A revision accepts up to 32 distinct trials. On 409, recheck the revision, account, settings and history. An owner can deliberately open a new revision with the same pins.
 
+An expired browser session returns 401. Losing the required grant returns 403. A missing graph or inactive default returns 404, while invalid candidate input returns 422. Invalid stored graph metadata returns 500. When the database is unavailable (503), check the history once service resumes before resubmitting.
+
 While protected, ordinary deploy (including from Git) can reuse A only. A changed deployment and direct `set-default` return 403. Existing active releases retain their IDs and explicit pins. Candidates stay out of the catalog, triggers, schedules, webhooks and capacity calculations. Registration cannot start a run, approve a result, promote or roll back a release.
 
 To return to ordinary publication, the installation owner replaces the setting with the following command using the same IDs and current revision, then restarts the server.
