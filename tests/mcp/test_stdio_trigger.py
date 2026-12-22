@@ -427,35 +427,42 @@ async def test_mcp_trigger(
 async def test_result_conflict_names_the_events_tool_and_retains_api_details(
     reason: str,
 ) -> None:
+    details: JsonObject = {"reason": reason, "next_action": "check_runs_or_events"}
+    if reason == "run_failed":
+        details.update(failure_reason="cel_bound_exceeded", future_field=True)
     document: JsonObject = {
         "error": {
             "code": "API002",
             "message": "Operation conflicts with current state.",
-            "details": {"reason": reason, "next_action": "check_runs_or_events"},
+            "details": details,
             "request_id": "req_saved",
             "location": None,
             "retryable": reason == "run_in_progress",
         }
     }
+    body = json.dumps(document).encode()
+    request: JsonObject = {
+        "name": "kora_result",
+        "arguments": {"namespace": "default", "run_id": "run_" + "1" * 26},
+    }
+    malformed = None
 
     async def handle(reader: Reader, writer: Writer) -> None:
         await read_request(reader)
-        reply(writer, json.dumps(document).encode(), b"HTTP/1.1 409 Conflict")
+        reply(writer, body, b"HTTP/1.1 409 Conflict")
 
     async with peer(handle) as api:
         session = await start(
             {"KORA_URL": api.url, "KORA_MCP_TOKEN": "token"}, "operating"
         )
+
         try:
-            response = await session.request(
-                "tools/call",
-                {
-                    "name": "kora_result",
-                    "arguments": {"namespace": "default", "run_id": "run_" + "1" * 26},
-                },
-            )
+            response = await session.request("tools/call", request)
+            if reason == "run_failed":
+                body = body.replace(b"cel_bound_exceeded", b"private-reason")
+                malformed = await session.request("tools/call", request)
         finally:
-            code, _ = await session.close()
+            code, stderr = await session.close()
 
     result = child(response, "result")
     assert code == 0
@@ -464,3 +471,9 @@ async def test_result_conflict_names_the_events_tool_and_retains_api_details(
     assert 'kora_runs using mode="events"' in str(result["content"])
     assert "run_id" in str(result["content"])
     assert "kora_events" not in str(result["content"])
+    if reason == "run_failed":
+        assert malformed is not None
+        rejected = child(malformed, "result")
+        assert rejected["isError"] is True
+        assert child(rejected, "structuredContent", "error")["code"] == "CLT003"
+        assert b"private-reason" not in json.dumps(session.lines).encode() + stderr

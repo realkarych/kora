@@ -282,6 +282,7 @@ async def test_human_result_shows_only_known_failure_reasons(reason: str) -> Non
         "reason": "run_failed",
         "failure_reason": reason,
         "next_action": "check_runs_or_events",
+        "future_field": True,
     }
     body = json.dumps(record).encode()
 
@@ -289,11 +290,13 @@ async def test_human_result_shows_only_known_failure_reasons(reason: str) -> Non
 
     assert human.code == machine.code == 1
     assert human.stdout == machine.stderr == b""
-    assert machine.stdout == body + b"\n"
-    assert b"private-content" not in human.stderr
+    assert b"private-content" not in human.stderr + machine.stdout
     if reason == "artifact_invalid":
+        assert machine.stdout == body + b"\n"
         assert b"failure_reason: artifact_invalid" in human.stderr
     else:
+        assert b"CLT003" in human.stderr
+        assert json.loads(machine.stdout)["error"]["code"] == "CLT003"
         assert b"failure_reason:" not in human.stderr
 
 

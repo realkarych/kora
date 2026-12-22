@@ -10,13 +10,12 @@ from kora.cli.output import (
     failure_message,
     invalid_argument,
     namespace_option,
-    result_failure,
     safe_text,
 )
 from kora.client import ApiError, ClientError, KoraClient
 from kora.client.errors import Failure
 from kora.client.transport import SavedRunResult
-from kora.models.run_events import RunEvent
+from kora.models.run_events import EventReason, RunEvent
 
 TERMINAL = frozenset({"run.succeeded", "run.failed", "run.cancelled"})
 
@@ -126,9 +125,8 @@ def result_hints(
 
 
 def _report_terminal(
-    terminal: RunEvent, events: tuple[RunEvent, ...], error: ApiError | ClientError
+    terminal: RunEvent, events: tuple[RunEvent, ...], reported: EventReason | None
 ) -> None:
-    reported = result_failure(error) if isinstance(error, ApiError) else None
     reason = reported or terminal.reason
     kinds = (
         ("node.failed", "attempt.failed")
@@ -178,9 +176,20 @@ async def wait_for_result(
                 if terminal is not None:
                     try:
                         result = await client.get_run_result(namespace, run_id)
-                    except (ApiError, ClientError) as error:
+                    except (
+                        ApiError,
+                        ClientError,
+                        TimeoutError,
+                        asyncio.CancelledError,
+                    ) as error:
                         if not as_json and terminal.kind != "run.succeeded":
-                            _report_terminal(terminal, page.items, error)
+                            _report_terminal(
+                                terminal,
+                                page.items,
+                                error.failure_reason
+                                if isinstance(error, ApiError)
+                                else None,
+                            )
                         raise
                     if (
                         terminal.kind != "run.succeeded"

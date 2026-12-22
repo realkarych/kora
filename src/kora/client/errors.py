@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
 from kora.ir.diagnostics import Diagnostic
 from kora.ir.json import JsonObject
+from kora.ir.node import EventReason
 from kora.models.errors import ValidationDetails
 
 
@@ -206,10 +207,13 @@ class ApiError(Exception):
         body: JsonObject,
         content: bytes,
         correlation: Correlation,
+        *,
+        failure_reason: EventReason | None = None,
     ) -> None:
         self.status = status
         self.code = code
         self.body = body
         self.content = content
         self.correlation = correlation
+        self.failure_reason = failure_reason
         super().__init__(f"The API returned an error ({status}).")

@@ -153,7 +153,7 @@ The author chooses the prompt, schema, node names and CEL predicate. The summary
 
 With `{"ids":["A"]}`, the predicate `size(inputs.choice.ids) == 1` selects `link`. Its `matches` input yields `{"selected":["A"]}`. With two suggestions the other command takes `suggestions` and returns all candidate IDs for review alongside the suggested subset. Both forms run the same installed report module with its fixed command line. They reject unknown and duplicate IDs and preserve candidate order. IDs follow the same syntax as weekly report message IDs. The result records a recommendation. It neither modifies tickets nor opens an Inbox request.
 
-The example reads the entire suggested ID list to count it. The CEL projection has a separate limit of 4,096 bytes and 256 values, including containers. Even when the input batch fits, too many suggestions can exceed this limit. The branch then fails with `config_error` and neither command runs.
+The example reads the entire suggested ID list to count it. The CEL projection has a separate limit of 4,096 bytes and 256 values, including containers. Even when the input batch fits, too many suggestions can exceed this limit. The branch then fails with `cel_bound_exceeded` and neither command runs.
 
 This personal profile accepts one branch with a single boolean case and an explicit alternative. Both targets are terminal commands. Reuse the graph for another list by changing the parameters, task and predicate. The team profile accepts a single agent with an optional Inbox review and rejects these report branches.
 
@@ -217,7 +217,7 @@ The observed coarse regression target is **100 ms per evaluation interval** on t
 
 ### Evaluation errors
 
-Preserve the expression location and a safe diagnostic. A branch or `approve_when` evaluation error fails the node with `config_error` and grants no approval. A `retry.predicate` error preserves the original failure and prevents a retry. For `match` or `until`, record the error and keep waiting unless the error is `projection_unavailable`, which fails the node with `config_error`. The [cost regression tests](../tests/cel/test_cel_cost_regression.py) read the preceding budget and compare it to the implementation.
+Preserve the expression location and a safe diagnostic. A branch that exceeds a CEL data limit during projection or evaluation fails with `cel_bound_exceeded`. Other branch evaluation errors and `approve_when` evaluation errors fail the node with `config_error`. None of these errors grants approval. A `retry.predicate` error preserves the original failure and prevents a retry. For `match` or `until`, record the error and keep waiting unless the error is `projection_unavailable`, which fails the node with `config_error`. The [cost regression tests](../tests/cel/test_cel_cost_regression.py) read the preceding budget and compare it to the implementation.
 
 ## Contract sources
 

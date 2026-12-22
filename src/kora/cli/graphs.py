@@ -483,6 +483,11 @@ def trigger_command(
 
     hints: dict[str, ApiHint] = {}
     follow_up = ""
+    retry = (
+        "Retry with --idempotency-key using the same key and arguments."
+        if key is not None
+        else "Without an idempotency key, retrying can create another run."
+    )
 
     async def call() -> TriggeredRun | SavedRunResult:
         nonlocal follow_up
@@ -532,9 +537,18 @@ def trigger_command(
             hints["API011"] = START_BUSY
             try:
                 triggered = await client.trigger(namespace, graph, start, key)
-            except (ApiError, ClientError):
+            except (
+                ApiError,
+                ClientError,
+                KeyboardInterrupt,
+                asyncio.CancelledError,
+            ) as error:
                 if deployed is not None and not as_json:
                     _stderr(_deployment_notice(graph, deployed, follow_up))
+                    if isinstance(error, (KeyboardInterrupt, asyncio.CancelledError)):
+                        _stderr(
+                            f"Start interrupted. Run acceptance is unknown. {retry}"
+                        )
                 raise
             receipt = triggered.response
             if seconds is None or isinstance(receipt, SkippedRun):
@@ -565,10 +579,5 @@ def trigger_command(
         ),
         lambda result: result.document,
         api_hints=hints,
-        unknown_hint="Kora may already have accepted this start. "
-        + (
-            "If you retry, use the same key and arguments."
-            if key is not None
-            else "Without an idempotency key, retrying can create another run."
-        ),
+        unknown_hint=f"Kora may already have accepted this start. {retry}",
     )

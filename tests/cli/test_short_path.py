@@ -242,6 +242,21 @@ def event_page(kind: str) -> bytes:
     ).encode()
 
 
+def terminal_page(kind: str, reason: str, path: str) -> bytes:
+    page = json.loads(event_page(kind))
+    terminal = page["items"][0]
+    terminal["reason"] = reason
+    page["items"].append(
+        {
+            **terminal,
+            "id": "event_" + "2" * 26,
+            "kind": kind.replace("run.", "node."),
+            "node_path": path,
+        }
+    )
+    return json.dumps(page).encode()
+
+
 @pytest.mark.asyncio
 async def test_wait_stops_on_failure_cancellation_or_skip() -> None:
     requests: list[bytes] = []
@@ -255,19 +270,8 @@ async def test_wait_stops_on_failure_cancellation_or_skip() -> None:
         if path == b"runs":
             reply(writer, skip if kind == "skip" else ACCEPTED)
         elif path == b"events":
-            page = json.loads(event_page(kind))
             reason = "cancelled" if kind == "run.cancelled" else "unknown_message_id"
-            terminal = page["items"][0]
-            terminal["reason"] = reason
-            page["items"].append(
-                {
-                    **terminal,
-                    "id": "event_" + "2" * 26,
-                    "kind": kind.replace("run.", "node."),
-                    "node_path": "rank",
-                }
-            )
-            reply(writer, json.dumps(page).encode())
+            reply(writer, terminal_page(kind, reason, "rank"))
         else:
             reply(writer, error, b"HTTP/1.1 409 Conflict")
 
@@ -306,6 +310,32 @@ async def test_wait_stops_on_failure_cancellation_or_skip() -> None:
     assert json.loads(skipped.stdout) == json.loads(skip)
 
 
+async def interrupt_pending_cli(
+    args: list[str], env: dict[str, str], pending: asyncio.Event
+) -> ProcessResult:
+    launched = asyncio.create_task(
+        asyncio.create_subprocess_exec(
+            sys.executable,
+            "-I",
+            "-m",
+            "kora",
+            *args,
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    )
+    child = await launched
+    try:
+        await asyncio.wait_for(pending.wait(), 15)
+        child.send_signal(signal.SIGINT)
+        return await collect_cli(launched, 15)
+    finally:
+        if child.returncode is None:
+            child.kill()
+            await child.wait()
+
+
 @pytest.mark.asyncio
 async def test_wait_preserves_run_on_deadline_and_keyboard_interrupt() -> None:
     polling = asyncio.Event()
@@ -326,27 +356,7 @@ async def test_wait_preserves_run_on_deadline_and_keyboard_interrupt() -> None:
             kora(args, env), kora([*args, "--json"], env)
         )
         polling.clear()
-        launched = asyncio.create_task(
-            asyncio.create_subprocess_exec(
-                sys.executable,
-                "-I",
-                "-m",
-                "kora",
-                *TRIGGER,
-                env=env,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-        )
-        child = await launched
-        try:
-            await asyncio.wait_for(polling.wait(), 15)
-            child.send_signal(signal.SIGINT)
-            interrupted = await collect_cli(launched, 15)
-        finally:
-            if child.returncode is None:
-                child.kill()
-                await child.wait()
+        interrupted = await interrupt_pending_cli(TRIGGER, env, polling)
 
     assert human.code == machine.code == 1
     assert human.stdout == machine.stderr == interrupted.stdout == b""
@@ -362,6 +372,36 @@ async def test_wait_preserves_run_on_deadline_and_keyboard_interrupt() -> None:
         "run_id": RUN,
         "namespace": "team",
     }
+
+
+@pytest.mark.asyncio
+async def test_wait_preserves_observed_failure_when_result_stalls() -> None:
+    args = ["result", RUN, "--namespace", "team", "--wait", "--timeout", "1"]
+    requests: list[bytes] = []
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        path = (await read_request(reader)).split()[1].rsplit(b"/", 1)[1]
+        requests.append(path)
+        if path == b"events":
+            reply(writer, terminal_page("run.failed", "cel_bound_exceeded", "decide"))
+        else:
+            assert await asyncio.wait_for(reader.read(), 10) == b""
+
+    async with peer(handle) as api:
+        env = {"KORA_URL": api.url, "KORA_TOKEN": CREDENTIAL}
+
+        human, machine = await asyncio.gather(
+            kora(args, env), kora([*args, "--json"], env)
+        )
+
+    assert sorted(requests) == [b"events", b"events", b"result", b"result"]
+    assert human.code == machine.code == 1
+    assert human.stdout == machine.stderr == b""
+    assert human.stderr.count(b"failure_reason: cel_bound_exceeded") == 1
+    assert human.stderr.count(b"node_path: decide") == 1
+    assert human.stderr.count(b"256 values") == 1
+    assert b"Timed out" in human.stderr
+    assert json.loads(machine.stdout)["error"]["code"] == "CLT002"
 
 
 def test_invalid_values_refused_before_transport(
@@ -1070,15 +1110,10 @@ def test_run_schema_rejection_is_local_and_omits_inputs(
     assert "private" not in text.err + machine.out
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("command", ["deploy", "run"])
-async def test_busy_deployment_retries_only_the_same_version_request(
-    tmp_path: Path, command: str
-) -> None:
+def published_report(graph: Path) -> bytes:
     document = b'{"graph":{"namespace":"team","id":"report"}}'
-    graph = tmp_path / "report.json"
     graph.write_bytes(document)
-    deployment = json.dumps(
+    return json.dumps(
         {
             "graph_version_id": VERSION,
             "number": 2,
@@ -1089,6 +1124,65 @@ async def test_busy_deployment_retries_only_the_same_version_request(
             "warnings": [],
         }
     ).encode()
+
+
+@pytest.mark.asyncio
+async def test_interrupt_after_publish_discloses_default_and_uncertain_start(
+    tmp_path: Path,
+) -> None:
+    graph = tmp_path / "report.json"
+    deployment = published_report(graph)
+    pending = asyncio.Event()
+    requests: list[bytes] = []
+    args = [
+        "run",
+        str(graph),
+        "--namespace",
+        "team",
+        "--idempotency-key",
+        "private-key",
+    ]
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        request = await read_request(reader)
+        requests.append(request.split()[1].rsplit(b"/", 1)[1])
+        if requests[-1] == b"versions":
+            reply(writer, deployment, b"HTTP/1.1 201 Created")
+        else:
+            pending.set()
+            assert await asyncio.wait_for(reader.read(), 10) == b""
+
+    async with peer(handle) as api:
+        env = {"KORA_URL": api.url, "KORA_TOKEN": CREDENTIAL}
+
+        result = await interrupt_pending_cli(args, env, pending)
+
+    assert requests == [b"versions", b"runs"]
+    assert result.code == 130
+    assert result.stdout == b""
+    message = result.stderr.decode()
+    assert (
+        f"Published graph version {VERSION} (number 2) and made it the default"
+        in message
+    )
+    assert "kora launchable-graphs report --namespace team" in message
+    assert (
+        "kora set-default report --graph-version gv_PREVIOUS "
+        f"--expected-graph-version {VERSION} --namespace team" in message
+    )
+    assert "acceptance is unknown" in message
+    assert "--idempotency-key" in message
+    assert "private-key" not in message
+    assert "Traceback" not in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["deploy", "run"])
+async def test_busy_deployment_retries_only_the_same_version_request(
+    tmp_path: Path, command: str
+) -> None:
+    graph = tmp_path / "report.json"
+    deployment = published_report(graph)
     busy = (
         dependency_unavailable(
             DependencyRetryContext.PROVEN_PRE_EFFECT, request_id="req_busy"
