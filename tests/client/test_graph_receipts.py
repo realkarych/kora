@@ -97,6 +97,47 @@ async def test_cli_and_mcp_refuse_unrelated_receipts(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [b"HTTP/1.1 200 OK", b"HTTP/1.1 201 Created"])
+async def test_cli_and_mcp_only_accept_an_overlap_skip_on_ok(status: bytes) -> None:
+    receipt = {"outcome": "skipped", "reason": "overlap", "run_id": None}
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        await read_request(reader)
+        reply(writer, json.dumps(receipt).encode(), status)
+
+    async with peer(handle) as api:
+        env = {"KORA_URL": api.url, "KORA_NAMESPACE": "default"}
+        cli = await kora(
+            ["trigger", "feedback", "--json"], {**env, "KORA_TOKEN": CREDENTIAL}
+        )
+        session = await start({**env, "KORA_MCP_TOKEN": CREDENTIAL}, "operating")
+        try:
+            response = await session.request(
+                "tools/call",
+                {
+                    "name": "kora_trigger",
+                    "arguments": {"namespace": "default", "graph": "feedback"},
+                },
+            )
+        finally:
+            code, _ = await session.close()
+
+    result = child(response, "result")
+    assert code == 0
+    assert result["structuredContent"] == json.loads(cli.stdout)
+    if status == b"HTTP/1.1 200 OK":
+        assert cli.code == 0
+        assert not result["isError"]
+        assert result["structuredContent"] == receipt
+    else:
+        assert cli.code == 1
+        assert result["isError"] is True
+        error = child(result, "structuredContent", "error")
+        assert error["code"] == "CLT003"
+        assert child(error, "details")["outcome"] == "unknown"
+
+
+@pytest.mark.asyncio
 async def test_mcp_rejects_null_start_arguments_before_sending() -> None:
     target: JsonObject = {
         "namespace": "default",

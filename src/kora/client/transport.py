@@ -723,7 +723,18 @@ class KoraClient:
 
         def decode(value: JsonObject) -> InboxResult:
             if item is None:
-                return InboxResult(InboxPage.model_validate(value), value)
+                page = InboxPage.model_validate(value)
+                previous = cursor
+                for row in page.items:
+                    if previous is not None and row.id <= previous:
+                        raise ValueError("The inbox page is out of order.")
+                    previous = row.id
+                if page.next_cursor is not None and (
+                    (cursor is not None and page.next_cursor <= cursor)
+                    or (page.items and page.next_cursor < page.items[-1].id)
+                ):
+                    raise ValueError("Invalid inbox page boundary.")
+                return InboxResult(page, value)
             if answer is None:
                 review = InboxReview.model_validate(value)
                 try:
@@ -1913,7 +1924,14 @@ class KoraClient:
         if status >= 400:
             raise self._api_error(value, content, status, exchange)
         try:
-            return decode(value)
+            result = decode(value)
+            if (
+                status == 201
+                and isinstance(result, TriggeredRun)
+                and isinstance(result.response, SkippedRun)
+            ):
+                raise ValueError("A created run cannot be an overlap skip.")
+            return result
         except (ValueError, KeyError, TypeError):
             raise exchange.failure(Failure.SCHEMA) from None
 

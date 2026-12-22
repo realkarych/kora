@@ -130,6 +130,8 @@ Supply a fresh `idempotency_key` (`--idempotency-key` in the CLI) for each inten
 
 A validation refusal (HTTP 422, `API003`) does not consume the idempotency key. Correct the inputs and resubmit with the same key.
 
+An overlap skip returns HTTP 200. HTTP 201 means the server created a run. If a 201 response claims a skip, the CLI and MCP report `CLT003` and treat the outcome as unknown. Check the run list before retrying.
+
 If concurrent starts on one API instance find no receipt for the same namespace, graph and key, the later request waits for the first within the five-second read budget. Each request checks authorization and the saved receipt. When the first creates a run (201), a matching request returns the same run ID (200). Different arguments return 409 (`API004`). A full backlog returns 409 (`API002`). If the wait expires or preparation is unavailable, retry the 503 (`API011`) with the same key and input.
 
 Omit `graph_version` to use the default. The [MCP tool](../tests/client/test_graph_receipts.py) rejects explicit `null` for `graph_version` or `idempotency_key` before sending a request. Values inside `params` follow the graph's schema.
@@ -365,6 +367,8 @@ The [Inbox handler](../src/kora/api/inbox.py) is available in the team service. 
 | `kora inbox --namespace default --json` | `kora_inbox(namespace="default")` | Up to 25 items in ID order. Pass `next_cursor` as `--cursor` or `cursor` to continue, including after an empty page |
 | `kora inbox ID --namespace default --json` | `kora_inbox(namespace="default", item=ID)` | The question, revision, saved step result and cost snapshot. The result's success describes the agent step while the run waits |
 | `kora respond ID --namespace default --revision SHA --decision approve --comments "Checked" --json` | `kora_respond(namespace="default", item=ID, revision=SHA, decision="approve", comments="Checked")` | Item ID, decision and terminal run status |
+
+The CLI and MCP check that [question IDs](../tests/client/test_inbox_pages.py) increase strictly after the requested cursor. A non-null `next_cursor` must advance and cover every visible ID. It can pass the last visible question when later questions have expired. An inconsistent page returns `CLT003`.
 
 The CLI and MCP check the requested item ID and recompute the revision from the returned item. They match the result's run, graph version, attempt and agent step to that item. They compare the canonical output and cost snapshot with the digests in the item. [Mismatched evidence](../tests/team_authorization/test_inbox_identity.py) returns `CLT003` before either client presents it for review.
 
