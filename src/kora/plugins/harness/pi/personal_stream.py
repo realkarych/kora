@@ -6,7 +6,11 @@ from pydantic import ValidationError
 
 from kora.ir.cost import MAX_TOKEN, TokenField, UsageCoverage
 from kora.ir.json import JsonObject, JsonValue, parse_json_object
-from kora.ir.structured_json import StructuredOutputValidationError, decode_json
+from kora.ir.structured_json import (
+    MAX_JSON_BYTES,
+    StructuredOutputValidationError,
+    decode_json,
+)
 from kora.observability.errors import raise_safe
 from kora.plugins.harness.codex.personal import FRAME_BYTES, PersonalTurnError
 from kora.plugins.harness.codex.personal_result import (
@@ -225,13 +229,23 @@ async def read_pi_turn(
         text = await _read(reader, sink, profile)
     except (OSError, ValueError, StructuredOutputValidationError):
         raise_safe(PersonalTurnError(_INVALID))
+    payload = text.encode("utf-8")
+    output = None
     try:
-        value = decode_json(text.encode("utf-8"))
-        if not isinstance(value, dict):
-            raise PersonalResultError()
-        output = OutputCandidate(source="result_text", value=value)
+        value = decode_json(payload)
+        if isinstance(value, dict):
+            output = OutputCandidate(source="result_text", value=value)
     except (StructuredOutputValidationError, ValidationError):
-        raise_safe(PersonalResultError())
+        output = None
+    diagnostic = None
+    if output is None:
+        if not team:
+            raise PersonalResultError()
+        diagnostic = (
+            "output_text_limit"
+            if len(payload) > MAX_JSON_BYTES
+            else "output_invalid_json"
+        )
     return SessionResult(
         harness="pi",
         installed_version=PI_SUITE_VERSION,
@@ -243,7 +257,7 @@ async def read_pi_turn(
         error_class=None,
         error_summary=None,
         output=output,
-        output_diagnostic=None,
+        output_diagnostic=diagnostic,
         usage=sink.ledger.rows(),
         usage_coverage=sink.ledger.coverage(result_seen=True),
         turns=1,

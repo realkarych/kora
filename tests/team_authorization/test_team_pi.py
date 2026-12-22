@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from kora.plugins.harness.codex.personal import PersonalTurnError
+from kora.ir.structured_json import MAX_JSON_BYTES
+from kora.plugins.harness.codex.personal import FRAME_BYTES, PersonalTurnError
 from kora.plugins.harness.codex.team import TeamTurnRefused
 from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.plugins.harness.pi.team import team_turn
@@ -71,6 +72,11 @@ def stream(fault: str) -> bytes:
         final.update(provider="openai-codex", api="openai-codex-responses")
     elif fault == "reroute":
         final["responseModel"] = "another-model"
+    elif fault == "limit":
+        final["content"] = [{"type": "text", "text": "{}" + " " * MAX_JSON_BYTES}]
+    elif fault in ("malformed", "array"):
+        text = "invalid" if fault == "malformed" else "[]"
+        final["content"] = [{"type": "text", "text": text}]
     elif fault == "tool":
         final["content"] = [{"type": "toolCall", "name": "read"}]
     events: list[dict[str, object]] = [
@@ -92,7 +98,10 @@ def stream(fault: str) -> bytes:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["ok", "personal", "reroute", "tool", "stop"])
+@pytest.mark.parametrize(
+    "fault",
+    ["ok", "personal", "reroute", "tool", "stop", "malformed", "array"],
+)
 async def test_pi_dispatch_and_team_stream(fault: str) -> None:
     stop = asyncio.Event()
     authorized = asyncio.Event()
@@ -123,7 +132,7 @@ async def test_pi_dispatch_and_team_stream(fault: str) -> None:
 
         assert authorized.is_set()
         assert payload == b'Output JSON schema\n{"type":"object"}\n\nClassify'
-        if fault != "ok":
+        if fault in ("personal", "reroute", "tool", "stop"):
             with pytest.raises(
                 TeamTurnRefused if fault == "stop" else PersonalTurnError
             ):
@@ -138,7 +147,39 @@ async def test_pi_dispatch_and_team_stream(fault: str) -> None:
         assert row.model == MODEL
         assert row.input_tokens == 100
         assert row.output_tokens == 10
-        assert checked_structured_output(result).value == {"ok": True}
+        if fault == "ok":
+            assert checked_structured_output(result).value == {"ok": True}
+        else:
+            assert result.output is None
+            assert result.output_diagnostic == "output_invalid_json"
+
+
+@pytest.mark.asyncio
+async def test_oversized_team_answer_keeps_usage_with_native_frame_limit() -> None:
+    reader = asyncio.StreamReader(limit=FRAME_BYTES)
+    reader.feed_data(stream("limit"))
+    reader.feed_eof()
+    authorized = asyncio.Event()
+
+    async def authorize() -> None:
+        authorized.set()
+
+    async with wire() as connection:
+        result = await team_turn(
+            reader,
+            connection.writer,
+            prompt="Classify",
+            schema={"type": "object"},
+            deadline=future_deadline(),
+            stop=asyncio.Event(),
+            confirm=lambda: True,
+            authorize=authorize,
+        )
+
+    assert authorized.is_set()
+    assert result.output is None
+    assert result.output_diagnostic == "output_text_limit"
+    assert result.usage[0].output_tokens == 10
 
 
 @pytest.mark.asyncio

@@ -12,11 +12,11 @@ from pathlib import Path
 import httpx
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from kora.api.agent_execution import AgentExecutionRefused
 from kora.db.connection import Database
-from kora.db.tables import attempt
+from kora.db.tables import artifact_version, attempt, usage_record
 from kora.db.team_authentication import TeamDirectory
 from kora.ir.graph_json import ObjectReader
 from kora.models.run_result import RunResult
@@ -57,14 +57,14 @@ from tests.team_authorization.test_team_worker import (
 __all__ = ["api_capture", "case", "client", "preparer", "signer", "storage_dir"]
 
 
-def reply(answer: dict[str, str]) -> bytes:
+def reply(answer: dict[str, str], *, malformed: bool = False) -> bytes:
     identity = {
         "type": "message",
         "id": "message",
         "role": "assistant",
         "phase": "final_answer",
     }
-    text = json.dumps(answer)
+    text = "invalid output" if malformed else json.dumps(answer)
     events: list[dict[str, object]] = [
         {"type": "response.created", "response": {"id": "offline"}},
         {
@@ -164,7 +164,9 @@ class Peer:
                     if self.fault == "revoke":
                         await self.released.wait()
                     answer = ANSWER
-                response = reply(answer)
+                response = reply(
+                    answer, malformed=self.fault == "malformed" and self.turns == 1
+                )
                 writer.write(
                     b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
                     b"Connection: close\r\nContent-Length: "
@@ -433,3 +435,46 @@ async def test_replacing_the_registry_stops_new_work(
         assert response.status_code == 403
         assert not worker.execution.confirmed()
         assert peer.turns == 0
+
+
+@pytest.mark.asyncio
+async def test_malformed_answer_keeps_usage_and_releases_the_worker(
+    case: TeamCase, storage_dir: Path
+) -> None:
+    peer = Peer(fault="malformed")
+    async with installed(case, storage_dir, peer) as worker, console(case) as browser:
+        operator = await case.login(browser, SUBJECT)
+        viewer = await case.login(browser, "colleague")
+        _, version = await case.publish(browser, operator)
+        failed = await case.start(browser, operator, version)
+        runs = "/api/v1/namespaces/default/runs"
+
+        await worker.run_once()
+        refused = await browser.get(f"{runs}/{failed}/result", headers=viewer)
+        async with case.service.database.read_transaction() as reader:
+            state = (
+                await reader.execute(
+                    select(
+                        attempt.c.status,
+                        attempt.c.error_class,
+                        attempt.c.current_dispatcher_open,
+                    )
+                )
+            ).one()
+            published = await reader.scalar(
+                select(func.count()).select_from(artifact_version)
+            )
+            usage = await reader.scalar(select(func.count()).select_from(usage_record))
+        second = await case.start(browser, operator, version, key="recovered")
+        await worker.run_once()
+        saved = await browser.get(f"{runs}/{second}/result", headers=viewer)
+
+        assert refused.status_code == 409
+        assert state == ("failed", "artifact_invalid", False)
+        assert published == 0
+        assert usage == 1
+        assert worker.execution.confirmed()
+        assert peer.probes == 1
+        assert peer.turns == 2
+        assert saved.status_code == 200
+        assert RunResult.model_validate_json(saved.content).output == ANSWER
