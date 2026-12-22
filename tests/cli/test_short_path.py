@@ -30,14 +30,17 @@ from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request,
 from tests.support.observability import ProcessResult
 
 
-async def start_personal(home: Path) -> ProcessResult:
+async def start_personal(
+    home: Path, interrupt: signal.Signals | None = None
+) -> ProcessResult:
+    args = ["up"] if interrupt is None else ["bootstrap", str(int(interrupt))]
     return await collect_cli(
         asyncio.create_task(
             asyncio.create_subprocess_exec(
                 sys.executable,
                 "-m",
                 "tests.cli.personal_peer",
-                "up",
+                *args,
                 env={"HOME": str(home), "PATH": os.environ["PATH"]},
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -567,7 +570,9 @@ async def test_run_pins_deployed_documents_and_honors_explicit_credentials(
 
 
 @asynccontextmanager
-async def inspected_service(directory: Path) -> AsyncGenerator[PersonalRuntime, None]:
+async def inspected_service(
+    directory: Path, *, pressure: bool = False
+) -> AsyncGenerator[PersonalRuntime, None]:
     directory.mkdir(mode=0o700)
     (directory / ".kora-data").mkdir(mode=0o700)
     credentials = directory / "credentials"
@@ -580,7 +585,7 @@ async def inspected_service(directory: Path) -> AsyncGenerator[PersonalRuntime, 
             sys.executable,
             "-m",
             "tests.cli.personal_peer",
-            "inspect",
+            "pressure" if pressure else "inspect",
             str(directory),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -719,6 +724,7 @@ async def test_accepted_wait_errors_retain_read_targets_and_direct_results() -> 
 
     async with peer(handle) as api:
         env = {"KORA_URL": api.url, "KORA_TOKEN": CREDENTIAL}
+
         for code in ("API005", "CLT003"):
             human = await kora(TRIGGER, env)
             machine = await kora([*TRIGGER, "--json"], env)
@@ -742,3 +748,52 @@ async def test_accepted_wait_errors_retain_read_targets_and_direct_results() -> 
             else:
                 assert error["details"]["outcome"] == "accepted"
                 assert "run_id" not in json.loads(direct.stdout)["error"]["details"]
+
+
+@pytest.mark.asyncio
+async def test_interrupted_first_bootstrap_preserves_the_committed_credentials(
+    tmp_path: Path,
+) -> None:
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        home = tmp_path / number.name
+        directory = home / ".local/share/kora/personal"
+        credentials = directory / "credentials"
+        profile = {"KORA_STATE_DIR": str(directory)}
+
+        interrupted = await start_personal(home, number)
+        issued = credentials.read_bytes()
+        published = (directory / "runtime.json").exists()
+        restarted = await start_personal(home)
+        try:
+            session = await kora(["session", "--json"], profile)
+        finally:
+            stopped = await kora(["down", "--json"], profile)
+
+        assert interrupted.code == 128 + number
+        assert interrupted.stdout == interrupted.stderr == b""
+        assert not published
+        assert restarted.code == session.code == stopped.code == 0
+        assert json.loads(restarted.stdout)["started"] is True
+        assert json.loads(session.stdout)["items"][0]["name"] == "default"
+        assert json.loads(stopped.stdout)["stopped"] is True
+        assert issued == credentials.read_bytes()
+        assert len(issued.splitlines()) == 2
+        assert stat.S_IMODE(credentials.stat().st_mode) == 0o600
+
+
+@pytest.mark.asyncio
+async def test_control_resumes_verification_and_stop_after_descriptor_pressure(
+    tmp_path: Path,
+) -> None:
+    directory = tmp_path / "service"
+    async with inspected_service(directory, pressure=True) as runtime:
+        with personal_security(personal_access()), state_root(directory) as root:
+            metadata = directory / "runtime.json"
+            metadata.touch(mode=0o600)
+            metadata.write_text(runtime.model_dump_json())
+
+            service, token = read_personal_profile(directory)
+            verify_service(root, service, stop=True)
+
+            assert service == runtime
+            assert token == CREDENTIAL

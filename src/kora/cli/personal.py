@@ -140,15 +140,33 @@ async def _stop(root: int, service: PersonalRuntime) -> None:
     os.unlink(RUNTIME, dir_fd=root)
 
 
-async def _terminate(child: asyncio.subprocess.Process) -> None:
-    if child.returncode is None:
-        try:
+async def _terminate(
+    child: asyncio.subprocess.Process, root: int, *, issuing: bool
+) -> None:
+    if child.returncode is not None:
+        return
+    try:
+        if issuing:
+            child.terminate()
+        else:
             os.killpg(child.pid, signal.SIGTERM)
-            await asyncio.wait_for(child.wait(), 5)
-        except TimeoutError:
-            os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        await asyncio.wait_for(child.wait(), STOP_TIMEOUT)
+    except TimeoutError:
+        if issuing:
+            try:
+                personal_token(root)
+            except (ValueError, OSError):
+                raise PersonalError(
+                    "Shutdown pending first credential publication. "
+                    "Keep the state directory intact."
+                ) from None
+        if child.returncode is None:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        await asyncio.wait_for(child.wait(), 5)
+    except ProcessLookupError:
         await asyncio.wait_for(child.wait(), 5)
 
 
@@ -259,7 +277,11 @@ async def _start(
         finally:
             if not ready:
                 if child is not None:
-                    cleanup = asyncio.create_task(_terminate(child))
+                    cleanup = asyncio.create_task(
+                        _terminate(
+                            child, root, issuing=output != asyncio.subprocess.DEVNULL
+                        )
+                    )
                     while not cleanup.done():
                         try:
                             await asyncio.shield(cleanup)

@@ -1,3 +1,4 @@
+import errno
 import fcntl
 import os
 import select
@@ -6,10 +7,11 @@ import socket
 import stat
 import sys
 import threading
-from collections.abc import Generator
-from contextlib import contextmanager
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, contextmanager
 from contextvars import copy_context
 from pathlib import Path
+from types import FrameType
 
 from kora.client.personal import (
     DATA,
@@ -60,11 +62,38 @@ def _owns_service(port: int, data: int) -> bool:
     return listener and locked
 
 
+class ControlStatus:
+    def __init__(self) -> None:
+        self.stopping = threading.Event()
+        self.backoff = threading.Event()
+
+
 def _control(
-    listener: socket.socket, done: socket.socket, root: int, data: int, proof: bytes
-) -> None:
-    while done not in select.select([done, listener], [], [])[0]:
-        with listener.accept()[0] as channel:
+    listener: socket.socket,
+    done: socket.socket,
+    root: int,
+    data: int,
+    proof: bytes,
+    status: ControlStatus,
+) -> bool:
+    while True:
+        try:
+            if done in select.select([done, listener], [], [])[0]:
+                return done.recv(1) == b"S"
+            channel, _ = listener.accept()
+        except (InterruptedError, ConnectionAbortedError, BlockingIOError):
+            continue
+        except OSError as error:
+            if error.errno not in (errno.EMFILE, errno.ENFILE):
+                return True
+            status.backoff.set()
+            try:
+                if select.select([done], [], [], 0.1)[0]:
+                    return done.recv(1) == b"S"
+            finally:
+                status.backoff.clear()
+            continue
+        with channel:
             try:
                 channel.settimeout(1)
                 request = channel.recv(len(proof) + 2, socket.MSG_WAITALL)
@@ -77,14 +106,35 @@ def _control(
                     continue
                 channel.sendall(b"+")
                 if channel.recv(1) == b"S":
-                    os.killpg(os.getpgrp(), signal.SIGTERM)
-                    return
+                    return True
             except (OSError, ValueError):
                 continue
 
 
 @contextmanager
-def managed_service(directory: Path) -> Generator[None, None, None]:
+def _shutdown_guard(
+    wake: socket.socket,
+) -> Generator[Callable[[int, FrameType | None], None], None, None]:
+    requested = False
+
+    def defer(number: int, frame: FrameType | None) -> None:
+        nonlocal requested
+        if not requested:
+            requested = True
+            wake.sendall(b"S")
+
+    with ExitStack() as signals:
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            previous = signal.signal(number, defer)
+            signals.callback(signal.signal, number, previous)
+        try:
+            yield defer
+        finally:
+            requested = True
+
+
+@contextmanager
+def managed_service(directory: Path) -> Generator[ControlStatus, None, None]:
     identity = security().identify(os.getpid())
     if identity is None:
         raise ValueError("Missing personal service identity")
@@ -102,17 +152,33 @@ def managed_service(directory: Path) -> Generator[None, None, None]:
             proof = binding(root, data, 2)
             listener.bind(str(endpoint))
             listener.listen(8)
+            listener.setblocking(False)
             done, wake = socket.socketpair()
-            with done, wake:
-                worker = threading.Thread(
-                    target=copy_context().run,
-                    args=(_control, listener, done, root, data, proof),
-                )
+            status = ControlStatus()
+            with done, wake, _shutdown_guard(wake) as defer:
+
+                def monitor() -> None:
+                    try:
+                        stop = _control(listener, done, root, data, proof, status)
+                    except (OSError, ValueError):
+                        stop = True
+                    if not stop:
+                        return
+                    status.stopping.set()
+                    while signal.getsignal(signal.SIGTERM) is defer:
+                        if (
+                            select.select([done], [], [], 0.05)[0]
+                            and done.recv(1) != b"S"
+                        ):
+                            return
+                    os.killpg(os.getpgrp(), signal.SIGTERM)
+
+                worker = threading.Thread(target=copy_context().run, args=(monitor,))
                 worker.start()
                 try:
-                    yield
+                    yield status
                 finally:
-                    wake.close()
+                    wake.sendall(b"Q")
                     worker.join()
     finally:
         endpoint.unlink(missing_ok=True)
