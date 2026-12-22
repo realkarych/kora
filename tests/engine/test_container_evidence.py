@@ -3,7 +3,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-from typing import cast
+from typing import Literal, cast
 
 import pytest
 from sqlalchemy import update
@@ -35,6 +35,7 @@ from kora.models.graphs import OpaqueObject
 from kora.models.worker_claims import ClaimExecutionContext, WorkerClaim
 from kora.models.workers import WorkerRegistration
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
+from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.protocols.deadline_records import DeadlineEnvelope
 from kora.protocols.deadlines import ClockSample
 from kora.protocols.evidence import (
@@ -729,13 +730,6 @@ class FakeClock:
         return None
 
 
-class FakeExecution:
-    namespace_id = "ns-1"
-
-    def confirmed(self) -> bool:
-        return True
-
-
 class FakePersonalClient:
     def __init__(self, history: GrantHistorySnapshot) -> None:
         self.history = history
@@ -772,9 +766,16 @@ class FakePersonalClient:
 
 class FakeSupervisor:
     def __init__(
-        self, scope: EvidenceScope, *, request_digest: str | None = None
+        self,
+        scope: EvidenceScope,
+        *,
+        harness: str,
+        version: str,
+        request_digest: str | None = None,
     ) -> None:
         self.scope = scope
+        self.harness = harness
+        self.version = version
         self.request_digest = request_digest
 
     def confirmed(
@@ -808,8 +809,8 @@ class FakeSupervisor:
             request_digest=digest,
             model="fixture",
             session=SessionResult(
-                harness="codex",
-                installed_version=CODEX_VERSION,
+                harness=self.harness,
+                installed_version=self.version,
                 session_id=None,
                 billing_class="api_key",
                 stop_reason="completed",
@@ -870,6 +871,7 @@ def make_team_worker(
     scope: EvidenceScope,
     *,
     request_digest: str | None = None,
+    harness: Literal["codex", "pi"] = "codex",
 ) -> tuple[TeamWorker, WorkerClaim, FakePersonalClient]:
     ulid = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
     attempt_id = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
@@ -885,7 +887,7 @@ def make_team_worker(
     provider = FirstAgentProvider(
         selection_id=ulid,
         selection_revision=1,
-        implementation_version=CODEX_VERSION,
+        implementation_version=PI_SUITE_VERSION if harness == "pi" else CODEX_VERSION,
     )
     installation = FirstAgentInstallation(
         execution_domain_id="domain-1",
@@ -956,7 +958,7 @@ def make_team_worker(
         params=OpaqueObject(PARAMS),
         resolved_config=OpaqueObject(
             {
-                "harness": "codex",
+                "harness": harness,
                 "prompt": "Classify",
                 "workspace": {"repo": "local"},
                 "tool_policy": {"deny": ["*"]},
@@ -1013,9 +1015,22 @@ def make_team_worker(
     worker_instance = TeamWorker(
         installation=installation,
         registration=registration,
-        execution=cast(TeamExecution, FakeExecution()),
-        supervisor=FakeSupervisor(scope, request_digest=request_digest),
-        channel=PersonalChannel(),
+        execution=TeamExecution(
+            harness=harness,
+            runtime=runtime_name,
+            worker_id=registration.name,
+            incarnation_id=registration.incarnation_id,
+            execution_domain_id=registration.execution_domain_id,
+            namespace_id=history.namespace_id,
+            confirmed=lambda: True,
+        ),
+        supervisor=FakeSupervisor(
+            scope,
+            harness=harness,
+            version=provider.implementation_version,
+            request_digest=request_digest,
+        ),
+        channel=PersonalChannel(harness=harness),
         client=cast(PersonalClient, client),
         claims=cast(KoraClient, object()),
         clock=clock,
@@ -1034,11 +1049,15 @@ def make_team_worker(
         ("local", EvidenceScope.LEADER_GROUP_ENV_SWEEP),
     ],
 )
+@pytest.mark.parametrize("harness", ["codex", "pi"])
 async def test_team_worker_accepts_matching_runtime_scope(
+    harness: Literal["codex", "pi"],
     runtime_name: str,
     scope: EvidenceScope,
 ) -> None:
-    worker_instance, claim, client = make_team_worker(runtime_name, scope)
+    worker_instance, claim, client = make_team_worker(
+        runtime_name, scope, harness=harness
+    )
 
     await worker_instance.execute(claim)
 
@@ -1069,4 +1088,18 @@ async def test_team_worker_refuses_mismatched_runtime_scope_or_digest(
         await worker_instance.execute(claim)
 
     assert len(client.heartbeats) == 1
+    assert worker_instance.stop.is_set()
+
+
+@pytest.mark.asyncio
+async def test_team_worker_refuses_another_harness_before_heartbeat() -> None:
+    worker_instance, claim, client = make_team_worker(
+        "local", EvidenceScope.LEADER_GROUP_ENV_SWEEP, harness="pi"
+    )
+    worker_instance.channel.harness = "codex"
+
+    with pytest.raises(AgentExecutionRefused):
+        await worker_instance.execute(claim)
+
+    assert not client.heartbeats
     assert worker_instance.stop.is_set()
