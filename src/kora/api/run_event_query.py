@@ -1,7 +1,7 @@
 import base64
 import re
 from typing import Annotated, Literal
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, unquote_plus
 
 from pydantic import Field, StrictStr
 
@@ -59,23 +59,27 @@ def page_parameters(raw: bytes, max_bytes: int, *, events: bool) -> dict[str, st
     if len(raw) > max_bytes:
         raise ValueError("invalid run page selector")
     fields = RunEventsQuery.model_fields if events else RunListQuery.model_fields
+    query = raw.decode("ascii")
+    if not events:
+        seen: set[str] = set()
+        for pair in query.split("&", len(fields)):
+            key = unquote_plus(pair.partition("=")[0], errors="strict")
+            if key in seen and key in fields:
+                raise InvalidPageParameter(
+                    ParameterIssue(
+                        key, ParameterRule.UNSUPPORTED_OPTION, "supply only once"
+                    )
+                )
+            seen.add(key)
     pairs = parse_qsl(
-        raw.decode("ascii"),
+        query,
         keep_blank_values=True,
         strict_parsing=True,
         encoding="ascii" if events else "utf-8",
         errors="strict",
         max_num_fields=len(fields),
     )
-    values: dict[str, str] = {}
-    for key, value in pairs:
-        if not events and key in values and key in fields:
-            raise InvalidPageParameter(
-                ParameterIssue(
-                    key, ParameterRule.UNSUPPORTED_OPTION, "supply only once"
-                )
-            )
-        values[key] = value
+    values = dict(pairs)
     if "follow" in values and (not events or values["follow"] != "false"):
         raise InvalidPageParameter(UNSUPPORTED_FOLLOW)
     if len(values) != len(pairs):

@@ -210,7 +210,7 @@ async def _deploy(
     )
     if namespace_id is None:
         return definitive_error(ApiErrorCode.FORBIDDEN, request_id=request_id)
-    if services.preparer.busy:
+    if services.preparer.write_busy():
         return dependency_unavailable(
             DependencyRetryContext.PROVEN_PRE_EFFECT, request_id=request_id
         )

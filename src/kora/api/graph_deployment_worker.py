@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from types import TracebackType
 from typing import Self, TypeVar
 
-from anyio import CancelScope
+from anyio import CancelScope, move_on_after
 
 from kora.api.graph_deployment import (
     DeploymentPreparation,
@@ -24,6 +24,7 @@ from kora.protocols.time import Clock
 
 THREAD_NAME = "kora-deploy-preparation"
 MAX_READ_WAITERS = 4
+WRITE_RETRY_SECONDS = 0.05
 T = TypeVar("T")
 
 
@@ -52,23 +53,23 @@ class PreparationReservation:
         self,
         worker: PreparationThread,
         evaluator: Evaluator,
-        slot: asyncio.Semaphore,
+        release: Callable[[], None],
     ) -> None:
         self._worker = worker
         self._evaluator = evaluator
-        self._slot = slot
+        self._release = release
         self._running = 0
         self._closed = False
 
     def _settled(self) -> None:
         self._running -= 1
         if self._closed and self._running == 0:
-            self._slot.release()
+            self._release()
 
     def close(self) -> None:
         self._closed = True
         if self._running == 0:
-            self._slot.release()
+            self._release()
 
     async def run(self, work: Callable[[Evaluator], Coroutine[None, None, T]]) -> T:
         if self._closed:
@@ -100,6 +101,8 @@ class DeploymentPreparer:
         self._parameter_binding = parameter_binding
         self._owner = owner
         self._slot = asyncio.Semaphore(1)
+        self._read_turn = asyncio.Lock()
+        self._write_retry: asyncio.Event | None = None
         self._read_waiters: set[CancelScope] = set()
         self._worker: PreparationThread | None = None
         self._evaluator: Evaluator | None = None
@@ -107,6 +110,17 @@ class DeploymentPreparer:
     @property
     def busy(self) -> bool:
         return self._slot.locked()
+
+    @property
+    def read_would_wait(self) -> bool:
+        return self.busy or bool(self._read_waiters)
+
+    def write_busy(self) -> bool:
+        if not self.busy:
+            return False
+        if self._read_waiters and self._write_retry is None:
+            self._write_retry = asyncio.Event()
+        return True
 
     @property
     def waiting_reads(self) -> int:
@@ -156,19 +170,40 @@ class DeploymentPreparer:
         async with self._slot:
             yield
 
+    def _release_read(self) -> None:
+        self._slot.release()
+        self._read_turn.release()
+
+    async def _take_read_turn(self) -> None:
+        await self._read_turn.acquire()
+        try:
+            await self._slot.acquire()
+            if (retry := self._write_retry) is not None:
+                self._slot.release()
+                with move_on_after(WRITE_RETRY_SECONDS):
+                    await retry.wait()
+                if self._write_retry is retry:
+                    self._write_retry = None
+                await self._slot.acquire()
+        except asyncio.CancelledError:
+            self._read_turn.release()
+            raise
+
     async def _acquire_read(self, deadline: float) -> bool:
         if self.waiting_reads >= MAX_READ_WAITERS:
             return False
         with CancelScope(deadline=deadline) as waiter:
             self._read_waiters.add(waiter)
             try:
-                await self._slot.acquire()
+                await self._take_read_turn()
             finally:
                 self._read_waiters.remove(waiter)
+                if not self._read_waiters:
+                    self._write_retry = None
         if waiter.cancelled_caught:
             return False
         if self._worker is None or asyncio.get_running_loop().time() >= deadline:
-            self._slot.release()
+            self._release_read()
             return False
         return True
 
@@ -183,14 +218,18 @@ class DeploymentPreparer:
                 return
             raise RuntimeError("The deployment preparer is not open.")
         if read_deadline is None:
-            if self._slot.locked():
+            if self.write_busy():
                 yield None
                 return
             await self._slot.acquire()
+            if self._write_retry is not None:
+                self._write_retry.set()
+                self._write_retry = None
         elif not await self._acquire_read(read_deadline):
             yield None
             return
-        reservation = PreparationReservation(worker, evaluator, self._slot)
+        release = self._slot.release if read_deadline is None else self._release_read
+        reservation = PreparationReservation(worker, evaluator, release)
         try:
             yield reservation
         finally:

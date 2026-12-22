@@ -4,7 +4,11 @@ import threading
 import pytest
 
 from kora.api.graph_deployment import DeploymentRefusal, PreparedDeployment
-from kora.api.graph_deployment_worker import THREAD_NAME, DeploymentPreparer
+from kora.api.graph_deployment_worker import (
+    MAX_READ_WAITERS,
+    THREAD_NAME,
+    DeploymentPreparer,
+)
 from kora.cel_eval.errors import EvaluatorUnavailable
 from kora.cel_eval.thread import Evaluator, Settings
 from kora.ir.json import JsonObject
@@ -16,6 +20,7 @@ from tests.api.deployment_cases import (
     evaluator,
     owned_evaluator,
     prepared,
+    preparer,
     skeleton_ir,
 )
 from tests.cel_eval.isolated import CelOwnerFactory, make_cel_owner
@@ -25,7 +30,7 @@ from tests.plugins.authentication.support import AuthorityClock
 from tests.support.output_bindings import publication_binding
 from tests.support.parameter_bindings import parameter_binding
 
-__all__ = ["evaluator", "make_cel_owner"]
+__all__ = ["evaluator", "make_cel_owner", "preparer"]
 
 
 def preparation_threads() -> list[threading.Thread]:
@@ -164,6 +169,52 @@ async def test_preparer_stops_its_thread_when_opening_fails(
     await occupying.close()
     assert preparation_threads() == []
     assert_settled(owner)
+
+
+@pytest.mark.asyncio
+async def test_retrying_write_gets_a_turn_under_continuous_read_pressure(
+    preparer: DeploymentPreparer,
+) -> None:
+    deadline = asyncio.get_running_loop().time() + 10
+    write_after: int | None = None
+    handoffs = asyncio.Queue[None]()
+    admitted = 0
+
+    async def reader() -> None:
+        nonlocal admitted
+        async with preparer.reserve(read_deadline=deadline) as reservation:
+            assert reservation is not None
+            admitted += 1
+            if write_after is None and admitted <= MAX_READ_WAITERS + 1:
+                group.create_task(reader())
+                await until(lambda: preparer.waiting_reads == MAX_READ_WAITERS)
+        handoffs.put_nowait(None)
+
+    async with asyncio.TaskGroup() as group:
+        async with preparer.reserve(read_deadline=deadline) as active:
+            assert active is not None
+            for _ in range(MAX_READ_WAITERS):
+                group.create_task(reader())
+            await until(lambda: preparer.waiting_reads == MAX_READ_WAITERS)
+            async with preparer.reserve() as first:
+                refused = first is None
+        async with preparer.reserve() as immediate:
+            claimed = immediate is not None
+        for _ in range(MAX_READ_WAITERS):
+            async with asyncio.timeout(5):
+                await handoffs.get()
+            async with preparer.reserve() as write:
+                if write is not None:
+                    write_after = admitted
+                    break
+
+    assert refused
+    assert claimed
+    assert admitted > MAX_READ_WAITERS
+    assert write_after is not None
+    assert write_after <= MAX_READ_WAITERS
+    assert preparer.waiting_reads == 0
+    assert not preparer.busy
 
 
 @pytest.mark.asyncio

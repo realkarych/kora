@@ -5,6 +5,7 @@ import httpx
 import pytest
 from sqlalchemy import event, update
 from sqlalchemy.util import await_
+from starlette.types import Message
 
 from kora.api.application import create_application
 from kora.api.graph_deployment_worker import MAX_READ_WAITERS, DeploymentPreparer
@@ -285,12 +286,22 @@ async def test_graph_pages_recheck_authority_and_bind_namespace_and_limit(
     assert database.units_in_flight() == 0
 
 
+class DisconnectableGraphRead(DisconnectableEventPage):
+    async def receive(self) -> Message:
+        if not self.receives:
+            self.receives += 1
+            return {"type": "http.request", "body": b"", "more_body": False}
+        return await super().receive()
+
+
 @pytest.mark.asyncio
 async def test_concurrent_graph_reads_wait_without_holding_snapshots(
     database: Database, preparer: DeploymentPreparer, api_capture: Capture
 ) -> None:
     async with database.transaction() as writer:
-        ns = await Seeder(writer).namespace()
+        seed = Seeder(writer)
+        ns = await seed.namespace()
+        await seed.namespace("other")
     await token(database, ns)
     app = application(
         database, api_capture, deployment_services(database, preparer, HARNESS)
@@ -302,12 +313,24 @@ async def test_concurrent_graph_reads_wait_without_holding_snapshots(
         current = await publish(author, revision=2)
     ledger = ConnectionLedger(database)
     card = PATH + "/report"
-    dropped = DisconnectableEventPage(
+    foreign = card.replace("default", "other")
+    dropped = DisconnectableGraphRead(
         card, headers=[(b"authorization", authorization()["Authorization"].encode())]
     )
     async with client_for(app) as client, asyncio.TaskGroup() as group:
         client.headers.update(authorization())
 
+        async with preparer.hold():
+            denied = [
+                group.create_task(client.get(foreign)) for _ in range(MAX_READ_WAITERS)
+            ]
+            await until(
+                lambda: (
+                    all(task.done() for task in denied)
+                    or preparer.waiting_reads == MAX_READ_WAITERS
+                )
+            )
+            unauthorized_waiters = preparer.waiting_reads
         async with preparer.hold():
             disconnect = group.create_task(dropped.run(app))
             await until(lambda: preparer.waiting_reads == 1)
@@ -323,6 +346,11 @@ async def test_concurrent_graph_reads_wait_without_holding_snapshots(
             ]
             await until(lambda: preparer.waiting_reads == MAX_READ_WAITERS)
             overflow = await client.get(card)
+            unauthorized = await client.get(foreign + "?limit=bad")
+            forbidden = await client.get(foreign)
+            bad_page = await client.get(PATH + "?limit=0")
+            bad_card = await client.get(card + "?version=1")
+            bad_body = await client.request("GET", card, content=b"private")
             waiting = preparer.waiting_reads
             connections = ledger.outstanding
             units = database.units_in_flight()
@@ -331,6 +359,11 @@ async def test_concurrent_graph_reads_wait_without_holding_snapshots(
                 json={"graph_version": older, "expected_graph_version": current},
             )
 
+    assert unauthorized_waiters == 0
+    assert all(task.result().status_code == 403 for task in denied)
+    assert forbidden.status_code == 403
+    assert unauthorized.status_code == 404
+    assert bad_page.status_code == bad_card.status_code == bad_body.status_code == 422
     assert dropped.status == 503
     assert after_disconnect == 0
     assert overflow.status_code == 503

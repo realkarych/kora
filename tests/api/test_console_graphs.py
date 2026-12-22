@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import AsyncIterator
 
@@ -9,6 +10,7 @@ from kora.api.application import create_application
 from kora.api.console_assets import ConsoleAssets
 from kora.api.console_routes import CSRF, REDEMPTION
 from kora.api.console_sessions import SESSION_LIFETIME
+from kora.api.graph_deployment import PreparedDeployment
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.run_event_route import RunEventRoute
 from kora.client import KoraClient
@@ -20,21 +22,106 @@ from kora.models.console import LOGIN_LINK_PATH
 from kora.models.runs import AcceptedRun
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.standalone.console import InstalledConsole
-from tests.api.deployment_cases import HARNESS, preparer
+from tests.api import deployment_cases
+from tests.api.deployment_cases import HARNESS, default_prepared_deployment, preparer
 from tests.api.run_read_support import VIEWER_CREDENTIAL, authorization, token
 from tests.api.support import RequestIds, api_capture, deployment_services, lifespan
 from tests.api.test_console_sessions import HTTP_ORIGIN, LOGOUT, ORIGIN, SAME_ORIGIN
 from tests.api.test_launchable_graphs import PATH, PRIVATE, SCHEMA, publish
-from tests.db.closing import ConnectionLedger
+from tests.db.closing import ConnectionLedger, until
 from tests.db.seed import Seeder
 from tests.engine.start_cases import start_rows
 from tests.plugins.authentication.support import AuthorityClock
 
-__all__ = ["api_capture", "preparer"]
+__all__ = ["api_capture", "default_prepared_deployment", "preparer"]
 LIST = "/console" + PATH
 DETAILS = LIST + "/report"
 START = "/console/api/v1/namespaces/default/graphs/report/runs"
 PARAMS = {"name": "private-graph-input"}
+
+
+@pytest.mark.asyncio
+async def test_queued_reads_recheck_identity_and_access_before_new_publications(
+    database: Database,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    default_prepared_deployment: PreparedDeployment,
+) -> None:
+    async with database.transaction() as writer:
+        ns = await Seeder(writer).namespace(deployment_cases.NAMESPACE)
+    viewer = await token(database, ns)
+    publisher = await token(database, ns, "publisher")
+    reassigned = await token(database, ns, "reassigned")
+    revoked = await token(database, ns, "revoked")
+    card = (
+        PATH.replace("default", deployment_cases.NAMESPACE)
+        + "/"
+        + deployment_cases.GRAPH
+    )
+    clock = AuthorityClock()
+    auth = StaticTokenAuthenticator({}, database)
+    console = InstalledConsole(ORIGIN, ConsoleAssets(b"<html><head></head></html>", {}))
+    app = create_application(
+        auth,
+        api_capture.diagnostics,
+        clock,
+        RequestIds(),
+        deployment_services(database, preparer, HARNESS),
+        console=console.routes(database, clock, auth),
+    )
+    async with (
+        lifespan(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=ORIGIN, trust_env=False
+        ) as browser,
+    ):
+        link = await browser.post(
+            LOGIN_LINK_PATH, headers=authorization(), json={"destination": "session"}
+        )
+        login = await browser.get(link.json()["url"], headers=REDEMPTION)
+        assert login.status_code == 303
+
+        async with asyncio.TaskGroup() as group:
+            async with preparer.hold():
+                bearer = group.create_task(browser.get(card, headers=authorization()))
+                session = group.create_task(
+                    browser.get("/console" + card, headers=SAME_ORIGIN)
+                )
+                changed = group.create_task(
+                    browser.get(card, headers=authorization("reassigned"))
+                )
+                invalid = group.create_task(
+                    browser.get(card, headers=authorization("revoked"))
+                )
+                await until(lambda: preparer.waiting_reads == 4)
+                async with database.transaction() as writer:
+                    await revoke_token(writer, revoked)
+                    await writer.execute(
+                        update(api_token)
+                        .where(api_token.c.id == viewer)
+                        .values(namespaces=[])
+                    )
+                    await writer.execute(
+                        update(api_token)
+                        .where(api_token.c.id == reassigned)
+                        .values(owner="new-owner")
+                    )
+                await deployment_cases.publish(
+                    database, default_prepared_deployment, ns, publisher, "saved-actor"
+                )
+        fresh = await browser.get(card, headers=authorization())
+        visible = await browser.get(card, headers=authorization("publisher"))
+
+    assert visible.status_code == 200
+    assert fresh.status_code == 403
+    assert invalid.result().status_code == 401
+    assert invalid.result().headers["cache-control"] == "no-store"
+    for response in (bearer.result(), session.result(), changed.result()):
+        assert response.status_code == fresh.status_code
+        assert visible.json()["graph_version_id"] not in response.text
+        assert response.headers["cache-control"] == "no-store"
+    assert preparer.waiting_reads == database.units_in_flight() == 0
+    assert not preparer.busy
 
 
 @pytest.mark.asyncio

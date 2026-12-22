@@ -212,6 +212,7 @@ async def test_run_page_bounds_and_bad_filters(
         "a target key up to 256 characters, such as repo:orders/123",
     )
     status = ("status", "enum", "pending, running, succeeded, failed or cancelled")
+    repeated_status = ("status", "unsupported_option", "supply only once")
     timestamp = "a UTC RFC 3339 timestamp such as 2026-11-05T00:00:00Z"
     interval = ("until", "invalid_interval", "since < until")
     invalid = {
@@ -221,11 +222,12 @@ async def test_run_page_bounds_and_bad_filters(
         "limit=1&limit=2": ("limit", "unsupported_option", "supply only once"),
         "status=unknown": status,
         "status=success": status,
-        "status=running&status=private": (
-            "status",
-            "unsupported_option",
-            "supply only once",
-        ),
+        "status=running&status=private": repeated_status,
+        "&".join(["status=private"] * 8): repeated_status,
+        (
+            f"limit=1&graph=report&target=repo&since={SINCE}&until={UNTIL}"
+            "&cursor=x&status=running&%73tatus=private"
+        ): repeated_status,
         "graph=": graph_error,
         "graph=private-name": graph_error,
         "graph=%C3%A9": graph_error,
@@ -260,8 +262,9 @@ async def test_run_page_bounds_and_bad_filters(
     assert maximum.json()["items"][0]["run_id"] == "run_" + ids[0]
     assert last.json()["items"][0]["run_id"] == "run_" + ids[1]
     assert last.json()["next_cursor"] is None
-    assert all(response.status_code == 422 for response in [*bad, body, unknown, extra])
-    assert all(response.headers["cache-control"] == "no-store" for response in bad)
+    for response in [*bad, body, unknown, extra]:
+        assert response.status_code == 422
+        assert response.headers["cache-control"] == "no-store"
     for response, (field, rule, expected) in zip(bad, invalid.values(), strict=True):
         assert response.json()["error"]["code"] == "API003"
         assert response.json()["error"]["details"] == {
