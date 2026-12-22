@@ -133,11 +133,9 @@ async def peer(
     async def run(reader: Reader, writer: Writer) -> None:
         try:
             await handle(reader, writer)
-            if not writer.is_closing():
-                try:
-                    await writer.drain()
-                except (ConnectionResetError, BrokenPipeError):
-                    assert writer.is_closing()
+        except BaseException:
+            writer.transport.abort()
+            raise
         finally:
             writer.close()
             try:
@@ -157,7 +155,7 @@ async def peer(
     finally:
         server.close()
         for writer in writers:
-            writer.close()
+            writer.transport.abort()
         async with asyncio.timeout(BOUND):
             await asyncio.gather(*tasks)
             await server.wait_closed()
