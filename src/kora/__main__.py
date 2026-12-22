@@ -1624,7 +1624,7 @@ def compose_application(
 
     @app.command(
         name="launchable-graphs",
-        help="List active graphs or inspect one graph's input schema.",
+        help="List active graphs or inspect inputs and topology.",
     )
     def launchable_graphs(
         graph: Annotated[str | None, typer.Argument(help="Graph to inspect.")] = None,
@@ -1632,6 +1632,9 @@ def compose_application(
             None,
             "--graph-version",
             help=GRAPH_VERSION_HELP + " Inspect without changing the default.",
+        ),
+        topology: bool = typer.Option(
+            False, "--topology", help="Show nodes and edges for --graph-version."
         ),
         namespace: str | None = typer.Option(None, "--namespace"),
         limit: str | None = typer.Option(
@@ -1651,6 +1654,7 @@ def compose_application(
             limit,
             cursor,
             as_json,
+            topology,
         )
 
     @app.command(

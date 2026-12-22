@@ -71,9 +71,9 @@ async function inspectStates(page: Page, directory: string) {
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
       assert(await request.evaluate(el => el.getBoundingClientRect().bottom + window.scrollY <= 680))
       assert.equal(await summary.locator('[data-shape="person"]').evaluate(el => getComputedStyle(el).color),
-        colorScheme === 'light' ? 'rgb(134, 84, 0)' : 'rgb(255, 196, 110)')
+        colorScheme === 'light' ? 'rgb(150, 85, 9)' : 'rgb(255, 202, 114)')
       assert.equal(await summary.locator('[data-state="waiting"][data-shape="active"]').evaluate(el => getComputedStyle(el).color),
-        colorScheme === 'light' ? 'rgb(21, 90, 178)' : 'rgb(137, 189, 255)')
+        colorScheme === 'light' ? 'rgb(37, 87, 214)' : 'rgb(144, 175, 255)')
       await summary.screenshot({ path: join(directory, `states-${colorScheme}-${String(width)}.png`) })
     }
   }
@@ -305,7 +305,8 @@ async function claimedSteps(page: Page, show: (events: typeof latest) => void) {
 async function focusClearance(page: Page, account: Locator) {
   const steps = page.locator('.run-steps')
   const pairs = [
-    [account, page.getByRole('button', { name: 'Reload latest' }), 'top'],
+    [account, page.getByRole('button', { name: 'Copy run ID' }), 'top'],
+    [page.getByRole('button', { name: 'Copy run ID' }), page.getByRole('button', { name: 'Reload latest' }), 'top'],
     [steps.getByRole('button', { name: 'Inspect step ' + peer }), steps.getByRole('button', { name: 'Inspect step ' + node }), 'bottom'],
   ] as const
   await page.setViewportSize({ width: 320, height: 400 })
@@ -655,7 +656,8 @@ export async function runStepChecks(directory: string) {
     await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
     await page.getByText(/Several steps await review/u).waitFor()
 
-    assert.equal(await page.locator('[data-shape="person"]').count(), 2)
+    assert.equal(await page.locator('.run-steps [data-shape="person"]').count(), 2)
+    assert.equal(await page.locator('.run-version [data-shape="person"]').innerText(), '2 steps waiting for review on this page')
     assert.equal(await page.getByRole('button', { name: 'Review in Inbox' }).count(), 0)
     assert.equal(reviewReads, 1)
     items = [row(8, 'approval.invalidated', node, null), ...waiting]

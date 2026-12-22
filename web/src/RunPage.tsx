@@ -2,17 +2,27 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { csrfToken, endSession, sessionPage, type SessionResult } from './api/currentSession'
 import KoraLogo from './KoraLogo'
 import { restoreFocus, type Browse, type RunNavigation } from './runNavigation'
+import { NavigationLock } from './navigationLock'
+import ConsoleNav from './ConsoleNav'
+import { boundEnabled } from './api/boundInbox'
+import Icon from './Icon'
 import RunTimeline from './RunTimeline'
 import SessionPanel, { SessionPreferences } from './SessionPanel'
 import RunList from './RunList'
 import BoundInbox from './BoundInbox'
 import Inbox from './Inbox'
-import GraphCatalog from './GraphCatalog'
+import GraphCatalog, { type LeaveGraph } from './GraphCatalog'
 
 type Scope = { namespace: string; run: string }
 type Phase = 'active' | 'signing-out' | 'signed-out' | 'graph-session-ended' | 'failed'
 type Theme = 'system' | 'light' | 'dark'
 type AuthMode = 'local' | 'oidc'
+
+function initials(owner: string) {
+  const words = owner.match(/[\p{L}\p{N}]+/gu) ?? []
+  const letters = words.slice(0, 2).map(word => Array.from(word)[0]).join('')
+  return Array.from(letters.toUpperCase()).slice(0, 2).join('') || '?'
+}
 
 function readAuthMode(): AuthMode {
   return document.querySelector('meta[name="kora-auth-mode"]')?.getAttribute('content') === 'oidc'
@@ -29,7 +39,7 @@ type Props = {
 function destination(navigation: RunNavigation): { namespace: string; view: Browse; graph?: string } | null {
   const list = navigation.listPosition()
   if (list) return { namespace: list.namespace, view: 'Runs' }
-  return navigation.launch ? { ...navigation.launch, view: 'Graphs' } : null
+  return navigation.section
 }
 
 export default function RunPage({ scope, generation, navigation, navigate }: Props) {
@@ -40,6 +50,8 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
   const [access, setAccess] = useState<SessionResult | null>(null)
   const [transcriptsDenied, denyTranscripts] = useState(false)
   const [open, setOpen] = useState(false)
+  const [submitting, lock] = useState(false)
+  const leaveGraph = useRef<LeaveGraph>(null)
   const [browser, setBrowser] = useState(() => destination(navigation))
   const view = browser?.view
   const [theme, setTheme] = useState<Theme>('system')
@@ -74,8 +86,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
     setOpen(false)
     setPhase(next)
   }, [discard, navigation])
-  const expire = useCallback(() => { clear('signed-out') }, [clear])
-  const endGraphSession = useCallback(() => { clear('graph-session-ended') }, [clear])
+  const expire = useCallback(() => { clear(view === 'Graphs' ? 'graph-session-ended' : 'signed-out') }, [clear, view])
 
   const load = useCallback(async (position: string | null = null) => {
     if (logout.current) return
@@ -119,7 +130,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
       heading.current?.focus()
       return
     }
-    if (browser) return
+    if (browser && authMode === 'local' && !boundEnabled()) return
     const focus = () => {
       if (marker !== csrfToken()) expire()
       else if (scope) discard()
@@ -131,7 +142,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
       window.removeEventListener('focus', focus)
       cancelRead()
     }
-  }, [scope, phase, marker, cancelRead, discard, expire, refresh, browser, generation])
+  }, [scope, phase, marker, cancelRead, discard, expire, refresh, browser, generation, authMode])
 
   useLayoutEffect(() => () => { logout.current?.abort(); logout.current = null }, [])
 
@@ -167,7 +178,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
     : transcriptsDenied ? 'denied' : access.inbox === scope?.namespace ? 'reviewer' : 'requestable'
 
   const exitBrowser = () => {
-    if (browser?.view === 'Runs' || navigation.launch) {
+    if (browser?.view === 'Runs' || navigation.section) {
       navigate(() => navigation.session())
       return
     }
@@ -176,33 +187,59 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
     heading.current?.focus()
   }
 
-  return <main className="run-timeline" data-theme={theme}>
+  const namespace = scope?.namespace ?? browser?.namespace
+  const grant = access?.kind === 'ready' && access.page.items.find(item => item.name === namespace)
+  const granted = !!grant && grant.transcripts && resultAccess !== 'denied'
+  const inbox = granted && access.inbox === namespace
+  const commits = granted && boundEnabled()
+  const leave: LeaveGraph = (button, proceed) => {
+    if (leaveGraph.current) leaveGraph.current(button, proceed)
+    else proceed()
+  }
+  const browse = (next: Browse) => {
+    if (marker !== csrfToken()) expire()
+    else if (namespace && !submitting && next !== view) navigate(() => navigation.browse(namespace, next))
+  }
+  return <main className="run-timeline" data-theme={theme} data-page={scope ? 'history' : view?.toLowerCase().replace(' ', '-') ?? 'session'}>
     <header className="run-header">
       <div className="run-brand">
         <KoraLogo compact />
         {!scope && !browser && enabled && <SessionPreferences theme={theme} chooseTheme={setTheme} signOut={() => { void signOut() }} />}
-        {(scope || browser) && <><span>Namespace</span><code>{scope?.namespace ?? browser?.namespace}</code></>}
+        {namespace && (enabled ? <>
+          <button type="button" className="session-return" disabled={submitting} aria-label={(scope ? 'Your session, ' : 'Switch namespace, ') + namespace}
+            title={'Your session · ' + namespace} onClick={event => {
+              if (marker !== csrfToken()) expire()
+              else if (browser) leave(event.currentTarget, exitBrowser)
+              else navigate(() => navigation.session())
+            }}><Icon name="workspace" /><code>{namespace}</code><Icon name="down" size={13} /></button>
+          <ConsoleNav current={view ?? 'Runs'} active={!!view} locked={submitting} theme={theme} choose={setTheme}
+            commits={commits} inbox={inbox} browse={(next, button) => { leave(button, () => { browse(next) }) }} />
+        </> : <code>{namespace}</code>)}
         {browser && <button className="graph-exit" type="button" onClick={() => { void signOut() }}>Sign out</button>}
-        {scope && enabled && <button type="button" className="session-return" onClick={() => {
-          if (marker !== csrfToken()) expire()
-          else navigate(() => navigation.session())
-        }}>Your session</button>}
         {scope && enabled && <button className="account" type="button" ref={account}
-          aria-haspopup="dialog" aria-label={owner ? `Account and access, ${owner}` : 'Account and access'}
+          aria-haspopup="dialog" aria-label={owner ? `Account and access, ${owner}, ${initials(owner)}` : 'Account and access'}
           aria-expanded={open}
           onClick={() => { if (marker !== csrfToken()) expire(); else setOpen(true) }}>
-          <bdi data-personal="">{owner ?? 'Account'}</bdi> <i aria-hidden="true">⌄</i>
+          <bdi data-personal="" title={owner ?? 'Account'} className={owner ? 'avatar' : undefined}>
+            {owner ? initials(owner) : 'Account'}
+          </bdi>
         </button>}
       </div>
-      <h1 tabIndex={-1} ref={heading}>{scope ? 'Run history' : view ?? 'Your session'}</h1>
-      {scope && <code className="run-id">{scope.run}</code>}
-    </header>
-    {enabled ? <>
-      {scope && navigation.hasList(scope.namespace) && <button className="return-runs" type="button" onClick={() => {
+      {scope && enabled && navigation.hasList(scope.namespace) && <button className="return-runs" type="button" disabled={submitting} onClick={() => {
         if (marker !== csrfToken()) expire()
         else navigate(() => navigation.backToList())
-      }}>Back to runs</button>}
+      }}><Icon name="back" />Back to runs</button>}
+      <h1 tabIndex={-1} ref={heading}>{scope ? 'Run history' : view ?? 'Your session'}</h1>
+      {scope && !enabled && <code className="run-id">{scope.run}</code>}
+    </header>
+    {enabled ? <NavigationLock value={lock}>
       {scope && <RunTimeline key={generation} {...scope} access={resultAccess} unlisted={unlisted} marker={marker} suspended={open} expire={expire}
+        submitting={submitting} queues={(inbox || commits) && <div className="review-queues">
+          {inbox && <button type="button" disabled={submitting} onClick={() => { browse('Inbox') }}><Icon name="inbox" />Open Inbox</button>}
+          {commits && <button type="button" disabled={submitting} onClick={() => { browse('Commit reviews') }}>
+            <Icon name="commit" />Open commit reviews
+          </button>}
+        </div>}
         newRun={graph => {
           if (marker !== csrfToken()) expire()
           else navigate(() => navigation.graphs(scope.namespace, graph))
@@ -223,7 +260,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
         }}
         expire={expire} close={exitBrowser} position={navigation.listPosition()}
         visit={position => navigate(() => navigation.fromList(position))} />}
-      {browser?.view === 'Graphs' && <GraphCatalog initialGraph={browser.graph} namespace={browser.namespace} marker={marker} expire={endGraphSession}
+      {browser?.view === 'Graphs' && <GraphCatalog ref={leaveGraph} initialGraph={browser.graph} namespace={browser.namespace} marker={marker} expire={expire}
         runs={graph => { navigate(() => navigation.openList(browser.namespace, graph)) }}
         close={exitBrowser} visit={run => navigate(() => navigation.fromSession(browser.namespace, run))} />}
       {!browser && (!scope || open) && <SessionPanel access={access} dialog={open} close={close} team={authMode === 'oidc'}
@@ -239,7 +276,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
         key={`access-${String(generation)}`} openRun={openFromSession}
         signOut={() => { void signOut() }} load={position => { void load(position) }}
         theme={theme} chooseTheme={setTheme} />}
-    </> : <div role="status">
+    </NavigationLock> : <div role="status">
       {(phase === 'signed-out' || phase === 'graph-session-ended') && <>
         <p>{scope ? 'Sign in to view this run’s events.' : 'Sign in to view your account.'}</p>
         {phase === 'graph-session-ended' && <p>If you submitted a run, check whether it started before trying again.</p>}

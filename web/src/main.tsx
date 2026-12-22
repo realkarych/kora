@@ -1,8 +1,9 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import App from './App'
 import favicon from './brand/favicon.svg?inline'
 import './index.css'
+import App from './App'
+import './console.css'
 
 const root = document.getElementById('root')
 

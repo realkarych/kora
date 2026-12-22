@@ -160,7 +160,7 @@ async function rejectionChecks(output: string) {
     assert.equal(await page.locator('[aria-invalid="true"]').count(), 0)
     assert.equal(await ticket.inputValue(), '"revised"')
     await page.emulateMedia({ colorScheme: 'dark' })
-    for (const exit of ['Back to graphs', 'Your session']) {
+    for (const exit of ['Runs', 'Switch namespace, default', 'Back to graphs', 'Your session']) {
       await ticket.fill('"private"')
       await button(exit).press('Enter')
       const prompt = page.getByRole('group', { name: 'Discard unsaved parameter values?' })
@@ -176,9 +176,10 @@ async function rejectionChecks(output: string) {
       assert(await page.evaluate(() => !localStorage.length && !sessionStorage.length
         && !JSON.stringify(history.state).includes('private')))
 
+      if (exit === 'Runs') continue
       await button(exit).press('Enter')
       await button('Discard and leave').press('Enter')
-      if (exit === 'Your session') await button('default').press('Enter')
+      if (exit !== 'Back to graphs') await button('default').press('Enter')
       await button('weekly_report Version 7').press('Enter')
 
       assert.equal(await ticket.inputValue(), '')

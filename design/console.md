@@ -12,7 +12,7 @@ The two paths between the bison's horns meet at one node, like the two agents fe
 
 ## Current surface
 
-Use the [session panel](../web/src/SessionPanel.tsx) to browse published graphs, [find runs](#runs-and-target-history) and open reviews. The [run page](../web/src/RunPage.tsx) brings together the [timeline](../web/src/RunTimeline.tsx), [event inspector](../web/src/EventInspector.tsx) and run actions. The wider navigation and decision flow below are design targets.
+Use the [session panel](../web/src/SessionPanel.tsx) to browse published graphs, [find runs](#runs-and-target-history) and open reviews. The [run page](../web/src/RunPage.tsx) brings together the [version graph](#following-a-run-on-the-graph), [timeline](../web/src/RunTimeline.tsx), [event inspector](../web/src/EventInspector.tsx) and run actions. The wider navigation and decision flow below are design targets.
 
 In server mode, `GET /` redirects (`303`) to `/console/session`. When serving console HTML, the API injects `<meta name="kora-auth-mode" content="oidc" />` when team OIDC sign-in is active or `"local"` in personal mode. When signed out, team mode displays a **Sign in with OIDC** link to `/api/v1/auth/oidc/login`; personal mode keeps the `kora open` command and does not render that link. Static Vite previews omit the meta tag and default to `"local"`.
 
@@ -32,7 +32,7 @@ In the personal and team consoles, POST and DELETE requests use `strict-origin` 
 
 ### Finding work in a namespace
 
-**Your session** keeps theme and sign-out controls in the header while access loads. Use the arrow keys to switch between System, Light and Dark. In forced colors the theme selector uses native radio buttons. Each namespace row groups **Graphs**, **Runs**, available review queues and **Open run by ID** under **Actions**. The **Transcripts** column reports the grant separately. Opening a view keeps the selected namespace in the header. The server still checks each request.
+**Your session** keeps theme and sign-out controls in the header while access loads. Use the arrow keys to switch between System, Light and Dark. In forced colors the theme selector uses native radio buttons. Each namespace row groups **Graphs**, **Runs**, available review queues and **Open run by ID** under **Actions**. The **Transcripts** column reports the grant separately. The [header](../web/src/ConsoleNav.tsx) keeps the current namespace and highlights the active section. Use its name to return to the session. The header offers review queues only when the service advertises them and the current page of access confirms the grant. Team pages recheck these links when you change sections or return to the window. During a submission, the namespace and section buttons are unavailable. The server checks each request independently.
 
 If the account has no readable namespaces, check which account is signed in. A team member needs Viewer access. After the grant changes, choose **Refresh access** to load the first page again.
 
@@ -84,7 +84,7 @@ The [form](../web/src/GraphParameters.tsx) marks the default version and shows r
 
 **Start run** pins the inspected version. The [session routes](interfaces.md#graph-access-from-the-console) keep browsing and starting separate. An accepted receipt opens the run page without reloading the console and moves keyboard focus to the **Run history** heading. Back returns to **Your session**. The latest event page follows progress automatically. Choose **Reload latest** to check immediately. Overlap skips have no run page. If delivery is uncertain, **Retry same request** resends the identical body and key. A 403 can arrive after the server records a run. In this case the console clears the form and warns the operator to check for an existing run. Starting again can create a second run.
 
-**Back to graphs**, **Your session** and **Reload graphs** ask before discarding parameter text or an uncertain request, even if an interrupted access check has hidden the form. **Keep editing** preserves the draft and retry key in memory. Choose **Recheck access** to return to the form after an interruption. **Discard and leave** clears both. Empty forms with no uncertain request close immediately.
+**Back to graphs**, **Your session**, **Reload graphs** and the namespace and page controls in the header ask before discarding parameter text or an uncertain request, even if an interrupted access check has hidden the form. **Keep editing** preserves the draft and retry key in memory. Choose **Recheck access** to return to the form after an interruption. **Discard and leave** clears both. Empty forms with no uncertain request close immediately.
 
 After **New run on default**, Kora also asks before discarding a draft or uncertain request when the browser allows it to cancel Back or Forward. Otherwise the browser moves directly to the destination. By the time the console receives `popstate`, the browser has already changed entries. Kora never stores launch parameters or retry keys in browser history.
 
@@ -104,6 +104,20 @@ On a narrow screen, **Filters** opens the form above the first run. Applying val
 
 When the form differs from the query, a notice identifies the filters in use. Choose **Apply filters** to update the list. An invalid filter receives focus and shows the correction beside its field. On small screens each row pairs the status with the creation time and keeps the full run and graph version IDs together.
 
+### Following a run on the graph
+
+Open a run to see the version it used, including after a change of default. The [map](../web/src/RunGraph.tsx) is read-only. Select a failed step to see the public reason, its inputs from other steps and the next steps. For a branch, **View branch decision** opens the event that named the targets. For a pending human review, **Open Inbox** and **Open commit reviews** lead to the available queues. Match the run ID and read the current question before deciding. **Inspect step and attempts** follows the instance into its recorded history. **Only this step’s events** filters the event list by instance. Selecting another step, changing graph bodies or leaving the page clears the filter.
+
+The browser loads the [version topology](interfaces.md#inspect-a-graph-version) only when the console advertises `kora-topology`. It requires the graph name, version ID and number on the event page to match. The map includes every node in the selected body, even steps without a recorded state. Select **Graph body** to inspect a named definition or a recorded call such as `loop@2`. A definition alone has no runtime state. A branch that can end an attempt shows **Fail this attempt** among its next actions.
+
+The [layout](../web/src/graphLayout.ts) places producers to the left of their consumers, with each node after its deepest predecessor. Parallel nodes retain their order between reads. **All links** shows every distinct connection between nodes. **Main paths** hides a non-branch connection only when the same endpoints also connect through one or more intermediate steps. The inspector retains those dependencies.
+
+Drag the background to pan or focus the canvas and use the arrow keys. Use plus and minus to zoom and zero to fit. The percentage button returns to actual size and centers the selected step. **Find step** searches the current body, showing up to 50 matches with an exact match first. Press Enter to open the first result. Focusing a step at a scale below 60% brings it to actual size. The **Steps** view uses the same order, state and inspector. It opens by default at 760 CSS pixels or narrower. Closing details returns focus to the step. Full screen is available where supported.
+
+The [overlay](../web/src/stepEvidence.ts) uses events on the displayed page, up to 100 per read on consoles with the graph reader and 20 otherwise. It groups by instance ID, then requires one unambiguous path for that instance. Repeated instances at a path stay separate in **Recorded step instances**. Only a branch selection marks a chosen path. A skipped path also needs a recorded skip. **No event** means this page contains no matching evidence. Use **Earlier events** for an earlier observation. A run duration needs both start and settlement. A step duration needs matching start or claim and finish evidence for the same attempt.
+
+Polling and paging update the states without reloading the version. A page change keeps the graph position, zoom and link setting but clears the event filter. The map is inactive until the new page arrives. A session recheck discards the map and cancels its read. A failed or inconsistent topology leaves authorized events and recorded instances available with **Retry graph**. The notice includes safe request IDs when provided. A 401 ends the session. When graph services are absent the console makes no topology request. The [browser tests](../web/tests/browser/run-topology.ts) cover both navigation and mismatched evidence.
+
 ### Reading a known run
 
 If a background update replaces the step being inspected, Kora closes the stale inspector and announces the change. Focus returns to the same node's **Inspect step** button if it is still available. The operator can then choose an attempt from the refreshed events.
@@ -120,7 +134,7 @@ The [summary](../web/src/RunSummary.tsx) shows the newest `node.*` event per nod
 
 The time in a step row belongs to the node event or the newer attempt update shown in its place. A matching `attempt.recovery_required` shows **Recovery required**. An observation can describe live or stopped execution. **Execution observed** and **Execution state unknown** leave the current state unresolved. An attempt outcome describes only that attempt. An unrecognized attempt update displays its event name. Choose **Inspect step** to see the original node event and the available updates together.
 
-Step rows, events and the inspector show the recorded step path when available. **Inspecting** marks the event open in the inspector. A branch step lists targets from the loaded `branch.selected` event for that node instance. Failures and cancellations show distinct public reasons without repeating the cancelled state. A completed step or attempt shows elapsed time only when the page contains matching start and end events. Queue and claim times are labeled when used as the starting point. No raw error text or cancellation notes appear.
+Choose **Copy run ID** in the header or **Copy instance ID** in step details to copy the complete identifier. If clipboard access fails, select the text manually. In the compact event list, expand the information button for the exact timestamp, IDs and actor. Opening a step or attempt from an event on a graph-enabled console shows its details over the map. Escape returns focus to the event. Step rows, events and the inspector show the recorded step path when available. **Inspecting** marks the event open in the inspector. A branch step lists targets from the loaded `branch.selected` event for that node instance. Failures and cancellations show distinct public reasons without repeating the cancelled state. A completed step or attempt shows elapsed time only when the page contains matching start and end events. Queue and claim times are labeled when used as the starting point. No raw error text or cancellation notes appear.
 
 **Show run inputs** opens a [parameter preview](interfaces.md#inspect-run-inputs) on demand. The browser checks the run ID and pinned graph identity against the event page before rendering inert JSON with exact numbers. Inputs identify the run and show indented JSON, as does the pinned schema. The truncation notice explains the 16 KiB and 32-level limits and recommends keeping a local copy for later comparisons. A 403 explains the transcript grant needed to view inputs and leaves history available. Closing the panel or rechecking access discards the parameters.
 
@@ -183,6 +197,19 @@ The [run inspectors](../web/src/RunArtifacts.tsx) fetch only when opened. The in
 The console supports four actions. Start a run on the inspected default version using the graph's parameter form, answer an Inbox request, retry a failed node or cancel a run or node. Before retry or cancellation, preview affected nodes and attempts with exact counts and paged details. Show the selected retry strategy when applicable. The API rechecks permissions and state when applying the action.
 
 A run URL identifies the namespace and run. Never put credentials or unbounded payloads into a link. Preserve the user's focus and scroll position when opening details. Keep the selected run stable when a newer one starts. An empty graph definition, no runs, no matching filter, inaccessible data and a connection error need different messages and recovery actions.
+
+## Visual system
+
+The [theme tokens](../web/src/index.css) define light and dark values for the [console](../web/src/console.css) and [graph](../web/src/runGraph.css). Use the same semantic token for a state in the catalog, run list, inspector and history. Icons come from the [shared set](../web/src/Icon.tsx). Each icon-only action has an accessible name. A node’s icon identifies its type. Its separate status line describes the evidence.
+
+| Element | Treatment |
+| --- | --- |
+| Page and panels | Use `--canvas` for reading surfaces, `--surface` for secondary rows, and `--plane` with `--grid` for the map. Separate sections with `--line` and dense rows with `--faint`. |
+| Type | Use 26/34 px for the main title, 14/20 px for body text and 12/16 px for IDs. Use tabular figures for timestamps and measurements. Reveal long names in step details. |
+| Spacing | Group related controls with 4–8 px gaps. Allow 12–20 px inside cards and tables. The desktop gutter scales from 20 to 56 px and narrows to 16 px on phones. |
+| Interaction | Use `--accent` for primary actions and navigation, `--selected` for the current row, `--focus` for the keyboard outline. Keep destructive choices distinct from navigation. |
+| Graph | Use 196 × 96 px cards at actual size. Keep the inspector alongside the graph above 1000 px and below it on narrower screens. Give the selected step a ring even when it also has a failure border. |
+| Density | Keep status, step path and cause in the first reading order. Leave IDs, raw JSON, schema, usage, costs and lineage available on demand. |
 
 ## State and motion
 

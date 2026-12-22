@@ -99,8 +99,9 @@ async function launch(page: Page, origin: string, version: string, params: Recor
   assert.equal(await page.locator('.graph-version').textContent(), version)
   for (const { editor, value } of fields) assert.deepEqual(JSON.parse(await editor.inputValue()), value)
   stage = 'start'
-  const [start] = await Promise.all([
+  const [start, topology] = await Promise.all([
     page.waitForResponse(origin + '/console/api/v1/namespaces/default/graphs/feedback/runs'),
+    page.waitForResponse(origin + '/console/api/v1/namespaces/default/launchable-graphs/feedback/topology?graph_version=' + version),
     page.getByRole('button', { name: 'Start run' }).press('Enter'),
   ])
 
@@ -108,6 +109,16 @@ async function launch(page: Page, origin: string, version: string, params: Recor
   assert.equal(start.request().method(), 'POST')
   assert.deepEqual(start.request().postDataJSON(), { graph_version: version, params })
   assert.equal(await start.request().headerValue('authorization'), null)
+  stage = 'pinned-topology'
+  const definition = record(await topology.json())
+  assert.equal(topology.status(), 200)
+  assert.equal(topology.request().method(), 'GET')
+  assert.equal(await topology.request().headerValue('authorization'), null)
+  assert.deepEqual(definition, {
+    graph: 'feedback', graph_version_id: version, number: 2,
+    root: { nodes: [{ id: 'triage', kind: 'agent', body: null }], edges: [] }, subgraphs: {},
+  })
+  await page.locator('#map-triage').waitFor()
   stage = 'accepted'
   await page.getByRole('heading', { name: 'Run history' }).waitFor()
   await page.getByRole('button', { name: 'Check for result' }).waitFor()
@@ -200,6 +211,10 @@ async function inspect(page: Page, origin: string, data: Record<string, unknown>
   assert.deepEqual(result.output, data.answer)
   await page.getByRole('heading', { name: 'Output JSON' }).waitFor()
   assert.deepEqual(JSON.parse(await page.locator('pre[aria-label="Output JSON"]').innerText()), data.answer)
+  stage = 'topology-outcome'
+  await page.locator('#map-triage').getByText('Succeeded', { exact: true }).waitFor()
+  assert.equal(await page.locator('.run-version code').innerText(), version)
+  assert.equal(await page.locator('.step-overview h2').innerText(), 'triage')
   stage = 'identifiers'
   const summary = page.getByText('Run identifiers', { exact: true })
   await summary.press('Enter')
@@ -237,6 +252,7 @@ async function checkDenied(page: Page, origin: string, run: string) {
   await page.goto(origin + '/console/runs/default/' + run)
   await page.getByText('You need transcript access in this namespace to read saved results.').waitFor()
 
+  await page.locator('#map-triage').getByText('Succeeded', { exact: true }).waitFor()
   assert(await page.locator('.history-list li').count() > 0)
   assert.equal(requests, 0)
   assert.equal(await page.locator('pre, .output-heading').count(), 0)
@@ -280,7 +296,7 @@ async function visit(browser: Browser, origin: string, action: (page: Page) => P
     await page.getByRole('button', { name: 'Sign out', exact: true }).click()
     await page.getByText('Sign in to view this run’s events.').waitFor()
     stage = 'clear-page'
-    assert.equal(await page.locator('pre, [data-personal], .history-list').count(), 0)
+    assert.equal(await page.locator('pre, [data-personal], .history-list, .graph-stage, .step-overview').count(), 0)
     assert(await page.evaluate(() => sessionStorage.length === 0 && localStorage.length === 0))
     stage = 'browser-errors'
     assert.equal(errors, 0)

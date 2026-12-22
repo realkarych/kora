@@ -24,9 +24,10 @@ const previous = { ...run, graph_version_id: 'gv_' + '0'.repeat(26), initiator: 
 const account = { owner: 'reviewer', approve: false, platform: false, observed_at: observed,
   next_cursor: null, items: [{ name: 'default', transcripts: true }] }
 
-export async function journey(marker: string, check: (page: Page, diagnostics: Diagnostics) => Promise<void>, personal = false) {
+export async function journey(marker: string, check: (page: Page, diagnostics: Diagnostics) => Promise<void>, personal = false, topology = false) {
   const assets = join(webRoot, '../src/kora/api/static')
   const html = (await readFile(join(assets, 'index.html'), 'utf8')).replace('</head>',
+    (topology ? '<meta name="kora-topology" content="enabled" />' : '') +
     '<meta name="kora-auth-mode" content="' + (personal ? 'local' : 'oidc') + '" /><meta name="kora-bound-inbox" content="' + marker + '" /></head>')
   const owner = new Ownership()
   owner.origin = origin
@@ -127,6 +128,13 @@ async function returnFromLaunch() {
   await journey('disabled', async (page, diagnostics) => {
     const button = (name: string) => page.getByRole('button', { name, exact: true })
     const open = page.locator('[data-run]')
+    const sessionUrl = origin + '/api/v1/auth/current-session?limit=100'
+    async function navigate(action: () => Promise<unknown>) {
+      await Promise.all([
+        page.waitForEvent('requestfinished', request => request.url() === sessionUrl),
+        action(),
+      ])
+    }
     const queries: URLSearchParams[] = []
     const failed = { ...run, graph: 'report', status: 'failed', finished_at: observed }
     await page.route(origin + root + 'runs?**', (route, request) => {
@@ -137,8 +145,8 @@ async function returnFromLaunch() {
       headers: { 'X-Kora-Start': 'request' },
       json: { graph: failed.graph, graph_version_id: failed.graph_version_id, number: 1, params_schema: {} },
     }))
-    await page.goto(session)
-    await button('Runs').press('Enter')
+    await navigate(() => page.goto(session))
+    await navigate(() => button('Runs').press('Enter'))
     await open.waitFor()
 
     assert(await page.getByText(/Choose Refresh for updates/u).isVisible())
@@ -148,25 +156,25 @@ async function returnFromLaunch() {
     await open.waitFor()
 
     for (const action of ['reload', 'draft', 'empty', 'back']) {
-      await open.press('Enter')
+      await navigate(() => open.press('Enter'))
       await button('New run on default').waitFor()
       if (action === 'reload') {
-        await page.reload()
+        await navigate(() => page.reload())
       } else {
-        await button('New run on default').press('Enter')
+        await navigate(() => button('New run on default').press('Enter'))
         await button('Start run').waitFor()
         if (action === 'draft') {
           await keepLaunchDraft(page)
           page.once('dialog', dialog => dialog.accept())
         }
-        await page.goBack()
+        await navigate(() => page.goBack())
       }
       await button('New run on default').waitFor()
 
       assert.equal(page.url(), origin + '/console/runs/default/' + failed.run_id)
       assert(await button('Back to runs').isVisible())
-      if (action === 'back') await page.goBack()
-      else await button('Back to runs').press('Enter')
+      if (action === 'back') await navigate(() => page.goBack())
+      else await navigate(() => button('Back to runs').press('Enter'))
       await open.waitFor()
 
       assert.equal(page.url(), session)
@@ -488,8 +496,17 @@ export async function runListChecks(output: string) {
 
     assert.equal(await appliedToggle.getAttribute('aria-expanded'), 'false')
     assert(await page.getByText(/Status running/u).isVisible())
+
+    await page.setViewportSize({ width: 1280, height: 720 })
+    await button('Hide filters').click()
+
+    assert(await button('Clear filters').isVisible())
+
+    await page.setViewportSize({ width: 320, height: 900 })
     await appliedToggle.press('Enter')
 
+    assert(await page.locator('.active-filters').isHidden())
+    assert(await button('Clear').isVisible())
     assert.equal(await statusFilter.inputValue(), 'running')
     assert.equal(await page.getByLabel('Before (UTC)').inputValue(), '2026-12-17T00:00')
     await appliedToggle.press('Enter')
@@ -544,7 +561,7 @@ export async function runListChecks(output: string) {
 
     await open.press('Enter')
     await page.getByRole('heading', { name: 'Events', exact: true }).waitFor()
-    await button('Your session').press('Enter')
+    await button('Your session, default').press('Enter')
     const id = await chooseRun(page, 'default', saved.run_id)
 
     await id.press('Enter')
@@ -552,7 +569,7 @@ export async function runListChecks(output: string) {
 
     assert.equal(await button('Back to runs').count(), 0)
 
-    await button('Your session').press('Enter')
+    await button('Your session, default').press('Enter')
     await button('Runs').press('Enter')
     await open.waitFor()
     reply = route => route.fulfill(rows([]))

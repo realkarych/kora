@@ -14,7 +14,7 @@ from kora.client.settings import (
     read_client_settings,
     read_namespace,
 )
-from kora.client.transport import GraphDetails, GraphListing
+from kora.client.transport import GraphDetails, GraphListing, GraphMap
 from kora.models.launchable_graphs import GraphVersionQuery
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 
@@ -38,7 +38,11 @@ def launchable_command(
     limit: str | None,
     cursor: str | None,
     as_json: bool,
+    topology: bool,
 ) -> None:
+    if topology and (graph is None or graph_version is None):
+        typer.echo("kora: --topology requires a graph and --graph-version", err=True)
+        raise typer.Exit(EXIT_USAGE)
     if graph is None and graph_version is not None:
         typer.echo("kora: --graph-version requires a graph", err=True)
         raise typer.Exit(EXIT_USAGE)
@@ -55,18 +59,35 @@ def launchable_command(
         except ValidationError:
             invalid_version(as_json)
 
-    async def call() -> GraphListing | GraphDetails:
+    async def call() -> GraphListing | GraphDetails | GraphMap:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         ns = read_namespace(environment, namespace)
         async with settings.client(diagnostics) as client:
+            if topology and graph is not None and graph_version is not None:
+                return await client.get_graph_topology(
+                    ns, graph, graph_version=graph_version
+                )
             if graph is not None:
                 return await client.get_launchable_graph(
                     ns, graph, graph_version=graph_version
                 )
             return await client.list_launchable_graphs(ns, limit=limit, cursor=cursor)
 
-    def summary(result: GraphListing | GraphDetails) -> str:
+    def summary(result: GraphListing | GraphDetails | GraphMap) -> str:
         ns = read_namespace(environment, namespace)
+        if isinstance(result, GraphMap):
+            view = result.response
+            lines = [f"{view.graph} v{view.number} {view.graph_version_id}"]
+            for label, body in (("Root", view.root), *view.subgraphs.items()):
+                lines.append(label)
+                for node in body.nodes:
+                    call = f" ({node.body})" if node.body else ""
+                    lines.append(f"  {node.id}  {node.kind}{call}")
+                for edge in body.edges:
+                    lines.append(
+                        f"  {edge.source} -> {edge.target}  {', '.join(edge.kinds)}"
+                    )
+            return "\n".join(lines)
         if isinstance(result, GraphDetails):
             details = result.response
             required = details.params_schema.get("required")

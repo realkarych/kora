@@ -83,15 +83,20 @@ function savedList(): { entry: string; runs: RunListPosition } | null {
 }
 
 export class RunNavigation {
-  launch: { namespace: string; graph?: string } | null = null
+  section: { namespace: string; view: Exclude<Browse, 'Runs'>; graph?: string } | null = null
 
   constructor() {
     this.traverse()
   }
 
   graphs(namespace: string, graph?: string) {
+    return this.browse(namespace, 'Graphs', graph)
+  }
+
+  browse(namespace: string, view: Browse, graph?: string) {
+    if (view === 'Runs') return this.openList(namespace)
     if (!this.session()) return false
-    this.launch = { namespace, graph }
+    this.section = { namespace, view, graph }
     return true
   }
 
@@ -156,14 +161,14 @@ export class RunNavigation {
 
   clear() {
     this.forgetList()
-    this.launch = null
+    this.section = null
     this.displayed = null
     this.previous = null
     this.incoming = null
   }
 
   private move(path: string, entry: string | null, offset: number) {
-    this.launch = null
+    this.section = null
     const destination = this.previous
     this.previous = this.entry && this.displayed
       ? { entry: this.entry, path: this.path, position: {

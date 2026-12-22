@@ -185,6 +185,31 @@ export type ErrorClass = 'harness_error' | 'command_failed' | 'timeout' | 'event
 export type ExecutionFailureReason = 'worker_shutdown' | 'nonzero_exit' | 'invalid_topic' | 'unknown_message_id' | 'duplicate_message_id' | 'missing_message_id' | 'unknown_candidate_id' | 'duplicate_candidate_id';
 
 /**
+ * GraphTopology
+ */
+export type GraphTopology = {
+    /**
+     * Graph
+     */
+    graph: string;
+    /**
+     * Graph Version Id
+     */
+    graph_version_id: string;
+    /**
+     * Number
+     */
+    number: number;
+    root: TopologyBody;
+    /**
+     * Subgraphs
+     */
+    subgraphs: {
+        [key: string]: TopologyBody;
+    };
+};
+
+/**
  * LaunchableGraph
  */
 export type LaunchableGraph = {
@@ -489,6 +514,56 @@ export type TokenEventActor = {
 };
 
 /**
+ * TopologyBody
+ */
+export type TopologyBody = {
+    /**
+     * Edges
+     */
+    edges: Array<TopologyEdge>;
+    /**
+     * Nodes
+     */
+    nodes: Array<TopologyNode>;
+};
+
+/**
+ * TopologyEdge
+ */
+export type TopologyEdge = {
+    /**
+     * Kinds
+     */
+    kinds: Array<'branch' | 'control' | 'input'>;
+    /**
+     * Source
+     */
+    source: string;
+    /**
+     * Target
+     */
+    target: string | '$fail_attempt';
+};
+
+/**
+ * TopologyNode
+ */
+export type TopologyNode = {
+    /**
+     * Body
+     */
+    body: string | null;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Kind
+     */
+    kind: 'agent' | 'command' | 'human_input' | 'branch' | 'fan_out' | 'subgraph' | 'timer' | 'wait_event';
+};
+
+/**
  * ValidationDetails
  */
 export type ValidationDetails = {
@@ -683,6 +758,69 @@ export type GetLaunchableGraphResponses = {
 };
 
 export type GetLaunchableGraphResponse = GetLaunchableGraphResponses[keyof GetLaunchableGraphResponses];
+
+export type GetGraphTopologyData = {
+    body?: never;
+    path: {
+        /**
+         * Ns
+         */
+        ns: string;
+        /**
+         * Graph
+         */
+        graph: string;
+    };
+    query: {
+        /**
+         * Graph Version
+         */
+        graph_version: string;
+    };
+    url: '/api/v1/namespaces/{ns}/launchable-graphs/{graph}/topology';
+};
+
+export type GetGraphTopologyErrors = {
+    /**
+     * Unauthorized
+     */
+    401: ApiErrorEnvelope;
+    /**
+     * Forbidden
+     */
+    403: ApiErrorEnvelope;
+    /**
+     * Not Found
+     */
+    404: ApiErrorEnvelope;
+    /**
+     * Conflict
+     */
+    409: ApiErrorEnvelope;
+    /**
+     * Unprocessable Entity
+     */
+    422: ApiErrorEnvelope;
+    /**
+     * Internal Server Error
+     */
+    500: ApiErrorEnvelope;
+    /**
+     * Service Unavailable
+     */
+    503: ApiErrorEnvelope;
+};
+
+export type GetGraphTopologyError = GetGraphTopologyErrors[keyof GetGraphTopologyErrors];
+
+export type GetGraphTopologyResponses = {
+    /**
+     * Successful Response
+     */
+    200: GraphTopology;
+};
+
+export type GetGraphTopologyResponse = GetGraphTopologyResponses[keyof GetGraphTopologyResponses];
 
 export type ListRunEventsData = {
     body?: never;

@@ -391,6 +391,49 @@
         "title": "ExecutionFailureReason",
         "type": "string"
       },
+      "GraphTopology": {
+        "additionalProperties": false,
+        "properties": {
+          "graph": {
+            "pattern": "^[a-z][a-z0-9_]{0,63}$",
+            "title": "Graph",
+            "type": "string"
+          },
+          "graph_version_id": {
+            "pattern": "^gv_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "title": "Graph Version Id",
+            "type": "string"
+          },
+          "number": {
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Number",
+            "type": "integer"
+          },
+          "root": {
+            "$ref": "#/components/schemas/TopologyBody"
+          },
+          "subgraphs": {
+            "additionalProperties": false,
+            "patternProperties": {
+              "^[a-z][a-z0-9_]{0,63}$": {
+                "$ref": "#/components/schemas/TopologyBody"
+              }
+            },
+            "title": "Subgraphs",
+            "type": "object"
+          }
+        },
+        "required": [
+          "graph",
+          "graph_version_id",
+          "number",
+          "root",
+          "subgraphs"
+        ],
+        "title": "GraphTopology",
+        "type": "object"
+      },
       "LaunchableGraph": {
         "additionalProperties": false,
         "properties": {
@@ -963,6 +1006,119 @@
         "title": "TokenEventActor",
         "type": "object"
       },
+      "TopologyBody": {
+        "additionalProperties": false,
+        "properties": {
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/TopologyEdge"
+            },
+            "title": "Edges",
+            "type": "array"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/TopologyNode"
+            },
+            "minItems": 1,
+            "title": "Nodes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "nodes",
+          "edges"
+        ],
+        "title": "TopologyBody",
+        "type": "object"
+      },
+      "TopologyEdge": {
+        "additionalProperties": false,
+        "properties": {
+          "kinds": {
+            "items": {
+              "enum": [
+                "branch",
+                "control",
+                "input"
+              ],
+              "type": "string"
+            },
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Kinds",
+            "type": "array"
+          },
+          "source": {
+            "pattern": "^[a-z][a-z0-9_]{0,63}$",
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                "type": "string"
+              },
+              {
+                "const": "$fail_attempt",
+                "type": "string"
+              }
+            ],
+            "title": "Target"
+          }
+        },
+        "required": [
+          "source",
+          "target",
+          "kinds"
+        ],
+        "title": "TopologyEdge",
+        "type": "object"
+      },
+      "TopologyNode": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body"
+          },
+          "id": {
+            "pattern": "^[a-z][a-z0-9_]{0,63}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "agent",
+              "command",
+              "human_input",
+              "branch",
+              "fan_out",
+              "subgraph",
+              "timer",
+              "wait_event"
+            ],
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "body"
+        ],
+        "title": "TopologyNode",
+        "type": "object"
+      },
       "ValidationDetails": {
         "additionalProperties": false,
         "properties": {
@@ -1382,6 +1538,129 @@
           }
         ],
         "summary": "Details"
+      }
+    },
+    "/api/v1/namespaces/{ns}/launchable-graphs/{graph}/topology": {
+      "get": {
+        "operationId": "get_graph_topology",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "ns",
+            "required": true,
+            "schema": {
+              "title": "Ns",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "graph",
+            "required": true,
+            "schema": {
+              "title": "Graph",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "graph_version",
+            "required": true,
+            "schema": {
+              "pattern": "^gv_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+              "title": "Graph Version",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphTopology"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Topology"
       }
     },
     "/api/v1/namespaces/{ns}/runs/{run}/events": {

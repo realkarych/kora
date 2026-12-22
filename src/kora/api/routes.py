@@ -22,6 +22,7 @@ class RouteName(StrEnum):
     SCHEMA = "/api/v1/openapi.json"
     LAUNCHABLE_GRAPHS = "/api/v1/namespaces/{ns}/launchable-graphs"
     LAUNCHABLE_GRAPH = "/api/v1/namespaces/{ns}/launchable-graphs/{graph}"
+    GRAPH_TOPOLOGY = LAUNCHABLE_GRAPH + "/topology"
     GRAPH_VERSIONS = "/api/v1/namespaces/{ns}/graphs/{graph}/versions"
     GRAPH_DEFAULT = "/api/v1/namespaces/{ns}/graphs/{graph}/default-version"
     GRAPH_RUNS = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
@@ -82,6 +83,7 @@ class RouteName(StrEnum):
     CONSOLE_ARTIFACT_LINEAGE = "/console/api/v1/namespaces/{ns}/artifacts/{art}/lineage"
     CONSOLE_GRAPHS = "/console/api/v1/namespaces/{ns}/launchable-graphs"
     CONSOLE_GRAPH = "/console/api/v1/namespaces/{ns}/launchable-graphs/{graph}"
+    CONSOLE_TOPOLOGY = CONSOLE_GRAPH + "/topology"
     CONSOLE_START = "/console/api/v1/namespaces/{ns}/graphs/{graph}/runs"
     WORKERS = "/api/v1/workers"
     WORKER_CLAIMS = "/api/v1/workers/{worker_id:path}/claims"
@@ -134,6 +136,7 @@ CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
     RouteName.CONSOLE_ARTIFACT_LINEAGE: frozenset({"GET"}),
     RouteName.CONSOLE_GRAPHS: frozenset({"GET"}),
     RouteName.CONSOLE_GRAPH: frozenset({"GET"}),
+    RouteName.CONSOLE_TOPOLOGY: frozenset({"GET"}),
     RouteName.CONSOLE_START: frozenset({"POST"}),
 }
 WEBHOOK_MANAGEMENT: dict[RouteName, frozenset[str]] = {
@@ -147,6 +150,7 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.SCHEMA: frozenset({"GET"}),
     RouteName.LAUNCHABLE_GRAPHS: frozenset({"GET"}),
     RouteName.LAUNCHABLE_GRAPH: frozenset({"GET"}),
+    RouteName.GRAPH_TOPOLOGY: frozenset({"GET"}),
     RouteName.GRAPH_VERSIONS: frozenset({"POST"}),
     RouteName.GRAPH_DEFAULT: frozenset({"PUT"}),
     RouteName.GRAPH_RUNS: frozenset({"POST"}),
@@ -195,6 +199,7 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.SCHEMA,
         RouteName.LAUNCHABLE_GRAPHS,
         RouteName.LAUNCHABLE_GRAPH,
+        RouteName.GRAPH_TOPOLOGY,
         RouteName.GRAPH_VERSIONS,
         RouteName.GRAPH_DEFAULT,
         RouteName.GRAPH_RUNS,

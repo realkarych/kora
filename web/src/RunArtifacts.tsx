@@ -1,3 +1,4 @@
+import Icon from './Icon'
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   readArtifact, readArtifacts, readLineage, type Artifact, type Detail, type Direction, type Edge,
@@ -11,6 +12,8 @@ import { localMessages } from './historyFailure'
 
 type ReturnPoint = { id: string; scroll: number }
 type Load<T> = (task: Task<T>, restore?: ReturnPoint) => void
+const icons = { Version: 'graph', Inputs: 'input', Artifacts: 'cube', Actions: 'actions' } as const
+
 type PanelProps<T> = {
   scope: RunScope
   label: string
@@ -119,7 +122,10 @@ export function RunPanel<T>({ identity, shortcut, triggerId, hidden, dismissed: 
   }
   const locked = applying && view === 'loading'
   return <>
-    {!hidden && <button type="button" id={triggerId} ref={trigger} data-inspect={shortcut} aria-haspopup="dialog" onClick={start}>{label}</button>}
+    {!hidden && <button type="button" id={triggerId} ref={trigger} data-inspect={shortcut} aria-haspopup="dialog"
+      aria-label={label} title={label} onClick={start}>
+      {shortcut ? <><Icon name={icons[shortcut]} />{shortcut}</> : label}
+    </button>}
     {view && <dialog ref={dialog} className="inspection" aria-labelledby={titleId}
       onClose={dismissed} onCancel={event => {
         event.stopPropagation()
@@ -137,7 +143,7 @@ export function RunPanel<T>({ identity, shortcut, triggerId, hidden, dismissed: 
         {shortcut && <div className="inspection-switch" role="group" aria-label="Switch inspection">
           {Array.from(document.querySelectorAll<HTMLButtonElement>('[data-inspect]'))
             .filter(button => button.dataset.inspect !== shortcut)
-            .map(button => <button key={button.dataset.inspect} type="button" aria-label={button.textContent}
+            .map(button => <button key={button.dataset.inspect} type="button" aria-label={button.getAttribute('aria-label') ?? button.textContent}
               onClick={() => {
                 dialog.current?.close()
                 restoreFocus(button)

@@ -1,3 +1,5 @@
+import Icon from './Icon'
+import { useNavigationLock } from './navigationLock'
 import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { csrfToken } from './api/currentSession'
@@ -109,7 +111,7 @@ function Evidence({ review, now, send, comments, write }: {
           <textarea aria-describedby="decision-effects" rows={4} maxLength={2048} value={comments} onChange={event => { write(event.target.value) }} />
         </label>
         <div className="graph-pages">
-          <button className="approve-review" type="button" onClick={() => { answer('approve') }}>Approve and finish</button>
+          <button className="approve-review primary" type="button" onClick={() => { answer('approve') }}><Icon name="check" />Approve and finish</button>
           <button type="button" onClick={() => { answer('reject') }}>Reject</button>
         </div>
       </div>
@@ -222,6 +224,7 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
     send(initial ? { kind: 'read', ...initial } : { kind: 'list', cursor: origin.current?.cursor })
   }
   const sending = view?.kind === 'sending'
+  useNavigationLock(sending)
   const back = () => {
     if (sending) return
     if (view?.kind === 'page' || initial) close()
@@ -235,7 +238,7 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
       }
     }}>
     <div className="graph-toolbar">
-      <button type="button" disabled={sending} onClick={close}>{initial ? 'Close review' : 'Back to session'}</button>
+      <button type="button" disabled={sending} onClick={close}><Icon name="back" />{initial ? 'Close review' : 'Back to session'}</button>
       {(!initial || view?.kind !== 'finished') && <button type="button" disabled={!view || sending || checking} onClick={refresh}>
         {initial ? 'Refresh question' : view?.kind === 'page' ? 'Refresh Inbox' : 'All questions'}
       </button>}

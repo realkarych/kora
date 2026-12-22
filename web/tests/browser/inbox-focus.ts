@@ -62,7 +62,7 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   assert.equal(await feedback.inputValue(), draft)
   assert.equal(await page.getByRole('button', { name: 'All questions' }).count(), 0)
   assert.equal(await page.getByRole('button', { name: 'Refresh Inbox' }).count(), 0)
-  assert.equal(await page.locator('.run-header .run-id').textContent(), item.run_id)
+  assert.equal(await page.locator('.run-identity .run-id').textContent(), item.run_id)
   assert(await page.locator('.inbox article').getByText(item.run_id).isVisible())
   const close = page.getByRole('button', { name: 'Close review' })
   const confirm = await hold(page, respond, { id: item.id, decision: 'approve', run_status: 'succeeded' })

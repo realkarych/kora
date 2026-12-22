@@ -17,6 +17,7 @@ from kora.client.transport import (
     CurrentSession,
     GraphDetails,
     GraphListing,
+    GraphMap,
     InboxResult,
     ListedActions,
     ListedArtifactLineage,
@@ -141,6 +142,7 @@ class GraphArguments(WireRecord):
     namespace: StrictStr
     graph: StrictStr | None = None
     graph_version: VersionId | None = None
+    topology: StrictBool = False
     limit: StrictInt | None = None
     cursor: StrictStr | None = None
 
@@ -314,7 +316,8 @@ class OperatingTools:
                     description=(
                         "List active defaults by name. Pass graph to inspect its input "
                         "schema and optionally graph_version for a specific release. "
-                        "Repeat limit with next_cursor to continue even on empty pages."
+                        "Set topology to true with graph and graph_version for nodes "
+                        "and edges. Repeat limit with next_cursor even on empty pages."
                     ),
                     input_schema=GraphArguments.model_json_schema(),
                 ),
@@ -521,6 +524,10 @@ class OperatingTools:
                 return usage_error(
                     "Pass a namespace and either a graph or page selectors."
                 )
+            if selected.topology and (
+                selected.graph is None or selected.graph_version is None
+            ):
+                return usage_error("Topology needs a graph and graph_version.")
             if "graph_version" in arguments and (
                 selected.graph is None or selected.graph_version is None
             ):
@@ -528,6 +535,15 @@ class OperatingTools:
             if selected.graph is not None:
                 if selected.cursor is not None or selected.limit is not None:
                     return usage_error("Page selectors apply only to the list.")
+                if selected.topology and selected.graph_version is not None:
+                    return await self.invoke(
+                        LAUNCHABLE_TOOL,
+                        self.client.get_graph_topology(
+                            selected.namespace,
+                            selected.graph,
+                            graph_version=selected.graph_version,
+                        ),
+                    )
                 return await self.invoke(
                     LAUNCHABLE_TOOL,
                     self.client.get_launchable_graph(
@@ -765,6 +781,7 @@ class OperatingTools:
             | BoundInboxReceiptResult
             | GraphListing
             | GraphDetails
+            | GraphMap
             | ScheduleResult
             | AdminResult
             | WebhookResult

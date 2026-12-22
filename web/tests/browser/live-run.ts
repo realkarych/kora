@@ -520,7 +520,7 @@ export async function liveRunChecks() {
     assert.equal(await page.getByText(/Stale history/u).count(), 0)
     gate.abort()
     await summary.getByText('Queued · waiting on system').waitFor()
-    await button('Your session').press('Enter')
+    await button('Your session, default').press('Enter')
     await page.clock.runFor(10000)
 
     assert.equal(reads, 6)

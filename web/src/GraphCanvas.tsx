@@ -1,0 +1,217 @@
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { TopologyNode } from './api/generated/run-events'
+import { nodeHeight, nodeWidth, type Layout, type Point, type Position } from './graphLayout'
+import { kinds, type Evidence } from './stepEvidence'
+import Icon from './Icon'
+import RunState from './RunState'
+import { EventKind } from './EventInspector'
+
+export type Overlay = (id: string) => Evidence | null | undefined
+type Props = {
+  layout: Layout
+  evidence: Overlay
+  selected?: string
+  choose: (id: string) => void
+  list: boolean
+}
+const initial = { x: 0, y: 0, zoom: 0 }
+
+export function NodeKind({ kind }: { kind: TopologyNode['kind'] }) {
+  return <span className="node-kind" data-kind={kind}><Icon name={kinds[kind][1]} size={18} /></span>
+}
+
+export function NodeStatus({ data }: { data: ReturnType<Overlay> }) {
+  const latest = data?.observation ?? data?.update
+  return data?.state ? <RunState state={data.state} review={data.review} observation={data.observation?.kind}>
+    {latest && <EventKind event={latest} />}
+  </RunState> : <span className="state-unknown"><Icon name="unknown" size={15} />
+    {data === null ? 'Multiple instances' : data ? 'Event only' : 'No event'}</span>
+}
+
+function NodeCard({ item, data, active, list, choose }: {
+  item: Position; data: ReturnType<Overlay>; active: boolean; list: boolean; choose: Props['choose']
+}) {
+  const { node, x, y, incoming, outgoing } = item
+  return <button type="button" id={'map-' + node.id} title={node.id}
+    className={list ? 'map-step' : 'map-node'} data-status={data?.state} aria-pressed={active}
+    style={list ? undefined : { left: x, top: y, width: nodeWidth, height: nodeHeight }}
+    onClick={() => { choose(node.id) }}>
+    <span className="node-heading"><NodeKind kind={node.kind} /><span>
+      <b>{node.id}</b><small>{kinds[node.kind][0]}{list && data?.duration && <span>· {data.duration}</span>}</small>
+    </span></span>
+    <span className="node-status"><NodeStatus data={data} />
+      {!list && data?.duration && <span className="node-duration">{data.duration}</span>}
+    </span>
+    {!list && incoming.length > 0 && <i className="port input" />}
+    {!list && outgoing.some(edge => edge.target !== '$fail_attempt') && <i className="port output" />}
+  </button>
+}
+
+function Connections({ layout, evidence, main }: Pick<Props, 'layout' | 'evidence'> & { main: boolean }) {
+  const id = useId()
+  const labels = []
+  const paths = []
+  for (const { edge, secondary, path, label } of layout.wires) {
+    if (main && secondary) continue
+    const key = edge.source + '/' + edge.target
+    const chosen = label && evidence(edge.source)?.branch?.selected_targets?.includes(edge.target)
+    const skipped = chosen === false && evidence(edge.target)?.state === 'skipped'
+    const status = chosen ? 'chosen' : skipped ? 'skipped' : secondary ? 'extra' : 'normal'
+    paths.push(<path key={key} d={path} data-wire={status} markerEnd={`url(#${id}${status})`} />)
+    if (label && (chosen || skipped)) {
+      labels.push(<span key={key} className="edge-label" data-wire={status}
+        style={{ left: label.x, top: label.y }}>{chosen ? 'Chosen' : 'Skipped'}</span>)
+    }
+  }
+  return <>
+    <svg className="edges" width={layout.width} height={layout.height} aria-hidden="true">
+      <defs>{['normal', 'chosen', 'skipped', 'extra'].map(status =>
+        <marker key={status} id={id + status} data-wire={status} viewBox="0 0 9 9" refX="13" refY="4.5"
+          markerWidth="8" markerHeight="8" orient="auto" markerUnits="userSpaceOnUse">
+          <polygon points="0 0,9 4.5,0 9" />
+        </marker>)}</defs>{paths}
+    </svg>{labels}
+  </>
+}
+
+function Viewport({ layout, evidence, selected, choose }: Omit<Props, 'list'>) {
+  const canvas = useRef<HTMLDivElement>(null)
+  const [bounds, resize] = useState({ width: 0, height: 0 })
+  const [view, move] = useState(initial)
+  const [main, simplify] = useState(false)
+  const [full, expand] = useState(false)
+  const [failed, warn] = useState(false)
+  const drag = useRef<(Point & { pointer: number }) | null>(null)
+  const margin = main ? layout.mainInset : layout.inset
+  const fit = bounds.width && bounds.height ? Math.min(1.06,
+    Math.max(1, bounds.width - 56) / layout.width,
+    Math.max(1, bounds.height - 108) / (layout.height + margin * 2),
+  ) : 1
+  const scale = view.zoom || fit
+  const percent = scale < .0001 ? '<0.01' : (100 * scale).toFixed(scale < .01 ? 2 : 0)
+  const left = (bounds.width - layout.width * scale) / 2 + view.x
+  const top = (bounds.height - layout.height * scale) / 2 + view.y
+  const matrix = [scale, 0, 0, scale, left, top].join(',')
+  useLayoutEffect(() => {
+    const element = canvas.current
+    if (!element) return
+    const measure = () => {
+      const width = element.clientWidth, height = element.clientHeight
+      resize(current => current.width === width && current.height === height ? current : { width, height })
+    }
+    measure()
+    const size = new ResizeObserver(measure)
+    size.observe(element)
+    function changed() {
+      expand(document.fullscreenElement === element)
+      move(initial)
+    }
+    document.addEventListener('fullscreenchange', changed)
+    return () => {
+      size.disconnect()
+      document.removeEventListener('fullscreenchange', changed)
+    }
+  }, [])
+
+  function zoom(factor: number) {
+    const next = Math.min(3, Math.max(Math.min(.05, fit), scale * factor))
+    move({ x: view.x * next / scale, y: view.y * next / scale, zoom: next })
+  }
+
+  function actualSize(id?: string) {
+    const item = id && layout.nodes.get(id)
+    if (item) move({ zoom: 1, x: (layout.width - nodeWidth) / 2 - item.x, y: (layout.height - nodeHeight) / 2 - item.y })
+    else zoom(1 / scale)
+  }
+
+  function reveal(element: HTMLElement) {
+    if (scale < .6) {
+      actualSize(element.id.slice('map-'.length))
+      return
+    }
+    const viewport = canvas.current?.getBoundingClientRect()
+    if (!viewport) return
+    const rect = element.getBoundingClientRect()
+    if (rect.left < viewport.left + 10 || rect.right > viewport.right - 10
+      || rect.top < viewport.top + 52 || rect.bottom > viewport.bottom - 56) {
+      move({ ...view, x: view.x + (viewport.left + viewport.right - rect.left - rect.right) / 2,
+        y: view.y + (viewport.top + viewport.bottom - rect.top - rect.bottom) / 2 })
+    }
+  }
+
+  const scene = useMemo(() => <>
+    <Connections layout={layout} evidence={evidence} main={main} />
+    {Array.from(layout.nodes, ([id, item]) => <NodeCard key={id} item={item} data={evidence(id)}
+      active={selected === id} choose={id => {
+        if (full) void document.exitFullscreen().then(() => { choose(id) }, () => { warn(true) })
+        else choose(id)
+      }} list={false} />)}
+  </>, [layout, evidence, main, selected, full, choose])
+
+  return <div className="map-canvas" ref={canvas} tabIndex={0} role="region" aria-label="Graph canvas"
+    aria-description="Pan with arrow keys or drag. Use plus, minus and zero to zoom or fit."
+    onKeyDown={event => {
+      if (event.target !== event.currentTarget || event.ctrlKey || event.metaKey || event.altKey) return
+      const deltas = new Map([['ArrowLeft', [50, 0]], ['ArrowRight', [-50, 0]], ['ArrowUp', [0, 50]], ['ArrowDown', [0, -50]]])
+      const delta = deltas.get(event.key)
+      if (delta) move({ ...view, x: view.x + (delta[0] ?? 0), y: view.y + (delta[1] ?? 0) })
+      else if (event.key === '+' || event.key === '=') zoom(1.2)
+      else if (event.key === '-') zoom(1 / 1.2)
+      else if (event.key === '0') move(initial)
+      else return
+      event.preventDefault()
+    }}
+    onPointerDown={event => {
+      if (!event.isPrimary || event.button !== 0) return
+      if (event.target instanceof Element && event.target.closest('button, select')) {
+        if (scale < .6 && event.target.closest('.map-node')) event.preventDefault()
+        return
+      }
+      drag.current = { x: event.clientX - view.x, y: event.clientY - view.y, pointer: event.pointerId }
+      event.currentTarget.setPointerCapture(event.pointerId)
+    }}
+    onPointerMove={event => {
+      const start = drag.current
+      if (start?.pointer === event.pointerId) move({ ...view, x: event.clientX - start.x, y: event.clientY - start.y })
+    }}
+    onLostPointerCapture={() => { drag.current = null }}
+    onFocus={event => { if (event.target.matches('.map-node')) reveal(event.target) }}>
+    <div className="map-plane" style={{ transform: 'matrix(' + matrix + ')', width: layout.width, height: layout.height }}>
+      {scene}
+    </div>
+    {layout.wires.some(wire => wire.secondary) && <label className="map-links"><Icon name="graph" />
+      <select aria-label="Graph links" value={main ? 'main' : 'all'} onChange={event => {
+        simplify(event.target.value === 'main')
+        move(initial)
+      }}>
+        <option value="all">All links</option><option value="main">Main paths</option>
+      </select>
+    </label>}
+    <div className="canvas-tools" role="group" aria-label="Graph zoom">
+      <button type="button" aria-label="Zoom out" title="Zoom out" onClick={() => { zoom(1 / 1.2) }}><Icon name="minus" /></button>
+      <button type="button" className="zoom-level" aria-label={`Actual size, current zoom ${percent}%`} title="Actual size" onClick={() => { actualSize(selected) }}>
+        {percent}%
+      </button>
+      <button type="button" aria-label="Zoom in" title="Zoom in" onClick={() => { zoom(1.2) }}><Icon name="plus" /></button>
+      <button type="button" aria-label="Fit graph" title="Fit graph" onClick={() => { move(initial) }}><Icon name="fit" /></button>
+      {document.fullscreenEnabled && <button type="button" aria-label={full ? 'Exit full screen' : 'Full screen'}
+        title={full ? 'Exit full screen' : 'Full screen'} onClick={() => {
+          const operation = full ? document.exitFullscreen() : canvas.current?.requestFullscreen()
+          void operation?.catch(() => { warn(true) })
+        }}><Icon name="expand" /></button>}
+    </div>
+    {failed ? <span role="status" className="wire-key">Full screen unavailable</span>
+      : layout.wires.some(wire => wire.label) && <div className="wire-key" aria-hidden="true">
+        <span>Chosen path</span><span>Skipped</span>
+      </div>}
+  </div>
+}
+
+export default function GraphCanvas(props: Props) {
+  const { layout, selected, choose, evidence } = props
+  if (props.list) return <div className="map-steps">
+    {Array.from(layout.nodes, ([id, item]) => <NodeCard key={id} item={item} data={evidence(id)}
+      active={selected === id} choose={choose} list />)}
+  </div>
+  return <Viewport {...props} />
+}

@@ -30,6 +30,7 @@ The authenticated `/api/v1/openapi.json` describes bearer-protected operations w
 | Select a default | `PUT /api/v1/namespaces/{ns}/graphs/{graph}/default-version` | Check the expected current ID and switch future unpinned starts to an active release |
 | Find graphs | `GET /api/v1/namespaces/{ns}/launchable-graphs` | List the active default version of each compatible graph in name order |
 | Inspect a release | `GET /api/v1/namespaces/{ns}/launchable-graphs/{graph}` | Return the default or requested version, its number and its parameter schema |
+| Inspect the graph | `GET /api/v1/namespaces/{ns}/launchable-graphs/{graph}/topology?graph_version=gv_ID` | Read the nodes and edges of one release |
 | Start one run | `POST /api/v1/namespaces/{ns}/graphs/{graph}/runs` | Send `{"params": ...}` with an optional `graph_version` in the body and an optional `Idempotency-Key` header. Resolve an authorized version and record the start receipt. |
 | Find runs | `GET /api/v1/namespaces/{ns}/runs` | List runs across releases in descending creation time and run ID order |
 | Follow history | `/api/v1/namespaces/{ns}/runs/{run}/events` | Return only authorized, ordered and bounded events |
@@ -136,15 +137,32 @@ If concurrent starts on one API instance find no receipt for the same namespace,
 
 Omit `graph_version` to use the default. The [MCP tool](../tests/client/test_graph_receipts.py) rejects explicit `null` for `graph_version` or `idempotency_key` before sending a request. Values inside `params` follow the graph's schema.
 
-To inspect the version pinned by a run, use `kora launchable-graphs weekly_report --graph-version gv_ID --json`, `await client.get_launchable_graph("default", "weekly_report", graph_version="gv_ID")` or operating MCP `kora_launchable_graphs(namespace="default", graph="weekly_report", graph_version="gv_ID")`. These send `GET /api/v1/namespaces/default/launchable-graphs/weekly_report?graph_version=gv_ID`. The optional selector applies only to details. Omitting it still reads the active default.
+To inspect the version pinned by a run, use `kora launchable-graphs weekly_report --graph-version gv_ID --json`, `await client.get_launchable_graph("default", "weekly_report", graph_version="gv_ID")` or operating MCP `kora_launchable_graphs(namespace="default", graph="weekly_report", graph_version="gv_ID")`. These send `GET /api/v1/namespaces/default/launchable-graphs/weekly_report?graph_version=gv_ID`. Omitting the selector on the details route reads the active default.
 
 An explicit lookup can return an active or retired release without changing the default. A missing version or a version outside the readable namespace and named graph returns 404 (`API001`). Duplicate or malformed selectors return 422. Clients check that the returned version matches the request. A retired version remains ineligible for starts and default selection.
 
-Both catalog reads require current namespace read access (Viewer in team mode). They check the selected version against the saved execution contract and the current installation. An incompatible version is omitted and its details return 404. A failed integrity check fails the read. Only details include `params_schema`. It preserves references as declared, including references to separately defined artifact types. The trigger validates the supplied object against the full saved schema. Neither response contains the graph definition, prompts, supplied inputs or run history. Starting a run checks Operator access, version status, inputs and capacity separately.
+The list, details and topology require current namespace read access (Viewer in team mode). They check the selected version against the saved execution contract and the current installation. An incompatible version is omitted and its details return 404. A failed integrity check fails the read. Only details include `params_schema`. It preserves references as declared, including references to separately defined artifact types. The trigger validates the supplied object against the full saved schema. The responses omit the executable definition, prompts, supplied inputs and run history. Starting a run checks Operator access, version status, inputs and capacity separately.
 
 A list page examines up to `limit` graph names (1–100, default 100) and checks at most ten active versions. If another check as slow as the longest one on this page would reach the snapshot deadline, the server returns the checks already completed and a cursor before the next graph. Continue with the same limit and `cursor` set to `next_cursor` until it is null, even after an empty page. Each page uses a new snapshot and rechecks access. Reads have a five-second deadline and a 1 MiB response limit.
 
 The CLI, operating MCP and [console](../web/tests/browser/graph-launch.ts) reject the entire [catalog page](../tests/client/test_graph_pages.py) with `CLT003` if graph names repeat or arrive out of order, two graphs share a `graph_version_id`, the page exceeds the requested limit, or `next_cursor` repeats the supplied cursor. Different graphs can have the same version number. An empty page with a new cursor is valid.
+
+### Inspect a graph version
+
+Use the `graph_version_id` from the event page to read its [topology](../src/kora/models/graph_topology.py). The version is required, including when it happens to be the default.
+
+```sh
+kora launchable-graphs weekly_report --graph-version gv_ID --topology --json
+```
+
+This calls `GET /api/v1/namespaces/default/launchable-graphs/weekly_report/topology?graph_version=gv_ID` in the default namespace. The Python client exposes `await client.get_graph_topology("default", "weekly_report", graph_version="gv_ID")`. In operating MCP, pass `namespace`, `graph`, `graph_version` and `topology=true` to `kora_launchable_graphs`. The [same release and access checks](../tests/api/test_graph_topology.py) apply to retired versions. Unknown, inaccessible or incompatible versions return 404. A missing, repeated or malformed selector returns 422. Exceeding the five-second or 1 MiB read budget returns 409 without a partial map.
+
+The response identifies `graph`, `graph_version_id` and `number`. It contains a `root` body and a `subgraphs` object keyed by definition name. Each body contains these arrays in identifier order.
+
+- `nodes` gives each local `id`, its `kind` and the referenced `body` name for a subgraph or fan-out call. Other nodes have a null body.
+- `edges` gives one record per `source` and `target` pair within the body. Its `kinds` combine `input` for a producer, `control` for an explicit dependency and `branch` for a possible destination. A subgraph branch can target the action `$fail_attempt`. It has no node instance.
+
+The projection omits input names, conditions, commands and configuration. Only a recorded branch selection identifies a chosen target. A missing event on one page leaves the step's state unknown.
 
 ### Schedule a weekly report
 
@@ -214,7 +232,9 @@ Invalid authentication returns 401 (`API007`). Paused bindings and lost permissi
 
 ### Graph access from the console
 
-When both the console and graph services are enabled, the [console](../src/kora/api/console_routes.py) serves the same list, details and manual start under `/console/api/v1/namespaces/{ns}`. These session routes stay outside OpenAPI. They require same-origin requests with a live session, reject Authorization headers and disable caching. The public routes still require bearer authentication.
+When both the console and graph services are enabled, the [console](../src/kora/api/console_routes.py) serves the same list, details, version topology and manual start under `/console/api/v1/namespaces/{ns}`. These session routes stay outside OpenAPI. They require same-origin requests with a live session, reject Authorization headers and disable caching. The public routes still require bearer authentication.
+
+The HTML advertises the version reader with the `kora-topology` meta tag set to `enabled`. The console matches the graph name, version ID and number to the event page before displaying a map.
 
 The details route accepts the same optional `graph_version` selector. The response adds an advisory `X-Kora-Start` header. Only `request` enables the form. A missing grant returns `denied`. A retired release or an unconfirmed team execution profile returns `unavailable`. A signed-in operator can use a direct OIDC session or a console link from the CLI. The browser never needs the bearer token.
 
