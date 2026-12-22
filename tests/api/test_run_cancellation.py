@@ -202,6 +202,9 @@ async def test_cancel_validation_staleness_and_concurrency(
             await writer.execute(
                 update(run).where(run.c.id == case.run_id).values(target_key="changed")
             )
+            failed = await Seeder(writer).run(
+                case.namespace_id, case.graph_id, case.version_id, status="failed"
+            )
 
         invalid = [
             await remote.post(path, json=body)
@@ -218,6 +221,13 @@ async def test_cancel_validation_staleness_and_concurrency(
         malformed = await remote.request("GET", path + "-preview", content=b"{}")
         outside = await remote.get(path.replace("default", "other") + "-preview")
         stale = await remote.post(path, json={"revision": revision})
+        finished = [
+            await remote.post(
+                BASE.format(ns="default", run="run_" + identity),
+                json={"revision": revision},
+            )
+            for identity in (case.original_id, failed)
+        ]
         _, history, _ = await case.snapshot()
         fresh = (await remote.get(path + "-preview")).json()["revision"]
         responses = await asyncio.gather(
@@ -227,8 +237,20 @@ async def test_cancel_validation_staleness_and_concurrency(
 
     assert all(r.status_code == 422 for r in (*invalid, query, malformed))
     assert outside.status_code == 403
-    assert stale.status_code == 409
-    assert stale.json()["error"]["code"] == "API006"
+    for refused in (stale, *finished):
+        assert refused.status_code == 409
+        error = refused.json()["error"]
+        assert error["code"] == "API006"
+        assert error["details"] == {}
+        assert error["retryable"] is False
+    assert (
+        stale.json()["error"]["message"] == "Preview the run again before cancelling."
+    )
+    assert all(
+        response.json()["error"]["message"]
+        == "The run has finished and can no longer be cancelled."
+        for response in finished
+    )
     assert history == []
     assert fresh != revision
     assert [r.status_code for r in responses] == [200, 200]
@@ -348,6 +370,12 @@ async def test_active_cancel_paging_and_verified_worker_release(
     assert receipt.response.outstanding_attempts == 1
     assert partial.desired_state == closed.desired_state == "cancel"
     assert (stale.value.status, stale.value.code) == (409, "API006")
+    cursor_error = stale.value.body["error"]
+    assert isinstance(cursor_error, dict)
+    assert (
+        cursor_error["message"]
+        == "The run has finished and can no longer be cancelled."
+    )
     assert (unbound.value.status, unbound.value.code) == (422, "API003")
     assert held
     assert repeated.response.status == "cancelled"

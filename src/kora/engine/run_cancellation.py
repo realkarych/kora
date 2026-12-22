@@ -62,7 +62,9 @@ from kora.protocols.authentication import Principal
 
 
 class StaleCancellation(ValueError):
-    pass
+    def __init__(self, *, terminal: bool = False) -> None:
+        super().__init__()
+        self.terminal = terminal
 
 
 class RunMissing(ValueError):
@@ -80,6 +82,10 @@ class CancellationImpact:
     node_ids: tuple[str, ...]
     attempt_ids: tuple[str, ...]
     deadline: datetime | None
+
+    @property
+    def terminal(self) -> bool:
+        return self.status in ("succeeded", "failed", "cancelled")
 
 
 @dataclass(frozen=True, slots=True)
@@ -414,7 +420,7 @@ class RunCancellation:
         if impact.status == "cancelled":
             return impact.outstanding
         if not impact.cancellable or revision != impact.revision:
-            raise StaleCancellation()
+            raise StaleCancellation(terminal=impact.terminal)
         context = ExpiryContext(
             writer,
             locks,

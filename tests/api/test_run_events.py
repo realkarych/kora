@@ -1049,6 +1049,8 @@ async def test_safe_event_details_and_graph_across_clients(
         scope = await seed_run(writer)
         cases: tuple[tuple[str, JsonObject], ...] = (
             ("branch.selected", {"selected_targets": ["review", "notify"]}),
+            ("branch.output_rejected", {"reason": "integrity_error"}),
+            ("branch.output_rejected", {"reason": OWNERSHIP_CANARY}),
             ("attempt.failed", {"error_class": "nonzero_exit"}),
             ("attempt.failed", {"reason": "unknown_candidate_id"}),
             ("attempt.failed", {"reason": "duplicate_candidate_id"}),
@@ -1111,6 +1113,8 @@ async def test_safe_event_details_and_graph_across_clients(
     assert all(item.selected_targets is None for item in page.items[:-1])
     assert [item.reason for item in reversed(page.items)] == [
         None,
+        "integrity_error",
+        None,
         "nonzero_exit",
         "unknown_candidate_id",
         "duplicate_candidate_id",
@@ -1123,6 +1127,7 @@ async def test_safe_event_details_and_graph_across_clients(
         None,
     ]
     assert b"node=internal targets=review, notify" in cli.stdout
+    assert b"node=internal reason=integrity_error" in cli.stdout
     assert b"node=internal reason=nonzero_exit" in cli.stdout
     assert b"node=internal reason=unknown_candidate_id" in cli.stdout
     assert b"node=internal reason=duplicate_candidate_id" in cli.stdout

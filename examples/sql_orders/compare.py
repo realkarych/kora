@@ -47,6 +47,10 @@ class SelectionReport(TypedDict):
     winner: CandidateRecord | None
 
 
+class SnapshotMismatch(ValueError):
+    pass
+
+
 DAY = "2026-11-15"
 MAX_SELECT_BYTES = 65_536
 _HEX_CHARS = frozenset("0123456789abcdef")
@@ -335,6 +339,8 @@ def _validate_results(
         current_baseline = (record["snapshot"], record["baseline_bytes_read"])
         if baseline is None:
             baseline = current_baseline
+        elif current_baseline[0] != baseline[0]:
+            raise SnapshotMismatch("Inconsistent baseline across snapshots")
         elif current_baseline != baseline:
             raise ValueError("Inconsistent baseline across candidates")
         existing = seen.get(record["query"])
@@ -394,6 +400,11 @@ def select_report(raw: bytes) -> int:
             parse_constant=_reject_constant,
         )
         candidates, winner = _validate_results(parsed)
+    except SnapshotMismatch:
+        sys.stderr.write(
+            "Order winner selection failed. Candidates use different snapshots.\n"
+        )
+        return 2
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
         sys.stderr.write("Order winner selection failed.\n")
         return 2

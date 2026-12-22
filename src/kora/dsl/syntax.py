@@ -1,11 +1,11 @@
 import ast
 import tokenize
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from io import StringIO
 from itertools import pairwise
-from typing import TypeGuard, cast
+from typing import Literal, TypeGuard, cast
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -513,6 +513,30 @@ def report_call(
     return target, name, config["inputs"]
 
 
+def _output_binding(
+    value: ast.expr,
+    producers: Collection[str],
+    output: Literal["summary", "change", "report", "winner"],
+) -> str:
+    if not isinstance(value, ast.Attribute) or not isinstance(value.value, ast.Name):
+        raise SourceRefusal(
+            f"Bind this input directly to producer.{output}.", value.lineno, "DSL003"
+        )
+    if value.value.id not in producers:
+        raise SourceRefusal(
+            "Unknown producer. Use a node variable assigned before this step.",
+            value.lineno,
+            "DSL003",
+        )
+    if value.attr != output:
+        raise SourceRefusal(
+            f"Invalid producer output. Use .{output} for this input.",
+            value.lineno,
+            "DSL003",
+        )
+    return value.value.id
+
+
 def joined_report(
     statement: ast.stmt,
     reserved_names: frozenset[str],
@@ -530,12 +554,9 @@ def joined_report(
             and literal(refs["data"], inputs.lineno) == "$params"
         ):
             paths = {
-                key: agents[value.value.id]
+                key: agents[_output_binding(value, agents, "summary")]
                 for key, value in refs.items()
-                if isinstance(value, ast.Attribute)
-                and value.attr == "summary"
-                and isinstance(value.value, ast.Name)
-                and value.value.id in agents
+                if key != "data"
             }
             if len(set(paths.values())) == 2:
                 return ReportTarget(name, tuple(paths.items()))
@@ -558,14 +579,8 @@ def feedback_report(
         mode = next((mode for mode in ReportMode if mode.value in refs), None)
         if mode is None:
             raise SourceRefusal("Name the report input.", inputs.lineno, "DSL003")
-        summary = refs.get(mode.value)
-        if (
-            "data" in refs
-            and literal(refs["data"], inputs.lineno) == "$params"
-            and isinstance(summary, ast.Attribute)
-            and is_name(summary.value, producer.binding)
-            and summary.attr == "summary"
-        ):
+        if "data" in refs and literal(refs["data"], inputs.lineno) == "$params":
+            _output_binding(refs[mode.value], (producer.binding,), "summary")
             return Report(target, mode, name, statement.lineno)
     raise SourceRefusal(
         "Bind data to $params and the report input to the agent summary.",
@@ -604,14 +619,7 @@ def branch_statement(
     if key is None:
         raise SourceRefusal("Name the branch input.", bound.lineno, "DSL003")
     value = bound_fields(bound, {key})[key]
-    if not (
-        isinstance(value, ast.Attribute)
-        and is_name(value.value, binding)
-        and value.attr == "summary"
-    ):
-        raise SourceRefusal(
-            "Bind the branch to the agent summary.", value.lineno, "DSL003"
-        )
+    _output_binding(value, (binding,), "summary")
     paths = {report.binding: report.name for report in reports}
     then, otherwise = targets["then"], targets["else_"]
     if not (
@@ -833,14 +841,7 @@ def bound_fields(call: ast.Call, required: set[str]) -> dict[str, ast.expr]:
 
 
 def require_change_reference(value: ast.expr, agent_binding: str) -> None:
-    if not (
-        isinstance(value, ast.Attribute)
-        and is_name(value.value, agent_binding)
-        and value.attr == "change"
-    ):
-        raise SourceRefusal(
-            "Use the declared agent's whole change output.", value.lineno, "DSL003"
-        )
+    _output_binding(value, (agent_binding,), "change")
 
 
 def control_edge(statement: ast.stmt, first: str, second: str) -> None:
@@ -971,16 +972,14 @@ def _bound_output_ref(
 ) -> tuple[str, str, str]:
     if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
         binding = value.value.id
-        if binding in agents and value.attr == "change":
+        if binding in agents:
+            _output_binding(value, agents, "change")
             return ("VcsRef", agents[binding].agent.name, "change")
-        if binding in benchmarks and value.attr == "report":
-            return ("StructuredOutput", benchmarks[binding].name, "report")
-        if (
-            selector is not None
-            and binding == selector.binding
-            and value.attr == "winner"
-        ):
+        if selector is not None and binding == selector.binding:
+            _output_binding(value, (selector.binding,), "winner")
             return ("StructuredOutput", selector.name, "winner")
+        _output_binding(value, benchmarks, "report")
+        return ("StructuredOutput", benchmarks[binding].name, "report")
     if isinstance(value, ast.Name):
         if value.id in benchmarks:
             return ("CommandResult", benchmarks[value.id].name, "result")
@@ -1091,19 +1090,7 @@ def _candidate_benchmark(
     binding, source = assignment(statement, reserved_names)
     call = node_call(source, "command", statement.lineno, require_inputs=True)
     inputs = bound_fields(source, {"change"})
-    change = inputs["change"]
-    if (
-        not isinstance(change, ast.Attribute)
-        or change.attr != "change"
-        or not isinstance(change.value, ast.Name)
-        or change.value.id not in agents
-    ):
-        raise SourceRefusal(
-            "Bind each benchmark change input to a declared candidate.",
-            change.lineno,
-            "DSL003",
-        )
-    candidate_binding = change.value.id
+    candidate_binding = _output_binding(inputs["change"], agents, "change")
     config = fields(call, {"cmd", "workspace", "output", "output_file"})
     require_change_reference(config["workspace"], candidate_binding)
     output = config["output"]

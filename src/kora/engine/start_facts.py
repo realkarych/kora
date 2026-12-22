@@ -49,6 +49,8 @@ from kora.ir.runtime import Retention
 from kora.ir.topology import Node
 from kora.observability.errors import raise_safe
 
+MAX_CODEX_PARAMETER_BYTES = 65_536
+
 
 class StartRefusal(StrEnum):
     PARAMETERS = "parameters"
@@ -236,8 +238,12 @@ def _facts(
         return InstallationRefusal(findings)
     if selection.personal_codex or selection.team_codex:
         parameters = request.parameter_bytes()
-        if len(parameters) > 65536:
-            return ParameterIssue("params", ParameterRule.BYTE_LIMIT)
+        if len(parameters) > MAX_CODEX_PARAMETER_BYTES:
+            return ParameterIssue(
+                "params",
+                ParameterRule.BYTE_LIMIT,
+                f"at most {MAX_CODEX_PARAMETER_BYTES} bytes",
+            )
         if selection.personal_codex and any(
             node.kind == "command" for node in document.graph.nodes.values()
         ):

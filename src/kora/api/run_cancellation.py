@@ -67,10 +67,14 @@ class RunCancellationRoutes:
                 return refusal(Code.FORBIDDEN)
             except RunMissing:
                 return refusal(Code.NOT_FOUND)
-            except StaleCancellation:
+            except StaleCancellation as stale:
                 error = ApiError(
                     code=Code.APPROVAL_STALE,
-                    message="Preview the run again before cancelling.",
+                    message=(
+                        "The run has finished and can no longer be cancelled."
+                        if stale.terminal
+                        else "Preview the run again before cancelling."
+                    ),
                     retryable=False,
                     details=EmptyDetails(),
                     request_id=current_exchange().request_id,
@@ -207,7 +211,7 @@ class RunCancellationRoutes:
                 impact = await action.preview(reader, offset, PAGE_SIZE)
             total = impact.nodes + impact.attempts
             if cursor and cursor != f"{impact.revision}.{offset}":
-                raise StaleCancellation()
+                raise StaleCancellation(terminal=impact.terminal)
             if offset and offset >= total:
                 return refusal(Code.VALIDATION)
             end = offset + PAGE_SIZE
