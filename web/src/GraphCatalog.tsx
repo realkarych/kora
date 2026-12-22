@@ -1,4 +1,5 @@
 import Icon from './Icon'
+import ReleaseCandidates from './ReleaseCandidates'
 import { useNavigationLock } from './navigationLock'
 import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
 import { flushSync } from 'react-dom'
@@ -48,6 +49,8 @@ function FailureMessage({ failure, starting }: { failure: Failure; starting: boo
 
 export default function GraphCatalog({ ref, initialGraph, namespace, marker, expire, close, visit, runs }: Props) {
   const [filter, setFilter] = useState('')
+  const [unconfirmedTrial, setUnconfirmedTrial] = useState(false)
+  const warnTrial = useCallback(() => { setUnconfirmedTrial(true) }, [])
   const panel = useRef<HTMLElement>(null)
   const refreshAfterStart = useRef(false)
   const focusRejection = useRef(false)
@@ -264,6 +267,10 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
         <button type="button" onClick={() => { leave(leaving) }}>Discard and leave</button>
       </div>
     </div>}
+    {unconfirmedTrial && <div role="alert">
+      <p>Registration unconfirmed. Check the candidate history before retrying.</p>
+      <button type="button" onClick={() => { setUnconfirmedTrial(false) }}>Dismiss registration notice</button>
+    </div>}
     {outcome?.kind === 'unconfirmed' && <p role="alert">The original run may have started.
       Check with an operator before starting again to avoid a duplicate.</p>}
     {!view && <p role="status">Loading {selected ? 'parameters' : 'graphs'}…</p>}
@@ -336,6 +343,9 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
             <dt>Version</dt><dd>v{view.details.number}</dd>
           </dl>
           {view.access === 'request' && <p><Icon name="info" />Starting a run pins it to the version shown here.</p>}
+          {document.querySelector('meta[name="kora-auth-mode"]')?.getAttribute('content') === 'oidc'
+            && <ReleaseCandidates key={view.details.graph_version_id} namespace={namespace} graph={view.details.graph}
+              version={view.details.graph_version_id} marker={marker} expire={expire} unconfirmed={warnTrial} />}
           <details data-disclosure="schema"><summary data-focus="schema">{view.full ? 'Full release with input schema' : 'Published input schema'}</summary>
             <pre role="region" tabIndex={0} aria-label="Published input schema">{view.schema}</pre></details>
         </aside>

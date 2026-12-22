@@ -84,6 +84,7 @@ from kora.db.graph_version_resource_owner_v1 import (
 )
 from kora.db.promotion_admission_v1 import TABLE_NAME as PROMOTION_ADMISSION_TABLE
 from kora.db.promotion_admission_v1 import promotion_admission_elements
+from kora.db.protection_v1 import candidate_elements, protection_elements
 from kora.db.run_event_page_v1 import (
     SQLITE_EVENT_KEYS,
     SQLITE_EVENT_PAGE_INDEX,
@@ -1042,3 +1043,6 @@ team_identity, team_membership, team_token, graph_account_revision, run_account 
     for table_name, elements in TEAM_AUTHORIZATION_TABLES
 )
 Index(TEAM_OWNER_INDEX, team_token.c.owner_id)
+
+graph_protection = Table("graph_protection", metadata, *protection_elements())
+release_candidate = Table("release_candidate", metadata, *candidate_elements())

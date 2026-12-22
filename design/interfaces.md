@@ -103,9 +103,61 @@ The shared client checks the returned `ir_digest` against the submitted definiti
 
 The [two-commit test](../tests/team_authorization/test_git_release.py) uses separate users and a test execution profile. It stops at run acceptance. Repeating a deployment with the same definition and execution contract reuses its active version. With versions 1 and 2 both active, publishing version 1 again returns its ID. The catalog and a new unpinned start still select version 2.
 
+### Stage a team release candidate
+
+Use a local OIDC team stand with synthetic data and no worker binding. [Upgrade the database](data.md) to `graph_protection_0041`. Publish A first, for example [support_topic](../examples/support-topic/graph.py), and enable its graph account. A must be the active default with one team Codex step, a literal prompt, no tools or secrets and a structured result. Protection is optional. Other graphs keep the usual publication and default selection behavior.
+
+Run `kora candidates support_topic --namespace default --json` with Editor or Viewer access. Give the installation owner the returned `namespace_id`, `graph_id`, `default_version` and `revision`. A graph without protection history starts at revision zero.
+
+The owner sets `KORA_TEAM_GRAPH_PROTECTION` on `kora serve-team` and restarts it. Use one strict JSON object of at most 16 KiB. Replace the example IDs, exact OIDC identity and lowercase SHA-256 digests of the approved suite and rules files. Keep the original files private. This step pins their bytes by digest. It neither loads the files nor executes an evaluation.
+
+```json
+{
+  "action": "protect",
+  "namespace_id": "01K00000000000000000000001",
+  "graph_id": "01K00000000000000000000002",
+  "expected_graph_version": "gv_01K00000000000000000000003",
+  "expected_revision": 0,
+  "suite_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "rules_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "decision_makers": [{"issuer": "https://identity.example.org", "subject": "reviewer"}]
+}
+```
+
+Check the status again. Expect `protected` and a new revision. Keep this setting on each restart. An exact replay preserves the revision. To change the pins or the one to eight named people, supply the current revision and default in a new command. Stale changes and attempts to protect a second graph fail startup. Without the setting the graph stays protected and status shows `locked`. Restore the setting to resume staging. Also check the graph account if staging is locked.
+
+As an Editor, change only the prompt in a private copy of A. Use the actual revision in place of `1`.
+
+```sh
+kora compile candidate.py --format json > candidate.json
+kora stage-candidate candidate.json --expected-revision 1 --json
+kora candidates support_topic --namespace default --json
+```
+
+| Operation | HTTP under `/api/v1/namespaces/{ns}/graphs/{graph}` | MCP | Python client |
+| --- | --- | --- | --- |
+| Inspect protection and recent receipts | `GET /candidates` | Operating `kora_candidates(namespace, graph)` | `await client.candidates(namespace, graph)` |
+| Register for trial | `POST /candidates` | Authoring `kora_stage_candidate(path, expected_revision)` | `await client.stage_candidate(namespace, request, expected_revision=revision)` |
+
+POST takes the deploy JSON object (`graph`, compiled `ir`, empty `resources`) plus `expected_revision`. The complete request and canonical graph each have a 128 KiB limit. The CLI also accepts a Python graph. Authoring MCP accepts compiled JSON or YAML. The [team console](console.md#staging-a-prompt) accepts compiled JSON. The API validates the same deployment profile and rejects changes to inputs, outputs, node identity or other graph settings.
+
+Success returns HTTP 200 with an `rc_` ID, graph, trial number, registration revision, author ID, timestamp and digests. After a lost response, check the newest 32 receipts or resubmit the identical document with the current revision. Replay preserves the original author and receipt even across protection updates. Different source or deployment evidence for the same trial conflicts. A revision accepts up to 32 distinct trials. On 409, recheck the revision, account, settings and history. An owner can deliberately open a new revision with the same pins.
+
+An expired browser session returns 401. Losing the required grant returns 403. A missing graph or inactive default returns 404, while invalid candidate input returns 422. Invalid stored graph metadata returns 500. When the database is unavailable (503), check the history once service resumes before resubmitting.
+
+While protected, ordinary deploy (including from Git) can reuse A only. A changed deployment and direct `set-default` return 403. Existing active releases retain their IDs and explicit pins. Candidates stay out of the catalog, triggers, schedules, webhooks and capacity calculations. Registration cannot start a run, approve a result, promote or roll back a release.
+
+To return to ordinary publication, the installation owner replaces the setting with the following command using the same IDs and current revision, then restarts the server.
+
+```json
+{"action":"deactivate","namespace_id":"01K00000000000000000000001","graph_id":"01K00000000000000000000002","expected_revision":1}
+```
+
+Verify `unprotected` and a higher revision before removing the setting. Deactivation keeps A and the history, invalidates the old revision and works even if the account has been disabled. To protect the graph again use the latest reported revision. [Offline checks](../tests/team_authorization/test_candidates.py) cover restart, recovery and concurrent requests on both databases.
+
 ### Switch the default version
 
-Suppose release B replaced A and a teammate has already started B. To roll back, use the `graph_version_id` values from the two publication receipts. Replace `gv_A` with the desired version and `gv_B` with the expected current default. This requires the same [publication rights](trust.md#namespace-roles) as deploy.
+Suppose release B replaced A on an unprotected graph and a teammate has already started B. To roll back, use the `graph_version_id` values from the two publication receipts. Replace `gv_A` with the desired version and `gv_B` with the expected current default. This requires the same [publication rights](trust.md#namespace-roles) as deploy.
 
 ```sh
 kora set-default support_topic --namespace default \

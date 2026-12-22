@@ -19,6 +19,7 @@ from kora.api.artifact_routes import (
 )
 from kora.api.authentication import authenticate_route, request_info
 from kora.api.bound_inbox import BoundInboxRoutes
+from kora.api.candidates import CandidateRoutes
 from kora.api.console_routes import (
     BROWSER_HEADERS,
     ConsoleRoutes,
@@ -30,6 +31,7 @@ from kora.api.eval_compare import EvalCompareRoute
 from kora.api.exchange import ApiExchange, current_exchange, method_of
 from kora.api.graph_default_route import GraphDefaultRoute
 from kora.api.graph_deployment_route import deployment_handler
+from kora.api.graph_protection import ProtectionSettings
 from kora.api.graph_services import GraphServices
 from kora.api.inbox import InboxRoutes
 from kora.api.launchable_graphs import LaunchableGraphsRoute
@@ -267,6 +269,7 @@ class ApiDispatch:
                 exchange.response_policy = ((b"cache-control", b"no-store"),)
             elif matched.name in (
                 RouteName.LAUNCHABLE_GRAPHS,
+                RouteName.CANDIDATES,
                 RouteName.GRAPH_DEFAULT,
                 RouteName.TRIGGERS,
                 RouteName.WEEKLY,
@@ -332,6 +335,7 @@ class ApiDispatch:
                     RouteName.GRAPH_VERSIONS,
                     RouteName.GRAPH_RUNS,
                     RouteName.LAUNCHABLE_GRAPHS,
+                    RouteName.CANDIDATES,
                     RouteName.GRAPH_DEFAULT,
                     RouteName.TRIGGERS,
                     RouteName.WEEKLY,
@@ -470,6 +474,7 @@ def create_application(
     single_claim: bool = False,
     console: ConsoleRoutes | None = None,
     team: TeamRoutes | None = None,
+    protection: ProtectionSettings | None = None,
     inbox: InboxRoutes | None = None,
     bound_inbox: BoundInboxRoutes | None = None,
     team_admin: TeamAdminRoutes | None = None,
@@ -716,6 +721,10 @@ def create_application(
             },
         )
 
+        if team is not None:
+            CandidateRoutes(deployment, clock, protection, team.console).register(
+                framework
+            )
         launchable = LaunchableGraphsRoute(deployment, authenticator, clock)
         GraphDefaultRoute(launchable, clock, team is not None, authenticator).register(
             framework

@@ -13,6 +13,7 @@ from kora.db.connection import (
 )
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
+from kora.db.protection_v1 import PROTECTION_REVISION
 from kora.db.run_list_schema import run_list_available
 from kora.db.run_list_v1 import RUN_LIST_INDEX, RUN_LIST_REVISION
 from kora.db.tables import run
@@ -47,7 +48,8 @@ async def test_run_list_upgrade_preserves_existing_runs_and_refuses_downgrade(
     after = Database(settings)
     try:
         with pytest.raises(
-            RuntimeError, match="^restore a compatible backup to downgrade run lists$"
+            RuntimeError,
+            match="^restore a compatible backup to downgrade graph protection$",
         ):
             async with after.migration_connection() as migrator:
                 await migrator.run_sync(
@@ -66,13 +68,13 @@ async def test_run_list_upgrade_preserves_existing_runs_and_refuses_downgrade(
     assert absent
     assert (report.from_revision, report.to_revision, report.steps) == (
         ARTIFACT_READS_REVISION,
-        RUN_LIST_REVISION,
-        1,
+        PROTECTION_REVISION,
+        2,
     )
     assert repeat.steps == 0
     assert ready
     assert present
-    assert revision == RUN_LIST_REVISION
+    assert revision == PROTECTION_REVISION
     assert preserved == original
 
 

@@ -11,7 +11,10 @@ from kora.db.first_claim_basis import claim_basis_revision
 from kora.db.graph_default_schema import graph_default_available
 from kora.db.maintenance import PostgreSQLBackend, postgresql_backend
 from kora.db.run_list_schema import run_list_available
-from kora.db.team_authorization_schema import team_authorization_available
+from kora.db.team_authorization_schema import (
+    protection_available,
+    team_authorization_available,
+)
 from kora.db.webhook_binding_schema import webhook_binding_available
 
 SHARED_LEASE = "kora_shared_migration_lease"
@@ -98,6 +101,8 @@ class SharedMigrationLease:
             if not await connection.run_sync(webhook_binding_available):
                 raise MigrationLeaseUnavailable()
             if not await connection.run_sync(artifact_reads_available):
+                raise MigrationLeaseUnavailable()
+            if not await connection.run_sync(protection_available):
                 raise MigrationLeaseUnavailable()
             if not await connection.run_sync(run_list_available):
                 raise MigrationLeaseUnavailable()

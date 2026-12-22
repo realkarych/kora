@@ -76,6 +76,12 @@ After a receipt or an HTTP 409 refusal, the console rereads the request to show 
 
 Returning to the window hides the review during the access check. Keeping feedback and submitting a decision both require the same actionable request, revision and cost snapshot. When the console shows the original review JSON to preserve numeric precision, it compares that exact text on recheck. **Back to queue** or Escape discards the draft and rereads the original page, restoring focus and scroll position if the row remains.
 
+### Staging a prompt
+
+In the OIDC console open **Graphs**, select the working release and expand [Release candidates](../web/src/ReleaseCandidates.tsx). Inspect the protection revision, suite and rules digests and the latest trial receipts. On a [protected graph](interfaces.md#stage-a-team-release-candidate), a Viewer who also has Editor can paste the compiled JSON and choose **Stage for trial**. Keep a private copy of the JSON. The console checks the same session, graph, default, revision and current staging rights before sending. The launch form still uses the published version.
+
+Returning to the window rechecks access and discards the draft. If that interrupts a submission, **Registration unconfirmed** stays visible after the refresh. Check the history before retrying. Kora never resubmits the draft automatically. The console rejects histories with duplicate IDs, trial numbers outside descending order or registration revisions newer than the graph's current protection revision.
+
 ### Starting a published graph
 
 Sign in through OIDC or open the personal console with `kora open` and choose **Graphs** beside a namespace on **Your session**. [Published graphs](../web/src/GraphCatalog.tsx) lists each compatible graph's active default version. Choose a row to see that release. An empty page can still offer **Next page**. If the whole list is empty, publish a graph with `kora deploy` and choose **Refresh graphs**. If a publication or rollback changed the default before the form opened, reload the list and choose again.

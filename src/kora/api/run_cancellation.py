@@ -161,7 +161,7 @@ class RunCancellationRoutes:
         ):
             if console is None:
                 return refusal(Code.FORBIDDEN)
-            session = await console.cancellation_session(request)
+            session = await console.operation_session(request)
             if isinstance(session, Response):
                 return session
             active, browser = session

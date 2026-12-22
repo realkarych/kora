@@ -381,6 +381,7 @@ async def test_mcp_trigger(
         "kora_artifacts",
         "kora_artifact",
         "kora_lineage",
+        "kora_candidates",
         "kora_launchable_graphs",
         "kora_schedule",
         "kora_webhook",

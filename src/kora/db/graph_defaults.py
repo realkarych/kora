@@ -4,6 +4,7 @@ from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.elements import ColumnElement
 
+from kora.db.protection import guard_default
 from kora.db.tables import graph, graph_default, graph_version
 
 
@@ -26,6 +27,7 @@ def default_number(graph_id: ColumnElement[str]) -> ColumnElement[int]:
 
 
 async def clear_graph_default(writer: AsyncConnection, graph_id: str) -> None:
+    await guard_default(writer, graph_id)
     await writer.execute(
         delete(graph_default).where(graph_default.c.graph_id == graph_id)
     )
@@ -34,6 +36,7 @@ async def clear_graph_default(writer: AsyncConnection, graph_id: str) -> None:
 async def save_graph_default(
     writer: AsyncConnection, graph_id: str, number: int, at: datetime
 ) -> None:
+    await guard_default(writer, graph_id)
     with await writer.execute(
         update(graph_default)
         .where(graph_default.c.graph_id == graph_id)

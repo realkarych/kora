@@ -19,6 +19,7 @@ from kora.db.first_claim_catalog import postgres_catalog_absent, sqlite_catalog_
 from kora.db.first_claim_catalog_v1 import FIRST_CLAIM_CATALOG_REVISION
 from kora.db.grant_history import row_fits
 from kora.db.graph_default_v1 import GRAPH_DEFAULT_REVISION
+from kora.db.protection_v1 import PROTECTION_REVISION
 from kora.db.run_event_page_v1 import (
     RUN_EVENT_REVISION,
     sqlite_run_event_page_available,
@@ -40,18 +41,19 @@ CATALOG_REVISIONS = (
     WEBHOOK_BINDING_REVISION,
     ARTIFACT_READS_REVISION,
     RUN_LIST_REVISION,
+    PROTECTION_REVISION,
 )
 MIGRATION_REVISION = {
     SQLITE: text("""
         SELECT CASE WHEN version_num IN
                     ('0032', '0033', :run_events, :catalog, :team, :defaults,
-                     :webhooks, :artifacts, :runs)
+                     :webhooks, :artifacts, :runs, :protection)
                     THEN version_num END FROM main.alembic_version LIMIT 2
         """),
     POSTGRESQL: text("""
         SELECT CASE WHEN version_num IN
                     ('0032', '0033', :run_events, :catalog, :team, :defaults,
-                     :webhooks, :artifacts, :runs)
+                     :webhooks, :artifacts, :runs, :protection)
                     THEN version_num END FROM alembic_version LIMIT 2
         """),
 }
@@ -284,6 +286,7 @@ async def claim_basis_revision(connection: AsyncConnection) -> str:
                 "webhooks": WEBHOOK_BINDING_REVISION,
                 "artifacts": ARTIFACT_READS_REVISION,
                 "runs": RUN_LIST_REVISION,
+                "protection": PROTECTION_REVISION,
             },
         )
     ).all()

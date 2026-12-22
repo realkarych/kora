@@ -24,13 +24,13 @@ from kora.db.migrations import (
     upgrade_to_head,
 )
 from kora.db.migrations import environment as environment_module
-from kora.db.run_list_v1 import RUN_LIST_REVISION
+from kora.db.protection_v1 import PROTECTION_REVISION
 from kora.db.tables import metadata
 from kora.db.types import OutcomePayloadText
 from kora.db.usage_source import UsageSourceText
 from tests.support.warning_filters import expression_index_warnings_ignored
 
-HEAD_REVISION: str = RUN_LIST_REVISION
+HEAD_REVISION: str = PROTECTION_REVISION
 
 
 def differences_ignoring_expression_indexes(connection: Connection) -> list[str]:
@@ -71,7 +71,7 @@ async def test_migration_reaches_head_and_matches_the_tables(
     assert (report.from_revision, report.to_revision, report.steps) == (
         None,
         HEAD_REVISION,
-        40,
+        41,
     )
     assert (rerun.from_revision, rerun.to_revision, rerun.steps) == (
         HEAD_REVISION,

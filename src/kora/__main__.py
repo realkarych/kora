@@ -1662,6 +1662,41 @@ def compose_application(
         deploy_command(profile(state_dir), diagnostics, path, as_json)
 
     @app.command(
+        name="stage-candidate", help="Stage a trial prompt on a protected team graph."
+    )
+    def stage_candidate(
+        path: Path,
+        expected_revision: Annotated[
+            int,
+            typer.Option(
+                "--expected-revision",
+                min=1,
+                max=2147483647,
+                help="Protection revision from candidates.",
+            ),
+        ],
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.graphs import stage_candidate_command
+
+        stage_candidate_command(
+            environment, diagnostics, path, expected_revision, as_json
+        )
+
+    @app.command(
+        name="candidates",
+        help="Inspect a team graph's protection and trial candidates.",
+    )
+    def candidates(
+        graph: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.graphs import candidates_command
+
+        candidates_command(environment, diagnostics, namespace, graph, as_json)
+
+    @app.command(
         name="set-default", help="Select the default graph version for future starts."
     )
     def set_default(

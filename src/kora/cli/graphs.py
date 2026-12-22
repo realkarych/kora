@@ -33,6 +33,7 @@ from kora.cli.wait import (
 )
 from kora.client import ApiError, ClientError
 from kora.client.documents import (
+    NAMESPACE,
     DocumentProblem,
     GraphDeployment,
     GraphDocumentError,
@@ -50,9 +51,11 @@ from kora.client.settings import (
 )
 from kora.client.transport import (
     IDEMPOTENCY_KEY,
+    CandidateListing,
     DeployedGraphVersion,
     GraphDefault,
     SavedRunResult,
+    StagedCandidate,
     TriggeredRun,
 )
 from kora.ir.json import JsonObject
@@ -79,6 +82,16 @@ DEPLOY_FINISHED: EventSpec = CATALOG.register(
         CLI_COMPONENT,
         Level.DEBUG,
         "kora deploy finished",
+        {"outcome": FieldKind.STRING, "code": FieldKind.STRING},
+    )
+)
+
+CANDIDATES_FINISHED: EventSpec = CATALOG.register(
+    EventSpec(
+        "cli.candidates.finished",
+        CLI_COMPONENT,
+        Level.DEBUG,
+        "a team candidate operation finished",
         {"outcome": FieldKind.STRING, "code": FieldKind.STRING},
     )
 )
@@ -226,6 +239,79 @@ def deploy_command(
         as_json,
         _summary,
         lambda deployed: deployed.document,
+    )
+
+
+def stage_candidate_command(
+    environment: Mapping[str, str],
+    diagnostics: ProcessDiagnostics,
+    path: Path,
+    expected_revision: int,
+    as_json: bool,
+) -> None:
+    async def call() -> StagedCandidate:
+        settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
+        deployment = _deployment(path, diagnostics, as_json)
+        async with settings.client(diagnostics) as client:
+            return await client.stage_candidate(
+                deployment.namespace,
+                deployment.request,
+                expected_revision=expected_revision,
+            )
+
+    report(
+        diagnostics,
+        CANDIDATES_FINISHED,
+        call,
+        as_json,
+        lambda saved: (
+            f"Trial only  {saved.response.graph}  {saved.response.candidate_id}  "
+            f"author {saved.response.author_id}"
+        ),
+        lambda saved: saved.document,
+        unknown_hint="Check kora candidates or repeat the same submission.",
+        api_overrides={
+            "API002": "Check the graph account, revision and trial capacity."
+        },
+    )
+
+
+def candidates_command(
+    environment: Mapping[str, str],
+    diagnostics: ProcessDiagnostics,
+    namespace: str | None,
+    graph: str,
+    as_json: bool,
+) -> None:
+    async def call() -> CandidateListing:
+        settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
+        selected = read_namespace(environment, namespace)
+        if not NAMESPACE.fullmatch(graph):
+            invalid_argument("invalid graph identifier", as_json)
+        async with settings.client(diagnostics) as client:
+            return await client.candidates(selected, graph)
+
+    def summary(result: CandidateListing) -> str:
+        status = result.response
+        return "\n".join(
+            (
+                f"{status.graph}  {status.mode}  revision {status.revision}  "
+                f"default {status.default_version}",
+                f"Namespace ID {status.namespace_id}  Graph ID {status.graph_id}",
+                *(
+                    f"Trial {row.number}  {row.candidate_id}  author {row.author_id}"
+                    for row in status.candidates
+                ),
+            )
+        )
+
+    report(
+        diagnostics,
+        CANDIDATES_FINISHED,
+        call,
+        as_json,
+        summary,
+        lambda result: result.document,
     )
 
 

@@ -396,3 +396,10 @@
   .run-timeline .inspection[open] { border-radius: 0; }
   .run-brand:has(.session-preferences) { gap: 8px; }
 }
+
+.release-trials { overflow-wrap: anywhere; }
+.release-trials textarea, .release-trials button, .release-trials code { display: block; max-width: 100%; margin-block: 8px; }
+.release-trials code { white-space: normal; font-size: 12px; }
+.release-trials textarea { width: 100%; resize: vertical; }
+.release-trials div:not(:empty) { padding-block: 12px; }
+.release-trials div + div { border-top: 1px solid var(--line); }

@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.action_status import RunActionsRoute
@@ -29,6 +29,11 @@ from kora.api.console_assets import ConsoleAssetError, load_console_assets
 from kora.api.exchange import COMPONENT, ApiExchange
 from kora.api.graph_deployment_limits import READ
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.graph_protection import (
+    ProtectionSettings,
+    configure_protection,
+    parse_protection,
+)
 from kora.api.graph_services import GraphServices, deployment_selection
 from kora.api.inbox import InboxRoutes
 from kora.api.installed_scheduler import installed_root_admission
@@ -68,6 +73,8 @@ from kora.db.connection import (
     Database,
     DatabaseConfigurationError,
     DatabaseSettings,
+    DatabaseSnapshotRejected,
+    DatabaseWriterRejected,
     Dialect,
     read_database_settings,
 )
@@ -81,6 +88,7 @@ from kora.db.standalone_worker import (
 from kora.db.team_authorization_schema import team_authorization_available
 from kora.db.team_bootstrap import TeamBootstrapInputError, validate_namespace_name
 from kora.engine.admission_initialization import AdmissionInitialization
+from kora.engine.locks import LockError
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import WorkerClaimPoll
 from kora.ir.vcs_ref_json import decode_strict_json
@@ -127,6 +135,7 @@ TEAM_OIDC_AUTH_ENDPOINT_ENV: Final = "KORA_TEAM_OIDC_AUTH_ENDPOINT"
 TEAM_OIDC_EXCHANGE_ENDPOINT_ENV: Final = "KORA_TEAM_OIDC_TOKEN_ENDPOINT"
 TEAM_OIDC_PUBLIC_KEY_ENV: Final = "KORA_TEAM_OIDC_PUBLIC_KEY_FILE"
 TEAM_REVIEW_REPOSITORIES_ENV: Final = "KORA_TEAM_REVIEW_REPOSITORIES"
+TEAM_GRAPH_PROTECTION_ENV: Final = "KORA_TEAM_GRAPH_PROTECTION"
 
 DEFAULT_NAMESPACE: Final = "default"
 DEFAULT_RUNTIME: Final = "local"
@@ -213,6 +222,7 @@ class TeamServerSettings:
     oidc: TeamOidcSettings | None = None
     worker_binding: TeamWorkerBindingSettings | None = None
     review_heads: GitHeadReader | None = None
+    protection: ProtectionSettings | None = None
 
 
 def _review_heads(
@@ -471,6 +481,10 @@ def read_team_server_settings(
 
     oidc = _read_oidc_settings(environment)
     worker_binding = _read_worker_binding(environment)
+    try:
+        protection = parse_protection(environment.get(TEAM_GRAPH_PROTECTION_ENV))
+    except ValueError:
+        raise TeamServerConfigError("invalid_graph_protection") from None
 
     return TeamServerSettings(
         database=database,
@@ -486,6 +500,7 @@ def read_team_server_settings(
         oidc=oidc,
         worker_binding=worker_binding,
         review_heads=_review_heads(environment, oidc),
+        protection=protection,
     )
 
 
@@ -629,6 +644,7 @@ class TeamServerApps:
     controller: TeamServerController | None
     scheduler: Scheduler | None
     namespace_id: str
+    deployment: GraphServices | None = None
 
 
 async def verify_team_database(database: Database, namespace_name: str) -> str:
@@ -649,7 +665,13 @@ async def verify_team_database(database: Database, namespace_name: str) -> str:
             row = await namespace_by_name(reader, namespace_name)
     except TeamServerConfigError:
         raise
-    except (DBAPIError, SQLAlchemyError, OSError):
+    except (
+        DatabaseSnapshotRejected,
+        DatabaseWriterRejected,
+        SQLAlchemyError,
+        OSError,
+        ValueError,
+    ):
         raise TeamServerConfigError("database_unavailable") from None
     if row is None:
         raise TeamServerConfigError("namespace_not_bootstrapped")
@@ -820,6 +842,7 @@ def build_team_server_apps(
         artifact_detail=ArtifactDetailRoute(database),
         artifact_lineage=ArtifactLineageRoute(database, clock),
         team=team,
+        protection=settings.protection,
         bound_inbox=bound_inbox,
         inbox=InboxRoutes(
             team.console,
@@ -842,6 +865,7 @@ def build_team_server_apps(
         controller=controller,
         scheduler=scheduler,
         namespace_id=namespace_id,
+        deployment=deployment,
     )
 
 
@@ -898,6 +922,27 @@ async def open_team_server(
                     prepare_request=prepare_request,
                     store=store,
                 )
+                if settings.protection is not None:
+                    if apps.deployment is None:
+                        raise TeamServerConfigError("protection_requires_team")
+                    try:
+                        await configure_protection(
+                            apps.deployment,
+                            clock,
+                            settings.namespace_name,
+                            namespace_id,
+                            settings.protection,
+                        )
+                    except (
+                        ValueError,
+                        DatabaseSnapshotRejected,
+                        DatabaseWriterRejected,
+                        LockError,
+                        SQLAlchemyError,
+                    ):
+                        raise TeamServerConfigError(
+                            "graph_protection_refused"
+                        ) from None
                 yield apps, tls_context
     finally:
         await database.close()

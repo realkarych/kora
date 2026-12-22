@@ -466,6 +466,7 @@ async def test_parity_client_side_operations(
         "kora_deploy",
         "kora_compile",
         "kora_set_default",
+        "kora_stage_candidate",
     ]
     assert isinstance(schema["paths"], dict)
     assert set(schema["paths"]) == {

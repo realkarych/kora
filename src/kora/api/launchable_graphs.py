@@ -176,6 +176,7 @@ def page_entries(
 class CheckedDetails:
     content: bytes
     digests: GraphVersionDigests
+    canonical_ir: str
 
 
 async def describe(
@@ -234,7 +235,7 @@ async def describe(
             pin.execution_contract_digest,
             graph.digests[2].decode(graph.encoding),
         )
-        return CheckedDetails(content, digests)
+        return CheckedDetails(content, digests, checked.canonical_ir)
     except GraphValueRejected as error:
         if error.reason is GraphValueFailure.BUDGET:
             return ApiErrorCode.CONFLICT
