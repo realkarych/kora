@@ -36,7 +36,9 @@ async def test_client_releases_requests(stop: str) -> None:
         await read_request(reader)
         requests += 1
         if requests == 1:
-            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 100\r\n\r\n{"
+            )
             await delivered(writer)
             started.set()
             assert await asyncio.wait_for(reader.read(), BOUND) == b""
@@ -79,7 +81,9 @@ async def test_client_closes_pool_with_active_and_queued_requests() -> None:
         nonlocal requests
         await read_request(reader)
         requests += 1
-        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 100\r\n\r\n{"
+        )
         await delivered(writer)
         started.set()
         assert await asyncio.wait_for(reader.read(), BOUND) == b""
@@ -126,10 +130,16 @@ async def test_client_closes_pool_and_does_not_store_cookies() -> None:
 
     async def handle(reader: Reader, writer: Writer) -> None:
         seen.append(await read_request(reader))
-        reply(writer, headers=(b"Set-Cookie: peer=private-cookie; Path=/",))
+        reply(
+            writer,
+            headers=(
+                b"Connection: keep-alive",
+                b"Set-Cookie: peer=private-cookie; Path=/",
+            ),
+        )
         await writer.drain()
         seen.append(await read_request(reader))
-        reply(writer)
+        reply(writer, headers=(b"Connection: keep-alive",))
         await writer.drain()
         assert await asyncio.wait_for(reader.read(), BOUND) == b""
         disconnected.set()

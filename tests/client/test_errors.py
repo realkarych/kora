@@ -38,7 +38,8 @@ CORRELATION_HEADER: bytes = b"X-Request-ID: req_current"
 ULID_REQUEST: str = "01JRE93GCNKCT91A6ET332JZ2Y"
 HEX_REQUEST: str = "53185de5935241ff857f9a492da7a31d"
 INVALID_PREFIX: bytes = (
-    b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nX-Request-ID: req_partial\r\n\r\n{"
+    b"HTTP/1.1 200 OK\r\nConnection: close\r\n"
+    b"Content-Length: 9\r\nX-Request-ID: req_partial\r\n\r\n{"
 )
 
 
@@ -242,7 +243,10 @@ async def test_client_bounds_chunked_response_before_completion() -> None:
 
     async def handle(reader: Reader, writer: Writer) -> None:
         await read_request(reader)
-        writer.write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\n"
+            b"Transfer-Encoding: chunked\r\n\r\n"
+        )
         writer.write(b"41\r\n" + b"x" * 65 + b"\r\n")
         assert await asyncio.wait_for(reader.read(), BOUND) == b""
         connected.set()

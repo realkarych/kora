@@ -96,7 +96,8 @@ async def test_history_http_truncation_releases_the_only_connection() -> None:
         await read_request(reader)
         if calls == 1:
             writer.write(
-                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                b"HTTP/1.1 200 OK\r\nConnection: close\r\n"
+                b"Content-Type: application/json\r\n"
                 + b"Content-Length: "
                 + str(len(body) + 1).encode()
                 + b"\r\n\r\n"
