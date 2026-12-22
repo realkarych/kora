@@ -217,7 +217,12 @@ def refusal(
             message = "The run inputs exceeded the read limit."
         elif route in (RouteName.RUN_COST, RouteName.CONSOLE_COST):
             message = "The run cost exceeded the read limit."
-        elif route in (RouteName.LAUNCHABLE_GRAPH, RouteName.CONSOLE_GRAPH):
+        elif route in (
+            RouteName.LAUNCHABLE_GRAPH,
+            RouteName.CONSOLE_GRAPH,
+            RouteName.GRAPH_TOPOLOGY,
+            RouteName.CONSOLE_TOPOLOGY,
+        ):
             message = "The graph details exceeded the read limit."
         else:
             message = "Reduce the page limit and retry."

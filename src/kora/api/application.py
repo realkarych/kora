@@ -78,6 +78,7 @@ from kora.models.artifacts import (
     LineageQuery,
 )
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope, WireRecord
+from kora.models.graph_topology import GraphTopology
 from kora.models.graphs import DeployRequest, DeployResponse, Sha256Hex
 from kora.models.launchable_graphs import (
     GraphVersionQuery,
@@ -270,6 +271,7 @@ class ApiDispatch:
                 RouteName.PAUSE_WEEKLY,
                 RouteName.RESUME_WEEKLY,
                 RouteName.LAUNCHABLE_GRAPH,
+                RouteName.GRAPH_TOPOLOGY,
                 RouteName.BOUND_INBOX,
                 RouteName.BOUND_REVIEW,
                 RouteName.BOUND_ANSWER,
@@ -335,6 +337,7 @@ class ApiDispatch:
                     RouteName.RESUME_WEEKLY,
                     *WEBHOOK_MANAGEMENT,
                     RouteName.LAUNCHABLE_GRAPH,
+                    RouteName.GRAPH_TOPOLOGY,
                     RouteName.RUN_EVENTS,
                     RouteName.RUN_LIST,
                     RouteName.CANCEL_PREVIEW,
@@ -748,6 +751,13 @@ def create_application(
                 ]
             },
         )
+        version_parameter = {
+            "name": "graph_version",
+            "in": "query",
+            "schema": GraphVersionQuery.model_json_schema()["properties"][
+                "graph_version"
+            ],
+        }
         framework.add_api_route(
             RouteName.LAUNCHABLE_GRAPH.value,
             launchable.details,
@@ -755,17 +765,16 @@ def create_application(
             operation_id="get_launchable_graph",
             response_model=LaunchableGraphDetails,
             responses=graph_errors,
-            openapi_extra={
-                "parameters": [
-                    {
-                        "name": "graph_version",
-                        "in": "query",
-                        "schema": GraphVersionQuery.model_json_schema()["properties"][
-                            "graph_version"
-                        ],
-                    }
-                ]
-            },
+            openapi_extra={"parameters": [version_parameter]},
+        )
+        framework.add_api_route(
+            RouteName.GRAPH_TOPOLOGY.value,
+            launchable.topology,
+            methods=["GET"],
+            operation_id="get_graph_topology",
+            response_model=GraphTopology,
+            responses=graph_errors,
+            openapi_extra={"parameters": [{**version_parameter, "required": True}]},
         )
 
     if worker_registration is not None:
@@ -1054,6 +1063,7 @@ def create_application(
             run_events,
             run_result,
             bound_inbox=team is not None and bound_inbox is not None,
+            topology=deployment is not None,
             run_list=run_list,
             run_cost=run_cost,
             run_inputs=run_inputs,

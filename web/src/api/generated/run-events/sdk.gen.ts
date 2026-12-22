@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { GetLaunchableGraphData, GetLaunchableGraphErrors, GetLaunchableGraphResponses, GetRunInputsData, GetRunInputsErrors, GetRunInputsResponses, ListLaunchableGraphsData, ListLaunchableGraphsErrors, ListLaunchableGraphsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ReadCurrentSessionData, ReadCurrentSessionErrors, ReadCurrentSessionResponses } from './types.gen';
+import type { GetGraphTopologyData, GetGraphTopologyErrors, GetGraphTopologyResponses, GetLaunchableGraphData, GetLaunchableGraphErrors, GetLaunchableGraphResponses, GetRunInputsData, GetRunInputsErrors, GetRunInputsResponses, ListLaunchableGraphsData, ListLaunchableGraphsErrors, ListLaunchableGraphsResponses, ListRunEventsData, ListRunEventsErrors, ListRunEventsResponses, ReadCurrentSessionData, ReadCurrentSessionErrors, ReadCurrentSessionResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -46,6 +46,15 @@ export const listLaunchableGraphs = <ThrowOnError extends boolean = false>(optio
 export const getLaunchableGraph = <ThrowOnError extends boolean = false>(options: Options<GetLaunchableGraphData, ThrowOnError>): RequestResult<GetLaunchableGraphResponses, GetLaunchableGraphErrors, ThrowOnError> => (options.client ?? client).get<GetLaunchableGraphResponses, GetLaunchableGraphErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/api/v1/namespaces/{ns}/launchable-graphs/{graph}',
+    ...options
+});
+
+/**
+ * Topology
+ */
+export const getGraphTopology = <ThrowOnError extends boolean = false>(options: Options<GetGraphTopologyData, ThrowOnError>): RequestResult<GetGraphTopologyResponses, GetGraphTopologyErrors, ThrowOnError> => (options.client ?? client).get<GetGraphTopologyResponses, GetGraphTopologyErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }],
+    url: '/api/v1/namespaces/{ns}/launchable-graphs/{graph}/topology',
     ...options
 });
 

@@ -54,7 +54,7 @@ async def test_session_discovers_pins_and_reopens_a_run(
     identity = await token(database, ns)
     clock = AuthorityClock()
     auth = StaticTokenAuthenticator({}, database)
-    console = InstalledConsole(origin, ConsoleAssets(b"document", {}))
+    console = InstalledConsole(origin, ConsoleAssets(b"<html><head></head></html>", {}))
     app = create_application(
         auth,
         api_capture.diagnostics,
@@ -86,10 +86,19 @@ async def test_session_discovers_pins_and_reopens_a_run(
         }
         body = {"graph_version": version, "params": PARAMS}
 
+        console_page = await browser.get("/console/session")
         schema = await browser.get("/api/v1/openapi.json", headers=authorization())
         listing = await browser.get(LIST + "?limit=1", headers=SAME_ORIGIN)
         details = await browser.get(DETAILS, headers=SAME_ORIGIN)
         await publish(author, revision=2)
+        topology_path = f"{DETAILS}/topology?graph_version={version}"
+        topology = await browser.get(topology_path, headers=SAME_ORIGIN)
+        bearer = await browser.get(
+            topology_path, headers={**SAME_ORIGIN, **authorization()}
+        )
+        cross_site = await browser.get(
+            topology_path, headers={"sec-fetch-site": "cross-site"}
+        )
         first = await browser.post(START, json=body, headers=headers)
         receipt = AcceptedRun.model_validate_json(first.content)
         again = await browser.post(START, json=body, headers=headers)
@@ -112,12 +121,17 @@ async def test_session_discovers_pins_and_reopens_a_run(
             headers=SAME_ORIGIN,
         )
         denied = await browser.get(DETAILS, headers=SAME_ORIGIN)
+        inaccessible = await browser.get(topology_path, headers=SAME_ORIGIN)
         replay = await browser.post(START, json=body, headers=headers)
         async with database.transaction() as writer:
             await revoke_token(writer, identity)
         revoked = await browser.get(LIST, headers=SAME_ORIGIN)
+        signed_out = await browser.get(topology_path, headers=SAME_ORIGIN)
 
     entry = {"graph": "report", "graph_version_id": version, "number": 1}
+    assert (
+        console_page.text.count('<meta name="kora-topology" content="enabled" />') == 1
+    )
     assert schema.status_code == 200
     assert schema.json()["components"]["securitySchemes"]["SessionCookie"] == {
         "type": "apiKey",
@@ -132,6 +146,14 @@ async def test_session_discovers_pins_and_reopens_a_run(
     assert listing.json()["next_cursor"]
     assert details.json() == {**entry, "params_schema": SCHEMA}
     assert details.headers["X-Kora-Start"] == "request"
+    assert topology.status_code == 200
+    assert topology.json()["graph_version_id"] == version
+    assert "X-Kora-Start" not in topology.headers
+    assert PRIVATE not in topology.text
+    assert bearer.status_code == cross_site.status_code == 403
+    assert inaccessible.status_code == 404
+    assert version not in inaccessible.text
+    assert signed_out.status_code == 401
     assert (first.status_code, again.status_code) == (201, 200)
     assert receipt.graph_version_id == version
     assert first.json() == again.json()
@@ -143,7 +165,17 @@ async def test_session_discovers_pins_and_reopens_a_run(
     assert revoked.status_code == 401
     assert all(
         r.headers["cache-control"] == "no-store"
-        for r in (listing, details, first, again, denied, revoked)
+        for r in (
+            listing,
+            details,
+            topology,
+            first,
+            again,
+            denied,
+            revoked,
+            inaccessible,
+            signed_out,
+        )
     )
     records = str(api_capture.finish())
     assert all(
@@ -175,7 +207,7 @@ async def test_only_a_current_session_can_submit_a_pinned_request(
     await token(database, ns)
     clock = AuthorityClock()
     auth = StaticTokenAuthenticator({}, database)
-    console = InstalledConsole(origin, ConsoleAssets(b"document", {}))
+    console = InstalledConsole(origin, ConsoleAssets(b"<html><head></head></html>", {}))
     app = create_application(
         auth,
         api_capture.diagnostics,

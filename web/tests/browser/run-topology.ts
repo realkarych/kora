@@ -1,0 +1,551 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { appearance, journey, origin, root } from './run-list.ts'
+import { costReport } from './run-cost.ts'
+import { eventGraph, saved } from './run-result.ts'
+import { checkKeyboardFocus } from './page.ts'
+
+const run = saved.run_id
+const url = origin + '/console/runs/default/' + run
+const pin = { ...eventGraph, graph: 'route_ticket', graph_version_number: 2 }
+const version = origin + root + 'launchable-graphs/route_ticket/topology?graph_version=' + pin.graph_version_id
+const recorded = '2026-12-16T09:00:00.123456Z'
+const pagePath = origin + root + 'runs/' + run + '/events?**'
+const rootBody = {
+  nodes: [
+    { id: 'match', kind: 'agent', body: null }, { id: 'route', kind: 'branch', body: null },
+    { id: 'link', kind: 'command', body: null }, { id: 'manual', kind: 'command', body: null },
+  ],
+  edges: [
+    { source: 'match', target: 'route', kinds: ['input'] },
+    { source: 'route', target: 'manual', kinds: ['branch', 'control'] },
+    { source: 'route', target: 'link', kinds: ['branch', 'control'] },
+    { source: 'match', target: 'manual', kinds: ['input'] },
+  ],
+}
+const topology = {
+  graph: pin.graph, graph_version_id: pin.graph_version_id, number: pin.graph_version_number,
+  root: rootBody, subgraphs: {},
+}
+
+function row(index: number, kind: string, path?: string, n = 0) {
+  return {
+    id: 'event_' + String(index).padStart(26, '0'), run_id: run, at: recorded, kind,
+    node_path: path ?? null, node_instance_id: path ? 'node_' + String(n).padStart(26, '0') : null,
+    attempt_id: path === 'manual' ? saved.attempt_id : null, actor: { kind: 'system', component: 'scheduler' },
+  }
+}
+const history = {
+  ...pin, observed_at: recorded, next_cursor: null,
+  items: [
+    row(10, 'run.failed'), { ...row(9, 'node.failed', 'manual', 4), reason: 'unknown_candidate_id' },
+    { ...row(8, 'node.running', 'manual', 4), at: '2026-12-16T08:59:59.381456Z' },
+    row(7, 'node.skipped', 'link', 3), row(6, 'node.succeeded', 'route', 2),
+    { ...row(5, 'branch.selected', 'route', 2), selected_targets: ['manual'] },
+    row(4, 'node.succeeded', 'match', 1), row(3, 'run.started'),
+  ],
+}
+
+export async function runTopologyChecks(output: string) {
+  await journey('enabled', async (page, diagnostics) => {
+    const session = origin + '/api/v1/auth/current-session?limit=100'
+    const nav = page.getByRole('navigation', { name: 'Namespace pages' })
+    const inbox = nav.getByRole('button', { name: 'Inbox' })
+    const commits = nav.getByRole('button', { name: 'Commit reviews' })
+    let review = true
+    await page.route(session, route => route.fulfill({
+      headers: review ? { 'X-Kora-Inbox': 'default' } : {},
+      json: {
+        owner: 'reviewer', approve: false, platform: false, observed_at: recorded,
+        items: [{ name: 'default', transcripts: review }], next_cursor: null,
+      },
+    }))
+    await page.route(origin + root + 'launchable-graphs?limit=100', route => route.fulfill({
+      json: { items: [], next_cursor: null },
+    }))
+    await page.route(origin + root + 'runs?limit=50', route => route.fulfill({
+      json: { items: [], observed_at: recorded, next_cursor: null },
+    }))
+
+    await page.goto(origin + '/console/session')
+    await page.getByRole('button', { name: 'Graphs', exact: true }).click()
+    await inbox.waitFor()
+
+    assert(await commits.isVisible())
+
+    await nav.getByRole('button', { name: 'Runs' }).click()
+    await commits.waitFor()
+
+    assert(await inbox.isVisible())
+
+    review = false
+    const result = page.waitForResponse(session)
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await result
+    await page.locator('.run-list').waitFor()
+
+    assert.equal(await inbox.count(), 0)
+    assert.equal(await commits.count(), 0)
+    diagnostics.check()
+  }, false, true)
+
+  await journey('enabled', async (page, diagnostics) => {
+    const list = origin + root + 'launchable-graphs'
+    const submission = origin + root + 'graphs/route_ticket/runs'
+    const graph = { graph: pin.graph, number: 2, graph_version_id: pin.graph_version_id }
+    const nav = page.getByRole('navigation', { name: 'Namespace pages' })
+    const release = new AbortController()
+    const pause = once(release.signal, 'abort')
+    await page.route(list + '?limit=100', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
+    await page.route(list + '/route_ticket', route => route.fulfill({
+      headers: { 'X-Kora-Start': 'request' }, json: { ...graph, params_schema: { type: 'object', properties: {} } },
+    }))
+    await page.route(submission, async route => {
+      await pause
+      await route.fulfill({ status: 401, json: {} })
+    })
+    await page.goto(origin + '/console/session')
+    await page.getByRole('button', { name: 'Graphs', exact: true }).click()
+    await page.getByRole('button', { name: 'route_ticket Version 2' }).click()
+    const pending = page.waitForRequest(submission)
+
+    await page.getByRole('button', { name: 'Start run' }).click()
+    const held = await pending
+    const cancelled = page.waitForEvent('requestfailed', { predicate: request => request === held })
+
+    assert(await nav.getByRole('button', { name: 'Runs' }).isDisabled())
+    await page.route(origin + '/api/v1/auth/current-session?limit=100', route => route.fulfill({ status: 401, json: {} }))
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await page.getByRole('link', { name: 'Sign in with OIDC' }).waitFor()
+    release.abort()
+
+    assert(await page.getByText(/check whether it started before trying again/u).isVisible())
+    assert.equal(await page.locator('.graph-parameters, [data-personal]').count(), 0)
+    assert.equal((await cancelled).failure()?.errorText, 'net::ERR_ABORTED')
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console', 'requestfailed'])
+  }, false, true)
+
+  await journey('disabled', async (page, diagnostics) => {
+    let reads = 0
+    await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, async (route, request) => {
+      assert.equal(request.method(), 'GET')
+      assert.equal(await request.headerValue('authorization'), null)
+      assert.equal(request.postData(), null)
+      reads++
+      await route.fulfill({ json: topology })
+    })
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const canvas = page.getByRole('region', { name: 'Graph canvas' })
+    const details = page.locator('.step-overview')
+    const rows = page.getByRole('list', { name: 'Run events' }).locator('li')
+
+    await page.goto(url)
+    await canvas.waitFor()
+
+    assert.equal(reads, 1)
+    assert.equal(await button('Account and access, reviewer, R').locator('bdi').innerText(), 'R')
+    assert.equal(await canvas.locator('.map-node').count(), 4)
+    assert.equal(await canvas.locator('path[data-wire]').count(), 4)
+    assert.equal(await canvas.locator('.edge-label[data-wire="chosen"]').innerText(), 'Chosen')
+    assert.equal(await canvas.locator('.edge-label[data-wire="skipped"]').innerText(), 'Skipped')
+    assert.equal(await canvas.locator('[aria-pressed="true"] b').innerText(), 'manual')
+    assert.match(await details.innerText(), /unknown_candidate_id/u)
+    assert.match(await details.innerText(), /742 ms/u)
+    assert.equal(await rows.count(), history.items.length)
+
+    await button('View branch decision').press('Enter')
+    const dialog = page.getByRole('dialog', { name: 'Node instance' })
+    await dialog.waitFor()
+
+    assert(await dialog.locator('.event-targets').getByText('manual').isVisible())
+    await page.keyboard.press('Escape')
+    await checkKeyboardFocus(button('View branch decision'))
+
+    await button('Inspect step and attempts').press('Enter')
+    await dialog.getByRole('button', { name: /Inspect attempt/u }).press('Enter')
+
+    assert(await page.getByRole('dialog', { name: 'Attempt' }).isVisible())
+    await page.keyboard.press('Escape')
+    await checkKeyboardFocus(button('Inspect step and attempts'))
+
+    await button('Only this step’s events').click()
+
+    assert.equal(await rows.count(), 2)
+    assert.equal(await canvas.locator('.map-node').count(), 4)
+    await rows.first().getByRole('button', { name: /Event IDs/u }).click()
+    assert.match(await rows.first().innerText(), new RegExp(saved.attempt_id, 'u'))
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+    const inspect = rows.first().getByRole('button', { name: /Inspect step for/u })
+    await inspect.press('Enter')
+
+    assert(await dialog.evaluate(element => element.matches(':modal')))
+    await page.keyboard.press('Escape')
+    await checkKeyboardFocus(inspect)
+    await button('Clear filter').click()
+    assert.equal(await rows.count(), history.items.length)
+
+    await page.getByRole('combobox', { name: 'Graph links' }).selectOption('main')
+
+    assert.equal(await canvas.locator('path[data-wire]').count(), 3)
+    await page.getByRole('combobox', { name: 'Graph links' }).selectOption('all')
+    const zoom = page.getByRole('button', { name: /^Actual size, current zoom /u })
+    const initial = await zoom.innerText()
+    await button('Zoom in').click()
+    assert.notEqual(await zoom.innerText(), initial)
+    assert(await canvas.evaluate(element => [
+      { key: '0', metaKey: true }, { key: '=', ctrlKey: true }, { key: 'ArrowLeft', altKey: true },
+    ].every(options => element.dispatchEvent(new KeyboardEvent('keydown', { ...options, bubbles: true, cancelable: true })))))
+    await canvas.press('0')
+    assert.equal(await zoom.innerText(), initial)
+
+    for (let count = 0; count < 4; count++) await canvas.press('+')
+    const inFrame = () => canvas.evaluate(element => {
+      const outer = element.getBoundingClientRect()
+      const inner = element.querySelector('#map-link')?.getBoundingClientRect()
+      return inner && inner.left >= outer.left && inner.right <= outer.right
+        && inner.top >= outer.top && inner.bottom <= outer.bottom
+    })
+    assert.equal(await inFrame(), false)
+
+    await button('Find step').press('Enter')
+    await page.getByRole('searchbox').fill('link')
+    await page.getByRole('dialog').getByRole('button', { name: 'link' }).press('Enter')
+
+    assert.equal(await details.locator('h2').innerText(), 'link')
+    assert.match(await details.innerText(), /Skipped by/u)
+    assert.equal(await inFrame(), true)
+    await checkKeyboardFocus(details.locator('h2'))
+    await button('Close step details').press('Enter')
+    await checkKeyboardFocus(page.locator('#map-link'))
+    await button('Find step').press('Enter')
+    const search = page.getByRole('searchbox')
+    await search.fill('unknown')
+    await search.press('Enter')
+
+    assert(await page.getByText('No matching steps in this graph.').isVisible())
+
+    await page.keyboard.press('Escape')
+    await checkKeyboardFocus(button('Find step'))
+    await button('Find step').click()
+    await button('Close search').click()
+    assert(await button('Find step').evaluate(element => document.activeElement === element))
+    await button('Find step').press('Enter')
+    assert.equal(await search.inputValue(), '')
+    await search.fill('  MaN ')
+    await search.press('Enter')
+
+    assert.equal(await details.locator('h2').innerText(), 'manual')
+    await checkKeyboardFocus(details.locator('h2'))
+    await button('Steps').click()
+    await page.locator('#map-manual').press('Enter')
+    assert.equal(await details.locator('h2').innerText(), 'manual')
+    await button('Graph').click()
+    await appearance(page, output, 'graph-overlay')
+    await page.locator('.map-steps').waitFor()
+    assert.equal(await page.locator('.map-step').count(), 4)
+    assert.match(await page.locator('#map-manual small').innerText(), /742 ms/u)
+
+    const fitsOnOpen = await button('Graph').evaluate(element => {
+      if (!(element instanceof HTMLButtonElement)) throw new Error('Missing graph switch')
+      element.click()
+      return new Promise<boolean>(resolve => {
+        requestAnimationFrame(() => {
+          const canvas = document.querySelector('.map-canvas')?.getBoundingClientRect()
+          const cards = Array.from(document.querySelectorAll('.map-node'), node => node.getBoundingClientRect())
+          resolve(!!canvas && cards.length === 4 && cards.every(card => card.left >= canvas.left && card.right <= canvas.right))
+        })
+      })
+    })
+
+    assert(fitsOnOpen)
+    assert.equal(reads, 1)
+    diagnostics.check()
+  }, false, true)
+
+  await journey('disabled', async (page, diagnostics) => {
+    const nested = {
+      ...topology, root: { nodes: [{ id: 'loop', kind: 'fan_out', body: 'work' }], edges: [] },
+      subgraphs: { work: { nodes: [{ id: 'match', kind: 'agent', body: null }], edges: [] } },
+    }
+    let response: unknown = { ...topology, number: 3 }
+    const mixed = {
+      ...history, items: [
+        row(9, 'run.failed'), row(8, 'node.failed', 'loop@2.match', 8),
+        row(7, 'node.succeeded', 'loop@1.match', 7), row(6, 'node.failed', 'loop', 6),
+      ],
+    }
+    const retry = page.getByRole('button', { name: 'Retry graph' })
+    const selector = page.getByRole('combobox', { name: 'Graph body' })
+    await page.route(pagePath, route => route.fulfill({ json: mixed }))
+    await page.route(version, route => route.fulfill({ json: response }))
+
+    await page.goto(url)
+    await retry.waitFor()
+
+    assert.equal(await page.locator('.graph-stage').count(), 0)
+    assert.equal(await page.locator('.history-list li').count(), mixed.items.length)
+    for (const broken of [
+      { ...topology, graph: 'other' }, { ...topology, graph_version_id: 'gv_' + '0'.repeat(26) },
+      { ...topology, root: { ...rootBody, nodes: [...rootBody.nodes, rootBody.nodes[0]] } },
+      { ...topology, root: { ...rootBody, edges: [{ source: 'link', target: 'link', kinds: ['input'] }] } },
+      { ...topology, root: { ...rootBody, edges: [{ source: 'missing', target: 'link', kinds: ['input'] }] } },
+      { ...nested, subgraphs: {} }, { ...nested, subgraphs: { work: nested.root } },
+    ]) {
+      response = broken
+
+      const reading = page.waitForResponse(version)
+      await retry.click()
+      await reading
+      await retry.waitFor()
+
+      assert.equal(await page.locator('.map-node').count(), 0)
+    }
+    response = nested
+
+    await retry.click()
+    await selector.selectOption('work')
+
+    assert.match(await page.locator('#map-match').innerText(), /No event/u)
+    await selector.selectOption('loop@1')
+    assert.match(await page.locator('#map-match').innerText(), /Succeeded/u)
+    await selector.selectOption('loop@2')
+    assert.match(await page.locator('#map-match').innerText(), /Failed/u)
+    assert.equal(await page.locator('#map-loop').count(), 0)
+
+    const tree = costReport(run, saved.attempt_id, 'att_' + '1'.repeat(26))
+    await page.route(origin + root + 'runs/' + run + '/cost', route => route.fulfill({ json: tree }))
+    await page.setViewportSize({ width: 1001, height: 800 })
+    await page.getByRole('button', { name: 'Show cost by attempt' }).click()
+    await page.locator('.cost-total').waitFor()
+
+    assert(await page.locator('.run-cost').evaluate(element => {
+      const box = element.getBoundingClientRect()
+      const tabs = document.querySelector('.graph-tabs')?.getBoundingClientRect()
+      return tabs && box.top >= tabs.bottom && box.left === tabs.left && box.right <= innerWidth
+    }))
+    await page.getByRole('button', { name: 'Hide cost' }).click()
+    assert.equal(await selector.inputValue(), 'loop@2')
+    diagnostics.check()
+  }, false, true)
+
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const latest = {
+      ...history, next_cursor: 'history',
+      items: [row(102, 'run.failed'), row(101, 'node.failed', 'manual', 4),
+        ...Array.from({ length: 98 }, (_, i) => row(100 - i, 'run.observed'))],
+    }
+    const earlier = { ...history, items: [row(2, 'node.running', 'manual', 4), row(1, 'node.succeeded', 'match', 1)] }
+    const records = page.getByRole('list', { name: 'Run events' }).locator('li')
+    const links = page.getByRole('combobox', { name: 'Graph links' })
+    const extended = { ...topology, root: {
+      nodes: [...rootBody.nodes, { id: 'done', kind: 'command', body: null }],
+      edges: [...rootBody.edges, { source: 'manual', target: 'done', kinds: ['input'] },
+        { source: 'match', target: 'done', kinds: ['control'] }],
+    } }
+    let reads = 0
+    await page.route(pagePath, async (route, request) => {
+      const query = new URL(request.url()).searchParams
+      assert.equal(query.get('limit'), '100')
+      await route.fulfill({ json: query.has('cursor') ? earlier : latest })
+    })
+    await page.route(version, route => {
+      reads++
+      return route.fulfill({ json: extended })
+    })
+
+    await page.goto(url)
+    await page.getByText('States from this event page').waitFor()
+
+    assert.equal(await records.count(), 100)
+    assert.match(await page.locator('#map-match').innerText(), /No event/u)
+    assert.equal(await page.locator('path[data-wire]').count(), 6)
+    await links.selectOption('main')
+    assert.equal(await page.locator('path[data-wire]').count(), 4)
+    await button('Zoom in').click()
+    const scale = page.getByRole('button', { name: /^Actual size, current zoom /u })
+    const zoom = await scale.innerText()
+    await button('Only this step’s events').click()
+    assert.equal(await records.count(), 1)
+
+    await button('Earlier events').click()
+    await page.locator('#map-match').getByText('Succeeded').waitFor()
+
+    assert.equal(reads, 1)
+    assert.equal(await links.inputValue(), 'main')
+    assert.equal(await scale.innerText(), zoom)
+    assert.equal(await records.count(), 2)
+    assert.equal(await button('Clear filter').count(), 0)
+    assert.match(await page.locator('#map-manual').innerText(), /Running/u)
+    assert.equal(await page.locator('.edge-label').count(), 0)
+    assert.match(await page.locator('.step-overview').innerText(), /Earlier page/u)
+    await button('Reload latest').click()
+    await page.locator('#map-manual').getByText('Failed').waitFor()
+    assert.equal(await records.count(), 100)
+    assert.equal(reads, 1)
+    assert.equal(await scale.innerText(), zoom)
+    diagnostics.check()
+  }, false, true)
+
+  await journey('disabled', async (page, diagnostics) => {
+    const rechecking = new AbortController()
+    const held = once(rechecking.signal, 'abort')
+    const proceed = new AbortController()
+    const release = once(proceed.signal, 'abort')
+    const retry = page.getByRole('button', { name: 'Retry graph' })
+    const graph = page.locator('.graph-stage')
+    let checks = 0
+    await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, async route => {
+      if (++checks === 2) {
+        rechecking.abort()
+        await release
+        await route.fulfill({ status: 404, headers: { 'X-Request-ID': 'req_topology' }, json: {
+          error: { code: 'API001', message: 'Private detail', details: {}, request_id: 'req_source', location: null, retryable: false },
+        } })
+      } else await route.fulfill({ json: topology })
+    })
+    await page.goto(url)
+    await graph.waitFor()
+
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await held
+
+    assert.equal(await graph.count(), 0)
+    assert.equal(await page.locator('.step-overview').count(), 0)
+    proceed.abort()
+    await retry.waitFor()
+    assert.equal(await graph.count(), 0)
+    assert.deepEqual(await page.locator('.graph-notice code').allTextContents(), ['req_topology', 'req_source'])
+    assert.equal(await page.getByText('Private detail').count(), 0)
+    assert.equal(await page.locator('.history-list li').count(), history.items.length)
+    await retry.click()
+    await graph.waitFor()
+    assert.equal(checks, 3)
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console'])
+  }, false, true)
+
+  await journey('disabled', async (page, diagnostics) => {
+    const items = [
+      { ...row(7, 'run.cancelled'), reason: 'cancelled' },
+      { ...row(6, 'node.cancelled', 'manual', 3), reason: 'cancelled' },
+      { ...row(5, 'node.succeeded', 'route', 2), at: '2026-12-16T09:00:00.123455Z' },
+      row(4, 'node.running', 'route', 2),
+      row(3, 'node.succeeded', 'match', 1),
+      { ...row(2, 'node.running', 'match', 1), at: '2026-12-16T08:59:00.133456Z' },
+    ]
+    await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
+    await page.route(version, route => route.fulfill({ json: topology }))
+
+    await page.goto(url)
+    await page.locator('#map-manual').click()
+
+    const cancelled = page.locator('.history-list li').filter({ hasText: /\.cancelled/u })
+    assert.equal(await cancelled.count(), 2)
+    assert.deepEqual(await cancelled.locator('.event-actor').allTextContents(), ['scheduler (system)', 'scheduler (system)'])
+    assert.equal(await cancelled.locator('.event-reason').count(), 0)
+    assert.equal(await page.locator('.step-outcome').innerText(), 'Cancelled')
+    assert.equal(await page.locator('#map-route .node-duration').count(), 0)
+    assert.equal(await page.locator('#map-match .node-duration').innerText(), '1.0 min')
+    diagnostics.check()
+  }, false, true)
+
+  await journey('enabled', async (page, diagnostics) => {
+    const states = [
+      row(5, 'approval.requested', 'approve', 6), row(4, 'node.waiting', 'approve', 6),
+      row(3, 'node.waiting', 'system_wait', 5), row(2, 'node.failed', 'match', 2), row(1, 'node.succeeded', 'match', 1),
+    ]
+    const definition = {
+      ...topology, root: { nodes: [
+        { id: 'approve', kind: 'human_input', body: null }, { id: 'system_wait', kind: 'timer', body: null },
+        { id: 'match', kind: 'agent', body: null },
+      ], edges: [] },
+    }
+    const queue = page.getByRole('button', { name: 'Open commit reviews' })
+    const reads: string[] = []
+    await page.route(pagePath, route => route.fulfill({ json: { ...history, items: states } }))
+    await page.route(version, route => route.fulfill({ json: definition }))
+    await page.route(origin + root + 'inbox/bound**', async (route, request) => {
+      reads.push(request.method())
+      await route.fulfill({ json: { items: [], next_cursor: null } })
+    })
+
+    await page.goto(url)
+    await queue.waitFor()
+
+    assert.equal(await page.locator('.step-overview h2').innerText(), 'approve')
+    assert.match(await page.locator('#map-approve').innerText(), /Waiting for review/u)
+    assert.match(await page.locator('#map-system_wait').innerText(), /reason unknown/u)
+    assert.match(await page.locator('#map-match').innerText(), /Multiple instances/u)
+    assert.equal(await page.getByRole('button', { name: 'Open Inbox', exact: true }).count(), 0)
+    assert.deepEqual(reads, [])
+
+    await queue.press('Enter')
+    await page.getByText('No commit reviews on this page.').waitFor()
+
+    assert.deepEqual(reads, ['GET'])
+    assert.equal(await page.locator('.graph-stage').count(), 0)
+    diagnostics.check()
+  }, false, true)
+
+  await journey('disabled', async (page, diagnostics) => {
+    const nodes = Array.from({ length: 200 }, (_, index) => ({
+      id: index === 199 ? 'step' : 'step_' + String(index), kind: 'command', body: null,
+    }))
+    const edges = nodes.slice(1).map(({ id }, index) => ({ source: 'step_' + String(index), target: id, kinds: ['control'] }))
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const last = page.locator('#map-step')
+    const fits = async () => {
+      await page.waitForFunction(() => {
+        const outer = document.querySelector('.map-canvas')?.getBoundingClientRect()
+        const first = document.getElementById('map-step_0')?.getBoundingClientRect()
+        const end = document.getElementById('map-step')?.getBoundingClientRect()
+        return outer && first && end && first.left >= outer.left && end.right <= outer.right
+      })
+    }
+    await page.route(pagePath, route => route.fulfill({ json: { ...history, items: [row(1, 'run.started')] } }))
+    await page.route(version, route => route.fulfill({ json: { ...topology, root: { nodes, edges } } }))
+
+    await page.goto(url)
+    await fits()
+    await button('Find step').press('Enter')
+
+    assert.equal(await page.getByRole('dialog').getByRole('listitem').count(), 50)
+    assert.match(await page.getByRole('dialog').innerText(), /Showing 50 of 200/u)
+
+    const search = page.getByRole('searchbox')
+    await search.fill('step')
+    await search.press('Enter')
+    await checkKeyboardFocus(page.locator('#step-title'))
+
+    assert.equal(await page.locator('#step-title').innerText(), 'step')
+    assert.equal(await button('Actual size, current zoom 100%').innerText(), '100%')
+    assert(await last.evaluate(element => {
+      const outer = element.closest('.map-canvas')?.getBoundingClientRect()
+      const rect = element.getBoundingClientRect()
+      return outer && rect.width >= 150 && rect.left >= outer.left && rect.right <= outer.right
+    }))
+    await button('Fit graph').click()
+    await fits()
+    diagnostics.check()
+  }, false, true)
+
+  await journey('disabled', async (page, diagnostics) => {
+    const waiting = new AbortController()
+    const started = once(waiting.signal, 'abort')
+    await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, async route => {
+      waiting.abort()
+      await route.fulfill({ status: 401, json: {} })
+    })
+
+    await page.goto(url)
+    await started
+    await page.getByRole('link', { name: 'Sign in with OIDC' }).waitFor()
+
+    assert.equal(await page.locator('.graph-stage, .history-list, [data-personal]').count(), 0)
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console'])
+  }, false, true)
+}

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { topologyEnabled } from './useTopology'
 import { restoreFocus } from './runNavigation'
-import { settled, settlement } from './runStates'
+import { eventReason, settled, settlement } from './runStates'
 import type { RunEvent } from './api/generated/run-events'
 
 function displayText(value: string): string {
@@ -39,10 +40,15 @@ export function Elapsed({ events, end }: { events: RunEvent[]; end?: RunEvent })
   return <span>Elapsed {duration}{from}</span>
 }
 
-export function HistoryTime({ timestamp }: { timestamp: string }) {
+const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
+
+export function HistoryTime({ timestamp, compact }: { timestamp: string; compact?: boolean }) {
   const time = instant(timestamp)
   const formatter = time.getFullYear() < 1 ? localTimeWithEra : localTime
-  return <time dateTime={timestamp}>{formatter.format(time)}</time>
+  const full = formatter.format(time)
+  return compact ? <time dateTime={timestamp} title={full}>
+    <span aria-hidden="true">{clock.format(time)}</span><span className="visually-hidden">{full}</span>
+  </time> : <time dateTime={timestamp}>{full}</time>
 }
 
 export function EventKind({ event }: { event: RunEvent }) {
@@ -50,13 +56,13 @@ export function EventKind({ event }: { event: RunEvent }) {
 }
 
 export function EventDetails({ event }: { event: RunEvent }) {
-  const redundant = event.reason === 'cancelled' && event.kind.endsWith('.cancelled')
+  const reason = eventReason(event)
   return <>
     {event.node_path && <code className="step-path">{event.node_path}</code>}
     {event.kind === 'branch.selected' && event.selected_targets && <span className="event-targets">
       Selected targets <code>{event.selected_targets.join(', ') || 'None'}</code>
     </span>}
-    {event.reason && !redundant && <span className="event-reason">Reason <code>{event.reason}</code></span>}
+    {reason && <span className="event-reason">Reason <code>{reason}</code></span>}
   </>
 }
 
@@ -86,15 +92,16 @@ function InspectorPanel({ title, description, identity, openerId, stepId, close,
     if (!dialog) return
     const fallback = document.querySelector<HTMLElement>('.run-header h1')
     const compact = window.matchMedia('(max-width: 1279px)')
+    const modal = () => topologyEnabled || !!stepId || compact.matches
     const display = () => {
       if (dialog.querySelector('.inspection[open]')) return
       dialog.close()
-      if (stepId || compact.matches) dialog.showModal()
+      if (modal()) dialog.showModal()
       else dialog.show()
       heading.current?.focus({ preventScroll: true })
     }
     const resume = (event: Event) => {
-      if (event.target === dialog || !dialog.open || dialog.matches(':modal') === (!!stepId || compact.matches)) return
+      if (event.target === dialog || !dialog.open || dialog.matches(':modal') === modal()) return
       const active = document.activeElement
       display()
       if (active instanceof HTMLElement && dialog.contains(active)) active.focus({ preventScroll: true })
@@ -108,7 +115,7 @@ function InspectorPanel({ title, description, identity, openerId, stepId, close,
       }
     }
     display()
-    compact.addEventListener('change', display)
+    if (!stepId && !topologyEnabled) compact.addEventListener('change', display)
     dialog.addEventListener('close', resume, true)
     window.addEventListener('keydown', escape)
     return () => {

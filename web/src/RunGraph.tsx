@@ -1,0 +1,233 @@
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { GraphDefinition } from './api/graphTopology'
+import type { RunEvent } from './api/generated/run-events'
+import GraphCanvas, { NodeKind, NodeStatus, type Overlay } from './GraphCanvas'
+import { HistoryTime } from './EventInspector'
+import { CopyId } from './RunIdentity'
+import Icon from './Icon'
+import { graphLayout, type Layout, type Position } from './graphLayout'
+import { bodyChoices, kinds, stepEvidence } from './stepEvidence'
+import { restoreFocus } from './runNavigation'
+import { eventReason } from './runStates'
+import './runGraph.css'
+
+type Props = {
+  definition: GraphDefinition
+  events: RunEvent[]
+  finished: boolean
+  historical: boolean
+  partial: boolean
+  paging: boolean
+  queues: ReactNode
+  inspect: (event: RunEvent, opener?: string) => void
+  filter: (node: string | null) => void
+  filtered: string | null
+}
+
+function suggested(layout: Layout, evidence: Overlay) {
+  let best = 0, selected: string | undefined
+  for (const id of layout.nodes.keys()) {
+    const data = evidence(id)
+    const priority = data?.state === 'failed' ? 5 : data?.review ? 4 : data?.state === 'running' ? 3
+      : data?.state && data.state !== 'skipped' ? 2 : data ? 1 : 0
+    if (priority > best || (priority === best && priority === 2)) {
+      selected = id
+      best = priority
+    }
+  }
+  return selected
+}
+
+type Details = Pick<Props, 'historical' | 'paging' | 'inspect' | 'filtered' | 'filter' | 'queues'> & {
+  item: Position
+  layout: Layout
+  evidence: Overlay
+  choose: (id: string | null) => void
+  enter: (body: string) => void
+}
+
+function Overview({ item, layout, evidence, choose, historical, paging, inspect, enter, filter, filtered, queues }: Details) {
+  const { node, incoming, outgoing } = item
+  const data = evidence(node.id)
+  const latest = data?.update
+  const instance = data?.events[0]?.node_instance_id
+  const attempts = new Set(data?.events.flatMap(event => event.attempt_id ? [event.attempt_id] : []))
+  const route = incoming.find(edge => edge.kinds.includes('branch'))
+  const choice = route && evidence(route.source)?.branch
+  const decided = choice?.selected_targets?.includes(node.id)
+  const others = incoming.filter(edge => edge !== route)
+  const reason = latest && (eventReason(latest) ?? (latest.kind === 'node.failed' && latest.attempt_id
+    ? data.events.find(event => event.attempt_id === latest.attempt_id && event.kind === 'attempt.failed')?.reason : null))
+  function relation(id: string, chosen?: boolean) {
+    const other = layout.nodes.get(id)
+    if (!other) return <p key={id} className="graph-action">Fail this attempt{chosen && ' · Chosen'}</p>
+    return <button type="button" key={id} className="map-relation" onClick={() => { choose(id) }}>
+      <NodeKind kind={other.node.kind} /><span>{id}</span>
+      {chosen && <b>Chosen</b>}<Icon name="right" size={14} />
+    </button>
+  }
+  return <aside className="step-overview" aria-labelledby="step-title" inert={paging}>
+    <div className="overview-title">
+      <NodeKind kind={node.kind} />
+      <div><h2 tabIndex={-1} id="step-title">{node.id}</h2><span>{kinds[node.kind][0]}</span></div>
+      <button type="button" aria-label="Close step details" onClick={() => { choose(null) }}><Icon name="close" /></button>
+    </div>
+    <div className="step-outcome">
+      <NodeStatus data={data} />
+      {reason && <code>{reason}</code>}
+      {historical && <p>Earlier page · recorded state only</p>}
+      {!data && <p>{data === null ? 'Check individual instances in Events.' : 'No update for this step on this page.'}</p>}
+      {data && !latest && <p>No node state was recorded on this page.</p>}
+      {data?.review && !historical && queues && <>
+        <p>Use this run ID to find the request.</p>
+        {queues}
+      </>}
+      {data?.branch?.selected_targets && <p>Selected targets<br /><code>{data.branch.selected_targets.join(', ') || 'None'}</code></p>}
+    </div>
+    {route && <section>
+      <h3>{decided ? 'Chosen by' : data?.state === 'skipped' && decided === false ? 'Skipped by' : 'Branch'}</h3>
+      {relation(route.source)}
+      {choice && <button id="map-branch-action" type="button" className="graph-link" aria-haspopup="dialog"
+        onClick={() => { inspect(choice, 'map-branch-action') }}>
+        View branch decision <Icon name="arrow" size={15} />
+      </button>}
+    </section>}
+    {instance && <section>
+      <h3>Step details</h3>
+      <dl>
+        {data.duration && <><dt>Duration</dt><dd>{data.duration}</dd></>}
+        {data.events[0] && <><dt>Last event</dt><dd><HistoryTime timestamp={data.events[0].at} compact /></dd></>}
+        <dt>Instance</dt><dd key={instance}><code>{instance}</code><CopyId label="Copy instance ID" value={instance} /></dd>
+        <dt>Attempts on page</dt><dd>{attempts.size}</dd>
+      </dl>
+      {latest && <button className="graph-link" type="button" aria-haspopup="dialog" id="map-attempt-action"
+        onClick={() => { inspect(latest, 'map-attempt-action') }}>Inspect step and attempts <Icon name="arrow" size={15} /></button>}
+    </section>}
+    {node.body && <button type="button" onClick={() => { if (node.body) enter(node.body) }}>
+      <Icon name="graph" /> Open {node.body}
+    </button>}
+    {others.length > 0 && <section><h3>Depends on</h3>{others.map(edge => relation(edge.source))}</section>}
+    {outgoing.length > 0 && <section><h3>Next steps</h3>
+      {outgoing.map(edge => relation(edge.target, edge.kinds.includes('branch') && data?.branch?.selected_targets?.includes(edge.target)))}
+    </section>}
+    {instance && <button type="button" aria-pressed={filtered === instance} onClick={() => {
+      filter(filtered === instance ? null : instance)
+    }}><Icon name="filter" />{filtered === instance ? 'Show all events' : 'Only this step’s events'}</button>}
+  </aside>
+}
+
+const searchLimit = 50
+
+function Search({ layout, choose }: { layout: Layout; choose: (id: string) => void }) {
+  const opener = useRef<HTMLButtonElement>(null)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const input = useRef<HTMLInputElement>(null)
+  const [term, update] = useState<string | null>(null)
+  const query = term?.trim().toLowerCase()
+  const matches = query === undefined ? [] : Array.from(layout.nodes.keys()).filter(id => id !== query && id.includes(query))
+  if (query && layout.nodes.has(query)) matches.unshift(query)
+  function finish(id?: string) {
+    dialog.current?.close()
+    update(null)
+    if (id) choose(id)
+    else restoreFocus(opener.current)
+  }
+  return <>
+    <button ref={opener} type="button" className="map-find" aria-label="Find step" title="Find step" aria-haspopup="dialog"
+      onClick={() => { update(''); dialog.current?.showModal(); input.current?.focus() }}><Icon name="search" /></button>
+    <dialog className="find-step" ref={dialog} aria-labelledby="search-title" onCancel={event => { event.preventDefault(); finish() }}>
+      <div><h2 id="search-title">Find step</h2>
+        <button type="button" aria-label="Close search" onClick={() => { finish() }}><Icon name="close" /></button>
+      </div>
+      <input ref={input} type="search" aria-label="Step name" placeholder="Step name" value={term ?? ''}
+        onChange={event => { update(event.target.value) }}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing) return
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            finish()
+          } else if (event.key === 'Enter' && matches[0]) {
+            event.preventDefault()
+            finish(matches[0])
+          }
+        }} />
+      {matches.length > searchLimit && <p role="status">Showing {searchLimit} of {matches.length} matches. Type more to narrow the list.</p>}
+      <ul>{matches.slice(0, searchLimit).map(id => <li key={id}>
+        <button type="button" onClick={() => { finish(id) }}>{id}<Icon name="right" /></button>
+      </li>)}</ul>
+      {term !== null && !matches.length && <p role="status">No matching steps in this graph.</p>}
+    </dialog>
+  </>
+}
+
+export default function RunGraph({ definition, events, finished, historical, partial, paging, inspect, filtered, filter, queues }: Props) {
+  const [choice, change] = useState('')
+  const [selection, select] = useState<string | null>()
+  const [list, switchMode] = useState(() => window.matchMedia('(max-width: 760px)').matches)
+  const evidence = useMemo(() => stepEvidence(events, finished), [events, finished])
+  const choices = useMemo(() => bodyChoices(definition, evidence), [definition, evidence])
+  const current = choices.get(choice)
+  if (!current) {
+    change('')
+    select(undefined)
+  }
+  const body = current?.body ?? definition.root
+  const layout = useMemo(() => graphLayout(body), [body])
+  const lookup: Overlay = id => choice && !current?.prefix ? undefined : evidence.get((current?.prefix ?? '') + id)
+  const id = selection === undefined ? suggested(layout, lookup) : selection
+  const item = id && layout.nodes.get(id)
+  const opener = useRef<string | null>(null)
+
+  useLayoutEffect(() => {
+    const query = window.matchMedia('(max-width: 760px)')
+    const changed = () => { switchMode(query.matches) }
+    query.addEventListener('change', changed)
+    return () => { query.removeEventListener('change', changed) }
+  }, [])
+
+  function choose(next: string | null) {
+    if (filtered) filter(null)
+    const target = next ? 'step-title' : 'map-' + (opener.current ?? id ?? '')
+    select(next)
+    if (next) opener.current = next
+    queueMicrotask(() => {
+      if (next) {
+        const step = document.getElementById('map-' + next)
+        if (list) step?.scrollIntoView({ block: 'nearest' })
+        else step?.focus({ preventScroll: true })
+      }
+      restoreFocus(document.getElementById(target))
+    })
+  }
+  function enter(value: string) {
+    filter(null)
+    select(undefined)
+    opener.current = null
+    change(value)
+    queueMicrotask(() => { restoreFocus(document.getElementById('graph-scope')) })
+  }
+  return <>
+    <div className="graph-tabs" inert={paging}>
+      <div role="group" aria-label="Graph view">
+        <button type="button" aria-pressed={!list} onClick={() => { switchMode(false) }}><Icon name="graph" />Graph</button>
+        <button type="button" aria-pressed={list} onClick={() => { switchMode(true) }}><Icon name="list" />Steps</button>
+      </div>
+      <span>{body.nodes.length} {body.nodes.length === 1 ? 'step' : 'steps'} · {body.edges.length} {body.edges.length === 1 ? 'link' : 'links'}</span>
+      {partial && <span>States from this event page</span>}
+      {choices.size > 1 && <select id="graph-scope" aria-label="Graph body" value={current ? choice : ''} onChange={event => { enter(event.target.value) }}>
+        {Array.from(choices, ([key, body]) => <option key={key} value={key}>{body.label}</option>)}
+      </select>}
+    </div>
+    <div className="graph-stage" key={choice} inert={paging}>
+      {list && <strong className="steps-heading">Steps <span>{body.nodes.length}</span></strong>}
+      <Search layout={layout} choose={choose} />
+      <GraphCanvas list={list} layout={layout} evidence={lookup} selected={item ? item.node.id : undefined} choose={choose} />
+    </div>
+    {item && <Overview item={item} layout={layout} evidence={lookup} choose={choose} enter={enter} inspect={inspect}
+      historical={historical} paging={paging} queues={queues} filtered={filtered}
+      filter={node => {
+        if (node) select(item.node.id)
+        filter(node)
+      }} />}
+  </>
+}

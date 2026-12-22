@@ -332,23 +332,25 @@ async def test_interrupted_card_releases_snapshot_and_preparation(
     async with KoraClient(
         "http://127.0.0.1", VIEWER_CREDENTIAL, asgi_app=app
     ) as author:
-        await publish(author)
+        version = await publish(author)
+    card = PATH + "/report"
     ledger = ConnectionLedger(database)
-    reading = asyncio.Event()
-    release = asyncio.Event()
     engine = database.reader_engine.sync_engine
 
-    def hold(connection: object, cursor: object, statement: str, *args: object) -> None:
-        if preparer.busy and "graph_version_read_admission" in statement:
-            reading.set()
-            await_(release.wait())
+    async def interrupt(client: httpx.AsyncClient, path: str) -> None:
+        reading = asyncio.Event()
+        release = asyncio.Event()
 
-    async with client_for(app) as client:
+        def hold(
+            connection: object, cursor: object, statement: str, *args: object
+        ) -> None:
+            if preparer.busy and "graph_version_read_admission" in statement:
+                reading.set()
+                await_(release.wait())
+
         event.listen(engine, "before_cursor_execute", hold)
         try:
-            task = asyncio.create_task(
-                client.get(PATH + "/report", headers=authorization())
-            )
+            task = asyncio.create_task(client.get(path, headers=authorization()))
             await asyncio.wait_for(reading.wait(), 10)
             if cancel:
                 task.cancel()
@@ -364,11 +366,19 @@ async def test_interrupted_card_releases_snapshot_and_preparation(
         finally:
             release.set()
             event.remove(engine, "before_cursor_execute", hold)
-        available = await client.get(PATH + "/report", headers=authorization())
 
-    assert available.status_code == 200
-    assert ledger.outstanding == database.units_in_flight() == 0
-    assert not preparer.busy
+    async with client_for(app) as client:
+        for path in (card, f"{card}/topology?graph_version={version}"):
+            await interrupt(client, path)
+
+            assert ledger.outstanding == database.units_in_flight() == 0
+            assert not preparer.busy
+
+            available = await client.get(path, headers=authorization())
+
+            assert available.status_code == 200
+            assert ledger.outstanding == database.units_in_flight() == 0
+            assert not preparer.busy
 
 
 @pytest.mark.asyncio
@@ -393,20 +403,26 @@ async def test_graph_discovery_requires_viewer_separately_from_start(
         version = await publish(editor)
     start_path = "/api/v1/namespaces/default/graphs/report/runs"
     payload = {"params": {"name": "example"}, "graph_version": version}
+    topology_path = PATH + f"/report/topology?graph_version={version}"
 
     async with client_for(app) as client:
         auth.memberships["saved-actor"] = (membership(ns, viewer=True),)
         page = await client.get(PATH, headers=authorization())
         details = await client.get(PATH + "/report", headers=authorization())
+        topology = await client.get(topology_path, headers=authorization())
         denied = await client.post(start_path, headers=authorization(), json=payload)
         auth.memberships["saved-actor"] = (membership(ns, operator=True, admin=True),)
         hidden = await client.get(PATH, headers=authorization())
         revoked = await client.get(PATH + "/report", headers=authorization())
+        concealed = await client.get(topology_path, headers=authorization())
         auth.memberships["saved-actor"] = (membership(ns, viewer=True, operator=True),)
         started = await client.post(start_path, headers=authorization(), json=payload)
 
     assert page.json()["items"][0]["graph_version_id"] == version
     assert details.json()["params_schema"] == SCHEMA
+    assert topology.status_code == 200
+    assert concealed.status_code == 404
+    assert version not in concealed.text
     assert denied.status_code == hidden.status_code == revoked.status_code == 403
     assert started.status_code == 201
     assert AcceptedRun.model_validate_json(started.content).graph_version_id == version

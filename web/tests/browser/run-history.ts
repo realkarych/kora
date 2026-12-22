@@ -843,8 +843,8 @@ async function appearance(page: Page): Promise<void> {
         fits: document.documentElement.scrollWidth <= window.innerWidth,
       }))
       assert(visual.fits)
-      assert.equal(visual.foreground, theme === 'light' ? 'rgb(26, 29, 33)' : 'rgb(231, 233, 238)')
-      assert.equal(visual.background, theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(15, 17, 21)')
+      assert.equal(visual.foreground, theme === 'light' ? 'rgb(21, 33, 57)' : 'rgb(237, 241, 249)')
+      assert.equal(visual.background, theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(21, 27, 37)')
       await captureHistory(page, theme, width)
     }
   }
@@ -1537,7 +1537,7 @@ async function accessJourney(): Promise<void> {
         await page.emulateMedia({ colorScheme })
         await checkLogo(page, colorScheme)
         assert.equal(await page.getByRole('main').evaluate(el => getComputedStyle(el).color),
-          colorScheme === 'light' ? 'rgb(26, 29, 33)' : 'rgb(231, 233, 238)')
+          colorScheme === 'light' ? 'rgb(21, 33, 57)' : 'rgb(237, 241, 249)')
       }
       await checkReadTimers(page, () => accessChanges(page, context))
     } finally {
@@ -1644,7 +1644,7 @@ async function bookmarkJourney(browser: Browser): Promise<void> {
         await page.setViewportSize({ width, height: 900 })
         assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth && el.contains(document.activeElement)))
         assert.equal(await panel.evaluate(el => getComputedStyle(el).backgroundColor),
-          theme === 'dark' ? 'rgb(15, 17, 21)' : 'rgb(255, 255, 255)')
+          theme === 'dark' ? 'rgb(21, 27, 37)' : 'rgb(255, 255, 255)')
         await panel.screenshot({
           path: join(output, `account-${theme}-${String(width)}.png`), timeout: 5000,
           mask: [panel.locator('[data-personal]')], maskColor: theme === 'dark' ? '#23272E' : '#ECEEF1',
@@ -2191,7 +2191,7 @@ async function attemptAppearance(page: Page): Promise<void> {
       assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth
         && el.getBoundingClientRect().width === Math.min(innerWidth, 400)))
       assert.equal(await panel.evaluate(el => getComputedStyle(el).backgroundColor),
-        theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(15, 17, 21)')
+        theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(21, 27, 37)')
       await panel.locator('h2').focus()
       for (const button of [panel.getByRole('button', { name: 'Close details' }), returnEvent(page),
         earlier(page), latestEvents(page)]) {

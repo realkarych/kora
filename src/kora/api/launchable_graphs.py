@@ -14,6 +14,7 @@ from starlette.responses import Response
 
 from kora.api.exchange import COMPONENT, current_exchange
 from kora.api.graph_services import GraphServices
+from kora.api.graph_topology import project_topology
 from kora.api.run_event_query import RAW_QUERY_BYTES, CanonicalId
 from kora.api.run_event_route import READ_BUDGET, bounded_run_read, refusal
 from kora.api.run_trigger_limits import START_PREPARATION
@@ -178,6 +179,8 @@ async def describe(
     scope: GraphResourceScope,
     snapshot: AcquiredGraphSnapshot,
     _: Evaluator,
+    *,
+    topology: bool = False,
 ) -> CheckedDetails | ApiErrorCode:
     START_PREPARATION.admit()
     limits = START_PREPARATION.snapshot.graph
@@ -207,11 +210,15 @@ async def describe(
         params = ObjectReader(schema).object()
         if not permits_parameter_object(params):
             return ApiErrorCode.NOT_FOUND
-        details = LaunchableGraphDetails(
-            graph=row.graph,
-            graph_version_id=row.graph_version_id,
-            number=row.number,
-            params_schema=OpaqueObject(params),
+        details = (
+            project_topology(row, document.graph)
+            if topology
+            else LaunchableGraphDetails(
+                graph=row.graph,
+                graph_version_id=row.graph_version_id,
+                number=row.number,
+                params_schema=OpaqueObject(params),
+            )
         )
         content = details.model_dump_json().encode()
         if len(content) > GRAPH_RESPONSE_BYTES:
@@ -244,6 +251,14 @@ class LaunchableGraphsRoute:
             request, FINISHED, partial(self.read, ns, graph, request), max_body=0
         )
 
+    async def topology(self, ns: str, graph: str, request: Request) -> Response:
+        return await bounded_run_read(
+            request,
+            FINISHED,
+            partial(self.read, ns, graph, request, topology=True),
+            max_body=0,
+        )
+
     async def read(
         self,
         ns: str,
@@ -252,6 +267,8 @@ class LaunchableGraphsRoute:
         deadline: float,
         scoped: asyncio.Event,
         body: asyncio.Future[bool],
+        *,
+        topology: bool = False,
     ) -> tuple[Response, int]:
         principal = current_exchange().principal
         if principal is None:
@@ -268,7 +285,7 @@ class LaunchableGraphsRoute:
                 )
                 raw = request.scope.get("query_string", b"")
                 if namespace is None:
-                    if name is not None and raw:
+                    if name is not None and (raw or topology):
                         return refusal(ApiErrorCode.NOT_FOUND), 0
                     return refusal(ApiErrorCode.FORBIDDEN), 0
                 scoped.set()
@@ -281,6 +298,8 @@ class LaunchableGraphsRoute:
                     else:
                         GRAPH_NAME.validate_python(name)
                         version_id = version_selector(raw)
+                        if topology and version_id is None:
+                            raise ValueError
                         limit, after = 1, None
                 except ValueError:
                     return refusal(ApiErrorCode.VALIDATION), 0
@@ -310,7 +329,9 @@ class LaunchableGraphsRoute:
                     scope = GraphResourceScope(
                         namespace, entry.graph_id, entry.version.version_id
                     )
-                    details = await self.checked_details(connection, ns, scope, row)
+                    details = await self.checked_details(
+                        connection, ns, scope, row, topology=topology
+                    )
                     if details is ApiErrorCode.NOT_FOUND:
                         continue
                     if details is ApiErrorCode.CONFLICT:
@@ -321,7 +342,10 @@ class LaunchableGraphsRoute:
                         response = Response(
                             details.content, media_type="application/json"
                         )
-                        if current_exchange().authorize_run_read is not None:
+                        if (
+                            not topology
+                            and current_exchange().authorize_run_read is not None
+                        ):
                             response.headers["X-Kora-Start"] = (
                                 "unavailable"
                                 if entry.retired
@@ -362,6 +386,8 @@ class LaunchableGraphsRoute:
         ns: str,
         scope: GraphResourceScope,
         row: LaunchableGraph,
+        *,
+        topology: bool = False,
     ) -> CheckedDetails | ApiErrorCode:
         async with self.services.preparer.reserve() as reservation:
             if reservation is None:
@@ -370,5 +396,13 @@ class LaunchableGraphsRoute:
                 connection, scope, START_PREPARATION.snapshot
             )
             return await reservation.run(
-                partial(describe, self.services.selection, ns, row, scope, snapshot)
+                partial(
+                    describe,
+                    self.services.selection,
+                    ns,
+                    row,
+                    scope,
+                    snapshot,
+                    topology=topology,
+                )
             )

@@ -78,6 +78,7 @@ from kora.models.console import (
     is_loopback_http_origin,
 )
 from kora.models.errors import HTTP_STATUSES, ApiErrorCode, require_api_error_fields
+from kora.models.graph_topology import GraphTopology
 from kora.models.graphs import DeployRequest, DeployResponse
 from kora.models.inbox import (
     BoundInboxPage,
@@ -170,6 +171,7 @@ RESUME_WEEKLY_PATH: str = (
 )
 LAUNCHABLE_GRAPHS_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs"
 LAUNCHABLE_GRAPH_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs/{graph}"
+GRAPH_TOPOLOGY_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs/{graph}/topology"
 GRAPH_RUNS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
 RUN_EVENTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/events"
 CANCEL_PREVIEW_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cancel-preview"
@@ -315,6 +317,12 @@ class GraphListing:
 @dataclass(frozen=True, slots=True)
 class GraphDetails:
     response: LaunchableGraphDetails
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class GraphMap:
+    response: GraphTopology
     document: JsonObject
 
 
@@ -941,6 +949,26 @@ class KoraClient:
             LAUNCHABLE_GRAPH_PATH.format(ns=namespace, graph=graph),
             decode,
             query=() if graph_version is None else (("graph_version", graph_version),),
+            response_limit=GRAPH_RESPONSE_BYTES,
+        )
+
+    async def get_graph_topology(
+        self, namespace: str, graph: str, *, graph_version: str
+    ) -> GraphMap:
+        if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+        def decode(value: JsonObject) -> GraphMap:
+            topology = GraphTopology.model_validate(value)
+            if topology.graph != graph or topology.graph_version_id != graph_version:
+                raise ValueError("The topology identifies a different graph release.")
+            return GraphMap(topology, value)
+
+        return await self._request_json(
+            "GET",
+            GRAPH_TOPOLOGY_PATH.format(ns=namespace, graph=graph),
+            decode,
+            query=(("graph_version", graph_version),),
             response_limit=GRAPH_RESPONSE_BYTES,
         )
 

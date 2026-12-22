@@ -1,3 +1,5 @@
+import Icon from './Icon'
+import { useNavigationLock } from './navigationLock'
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { actionable, requestBound, statuses, type Decision, type Page, type Review, type Selection } from './api/boundInbox'
@@ -55,6 +57,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
   const [disclosures, setDisclosures] = useState<ReadonlyMap<string, boolean>>()
   const posting = useRef(false)
   const [sending, setSending] = useState(false)
+  useNavigationLock(sending)
 
   const load = useCallback(async (selection: Selection, answer?: { review: Review; decision: Decision; comments: string }) => {
     if (current.current) return
@@ -209,7 +212,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
       if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) back()
     }}>
     <div className="bound-toolbar">
-      <button type="button" disabled={sending} onClick={back}>{origin ? 'Back to queue' : 'Back to session'}</button>
+      <button type="button" disabled={sending} onClick={back}><Icon name="back" />{origin ? 'Back to queue' : 'Back to session'}</button>
       <button type="button" aria-disabled={!view} onClick={() => { if (view) void load(selected.current) }}>Refresh</button>
     </div>
     {notice && <div className="bound-notice" role="status" tabIndex={-1}>
@@ -261,7 +264,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
                 value={draft?.comments ?? ''} onChange={event => { save({ review: view, comments: event.target.value }) }} />
             </label>
             <div className="graph-pages">
-              <button type="button" className="bound-approve" data-focus="approve" onClick={() => { answer('approve') }}>Approve commit</button>
+              <button type="button" className="bound-approve primary" data-focus="approve" onClick={() => { answer('approve') }}><Icon name="check" />Approve commit</button>
               <button type="button" data-focus="reject" onClick={() => { answer('reject') }}>Reject</button>
             </div>
           </div>)}

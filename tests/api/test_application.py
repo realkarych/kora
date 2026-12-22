@@ -432,6 +432,7 @@ async def test_route_authorization_table_covers_every_operation(
         ("/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/resume", {"POST"}),
         ("/api/v1/namespaces/{ns}/launchable-graphs", {"GET"}),
         ("/api/v1/namespaces/{ns}/launchable-graphs/{graph}", {"GET"}),
+        ("/api/v1/namespaces/{ns}/launchable-graphs/{graph}/topology", {"GET"}),
     ]
     assert [
         route.path for route in probes.application.routes if isinstance(route, APIRoute)
@@ -478,5 +479,6 @@ async def test_parity_client_side_operations(
         "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/resume",
         "/api/v1/namespaces/{ns}/launchable-graphs",
         "/api/v1/namespaces/{ns}/launchable-graphs/{graph}",
+        "/api/v1/namespaces/{ns}/launchable-graphs/{graph}/topology",
     }
     assert "servers" not in schema

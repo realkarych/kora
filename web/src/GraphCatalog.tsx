@@ -1,4 +1,6 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import Icon from './Icon'
+import { useNavigationLock } from './navigationLock'
+import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
 import { flushSync } from 'react-dom'
 import { csrfToken } from './api/currentSession'
 import type { LaunchableGraph } from './api/generated/run-events'
@@ -7,12 +9,14 @@ import { localMessages } from './historyFailure'
 import { rememberRecheck, restoreFocus } from './runNavigation'
 import GraphParameters, { type Draft } from './GraphParameters'
 
+export type LeaveGraph = (button: HTMLButtonElement, proceed: () => void) => void
 type Props = {
+  ref: Ref<LeaveGraph>
   initialGraph?: string; namespace: string; marker: string; expire: () => void; close: () => void; visit: (run: string) => boolean
   runs: (graph: string) => void
 }
 type Failure = Extract<GraphView, { kind: 'api-error' | 'client-error' | 'access-error' }>
-type Exit = 'graphs' | 'reload' | 'session'
+type Exit = 'graphs' | 'reload' | 'session' | { proceed: () => void }
 type Outcome = { kind: 'pending' } | { kind: 'unknown'; retry: Submission; failure: Failure }
   | { kind: 'skipped' } | { kind: 'unconfirmed' } | Extract<Failure, { kind: 'api-error' }>
 
@@ -41,7 +45,7 @@ function FailureMessage({ failure, starting }: { failure: Failure; starting: boo
   </div>
 }
 
-export default function GraphCatalog({ initialGraph, namespace, marker, expire, close, visit, runs }: Props) {
+export default function GraphCatalog({ ref, initialGraph, namespace, marker, expire, close, visit, runs }: Props) {
   const [filter, setFilter] = useState('')
   const panel = useRef<HTMLElement>(null)
   const recheck = useRef<(() => void) | null>(null)
@@ -58,6 +62,7 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
   const failure = view?.kind === 'refused' ? view.failure
     : outcome?.kind === 'unknown' ? outcome.failure : outcome?.kind === 'api-error' ? outcome : null
   const pending = outcome?.kind === 'pending'
+  useNavigationLock(pending)
   const locked = pending || outcome?.kind === 'unknown' || outcome?.kind === 'unconfirmed'
   const question = outcome?.kind === 'unknown' ? 'The run may have started. Discard the draft and lose the option to retry this request?'
     : Array.from(draft.values()).some(text => text.length > 0) ? 'Discard unsaved parameter values?' : null
@@ -153,9 +158,12 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
       setLeaving(destination)
       return
     }
-    if (destination === 'session') close()
+    if (typeof destination === 'object') destination.proceed()
+    else if (destination === 'session') close()
     else browse(destination === 'reload' ? null : position)
   }
+
+  useImperativeHandle(ref, () => (button, proceed) => { leave({ proceed }, button) })
 
   function keepEditing() {
     setLeaving(null)
@@ -203,12 +211,12 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
   const query = filter.trim().toLowerCase()
   const matches = view?.kind === 'page' ? view.page.items.filter(item => item.graph.toLowerCase().includes(query)) : []
 
-  return <section ref={panel} className="graph-catalog" aria-labelledby="graph-title" data-personal="">
+  return <section ref={panel} className="graph-catalog" data-release={!!selected} aria-labelledby="graph-title" data-personal="">
     <div className="graph-toolbar">
       <h2 id="graph-title" tabIndex={-1} ref={title}>{view?.kind === 'release' ? view.details.graph : 'Published graphs'}</h2>
       {view?.kind === 'release' && <span>Version {view.details.number}</span>}
       <div className="graph-pages">
-        {selected && <button type="button" disabled={pending} onClick={event => { leave('graphs', event.currentTarget) }}>Back to graphs</button>}
+        {selected && <button type="button" disabled={pending} onClick={event => { leave('graphs', event.currentTarget) }}><Icon name="back" />Back to graphs</button>}
         <button type="button" disabled={pending} onClick={event => { leave('session', event.currentTarget) }}>Your session</button>
       </div>
     </div>
@@ -226,7 +234,7 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
     {view?.kind === 'page' && <>
       {view.page.items.length > 0 ? <div className="graph-filter">
         <label>Filter graphs on this page
-          <input type="search" autoComplete="off" spellCheck={false} maxLength={64} data-focus="filter" value={filter}
+          <input type="search" placeholder="Graph name" autoComplete="off" spellCheck={false} maxLength={64} data-focus="filter" value={filter}
             onChange={event => { setFilter(event.currentTarget.value) }} />
         </label>
         <p role="status">{query ? matches.length ? `${String(matches.length)} of ${String(view.page.items.length)} on this page`
@@ -236,11 +244,11 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
           : <>No published graphs yet. Publish one with <code>kora deploy</code>, then refresh the list.</>}</p>}
       <ul>{matches.map(item => <li key={item.graph}>
         <button type="button" data-focus={item.graph_version_id} onClick={() => { browse(position, item) }}>
-          <code id={item.graph_version_id}>{item.graph}</code><span>Version {item.number}</span>
+          <Icon name="graph" size={20} /><code id={item.graph_version_id}>{item.graph}</code><span>Version {item.number}</span>
         </button>
         <button type="button" aria-describedby={item.graph_version_id} data-focus={'runs-' + item.graph_version_id}
           onClick={() => { if (current()) runs(item.graph) }}>
-          View runs
+          <Icon name="runs" />View runs
         </button>
       </li>)}</ul>
       <div className="graph-pages">
@@ -279,8 +287,17 @@ export default function GraphCatalog({ initialGraph, namespace, marker, expire, 
             <button type="button" data-focus="retry" onClick={() => { void start(outcome.retry) }}>Retry same request</button>
           </>}
         </div>
-        <details data-disclosure="schema"><summary data-focus="schema">{view.full ? 'Full release with input schema' : 'Published input schema'}</summary>
-          <pre role="region" tabIndex={0} aria-label="Published input schema">{view.schema}</pre></details>
+        <aside className="release-summary">
+          <h3>Release</h3>
+          <dl>
+            <dt>Namespace</dt><dd>{namespace}</dd>
+            <dt>Graph</dt><dd>{view.details.graph}</dd>
+            <dt>Version</dt><dd>v{view.details.number}</dd>
+          </dl>
+          {view.access === 'request' && <p><Icon name="info" />Starting a run pins it to the version shown here.</p>}
+          <details data-disclosure="schema"><summary data-focus="schema">{view.full ? 'Full release with input schema' : 'Published input schema'}</summary>
+            <pre role="region" tabIndex={0} aria-label="Published input schema">{view.schema}</pre></details>
+        </aside>
       </div>
     </>}
   </section>

@@ -11,6 +11,7 @@ export default defineConfig({
         'GET /api/v1/auth/current-session',
         'GET /api/v1/namespaces/{ns}/launchable-graphs',
         'GET /api/v1/namespaces/{ns}/launchable-graphs/{graph}',
+        'GET /api/v1/namespaces/{ns}/launchable-graphs/{graph}/topology',
       ] },
     },
   },

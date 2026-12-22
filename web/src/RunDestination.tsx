@@ -1,3 +1,4 @@
+import Icon from './Icon'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { restoreFocus } from './runNavigation'
 import { validRunEventsScope } from './api/runEvents'
@@ -19,7 +20,7 @@ export default function RunDestination({ namespace, run, busy, visit }: Props) {
       if (busy) return
       offset.current = window.scrollY
       setEditing(true)
-    }}>Open run by ID</button>
+    }}><Icon name="search" />Open run by ID</button>
 
   return <RunIdForm namespace={namespace} run={run} busy={busy} submitRun={id => visit(id, offset.current)}
     cancel={() => {
@@ -81,7 +82,7 @@ export function RunIdForm({ namespace, run, busy, submitRun, cancel }: FormProps
         submit()
       }} />
     <div>
-      <button type="submit" aria-disabled={busy}>Open run</button>
+      <button type="submit" className="primary" aria-disabled={busy}>Open run</button>
       <button type="button" onClick={cancel}>Cancel</button>
     </div>
     <p id="destination-error" role="alert">{error}</p>

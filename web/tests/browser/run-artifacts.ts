@@ -259,7 +259,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await page.getByText('messages v2').waitFor()
 
   assert.equal(page.url(), peerUrl)
-  assert.equal(await page.locator('.run-header .run-id').textContent(), peer.run_id)
+  assert.equal(await page.locator('.run-identity .run-id').textContent(), peer.run_id)
   assert.equal(await dialog.count(), 0)
 
   await page.goBack()
@@ -496,7 +496,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await error.waitFor()
 
   assert.match(await error.innerText(), /run changed.*req_stale/u)
-  assert.equal(await error.evaluate(element => getComputedStyle(element).color), 'rgb(255, 156, 156)')
+  assert.equal(await error.evaluate(element => getComputedStyle(element).color), 'rgb(255, 145, 152)')
   assert.match(await error.innerText(), /attempt entered a different state.*review the refreshed counts and IDs/u)
   assert.equal(await button(page, 'Confirm run cancellation').count(), 0)
   staleCursor = false

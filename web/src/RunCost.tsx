@@ -1,3 +1,4 @@
+import Icon from './Icon'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { csrfToken } from './api/currentSession'
 import { readRunCost, type Cost, type CostRead, type CostTree, type Counts, type Price } from './api/runCost'
@@ -157,11 +158,12 @@ export default function RunCost({ namespace, run, target, marker, expire, denied
     if (read.kind === 'ready') syncHistory?.()
   }
 
-  return <section className="run-cost" aria-label={target ? 'Attempt cost' : 'Run cost'}>
+  return <section className="run-cost" data-expanded={!!view} aria-label={target ? 'Attempt cost' : 'Run cost'}>
     <div className="cost-heading">
       {!target && <h2>Run cost</h2>}
-      <button type="button" ref={opener} data-inspect={target ? undefined : 'Cost'} aria-disabled={syncing || view === 'loading'} onClick={() => { void load() }}>
-        {view ? 'Refresh cost' : target ? 'Show attempt cost' : 'Show cost by attempt'}</button>
+      <button type="button" ref={opener} data-inspect={target ? undefined : 'Cost'}
+        aria-label={!view && !target ? 'Show cost by attempt' : undefined} aria-disabled={syncing || view === 'loading'} onClick={() => { void load() }}>
+        {view ? 'Refresh cost' : target ? 'Show attempt cost' : <><Icon name="cost" />Cost</>}</button>
       {view && <button type="button" onClick={() => {
         pending.current?.abort()
         pending.current = null

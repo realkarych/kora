@@ -1,3 +1,4 @@
+import Icon from './Icon'
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import type { SessionResult } from './api/currentSession'
 import { localMessages } from './historyFailure'
@@ -153,19 +154,19 @@ export default function SessionPanel({ access, dialog, team, close, openRun, sig
                 <td><span data-personal="">{item.transcripts ? 'Yes' : 'No'}</span></td>
                 {!dialog && <td><div className="run-choices">
                   <button type="button" className="browse-graphs" aria-describedby={`grant-${String(index)}`}
-                    onClick={() => { browse(item.name, 'Graphs') }}>Graphs</button>
+                    onClick={() => { browse(item.name, 'Graphs') }}><Icon name="graphs" />Graphs</button>
                   <button type="button" className="browse-graphs" aria-describedby={`grant-${String(index)}`}
-                    onClick={() => { browse(item.name, 'Runs') }}>Runs</button>
+                    onClick={() => { browse(item.name, 'Runs') }}><Icon name="runs" />Runs</button>
                   {item.transcripts && item.name === access.inbox && <button type="button" className="browse-graphs"
-                    aria-describedby={`grant-${String(index)}`} onClick={() => { browse(item.name, 'Inbox') }}>Inbox</button>}
+                    aria-describedby={`grant-${String(index)}`} onClick={() => { browse(item.name, 'Inbox') }}><Icon name="inbox" />Inbox</button>}
                   {commits && item.transcripts && <button type="button" className="browse-graphs"
-                    aria-describedby={`grant-${String(index)}`} onClick={() => { browse(item.name, 'Commit reviews') }}>Commit reviews</button>}
+                    aria-describedby={`grant-${String(index)}`} onClick={() => { browse(item.name, 'Commit reviews') }}><Icon name="commit" />Commit reviews</button>}
                   <button type="button" className="run-choice" aria-expanded={choice?.name === item.name}
                     aria-describedby={`grant-${String(index)}`} onClick={event => {
                       setChoice(choice?.name === item.name ? null : {
                         page: access.page, name: item.name, button: event.currentTarget,
                       })
-                    }}>Open run by ID</button>
+                    }}><Icon name="search" />Open run by ID</button>
                 </div></td>}
               </tr>
               {choice?.name === item.name && <tr className="chosen-run"><td colSpan={3}>

@@ -12,6 +12,7 @@ import { failureChecks, runnerCancellation } from './negative.ts'
 import { smoke } from './smoke.ts'
 import { runnerChecks } from './runner-checks.ts'
 import { runResultChecks } from './run-result.ts'
+import { runTopologyChecks } from './run-topology.ts'
 import { liveRunChecks } from './live-run.ts'
 import { runStepChecks } from './run-steps.ts'
 import { authModeChecks } from './auth-mode.ts'
@@ -82,6 +83,8 @@ try {
   await runResultChecks(output)
   report.runResult = 'passed'
   await liveRunChecks()
+  await runTopologyChecks(output)
+  report.runTopology = 'passed'
   await runStepChecks(output)
   report.runSteps = 'passed'
   await authModeChecks()

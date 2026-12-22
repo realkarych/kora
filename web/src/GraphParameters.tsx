@@ -1,3 +1,4 @@
+import Icon from './Icon'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { LaunchableGraphDetails } from './api/generated/run-events'
 import { isRecord, validJsonUnicode } from './api/runEvents'
@@ -153,6 +154,6 @@ export default function GraphParameters({ details, draft, change, submit, locked
     </div>}
     {error?.name === null && !extra && <p id="input-error" tabIndex={-1} role="alert">{error.message}</p>}
     {!error && rejected === undefined && failure?.alert}
-    {canStart && <button type="submit" data-focus="start" aria-disabled={locked} hidden={locked && !pending}>Start run</button>}
+    {canStart && <button type="submit" className="primary" data-focus="start" aria-disabled={locked} hidden={locked && !pending}><Icon name="play" />Start run</button>}
   </form>
 }

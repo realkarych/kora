@@ -1,4 +1,4 @@
-import { outstanding, terminal } from './runStates'
+import { attemptUpdate, outstanding, reviewRequested, terminal } from './runStates'
 import { restoreFocus } from './runNavigation'
 import Usage from './Usage'
 import { useLayoutEffect, useRef, useState } from 'react'
@@ -18,6 +18,7 @@ type Topic = { topic: string; customers: number; message_ids: string[] }
 type Saved = Extract<ResultRead, { kind: 'ready' }>
 export type ResultAccess = 'checking' | 'unavailable' | 'denied' | 'requestable' | 'reviewer'
 type StepProps = {
+  mapped: boolean
   events: RunEvent[]
   inspecting: boolean
   inspectStep: (event: RunEvent, stepId: string) => void
@@ -82,28 +83,7 @@ function Report({ topics }: { topics: Topic[] }) {
   </table>
 }
 
-function reviewRequested(events: RunEvent[], wait: RunEvent) {
-  const node = wait.node_instance_id
-  if (!node || wait.kind !== 'node.waiting' || wait.attempt_id !== null) return false
-  if (terminal(events)) return false
-  const request = events.find(event => event.node_instance_id === node && event.kind.startsWith('approval.'))
-  return request?.kind === 'approval.requested' && request.attempt_id === null && request.id > wait.id
-    && events.find(event => event.node_instance_id === node && event.kind.startsWith('node.')) === wait
-}
-
-function attemptUpdate(events: RunEvent[], queued: RunEvent) {
-  if (queued.kind !== 'node.queued' || queued.attempt_id === null) return
-  const latest = events.find(event => event.node_instance_id === queued.node_instance_id
-    && event.attempt_id === queued.attempt_id)
-  if (!latest?.kind.startsWith('attempt.')) return
-  if (latest.kind === 'attempt.claimed') return { event: latest, state: 'running', note: 'Attempt claimed' }
-  if (latest.kind === 'attempt.retired' || latest.kind === 'attempt.dispatcher_closed') {
-    return { event: latest, state: 'finishing', note: 'Attempt closing' }
-  }
-  return { event: latest, observation: latest.kind }
-}
-
-function Steps({ events, result, inspectStep, inspecting }: StepProps & { result?: RunResult }) {
+function Steps({ mapped, events, result, inspectStep, inspecting }: StepProps & { result?: RunResult }) {
   const list = useRef<HTMLUListElement>(null)
   useLayoutEffect(() => {
     const current = list.current
@@ -122,43 +102,44 @@ function Steps({ events, result, inspectStep, inspecting }: StepProps & { result
     if (node && !nodes.has(node) && event.kind.startsWith('node.')) nodes.set(node, event)
   }
   if (!nodes.size && !result) return null
+  const records = nodes.size > 0 && <>
+    <h2>Step events on this page</h2>
+    <p>Latest visible updates, ordered by node event</p>
+    <ul ref={list}>{Array.from(nodes, ([node, event]) => {
+      const update = attemptUpdate(events, event)
+      const evidence = update?.event ?? event
+      const state = update?.state ?? event.kind.slice('node.'.length)
+      const final = result && event.attempt_id === result.attempt_id
+      const path = event.node_path ?? evidence.node_path ?? (final ? result.node_path : null)
+      const targets = events.find(item => item.kind === 'branch.selected' && item.node_instance_id === node)?.selected_targets
+      const stepId = 'step-' + node
+      return <li key={node}>
+        <div className="step-context" id={stepId + '-context'}>
+          <div className="step-status">
+            <RunState state={state} observation={update?.observation} review={reviewRequested(events, event)}>
+              <EventKind event={evidence} />
+            </RunState>
+            {update?.note && <span className="step-claim">{update.note}</span>}
+          </div>
+          <EventDetails event={{ ...evidence, node_path: path }} />
+          <Elapsed events={events} end={evidence} />
+          {targets && <span className="event-targets">{targets.length === 1 ? 'Branch target' : 'Branch targets'}{' '}
+            <code>{targets.join(', ') || 'None'}</code></span>}
+        </div>
+        <button type="button" className="inspect-step" id={stepId} aria-haspopup="dialog"
+          aria-describedby={stepId + '-context ' + stepId + '-time'}
+          aria-label={`Inspect step ${node}`} disabled={inspecting} onClick={() => { inspectStep(event, stepId) }}>
+          Inspect step <span aria-hidden="true">→</span>
+        </button>
+        <div className="step-record">
+          <span id={stepId + '-time'}><HistoryTime timestamp={evidence.at} /></span>
+          <code>{node}</code>
+        </div>
+      </li>
+    })}</ul>
+  </>
   return <div className="run-steps">
-    {nodes.size > 0 && <>
-      <h2>Step events on this page</h2>
-      <p>Latest visible updates, ordered by node event</p>
-      <ul ref={list}>{Array.from(nodes, ([node, event]) => {
-        const update = attemptUpdate(events, event)
-        const evidence = update?.event ?? event
-        const state = update?.state ?? event.kind.slice('node.'.length)
-        const final = result && event.attempt_id === result.attempt_id
-        const path = event.node_path ?? evidence.node_path ?? (final ? result.node_path : null)
-        const targets = events.find(item => item.kind === 'branch.selected' && item.node_instance_id === node)?.selected_targets
-        const stepId = 'step-' + node
-        return <li key={node}>
-          <div className="step-context" id={stepId + '-context'}>
-            <div className="step-status">
-              <RunState state={state} observation={update?.observation} review={reviewRequested(events, event)}>
-                <EventKind event={evidence} />
-              </RunState>
-              {update?.note && <span className="step-claim">{update.note}</span>}
-            </div>
-            <EventDetails event={{ ...evidence, node_path: path }} />
-            <Elapsed events={events} end={evidence} />
-            {targets && <span className="event-targets">{targets.length === 1 ? 'Branch target' : 'Branch targets'}{' '}
-              <code>{targets.join(', ') || 'None'}</code></span>}
-          </div>
-          <button type="button" className="inspect-step" id={stepId} aria-haspopup="dialog"
-            aria-describedby={stepId + '-context ' + stepId + '-time'}
-            aria-label={`Inspect step ${node}`} disabled={inspecting} onClick={() => { inspectStep(event, stepId) }}>
-            Inspect step <span aria-hidden="true">→</span>
-          </button>
-          <div className="step-record">
-            <span id={stepId + '-time'}><HistoryTime timestamp={evidence.at} /></span>
-            <code>{node}</code>
-          </div>
-        </li>
-      })}</ul>
-    </>}
+    {mapped && records ? <details className="recorded-steps"><summary>Recorded step instances</summary>{records}</details> : records}
     {result && <details>
       <summary>Run identifiers</summary>
       <dl>
@@ -214,7 +195,7 @@ function runEvent(events: RunEvent[]) {
   return events.find(item => item.node_instance_id === null && item.attempt_id === null && item.kind.startsWith('run.'))
 }
 
-function Summary({ events, inspectStep, inspecting, saved, usage, children }: StepProps & Pick<Props, 'usage'> & {
+function Summary({ mapped, events, inspectStep, inspecting, saved, usage, children }: StepProps & Pick<Props, 'usage'> & {
   saved?: Saved
   children?: React.ReactNode
 }) {
@@ -232,7 +213,7 @@ function Summary({ events, inspectStep, inspecting, saved, usage, children }: St
       </div>
       {saved && <Output saved={saved} usage={usage} />}
     </div>
-    <Steps events={events} result={saved?.result} inspectStep={inspectStep} inspecting={inspecting} />
+    <Steps mapped={mapped} events={events} result={saved?.result} inspectStep={inspectStep} inspecting={inspecting} />
   </section>
 }
 
@@ -242,7 +223,7 @@ function terminalConflict(read: ResultRead | null) {
   return reason === 'run_failed' || reason === 'run_cancelled'
 }
 
-function Result({ namespace, run, graphVersion, marker, expire, revokeReview, events, inspecting, inspectStep, syncResult,
+function Result({ mapped, namespace, run, graphVersion, marker, expire, revokeReview, events, inspecting, inspectStep, syncResult,
   usage, revision: page, busy }: Props) {
   const [previousPage, setPreviousPage] = useState(page)
   const [revision, check] = useState(0)
@@ -296,7 +277,7 @@ function Result({ namespace, run, graphVersion, marker, expire, revokeReview, ev
   }, [namespace, run, graphVersion, marker, expire, revokeReview, page, revision, syncResult, autoRead])
 
   const loading = (revision > 0 || automatic) && !read
-  return <Summary usage={usage} events={events} inspectStep={inspectStep} inspecting={inspecting}
+  return <Summary mapped={mapped} usage={usage} events={events} inspectStep={inspectStep} inspecting={inspecting}
     saved={read?.kind === 'ready' ? read : undefined}>
     <div aria-live="polite">
       {loading && 'Loading saved result…'}

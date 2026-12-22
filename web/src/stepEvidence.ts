@@ -1,0 +1,82 @@
+import type { RunEvent, TopologyNode } from './api/generated/run-events'
+import type { GraphDefinition } from './api/graphTopology'
+import { attemptUpdate, reviewRequested } from './runStates'
+
+export type Evidence = {
+  events: RunEvent[]
+  update?: RunEvent
+  branch?: RunEvent
+  state?: string
+  observation?: RunEvent
+  review: boolean
+  duration?: string
+}
+
+export const kinds = {
+  agent: ['Agent', 'agent'], command: ['Command', 'command'], human_input: ['Human input', 'human'],
+  branch: ['Branch', 'branch'], subgraph: ['Subgraph', 'graphs'], fan_out: ['Fan out', 'graph'],
+  timer: ['Timer', 'clock'], wait_event: ['Wait for event', 'inbox'],
+} as const satisfies Record<TopologyNode['kind'], readonly [string, string]>
+
+function duration(events: RunEvent[], end: RunEvent | undefined) {
+  if (!end || !['node.succeeded', 'node.failed', 'node.cancelled'].includes(end.kind)) return
+  const start = events.find(event => event.attempt_id === end.attempt_id &&
+    (event.kind === 'node.running' || (event.attempt_id !== null && event.kind === 'attempt.claimed')))
+  return start && elapsed(start, end)
+}
+
+export function elapsed(start: RunEvent, end: RunEvent) {
+  if (start.id >= end.id || start.at > end.at) return
+  const ms = Date.parse(end.at) - Date.parse(start.at)
+  if (!Number.isFinite(ms) || ms < 0) return
+  if (ms < 1000) return ms ? String(ms) + ' ms' : '<1 ms'
+  const seconds = Math.round(ms / 100) / 10
+  if (seconds < 60) return seconds.toFixed(1) + ' s'
+  const minutes = Math.round(ms / 6000) / 10
+  if (minutes < 60) return minutes.toFixed(1) + ' min'
+  return (ms / 3600000).toFixed(1) + ' h'
+}
+
+export function stepEvidence(events: RunEvent[], finished: boolean) {
+  const instances = new Map<string, RunEvent[]>()
+  for (const event of events) {
+    const node = event.node_instance_id
+    if (!node) continue
+    const history = instances.get(node) ?? []
+    history.push(event)
+    instances.set(node, history)
+  }
+  const result = new Map<string, Evidence | null>()
+  for (const history of instances.values()) {
+    const paths = new Set(history.flatMap(item => item.node_path ? [item.node_path] : []))
+    const [path] = paths
+    if (!path || paths.size !== 1) continue
+    if (result.has(path)) {
+      result.set(path, null)
+      continue
+    }
+    const update = history.find(event => event.kind.startsWith('node.'))
+    const attempt = update && attemptUpdate(history, update)
+    const branch = history.find(event => event.kind === 'branch.selected')
+    result.set(path, {
+      events: history, update, branch, duration: duration(history, update),
+      state: attempt?.state ?? update?.kind.slice(5), observation: attempt?.observation ? attempt.event : undefined,
+      review: !!update && !finished && reviewRequested(events, update),
+    })
+  }
+  return result
+}
+
+export function bodyChoices(definition: GraphDefinition, evidence: Map<string, Evidence | null>) {
+  const choices = new Map([['', { body: definition.root, prefix: '', label: 'Root graph' }]])
+  for (const [name, body] of definition.subgraphs) choices.set(name, { body, prefix: '', label: name + ' · definition' })
+  for (const path of evidence.keys()) {
+    const [call] = path.split('.')
+    if (!call?.includes('@') || choices.has(call)) continue
+    const owner = definition.root.nodes.find(node => node.id === call.split('@')[0])
+    if (!owner?.body) continue
+    const body = definition.subgraphs.get(owner.body)
+    if (body) choices.set(call, { body, prefix: call + '.', label: owner.body + ' · ' + call })
+  }
+  return choices
+}

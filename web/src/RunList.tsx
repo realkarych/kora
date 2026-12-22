@@ -1,3 +1,4 @@
+import Icon from './Icon'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { csrfToken } from './api/currentSession'
@@ -22,14 +23,13 @@ function Row({ personal, row, open, selected, history }: {
   const target = row.target_key
   return <li data-selected={selected}>
     <div className="run-created"><RunState state={row.status} /><span>Created</span><HistoryTime timestamp={row.created_at} /></div>
-    <div>
+    <div className="run-release">
       <button type="button" data-run={row.run_id} aria-current={selected || undefined} onClick={open}>
-        <strong>{row.graph}</strong><code>{row.run_id}</code>
+        <strong>{row.graph}</strong><Icon name="right" size={14} />
+        <span aria-hidden="true">Version …{row.graph_version_id.slice(-6)}</span>
+        <code>{row.run_id}</code>
       </button>
-      <div className="run-release">
-        <span>Version …{row.graph_version_id.slice(-6)}</span>
-        <code aria-label="Graph version">{row.graph_version_id}</code>
-      </div>
+      <span className="visually-hidden">Graph version </span><code>{row.graph_version_id}</code>
     </div>
     {!personal && <div className="run-target"><span>Target</span>{target
       ? <button type="button" data-focus={'target-' + row.run_id} aria-label={'Target history for ' + target} onClick={() => { history(target) }}><code>{target}</code></button>
@@ -49,6 +49,7 @@ export default function RunList({ namespace, marker, expire, close, position, vi
   const [selected, select] = useState(position?.selected)
   const [error, warn] = useState<{ field?: keyof RunFilters; message: string }>()
   const [expanded, expand] = useState(false)
+  const [collapsed, collapse] = useState(false)
   const [view, show] = useState<Awaited<ReturnType<typeof readRuns>> | null>(null)
   const section = useRef<HTMLElement>(null)
   const recheck = useRef<(() => void) | null>(null)
@@ -161,39 +162,43 @@ export default function RunList({ namespace, marker, expire, close, position, vi
   return <section ref={section} className="run-list" data-local={personal} data-personal="" aria-label="Namespace runs"
     onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) close() }}>
     <div className="runs-toolbar">
-      <button type="button" onClick={close} aria-label="Back to session">Back<span> to session</span></button>
+      <button type="button" onClick={close} aria-label="Back to session"><Icon name="back" />Back<span> to session</span></button>
+      <button type="button" className="desktop-filters" aria-expanded={!collapsed} aria-controls="run-filters"
+        onClick={() => { collapse(!collapsed) }}><Icon name="filter" />{collapsed ? 'Show filters' : 'Hide filters'}</button>
       <button type="button" className="filters-toggle" aria-expanded={expanded} aria-controls="run-filters"
         onClick={() => { expand(!expanded) }}>Filters{filtered && ` (${String(applied.length)})`}</button>
       <button type="button" className="refresh-runs" aria-label="Refresh runs" onClick={() => {
         if (!error?.field) warn(undefined)
         show(null)
         change({ filters, cursor })
-      }}>Refresh<span> runs</span></button>
+      }}><Icon name="refresh" />Refresh<span> runs</span></button>
       <RunDestination namespace={namespace} busy={false} visit={(selected, offset) => {
         if (marker !== csrfToken()) { expire(); return false }
         return visit({ namespace, filters, cursor, selected, offset })
       }} />
+      {view?.kind === 'page' && view.items.length > 0 &&
+        <button type="button" className="primary graphs-link" onClick={graphs}><Icon name="graphs" />Published graphs</button>}
     </div>
-    <form className="run-filters" id="run-filters" data-expanded={expanded} aria-label="Filter runs" autoComplete="off"
+    <form className="run-filters" id="run-filters" data-collapsed={collapsed} data-expanded={expanded} aria-label="Filter runs" autoComplete="off"
       onSubmit={event => { event.preventDefault(); apply(draft) }}>
-      {field('graph', 'Graph', { maxLength: 64, spellCheck: false })}
-      {!personal && field('target', 'Target', { maxLength: 256, spellCheck: false })}
+      {field('graph', 'Graph', { maxLength: 64, spellCheck: false, placeholder: 'Exact name' })}
+      {!personal && field('target', 'Target', { maxLength: 256, spellCheck: false, placeholder: 'Exact key' })}
       {field('status', 'Status')}
       {field('since', 'From (UTC)', { type: 'datetime-local', step: 1 })}
       {field('until', 'Before (UTC)', { type: 'datetime-local', step: 1 })}
-      <div><button type="submit">Apply filters</button>
+      <div><button type="submit" className="primary">Apply filters</button>
         <button type="button" onClick={() => { apply(empty) }}>Clear</button></div>
     </form>
-    {(edited || (filtered && !expanded)) && <div className="active-filters" data-edited={edited}>
+    {(edited || filtered) && <div className="active-filters" data-edited={edited}>
       <p role={edited ? 'status' : undefined}>{edited && <><strong>Filter changes not applied.</strong> Showing </>}
         {filtered ? applied.join(' · ') : 'all runs.'}</p>
-      {filtered && !expanded && <button type="button" onClick={() => { apply(empty) }}>Clear filters</button>}
+      {filtered && <button type="button" onClick={() => { apply(empty) }}>Clear filters</button>}
     </div>}
     {error && !error.field && <p role="alert">{error.message}</p>}
     <div className="runs-caption">
       <h2 ref={heading} tabIndex={-1}>{targetOnly ? <>Target history across versions · <code>{filters.target}</code></>
         : filtered ? 'Filtered runs' : 'All runs'}</h2>
-      {view?.kind === 'page' && <span>Observed <HistoryTime timestamp={view.observed_at} /> · Choose Refresh for updates</span>}
+      {view?.kind === 'page' && <span>{view.items.length} on this page · Observed <HistoryTime timestamp={view.observed_at} /> · Choose Refresh for updates</span>}
     </div>
     {!view ? <p role="status">Checking runs…</p> : view.kind === 'problem' ? <div role="alert">
       <p>{view.status === 403 ? 'You don’t have access to runs in this namespace. Check your session.'

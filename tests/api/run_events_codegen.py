@@ -53,9 +53,13 @@ def project_run_events_schema(installed_schema: bytes, graph_schema: bytes) -> b
     details = schema_object(
         schema_object(graph_paths[RouteName.LAUNCHABLE_GRAPH])["get"]
     )
+    topology = schema_object(
+        schema_object(graph_paths[RouteName.GRAPH_TOPOLOGY])["get"]
+    )
+    assert topology["operationId"] == "get_graph_topology"
     assert launchable["operationId"] == "list_launchable_graphs"
     assert details["operationId"] == "get_launchable_graph"
-    for selected in (operation, inputs_get, session_get, launchable, details):
+    for selected in (operation, inputs_get, session_get, launchable, details, topology):
         responses = schema_object(selected["responses"])
         validation_response = schema_object(responses["422"])
         if validation_response.get("description") == "Unprocessable Content":
@@ -78,6 +82,7 @@ def project_run_events_schema(installed_schema: bytes, graph_schema: bytes) -> b
         session_path: {"get": session_get},
         RouteName.LAUNCHABLE_GRAPHS.value: {"get": launchable},
         RouteName.LAUNCHABLE_GRAPH.value: {"get": details},
+        RouteName.GRAPH_TOPOLOGY.value: {"get": topology},
     }
     pending = set(schema_references(selected_paths))
     while pending:

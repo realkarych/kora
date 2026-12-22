@@ -82,13 +82,20 @@ BROWSER_HEADERS = (
 
 
 def auth_mode_document(
-    html: bytes, *, oidc: bool, artifacts: bool = False, bound_inbox: bool = False
+    html: bytes,
+    *,
+    oidc: bool,
+    artifacts: bool = False,
+    bound_inbox: bool = False,
+    topology: bool = False,
 ) -> bytes:
     mode = b"oidc" if oidc else b"local"
     marker = html.lower().find(b"</head>")
     if marker == -1:
         return html
     tag = b'<meta name="kora-auth-mode" content="' + mode + b'" />\n  '
+    if topology:
+        tag += b'<meta name="kora-topology" content="enabled" />\n  '
     if artifacts:
         tag += b'<meta name="kora-artifacts" content="enabled" />\n  '
     if bound_inbox:
@@ -215,6 +222,7 @@ class ConsoleRoutes:
         artifact_lineage: ArtifactLineageRoute | None = None,
         run_list: RunListRoute | None = None,
         bound_inbox: bool = False,
+        topology: bool = False,
     ) -> None:
         readers = (run_artifacts, artifact_detail, artifact_lineage)
         if any(
@@ -227,6 +235,7 @@ class ConsoleRoutes:
             oidc=self.authenticate_browser is not None,
             artifacts=all(reader is not None for reader in readers),
             bound_inbox=bound_inbox,
+            topology=topology,
         )
 
         async def page() -> Response:
@@ -329,6 +338,14 @@ class ConsoleRoutes:
                         response.headers["X-Kora-Start"] = "unavailable"
             return response
 
+        async def topology(ns: str, graph: str, request: Request) -> Response:
+            if not self.prepare_read(request):
+                return console_error(request, ApiErrorCode.FORBIDDEN)
+            response = await graphs.topology(ns, graph, request)
+            if response.status_code == 200 and self.session(request) is None:
+                return console_error(request, ApiErrorCode.UNAUTHENTICATED)
+            return response
+
         async def start(ns: str, graph: str, request: Request) -> Response:
             if not self.same_origin(request) or "authorization" in request.headers:
                 return console_error(request, ApiErrorCode.FORBIDDEN)
@@ -377,6 +394,7 @@ class ConsoleRoutes:
         for name, handler in (
             (RouteName.CONSOLE_GRAPHS, page),
             (RouteName.CONSOLE_GRAPH, details),
+            (RouteName.CONSOLE_TOPOLOGY, topology),
             (RouteName.CONSOLE_START, start),
         ):
             framework.add_api_route(

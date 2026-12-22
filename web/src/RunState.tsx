@@ -1,6 +1,11 @@
+import Icon from './Icon'
 import type { ReactNode } from 'react'
 
 type Shape = 'inactive' | 'cancelled' | 'active' | 'person' | 'success' | 'failure' | 'unknown'
+
+const symbols = {
+  inactive: 'skip', cancelled: 'cancelled', active: 'run', person: 'wait', success: 'ok', failure: 'error', unknown: 'unknown',
+} as const
 
 const states = new Map<string, [Shape, string]>([
   ['created', ['inactive', 'Created']],
@@ -47,15 +52,7 @@ export default function RunState({ state, observation, run, review, attempt, chi
     ? ['person', 'Waiting for review'] as const
     : known ?? ['unknown', 'Unknown state']
   return <strong className="run-state" data-state={known ? observation ?? state : 'unknown'} data-shape={shape}>
-    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2">
-      {shape === 'unknown' && <path d="M8 1.5L14.5 8 8 14.5 1.5 8Z" />}
-      {shape === 'success' && <path d="M2 8l4 4 8-9" />}
-      {shape === 'failure' && <path d="M3 3l10 10M3 13L13 3" />}
-      {shape === 'inactive' && <path d="M2 8h12" />}
-      {shape === 'cancelled' && <><circle cx="8" cy="8" r="6" /><path d="M4 4l8 8" /></>}
-      {shape === 'active' && <circle cx="8" cy="8" r="4" fill="currentColor" />}
-      {shape === 'person' && <circle cx="8" cy="8" r="5" />}
-    </svg>
+    <Icon name={shape === 'active' && state === 'queued' ? 'queue' : symbols[shape]} />
     {!known ? <span>{word} · {children}</span>
       : attempt ? attempt + ' · ' + word.toLowerCase() : run ? 'Run ' + word.toLowerCase() : word}
   </strong>

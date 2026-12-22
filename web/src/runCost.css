@@ -1,5 +1,4 @@
 .run-cost {
-  --muted: light-dark(#525d6a, #b6becc);
   margin-block: 12px 24px;
 }
 .cost-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
