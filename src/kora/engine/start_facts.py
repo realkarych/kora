@@ -220,7 +220,7 @@ def _facts(
     maximum = limits.snapshot.graph.resources.logical.ir_bytes
     document = read_document(checked.canonical_ir, TextBudget(maximum))
     if team is not None and (
-        selection.personal_codex
+        selection.personal
         or selection.harness != team.harness
         or request.allow_unenforced_secrets
         or not team.supports(document)
@@ -236,7 +236,7 @@ def _facts(
     )
     if not findings.valid:
         return InstallationRefusal(findings)
-    if selection.personal_codex or selection.team_codex:
+    if selection.personal or selection.team_agent:
         parameters = request.parameter_bytes()
         if len(parameters) > MAX_CODEX_PARAMETER_BYTES:
             return ParameterIssue(
@@ -244,7 +244,7 @@ def _facts(
                 ParameterRule.BYTE_LIMIT,
                 f"at most {MAX_CODEX_PARAMETER_BYTES} bytes",
             )
-        if selection.personal_codex and any(
+        if selection.personal and any(
             node.kind == "command" for node in document.graph.nodes.values()
         ):
             check = (

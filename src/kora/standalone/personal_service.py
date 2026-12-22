@@ -11,6 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 from ssl import SSLContext
 from tempfile import TemporaryDirectory
+from typing import Literal
 
 from kora.api.action_status import RunActionsRoute
 from kora.api.agent_execution import AgentExecution
@@ -63,9 +64,10 @@ from kora.observability import (
     ProcessDiagnostics,
 )
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
-from kora.plugins.harness.codex.adapter import CodexHarness
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal import PersonalTurnError, verified_copy
+from kora.plugins.harness.pi.personal import verified_pi_copy
+from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
 from kora.protocols.time import Clock
 from kora.runner.filesystem import FilesystemError
@@ -116,7 +118,10 @@ class PersonalService:
         executable: Path,
         clock: Clock,
         diagnostics: ProcessDiagnostics,
+        *,
+        harness: Literal["codex", "pi"] = "codex",
     ) -> None:
+        self.harness: Literal["codex", "pi"] = harness
         self.database = database
         self.clock = clock
         self.diagnostics = diagnostics
@@ -133,8 +138,8 @@ class PersonalService:
         self.profile = profile
         self.capabilities = LocalRuntimeConfiguration(state_root=None).capabilities()
         self.selection = replace(
-            deployment_selection(CodexHarness.name, self.capabilities),
-            personal_codex=True,
+            deployment_selection(harness, self.capabilities),
+            personal=True,
             report_parameter_issue=report_parameter_issue,
             selection_parameter_issue=selection_parameter_issue,
         )
@@ -147,10 +152,15 @@ class PersonalService:
             self.capabilities,
         )
         capacity = self.worker_type.capacity
+        native_turn = (
+            self.worker_type.pi_turn is PersonalWorker.pi_turn
+            if harness == "pi"
+            else self.worker_type.turn is PersonalWorker.turn
+        )
         if (
             type(capacity) is not int
             or not 1 <= capacity <= MAX_SLOTS
-            or (capacity > 1 and self.worker_type.turn is PersonalWorker.turn)
+            or (capacity > 1 and native_turn)
         ):
             raise ServingFailure(ServingRefusal.WORKER_CONFIGURATION)
         self.capacity = capacity
@@ -226,7 +236,9 @@ class PersonalService:
             execution_domain_id="domain-" + domain,
             runtime=selected(kora_version()),
             vcs=selected(kora_version()),
-            harness=selected(CODEX_VERSION),
+            harness=selected(
+                PI_SUITE_VERSION if self.harness == "pi" else CODEX_VERSION
+            ),
         )
 
     async def _work(self) -> None:
@@ -282,7 +294,7 @@ class PersonalService:
         limits = self.profile.limits
         runtimes = {"local": self.capabilities}
         registration = dispatch.registration
-        channel = PersonalChannel()
+        channel = PersonalChannel(harness=self.harness)
         async with AsyncExitStack() as resources:
             claims = PersonalClaims(
                 poll,
@@ -306,7 +318,12 @@ class PersonalService:
                 single_claim=True,
                 agent_transition=claims.transition,
                 worker_usage=WorkerUsageRoute(
-                    database, READ, clock, ids, lock_timeout_ms=1000
+                    database,
+                    READ,
+                    clock,
+                    ids,
+                    lock_timeout_ms=1000,
+                    personal_pi=self.harness == "pi",
                 ),
                 worker_heartbeat=WorkerHeartbeatRoute(
                     database,
@@ -338,7 +355,7 @@ class PersonalService:
             ):
                 worker = self.worker_type(
                     self.executable,
-                    self.root / "codex-registry",
+                    self.root / f"{self.harness}-registry",
                     installation,
                     registration,
                     channel,
@@ -418,12 +435,15 @@ def _refuse_personal(
     diagnostics: ProcessDiagnostics,
     log: ComponentLogger,
     reason: PersonalStartupRefusal,
+    harness: str = "codex",
 ) -> int:
     fields = {"reason": reason.value}
     if reason is PersonalStartupRefusal.EXECUTABLE_SYMLINK:
         hint = "Use realpath and pass the resolved path to the executable."
         fields["hint"] = hint
-        write_stderr(f"kora: KORA_PERSONAL_CODEX points to a symlink. {hint}\n")
+        write_stderr(
+            f"kora: KORA_PERSONAL_{harness.upper()} points to a symlink. {hint}\n"
+        )
     elif reason is PersonalStartupRefusal.CREDENTIAL_OUTPUT_REQUIRED:
         fields["hint"] = "Redirect stdout to a new private file for the initial tokens."
     elif reason is PersonalStartupRefusal.GROUP_LEADER_REQUIRED:
@@ -460,6 +480,12 @@ def executable_refusal(executable: Path) -> PersonalStartupRefusal | None:
     return None
 
 
+def _verify_binary(executable: Path, harness: Literal["codex", "pi"]) -> None:
+    copy = verified_pi_copy if harness == "pi" else verified_copy
+    with TemporaryDirectory(prefix="kora-personal-verification-") as temporary:
+        copy(executable, Path(temporary))
+
+
 def serve_personal(
     executable: Path,
     port: int,
@@ -469,6 +495,7 @@ def serve_personal(
     preparer: DeploymentPreparer,
     *,
     console_settings: PersonalConsole | None,
+    harness: Literal["codex", "pi"] = "codex",
     webhook_secrets: Path | None = None,
     managed_binding: str | None = None,
 ) -> int:
@@ -477,7 +504,9 @@ def serve_personal(
 
     def scheduler(database: Database) -> PersonalService:
         nonlocal service
-        service = PersonalService(database, executable, clock, diagnostics)
+        service = PersonalService(
+            database, executable, clock, diagnostics, harness=harness
+        )
         return service
 
     def application(database: Database) -> ApiExchange:
@@ -492,17 +521,16 @@ def serve_personal(
             )
         refusal = executable_refusal(executable)
         if refusal is not None:
-            return _refuse_personal(diagnostics, log, refusal)
+            return _refuse_personal(diagnostics, log, refusal, harness)
         verify_personal_installation()
         if console_settings is not None:
             console = InstalledConsole.load(console_settings.origin)
-        with TemporaryDirectory(prefix="kora-codex-verification-") as temporary:
-            try:
-                verified_copy(executable, Path(temporary))
-            except OSError as error:
-                return _refuse_personal(
-                    diagnostics, log, classify_executable_error(error)
-                )
+        try:
+            _verify_binary(executable, harness)
+        except OSError as error:
+            return _refuse_personal(
+                diagnostics, log, classify_executable_error(error), harness
+            )
         with own_personal_state(
             Path.cwd(), clock, diagnostics, sys.stdout, managed_binding=managed_binding
         ) as settings:

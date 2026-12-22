@@ -81,6 +81,7 @@ START_TIMEOUT = 20.0
 STOP_TIMEOUT = 20.0
 CONFIGURATION = 78
 CODEX = "KORA_PERSONAL_CODEX"
+PI = "KORA_PERSONAL_PI"
 CREATE = os.O_CREAT | os.O_EXCL | os.O_WRONLY
 
 
@@ -228,7 +229,7 @@ async def _bound_port(log: int, child: ServiceProcess) -> int:
         if child.exited():
             raise PersonalError(
                 "Personal API startup failed. Check the macOS personal installation, "
-                "native Codex version, state directory and port."
+                "native agent version, state directory and port."
             )
         await asyncio.sleep(0.05)
     raise PersonalError("Timed out starting the personal API.")
@@ -287,7 +288,10 @@ async def _start(
         for key in ("HOME", "PATH", "TMPDIR", "LANG")
         if key in environment
     }
-    variables[CODEX] = codex_path(environment, codex)
+    if PI in environment:
+        variables[PI] = environment[PI]
+    else:
+        variables[CODEX] = codex_path(environment, codex)
     variables[MANAGED] = str(directory)
     with ExitStack() as files:
         data = files.enter_context(
@@ -314,7 +318,15 @@ async def _start(
         child = None
         try:
             child = launch(variables, port, output, log)
-            bound = await _bound_port(log, child)
+            try:
+                bound = await _bound_port(log, child)
+            except PersonalError:
+                if PI not in variables:
+                    raise
+                raise PersonalError(
+                    "Pi startup failed. Check the native Pi 1.10.0 binary "
+                    "(KORA_PERSONAL_PI), macOS installation, state and port."
+                ) from None
             identity = security().identify(child.pid)
             if identity is None or port not in (0, bound):
                 raise PersonalError("Cannot verify the personal API listener.")
@@ -322,6 +334,7 @@ async def _start(
                 url=f"http://127.0.0.1:{bound}",
                 pid=child.pid,
                 pgid=child.pid,
+                harness="pi" if PI in variables else "codex",
                 identity=identity,
             )
             await _verify(root, service)
@@ -366,6 +379,10 @@ async def _manage(
                 await _stop(root, service)
             return None, service is not None
         if service is not None:
+            if service.harness != ("pi" if PI in environment else "codex"):
+                raise PersonalError(
+                    "Run kora down first or choose another --state-dir."
+                )
             return service, False
         return await _start(root, directory, environment, port, codex, launch), True
 
@@ -408,10 +425,20 @@ def personal_command(
     *,
     port: int | None = None,
     codex: str | None = None,
+    pi: bool = False,
     launch: Launch = _launch,
 ) -> None:
     try:
         directory = personal_directory(environment)
+        if port is not None and (pi or PI in environment):
+            if codex is not None or CODEX in environment:
+                raise PersonalError("Select only one personal harness, Pi or Codex.")
+            if PI not in environment:
+                home = Path(environment.get("HOME", ""))
+                environment = {
+                    **environment,
+                    PI: str(home / ".local/share/kora/pi/1.10.0/pi"),
+                }
         service, changed = asyncio.run(
             _lifecycle(environment, directory, port, codex, launch)
         )

@@ -27,6 +27,7 @@ class WorkerUsageRoute:
         identifiers: IdentifierGenerator,
         *,
         lock_timeout_ms: int,
+        personal_pi: bool = False,
     ) -> None:
         if type(lock_timeout_ms) is not int or lock_timeout_ms <= 0:
             raise ValueError("the usage lock timeout must be positive")
@@ -35,6 +36,7 @@ class WorkerUsageRoute:
         self.clock = clock
         self.identifiers = identifiers
         self.lock_timeout_ms = lock_timeout_ms
+        self.personal_pi = personal_pi
 
     async def __call__(
         self, att: str, body: UsageReport
@@ -52,6 +54,7 @@ class WorkerUsageRoute:
                 principal,
                 self.clock,
                 self.limits,
+                personal_pi=self.personal_pi,
             )
 
             async def write(connection: AsyncConnection) -> UsageAcceptance:

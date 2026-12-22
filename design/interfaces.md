@@ -8,6 +8,10 @@ The authoring machine owns local paths. Compile a graph there, then submit its s
 
 For personal use, `kora up` starts or reuses a private loopback service. `kora down` stops it and preserves the database and credentials. `kora run graph.py` compiles the graph locally, deploys it, starts that exact version and waits for the saved result. The service checks each `/api/v1` request under the caller's credentials.
 
+`kora up` selects Codex by default. `kora up --pi` selects [Pi with ChatGPT](verification.md#pi-with-a-chatgpt-subscription). `KORA_PERSONAL_PI` selects Pi by absolute executable path for `up` and `api`. Combining Pi and Codex selectors fails. The running service records its selection in private lifecycle metadata. A request for a different harness requires a restart or a separate state directory. Graph deployment, triggers, results, cancellation and cost use the same HTTP, CLI and MCP operations for both harnesses.
+
+For team HTTP deployments, `KORA_TEAM_WORKER_HARNESS` selects `codex` (default) or `pi`. Alone it selects the graph profile for authoring without a worker. Execution still requires a matching runtime, worker, incarnation and execution domain. This setting cannot qualify a supervisor or authorize live provider access. See [installed team execution](trust.md#installed-team-execution).
+
 ## Operating Kora through an agent
 
 For the MVP, an authorized agent can take the [weekly report](../examples/weekly-report/graph.py) from source to a scheduled run through the CLI or MCP. It writes and compiles the graph locally, publishes a version, runs it on last week's messages and checks the report. If the counts are wrong, it inspects the inputs and results, fixes the graph and tests a new version before scheduling it.
@@ -105,7 +109,7 @@ The [two-commit test](../tests/team_authorization/test_git_release.py) uses sepa
 
 ### Stage a team release candidate
 
-Use a local OIDC team stand with synthetic data and no worker binding. [Upgrade the database](data.md) to `graph_protection_0041`. Publish A first, for example [support_topic](../examples/support-topic/graph.py), and enable its graph account. A must be the active default with one team Codex step, a literal prompt, no tools or secrets and a structured result. Protection is optional. Other graphs keep the usual publication and default selection behavior.
+Use a local OIDC team stand with synthetic data and no worker binding. For Pi set `KORA_TEAM_WORKER_HARNESS=pi` and use `harness="pi"` in the graph. [Upgrade the database](data.md) to `graph_protection_0041`. Publish A first, for example [support_topic](../examples/support-topic/graph.py), and enable its graph account. A must be the active default with one team Codex or Pi step matching the installation, a literal prompt, no tools or secrets and a structured result. Protection is optional. Other graphs keep the usual publication and default selection behavior.
 
 Run `kora candidates support_topic --namespace default --json` with Editor or Viewer access. Give the installation owner the returned `namespace_id`, `graph_id`, `default_version` and `revision`. A graph without protection history starts at revision zero.
 
@@ -188,7 +192,7 @@ Supply a fresh `idempotency_key` (`--idempotency-key` in the CLI) for each inten
 
 Add `--wait` to `kora trigger` to wait for the accepted run or use `kora result run_ID --wait` to resume waiting. Like `kora run`, both commands poll run events for up to 120 seconds by default and fetch the result when the run finishes. Set `--timeout` to 1–600 seconds to change the wait. A timeout or Ctrl-C stops waiting without cancelling the run.
 
-A validation refusal (HTTP 422, `API003`) does not consume the idempotency key. For personal and team Codex runs, the canonical JSON encoding of `params` may use at most 65,536 bytes. Exceeding this limit returns `field_path="params"`, `rule="byte_limit"` and `expected="at most 65536 bytes"` in `error.details`. Correct the inputs and resubmit with the same key.
+A validation refusal (HTTP 422, `API003`) does not consume the idempotency key. For personal and team runs with Codex or Pi, the canonical JSON encoding of `params` may use at most 65,536 bytes. Exceeding this limit returns `field_path="params"`, `rule="byte_limit"` and `expected="at most 65536 bytes"` in `error.details`. Correct the inputs and resubmit with the same key.
 
 An overlap skip returns HTTP 200. HTTP 201 means the server created a run. If a 201 response claims a skip, the CLI and MCP report `CLT003` and treat the outcome as unknown. Check the run list before retrying.
 
@@ -413,7 +417,7 @@ POST accepts a JSON object of at most 16 KiB containing the 64 lowercase hexadec
 
 If the run has succeeded or failed, POST returns “The run has finished and can no longer be cancelled.” A stale preview cursor for any terminal run returns the same message. Both cancellation conflicts use `API006`, `retryable=false` and empty details.
 
-A successful POST returns `run_id`, `status` and `outstanding_attempts`. A pending run with no nodes settles immediately as `cancelled`. An active run stops scheduling, cancels unfinished nodes and closes open waits. Its logical status becomes `cancelled`. The receipt says `cancellation_requested` while physical attempts still hold capacity. The personal worker checks the grant about once a second while Codex or a report runs. A stop request interrupts that attempt. The worker reports observed usage and supplies closure evidence before releasing capacity. A request does not guarantee immediate interruption. After uncertain delivery, preview again. Applying again to an already cancelled run returns its current cleanup status without another event or a changed reason. Unverified work remains charged across restarts. See [execution and recovery](execution.md#operator-cancellation).
+A successful POST returns `run_id`, `status` and `outstanding_attempts`. A pending run with no nodes settles immediately as `cancelled`. An active run stops scheduling, cancels unfinished nodes and closes open waits. Its logical status becomes `cancelled`. The receipt says `cancellation_requested` while physical attempts still hold capacity. The personal worker checks the grant about once a second while Codex, Pi or a report runs. A stop request interrupts that attempt. The worker reports observed usage and supplies closure evidence before releasing capacity. A request does not guarantee immediate interruption. After uncertain delivery, preview again. Applying again to an already cancelled run returns its current cleanup status without another event or a changed reason. Unverified work remains charged across restarts. See [execution and recovery](execution.md#operator-cancellation).
 
 Both endpoints prohibit caching. The personal console and team OIDC primary expose the same handlers under `/console/api/v1` outside OpenAPI. They require a live same-origin session and reject Authorization headers. POST also checks the exact Origin and session CSRF token. Worker listeners expose neither operation.
 
@@ -512,9 +516,9 @@ Submit only the displayed `revision`, a `decision` and optional `comments`. For 
 
 ### Open a saved run on a personal Mac
 
-The [personal Mac service](verification.md#create-a-personal-graph-through-mcp) enables the console by default when you start `kora api` with `KORA_PERSONAL_CODEX` and no TLS or webhook settings. Loopback HTTP needs no certificate. Set `KORA_API_CONSOLE=0` at startup to serve only the API.
+The [personal Mac service](verification.md#create-a-personal-graph-through-mcp) enables the console by default when you start `kora api` with `KORA_PERSONAL_CODEX` or `KORA_PERSONAL_PI` and no TLS or webhook settings. Loopback HTTP needs no certificate. Set `KORA_API_CONSOLE=0` at startup to serve only the API.
 
-If `KORA_PERSONAL_CODEX` points to a symlink, startup reports `executable_symlink` with a `realpath` hint in the structured event and on stderr. Pass the resolved path to the executable.
+If the selected native executable path points to a symlink, startup reports `executable_symlink` with a `realpath` hint in the structured event and on stderr. Pass the resolved path to the executable.
 
 In the operator terminal, keep the private `KORA_TOKEN` from the first start. If you ran the [feedback graph](verification.md#run-the-feedback-graph-on-a-mac), restart the service in its state directory and load the token from its credentials file. Use the port reported by `api.serving_bound`, including when you started with `--port 0`. For the default port, run the following commands.
 

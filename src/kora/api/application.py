@@ -534,7 +534,7 @@ def create_application(
                     artifact_lineage,
                 )
             )
-            or (deployment is not None and deployment.selection.personal_codex)
+            or (deployment is not None and deployment.selection.personal)
             or any(
                 route is not None
                 for route in (

@@ -65,7 +65,7 @@ async def command_case(
         profile.limits,
         setup.clock.now,
         setup.processor.identifiers,
-        replace(setup.processor.installation, personal_codex=True),
+        replace(setup.processor.installation, personal=True),
         CAPABILITIES,
     )
     setup = replace(setup, processor=admission)

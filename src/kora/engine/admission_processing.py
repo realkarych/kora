@@ -91,7 +91,7 @@ class AdmissionProcessor:
 
     @property
     def installed(self) -> bool:
-        return self.initial_root_only or self.installation.personal_codex
+        return self.initial_root_only or self.installation.personal
 
     async def _published_inputs(
         self, source: PreparedAdmissionSnapshot, deadline: float
@@ -108,7 +108,7 @@ class AdmissionProcessor:
         if node is None:
             raise ClaimWireRejected()
         inputs = [entry for entry in node.inputs if entry.producer != "$params"]
-        if self.installation.personal_codex and node.kind == "command":
+        if self.installation.personal and node.kind == "command":
             agents = {
                 item.path for item in source.readiness.nodes if item.kind == "agent"
             }
@@ -123,7 +123,7 @@ class AdmissionProcessor:
                 )
             ):
                 raise ClaimWireRejected()
-        elif self.installation.personal_codex and node.kind == "agent" and inputs:
+        elif self.installation.personal and node.kind == "agent" and inputs:
             if (
                 len(source.readiness.nodes) != 2
                 or len(inputs) != 1
@@ -159,7 +159,7 @@ class AdmissionProcessor:
         ) or not await admit_staging_inventory(
             context.connection,
             run.run_id,
-            personal_codex=self.installation.personal_codex
+            personal_codex=self.installation.personal
             and tuple(item.kind for item in source.readiness.nodes)
             == ("agent", "agent", "command"),
         ):
@@ -196,7 +196,7 @@ class AdmissionProcessor:
         timer = asyncio.timeout_at(deadline)
         try:
             if (body is not None and not subgraphs) or (
-                subgraphs and (self.installed or self.installation.team_codex)
+                subgraphs and (self.installed or self.installation.team_agent)
             ):
                 return AttemptAdmissionState.REFUSED
             limits = self.limits
@@ -211,8 +211,7 @@ class AdmissionProcessor:
                 deadline=deadline,
                 subgraphs=subgraphs,
                 body=body,
-                agent_only=self.initial_root_only
-                and not self.installation.personal_codex,
+                agent_only=self.initial_root_only and not self.installation.personal,
             )
             published = await self._published_inputs(source, deadline)
             binding = ClaimSourceBinding(

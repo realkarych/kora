@@ -223,6 +223,7 @@ class TeamServerSettings:
     worker_binding: TeamWorkerBindingSettings | None = None
     review_heads: GitHeadReader | None = None
     protection: ProtectionSettings | None = None
+    unbound_harness: str = DEFAULT_HARNESS
 
 
 def _review_heads(
@@ -382,14 +383,14 @@ def _read_oidc_settings(environment: Mapping[str, str]) -> TeamOidcSettings | No
 
 def _read_worker_binding(
     environment: Mapping[str, str],
+    harness: str,
 ) -> TeamWorkerBindingSettings | None:
     required_keys = (
         TEAM_WORKER_ID_ENV,
         TEAM_WORKER_INCARNATION_ENV,
         TEAM_WORKER_DOMAIN_ENV,
     )
-    optional_keys = (TEAM_WORKER_RUNTIME_ENV, TEAM_WORKER_HARNESS_ENV)
-    if not any(key in environment for key in (*required_keys, *optional_keys)):
+    if not any(key in environment for key in (*required_keys, TEAM_WORKER_RUNTIME_ENV)):
         return None
     raw_worker_id = environment.get(TEAM_WORKER_ID_ENV, "")
     incarnation_id = environment.get(TEAM_WORKER_INCARNATION_ENV, "")
@@ -409,11 +410,8 @@ def _read_worker_binding(
     except ValidationError:
         raise TeamServerConfigError("invalid_worker_execution_domain_id") from None
     runtime = environment.get(TEAM_WORKER_RUNTIME_ENV, DEFAULT_RUNTIME)
-    harness = environment.get(TEAM_WORKER_HARNESS_ENV, DEFAULT_HARNESS)
     if runtime != DEFAULT_RUNTIME:
         raise TeamServerConfigError("unsupported_worker_runtime")
-    if harness != DEFAULT_HARNESS:
-        raise TeamServerConfigError("unsupported_worker_harness")
     return TeamWorkerBindingSettings(
         worker_id=worker_id,
         incarnation_id=checked_incarnation,
@@ -480,7 +478,10 @@ def read_team_server_settings(
         raise TeamServerConfigError("invalid_tls_files")
 
     oidc = _read_oidc_settings(environment)
-    worker_binding = _read_worker_binding(environment)
+    harness = environment.get(TEAM_WORKER_HARNESS_ENV, DEFAULT_HARNESS)
+    if harness not in ("codex", "pi"):
+        raise TeamServerConfigError("unsupported_worker_harness")
+    worker_binding = _read_worker_binding(environment, harness)
     try:
         protection = parse_protection(environment.get(TEAM_GRAPH_PROTECTION_ENV))
     except ValueError:
@@ -499,6 +500,7 @@ def read_team_server_settings(
         worker_port=checked_worker_port,
         oidc=oidc,
         worker_binding=worker_binding,
+        unbound_harness=harness,
         review_heads=_review_heads(environment, oidc),
         protection=protection,
     )
@@ -700,7 +702,12 @@ def build_team_server_apps(
     capabilities = LocalRuntimeConfiguration(state_root=None).capabilities()
     runtimes = {"local": capabilities}
     limits = profile.limits
-    selection = replace(deployment_selection("codex", capabilities), team_codex=True)
+    harness = (
+        settings.worker_binding.harness
+        if settings.worker_binding is not None
+        else settings.unbound_harness
+    )
+    selection = replace(deployment_selection(harness, capabilities), team_agent=True)
 
     controller: TeamServerController | None = None
     execution: TeamExecution | None = None

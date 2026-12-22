@@ -965,7 +965,10 @@ def serve_api(
     )
 
     log = diagnostics.logger(COMPONENT)
-    personal = environment.get("KORA_PERSONAL_CODEX")
+    pi = environment.get("KORA_PERSONAL_PI")
+    if pi is not None and "KORA_PERSONAL_CODEX" in environment:
+        return refuse(log, ServingRefusal.WORKER_CONFIGURATION, EXIT_CONFIGURATION)
+    personal = pi if pi is not None else environment.get("KORA_PERSONAL_CODEX")
     hook_directory = environment.get("KORA_API_WEBHOOK_SECRETS")
     if hook_directory is not None and personal is None:
         return refuse(log, ServingRefusal.CONSOLE_CONFIGURATION, EXIT_CONFIGURATION)
@@ -995,6 +998,7 @@ def serve_api(
                 log,
                 serving_deployment_preparer(clock),
                 console_settings=console_settings,
+                harness="pi" if pi is not None else "codex",
                 webhook_secrets=Path(hook_directory) if hook_directory else None,
                 managed_binding=expected if managed is not None else None,
             )
@@ -1427,7 +1431,7 @@ def build_plugins_app(invocation: "PluginDiscovery") -> typer.Typer:
 
     @app.command(
         "list",
-        help="List installed provider metadata. Personal Codex execution is built in.",
+        help="List installed provider metadata. Use kora up --pi for Pi.",
     )
     def list_plugins(
         as_json: Annotated[bool, typer.Option("--json")] = False,
@@ -1523,11 +1527,16 @@ def compose_application(
         codex: str | None = typer.Option(
             None, "--codex", help="Native Codex executable."
         ),
+        pi: bool = typer.Option(
+            False,
+            "--pi",
+            help="Use Pi with a personal openai-codex login (KORA_PERSONAL_PI).",
+        ),
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
         from kora.cli.personal import personal_command
 
-        personal_command(profile(state_dir), as_json, port=port, codex=codex)
+        personal_command(profile(state_dir), as_json, port=port, codex=codex, pi=pi)
 
     @app.command(help="Stop the personal service and preserve its state.")
     def down(
@@ -1542,7 +1551,7 @@ def compose_application(
         name="api",
         help=(
             "Serve the local SQLite API. For personal runs, set KORA_PERSONAL_CODEX "
-            "to the absolute path of the real Codex executable. The personal "
+            "or KORA_PERSONAL_PI to the absolute native executable path. The personal "
             "service must be the process group leader (PID = PGID). Start in a private "
             "working directory and reuse it for .kora-data. Protect stdout on first "
             "startup because it contains credentials."

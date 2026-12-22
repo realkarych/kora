@@ -31,6 +31,8 @@ async def read_usage_context(
     principal: Principal,
     clock: Clock,
     limits: ExecutionContractReadLimits,
+    *,
+    personal_pi: bool = False,
 ) -> UsageContext:
     if principal.kind != "service":
         raise UsageAccessRejected(UsageAccess.FORBIDDEN)
@@ -78,6 +80,7 @@ async def read_usage_context(
             binding.run_id,
             binding.node_path,
             max_ir_bytes=limits.identity.max_encoded_bytes,
+            personal_pi=personal_pi,
         )
     except UsageRejected as error:
         raise CostReadRefused() from error

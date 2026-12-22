@@ -77,6 +77,7 @@ class PersonalRuntime(BaseModel):
 
     url: str
     namespace: Literal["default"] = "default"
+    harness: Literal["codex", "pi"] = "codex"
     pid: Pid
     pgid: Pid
     identity: ProcessIdentity

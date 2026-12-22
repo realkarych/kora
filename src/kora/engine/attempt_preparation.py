@@ -47,7 +47,7 @@ def _compatible(
     if (
         declares_agent_secrets(document)
         or not installation_findings(document, installation).valid
-        or not supported_attempt_policy(policy, installed_team=installation.team_codex)
+        or not supported_attempt_policy(policy, installed_team=installation.team_agent)
         or document.runtime.protected_paths not in (MISSING, ())
     ):
         raise ClaimWireRejected()
@@ -185,9 +185,7 @@ def prepare_attempt_admission(
             material.published_inputs,
             material.gate,
             material.body_timeout,
-            draft=installation.personal_codex
-            and node.kind == "agent"
-            and bool(artifacts),
+            draft=installation.personal and node.kind == "agent" and bool(artifacts),
         )
     except (ValueError, TypeError, RecursionError, OverflowError):
         del checked, readiness, params, binding, price, policy, selection, installation

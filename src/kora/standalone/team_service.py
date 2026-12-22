@@ -4,6 +4,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
+from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -57,7 +58,6 @@ from kora.plugins.authentication.static_token import (
     StaticTokenAuthenticator,
     checked_authority,
 )
-from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
 from kora.plugins.runtime.local.team_codex import OfflineResponses
 from kora.protocols.authentication import NamespaceGrant
@@ -73,7 +73,7 @@ from kora.standalone.personal_exchange import (
     PersonalClaims,
     PersonalClient,
 )
-from kora.standalone.team_supervisor import qualify_offline_codex
+from kora.standalone.team_supervisor import qualify_offline_codex, qualify_offline_pi
 from kora.standalone.team_worker import TeamSupervisor, TeamWorker
 from kora.standalone.webhook_keys import webhook_keys
 
@@ -86,7 +86,10 @@ class TeamService:
         artifacts: Path | AgentArtifacts,
         clock: Clock,
         diagnostics: ProcessDiagnostics,
+        *,
+        harness: Literal["codex", "pi"] = "codex",
     ) -> None:
+        self.harness: Literal["codex", "pi"] = harness
         profile = installed_worker_profile("2000", heartbeat=True)
         if profile is None or not is_identifier(namespace_id):
             raise AgentExecutionRefused()
@@ -105,7 +108,7 @@ class TeamService:
         )
         self.capabilities = LocalRuntimeConfiguration(state_root=None).capabilities()
         self.selection = replace(
-            deployment_selection("codex", self.capabilities), team_codex=True
+            deployment_selection(harness, self.capabilities), team_agent=True
         )
         self.admission = installed_root_admission(
             database,
@@ -177,8 +180,9 @@ class TeamService:
         responses: OfflineResponses,
     ) -> AsyncGenerator[TeamWorker]:
         await self._check_database()
+        qualify = qualify_offline_pi if self.harness == "pi" else qualify_offline_codex
         async with (
-            qualify_offline_codex(
+            qualify(
                 credential.principal.owner,
                 self.identifiers,
                 executable,
@@ -203,6 +207,7 @@ class TeamService:
     ) -> AsyncGenerator[TeamWorker]:
         task = asyncio.current_task()
         principal = credential.principal
+        channel = PersonalChannel(harness=self.harness)
         grant = NamespaceGrant(namespace_id=self.namespace_id, transcripts=False)
         await self._check_database()
         if (
@@ -213,7 +218,7 @@ class TeamService:
             or not registration.process.leads_group
             or not complete_identity(registration.process)
             or registration.execution_domain_id != installation.execution_domain_id
-            or installation.harness.implementation_version != CODEX_VERSION
+            or installation.harness.implementation_version != channel.version
             or principal.kind != "service"
             or principal.owner != registration.name
             or principal.namespaces != (grant,)
@@ -272,7 +277,7 @@ class TeamService:
             return True
 
         execution = TeamExecution(
-            "codex",
+            self.harness,
             registration.runtime,
             registration.name,
             registration.incarnation_id,
@@ -285,7 +290,6 @@ class TeamService:
         diagnostics = self.diagnostics
         runtimes = {"local": self.capabilities}
         limits = self.profile.limits
-        channel = PersonalChannel()
         claims = PersonalClaims(
             WorkerClaimPoll(
                 database,

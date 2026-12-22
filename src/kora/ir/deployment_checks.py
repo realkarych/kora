@@ -73,9 +73,9 @@ COMPLETED: EventSpec = CATALOG.register(
 class DeploymentSelection:
     harness: str
     runtime: RuntimeEnforcement
-    personal_codex: bool = False
+    personal: bool = False
     report_parameter_issue: Callable[[bytes], ParameterIssue | None] | None = None
-    team_codex: bool = False
+    team_agent: bool = False
     selection_parameter_issue: Callable[[bytes], ParameterIssue | None] | None = None
     reads_heads: bool = False
 
@@ -201,7 +201,7 @@ class InstallationChecks:
             )
 
 
-def _literal_codex_graph(document: GraphDocument, *, team: bool = False) -> bool:
+def _literal_agent_graph(document: GraphDocument, *, team: bool = False) -> bool:
     graph = document.graph
     if (
         document.runtime.model_dump(mode="json", by_alias=True)
@@ -257,65 +257,66 @@ def installation_findings(
 ) -> DiagnosticCollection:
     checks = InstallationChecks(selection)
     graph = document.graph
-    if not selection.personal_codex and agent_chain(graph) is not None:
+    if not selection.personal and agent_chain(graph) is not None:
         checks.collector.add(
             Diagnostic(
                 code="IR028",
-                message="Sequential agents require the personal Codex installation.",
+                message="Sequential agents require the personal installation.",
                 path=("graph", "nodes"),
                 hint=INSTALLATION_HINT,
             )
         )
-    if not selection.personal_codex and report_join(graph) is not None:
+    if not selection.personal and report_join(graph) is not None:
         checks.collector.add(
             Diagnostic(
                 code="IR028",
-                message="Comparisons require the personal Codex installation.",
+                message="Comparisons require the personal installation.",
                 path=("graph", "nodes"),
                 hint=INSTALLATION_HINT,
             )
         )
-    if not selection.personal_codex and report_branch(graph) is not None:
+    if not selection.personal and report_branch(graph) is not None:
         checks.collector.add(
             Diagnostic(
                 code="IR028",
-                message="Report branches require the personal Codex installation.",
+                message="Report branches require the personal installation.",
                 path=("graph", "nodes"),
                 hint=INSTALLATION_HINT,
             )
         )
-    if selection.team_codex and (
-        selection.personal_codex
+    if selection.team_agent and (
+        selection.harness not in ("codex", "pi")
+        or selection.personal
         or graph.subgraphs is not MISSING
-        or not _literal_codex_graph(document, team=True)
+        or not _literal_agent_graph(document, team=True)
     ):
         checks.collector.add(
             Diagnostic(
                 code="IR028",
-                message="The graph is incompatible with team Codex execution.",
+                message="The graph is incompatible with team agent execution.",
                 path=("graph", "nodes"),
                 hint=(
-                    "Use one local Codex step with a literal prompt, "
+                    "Use one local agent step with a literal prompt, "
                     "one $params input and a summary schema."
                 ),
             )
         )
-    if not selection.team_codex and inbox_graph(graph.nodes):
+    if not selection.team_agent and inbox_graph(graph.nodes):
         checks.collector.add(
             Diagnostic(
                 code="IR028",
-                message="Inbox review requires team Codex execution.",
+                message="Inbox review requires team agent execution.",
                 path=("graph", "nodes"),
             )
         )
-    if selection.personal_codex and not _literal_codex_graph(document):
+    if selection.personal and not _literal_agent_graph(document):
         checks.collector.add(
             Diagnostic(
                 code="IR028",
-                message="The graph is incompatible with personal Codex execution.",
+                message="The graph is incompatible with personal agent execution.",
                 path=("graph", "nodes"),
                 hint=(
-                    "Use a supported local Codex graph with literal prompts, "
+                    "Use a supported local agent graph with literal prompts, "
                     "$params inputs and summary schemas. Use the installed "
                     "feedback report command for comparisons."
                 ),

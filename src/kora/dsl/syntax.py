@@ -653,7 +653,9 @@ def parameter_agent(
     binding, source = assignment(statement, reserved_names)
     call = node_call(source, "agent", source.lineno)
     config = fields(call, {"harness", "prompt", "inputs", "output", "output_schema"})
-    fixed_value(config["harness"], "codex")
+    harness = config["harness"]
+    if literal(harness, harness.lineno) not in ("codex", "pi"):
+        raise SourceRefusal('Select harness="codex" or harness="pi".', harness.lineno)
     inputs = config["inputs"]
     refs = (
         {

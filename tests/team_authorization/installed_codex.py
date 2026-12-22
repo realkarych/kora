@@ -12,11 +12,11 @@ from pathlib import Path
 import httpx
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from kora.api.agent_execution import AgentExecutionRefused
 from kora.db.connection import Database
-from kora.db.tables import attempt
+from kora.db.tables import artifact_version, attempt, usage_record
 from kora.db.team_authentication import TeamDirectory
 from kora.ir.graph_json import ObjectReader
 from kora.models.run_result import RunResult
@@ -26,6 +26,7 @@ from kora.plugins.runtime.local.team_codex import (
     OfflineEndpoint,
     isolated_launch,
 )
+from kora.plugins.runtime.local.team_pi import isolated_pi_launch
 from kora.protocols.lifetime import ProcessRegistration
 from kora.runner.identity import IdentityState, NativeIdentityReader
 from kora.standalone.team_service import TeamService
@@ -56,14 +57,14 @@ from tests.team_authorization.test_team_worker import (
 __all__ = ["api_capture", "case", "client", "preparer", "signer", "storage_dir"]
 
 
-def reply(answer: dict[str, str]) -> bytes:
+def reply(answer: dict[str, str], *, malformed: bool = False) -> bytes:
     identity = {
         "type": "message",
         "id": "message",
         "role": "assistant",
         "phase": "final_answer",
     }
-    text = json.dumps(answer)
+    text = "invalid output" if malformed else json.dumps(answer)
     events: list[dict[str, object]] = [
         {"type": "response.created", "response": {"id": "offline"}},
         {
@@ -87,6 +88,8 @@ def reply(answer: dict[str, str]) -> bytes:
             "type": "response.completed",
             "response": {
                 "id": "offline",
+                "status": "completed",
+                "model": MODEL,
                 "usage": {
                     "input_tokens": 100,
                     "output_tokens": 10,
@@ -121,7 +124,10 @@ class Peer:
                 request = await reader.readuntil(b"\r\n\r\n")
                 first, *lines = request.strip().split(b"\r\n")
                 assert first == b"POST /v1/responses HTTP/1.1"
-                headers = dict(line.split(b": ", 1) for line in lines)
+                headers = {
+                    key.lower(): value
+                    for key, value in (line.split(b": ", 1) for line in lines)
+                }
                 assert not accepted.is_set()
                 if not hmac.compare_digest(
                     headers[b"authorization"], b"Bearer " + credential.encode()
@@ -134,6 +140,12 @@ class Peer:
                 assert body["model"] == MODEL
                 prompt = body["input"][-1]["content"][-1]["text"]
                 assert isinstance(prompt, str)
+                if prompt.startswith("Output JSON schema\n"):
+                    schema, prompt = prompt.removeprefix("Output JSON schema\n").split(
+                        "\n\n", 1
+                    )
+                    assert json.loads(schema)["type"] == "object"
+                    assert not body.get("tools")
                 if self.fault != "unauthenticated":
                     accepted.set()
                 if prompt.startswith("Kora offline qualification "):
@@ -152,7 +164,9 @@ class Peer:
                     if self.fault == "revoke":
                         await self.released.wait()
                     answer = ANSWER
-                response = reply(answer)
+                response = reply(
+                    answer, malformed=self.fault == "malformed" and self.turns == 1
+                )
                 writer.write(
                     b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
                     b"Connection: close\r\nContent-Length: "
@@ -180,7 +194,9 @@ async def installed(
         os.setpgid(0, 0)
     async with case.service.offline_worker(
         case.credential,
-        executable=Path(os.environ["KORA_TEST_TEAM_CODEX"]).resolve(strict=True),
+        executable=Path(
+            os.environ[f"KORA_TEST_TEAM_{case.service.harness.upper()}"]
+        ).resolve(strict=True),
         registry=root.resolve() / "registry",
         responses=peer.serve,
     ) as running:
@@ -204,7 +220,10 @@ async def published(
 ) -> tuple[str, dict[str, str]]:
     git(root, "init", cwd=root)
     (root / SOURCE).parent.mkdir()
-    revision = commit(root, (EXAMPLES / "feedback/graph.py").read_bytes())
+    source = (EXAMPLES / "feedback/graph.py").read_bytes()
+    if case.service.harness == "pi":
+        source = source.replace(b'harness="codex"', b'harness="pi"')
+    revision = commit(root, source)
     extracted = extract(root, revision)
     assert extracted.returncode == 0
     released = root / "released.py"
@@ -271,6 +290,7 @@ async def test_selected_release_survives_restart(
             storage_dir / "store",
             service.clock,
             service.diagnostics,
+            harness=service.harness,
         )
         async with console(replace(case, service=restarted)) as browser:
             await case.login(browser, "colleague")
@@ -360,7 +380,9 @@ async def test_no_output_after_interruption(
         assert worker.execution.confirmed() == (fault == "revoke")
 
 
-def test_native_profile_denies_a_sibling_directory(storage_dir: Path) -> None:
+def test_native_profile_denies_a_sibling_directory(
+    storage_dir: Path, team_harness: str
+) -> None:
     data = storage_dir / "private"
     data.mkdir(mode=0o700)
     inside = data / "allowed"
@@ -368,7 +390,8 @@ def test_native_profile_denies_a_sibling_directory(storage_dir: Path) -> None:
     inside.write_bytes(b"inside")
     outside.write_bytes(b"outside")
     cat = Path("/bin/cat")
-    launch = isolated_launch(cat, data, 8080, "offline", "sample")
+    prepare = isolated_pi_launch if team_harness == "pi" else isolated_launch
+    launch = prepare(cat, data, 8080, "offline", "sample")
 
     def read(path: Path) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(
@@ -412,3 +435,46 @@ async def test_replacing_the_registry_stops_new_work(
         assert response.status_code == 403
         assert not worker.execution.confirmed()
         assert peer.turns == 0
+
+
+@pytest.mark.asyncio
+async def test_malformed_answer_keeps_usage_and_releases_the_worker(
+    case: TeamCase, storage_dir: Path
+) -> None:
+    peer = Peer(fault="malformed")
+    async with installed(case, storage_dir, peer) as worker, console(case) as browser:
+        operator = await case.login(browser, SUBJECT)
+        viewer = await case.login(browser, "colleague")
+        _, version = await case.publish(browser, operator)
+        failed = await case.start(browser, operator, version)
+        runs = "/api/v1/namespaces/default/runs"
+
+        await worker.run_once()
+        refused = await browser.get(f"{runs}/{failed}/result", headers=viewer)
+        async with case.service.database.read_transaction() as reader:
+            state = (
+                await reader.execute(
+                    select(
+                        attempt.c.status,
+                        attempt.c.error_class,
+                        attempt.c.current_dispatcher_open,
+                    )
+                )
+            ).one()
+            published = await reader.scalar(
+                select(func.count()).select_from(artifact_version)
+            )
+            usage = await reader.scalar(select(func.count()).select_from(usage_record))
+        second = await case.start(browser, operator, version, key="recovered")
+        await worker.run_once()
+        saved = await browser.get(f"{runs}/{second}/result", headers=viewer)
+
+        assert refused.status_code == 409
+        assert state == ("failed", "artifact_invalid", False)
+        assert published == 0
+        assert usage == 1
+        assert worker.execution.confirmed()
+        assert peer.probes == 1
+        assert peer.turns == 2
+        assert saved.status_code == 200
+        assert RunResult.model_validate_json(saved.content).output == ANSWER

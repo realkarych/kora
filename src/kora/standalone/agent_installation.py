@@ -129,6 +129,8 @@ class AgentInstallation:
         if not {
             "kora/plugins/harness/codex/personal.py",
             "kora/plugins/harness/codex/chatgpt.py",
+            "kora/plugins/harness/pi/personal.py",
+            "kora/plugins/harness/pi/personal_stream.py",
             "kora/standalone/agent_installation.py",
         } <= {member.path for member in files.members}:
             return Reason.RELEASE

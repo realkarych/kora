@@ -5,10 +5,11 @@ import stat
 import sys
 import tempfile
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from typing import Literal
 
 from pydantic import ValidationError
 
@@ -36,6 +37,8 @@ from kora.plugins.harness.codex.personal import PersonalTurnError, joined, verif
 from kora.plugins.harness.codex.personal_result import PersonalResultError
 from kora.plugins.harness.codex.team import TeamTurnRefused
 from kora.plugins.harness.codex.usage_events import UsageEventRefused
+from kora.plugins.harness.pi.personal import verified_pi_copy
+from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.plugins.runtime.local.team_codex import (
     MODEL,
     SANDBOX,
@@ -44,6 +47,7 @@ from kora.plugins.runtime.local.team_codex import (
     Sweep,
     TeamClosure,
 )
+from kora.plugins.runtime.local.team_pi import IsolatedPi
 from kora.protocols.agent_session_snapshot import (
     StructuredCandidateMissing,
     checked_structured_output,
@@ -109,7 +113,10 @@ def _binary(path: Path) -> tuple[int, int, int, int]:
 
 
 def _inputs(
-    payload: bytes, attempt: str, installation: FirstAgentInstallation
+    payload: bytes,
+    attempt: str,
+    installation: FirstAgentInstallation,
+    harness: Literal["codex", "pi"],
 ) -> tuple[str, JsonObject]:
     if len(payload) > 1 << 20:
         raise AgentExecutionRefused()
@@ -126,14 +133,14 @@ def _inputs(
         or request.get("protected_paths") != []
         or request.get("providers")
         != {
-            "harness": installation.harness.record("codex"),
+            "harness": installation.harness.record(harness),
             "runtime": installation.runtime.record("local"),
             "vcs": installation.vcs.record("git"),
         }
         or not isinstance(config, dict)
         or config.keys()
         != {"harness", "prompt", "workspace", "tool_policy", "output_schema"}
-        or config["harness"] != "codex"
+        or config["harness"] != harness
         or config["workspace"] != {"repo": "local"}
         or config["tool_policy"] != denied
         or not isinstance(policy, dict)
@@ -157,7 +164,7 @@ class _Supervisor:
     registration: WorkerRegistration
     registry: Path
     directory: DirectoryIdentity
-    runtime: IsolatedCodex
+    runtime: IsolatedCodex | IsolatedPi
     binary: tuple[int, int, int, int]
     reader: NativeIdentityReader
     active: bool = False
@@ -173,12 +180,13 @@ class _Supervisor:
         ):
             return False
         try:
-            try:
-                os.lstat("/private/etc/codex")
-            except FileNotFoundError:
-                pass
-            else:
-                return False
+            if self.runtime.harness == "codex":
+                try:
+                    os.lstat("/private/etc/codex")
+                except FileNotFoundError:
+                    pass
+                else:
+                    return False
             directory = open_local_directory(self.registry)
             try:
                 return directory.identity == self.directory and self.binary == _binary(
@@ -226,7 +234,15 @@ class _Supervisor:
             )
         if (
             checked_structured_output(result).value != {"challenge": challenge}
+            or result.harness != self.runtime.harness
+            or result.installed_version
+            != self.installation.harness.implementation_version
+            or result.billing_class != "api_key"
             or not result.usage
+            or any(
+                row.model != MODEL or row.billing_class != "api_key"
+                for row in result.usage
+            )
             or not self.current()
         ):
             raise AgentExecutionRefused()
@@ -258,7 +274,9 @@ class _Supervisor:
         self.running = asyncio.Event()
         complete = False
         try:
-            prompt, schema = _inputs(payload, history.attempt_id, self.installation)
+            prompt, schema = _inputs(
+                payload, history.attempt_id, self.installation, self.runtime.harness
+            )
             closure = TeamClosure(
                 registry=self.registry,
                 grant=grant,
@@ -331,7 +349,11 @@ async def _verify_release(clock: Clock, diagnostics: ProcessDiagnostics) -> None
             "kora/standalone/team_service.py",
             "kora/standalone/team_worker.py",
             "kora/plugins/harness/codex/team.py",
+            "kora/plugins/harness/pi/personal.py",
+            "kora/plugins/harness/pi/personal_stream.py",
+            "kora/plugins/harness/pi/team.py",
             "kora/plugins/runtime/local/team_codex.py",
+            "kora/plugins/runtime/local/team_pi.py",
         } <= {member.path for member in files.members}:
             raise AgentExecutionRefused()
         await verifier.verify(files)
@@ -339,8 +361,37 @@ async def _verify_release(clock: Clock, diagnostics: ProcessDiagnostics) -> None
         await verifier.close()
 
 
+def qualify_offline_codex(
+    worker: str,
+    ids: IdentifierGenerator,
+    executable: Path,
+    registry: Path,
+    responses: OfflineResponses,
+    clock: Clock,
+    diagnostics: ProcessDiagnostics,
+) -> AbstractAsyncContextManager[_Supervisor]:
+    return _qualify_offline(
+        "codex", worker, ids, executable, registry, responses, clock, diagnostics
+    )
+
+
+def qualify_offline_pi(
+    worker: str,
+    ids: IdentifierGenerator,
+    executable: Path,
+    registry: Path,
+    responses: OfflineResponses,
+    clock: Clock,
+    diagnostics: ProcessDiagnostics,
+) -> AbstractAsyncContextManager[_Supervisor]:
+    return _qualify_offline(
+        "pi", worker, ids, executable, registry, responses, clock, diagnostics
+    )
+
+
 @asynccontextmanager
-async def qualify_offline_codex(
+async def _qualify_offline(
+    harness: Literal["codex", "pi"],
     worker: str,
     ids: IdentifierGenerator,
     executable: Path,
@@ -354,7 +405,11 @@ async def qualify_offline_codex(
             selection_id=ids.new(), selection_revision=1, implementation_version=version
         )
 
-    if sys.platform != "darwin" or not Path(SANDBOX).is_file():
+    if (
+        sys.platform != "darwin"
+        or os.uname().machine != "arm64"
+        or not Path(SANDBOX).is_file()
+    ):
         raise AgentExecutionRefused()
     reader = NativeIdentityReader()
     process = reader.read(os.getpid()).process
@@ -366,7 +421,12 @@ async def qualify_offline_codex(
     ):
         raise AgentExecutionRefused()
     root = Path(tempfile.mkdtemp(prefix="kora-team-")).resolve()
-    runtime = IsolatedCodex(root / "codex", responses, clock)
+    if harness == "pi":
+        runtime = IsolatedPi(root / "pi", responses, clock)
+        harness_version, copy = PI_SUITE_VERSION, verified_pi_copy
+    else:
+        runtime = IsolatedCodex(root / "codex", responses, clock)
+        harness_version, copy = CODEX_VERSION, verified_copy
     try:
         try:
             await _verify_release(clock, diagnostics)
@@ -382,7 +442,7 @@ async def qualify_offline_codex(
                 execution_domain_id=domain,
                 runtime=selected(version),
                 vcs=selected(version),
-                harness=selected(CODEX_VERSION),
+                harness=selected(harness_version),
             )
             registration = WorkerRegistration(
                 name=worker,
@@ -393,7 +453,7 @@ async def qualify_offline_codex(
                 capacity=1,
                 process=process.identity,
             )
-            await joined(asyncio.to_thread(verified_copy, executable, root))
+            await joined(asyncio.to_thread(copy, executable, root))
             supervisor = _Supervisor(
                 installation,
                 registration,

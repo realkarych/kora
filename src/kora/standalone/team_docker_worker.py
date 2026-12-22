@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-from typing import Final, cast
+from typing import Final, Literal, cast
 
 from kora.client.team_http_worker import WORKER_AUTH_VARIABLE
 from kora.ir.graph_json import ObjectReader
@@ -18,6 +18,7 @@ from kora.models.first_agent import FirstAgentInstallation, prepare_docker_team_
 from kora.models.worker_claims import WorkerClaim
 from kora.observability import ProcessDiagnostics
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
+from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.plugins.runtime.docker import (
     DEFAULT_CGROUP_ROOT,
     DEFAULT_MAX_RESPONSE_BYTES,
@@ -92,6 +93,15 @@ _UNAVAILABLE: Final = "worker_runtime_unavailable"
 class DockerWorkerConfiguration(BoundaryModel):
     runtime: DockerRuntimeConfiguration
     installation: FirstAgentInstallation
+    harness: Literal["codex", "pi"] = "codex"
+
+
+def _harness_version(harness: str) -> str:
+    if harness == "codex":
+        return CODEX_VERSION
+    if harness == "pi":
+        return PI_SUITE_VERSION
+    raise ValueError(_UNAVAILABLE)
 
 
 def _read_config(path: Path) -> DockerWorkerConfiguration:
@@ -198,7 +208,8 @@ def open_docker_worker(
         if (
             settings.execution_domain_id != runtime.execution_domain_id
             or installation.execution_domain_id != runtime.execution_domain_id
-            or installation.harness.implementation_version != CODEX_VERSION
+            or installation.harness.implementation_version
+            != _harness_version(config.harness)
             or runtime.lease_epoch != 1
             or not socket.is_absolute()
             or not stat.S_ISSOCK(socket.lstat().st_mode)
@@ -232,6 +243,7 @@ def open_docker_worker(
             local,
             diagnostics,
             clock,
+            harness=config.harness,
         )
     except HttpWorkerConfigError:
         raise
@@ -311,6 +323,7 @@ class DockerWorkerExecutor:
     host: DockerHost
     diagnostics: ProcessDiagnostics
     clock: Clock
+    harness: Literal["codex", "pi"] = "codex"
 
     @property
     def process(self) -> ProcessIdentity:
@@ -331,7 +344,10 @@ class DockerWorkerExecutor:
             raise WorkerExecutionRefused()
         try:
             prepared = prepare_docker_team_request(
-                claim, self.installation, version=CODEX_VERSION
+                claim,
+                self.installation,
+                version=_harness_version(self.harness),
+                harness=self.harness,
             )
             if len(prepared.payload) > config.max_response_bytes // 2:
                 raise WorkerExecutionRefused()

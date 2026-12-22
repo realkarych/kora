@@ -12,7 +12,7 @@ from tests.api.deployment_cases import DEFAULT_POLICY
 from tests.engine.graph_output_cases import child
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "examples/match-request/graph.py"
-PERSONAL = DeploymentSelection("codex", UNENFORCED, personal_codex=True)
+PERSONAL = DeploymentSelection("codex", UNENFORCED, personal=True)
 
 
 def test_reordered_report_branch_keeps_the_declared_targets_and_data_edges(
@@ -37,7 +37,7 @@ def test_reordered_report_branch_keeps_the_declared_targets_and_data_edges(
     personal = check_deployment_document(document, PERSONAL, DEFAULT_POLICY)
     team = check_deployment_document(
         document,
-        DeploymentSelection("codex", UNENFORCED, team_codex=True),
+        DeploymentSelection("codex", UNENFORCED, team_agent=True),
         DEFAULT_POLICY,
     )
 

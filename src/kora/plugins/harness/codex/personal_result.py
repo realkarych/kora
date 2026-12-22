@@ -208,7 +208,7 @@ def prepare_personal_result(
             unconfirmed_calls=UnconfirmedSample(items=(), total=0),
             policy_bypass=False,
         )
-        return prepare_codex_artifacts(
+        return prepare_agent_artifacts(
             result,
             model=turn.model,
             price=price,
@@ -222,7 +222,7 @@ def prepare_personal_result(
         raise_safe(PersonalResultError())
 
 
-def prepare_codex_artifacts(
+def prepare_agent_artifacts(
     result: SessionResult,
     *,
     model: str,

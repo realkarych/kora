@@ -20,7 +20,6 @@ from kora.models.first_agent import (
 from kora.models.worker_claims import WorkerClaim
 from kora.models.worker_usage import UsageReport
 from kora.models.workers import WorkerRegistration
-from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal import (
     PersonalClosure,
     PersonalTurnError,
@@ -30,9 +29,13 @@ from kora.plugins.harness.codex.personal_result import (
     PersonalResult,
     PersonalResultError,
     PersonalUsageSink,
+    prepare_agent_artifacts,
     prepare_personal_result,
 )
+from kora.plugins.harness.pi.personal import PiUsageSink, run_pi_turn
+from kora.plugins.harness.pi.personal_stream import MODEL as PI_MODEL
 from kora.protocols.deadline_records import parsed_instant
+from kora.protocols.harness import SessionResult
 from kora.protocols.time import Clock
 from kora.protocols.worker_heartbeats import WorkerHeartbeat
 from kora.runner.filesystem import FilesystemError
@@ -66,6 +69,7 @@ class PersonalWorker:
 
     capacity: ClassVar[int] = 1
     turn = staticmethod(run_personal_turn)
+    pi_turn = staticmethod(run_pi_turn)
 
     @asynccontextmanager
     async def _attempt_stop(
@@ -145,7 +149,8 @@ class PersonalWorker:
             request = prepare_personal_request(
                 claim,
                 self.installation,
-                version=CODEX_VERSION,
+                version=self.channel.version,
+                harness=self.channel.harness,
                 draft=self.channel.draft,
             )
             payload = request.payload
@@ -231,12 +236,14 @@ class PersonalWorker:
                     else failure.execution_reason
                 )
         elif request is not None:
-            sink = PersonalUsageSink()
+            pi = self.channel.harness == "pi"
+            sink = PiUsageSink() if pi else PersonalUsageSink()
             try:
                 async with self._attempt_stop(
                     client, attempt, heartbeat
                 ) as attempt_stop:
-                    turn = await self.turn(
+                    operation = self.pi_turn if pi else self.turn
+                    turn = await operation(
                         executable=self.executable,
                         prompt=request.prompt,
                         output_schema=request.schema,
@@ -245,21 +252,50 @@ class PersonalWorker:
                         stop=attempt_stop,
                         closure=closure,
                     )
-                if (
-                    self.stop.is_set()
-                    and turn.result.data.subtype == "codex_interrupted"
-                ):
-                    reason = ExecutionFailureReason.WORKER_SHUTDOWN
-                outcome = prepare_personal_result(
-                    turn,
-                    sink.ledger,
-                    attempt_id=attempt,
-                    node_path=claim.node_path,
-                    worker_id=grant.worker_id,
-                    price=claim.price_table,
-                    duration_ms=(self.clock.monotonic_ns() - started) // 1_000_000,
-                    request_digest=digest,
-                )
+                if isinstance(turn, SessionResult):
+                    if (
+                        not pi
+                        or turn.harness != "pi"
+                        or turn.installed_version != self.channel.version
+                        or turn.billing_class != "subscription"
+                        or turn.usage != sink.ledger.rows()
+                        or turn.usage_coverage != sink.ledger.coverage(result_seen=True)
+                        or any(
+                            row.model != PI_MODEL
+                            or row.billing_class != "subscription"
+                            or row.reported_usd is not None
+                            for row in turn.usage
+                        )
+                    ):
+                        raise PersonalResultError()
+                    outcome = prepare_agent_artifacts(
+                        turn,
+                        model=PI_MODEL,
+                        attempt_id=attempt,
+                        node_path=claim.node_path,
+                        worker_id=grant.worker_id,
+                        price=claim.price_table,
+                        duration_ms=(self.clock.monotonic_ns() - started) // 1_000_000,
+                        request_digest=digest,
+                    )
+                else:
+                    if pi:
+                        raise PersonalResultError()
+                    if (
+                        self.stop.is_set()
+                        and turn.result.data.subtype == "codex_interrupted"
+                    ):
+                        reason = ExecutionFailureReason.WORKER_SHUTDOWN
+                    outcome = prepare_personal_result(
+                        turn,
+                        sink.ledger,
+                        attempt_id=attempt,
+                        node_path=claim.node_path,
+                        worker_id=grant.worker_id,
+                        price=claim.price_table,
+                        duration_ms=(self.clock.monotonic_ns() - started) // 1_000_000,
+                        request_digest=digest,
+                    )
             except (ApiError, ClientError):
                 outcome = ErrorClass.INFRASTRUCTURE
             except PersonalTurnError as failure:

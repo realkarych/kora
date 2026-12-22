@@ -82,7 +82,7 @@ class SubgraphScheduler:
         cancel: bool = False,
     ) -> Work:
         owner = self.admission
-        if plan.run_id != run_id or owner.installed or owner.installation.team_codex:
+        if plan.run_id != run_id or owner.installed or owner.installation.team_agent:
             return Work()
         async with owner.database.transaction(admission_deadline=deadline) as writer:
             locks = TransitionLocks(writer)
@@ -121,7 +121,7 @@ class SubgraphScheduler:
             stopped()
             or not is_identifier(run_id)
             or self.admission.installed
-            or self.admission.installation.team_codex
+            or self.admission.installation.team_agent
         ):
             return False
         timer = asyncio.timeout_at(deadline)

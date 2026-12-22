@@ -248,7 +248,7 @@ async def _contracts(
     limits: GraphVersionIdentityLimits,
     output_contract: tuple[JsonObject, ...] | None = None,
     summary_version: str | None = None,
-) -> tuple[dict[str, str], ReportTarget | AgentChain | None]:
+) -> tuple[dict[str, str], ReportTarget | AgentChain | None, str]:
     pin = GraphVersionPin(
         required_text(target["graph_id"]),
         required_text(target["graph_version_id"]),
@@ -376,7 +376,9 @@ async def _contracts(
                 results[name] = _digest(entry.get("contract_digest"))
     if len(results) != 2:
         raise AgentRecordsRefused()
-    return results, successor
+    config = _object(_object(nodes[target["node_path"]]).get("config"))
+    harness = required_text(config.get("harness")) if target["kind"] == "agent" else ""
+    return results, successor, harness
 
 
 def _validation(
@@ -484,7 +486,8 @@ async def _pair(
     target: RowMapping,
     rules: AgentRecordRules,
 ) -> (
-    tuple[tuple[AgentArtifact, AgentArtifact], ReportTarget | AgentChain | None] | None
+    tuple[tuple[AgentArtifact, AgentArtifact], ReportTarget | AgentChain | None, str]
+    | None
 ):
     saved = artifact_version.c
     statement = (
@@ -525,7 +528,7 @@ async def _pair(
     if items.keys() != {first, second}:
         raise AgentRecordsRefused()
     artifacts = (items[first], items[second])
-    contracts, successor = await _contracts(
+    contracts, successor, harness = await _contracts(
         connection,
         namespace_id,
         target,
@@ -536,14 +539,15 @@ async def _pair(
     expected = _validation(target, artifacts, rules)
     if any(item.validation_result != expected for item in artifacts):
         raise AgentRecordsRefused()
-    return artifacts, successor
+    return artifacts, successor, harness
 
 
-def checked_session_metadata(session: JsonObject) -> JsonObject:
+def checked_session_metadata(session: JsonObject, *, harness: str) -> JsonObject:
     metadata = _object(session.get("metadata"))
     denials = _object(session.get("denials"))
     if (
-        metadata.get("harness") != "codex"
+        harness not in ("codex", "pi")
+        or metadata.get("harness") != harness
         or metadata.get("stop_reason") != "completed"
         or type(metadata.get("turns")) is not int
         or metadata["turns"] != 1
@@ -563,8 +567,9 @@ def _usage(
     rows: tuple[StoredUsage, ...],
     coverage: UsageCoverage,
     billing: BillingClass,
+    harness: str,
 ) -> tuple[UsageRow, ...]:
-    metadata = checked_session_metadata(session)
+    metadata = checked_session_metadata(session, harness=harness)
     if (
         _object(metadata.get("provenance")).get("worker_id") != target["worker_id"]
         or metadata.get("price_table_id") != target["price_table_id"]
@@ -602,6 +607,7 @@ class SavedAgentRecords:
     coverage: UsageCoverage
     successor: ReportTarget | AgentChain | None
     billing: BillingClass
+    harness: str
 
     def request(self) -> ClaimRequestDescriptor:
         return ClaimRequestDescriptor.model_validate(
@@ -616,6 +622,7 @@ class SavedAgentRecords:
             self.rows,
             self.coverage,
             self.billing,
+            self.harness,
         )
 
 
@@ -654,6 +661,7 @@ async def read_agent_records(
             ),
             pair[1],
             rules.billing,
+            pair[2],
         )
     if not records:
         return ()
@@ -929,7 +937,7 @@ async def publish_agent_records(
             is not None
         ):
             raise AgentRecordsRefused()
-        contracts, successor = await _contracts(
+        contracts, successor, harness = await _contracts(
             connection,
             claim.namespace_id,
             target,
@@ -1000,6 +1008,7 @@ async def publish_agent_records(
                     payload(target, "usage_coverage", COVERAGE_BYTE_LIMIT)
                 ),
                 rules.billing,
+                harness,
             )
         now = clock.now()
         artifact_ids = tuple(identifiers.new() for _ in artifacts)

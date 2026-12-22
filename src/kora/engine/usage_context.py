@@ -5,8 +5,10 @@ from kora.db.usage_context import UsageBinding
 from kora.engine.graph_execution_contract import CheckedExecutionContract
 from kora.engine.graph_types import read_document
 from kora.engine.usage_acceptance import UsageMapping, UsageRefusal, UsageRejected
+from kora.ir.agent_chain import literal_agent_config
 from kora.ir.config import AgentConfig, CommandConfig
 from kora.ir.cost import Basis, BillingClass
+from kora.ir.topology import AgentNode
 
 
 @dataclass(frozen=True, repr=False)
@@ -20,6 +22,7 @@ def prepare_usage_context(
     node_path: str,
     *,
     max_ir_bytes: int,
+    personal_pi: bool = False,
 ) -> UsageContext:
     document = read_document(checked.canonical_ir, TextBudget(max_ir_bytes))
     selected = document.graph.nodes.get(node_path)
@@ -41,6 +44,13 @@ def prepare_usage_context(
             allowed = frozenset(
                 {("price_table", "subscription"), ("price_table", "api_key")}
             )
+        elif (
+            personal_pi
+            and family == "pi"
+            and isinstance(selected, AgentNode)
+            and literal_agent_config(selected)
+        ):
+            allowed = frozenset({("price_table", "subscription")})
         elif family in {"fake", "pi"}:
             allowed = frozenset({("price_table", "api_key")})
         else:

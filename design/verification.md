@@ -52,6 +52,34 @@ The [check](../tests/plugins/harness/codex/live_chatgpt.py) verifies a private c
 
 This exercises one native session outside CI. Use the installed check below for graph execution. The [wire tests](../tests/plugins/harness/codex/test_chatgpt.py) run without credentials or a model.
 
+### Pi with a ChatGPT subscription
+
+On an Apple silicon Mac, download `pi-darwin-arm64.tar.gz` from the [Pi 1.10.0 release](https://github.com/earendil-works/pi/releases/tag/v1.10.0). Verify and extract it in a new directory. Kora checks the native executable on startup and again before each launch. It refuses wrappers, symlinks and different builds.
+
+```sh
+set -eu
+archive=pi-darwin-arm64.tar.gz
+echo "f62b267c3f5a47b5cf2c560f883b599f530be1729e5a33b4df4769e9b32b1f8f  $archive" | shasum -a 256 -c -
+tar -xzf "$archive"
+target="$HOME/.local/share/kora/pi/1.10.0"
+mkdir -p -m 700 "$target"
+install -m 500 pi/pi "$target/pi"
+"$target/pi" auth login openai-codex
+"$target/pi" auth check --provider openai-codex --no-refresh --json
+```
+
+Expect `ready` and `authType` equal to `oauth`. Pi owns the sign-in and refresh. The [personal worker](trust.md#installed-execution) uses the default Pi sign-in with `openai-codex/gpt-6-sol`. Use `kora up --pi` with the path above or set `KORA_PERSONAL_PI` to the absolute native executable. Use `harness="pi"` for every agent. Keep personal subscription runs separate from the [SDK bridge](#pi-in-the-installed-local-runner) and team API keys.
+
+From the checkout, run the same installed checks as for Codex with a fresh state directory for each. They consume subscription usage. The feedback check classifies two batches. The weekly check runs the installed report twice. Both compare saved results and usage across a service restart.
+
+```sh
+base="$HOME/.local/share/kora"
+pi="$base/pi/1.10.0/pi"
+scripts/install_personal.sh "$base/pi-app"
+"$base/pi-app/bin/python" -I tests/plugins/harness/codex/live_graph.py --pi "$pi" "$base/pi-feedback"
+"$base/pi-app/bin/python" -I tests/plugins/harness/codex/live_report.py --pi "$pi" "$base/pi-weekly"
+```
+
 ### Run the feedback graph on a Mac
 
 From a trusted checkout use the versions above, the [pinned Codex executable](#codex-with-a-chatgpt-subscription) and a ChatGPT sign-in. Choose a new private installation and state directory. The [live check](../tests/plugins/harness/codex/live_graph.py) spends subscription usage on two synthetic batches. It compiles and deploys once, triggers twice, verifies the classifications, stops the server, then compares both saved results and usage after restart.
@@ -263,9 +291,9 @@ KORA_TEST_DATABASES=sqlite,postgresql uv run --no-sync pytest \
 
 Check that v1 works with the opt-in absent, worker routes never advertise reviews and invalid configuration refuses startup. Compare the exact commit, check digests and revision across clients. Verify that rejecting a commit with no gates succeeds, a replay after restart cannot record a second decision and a stale revision cannot invalidate another review. Delete or move the branch and check durable invalidation. Remove the repository and restore it to check retry without a recorded decision. Revoke the reviewer or graph account while Git is in flight and check rollback and resource release. These checks use no external Git host, agent, publishing credentials or dispatch.
 
-### Installed team Codex with local responses
+### Installed team agents with local responses
 
-Use a trusted checkout, the pinned tools above, Docker for PostgreSQL and the [Apple silicon executable](#codex-with-a-chatgpt-subscription). This check needs no sign-in. Run from the repository root in a fresh private prefix. The existing manifest writer only inventories the installed release. The test is the sole reader of `KORA_TEST_TEAM_CODEX`. The service has no environment switch for this profile.
+Use a trusted checkout, the pinned tools above, Docker for PostgreSQL and the [Apple silicon executable](#codex-with-a-chatgpt-subscription). This check needs no sign-in. Run from the repository root in a fresh private prefix. The existing manifest writer only inventories the installed release. Only the tests read `KORA_TEST_TEAM_CODEX` and `KORA_TEST_TEAM_PI`. The service has no environment switch for this profile.
 
 ```sh
 (
@@ -288,10 +316,13 @@ Use a trusted checkout, the pinned tools above, Docker for PostgreSQL and the [A
   PATH="$app/bin:$PATH" KORA_TEST_DATABASES=sqlite,postgresql \
     KORA_TEST_TEAM_CODEX=/absolute/path/to/codex-aarch64-apple-darwin \
     "$app/bin/python" -I -m pytest tests/team_authorization/installed_codex.py
+  PATH="$app/bin:$PATH" KORA_TEST_DATABASES=sqlite,postgresql \
+    KORA_TEST_TEAM_PI="$HOME/.local/share/kora/pi/1.10.0/pi" \
+    "$app/bin/python" -I -m pytest tests/team_authorization/installed_pi.py
 )
 ```
 
-The [installed scenario](../tests/team_authorization/installed_codex.py) runs a real Codex app-server with a one-use credential against a local Responses peer. The signed OIDC replies are synthetic. The console routes run in process. An editor publishes a Git revision. A colleague selects it and starts it after another publication. Expect one execution on replay, API-key usage, an identical result after reopening the database and a fresh login, and refusal without a worker. The editor lacks transcript access.
+The [Codex scenario](../tests/team_authorization/installed_codex.py) and [Pi scenario](../tests/team_authorization/installed_pi.py) run the pinned app-server or CLI with a one-use credential against a local Responses peer. The signed OIDC replies are synthetic. The console routes run in process. An editor publishes a Git revision. A colleague selects it and starts it after another publication. Expect one execution on replay, API-key usage, an identical result after reopening the database and a fresh login, and refusal without a worker. The editor lacks transcript access.
 
 Check refusal on a wrong challenge, missing credential acknowledgement and registry replacement. Check cancellation and graph account revocation before dispatch and during a turn. Inspect process exit, dispatcher evidence and retained capacity. A separate sandbox check denies access to a sibling file. These checks establish no live provider or hostile-workload qualification. Keep real starts [closed](trust.md#installed-team-execution).
 

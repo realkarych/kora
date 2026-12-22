@@ -210,38 +210,92 @@ async def test_candidate_errors_have_bounded_responses_and_roll_back(
 
 
 @pytest.mark.asyncio
-async def test_protection_rejects_non_codex_selection_and_compiled_harness(
+@pytest.mark.parametrize(
+    ("harness", "team"),
+    [("unknown", True), ("pi", False)],
+)
+async def test_only_supported_team_selections_can_enable_protection(
+    stand: Stand, harness: str, team: bool
+) -> None:
+    selection = replace(stand.services.selection, harness=harness, team_agent=team)
+    other = replace(stand, services=replace(stand.services, selection=selection))
+    await stand.configure(stand.settings)
+
+    with pytest.raises(ProtectionRejected):
+        await other.configure(stand.settings)
+    async with other.http(stand.settings) as http:
+        status = await http.get(STAGE, headers=headers(stand.editor))
+        denied = await http.post(
+            STAGE, headers=headers(stand.editor), json=stand.candidate
+        )
+
+    assert status.json()["mode"] == "locked"
+    assert not status.json()["can_stage"]
+    assert denied.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_personal_selection_cannot_reuse_team_protection(stand: Stand) -> None:
+    selection = replace(stand.services.selection, personal=True)
+    other = replace(stand, services=replace(stand.services, selection=selection))
+    await stand.configure(stand.settings)
+
+    with pytest.raises(ProtectionRejected):
+        await other.configure(stand.settings)
+
+    with pytest.raises(
+        ValueError, match="Team sign-in requires a separate application"
+    ):
+        other.app(stand.settings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex", "pi"])
+async def test_protection_rejects_different_selection_and_compiled_harness(
+    tmp_path: Path,
     stand: Stand,
     database: Database,
 ) -> None:
     settings = stand.settings
+    selected = stand.services.selection.harness
+    alternate = "pi" if selected == "codex" else "codex"
+    changed = stand.source.replace(f'harness="{selected}"', f'harness="{alternate}"')
+    candidate = document(tmp_path, changed.replace("Return", "Now return")) | {
+        "expected_revision": 1
+    }
     other = replace(
         stand,
         services=replace(
-            stand.services, selection=replace(stand.services.selection, harness="pi")
+            stand.services,
+            selection=replace(stand.services.selection, harness=alternate),
         ),
     )
     ir = json.dumps(stand.candidate["ir"], separators=(",", ":"))
-    assert '"harness":"codex"' in ir
-    assert prompt_profile(ir).source is not None
+    assert f'"harness":"{selected}"' in ir
+    assert prompt_profile(ir, selected).source is not None
 
     with pytest.raises(ProtectionRejected):
-        prompt_profile(ir.replace('"codex"', '"pi"'))
+        prompt_profile(ir, alternate)
+    with pytest.raises(ProtectionRejected):
+        prompt_profile(ir.replace(f'"{selected}"', '"unknown"'), "unknown")
     with pytest.raises(ProtectionRejected):
         await other.configure(settings)
     await stand.configure(settings)
     with pytest.raises(ProtectionRejected):
         await other.configure(settings)
+    async with stand.http(settings) as http:
+        mismatched = await http.post(
+            STAGE, headers=headers(stand.editor), json=candidate
+        )
     async with other.http(settings) as http:
         status = await http.get(STAGE, headers=headers(stand.editor))
-        denied = await http.post(
-            STAGE, headers=headers(stand.editor), json=stand.candidate
-        )
+        denied = await http.post(STAGE, headers=headers(stand.editor), json=candidate)
     async with database.read_snapshot() as reader:
         saved = (await reader.execute(select(release_candidate))).all()
 
     assert status.json()["mode"] == "locked"
     assert not status.json()["can_stage"]
+    assert mismatched.status_code == 422
     assert denied.status_code == 409
     assert saved == []
 

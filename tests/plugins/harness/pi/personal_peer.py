@@ -1,0 +1,74 @@
+import os
+import sys
+from pathlib import Path
+
+from kora.ir.json import JsonObject
+from kora.ir.vcs_ref_json import canonical_bytes
+from kora.plugins.harness.codex.personal import FRAME_BYTES
+from kora.plugins.harness.pi.personal import pi_launch
+from kora.protocols.lifetime import new_operation_id
+from kora.protocols.time import SystemClock
+from kora.runner.processes import GatedProcess, start_gated
+
+PEER = """
+import json, os, sys
+assert not os.listdir()
+payload, answer = sys.argv[1:]
+assert sys.stdin.buffer.read() == payload.encode()
+user = {"role": "user", "content": [{"type": "text", "text": payload}]}
+assistant = {
+    "role": "assistant",
+    "provider": "openai-codex",
+    "api": "openai-codex-responses",
+    "model": "gpt-6-sol",
+    "stopReason": "pending",
+    "content": [],
+}
+final = {
+    **assistant,
+    "stopReason": "stop",
+    "rawStopReason": "completed",
+    "content": [{"type": "text", "text": answer}],
+    "usage": {
+        "input": 50, "cacheRead": 20, "cacheWrite": 30, "output": 10,
+        "totalTokens": 110,
+    },
+}
+def send(kind, **data):
+    print(json.dumps({"type": kind, **data}))
+send("session", version=3)
+send("agent_start")
+send("turn_start")
+send("message_start", message=user)
+send("message_end", message=user)
+send("message_start", message=assistant)
+send("message_end", message=final)
+send("turn_end", message=final, toolResults=[])
+send("agent_end", messages=[user, final], willRetry=False)
+send("agent_settled", aborted=False)
+"""
+
+
+def pi_peer(
+    root: Path, *, prompt: str, schema: JsonObject, answer: str
+) -> GatedProcess:
+    home, workspace = root / "home", root / "workspace"
+    home.mkdir()
+    (home / "auth.json").touch(mode=0o600)
+    workspace.mkdir()
+    launch = pi_launch(Path(sys.executable), home, root)
+    payload = f"Output JSON schema\n{canonical_bytes(schema).decode()}\n\n{prompt}"
+    argv = (sys.executable, "-I", "-c", PEER, payload, answer)
+    clock = SystemClock()
+    descriptor = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        return start_gated(
+            launch.model_copy(update={"argv": argv}),
+            new_operation_id(),
+            descriptor,
+            clock.monotonic_ns() + 10_000_000_000,
+            clock,
+            stdio_limit=FRAME_BYTES,
+        )
+    finally:
+        os.close(descriptor)

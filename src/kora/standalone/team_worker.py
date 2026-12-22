@@ -14,10 +14,9 @@ from kora.models.first_agent import FirstAgentInstallation, prepare_team_request
 from kora.models.worker_claims import WorkerClaim, WorkerClaimRequest
 from kora.models.worker_usage import UsageReport
 from kora.models.workers import WorkerRegistration
-from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal_result import (
     PersonalResultError,
-    prepare_codex_artifacts,
+    prepare_agent_artifacts,
 )
 from kora.protocols.deadline_records import parsed_instant
 from kora.protocols.evidence import ClosureEvidence, EvidenceScope
@@ -141,11 +140,15 @@ class TeamWorker:
             or grant.dispatcher_id != claim.dispatcher_id
             or grant.lease_epoch != claim.lease_epoch
             or claim.namespace_id != self.execution.namespace_id
+            or self.channel.harness != self.execution.harness
             or not self.execution.confirmed()
         ):
             raise AgentExecutionRefused()
         payload = prepare_team_request(
-            claim, self.installation, version=CODEX_VERSION
+            claim,
+            self.installation,
+            version=self.channel.version,
+            harness=self.channel.harness,
         ).payload
         attempt = claim.attempt_id
         digest = "sha256:" + sha256(payload).hexdigest()
@@ -236,8 +239,8 @@ class TeamWorker:
         if (
             not authorized
             or turn.request_digest != digest
-            or result.harness != "codex"
-            or result.installed_version != CODEX_VERSION
+            or result.harness != self.channel.harness
+            or result.installed_version != self.channel.version
             or result.billing_class != "api_key"
             or any(
                 row.billing_class != "api_key" or row.model != turn.model
@@ -286,7 +289,7 @@ class TeamWorker:
             outcome = ErrorClass.HARNESS_ERROR
         else:
             try:
-                outcome = prepare_codex_artifacts(
+                outcome = prepare_agent_artifacts(
                     result,
                     model=turn.model,
                     price=claim.price_table,

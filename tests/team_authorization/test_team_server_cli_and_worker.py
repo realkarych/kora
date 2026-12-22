@@ -66,10 +66,9 @@ from kora.models.worker_usage import AcceptedUsageReport, UsageReport
 from kora.observability import ProcessDiagnostics
 from kora.plugins.authentication.oidc_identity import OidcClient
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
-from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal_result import (
     PersonalResult,
-    prepare_codex_artifacts,
+    prepare_agent_artifacts,
 )
 from kora.protocols.identity import ProcessIdentity
 from kora.protocols.worker_heartbeats import HeartbeatResponse, WorkerHeartbeat
@@ -94,6 +93,7 @@ from kora.standalone.team_server import (
     TEAM_TLS_CERT_ENV,
     TEAM_TLS_KEY_ENV,
     TEAM_WORKER_DOMAIN_ENV,
+    TEAM_WORKER_HARNESS_ENV,
     TEAM_WORKER_ID_ENV,
     TEAM_WORKER_INCARNATION_ENV,
     TeamServerConfigError,
@@ -275,7 +275,7 @@ class _FixtureExecutor:
             authorize=noop,
         )
         assert isinstance(turn, TeamTurn)
-        prepared = prepare_codex_artifacts(
+        prepared = prepare_agent_artifacts(
             turn.session,
             model=turn.model,
             price=claim.price_table,
@@ -423,6 +423,12 @@ def test_serve_team_refuses_invalid_tls_origin_admin_and_partial_worker(
         read_team_server_settings({**env, INSTANCE_ADMIN_ENV: "not-json"})
     with pytest.raises(TeamServerConfigError, match="incomplete_worker_binding"):
         read_team_server_settings({**env, TEAM_WORKER_ID_ENV: "worker-1"})
+    with pytest.raises(TeamServerConfigError, match="incomplete_worker_binding"):
+        read_team_server_settings(
+            {**env, TEAM_WORKER_HARNESS_ENV: "pi", TEAM_WORKER_ID_ENV: "worker-1"}
+        )
+    with pytest.raises(TeamServerConfigError, match="unsupported_worker_harness"):
+        read_team_server_settings({**env, TEAM_WORKER_HARNESS_ENV: "unknown"})
     with pytest.raises(TeamServerConfigError, match="invalid_host"):
         read_team_server_settings(env, host="::1")
     with pytest.raises(TeamServerConfigError, match="invalid_host"):
@@ -518,7 +524,10 @@ async def test_mounted_worker_agent_routes_return_canonical_404_405_and_401(
             store=case.service.records.storage,
             prepare_request=lambda claim: (
                 prepare_team_request(
-                    claim, worker.installation, version=CODEX_VERSION
+                    claim,
+                    worker.installation,
+                    version=worker.channel.version,
+                    harness=worker.channel.harness,
                 ).payload
             ),
             runtimes={"local": case.service.capabilities},
@@ -675,6 +684,7 @@ async def test_team_worker_authority_current_tracks_revocation(
         "no_registry_before_seal",
     ],
 )
+@pytest.mark.parametrize("team_harness", ["codex", "pi"])
 async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
     timing: str,
     case: TeamCase,
@@ -689,12 +699,18 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
         TEAM_ORIGIN_ENV: f"https://127.0.0.1:{port}",
         TEAM_TLS_CERT_ENV: str(tls.cert_file),
         TEAM_TLS_KEY_ENV: str(tls.key_file),
+        TEAM_WORKER_HARNESS_ENV: case.service.harness,
         TEAM_WORKER_ID_ENV: case.credential.principal.owner,
         TEAM_WORKER_INCARNATION_ENV: case.service.identifiers.new(),
         TEAM_WORKER_DOMAIN_ENV: case.service.identifiers.new(),
     }
     server_settings = read_team_server_settings(env, host="127.0.0.1", port=port)
+    with pytest.raises(TeamServerConfigError, match="unsupported_worker_harness"):
+        read_team_server_settings(
+            {**env, TEAM_WORKER_HARNESS_ENV: "unknown"}, host="127.0.0.1", port=port
+        )
     assert server_settings.worker_binding is not None
+    assert server_settings.worker_binding.harness == case.service.harness
     binding: TeamWorkerBindingSettings = server_settings.worker_binding
 
     async with case.open() as (embedded_worker, browser):
@@ -723,7 +739,10 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
             preparer,
             prepare_request=lambda claim: (
                 prepare_team_request(
-                    claim, embedded_worker.installation, version=CODEX_VERSION
+                    claim,
+                    embedded_worker.installation,
+                    version=embedded_worker.channel.version,
+                    harness=embedded_worker.channel.harness,
                 ).payload
             ),
         )
@@ -822,7 +841,10 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
                 executor=executor,
                 prepare_request=lambda claim: (
                     prepare_team_request(
-                        claim, embedded_worker.installation, version=CODEX_VERSION
+                        claim,
+                        embedded_worker.installation,
+                        version=embedded_worker.channel.version,
+                        harness=embedded_worker.channel.harness,
                     ).payload
                 ),
                 clock=case.service.clock,
@@ -942,7 +964,10 @@ async def test_graceful_shutdown_never_fabricates_closure_or_calls_complete(
             preparer,
             prepare_request=lambda claim: (
                 prepare_team_request(
-                    claim, embedded_worker.installation, version=CODEX_VERSION
+                    claim,
+                    embedded_worker.installation,
+                    version=embedded_worker.channel.version,
+                    harness=embedded_worker.channel.harness,
                 ).payload
             ),
         )
@@ -981,7 +1006,10 @@ async def test_graceful_shutdown_never_fabricates_closure_or_calls_complete(
                 executor=executor,
                 prepare_request=lambda claim: (
                     prepare_team_request(
-                        claim, embedded_worker.installation, version=CODEX_VERSION
+                        claim,
+                        embedded_worker.installation,
+                        version=embedded_worker.channel.version,
+                        harness=embedded_worker.channel.harness,
                     ).payload
                 ),
                 clock=case.service.clock,
@@ -1157,7 +1185,7 @@ def test_worker_agent_route_requires_matching_deployment_team_execution(
     profile = installed_worker_profile("2000", heartbeat=True)
     assert profile is not None
     capabilities = LocalRuntimeConfiguration(state_root=None).capabilities()
-    selection = replace(deployment_selection("codex", capabilities), team_codex=True)
+    selection = replace(deployment_selection("codex", capabilities), team_agent=True)
     deployment_without_team = GraphServices(
         database, preparer, selection, ids, team_execution=None
     )

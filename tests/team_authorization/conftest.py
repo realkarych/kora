@@ -1,3 +1,5 @@
+from typing import Literal
+
 import pytest
 
 from kora.db.team_authentication import TeamDirectory
@@ -12,3 +14,8 @@ def accounts() -> GraphAccounts:
 @pytest.fixture
 def directory() -> TeamDirectory:
     return TeamDirectory()
+
+
+@pytest.fixture
+def team_harness() -> Literal["codex", "pi"]:
+    return "codex"

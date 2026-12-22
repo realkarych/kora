@@ -1,5 +1,4 @@
 import json
-import os
 import sys
 import time
 from pathlib import Path
@@ -13,7 +12,7 @@ from kora.models.runs import AcceptedRun
 if __package__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
-from tests.plugins.harness.codex.live_graph import cli, environment, serving
+from tests.plugins.harness.codex.live_graph import cli, serving, setup
 
 GRAPH = Path(__file__).resolve().parents[4] / "examples" / "weekly-report" / "graph.py"
 
@@ -126,16 +125,10 @@ def execute(
 
 
 def main() -> None:
-    if len(sys.argv) != 3:
-        raise SystemExit("Expected a Codex binary and a new state directory.")
-    os.umask(0o077)
-    codex = Path(sys.argv[1]).absolute()
-    directory = Path(sys.argv[2]).resolve()
-    directory.mkdir(mode=0o700)
-    compiled = cli(directory, environment(), "compile", str(GRAPH), "--format", "json")
+    directory, executable, pi, compiled = setup(GRAPH)
     document = directory / "weekly_report.json"
     document.write_text(json.dumps(compiled))
-    with serving(directory, codex, restart=False) as env:
+    with serving(directory, executable, pi=pi, restart=False) as env:
         deploy = DeployResponse.model_validate(
             cli(directory, env, "deploy", str(document), "--json")
         )
@@ -148,7 +141,7 @@ def main() -> None:
         or results[0].attempt_id == results[1].attempt_id
     ):
         raise RuntimeError("runs shared an identity")
-    with serving(directory, codex, restart=True) as env:
+    with serving(directory, executable, pi=pi, restart=True) as env:
         for result in results:
             stored = cli(directory, env, "result", result.run_id, "--json")
             if RunResult.model_validate(stored) != result:

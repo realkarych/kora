@@ -11,7 +11,7 @@ from tests.api.deployment_cases import DEFAULT_POLICY
 from tests.engine.graph_output_cases import child
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "examples/compare-matches/graph.py"
-PERSONAL = DeploymentSelection("codex", UNENFORCED, personal_codex=True)
+PERSONAL = DeploymentSelection("codex", UNENFORCED, personal=True)
 
 
 def test_comparison_uses_explicit_inputs_and_requires_personal_execution(
@@ -35,7 +35,7 @@ def test_comparison_uses_explicit_inputs_and_requires_personal_execution(
     other = [
         check_deployment_document(document, profile, DEFAULT_POLICY)
         for profile in (
-            DeploymentSelection("codex", UNENFORCED, team_codex=True),
+            DeploymentSelection("codex", UNENFORCED, team_agent=True),
             DeploymentSelection("codex", UNENFORCED),
         )
     ]

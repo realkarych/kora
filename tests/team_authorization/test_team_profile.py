@@ -1,5 +1,7 @@
 import asyncio
+import json
 import secrets
+import stat
 from itertools import count
 from pathlib import Path
 
@@ -15,8 +17,12 @@ from kora.plugins.harness.codex.launch_configuration import (
 )
 from kora.plugins.harness.codex.team import TeamTurnRefused, team_turn
 from kora.plugins.runtime.local.team_codex import MODEL, SANDBOX, isolated_launch
+from kora.plugins.runtime.local.team_pi import agent_ready, isolated_pi_launch
 from kora.protocols.agent_session_snapshot import checked_structured_output
+from kora.protocols.lifetime import ProcessDomain
 from kora.protocols.time import SystemClock
+from kora.runner.filesystem import FilesystemError
+from tests.api.support import storage_dir
 from tests.plugins.harness.codex.test_app_server_output import (
     item,
     terminal_frame,
@@ -27,6 +33,8 @@ from tests.plugins.harness.codex.test_app_server_usage import FIRST, notice
 from tests.plugins.harness.codex.test_chatgpt import HOME, WORK, reply, request
 from tests.plugins.harness.codex.test_selected_startup import THREAD_ID
 from tests.plugins.harness.codex.wire_fixture import Wire, future_deadline, wire
+
+__all__ = ["storage_dir"]
 
 PROFILE = CodexLaunchProfile(MODEL, "http://127.0.0.1:8081/v1", "read-only")
 
@@ -57,6 +65,130 @@ def test_offline_process_uses_only_its_private_paths_and_credential() -> None:
         "KORA_TEAM_PROCESS": "marker",
         PROVIDER_KEY: credential,
     }
+
+
+def test_pi_uses_a_private_provider_and_no_tools_or_discovery(
+    storage_dir: Path,
+) -> None:
+    binary = storage_dir.parent / "pi"
+    credential = secrets.token_urlsafe(32)
+    agent = storage_dir / "agent"
+
+    launch = isolated_pi_launch(binary, storage_dir, 8081, credential, "marker")
+    env = {row.name: row.value for row in launch.environment}
+    models = agent / "models.json"
+
+    assert launch.domain is ProcessDomain.DETACHED
+    assert launch.executable == launch.argv[0] == SANDBOX
+    assert credential not in str(launch.argv)
+    assert '(allow network-outbound (remote tcp "localhost:8081"))' in launch.argv[6]
+    assert launch.argv[6].count("network") == 1
+    assert "(deny default)" in launch.argv[6]
+    assert "/private/etc/codex" not in launch.argv[6]
+    assert launch.argv[7:-1] == (
+        str(binary),
+        "--offline",
+        "--mode",
+        "json",
+        "--print",
+        "--model",
+        f"kora-team/{MODEL}",
+        "--no-session",
+        "--no-approve",
+        "--no-tools",
+        "--no-mcp",
+        "--no-extensions",
+        "--no-skills",
+        "--no-context-files",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--system-prompt",
+    )
+    assert env == {
+        "HOME": str(storage_dir / "home"),
+        "TMPDIR": str(storage_dir / "tmp"),
+        "PATH": "/usr/bin:/bin",
+        "KORA_TEAM_PROCESS": "marker",
+        "PI_CODING_AGENT_DIR": str(agent),
+        "KORA_PI_API_KEY": credential,
+    }
+    assert list(agent.iterdir()) == [models]
+    assert stat.S_IMODE(models.stat().st_mode) == 0o600
+    assert json.loads(models.read_bytes()) == {
+        "providers": {
+            "kora-team": {
+                "api": "openai-responses",
+                "baseUrl": "http://127.0.0.1:8081/v1",
+                "apiKey": "$KORA_PI_API_KEY",
+                "models": [{"id": MODEL}],
+            }
+        }
+    }
+    assert not agent_ready(agent, 8081)
+
+
+@pytest.mark.parametrize("port", [True, 0, 1023, 65536])
+def test_pi_rejects_invalid_ports_before_configuration(
+    storage_dir: Path, port: int
+) -> None:
+    binary = storage_dir.parent / "pi"
+
+    with pytest.raises(TeamTurnRefused):
+        isolated_pi_launch(binary, storage_dir, port, "offline", "marker")
+
+    assert not list(storage_dir.iterdir())
+
+
+@pytest.mark.parametrize("name", ["auth.json", "models-store.json"])
+def test_pi_rechecks_a_ready_profile_during_a_native_store_lock(
+    storage_dir: Path, name: str
+) -> None:
+    isolated_pi_launch(
+        storage_dir.parent / "pi", storage_dir, 8081, "offline", "marker"
+    )
+    agent = storage_dir / "agent"
+    for store in ("auth.json", "models-store.json"):
+        (agent / store).write_bytes(b"{}")
+        (agent / store).chmod(0o600)
+    lock = agent / f"{name}.lock"
+    assert agent_ready(agent, 8081)
+
+    lock.mkdir()
+    held = agent_ready(agent, 8081)
+    (lock / "unexpected").touch()
+    with pytest.raises(TeamTurnRefused):
+        agent_ready(agent, 8081)
+    (lock / "unexpected").unlink()
+    (agent / name).write_bytes(b"[]")
+    with pytest.raises(TeamTurnRefused):
+        agent_ready(agent, 8081)
+
+    assert held
+
+
+@pytest.mark.parametrize(
+    "fault", ["auth.json", "models-store.json", "models.json", "settings.json", "link"]
+)
+def test_pi_rejects_changes_to_the_private_profile(
+    storage_dir: Path, fault: str
+) -> None:
+    isolated_pi_launch(
+        storage_dir.parent / "pi", storage_dir, 8081, "offline", "marker"
+    )
+    agent = storage_dir / "agent"
+    for store in ("auth.json", "models-store.json"):
+        (agent / store).write_bytes(b"{}")
+        (agent / store).chmod(0o600)
+    assert agent_ready(agent, 8081)
+
+    if fault == "link":
+        (agent / "auth.json").unlink()
+        (agent / "auth.json").symlink_to("models-store.json")
+    else:
+        (agent / fault).write_bytes(b"[]")
+
+    with pytest.raises((TeamTurnRefused, FilesystemError, OSError)):
+        agent_ready(agent, 8081)
 
 
 async def prepare(connection: Wire, fault: str) -> None:

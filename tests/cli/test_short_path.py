@@ -81,6 +81,10 @@ async def test_personal_run_corrects_and_replays_one_pinned_start(
             refused = await kora(["down"], profile)
         finally:
             runtime.write_bytes(metadata)
+        mismatch = await kora(["up", "--pi", "--json"], home)
+        conflict = await kora(
+            ["up", "--codex", "/private/unused", "--pi", "--json"], home
+        )
         reused = await kora(["up", "--json"], home)
         session = await kora(["session"], profile)
         mode = stat.S_IMODE(runtime.stat().st_mode)
@@ -141,6 +145,9 @@ async def test_personal_run_corrects_and_replays_one_pinned_start(
 
     assert refused.code == 78
     assert b"Cannot verify" in refused.stderr
+    assert mismatch.code == 78
+    assert conflict.code == 78
+    assert b"Select only one" in conflict.stderr
     assert first.code == reused.code == deployed.code == session.code == 0
     assert b"does not report start permission" in session.stdout
     assert json.loads(first.stdout)["started"] is True
