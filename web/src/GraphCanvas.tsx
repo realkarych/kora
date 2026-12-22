@@ -14,6 +14,7 @@ type Props = {
   layout: Layout
   evidence: Overlay
   selected?: string
+  priority?: string
   choose: (id: string) => void
   list: boolean
 }
@@ -102,7 +103,7 @@ function centered(layout: Layout, id: string, zoom = 1) {
   return item && { zoom, x: ((layout.width - nodeWidth) / 2 - item.x) * zoom, y: ((layout.height - nodeHeight) / 2 - item.y) * zoom }
 }
 
-function openingView(layout: Layout, { selected, initialView }: Pick<Props, 'selected' | 'initialView'>,
+function openingView(layout: Layout, { selected, priority, initialView }: Pick<Props, 'selected' | 'priority' | 'initialView'>,
   bounds: { width: number; height: number }, fit: number) {
   if (initialView) {
     const zoom = initialView.zoom || fit
@@ -112,16 +113,16 @@ function openingView(layout: Layout, { selected, initialView }: Pick<Props, 'sel
     return initialView
   }
   if (layout.nodes.size <= 12 || fit >= .6) return initial
-  const target = selected ?? layout.nodes.keys().next().value
+  const target = priority ?? selected ?? layout.nodes.keys().next().value
   return target ? centered(layout, target) ?? initial : initial
 }
 
-function Viewport({ ref, initialView, layout, evidence, selected, choose }: Omit<Props, 'list'>) {
+function Viewport({ ref, initialView, layout, evidence, selected, priority, choose }: Omit<Props, 'list'>) {
   const canvas = useRef<HTMLDivElement>(null)
   const plot = useRef<HTMLDivElement>(null)
   const revealing = useRef<HTMLElement | null>(null)
   const [bounds, resize] = useState({ width: 0, height: 0 })
-  const [opening] = useState({ selected, initialView })
+  const [opening] = useState({ selected, priority, initialView })
   const [position, move] = useState<MapView>()
   const [main, simplify] = useState(false)
   const [full, expand] = useState(false)

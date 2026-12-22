@@ -41,7 +41,7 @@ function suggested(layout: Layout, evidence: Overlay) {
       best = priority
     }
   }
-  return selected
+  return { selected, priority: best >= 3 ? selected : undefined }
 }
 
 type Details = Pick<Props, 'historical' | 'paging' | 'inspect' | 'filtered' | 'filter' | 'queues' | 'stepActions'> & {
@@ -191,10 +191,11 @@ export default function RunGraph({
   const body = current?.body ?? definition.root
   const layout = useMemo(() => graphLayout(body), [body])
   const lookup: Overlay = id => choice && !current?.prefix ? undefined : evidence.get((current?.prefix ?? '') + id)
-  const id = selection === undefined ? suggested(layout, lookup) : selection
+  const suggestion = suggested(layout, lookup)
+  const id = selection === undefined ? suggestion.selected : selection
   const item = id && layout.nodes.get(id)
   const opener = useRef<string | null>(null)
-  const restored = useRef(initial?.selected)
+  const restored = useRef(initial && item ? item.node.id : undefined)
 
   useLayoutEffect(() => {
     const target = restored.current
@@ -288,7 +289,8 @@ export default function RunGraph({
       {list && <strong className="steps-heading">Steps <span>{body.nodes.length}</span></strong>}
       <Search layout={layout} choose={choose} />
       <GraphCanvas ref={viewport} initialView={choice === initial?.body ? initial.viewport : undefined}
-        list={list} layout={layout} evidence={lookup} selected={item ? item.node.id : undefined} choose={choose} />
+        list={list} layout={layout} evidence={lookup} priority={initial ? undefined : suggestion.priority}
+        selected={item ? item.node.id : undefined} choose={choose} />
     </div>
     {item && <Overview item={item} layout={layout} evidence={lookup} choose={choose} enter={enter} inspect={inspect}
       historical={historical} paging={paging} queues={queues} stepActions={stepActions} filtered={filtered}

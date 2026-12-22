@@ -58,6 +58,14 @@ function distinguishNames(nodes: Map<string, Position>) {
   }
 }
 
+function curveLabel(x: number, y: number, end: number, bottom: number, bend: number, t: number): Point {
+  const progress = t * t * (3 - 2 * t)
+  return {
+    x: x + (end - x) * progress + 3 * bend * t * (1 - t) * (1 - 2 * t),
+    y: y + (bottom - y) * progress,
+  }
+}
+
 function rows(body: GraphBody) {
   const columns: TopologyNode[][] = []
   for (const node of body.nodes) {
@@ -128,7 +136,8 @@ export function graphLayout(body: GraphBody): Layout {
     if (end - x <= 116) {
       const bend = (entry - x) * .56
       const path = ['M', x, y, 'C', x + bend, y, entry - bend, bottom, ...finish].join(' ')
-      wires.push({ edge, secondary: false, path, label: labeled ? { x: (x + end) / 2, y: (y + bottom) / 2 } : undefined })
+      const label = labeled ? curveLabel(x, y, entry, bottom, bend, edge.input ? .6 : .5) : undefined
+      wires.push({ edge, secondary: false, path, label })
       continue
     }
     const side = y + bottom < height ? 0 : 1
