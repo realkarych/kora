@@ -8,6 +8,7 @@ import pytest_asyncio
 
 from kora.cel_eval.binding import Binding, load_binding
 from kora.db.connection import Database, DatabaseSettings
+from tests.support.ci_progress import progress
 from tests.support.database_cases import SELECTED_DATABASES
 from tests.support.databases import (
     EMPTY_TEMPLATE,
@@ -27,6 +28,13 @@ DATABASE_NUMBERS: Iterator[int] = itertools.count(1)
 def pytest_report_header(config: pytest.Config) -> list[str]:
     names = ", ".join(kind.value for kind in SELECTED_DATABASES)
     return [f"kora test databases: {names}"]
+
+
+@pytest.fixture(autouse=True)
+def scaffold_progress(request: pytest.FixtureRequest) -> Iterator[None]:
+    progress.mark("test", request.node.nodeid)
+    yield
+    progress.mark("cleanup")
 
 
 @pytest.fixture(params=SELECTED_DATABASES)
@@ -66,14 +74,17 @@ def database_settings(
     sqlite_template: Path,
 ) -> Iterator[DatabaseSettings]:
     if database_kind is DatabaseKind.SQLITE:
+        progress.mark("sqlite-copy")
         yield copy_sqlite_template(sqlite_template, tmp_path / "kora.db")
         return
     server: PostgresServer = request.getfixturevalue("postgres_server")
     name = f"kora_test_{os.getpid()}_{next(DATABASE_NUMBERS)}"
+    progress.mark("postgres-create")
     server.create_database(name, TEMPLATE_DATABASE)
     try:
         yield server.settings_for(name)
     finally:
+        progress.mark("postgres-drop")
         server.drop_database(name)
 
 
@@ -86,10 +97,12 @@ def empty_database_settings(
         return
     server: PostgresServer = request.getfixturevalue("postgres_server")
     name = f"kora_empty_{os.getpid()}_{next(DATABASE_NUMBERS)}"
+    progress.mark("postgres-create")
     server.create_database(name, EMPTY_TEMPLATE)
     try:
         yield server.settings_for(name)
     finally:
+        progress.mark("postgres-drop")
         server.drop_database(name)
 
 
@@ -97,8 +110,10 @@ def empty_database_settings(
 async def database(database_settings: DatabaseSettings) -> AsyncIterator[Database]:
     created = Database(database_settings)
     try:
+        progress.mark("database-ready")
         yield created
     finally:
+        progress.mark("database-close")
         await created.close()
 
 

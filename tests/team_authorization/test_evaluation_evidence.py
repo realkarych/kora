@@ -18,6 +18,7 @@ from kora.protocols.storage_models import ContentRef
 from tests.api.deployment_cases import preparer
 from tests.api.support import storage_dir
 from tests.plugins.authentication.test_oidc import client, signer
+from tests.support.ci_progress import progress
 from tests.team_authorization.evaluation_stand import (
     EVAL,
     FIXED,
@@ -40,7 +41,9 @@ async def short_evaluation(pilot: Pilot) -> tuple[EvaluationReceipt, EvaluationR
     assert runner is not None
     for _ in range(2 * pilot.rules.repeats):
         async with asyncio.timeout(15):
+            progress.mark("evaluation-step")
             await runner.step()
+            progress.mark("worker-turn")
             await pilot.worker.run_once()
     report = await pilot.finish(proposal)
     assert report.eligible
@@ -99,6 +102,7 @@ async def test_revalidate_original_proof(
         attempt_id = observation.attempts[0][4:]
         database = case.service.database
         release = command(receipt, "release", report)
+        progress.mark("read-snapshot")
         async with database.read_snapshot() as reader:
             original = await reader.scalar(
                 select(run_inputs.c.params).where(run_inputs.c.run_id == run_id)

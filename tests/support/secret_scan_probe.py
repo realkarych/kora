@@ -6,7 +6,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import cast
 
-from scripts.ci.secret_scan import SCANNER, cached_archive, executable, git, log_options
+from scripts.ci.secret_scan import (
+    FINDINGS,
+    SCANNER,
+    cached_archive,
+    executable,
+    git,
+    scan,
+    scan_command,
+)
 
 
 def commit(repository: Path, content: str) -> str:
@@ -27,12 +35,7 @@ def repository(root: Path) -> Path:
 def findings(scanner: Path, root: Path, scope: str, output: Path) -> set[str]:
     result = subprocess.run(
         [
-            str(scanner),
-            "git",
-            str(root),
-            "--redact=100",
-            "--no-banner",
-            f"--log-opts={log_options(scope)}",
+            *scan_command(scanner, root, scope),
             "--report-format=json",
             f"--report-path={output}",
         ],
@@ -40,7 +43,7 @@ def findings(scanner: Path, root: Path, scope: str, output: Path) -> set[str]:
         capture_output=True,
         timeout=30,
     )
-    if result.returncode not in {0, 1} or not output.is_file():
+    if result.returncode not in {0, FINDINGS} or not output.is_file():
         raise ValueError("scanner integration failed to produce findings")
     decoded: object = json.loads(output.read_bytes())
     if not isinstance(decoded, list):
@@ -53,7 +56,7 @@ def findings(scanner: Path, root: Path, scope: str, output: Path) -> set[str]:
         if not isinstance(value, str):
             raise ValueError("missing finding revision")
         commits.add(value)
-    if bool(commits) != (result.returncode == 1):
+    if bool(commits) != (result.returncode == FINDINGS):
         raise ValueError("scanner result and findings disagree")
     return commits
 
@@ -90,11 +93,17 @@ def verify_histories(scanner: Path, temporary: Path) -> None:
     head = commit(root, f"merge_token = {token}")
     if head not in findings(scanner, root, f"{base}..{head}", temporary / "merge.json"):
         raise ValueError("scanner omitted merge-resolution content")
+    if scan(scanner, root, f"{base}..{head}") != FINDINGS:
+        raise ValueError("scanner did not distinguish a match")
     root = repository(temporary / "clean")
     base = commit(root, "base")
     head = commit(root, "clean")
     if findings(scanner, root, f"{base}..{head}", temporary / "clean.json"):
         raise ValueError("clean fixture produced a finding")
+    if scan(scanner, root, f"{base}..{head}") != 0:
+        raise ValueError("scanner refused the clean range")
+    if scan(scanner, root, "missing-revision") in (0, FINDINGS):
+        raise ValueError("scanner did not distinguish a Git error")
 
 
 def main() -> None:
@@ -115,6 +124,7 @@ def main() -> None:
                     "actual-head",
                     "merge-resolution",
                     "clean-range",
+                    "missing-revision",
                 ],
             }
         )

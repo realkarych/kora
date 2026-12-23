@@ -49,6 +49,7 @@ from tests.api.test_console_sessions import ORIGIN
 from tests.client.support import write_tls_material
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.test_oidc import ISSUER, SUBJECT
+from tests.support.ci_progress import progress
 from tests.support.parity import uncovered_operations
 from tests.team_authorization.test_candidates import (
     GRAPH,
@@ -232,6 +233,7 @@ class Pilot:
         )
 
     async def report(self, receipt: EvaluationReceipt) -> EvaluationReport:
+        progress.mark("report")
         response = await self.browser.get(
             EVAL, params={"plan": receipt.plan_id}, headers=self.maker
         )
@@ -249,7 +251,9 @@ class Pilot:
         assert runner is not None
         async with asyncio.timeout(15):
             while True:
+                progress.mark("evaluation-step")
                 await runner.step()
+                progress.mark("read-snapshot")
                 async with self.case.service.database.read_snapshot() as reader:
                     state = await reader.scalar(
                         select(eval_plan.c.state).where(

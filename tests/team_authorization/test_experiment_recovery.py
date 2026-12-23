@@ -18,6 +18,7 @@ from tests.api.deployment_cases import preparer
 from tests.api.support import storage_dir
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.test_oidc import client, signer
+from tests.support.ci_progress import progress
 from tests.team_authorization.evaluation_stand import (
     api_capture,
     connected,
@@ -116,6 +117,7 @@ async def test_aa_fence_recovery_stop_race_and_required_gate(
         event.listen(engine, "after_cursor_execute", wait_for_exit)
         cleanup.callback(event.remove, engine, "after_cursor_execute", wait_for_exit)
         async with asyncio.timeout(10):
+            progress.mark("worker-stop")
             await reading.wait()
 
     assert not tick.result()
@@ -135,9 +137,11 @@ async def test_aa_fence_recovery_stop_race_and_required_gate(
     ):
         replayed = await post(restored, first, operator=True)
         async with asyncio.timeout(30):
+            progress.mark("worker-turn")
             await worker.run_once()
             await label(restored, owner, saved.item, "delivery")
             other = await post(restored, delivery(opened, 2, SAME), operator=True)
+            progress.mark("worker-turn")
             await worker.run_once()
         await label(restored, owner, other.json()["item"], "delivery")
         third = delivery(opened, 3, SAME)
@@ -151,6 +155,7 @@ async def test_aa_fence_recovery_stop_race_and_required_gate(
         await post(restored, action(opened, "resume"), status=409)
         if accepted.status_code == 200:
             async with asyncio.timeout(20):
+                progress.mark("worker-turn")
                 await worker.run_once()
         state = await status_of(restored)
         assert state.series

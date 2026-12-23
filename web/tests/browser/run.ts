@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 import { arch, platform, release } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { build } from 'vite'
+import { checkPhase, failureSite } from './check-phase.ts'
 import { assetHashes, git, repository, webRoot } from './build.ts'
 import { failureChecks, runnerCancellation } from './negative.ts'
 import { smoke } from './smoke.ts'
@@ -46,7 +47,7 @@ const save = (): void => {
 }
 const started = performance.now()
 try {
-  runnerChecks()
+  await runnerChecks()
   report.preflightChecks = 'passed'
   const checkout = await git(['rev-parse', 'HEAD'])
   const prHead = process.env.KORA_BROWSER_REVISION ?? checkout
@@ -68,7 +69,7 @@ try {
   report.browserDistribution = distribution
   report.lockSha256 = createHash('sha256').update(await readFile(join(webRoot, 'pnpm-lock.yaml'))).digest('hex')
   assert(process.env.NODE_ENV === undefined || process.env.NODE_ENV === 'production', 'Browser checks require a production build environment')
-  if (!cancelProbe) await build({ root: webRoot, configFile: join(webRoot, 'vite.config.ts'), logLevel: 'error' })
+  if (!cancelProbe) await checkPhase('build', () => build({ root: webRoot, configFile: join(webRoot, 'vite.config.ts'), logLevel: 'error' }))
   const headAssets = await assetHashes(webRoot)
   report.assets = headAssets
   const readyForCancellation = async (pids: number[]): Promise<void> => {
@@ -78,38 +79,40 @@ try {
     await cancelled
     assert(!cancellation.signal.aborted, 'Browser runner interrupted')
   }
-  report.productionSmoke = await smoke(webRoot, 'production', output, readyForCancellation)
-  report.developmentSmoke = await smoke(webRoot, 'development', output)
-  await runResultChecks(output)
+  report.productionSmoke = await checkPhase('production-smoke', () => smoke(webRoot, 'production', output, readyForCancellation))
+  report.developmentSmoke = await checkPhase('development-smoke', () => smoke(webRoot, 'development', output))
+  await checkPhase('run-result', () => runResultChecks(output))
   report.runResult = 'passed'
-  await liveRunChecks()
-  await runTopologyChecks(output)
+  await checkPhase('live-run', liveRunChecks)
+  await checkPhase('topology', () => runTopologyChecks(output))
   report.runTopology = 'passed'
-  await runStepChecks(output)
+  await checkPhase('steps', () => runStepChecks(output))
   report.runSteps = 'passed'
-  await authModeChecks()
+  await checkPhase('authentication', authModeChecks)
   report.authMode = 'passed'
-  await graphLaunchChecks(output)
+  await checkPhase('graph-launch', () => graphLaunchChecks(output))
   report.graphLaunch = 'passed'
-  report.failureChecks = await failureChecks(webRoot, output)
-  report.ownershipChecks = await ownershipChecks(webRoot)
-  await runnerCancellation(output)
-  await runnerCancellation(output, true)
-  await runnerCancellation(output, false, true)
+  report.failureChecks = await checkPhase('failure-probes', () => failureChecks(webRoot, output))
+  report.ownershipChecks = await checkPhase('ownership', () => ownershipChecks(webRoot))
+  await checkPhase('cancellation', () => runnerCancellation(output))
+  await checkPhase('forced-cancellation', () => runnerCancellation(output, true))
+  await checkPhase('report-collision', () => runnerCancellation(output, false, true))
   report.reportCollision = 'passed'
   report.runnerCancellation = 'passed'
-  await artifactLimits(webRoot, output)
+  await checkPhase('artifact-limits', () => artifactLimits(webRoot, output))
   report.artifactLimits = 'passed'
-  await networkChecks(output)
+  await checkPhase('network', () => networkChecks(output))
   report.networkChecks = 'passed'
   assert.deepEqual(await assetHashes(webRoot), headAssets, 'Browser fixtures changed the production assets')
   report.status = 'passed'
 } catch (error) {
   report.status = 'failed'
+  const site = error instanceof Error ? failureSite(error) : undefined
+  if (site) process.stdout.write(`${JSON.stringify({ event: 'browser.failure', ...site })}\n`)
   report.failure = { code: error instanceof SyntaxError ? 'invalid-json' : error instanceof assert.AssertionError ? 'invalid-evidence' : 'operation-failed' }
   process.exitCode = 1
 } finally {
-  await closeOwners()
+  await checkPhase('cleanup', closeOwners)
   limits.close()
   if (cancellation.signal.aborted || limits.failed) { report.status = 'failed'; process.exitCode = 1 }
   report.artifactLimitFailed = limits.failed

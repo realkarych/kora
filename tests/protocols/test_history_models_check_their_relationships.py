@@ -32,6 +32,12 @@ from kora.protocols.history import (
     recovery_page_size,
 )
 from kora.protocols.identity import GrantBinding
+from tests.measurements.runtime_workload import (
+    final_page,
+    final_page_capacity,
+    fits,
+    widest_closures,
+)
 from tests.protocols import runtime_documents as documents
 from tests.protocols.runtime_documents import (
     WIDEST,
@@ -42,6 +48,22 @@ from tests.protocols.runtime_documents import (
 
 POSITION_LIMIT: int = 16_384
 RECORD_LIMIT: int = 16_384
+
+
+def test_recovery_measurement_uses_the_largest_valid_final_page() -> None:
+    closures = widest_closures(58)
+    valid = [
+        count
+        for count in range(1, len(closures) + 1)
+        if fits(RecoveryPage, final_page(closures, count))
+    ]
+
+    capacity = final_page_capacity(closures)
+
+    assert capacity == max(valid)
+    assert capacity < len(closures)
+    with pytest.raises(ValueError, match="no final recovery page fits"):
+        final_page_capacity([])
 
 
 def widest_snapshot() -> dict[str, object]:

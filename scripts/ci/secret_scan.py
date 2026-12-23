@@ -6,14 +6,16 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from typing import cast
 
 MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
 MAX_BINARY_BYTES = 64 * 1024 * 1024
+FINDINGS = 41
 REVISION = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 
@@ -185,6 +187,33 @@ def cached_archive(cache: Path, artifact: Artifact) -> Path:
     return archive
 
 
+def scan_command(scanner: Path, repository: Path, scope: str) -> list[str]:
+    return [
+        str(scanner),
+        "git",
+        str(repository),
+        "--redact=100",
+        "--no-banner",
+        "--log-level=error",
+        f"--exit-code={FINDINGS}",
+        f"--log-opts={log_options(scope)}",
+    ]
+
+
+def scan(scanner: Path, repository: Path, scope: str) -> int:
+    with TemporaryFile() as errors:
+        result = subprocess.run(
+            scan_command(scanner, repository, scope),
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=errors,
+            timeout=480,
+        )
+        if result.returncode == 0 and errors.tell():
+            return 1
+        return result.returncode
+
+
 def main() -> int:
     decoded: object = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     repository = Path.cwd()
@@ -196,28 +225,19 @@ def main() -> int:
     )
     with TemporaryDirectory(prefix="kora-verified-gitleaks-") as directory:
         scanner = executable(archive, Path(directory), SCANNER)
-        result = subprocess.run(
-            [
-                str(scanner),
-                "git",
-                str(repository),
-                "--redact=100",
-                "--no-banner",
-                f"--log-opts={log_options(scope)}",
-            ],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=480,
-        )
+        status = scan(scanner, repository, scope)
     summary = {
         "scanner": "gitleaks-8.30.1",
         "head": git(repository, "rev-parse", "HEAD"),
         "range": scope,
-        "exit_code": result.returncode,
+        "exit_code": status,
     }
     Path("secret-scan.json").write_text(json.dumps(summary, indent=2) + "\n")
-    return result.returncode
+    if status == FINDINGS:
+        sys.stderr.write("::error::Secret scan matched a rule. Review privately.\n")
+    elif status:
+        sys.stderr.write("::error::Secret scan could not complete.\n")
+    return status
 
 
 if __name__ == "__main__":

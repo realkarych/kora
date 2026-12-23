@@ -28,6 +28,7 @@ from kora.models.run_events import CURSOR_BYTES, PAGE_BYTES
 from kora.observability import Level, LoggingSettings, configure_process
 from tests.api.console_browser_fixture import (
     PrivateChannels,
+    browser_failure_reason,
     installed_listener,
     installed_session_page,
     seed_data,
@@ -180,6 +181,30 @@ async def test_current_session_page_matches_openapi_and_releases_before_send(
         1,
         len(page.content),
     )
+
+
+def test_browser_failure_reasons_exclude_private_details() -> None:
+    failures = (
+        asyncio.CancelledError("private"),
+        TimeoutError("private"),
+        httpx.ReadTimeout("private"),
+        AssertionError("private"),
+        httpx.ReadError("private"),
+        OSError("private"),
+        ValueError("private"),
+    )
+
+    reasons = [browser_failure_reason(error) for error in failures]
+
+    assert reasons == [
+        "interrupted",
+        "deadline",
+        "deadline",
+        "invalid-evidence",
+        "http",
+        "system",
+        "operation-failed",
+    ]
 
 
 def test_session_maximum_wire_fields_fit_one_metadata_page() -> None:

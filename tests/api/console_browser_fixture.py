@@ -1689,6 +1689,20 @@ async def run(
         await release_adopted()
 
 
+def browser_failure_reason(error: BaseException) -> str:
+    if isinstance(error, asyncio.CancelledError):
+        return "interrupted"
+    if isinstance(error, (TimeoutError, httpx.TimeoutException)):
+        return "deadline"
+    if isinstance(error, AssertionError):
+        return "invalid-evidence"
+    if isinstance(error, httpx.HTTPError):
+        return "http"
+    if isinstance(error, OSError):
+        return "system"
+    return "operation-failed"
+
+
 def test_installed_console_browser(core_wheel: Path) -> None:
     output_root = Path(
         os.environ.get("KORA_BROWSER_OUTPUT", WEB_ROOT.parent / "measurements/browser")
@@ -1715,8 +1729,13 @@ def test_installed_console_browser(core_wheel: Path) -> None:
         TimeoutError,
         httpx.HTTPError,
         asyncio.CancelledError,
-    ):
+    ) as error:
         status = "failed"
+        failure = {
+            "event": "installed-browser-failure",
+            "code": browser_failure_reason(error),
+        }
+        sys.stdout.write(json.dumps(failure) + "\n")
     else:
         status = "passed"
     report = json.dumps(

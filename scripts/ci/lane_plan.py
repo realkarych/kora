@@ -1,4 +1,3 @@
-import heapq
 import json
 import math
 import re
@@ -9,12 +8,17 @@ from pathlib import Path
 from typing import cast
 from xml.parsers.expat import ParserCreate
 
+from scripts.ci.lane_limits import (
+    MAXIMUM_LANES,
+    UBUNTU_LANE_LIMITS,
+    UBUNTU_MAXIMUM_LANES,
+    UBUNTU_PYTHON_FLOOR,
+    general_lane_limit,
+    general_lanes,
+)
+
 TARGET_MILLISECONDS = 210_000
 CHILDREN = 3
-MAXIMUM_LANES = 23
-UBUNTU_PYTHON_FLOOR = "ubuntu-24.04-3.11.18"
-UBUNTU_LANE_LIMITS = {UBUNTU_PYTHON_FLOOR: 26, "ubuntu-24.04-3.15.3": 27}
-UBUNTU_MAXIMUM_LANES = max(UBUNTU_LANE_LIMITS.values())
 SPLIT_STORAGE_ENVIRONMENTS = (UBUNTU_PYTHON_FLOOR, "macos-15-3.11.18")
 EXTRA_RUNTIME_LANE = "local-runtime-2"
 UNRECORDED_PERCENTILE = 90
@@ -82,14 +86,7 @@ class Item:
     estimate: int
     key: str
     nodes: tuple[str, ...]
-
-
-def general_lane_limit(key: str) -> int:
-    return UBUNTU_LANE_LIMITS.get(key, MAXIMUM_LANES)
-
-
-def general_lanes(count: int) -> tuple[str, ...]:
-    return tuple(f"general-{index}" for index in range(1, count + 1))
+    unrecorded: bool = False
 
 
 def local_runtime_launch_lanes(operating_system: str) -> tuple[str, ...]:
@@ -150,15 +147,19 @@ def module_chunks(
     ]
 
 
-def packing_items(estimated: Mapping[str, int], target: int) -> list[Item]:
+def packing_items(
+    estimated: Mapping[str, int], durations: Durations, target: int
+) -> list[Item]:
     modules: dict[str, list[str]] = {}
+    items: list[Item] = []
     for node in sorted(estimated):
-        modules.setdefault(module_of(node), []).append(node)
-    items = [
-        item
-        for members in modules.values()
-        for item in module_chunks(members, estimated, target)
-    ]
+        module = module_of(node)
+        if module in durations:
+            modules.setdefault(module, []).append(node)
+        else:
+            items.append(Item(estimated[node], node, (node,), unrecorded=True))
+    for members in modules.values():
+        items.extend(module_chunks(members, estimated, target))
     return sorted(items, key=lambda item: (-item.estimate, item.key))
 
 
@@ -171,24 +172,30 @@ def assign(
     *,
     maximum_lanes: int = MAXIMUM_LANES,
 ) -> Plan:
-    items = packing_items(estimates(nodes, durations), target)
-    return assign_items(items, lanes, children, maximum_lanes)
-
-
-def assign_items(
-    items: list[Item], lanes: int, children: int, maximum_lanes: int
-) -> Plan:
-    if not 1 <= lanes <= maximum_lanes <= UBUNTU_MAXIMUM_LANES or children < 1:
+    if (
+        not 1 <= lanes <= maximum_lanes <= UBUNTU_MAXIMUM_LANES
+        or children < 1
+        or target < 1
+    ):
         raise PlanFailure("the lane plan has an invalid lane or child count")
+    items = packing_items(estimates(nodes, durations), durations, target)
+    return _pack(items, lanes, children, target)
+
+
+def _pack(items: list[Item], lanes: int, children: int, target: int) -> Plan:
     slots = lanes * children
-    heap = [(0, slot) for slot in range(slots)]
     members: list[list[str]] = [[] for _ in range(slots)]
     loads = [0] * slots
+    without_new_tests = set(range(slots))
     for item in items:
-        load, slot = heapq.heappop(heap)
+        slot = loads.index(min(loads))
+        if item.unrecorded and without_new_tests:
+            fresh = min(without_new_tests, key=lambda index: (loads[index], index))
+            if loads[fresh] + item.estimate <= target:
+                slot = fresh
+                without_new_tests.remove(slot)
         members[slot].extend(item.nodes)
-        loads[slot] = load + item.estimate
-        heapq.heappush(heap, (loads[slot], slot))
+        loads[slot] += item.estimate
     if not all(members):
         raise PlanFailure("a planned lane child has no tests")
     return tuple(
@@ -208,12 +215,33 @@ def minimum_plan(
     *,
     maximum_lanes: int = MAXIMUM_LANES,
 ) -> Plan:
-    items = packing_items(estimates(nodes, durations), target)
-    for lanes in range(1, maximum_lanes + 1):
-        plan = assign_items(items, lanes, children, maximum_lanes)
+    if not 1 <= maximum_lanes <= UBUNTU_MAXIMUM_LANES or children < 1 or target < 1:
+        raise PlanFailure("the lane plan has an invalid lane or child count")
+    items = packing_items(estimates(nodes, durations), durations, target)
+    plan = _first_fit(items, children, target, maximum_lanes)
+    if plan:
+        return plan
+    raise PlanFailure(f"the collection needs more than {maximum_lanes} lanes")
+
+
+def _first_fit(items: list[Item], children: int, target: int, limit: int) -> Plan:
+    work = sum(min(item.estimate, target) for item in items)
+    first = max(1, -(-work // (children * target)))
+    for lanes in range(first, limit + 1):
+        plan = _pack(items, lanes, children, target)
         if all(within_target(child, target) for lane in plan for child in lane):
             return plan
-    raise PlanFailure(f"the collection needs more than {maximum_lanes} lanes")
+    return ()
+
+
+def projected_lanes(estimated: Mapping[str, int], durations: Durations) -> str:
+    items = packing_items(estimated, durations, TARGET_MILLISECONDS)
+    limit = UBUNTU_MAXIMUM_LANES * 2
+    try:
+        plan = _first_fit(items, CHILDREN, TARGET_MILLISECONDS, limit)
+    except PlanFailure:
+        return "no fit"
+    return str(len(plan)) if plan else f">{limit}"
 
 
 def within_target(child: Child, target: int) -> bool:
@@ -303,11 +331,15 @@ def environment_durations(
         raise PlanFailure("an environment has no recorded collection")
     owners = {identity(node): module_of(node) for node in collection(collections[0])}
     totals: dict[str, tuple[int, int]] = {}
+    seen: set[str] = set()
     for directory in directories:
         for report in sorted(directory.glob("*.xml")):
             for case, milliseconds in junit_milliseconds(report).items():
                 if case not in owners:
                     raise PlanFailure("a recorded test is not in the collection")
+                if case in seen:
+                    raise PlanFailure("the timing input repeats a test")
+                seen.add(case)
                 recorded, counted = totals.get(owners[case], (0, 0))
                 totals[owners[case]] = (recorded + milliseconds, counted + 1)
     return {module: Record(*total) for module, total in sorted(totals.items())}
@@ -325,16 +357,20 @@ def recorded_table(
             raise PlanFailure("the timing input has an unexpected entry")
         environment, lane = match["environment"], match["lane"]
         macos = environment.startswith("macos-15-")
+        special = lane in (
+            *SPECIAL_LANES,
+            *LEGACY_LAUNCH_LANES,
+            *MACOS_ONLY_LAUNCH_LANES,
+            STORAGE_SOURCE_LANE,
+            STORAGE_EXTRA_INSTALLED_LANE,
+        )
         if (
-            (
-                lane.startswith("general-")
-                and lane not in general_lanes(general_lane_limit(environment))
-            )
+            (not special and lane not in general_lanes(general_lane_limit(environment)))
             or (lane == "local-runtime-pi" and not macos)
             or (
                 lane == EXTRA_RUNTIME_LANE
-                and environment
-                not in (UBUNTU_PYTHON_FLOOR, "ubuntu-24.04-3.15.3", "macos-15-3.11.18")
+                and environment not in UBUNTU_LANE_LIMITS
+                and environment != "macos-15-3.11.18"
             )
             or (
                 lane == STORAGE_SOURCE_LANE
@@ -362,13 +398,7 @@ def recorded_table(
             raise PlanFailure(COMPLETE_RUN_ONLY)
         sources.add(source)
         require_success(directory)
-        if lane not in (
-            *SPECIAL_LANES,
-            *LEGACY_LAUNCH_LANES,
-            *MACOS_ONLY_LAUNCH_LANES,
-            STORAGE_SOURCE_LANE,
-            STORAGE_EXTRA_INSTALLED_LANE,
-        ):
+        if not special:
             environments.setdefault(environment, []).append(directory)
     if len(sources) != 1 or not environments:
         raise PlanFailure(COMPLETE_RUN_ONLY)
