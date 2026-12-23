@@ -71,6 +71,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REVISION = "a" * 40
 REQUESTED = "b" * 40
 ATTEMPT = "2"
+UBUNTU_LANE_COUNTS = (("3.11.18", 24), ("3.11.18", 26), ("3.15.3", 24), ("3.15.3", 27))
 GENERAL_NODES = (
     "tests/test_general.py::TestCase::test_value[sqlite-a::b/c]",
     "tests/test_second.py::test_value",
@@ -1725,18 +1726,20 @@ def test_record_refuses_an_unplanned_lane_before_reading_evidence(
 @pytest.mark.parametrize(
     ("system", "python", "databases", "lane"),
     [
-        ("ubuntu-24.04", "3.15.3", "sqlite,postgresql", "general-25"),
+        ("ubuntu-24.04", "3.15.3", "sqlite,postgresql", "general-28"),
         ("macos-15", "3.15.3", "sqlite", "local-runtime-2"),
         ("macos-15", "3.11.18", "sqlite,postgresql", "local-runtime-2"),
-        ("ubuntu-24.04", "3.11.18", "sqlite,postgresql", "general-25"),
+        ("ubuntu-24.04", "3.11.18", "sqlite,postgresql", "general-27"),
     ],
 )
 def test_record_refuses_extra_lanes_outside_the_supported_environment(
     tmp_path: Path, system: str, python: str, databases: str, lane: str
 ) -> None:
-    with pytest.raises(EvidenceFailure, match="unknown environment or lane"):
+    missing = tmp_path / "absent"
+
+    with pytest.raises(EvidenceFailure) as failure:
         record_lane(
-            tmp_path,
+            missing,
             "123",
             ATTEMPT,
             REVISION,
@@ -1747,6 +1750,8 @@ def test_record_refuses_extra_lanes_outside_the_supported_environment(
             lane,
             (),
         )
+
+    assert "unknown environment or lane" in str(failure.value)
 
 
 @pytest.mark.parametrize(("system", "python", "databases"), ENVIRONMENTS)
@@ -2141,8 +2146,8 @@ def test_lane_assignment_writes_planned_nodes_and_records_evidence(
     [
         ("macos-15", "3.11.18", "general-3", "2"),
         ("macos-15", "3.11.18", "general-1", str(MAXIMUM_LANES + 1)),
-        ("ubuntu-24.04", "3.11.18", "general-1", "25"),
-        ("ubuntu-24.04", "3.15.3", "general-1", "25"),
+        ("ubuntu-24.04", "3.11.18", "general-1", "27"),
+        ("ubuntu-24.04", "3.15.3", "general-1", "28"),
     ],
 )
 def test_lane_assignment_refuses_a_lane_outside_its_plan(
@@ -2151,10 +2156,35 @@ def test_lane_assignment_refuses_a_lane_outside_its_plan(
     complete = tmp_path / "complete.txt"
     complete.write_text(collection_text(complete_nodes(system)))
 
-    with pytest.raises(EvidenceFailure, match="planned"):
+    with pytest.raises(EvidenceFailure) as failure:
         write_assignment(complete, system, python, lane, lanes, tmp_path, TABLE)
 
+    assert "planned" in str(failure.value)
     assert not any(tmp_path.glob("*.args"))
+
+
+@pytest.mark.parametrize(
+    "event", ["pull_request", "push", "schedule", "workflow_dispatch"]
+)
+def test_storage_source_evidence_has_exactly_one_owner_per_split_environment(
+    event: str,
+) -> None:
+    expected = {
+        ("macos-15", "3.11.18"): 1,
+        ("ubuntu-24.04", "3.11.18"): 1,
+        ("ubuntu-24.04", "3.15.3"): 0,
+    }
+
+    lanes = {
+        (system, python): evidenced_lanes(system, python, LANES, event)
+        for system, python, _ in ENVIRONMENTS
+    }
+
+    assert {
+        key: names.count("storage-source") for key, names in lanes.items()
+    } == expected
+    assert all("static-checks" not in names for names in lanes.values())
+    assert all(len(names) == len(set(names)) for names in lanes.values())
 
 
 def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
@@ -2163,9 +2193,9 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
     macos.write_text(collection_text(complete_nodes("macos-15")))
 
     outputs = plan_outputs(linux, macos, TABLE)
-
     counts = planned_counts(outputs["lanes"])
     rows = matrix_rows(counts)
+
     assert counts == dict.fromkeys(COUNTS, 1)
     assert json.loads(outputs["linux"]) == {"include": rows["linux"]}
     assert json.loads(outputs["macos"]) == {"include": rows["macos"]}
@@ -2180,6 +2210,7 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
         MACOS_EXTRA_LAUNCH_LANE,
         MACOS_PI_TOOLS_LANE,
         MACOS_PI_SEQUENCE_LANE,
+        STORAGE_SOURCE_LANE,
         "local-runtime",
         "local-runtime-2",
         "storage",
@@ -2189,7 +2220,13 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
     assert [row["lane"] for row in rows["macos_general"]] == ["general-1"]
     assert [row["lane"] for row in rows["linux"]].count("static-checks") == 2
     assert all(row["lane"] not in MACOS_ONLY_LAUNCH_LANES for row in rows["linux"])
-    assert rows["macos"][0]["pytest-arguments"] == " ".join(STORAGE_SOURCE_ARGUMENTS)
+    assert all(row["lane"] != STORAGE_SOURCE_LANE for row in rows["linux"])
+    assert rows["macos"][0]["pytest-arguments"] == ""
+    assert [
+        row["pytest-arguments"]
+        for row in rows["macos"]
+        if row["lane"] == STORAGE_SOURCE_LANE
+    ] == [" ".join(STORAGE_SOURCE_ARGUMENTS)]
     assert {
         row["lane"]: row["pytest-arguments"]
         for row in rows["macos"]
@@ -2244,13 +2281,14 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
 def ubuntu_lane_evidence(
     root: Path,
     target: str,
+    lanes: int,
 ) -> tuple[Path, dict[str, int], Table]:
     selected = environment_key("ubuntu-24.04", target)
     nodes = (
         *GENERAL_NODES,
         *(
             f"tests/test_extra_{index}.py::test_value"
-            for index in range(24 * len(CHILD_NAMES) - len(GENERAL_NODES))
+            for index in range(lanes * len(CHILD_NAMES) - len(GENERAL_NODES))
         ),
     )
     durations = {module_of(node): Record(TARGET_MILLISECONDS, 1) for node in nodes}
@@ -2264,12 +2302,12 @@ def ubuntu_lane_evidence(
     macos_collection.write_text(collection_text(complete_nodes("macos-15")))
     outputs = plan_outputs(linux_collection, macos_collection, duration_table)
     counts = planned_counts(outputs["lanes"])
-    assert counts == {key: 24 if key == selected else 1 for key in COUNTS}
+    assert counts == {key: lanes if key == selected else 1 for key in COUNTS}
     linux_rows = matrix_rows(counts)["linux"]
     assert json.loads(outputs["linux"]) == {"include": linux_rows}
-    assert [row["python"] for row in linux_rows if row["lane"] == "general-24"] == [
-        target
-    ]
+    assert [
+        row["python"] for row in linux_rows if row["lane"] == f"general-{lanes}"
+    ] == [target]
 
     pull_request_evidence(root)
     for system, python, databases in ENVIRONMENTS[:2]:
@@ -2295,27 +2333,26 @@ def ubuntu_lane_evidence(
                 (),
             )
     return (
-        lane_directory(root, "ubuntu-24.04", target, "general-24"),
+        lane_directory(root, "ubuntu-24.04", target, f"general-{lanes}"),
         counts,
         duration_table,
     )
 
 
-@pytest.mark.parametrize("python", ["3.11.18", "3.15.3"])
+@pytest.mark.parametrize(("python", "lanes"), UBUNTU_LANE_COUNTS)
 @pytest.mark.parametrize(
     ("change", "failure"),
     [
-        ("none", None),
         ("missing", "does not cover exactly the planned lanes"),
         ("assignment", "child differs from its assignment"),
         ("attempt", "receipt has mismatched provenance"),
     ],
 )
-def test_scaffold_joins_exact_evidence_from_the_twenty_fourth_lane(
-    tmp_path: Path, python: str, change: str, failure: str | None
+def test_scaffold_refuses_incorrect_evidence_from_the_last_ubuntu_lane(
+    tmp_path: Path, python: str, lanes: int, change: str, failure: str
 ) -> None:
     root = tmp_path / "evidence"
-    lane, counts, duration_table = ubuntu_lane_evidence(root, python)
+    lane, counts, duration_table = ubuntu_lane_evidence(root, python, lanes)
     if change == "missing":
         shutil.rmtree(lane)
     if change == "assignment":
@@ -2330,7 +2367,46 @@ def test_scaffold_joins_exact_evidence_from_the_twenty_fourth_lane(
         data["run_attempt"] = "1"
         receipt.write_text(json.dumps(data))
 
-    arguments = (
+    with pytest.raises(EvidenceFailure) as error:
+        verify_scaffold(
+            root,
+            "123",
+            ATTEMPT,
+            REVISION,
+            REQUESTED,
+            counts,
+            duration_table,
+            "pull_request",
+        )
+
+    assert failure in str(error.value)
+
+
+@pytest.mark.parametrize(("python", "lanes"), UBUNTU_LANE_COUNTS)
+def test_scaffold_joins_exact_evidence_from_the_last_ubuntu_lane(
+    tmp_path: Path, python: str, lanes: int
+) -> None:
+    root = tmp_path / "evidence"
+    lane, counts, duration_table = ubuntu_lane_evidence(root, python, lanes)
+    last_lane = f"general-{lanes}"
+
+    children = write_assignment(
+        lane / "complete.txt",
+        "ubuntu-24.04",
+        python,
+        last_lane,
+        str(lanes),
+        tmp_path,
+        duration_table,
+    )
+    timings = next(
+        records
+        for records in observed_timings(
+            root, ATTEMPT, counts, duration_table, "pull_request"
+        )
+        if records[0].lane == last_lane
+    )
+    result = verify_scaffold(
         root,
         "123",
         ATTEMPT,
@@ -2340,56 +2416,72 @@ def test_scaffold_joins_exact_evidence_from_the_twenty_fourth_lane(
         duration_table,
         "pull_request",
     )
-    if failure is not None:
-        with pytest.raises(EvidenceFailure, match=failure):
-            verify_scaffold(*arguments)
-        return
 
-    children = write_assignment(
-        lane / "complete.txt",
-        "ubuntu-24.04",
-        python,
-        "general-24",
-        "24",
-        tmp_path,
-        duration_table,
-    )
-    timings = next(
-        records
-        for records in observed_timings(
-            root, ATTEMPT, counts, duration_table, "pull_request"
-        )
-        if records[0].lane == "general-24"
-    )
     assert [timing.child for timing in timings] == list(CHILD_NAMES)
     assert [timing.planned for timing in timings] == [TARGET_MILLISECONDS] * 3
     for name, child in zip(CHILD_NAMES, children, strict=True):
         assert (tmp_path / f"{name}.args").read_text().splitlines() == sorted(
             child.nodes
         )
-    assert verify_scaffold(*arguments).lanes == 24 + 7 + 1 + 5 + 10
+    assert result.lanes == lanes + 7 + 1 + 5 + 10
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("key", "count"),
     [
-        "[]",
-        '{"ubuntu-24.04-3.11.18": 1, "ubuntu-24.04-3.15.3": 1}',
-        '{"ubuntu-24.04-3.11.18": 1, "ubuntu-24.04-3.15.3": 1, "macos-15-3.11.18": 0}',
-        json.dumps({**COUNTS, "macos-15-3.11.18": MAXIMUM_LANES + 1}),
-        json.dumps({**COUNTS, "ubuntu-24.04-3.15.3": 25}),
-        json.dumps({**COUNTS, "ubuntu-24.04-3.11.18": 25}),
-        '{"ubuntu-24.04-3.11.18": 1, "ubuntu-24.04-3.15.3": 1, '
-        '"macos-15-3.11.18": true}',
-        '{"ubuntu-24.04-3.11.18": 1, "ubuntu-24.04-3.15.3": 1, '
-        '"macos-15-3.11.18": 1, "macos-26-3.11.18": 1}',
-        '{"ubuntu-24.04-3.11.18": 1, "ubuntu-24.04-3.11.18": 1, '
-        '"ubuntu-24.04-3.15.3": 1, "macos-15-3.11.18": 1}',
+        ("macos-15-3.11.18", MAXIMUM_LANES + 1),
+        ("ubuntu-24.04-3.11.18", 27),
+        ("ubuntu-24.04-3.15.3", 28),
     ],
 )
-def test_planned_counts_refuse_invalid_lane_counts(text: str) -> None:
-    with pytest.raises(EvidenceFailure):
+def test_planned_counts_refuse_the_first_lane_above_each_limit(
+    key: str, count: int
+) -> None:
+    text = json.dumps({**COUNTS, key: count})
+
+    with pytest.raises(EvidenceFailure) as failure:
         planned_counts(text)
+
+    assert str(failure.value) == "the planned general lane count is invalid"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("[]", "the planned lane counts are not an object"),
+        (
+            '{"ubuntu-24.04-3.11.18": 1, "ubuntu-24.04-3.15.3": 1}',
+            "the planned lane counts lack an environment",
+        ),
+        (
+            '{"ubuntu-24.04-3.11.18": 1, "ubuntu-24.04-3.15.3": 1, '
+            '"macos-15-3.11.18": 0}',
+            "the planned general lane count is invalid",
+        ),
+        (
+            '{"ubuntu-24.04-3.11.18": 1, "ubuntu-24.04-3.15.3": 1, '
+            '"macos-15-3.11.18": true}',
+            "the planned lane counts are invalid",
+        ),
+        (
+            '{"ubuntu-24.04-3.11.18": 1, "ubuntu-24.04-3.15.3": 1, '
+            '"macos-15-3.11.18": 1, "macos-26-3.11.18": 1}',
+            "the planned lane counts are invalid",
+        ),
+        (
+            '{"ubuntu-24.04-3.11.18": 1, "ubuntu-24.04-3.11.18": 1, '
+            '"ubuntu-24.04-3.15.3": 1, "macos-15-3.11.18": 1}',
+            "duplicate evidence fields",
+        ),
+    ],
+)
+def test_planned_counts_refuse_invalid_lane_counts(case: tuple[str, str]) -> None:
+    text, expected = case
+
+    with pytest.raises(EvidenceFailure) as failure:
+        planned_counts(text)
+
+    assert str(failure.value) == expected
 
 
 @pytest.mark.parametrize(("recorded", "notice"), [(1250, False), (1251, True)])

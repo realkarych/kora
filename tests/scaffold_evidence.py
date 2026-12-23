@@ -25,6 +25,7 @@ from scripts.ci.lane_plan import (
     STORAGE_EXTRA_INSTALLED_LANE,
     STORAGE_SOURCE_LANE,
     TABLE,
+    UBUNTU_PYTHON_FLOOR,
     Child,
     Durations,
     Plan,
@@ -240,7 +241,9 @@ def special_lanes(operating_system: str, python: str) -> tuple[str, ...]:
     if operating_system == MACOS:
         lanes = (*lanes, *MACOS_ONLY_LAUNCH_LANES)
     if environment_key(operating_system, python) in SPLIT_STORAGE_ENVIRONMENTS:
-        return (*lanes, STORAGE_EXTRA_INSTALLED_LANE)
+        lanes = (*lanes, STORAGE_EXTRA_INSTALLED_LANE)
+        if operating_system == MACOS:
+            return (*lanes, STORAGE_SOURCE_LANE)
     return lanes
 
 
@@ -257,21 +260,25 @@ def evidenced_general_lanes(
 def evidenced_lanes(
     operating_system: str, python: str, count: int, event: str
 ) -> tuple[str, ...]:
-    source_owner = (
-        environment_key(operating_system, python) in SPLIT_STORAGE_ENVIRONMENTS
+    static_runs_storage = (
+        environment_key(operating_system, python) == UBUNTU_PYTHON_FLOOR
     )
     return (
         *special_lanes(operating_system, python),
-        *((STORAGE_SOURCE_LANE,) if source_owner else ()),
+        *((STORAGE_SOURCE_LANE,) if static_runs_storage else ()),
         *evidenced_general_lanes(operating_system, count, event),
     )
 
 
 def matrix_arguments(operating_system: str, python: str, lane: str) -> tuple[str, ...]:
-    if environment_key(operating_system, python) in SPLIT_STORAGE_ENVIRONMENTS:
+    key = environment_key(operating_system, python)
+    if key in SPLIT_STORAGE_ENVIRONMENTS:
         if lane in INSTALLED_STORAGE_LANES:
             return (SELECTION_ARGUMENT,)
-        if lane == STATIC_CHECK_LANE:
+        source_lane = (
+            STATIC_CHECK_LANE if key == UBUNTU_PYTHON_FLOOR else STORAGE_SOURCE_LANE
+        )
+        if lane == source_lane:
             return STORAGE_SOURCE_ARGUMENTS
     return SPECIAL_MATRIX_ARGUMENTS.get(lane, ())
 

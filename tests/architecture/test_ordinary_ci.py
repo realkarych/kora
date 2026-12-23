@@ -254,12 +254,20 @@ def test_lane_shell_admits_only_planned_lane_names(
 @pytest.mark.parametrize(
     ("system", "python", "lane", "admitted"),
     [
-        ("ubuntu-24.04", "3.11.18", "general-24", True),
-        ("ubuntu-24.04", "3.15.3", "general-24", True),
-        ("ubuntu-24.04", "3.14.0", "general-24", False),
-        ("ubuntu-24.04", "3.15.3", "general-25", False),
-        ("macos-15", "3.11.18", "general-24", False),
-        ("ubuntu-24.04", "3.11.18", "general-25", False),
+        *(
+            (system, python, f"general-{number}", number <= limit)
+            for system, python, limit in (
+                ("ubuntu-24.04", "3.11.18", 26),
+                ("ubuntu-24.04", "3.15.3", 27),
+                ("ubuntu-24.04", "3.14.0", 23),
+                ("macos-15", "3.11.18", 23),
+            )
+            for number in range(24, 29)
+        ),
+        ("macos-15", "3.11.18", "storage-source", True),
+        ("macos-15", "3.15.3", "storage-source", False),
+        ("ubuntu-24.04", "3.11.18", "storage-source", True),
+        ("ubuntu-24.04", "3.15.3", "storage-source", False),
         ("ubuntu-24.04", "3.11.18", "local-runtime-2", True),
         ("ubuntu-24.04", "3.15.3", "local-runtime-2", True),
         ("ubuntu-24.04", "3.14.0", "local-runtime-2", False),
@@ -273,15 +281,17 @@ def test_lane_shell_admits_only_planned_lane_names(
 def test_lane_shell_restricts_extra_lanes_to_their_platform_and_python(
     tmp_path: Path, system: str, python: str, lane: str, admitted: bool
 ) -> None:
+    environment = {
+        **os.environ,
+        "KORA_SCAFFOLD_OS": system,
+        "KORA_SCAFFOLD_PYTHON": python,
+        "KORA_SCAFFOLD_LANE": lane,
+    }
+
     result = subprocess.run(
         sourced(LANE_SCRIPT, "admit_lane\nprintf admitted\n"),
         cwd=tmp_path,
-        env={
-            **os.environ,
-            "KORA_SCAFFOLD_OS": system,
-            "KORA_SCAFFOLD_PYTHON": python,
-            "KORA_SCAFFOLD_LANE": lane,
-        },
+        env=environment,
         capture_output=True,
         check=False,
         timeout=5,
