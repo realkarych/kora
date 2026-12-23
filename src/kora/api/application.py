@@ -258,6 +258,7 @@ class ApiDispatch:
                     RouteName.EVAL_COMPARE,
                     RouteName.EVALUATIONS,
                     RouteName.EXPERIMENTS,
+                    RouteName.RUN_EVENTS,
                     RouteName.RUN_LIST,
                     RouteName.CANCEL_PREVIEW,
                     RouteName.CANCEL_RUN,
