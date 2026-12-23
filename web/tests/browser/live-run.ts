@@ -49,6 +49,7 @@ async function sessionReadChecks() {
 
       await page.goto(url)
       await page.getByText('API003', { exact: true }).waitFor()
+      if (url === history) await account.waitFor()
 
       assert(!(await page.locator('main').innerText()).includes(csrf))
       await page.unroute(endpoint)
