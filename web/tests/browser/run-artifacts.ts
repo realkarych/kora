@@ -162,6 +162,7 @@ async function checkActiveArtifacts(page: Page) {
 }
 
 export async function runArtifactChecks(browser: Browser, directory: string) {
+  const fontsReady = async () => { await document.fonts.ready }
   const diagnostics = new Diagnostics()
   const context = await contextFor(browser, origin, diagnostics)
   const page = await context.newPage()
@@ -269,6 +270,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
 
   await page.goto(url)
   await button(page, 'Preview cancellation').waitFor()
+  await page.evaluate(fontsReady)
 
   assert.equal(await button(page, 'Show run artifacts').count(), 0)
 
@@ -420,6 +422,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await press(page, 'Run artifacts')
   await output.press('Enter')
   await preview.waitFor()
+  await page.evaluate(fontsReady)
 
   assert(await compare.isVisible())
 
@@ -505,8 +508,12 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
 
   await press(page, 'Upstream')
   await dialog.getByRole('button', { name: /messages/u }).press('Enter')
+  await producer.waitFor()
+  await page.evaluate(fontsReady)
   await producer.press('Enter')
   await page.getByText('messages v2').waitFor()
+  await page.getByRole('button', { name: 'Account and access, operator' }).waitFor()
+  await page.evaluate(fontsReady)
 
   assert.equal(page.url(), peerUrl)
   assert.equal(await page.locator('.run-identity .run-id').textContent(), peer.run_id)
@@ -699,6 +706,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await link.getAttribute('rel'), 'noopener noreferrer')
   await appearance(page, directory, 'action')
   await escape(page)
+  await page.evaluate(fontsReady)
   await page.reload()
   await press(page, 'Show external actions')
   await link.waitFor()
@@ -823,6 +831,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   read = route => route.fulfill({ status: 401, contentType: 'application/json', body: 'private' })
   await output.press('Enter')
   await page.getByText(/Sign in to view/u).waitFor()
+  await page.evaluate(fontsReady)
 
   assert.equal(await page.locator('.history-list, dialog').count(), 0)
   const statuses = ['409', '409', '403', '403', '409', '401']
@@ -883,6 +892,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
 
   await confirm.press('Enter')
   await page.getByText(/Sign in to view/u).waitFor()
+  await page.evaluate(fontsReady)
 
   assert.equal(await page.locator('.history-list, dialog').count(), 0)
   assert.deepEqual(diagnostics.events.slice(1 + statuses.length * 2).map(event => event.kind),
