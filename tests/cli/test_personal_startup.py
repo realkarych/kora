@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -12,10 +13,12 @@ import typer
 
 from kora.__main__ import main, personal_access
 from kora.cli.personal import ServiceProcess, personal_command, spawn_service
+from kora.cli.wait import state_option
 from kora.client.personal import personal_security
 from kora.db.evaluations_v1 import EVALUATIONS_REVISION
 from kora.db.experiments_v1 import EXPERIMENTS_REVISION
 from kora.observability.catalog import SCHEMA_VERSION
+from kora.observability.settings import MAX_STRING_BYTES
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.protocols.time import SystemClock
@@ -256,3 +259,41 @@ def test_upgrade_hint_keeps_percent_escapes_in_the_state_directory(
     assert result.stdout == f"{EXPERIMENTS_REVISION}\n".encode()
     assert sqlite_files(other.sqlite_path) == before
     asyncio.run(require_current_installation(selected.sqlite_path))
+
+
+def test_state_option_quotes_the_complete_path_at_the_display_limit() -> None:
+    prefix = "/private state/"
+    directory = Path(prefix + "x" * (MAX_STRING_BYTES - len(prefix)))
+
+    option = state_option(directory)
+
+    assert shlex.split(option) == ["--state-dir", str(directory)]
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    ["\nother", "\u202eother", "é" * (MAX_STRING_BYTES // 2)],
+    ids=["newline", "bidi", "byte-limit"],
+)
+def test_changed_state_path_requires_the_original_directory(suffix: str) -> None:
+    directory = Path("/private-state/" + suffix)
+    option = state_option(directory)
+    shell = "/bin/zsh" if sys.platform == "darwin" else "/bin/sh"
+    command = [shell, "-f", "-c", r"printf '%s\0'" + option]
+    env = {"KORA_STATE_DIR": "/wrong-profile"}
+
+    unset = subprocess.run(command, env=env, capture_output=True, timeout=10)
+    supplied = subprocess.run(
+        command,
+        env={**env, "ORIGINAL_STATE_DIR": str(directory)},
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
+
+    assert "private-state" not in option
+    assert unset.returncode != 0
+    assert unset.stdout == b""
+    assert b"original state directory" in unset.stderr
+    assert supplied.stderr == b""
+    assert supplied.stdout == b"--state-dir\0" + str(directory).encode() + b"\0"
