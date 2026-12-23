@@ -1,5 +1,5 @@
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 
@@ -8,12 +8,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.sql.elements import ColumnElement
 
 from kora.db.admission_waits import due_admission_wait, open_wait_matches
-from kora.db.claim_source_values import PreparedClaimSources
+from kora.db.claim_source_values import PreparedClaimSources, prepare_claim_sources
 from kora.db.claim_sources import (
     ClaimSourceBinding,
     ClaimSourceReadLimits,
     verify_claim_source_binding,
 )
+from kora.db.claim_sources_v1 import SOURCE_FIELDS
 from kora.db.dependency_reads import current_body
 from kora.db.native_values import native_value_bound
 from kora.db.tables import attempt, namespace, node_instance, price_table, wait
@@ -30,7 +31,7 @@ from kora.engine.attempt_capacity import (
     check_attempt_capacity,
 )
 from kora.engine.attempt_publication import BranchGate, PublishedInput, inputs_current
-from kora.engine.claim_sources import insert_claim_attempt
+from kora.engine.claim_sources import DecodedClaimSources, insert_claim_attempt
 from kora.engine.claim_timing import ClaimTimeout
 from kora.engine.dependency_rules import DependencyOutcome
 from kora.engine.dependency_settlement import read_dependencies
@@ -105,14 +106,13 @@ def _latest_price(namespace_id: str | None, at: datetime) -> ColumnElement[str]:
 
 
 def _initial_values(
-    prepared: PreparedAttemptAdmission, now: datetime
+    binding: ClaimSourceBinding, runtime: str, now: datetime, number: int = 1
 ) -> dict[str, object]:
-    binding = prepared.binding
     return {
         "id": binding.attempt_id,
         "node_instance_id": binding.node_id,
-        "number": 1,
-        "runtime": prepared.runtime,
+        "number": number,
+        "runtime": runtime,
         "execution_state": "not_started",
         "recovery_version": 0,
         "recovery_required": False,
@@ -127,6 +127,75 @@ def _initial_values(
         "created_at": now,
         "updated_at": now,
     }
+
+
+async def queue_personal_retry(
+    context: ExpiryContext,
+    sources: DecodedClaimSources,
+    limits: ClaimSourceReadLimits,
+    number: int,
+    runtime: str,
+    now: datetime,
+) -> None:
+    context.require_capacity(runtime)
+    previous = sources.binding
+    price = await context.connection.scalar(
+        select(
+            func.coalesce(
+                _latest_price(context.scope.namespace_id, now), _latest_price(None, now)
+            )
+        )
+    )
+    if not price or not await context.connection.scalar(
+        select(node_instance.c.id).where(
+            node_instance.c.id == previous.node_id,
+            node_instance.c.run_id == context.run_id,
+            node_instance.c.status == "failed",
+            node_instance.c.current_attempt_id == previous.attempt_id,
+            node_instance.c.attempt_count == number - 1,
+            current_body(context.run_id, previous.body),
+            node_instance.c.deadline_expired_at.is_(None),
+        )
+    ):
+        raise ValueError("retry source is unavailable")
+    binding = replace(
+        previous, attempt_id=context.identifiers.new(), price_table_id=price
+    )
+    prepared = prepare_claim_sources(
+        {
+            name: sources.values[name] if name == "input_bindings" else None
+            for name in SOURCE_FIELDS
+        },
+        dict(zip(SOURCE_FIELDS, limits.fields, strict=True)),
+    )
+    values = _initial_values(binding, runtime, now, number)
+    if native_value_bound(values) + 128 * len(attempt.c) + sum(
+        field.native_bytes for field in prepared.fields
+    ) > min(limits.attempt_row, context.attempt_bytes):
+        raise ValueError("retry attempt exceeds the row allowance")
+    await insert_claim_attempt(
+        context.connection, context.locks, binding, values, prepared, limits, now
+    )
+    await context.connection.execute(
+        update(node_instance)
+        .where(node_instance.c.id == binding.node_id)
+        .values(
+            status="queued",
+            attempt_count=number,
+            current_attempt_id=binding.attempt_id,
+            updated_at=now,
+        )
+    )
+    if not await verify_claim_source_binding(context.connection, binding, limits):
+        raise ValueError("retry attempt exceeds its final row allowance")
+    await context.event(
+        "node.queued",
+        {"node_path": binding.node_path, "reason": "retry"},
+        now,
+        binding.node_id,
+        binding.attempt_id,
+    )
+    await context.mark(now)
 
 
 async def _eligible(
@@ -311,7 +380,7 @@ async def _admit(
             )
         )
     )
-    values = _initial_values(prepared, now)
+    values = _initial_values(binding, prepared.runtime, now)
     record_bytes = (
         native_value_bound(values)
         + 128 * len(attempt.c)

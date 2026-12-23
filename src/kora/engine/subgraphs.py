@@ -5,11 +5,14 @@ from typing import cast
 
 from pydantic import MISSING
 from sqlalchemy import insert, select, update
+from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.db.dependency_reads import STATES, BodyIteration
+from kora.db.dependency_reads import STATES, BodyIteration, rejected_route
+from kora.db.grant_history import HistoryReadLimits
 from kora.db.identifiers import is_identifier
 from kora.db.tables import artifact_version, attempt, event, node_instance
 from kora.db.types import normalise_timestamp
+from kora.engine.agent_completion import close_stopped_attempt
 from kora.engine.attempt_publication import PublishedInput, published_input
 from kora.engine.branch_selection import BranchFailure, BranchInputs, evaluate_branch
 from kora.engine.dependency_rules import FAILURES, FINISHED, DependencyOutcome
@@ -58,6 +61,21 @@ from kora.ir.structured_json import MAX_JSON_BYTES
 from kora.ir.topology import BranchNode, Subgraph, SubgraphNode
 
 
+async def has_subgraph_wrapper(connection: AsyncConnection, run_id: str) -> bool:
+    return (
+        await connection.scalar(
+            select(node_instance.c.id)
+            .where(
+                node_instance.c.run_id == run_id,
+                node_instance.c.kind == "subgraph",
+                node_instance.c.top_level.is_(True),
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class SubgraphPlan:
     run_id: str
@@ -68,6 +86,7 @@ class SubgraphPlan:
     limits: GraphProjectionReadLimits
     params: JsonObject
     digests: dict[tuple[str, ...], str]
+    closure_limits: tuple[HistoryReadLimits, int] | None = None
 
     @classmethod
     def prepare(
@@ -76,6 +95,7 @@ class SubgraphPlan:
         checked: CheckedExecutionContract,
         limits: GraphProjectionReadLimits,
         params: JsonObject,
+        closure_limits: tuple[HistoryReadLimits, int] | None = None,
     ) -> "SubgraphPlan":
         contract = ObjectReader(checked.canonical_contract).object()
         _, document, sites = checked_saved_facts(
@@ -87,7 +107,17 @@ class SubgraphPlan:
             tuple(cast(list[str], item["path"])): cast(str, item["contract_digest"])
             for item in outputs
         }
-        return cls(run_id, checked, document, root, sites, limits, params, digests)
+        return cls(
+            run_id,
+            checked,
+            document,
+            root,
+            sites,
+            limits,
+            params,
+            digests,
+            closure_limits,
+        )
 
     def definition(self, body: BodyIteration) -> tuple[str, Subgraph]:
         graph = self.document.graph
@@ -283,6 +313,7 @@ async def checked_retry(
                 fields.attempt_count == 0,
                 fields.deadline_expired_at.is_(None),
                 fields.consumed_versions == {node.inputs[0].name: source.version_id},
+                rejected_route(context.run_id, body, node.targets),
             )
         ):
             raise ReadinessRejected()
@@ -337,6 +368,16 @@ async def route(
                 normalise_timestamp(context.clock()),
                 identity,
             )
+        if definition.outputs is not MISSING:
+            await transition(
+                context,
+                target.instance_path,
+                identity,
+                "failed",
+                ErrorClass.INTEGRITY_ERROR.value,
+                normalise_timestamp(context.clock()),
+            )
+            return Work(True)
         return Work(output=source.version_id)
     config = branch.config
     first, second = branch_targets(config)
@@ -431,6 +472,16 @@ async def route(
     if selected == "$fail_attempt":
         siblings = [(node, row) for node, row in children if row.identity != identity]
         await stop_children(context, body, siblings, now, "attempt_failed")
+        if plan.closure_limits is not None:
+            for _, sibling in siblings:
+                if sibling.status not in FINISHED and sibling.active is not None:
+                    await close_stopped_attempt(
+                        context,
+                        sibling.active,
+                        *plan.closure_limits,
+                        personal_codex=True,
+                        rejected_body=body,
+                    )
     return Work(True)
 
 
@@ -572,6 +623,17 @@ async def advance_body(
     if retry_selected:
         if any(row.status not in FINISHED for _, row in children):
             raise ReadinessRejected()
+        if cleanup and plan.closure_limits is not None:
+            for _, child in children:
+                if child.status == "cancelled" and child.active is not None:
+                    await close_stopped_attempt(
+                        context,
+                        child.active,
+                        *plan.closure_limits,
+                        personal_codex=True,
+                        rejected_body=body,
+                    )
+            return Work()
         retry = definition.retry
         if (
             retry is not MISSING
@@ -605,6 +667,27 @@ async def advance_body(
         return Work(True)
     if all(row.status in FINISHED for _, row in children):
         failed = any(row.status in FAILURES for _, row in children)
+        if not failed and definition.outputs is not MISSING:
+            ((port, export),) = definition.outputs.items()
+            producer = definition.nodes[export.from_]
+            source = await published_input(
+                context.connection,
+                context.run_id,
+                export.from_,
+                producer.kind,
+                export.output,
+                export.type,
+                body,
+            )
+            if source is None or source.contract_digest != plan.digests.get(
+                ("graph", "nodes", wrapper.path, "outputs", port)
+            ):
+                raise ReadinessRejected()
+            await context.connection.execute(
+                update(node_instance)
+                .where(node_instance.c.id == saved.identity)
+                .values(consumed_versions={port: source.version_id})
+            )
         await transition(
             context,
             wrapper.path,

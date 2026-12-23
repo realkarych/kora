@@ -43,6 +43,7 @@ from kora.protocols.evidence import (
 )
 from kora.protocols.history import (
     GrantHistoryPosition,
+    GrantHistorySnapshot,
     chain_step,
     record_bytes,
 )
@@ -158,12 +159,14 @@ def _locked_grant(
     first: GrantBinding,
 ) -> Generator[DirectoryAnchor, None, None]:
     history = claim.grant_history
-    snapshot = history.model_copy(
-        update={
-            "count": 1,
-            "upper_epoch": first.lease_epoch,
-            "digest": chain_step(history.seed(), record_bytes(first)),
-        }
+    snapshot = GrantHistorySnapshot(
+        version=history.version,
+        namespace_id=history.namespace_id,
+        attempt_id=history.attempt_id,
+        execution_domain_id=history.execution_domain_id,
+        count=1,
+        upper_epoch=first.lease_epoch,
+        digest=chain_step(history.seed(), record_bytes(first)),
     )
     expected = record_bytes(
         FirstGrantRecord(format="local-first-grant/1", snapshot=snapshot, grant=first)

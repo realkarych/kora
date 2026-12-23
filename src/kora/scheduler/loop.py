@@ -3,6 +3,7 @@ from collections.abc import Awaitable, Callable
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from kora.db.grant_history import HistoryReadLimits
 from kora.engine.admission_processing import AdmissionProcessor
 from kora.engine.graph_snapshot import GraphSnapshotLimits
 from kora.engine.pending_promotion import PendingPromotion
@@ -76,6 +77,8 @@ def bounded_claim_scheduler(
     page_size: int = 100,
     team: TeamExecution | None = None,
     pending_heads: PendingHeadObserver | None = None,
+    read_output: Callable[[str], Awaitable[bytes]] | None = None,
+    closure_limits: tuple[HistoryReadLimits, int] | None = None,
 ) -> Scheduler:
     capacity = admission.global_limit
     if (
@@ -85,8 +88,17 @@ def bounded_claim_scheduler(
         or (capacity != 1 and (team is not None or admission.installation.team_agent))
     ):
         raise ValueError("a bounded admission profile is required")
+    subgraphs = None
+    if read_output is not None:
+        if (
+            team is not None
+            or not admission.installation.personal
+            or admission.installation.team_agent
+        ):
+            raise ValueError("installed subgraphs require a personal installation")
+        subgraphs = SubgraphScheduler(admission, read_output, closure_limits)
     return Scheduler(
-        _claim_tick(admission, read_seconds, page_size, team, None, pending_heads)
+        _claim_tick(admission, read_seconds, page_size, team, subgraphs, pending_heads)
     )
 
 

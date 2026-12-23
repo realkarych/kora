@@ -10,6 +10,7 @@ from kora.db.connection import (
     DatabaseWriterRejected,
     require_snapshot_time,
 )
+from kora.db.grant_history import HistoryReadLimits
 from kora.db.graph_value_json import GraphValueRejected
 from kora.db.identifiers import is_identifier
 from kora.db.run_input_reads import (
@@ -28,13 +29,19 @@ from kora.engine.locks import ScopeDeadlineExpired, TransitionLocks
 from kora.engine.readiness import ReadinessRejected
 from kora.engine.run_input_values import RunInputValueRejected, decode_run_input_value
 from kora.engine.run_settlement import RunSettlementFailed, held_target_scope
-from kora.engine.subgraphs import SubgraphPlan, Work, advance_subgraphs
+from kora.engine.subgraphs import (
+    SubgraphPlan,
+    Work,
+    advance_subgraphs,
+    has_subgraph_wrapper,
+)
 
 
 @dataclass(frozen=True, slots=True)
 class SubgraphScheduler:
     admission: AdmissionProcessor
     read_output: Callable[[str], Awaitable[bytes]]
+    closure_limits: tuple[HistoryReadLimits, int] | None = None
 
     async def prepare(
         self, run_id: str, deadline: float, *, terminal: bool = False
@@ -42,6 +49,10 @@ class SubgraphScheduler:
         limits = self.admission.limits.preparation.snapshot
         limits.admit()
         async with self.admission.database.read_snapshot(deadline=deadline) as reader:
+            if self.admission.installation.personal and not await has_subgraph_wrapper(
+                reader, run_id
+            ):
+                return None
             parent = await claim_parent(reader, run_id, limits.inputs.parent)
             if parent is None or (
                 parent.status not in ("succeeded", "failed", "cancelled")
@@ -69,7 +80,9 @@ class SubgraphScheduler:
             return None
         checked = checked_admission_graph(snapshot, limits)
         params = decode_run_input_value(raw, max_bytes=limits.inputs.params)
-        return SubgraphPlan.prepare(run_id, checked, limits.graph.projection, params)
+        return SubgraphPlan.prepare(
+            run_id, checked, limits.graph.projection, params, self.closure_limits
+        )
 
     async def apply(
         self,
@@ -82,7 +95,13 @@ class SubgraphScheduler:
         cancel: bool = False,
     ) -> Work:
         owner = self.admission
-        if plan.run_id != run_id or owner.installed or owner.installation.team_agent:
+        if (
+            plan.run_id != run_id
+            or owner.initial_root_only
+            or owner.installation.team_agent
+            or owner.installation.personal
+            != any(node.personal_dag for node in plan.root.nodes)
+        ):
             return Work()
         async with owner.database.transaction(admission_deadline=deadline) as writer:
             locks = TransitionLocks(writer)
@@ -120,7 +139,7 @@ class SubgraphScheduler:
         if (
             stopped()
             or not is_identifier(run_id)
-            or self.admission.installed
+            or self.admission.initial_root_only
             or self.admission.installation.team_agent
         ):
             return False

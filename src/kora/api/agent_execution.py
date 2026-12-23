@@ -30,7 +30,7 @@ from kora.engine.agent_completion import cancelled_completion_matches, finish_ag
 from kora.engine.agent_records import AgentArtifact, BranchSourcesPublished
 from kora.engine.attempt_claims import claim_policy_current
 from kora.engine.branch_selection import BranchInputs
-from kora.engine.claim_context import ClaimTarget
+from kora.engine.claim_context import ClaimTarget, claim_body
 from kora.engine.claim_sources import (
     DecodedClaimSources,
     decode_claim_sources,
@@ -55,6 +55,7 @@ from kora.engine.worker_claim_poll import ClaimPollLimits
 from kora.ir import ErrorClass
 from kora.ir.json import JsonObject
 from kora.ir.node import ExecutionFailureReason
+from kora.ir.personal_dag import MAX_ATTEMPTS
 from kora.models.team_http_worker import WorkerAgentBinding
 from kora.models.worker_claims import WorkerClaim
 from kora.observability.errors import raise_safe
@@ -112,7 +113,7 @@ def _check_identity(
         or claim.execution_context.kind not in ("agent", "command")
         or saved.runtime != claim.execution_context.runtime
         or saved.status != "claimed"
-        or saved.number != 1
+        or not 1 <= saved.number <= (MAX_ATTEMPTS if team is None else 1)
         or saved.recovery_required
         or saved.price_table_id != claim.price_table_id
         or saved.deadline_binding != claim.deadline
@@ -180,6 +181,7 @@ class AgentExecution:
                     lease_epoch=binding.lease_epoch,
                     dispatcher_id=binding.dispatcher_id,
                     request_digest=binding.request_digest,
+                    personal=team is None,
                 )
         except (DatabaseSnapshotRejected, SQLAlchemyError, ValidationError):
             return False
@@ -283,6 +285,13 @@ class AgentExecution:
                     raise AgentExecutionRefused()
                 basis = await read_first_claim_basis(writer, claim.dispatcher_id)
                 target = ClaimTarget(current.attempt, current.node, current.run)
+                if not current.node.top_level:
+                    if self.team is not None:
+                        raise AgentExecutionRefused()
+                    iteration = await claim_body(writer, current.node)
+                    if iteration is None:
+                        raise AgentExecutionRefused()
+                    target = replace(target, body=iteration)
                 sources = await acquire_claim_sources(
                     writer, target.binding(), limits.snapshot.sources
                 )
@@ -517,6 +526,9 @@ class AgentExecution:
                 kind=claim.execution_context.kind,
                 personal_codex=self.team is None,
                 checked_reviews=self.team is not None and self.team.checked_reviews,
+                personal_sources=(sources, self.limits.snapshot.sources)
+                if self.team is None
+                else None,
                 graph=(
                     GraphVersionPin(
                         current.run.graph_id,

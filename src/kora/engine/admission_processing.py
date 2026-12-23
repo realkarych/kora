@@ -179,7 +179,7 @@ class AdmissionProcessor:
         timer = asyncio.timeout_at(deadline)
         try:
             if (body is not None and not subgraphs) or (
-                subgraphs and (self.installed or self.installation.team_agent)
+                subgraphs and (self.initial_root_only or self.installation.team_agent)
             ):
                 return AttemptAdmissionState.REFUSED
             limits = self.limits

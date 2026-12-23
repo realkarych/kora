@@ -17,7 +17,7 @@ def literal_agent_config(node: AgentNode, *, named: bool = False) -> bool:
     )
     return (
         node.limits is MISSING
-        and node.retry is MISSING
+        and (named or node.retry is MISSING)
         and node.protected_paths is MISSING
         and node.preset is MISSING
         and config.harness in ("codex", "pi")

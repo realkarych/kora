@@ -32,7 +32,7 @@ class UsageBinding:
 
 
 async def read_usage_binding(
-    connection: AsyncConnection, attempt_id: str
+    connection: AsyncConnection, attempt_id: str, *, personal_subgraphs: bool = False
 ) -> UsageBinding | None:
     columns = (
         run.c.namespace_id,
@@ -51,7 +51,12 @@ async def read_usage_binding(
             ),
         )
         .select_from(attempt.join(node_instance).join(run).join(graph_version))
-        .where(attempt.c.id == attempt_id, node_instance.c.top_level.is_(True))
+        .where(
+            attempt.c.id == attempt_id,
+            node_instance.c.top_level.is_(True)
+            if not personal_subgraphs
+            else node_instance.c.current_attempt_id == attempt_id,
+        )
     )
     try:
         row = result.mappings().one_or_none()

@@ -21,6 +21,7 @@ from kora.cel.projection import (
 from kora.ir.document import GraphDocument
 from kora.ir.expression_fields import CheckedCelSite, FieldPath
 from kora.ir.json import JsonObject
+from kora.ir.personal_dag import supported_dag
 from kora.ir.topology import (
     AgentNode,
     BranchNode,
@@ -28,6 +29,7 @@ from kora.ir.topology import (
     GraphBody,
     HumanInputNode,
     Node,
+    SubgraphNode,
     WaitEventNode,
 )
 
@@ -185,7 +187,25 @@ def compose_inputs(
 
 
 def admit_direct_output(document: GraphDocument, path: OutputPath) -> None:
+    if len(path) == 5 and path[1] == "subgraphs" and path[3] == "outputs":
+        bodies = document.graph.subgraphs
+        if (
+            bodies is not MISSING
+            and path[2] in bodies
+            and supported_dag(document.graph)
+        ):
+            exports = bodies[path[2]].outputs
+            if exports is not MISSING and path[-1] in exports:
+                return
+        raise ProjectionRejected(ProjectionFailure.ROUTE)
     _, producer, _ = node_context(document, path)
+    if (
+        isinstance(producer, SubgraphNode)
+        and supported_dag(document.graph)
+        and producer.outputs is not MISSING
+        and path[-1] in producer.outputs
+    ):
+        return
     if not isinstance(
         producer, AgentNode | CommandNode | HumanInputNode | WaitEventNode
     ):

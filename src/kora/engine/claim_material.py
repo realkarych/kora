@@ -10,9 +10,10 @@ from kora.db.run_input_reads import RunInputBinding, RunInputField
 from kora.engine.attempt_publication import BranchGate, PublishedInput
 from kora.engine.deadline_records import duration_us
 from kora.engine.graph_execution_contract import CheckedExecutionContract
-from kora.engine.graph_retry_policies import INTERPRETATION
+from kora.engine.graph_output_sources import object_at
+from kora.engine.graph_retry_policies import INTERPRETATION, PERSONAL_RETRIES
 from kora.engine.locks import COMPONENT
-from kora.engine.readiness import branch_groups, branch_targets
+from kora.engine.readiness import ExportSource, branch_groups, branch_targets
 from kora.engine.run_input_reads import ReadRunInput
 from kora.engine.run_input_values import encode_run_input_value
 from kora.engine.start_records import MAX_PARAMS_BYTES
@@ -102,10 +103,11 @@ RuntimeSelector = (
 def _published_inputs(
     declared: JsonObject,
     bindings: JsonObject,
-    nodes: JsonObject,
+    graph: JsonObject,
     outputs: list[JsonObject],
     prefix: list[str],
 ) -> tuple[PublishedInput, ...]:
+    nodes = object_at(graph, ["nodes"])
     result: list[PublishedInput] = []
     for name, value in declared.items():
         entry = cast(JsonObject, value)
@@ -138,7 +140,19 @@ def _published_inputs(
             digest := contract["contract_digest"], str
         ):
             raise ClaimWireRejected()
-        producer_kind = cast(str, cast(JsonObject, nodes[producer])["kind"])
+        declaration = object_at(nodes, [producer])
+        producer_kind = cast(str, declaration["kind"])
+        export = None
+        if producer_kind == "subgraph":
+            body = cast(str, object_at(declaration, ["config"])["body"])
+            definition = object_at(graph, ["subgraphs", body])
+            ref = object_at(definition, ["outputs", output])
+            child = cast(str, ref["from"])
+            export = ExportSource(
+                child,
+                cast(str, object_at(definition, ["nodes", child])["kind"]),
+                cast(str, ref["output"]),
+            )
         result.append(
             PublishedInput(
                 producer,
@@ -147,8 +161,8 @@ def _published_inputs(
                 kind,
                 version,
                 digest,
-                len(prefix) > 1
-                and cast(JsonObject, nodes[producer]).get("attempt_invariant") is True,
+                len(prefix) > 1 and declaration.get("attempt_invariant") is True,
+                export,
             )
         )
     return tuple(result)
@@ -242,7 +256,9 @@ def select_claim_node(
             *cast(list[JsonValue], selected.get("protected_paths", [])),
         ],
         "retry_policy": {
-            "interpretation": INTERPRETATION,
+            "interpretation": PERSONAL_RETRIES
+            if retry["interpretation"] == PERSONAL_RETRIES
+            else INTERPRETATION,
             **selected_retry,
         },
     }
@@ -312,7 +328,7 @@ def select_claim_node(
         [by_name[name] for name in declared_outputs],
         resources,
         cast(JsonObject, cast(JsonObject, raw.get("secrets", {})).get("aliases", {})),
-        _published_inputs(declared_inputs, bindings, nodes, all_outputs, prefix),
+        _published_inputs(declared_inputs, bindings, graph, all_outputs, prefix),
         gate,
         cast(str | None, cast(JsonObject, graph.get("limits", {})).get("timeout"))
         if body

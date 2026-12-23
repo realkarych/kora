@@ -3,7 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import and_, case, func, literal_column, or_, select, update
+from sqlalchemy import and_, case, false, func, literal_column, or_, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -47,6 +47,7 @@ from kora.engine.run_promotion_read import PromotionReadLimits
 from kora.engine.run_settlement import QueuedTeamAttempt, RunSettlementState, settle_run
 from kora.engine.team_execution import TeamExecution
 from kora.ir.checked_review import KINDS
+from kora.ir.personal_dag import MAX_ATTEMPTS, RETRYABLE
 from kora.protocols.policy import is_node_path
 
 
@@ -65,8 +66,15 @@ async def admit_staging_inventory(
     if not limit:
         return False
     staged_node = and_(
-        node.top_level.is_(True),
-        node.subgraph_attempt == 1,
+        or_(
+            and_(node.top_level.is_(True), node.subgraph_attempt == 1),
+            and_(
+                node.subgraph_attempt.between(1, MAX_ATTEMPTS),
+                or_(node.top_level.is_(False), node.kind == "subgraph"),
+            )
+            if personal_codex
+            else false(),
+        ),
         or_(
             node.kind.in_(
                 ("agent", "command")
@@ -74,7 +82,9 @@ async def admit_staging_inventory(
                 else ("agent", "command", "human_input")
             ),
             and_(
-                node.kind == "branch",
+                node.kind.in_(
+                    ("branch", "subgraph") if personal_codex else ("branch",)
+                ),
                 node.current_attempt_id.is_(None),
                 node.attempt_count == 0,
             ),
@@ -110,24 +120,49 @@ async def admit_staging_inventory(
             .where(
                 node.id.in_(ids),
                 node.kind.in_(("agent", "command")),
-                node.attempt_count == 1,
+                node.attempt_count.between(1, MAX_ATTEMPTS),
                 node.current_attempt_id == attempt.c.id,
-                attempt.c.number == 1,
+                attempt.c.number == node.attempt_count,
+            )
+        )
+        earlier = (
+            select(attempt.c.id)
+            .join(node_instance, attempt.c.node_instance_id == node.id)
+            .where(
+                node.id.in_(ids),
+                attempt.c.number.between(1, node.attempt_count - 1),
+                attempt.c.status == "failed",
+                attempt.c.error_class.in_(RETRYABLE),
+                attempt.c.recovery_required.is_(False),
+                attempt.c.execution_state == "stopped",
+                attempt.c.current_dispatcher_open.is_(False),
+                attempt.c.lease_owner.is_(None),
             )
         )
         permitted = and_(
-            ~attempts.offset(limit).exists(),
+            ~attempts.offset(limit * MAX_ATTEMPTS).exists(),
+            select(func.count())
+            .select_from(attempt)
+            .where(attempt.c.node_instance_id.in_(ids))
+            .scalar_subquery()
+            == select(func.sum(node.attempt_count))
+            .where(node.id.in_(ids))
+            .scalar_subquery(),
             ~select(1)
-            .where(attempt.c.node_instance_id.in_(ids), attempt.c.id.not_in(current))
+            .where(
+                attempt.c.node_instance_id.in_(ids),
+                attempt.c.id.not_in(current),
+                attempt.c.id.not_in(earlier),
+            )
             .exists(),
             ~select(1)
             .where(
                 node.id.in_(ids),
                 or_(
-                    node.attempt_count.not_in((0, 1)),
+                    ~node.attempt_count.between(0, MAX_ATTEMPTS),
                     and_(node.attempt_count == 0, node.current_attempt_id.is_not(None)),
                     and_(
-                        node.attempt_count == 1,
+                        node.attempt_count > 0,
                         or_(
                             node.current_attempt_id.is_(None),
                             node.current_attempt_id.not_in(current),

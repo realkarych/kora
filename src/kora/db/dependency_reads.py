@@ -139,6 +139,32 @@ async def read_dependency_node(
     return DependencyNodeState(row[0], row[1], row[2])
 
 
+def rejected_route(
+    run_id: str, body: BodyIteration, targets: tuple[str, ...]
+) -> ColumnElement[bool]:
+    if not body.valid() or not targets:
+        return false()
+    target = node_instance.alias("rejected_target")
+    empty = and_(
+        target.c.status.in_(("skipped", "cancelled")),
+        target.c.attempt_count == 0,
+        target.c.current_attempt_id.is_(None),
+        ~select(attempt.c.id).where(attempt.c.node_instance_id == target.c.id).exists(),
+        ~select(artifact_version.c.id)
+        .where(artifact_version.c.node_instance_id == target.c.id)
+        .exists(),
+    )
+    return and_(
+        node_instance.c.branch_selection == [],
+        *(
+            select(target.c.id)
+            .where(_instance(target, run_id, name, body), empty)
+            .exists()
+            for name in targets
+        ),
+    )
+
+
 async def selected_target(
     connection: AsyncConnection,
     run_id: str,

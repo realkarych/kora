@@ -555,7 +555,7 @@ async def _claim(
         and saved.lease_epoch > 0
     )
     if (target.body is not None and team is not None) or not await claim_inputs_current(
-        connection, prepared.snapshot, cleanup=cleanup
+        connection, prepared.snapshot, cleanup=cleanup, number=saved.number
     ):
         return ClaimDecision(ClaimOutcome.INELIGIBLE)
     if not await recheck_claim_sources(

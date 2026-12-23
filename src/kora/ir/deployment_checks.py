@@ -332,7 +332,7 @@ def installation_findings(
         )
     if selection.personal and (
         selection.harness not in ("codex", "pi")
-        or graph.subgraphs is not MISSING
+        or (graph.subgraphs is not MISSING and not supported_dag(graph))
         or not _literal_agent_graph(document)
     ):
         checks.collector.add(

@@ -167,6 +167,8 @@ class PersonalService:
         self.scheduler = bounded_claim_scheduler(
             replace(admission, global_limit=capacity),
             read_seconds=profile.limits.read_seconds,
+            read_output=self.records.read_branch_output,
+            closure_limits=(profile.limits.history, profile.limits.worker_bytes),
         )
 
     def application(
@@ -270,7 +272,12 @@ class PersonalService:
                 process=process.identity,
             )
             poll = WorkerClaimPoll(
-                database, runtimes, clock, limits, self.profile.uncertainty
+                database,
+                runtimes,
+                clock,
+                limits,
+                self.profile.uncertainty,
+                subgraphs=True,
             )
             await poll.recover_expiry(diagnostics)
             dispatch = WorkerDispatch(registration, ids, self.stop_requested)
@@ -324,6 +331,7 @@ class PersonalService:
                     ids,
                     lock_timeout_ms=1000,
                     personal_pi=self.harness == "pi",
+                    personal_subgraphs=True,
                 ),
                 worker_heartbeat=WorkerHeartbeatRoute(
                     database,

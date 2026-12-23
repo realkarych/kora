@@ -67,6 +67,7 @@ class FirstSliceConfigurationResult:
 class ConfigurationChecks:
     def __init__(self) -> None:
         self.general = False
+        self.bounded_retries = False
         self.branch: str | None = None
         self.candidate_selection: bool = False
         self.collector = DiagnosticCollector()
@@ -129,9 +130,8 @@ class ConfigurationChecks:
 
     def node(self, node: Node, name: str, path: Path) -> None:
         if node.kind not in KINDS and not (
-            node.kind == "branch"
-            and (self.general or name == self.branch)
-            and len(path) == 3
+            (self.general and node.kind in ("branch", "subgraph"))
+            or (node.kind == "branch" and name == self.branch and len(path) == 3)
         ):
             self.refuse(
                 "This node kind is unavailable in the first slice.",
@@ -140,7 +140,8 @@ class ConfigurationChecks:
                 name,
             )
         self.limits(node.limits, path + ("limits",), node.source, name)
-        self.retry(node.retry, path + ("retry",), node.source, name)
+        if not self.bounded_retries:
+            self.retry(node.retry, path + ("retry",), node.source, name)
         config = node.config
         if not isinstance(config, AgentConfig):
             return
@@ -180,6 +181,7 @@ class ConfigurationChecks:
             self.general = True
             issue = dag_issue(graph)
             if issue is None:
+                self.bounded_retries = True
                 self.ordering_checked = len(graph.nodes)
                 return
             if not isinstance(route, ReportBranchIssue) or any(
@@ -341,7 +343,7 @@ def validate_first_slice_configuration(
             graph.source,
         )
     definitions = {} if graph.subgraphs is MISSING else graph.subgraphs
-    if definitions:
+    if definitions and not checks.general:
         checks.refuse(
             "Stored subgraphs are unavailable in the first slice.",
             ("graph", "subgraphs"),
@@ -354,7 +356,8 @@ def validate_first_slice_configuration(
     for body_name, body in definitions.items():
         path = ("graph", "subgraphs", body_name)
         checks.limits(body.limits, path + ("limits",), body.source)
-        checks.retry(body.retry, path + ("retry",), body.source)
+        if not checks.bounded_retries:
+            checks.retry(body.retry, path + ("retry",), body.source)
         for name, node in body.nodes.items():
             nodes += 1
             checks.node(node, name, path + ("nodes", name))

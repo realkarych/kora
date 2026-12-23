@@ -17,6 +17,7 @@ from kora.engine.agent_records import (
     AgentRecordsRefused,
     DagRecords,
     SavedAgentRecords,
+    branch_output,
     publish_agent_records,
     read_agent_records,
     read_dag,
@@ -369,6 +370,28 @@ class AgentRecords:
             branch_values=staged,
             branch_pending=snapshot.branch_sources.difference(outputs),
         ), outputs
+
+    async def read_branch_output(self, version_id: str) -> bytes:
+        try:
+            async with self.database.read_snapshot() as reader:
+                (
+                    namespace,
+                    run_id,
+                    attempt_id,
+                    reference,
+                    size,
+                    digest,
+                ) = await branch_output(reader, version_id)
+            value = await self.storage.read(
+                self._protocol(namespace, run_id, attempt_id),
+                storage_ref=reference,
+                size=size,
+                payload_digest=digest,
+                type_name="StructuredOutput",
+            )
+            return canonical_bytes(value)
+        except _READ_FAILURES:
+            return b""
 
     async def stage_branch_value(
         self, namespace: str, producer: str, artifact: AgentArtifact

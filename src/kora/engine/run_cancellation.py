@@ -3,11 +3,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
-from pydantic import ValidationError
 from sqlalchemy import func, insert, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.db.grant_history import GrantHistoryRejected
 from kora.db.graph_physical_queries import NODE_STATUSES
 from kora.db.graph_value_json import GraphValueRejected
 from kora.db.graph_version_reads import acquire_graph_version
@@ -35,7 +33,7 @@ from kora.db.team_authentication import TeamAuthorityInvalid, TeamDirectory
 from kora.db.tokens import REVOKED
 from kora.db.transactions import writer_transaction
 from kora.db.types import canonical_json, normalise_timestamp
-from kora.engine.agent_completion import close_cancelled_attempt
+from kora.engine.agent_completion import close_stopped_attempt
 from kora.engine.authorization import (
     NamespaceOperation,
     authorized_namespace_ids,
@@ -58,11 +56,9 @@ from kora.engine.graph_version_identity import (
     GraphVersionPin,
     read_graph_version_identity,
 )
-from kora.engine.heartbeat_context import closed_heartbeat_context
 from kora.engine.lease_recovery import close_undispatched_attempt
 from kora.engine.locks import Scope, ScopeKind, TransitionLocks
 from kora.engine.worker_claim_poll import ClaimPollLimits
-from kora.engine.worker_history import HistoryAccessRejected
 from kora.protocols.authentication import Principal
 
 
@@ -599,7 +595,13 @@ class RunCancellation:
                             context, item.id, body=target.body
                         )
                 else:
-                    await self._close_stopped(context, item.id)
+                    await close_stopped_attempt(
+                        context,
+                        item.id,
+                        self.limits.history,
+                        self.limits.worker_bytes,
+                        personal_codex=self.personal_codex,
+                    )
             remaining = candidates.where(attempt.c.id > rows[-1].id)
         return int(
             (
@@ -616,15 +618,3 @@ class RunCancellation:
                 )
             ).scalar_one()
         )
-
-    async def _close_stopped(self, context: ExpiryContext, attempt_id: str) -> None:
-        try:
-            current = await closed_heartbeat_context(
-                context, attempt_id, self.limits.history, self.limits.worker_bytes
-            )
-        except (GrantHistoryRejected, HistoryAccessRejected, ValidationError):
-            return
-        if current is not None:
-            await close_cancelled_attempt(
-                context, current, personal_codex=self.personal_codex
-            )

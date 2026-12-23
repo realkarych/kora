@@ -259,7 +259,8 @@ def lower(
         nodes = dict(syntax.nodes)
         types = (
             BUILTIN_TYPES
-            if any(node["kind"] == "command" for node in syntax.nodes.values())
+            if syntax.subgraphs
+            or any(node["kind"] == "command" for node in syntax.nodes.values())
             else ("AgentSession", "StructuredOutput")
         )
     elif isinstance(syntax, ParameterGraph):
@@ -328,6 +329,11 @@ def lower(
                 "params": params,
                 "triggers": [{"kind": "manual"}],
                 "nodes": nodes,
+                **(
+                    {"subgraphs": syntax.subgraphs}
+                    if isinstance(syntax, DagSyntax) and syntax.subgraphs
+                    else {}
+                ),
             },
             "runtime": runtime,
         }

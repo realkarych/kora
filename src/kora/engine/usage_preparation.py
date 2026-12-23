@@ -33,11 +33,18 @@ async def read_usage_context(
     limits: ExecutionContractReadLimits,
     *,
     personal_pi: bool = False,
+    personal_subgraphs: bool = False,
 ) -> UsageContext:
     if principal.kind != "service":
         raise UsageAccessRejected(UsageAccess.FORBIDDEN)
     async with database.read_snapshot() as connection:
-        target = await current_usage_target(connection, None, attempt_id, principal)
+        target = await current_usage_target(
+            connection,
+            None,
+            attempt_id,
+            principal,
+            personal_subgraphs=personal_subgraphs,
+        )
         await require_usage_grant(
             connection,
             target,
@@ -49,7 +56,9 @@ async def read_usage_context(
             lock_worker=False,
         )
         admit_projection(target)
-        binding = await read_usage_binding(connection, attempt_id)
+        binding = await read_usage_binding(
+            connection, attempt_id, personal_subgraphs=personal_subgraphs
+        )
         if binding is None:
             raise UsageAccessRejected(UsageAccess.NOT_FOUND)
         execution_contract_read_reservation(limits)

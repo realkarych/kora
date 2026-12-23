@@ -125,7 +125,7 @@ Declare the producing node and type of each input. Reject unknown references, cy
 
 ### Compose personal graphs
 
-Personal Codex and Pi installations accept up to 32 nodes with 1 to 32 named inputs each, within the source and token limits above. Set every agent’s `harness` to the service’s selected harness, either `"codex"` or `"pi"`. A mixed graph fails deployment at each mismatched agent. Use local Git, a manual trigger, literal prompts and object schemas. Keep each agent configuration and each transform specification within 64 KiB. These graphs have no secrets, subgraphs, shell commands or human steps. Team execution retains its separate single-agent and Inbox forms.
+Personal Codex and Pi installations accept up to 32 nodes with 1 to 32 named inputs each, within the source and token limits above. Set every agent’s `harness` to the service’s selected harness, either `"codex"` or `"pi"`. A mixed graph fails deployment at each mismatched agent. Use local Git, a manual trigger, literal prompts and object schemas. Keep each agent configuration and each transform specification within 64 KiB. Personal graphs support bounded subgraphs. Secrets, shell commands and human steps stay unavailable. Team execution retains its separate single-agent and Inbox forms.
 
 This graph finds matching IDs and reports whether to link a ticket or send it for review. Only the selected command runs. The final command reads that command's output.
 
@@ -179,6 +179,63 @@ A branch reads required structured inputs. Use `branch("choose", inputs={"m": se
 The default trigger is `all_success`. Use `none_failed_min_one_success` or `one_success` at a join and wrap alternative outputs in `optional(ref)` or `optional(select(ref, "field"))`. Only a legitimate branch skip omits an input. Skips propagate through required dependencies and through a join when all its predecessors skip. All predecessors must finish. The compiler rejects mandatory inputs that cannot succeed together and routes with no completed data output left for the run result. A failed or cancelled producer blocks the join even with `one_success`. A required missing field or damaged artifact fails validation.
 
 The worker records the exact version consumed at each port. Replay verifies the stored requests, outputs, receipts, branch selections and lineage. The run result returns the completed sink's structured output. With multiple completed sinks it chooses the lexicographically first node ID. Usage and cost include every executed agent. See the [recorded run harness](../tests/api/personal_dag_support.py) for complete examples.
+
+### Retry a step or repeat a check
+
+For an agent or a built-in `node.transform` or `node.command`, add `retry={"max_attempts": 2}`. The limit includes the first attempt and must be an integer from 1 through 3. The default retry list contains `attempt_failed`, `artifact_invalid`, `timeout` and `harness_error`. Replace it with a literal list such as `retry={"max_attempts": 3, "retry_on": ["command_failed"]}`. Only those five error classes are selectable. A retry repeats that step with its original inputs. [This example](../tests/api/test_personal_dag_retry.py) shows a three-way join waiting for one retried producer.
+
+To repeat several steps together, declare a parameterless `@subgraph` before the graph. The following graph runs the seed once. Each rejected draft starts a fresh draft and check from that seed, up to two iterations. Only the accepted draft reaches publication.
+
+```python
+from kora import branch, graph, node, subgraph
+from pydantic import BaseModel
+
+
+class Note(BaseModel):
+    text: str
+
+
+class Decision(BaseModel):
+    ok: bool
+
+
+@subgraph
+def refine_body():
+    seed = node.agent(
+        "seed", harness="codex", prompt="Extract the facts.",
+        inputs={"data": "$params"}, output_schema=Note, attempt_invariant=True,
+    )
+    draft = node.agent(
+        "draft", harness="codex", prompt="Write a concise draft from the facts.",
+        inputs={"facts": seed.summary}, output_schema=Note,
+    )
+    check = node.agent(
+        "check", harness="codex", prompt="Is the draft clear and complete?",
+        inputs={"draft": draft.summary}, output_schema=Decision,
+    )
+    branch(
+        "gate", inputs={"check": check.summary}, when="inputs.check.ok",
+        then=accept, otherwise="$fail_attempt",
+    )
+    accept = node.transform(
+        "accept", op="project", inputs={"note": draft.summary},
+        spec={"text": "note.text"}, output_schema=Note,
+    )
+    return {"result": accept.output}
+
+
+@graph(namespace="default", runtime="local")
+def workflow():
+    refined = node.subgraph("refine", body=refine_body, max_attempts=2)
+    publish = node.agent(
+        "publish", harness="codex", prompt="Format the approved draft.",
+        inputs={"note": refined.result}, output_schema=Note,
+    )
+```
+
+Call each body once with a limit of 1 through 3 iterations. Count the wrapper and every body node for every allowed iteration towards the 32-node limit. A body reads run parameters and its own outputs. An invariant step can depend only on parameters and other invariants and must finish before the branch. A later draft receives no implicit copy of a rejected draft or check.
+
+Put one binary branch in each body and leave the outer graph branch-free. Use one complete structured output as the branch input. Route one choice to `"$fail_attempt"` and the other to a local step. Return one named, complete structured output from the terminal step of the successful route. The compiler rejects nested bodies, recursion and cycles. These controls are exclusive to personal Codex and Pi graphs.
 
 ### Built-in data operations
 
@@ -263,7 +320,7 @@ Use the returned run ID with `kora events run_ID`. After success, `kora result r
 
 The personal [ticket comparison](../examples/compare-matches/graph.py) uses the same request and candidate format as the request matcher. One agent looks for a shared cause. The other looks for a shared symptom. Both receive the complete `$params` object as `data`. Each must return an object with exactly one field, `ids`, an array of strings. An empty array is valid.
 
-Give the installed `python -m kora.standalone.feedback_report` command three required inputs. Bind `data` to `$params` and `left` and `right` to the whole `summary` outputs of two different agents. These names determine the meaning of the report even if the second agent finishes first. Use the default all-success rule and no extra edges. The comparison accepts no other steps, tools or commands.
+Give the installed `python -m kora.standalone.feedback_report` command three required inputs. Bind `data` to `$params` and `left` and `right` to the whole `summary` outputs of two different agents. These names determine the meaning of the report even if the second agent finishes first. Use the default all-success rule and no extra edges. Each agent in this fixed comparison gets one attempt. The comparison accepts no other steps, tools or commands.
 
 For candidates A, B and C, a left answer of B and A and a right answer of C and B produce `{"both":["B"],"left_only":["A"],"right_only":["C"]}`. Each list follows candidate order. Python rejects unknown IDs and duplicates within either answer. Agreement alone cannot prove that two tickets have the same cause.
 

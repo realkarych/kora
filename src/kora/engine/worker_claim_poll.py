@@ -69,6 +69,7 @@ from kora.engine.claim_snapshot import (
     AcquiredClaimSnapshot,
     ClaimSnapshotLimits,
     PreparedClaimSnapshot,
+    RetryHistoryUnavailable,
     UnsupportedTeamPolicy,
     acquire_claim_snapshot,
     acquire_claim_snapshot_sources,
@@ -672,6 +673,8 @@ class WorkerClaimPoll:
                 or not await claim_inputs_current(
                     reader,
                     snapshot,
+                    number=final.target.attempt.number,
+                    replay=True,
                     cleanup=final.receipt.mode == "recover"
                     and final.target.attempt.desired_state == "cancel",
                 )
@@ -771,6 +774,8 @@ class WorkerClaimPoll:
             return await self._poll(query, principal, admit)
         except ClaimCursorChanged:
             return None
+        except RetryHistoryUnavailable:
+            raise_safe(RetryHistoryUnavailable())
         except ClaimAccessRejected:
             raise
         except asyncio.CancelledError as error:

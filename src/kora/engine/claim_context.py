@@ -198,6 +198,15 @@ async def claim_target(
     )
     if parent is None:
         return None
+    body = await claim_body(connection, node)
+    if not node.top_level and body is None:
+        return None
+    return ClaimTarget(physical, node, parent, body)
+
+
+async def claim_body(
+    connection: AsyncConnection, node: ClaimNode
+) -> BodyIteration | None:
     body = None
     if not node.top_level:
         wrapper, _, suffix = node.node_path.partition("@")
@@ -213,7 +222,7 @@ async def claim_target(
         fields = node_instance.c
         owner = await connection.scalar(
             select(fields.id).where(
-                fields.run_id == parent.id,
+                fields.run_id == node.run_id,
                 fields.node_path == wrapper,
                 fields.kind == "subgraph",
                 fields.top_level.is_(True),
@@ -236,7 +245,7 @@ async def claim_target(
             )
         ):
             return None
-    return ClaimTarget(physical, node, parent, body)
+    return body
 
 
 async def claim_parent(
