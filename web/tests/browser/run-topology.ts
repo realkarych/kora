@@ -660,7 +660,9 @@ async function checkEventDenial() {
 async function checkMissingGraph() {
   await journey('disabled', async (page, diagnostics) => {
     const notice = page.locator('.graph-notice')
+    const retry = page.getByRole('button', { name: 'Retry graph' })
     await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, route => route.fulfill({ json: topology }))
     for (const code of ['API001', 'malformed']) {
       await page.route(version, route => route.fulfill({ status: 404, json: code === 'API001' ? { error: {
         code, message: 'private', location: null, details: {}, request_id: 'req_missing', retryable: false,
@@ -671,7 +673,15 @@ async function checkMissingGraph() {
 
       assert.equal((await notice.innerText()).includes('may be an unpublished candidate'), code === 'API001')
       assert.doesNotMatch(await notice.innerText(), /private/u)
-      assert.equal(await page.getByRole('button', { name: 'Retry graph' }).count(), 0)
+      assert.equal(await retry.count(), code === 'API001' ? 0 : 1)
+      assert.equal(await page.locator('.history-list li').count(), history.items.length)
+      if (code === 'API001') continue
+      assert.match(await notice.innerText(), /CLT003/u)
+
+      await retry.press('Enter')
+      await page.locator('#map-manual').waitFor()
+
+      assert.equal(await notice.count(), 0)
       assert.equal(await page.locator('.history-list li').count(), history.items.length)
     }
     assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console', 'http', 'console'])

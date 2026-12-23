@@ -464,7 +464,7 @@ export default function RunTimeline({
     ? nodeFilter : null
   if (nodeFilter && !filtered) filter(null)
   const visibleEvents = filtered ? page?.items.filter(event => event.node_instance_id === filtered) : page?.items
-  const missingGraph = topology.failure?.status === 404
+  const missingGraph = topology.failure?.status === 404 && topology.failure.code === 'API001'
   const artifacts = inspectable && document.querySelector('meta[name="kora-artifacts"]')?.getAttribute('content') === 'enabled'
   const completion = artifacts && page && !historical && (live || finished)
     ? page.items.find(event => (event.kind.startsWith('node.') && settlement(event))
@@ -557,7 +557,7 @@ export default function RunTimeline({
     {topology.failure && <div className="graph-notice" role="status">
       {topology.failure.status === 503 && topology.failure.code === 'API011'
         ? 'The graph service is temporarily busy' : 'Graph unavailable'} ({topology.failure.code}).
-      {missingGraph && topology.failure.code === 'API001' && ' The catalog has no map for this version. It may be an unpublished candidate.'}
+      {missingGraph && ' The catalog has no map for this version. It may be an unpublished candidate.'}
       {' '}Recorded events are still available.
       {topology.failure.requestId && <span>Request <code>{topology.failure.requestId}</code></span>}
       {topology.failure.errorRequestId && topology.failure.errorRequestId !== topology.failure.requestId
