@@ -690,6 +690,17 @@ async function checkMissingGraph() {
 
 async function checkLongJoin(output: string) {
   await journey('disabled', async (page, diagnostics) => {
+    const captions = page.locator('.edge-label')
+    const checkCaptions = async (expected: string[]) => {
+      assert.deepEqual(await captions.allTextContents(), expected)
+      assert(await captions.evaluateAll(elements => {
+        const plot = document.querySelector('.map-plot')?.getBoundingClientRect()
+        const boxes = elements.map(element => element.getBoundingClientRect())
+        return plot && boxes.every((box, index) => box.width && box.height && box.top >= plot.top && box.bottom <= plot.bottom
+          && box.left >= plot.left && box.right <= plot.right && boxes.slice(index + 1).every(other =>
+            box.right <= other.left || other.right <= box.left || box.bottom <= other.top || other.bottom <= box.top))
+      }))
+    }
     const nodes = ['alpha', 'beta', 'gamma', 'middle', 'report'].map(id => ({ id, kind: 'agent', body: null }))
     const labels = ['first', 'second', 'third', 'fourth']
     const edges = labels.map((input, index) => ({ source: nodes[index]?.id, target: 'report', kinds: ['input'], input }))
@@ -708,15 +719,7 @@ async function checkLongJoin(output: string) {
       for (const name of ['Fit graph', 'Actual size']) {
         await page.getByRole('button', { name }).press('Enter')
 
-        const captions = page.locator('.edge-label')
-        assert.deepEqual(await captions.allTextContents(), labels)
-        assert(await captions.evaluateAll(elements => {
-          const plot = document.querySelector('.map-plot')?.getBoundingClientRect()
-          const boxes = elements.map(element => element.getBoundingClientRect())
-          return plot && boxes.every((box, index) => box.width && box.height && box.top >= plot.top && box.bottom <= plot.bottom
-            && box.left >= plot.left && box.right <= plot.right && boxes.slice(index + 1).every(other =>
-              box.right <= other.left || other.right <= box.left || box.bottom <= other.top || other.bottom <= box.top))
-        }))
+        await checkCaptions(labels)
         await page.locator('.graph-stage').screenshot({ path: join(output, 'join-' + colorScheme + '-' + name.replace(' ', '-') + '.png') })
       }
     }
@@ -726,6 +729,27 @@ async function checkLongJoin(output: string) {
     assert.equal(await page.locator('.edge-label[data-wire="skipped"], .edge-label[data-wire="chosen"]').count(), 0)
     await page.getByRole('button', { name: 'Steps', exact: true }).press('Enter')
     assert.match(await page.locator('#map-report').innerText(), /Upstream step failed/u)
+
+    const producers = Array.from({ length: 14 }, (_, i) => 'p' + String(i))
+    const inputs = [...producers, 'middle'].map(source => ({ source, target: 'report', kinds: ['input'], input: 'in_' + source }))
+    const parallel = {
+      nodes: [...producers, 'middle', 'report'].map(id => ({ id, kind: 'agent', body: null })),
+      edges: [{ source: 'p13', target: 'middle', kinds: ['input'], input: 'data' }, ...inputs],
+    }
+    await page.route(pagePath, route => route.fulfill({ json: { ...history, items: [
+      row(4, 'run.failed'), row(3, 'node.upstream_failed', 'report', 3), row(2, 'node.failed', 'p0', 1), row(1, 'run.started'),
+    ] } }))
+    await page.route(version, route => route.fulfill({ json: { ...topology, root: parallel } }))
+    await page.goto(url)
+    await page.locator('#map-report').waitFor()
+    await page.evaluate(async () => { await document.fonts.ready })
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      await page.getByRole('button', { name: 'Fit graph' }).press('Enter')
+
+      await checkCaptions(inputs.map(edge => edge.input))
+      await page.locator('.graph-stage').screenshot({ path: join(output, 'join-parallel-' + colorScheme + '.png') })
+    }
     diagnostics.check()
   }, false, true)
 }

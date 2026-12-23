@@ -242,11 +242,11 @@ export function graphLayout(body: GraphBody): Layout {
     }
     const side = y + bottom < height ? 0 : 1
     const direction = side === 0 ? -1 : 1
-    const count = lanes[side] ?? 0
-    const lane = count % 6
-    lanes[side] = count + 1
+    const lane = lanes[side] ?? 0
+    lanes[side] = lane + 1
     const track = (side === 0 ? 0 : height) + direction * (22 + lane * trackSpacing)
-    const startX = x + 22 + lane * 4, endX = end - 22 - lane * 4
+    const bend = 22 + (lane % 6) * 4
+    const startX = x + bend, endX = end - bend
     const r = direction * 14
     const path = [
       'M', x, y, 'Q', startX, y, startX, y + r, 'V', track - r, 'Q', startX, track, startX + 14, track,
@@ -258,7 +258,7 @@ export function graphLayout(body: GraphBody): Layout {
       label: labeled ? { x: (startX + endX) / 2 + 3 * spread, y: track } : undefined })
   }
   for (const column of labels.values()) staggerLabels(column)
-  const tracks = Math.min(6, Math.max(...lanes))
+  const tracks = Math.max(...lanes)
   const inset = tracks ? (tracks - 1) * trackSpacing + 36 : 16
   const last = columns.at(-1)
   width -= last?.some(node => node.kind === 'branch') ? 116 : 80
