@@ -31,7 +31,11 @@ from kora.db.tables import (
     run_account,
     wait,
 )
-from kora.engine.bound_approval import HeadReader, PendingHeadObservation
+from kora.engine.bound_approval import (
+    HeadReader,
+    PendingHeadObservation,
+    read_bound_approval,
+)
 from kora.engine.graph_accounts import GraphAccounts
 from kora.ir.json import parse_json_object
 from kora.ir.vcs_ref import VcsRef
@@ -369,6 +373,80 @@ async def test_bound_inbox_size_boundary_allows_decision_before_first_poll(
     assert saved.last_observed_at == case.clock.now()
     assert saved.last_observed_head_sha == world.base
     assert len(saved.model_dump_json().encode()) == 65_536 - 1_024
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("damage", "status"),
+    [("missing_target", 409), ("missing_head", 409), ("oversized", 422)],
+)
+async def test_legacy_pending_review_requires_intact_evidence(
+    database: Database, tmp_path: Path, kora_capture: Capture, damage: str, status: int
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    await _seed_tokens(database, case)
+    spec = make_spec(case, world)
+    opened = await open_case_approval(database, case, spec)
+    async with database.read_transaction() as reader:
+        record = await read_bound_approval(
+            reader, case.scope.namespace_id, opened.approval_id
+        )
+    assert record is not None
+    target = (
+        None if damage == "missing_target" else sized_approval(spec, 65_474).target_ref
+    )
+    revision = record.item.model_copy(update={"target_ref": target}).revision()
+    document = opened.observation.model_dump(mode="json")
+    if target is None:
+        document["current"] = None
+    else:
+        document["current"]["ref"] = target.model_dump(mode="json")
+    if damage == "oversized":
+        document["last_observed_at"] = START
+        document["last_observed_head_sha"] = world.base
+        oversized = PendingHeadObservation.model_validate(document)
+        assert len(oversized.model_dump_json().encode()) == 65_537
+        document = oversized.model_dump(mode="json")
+    async with database.transaction() as writer:
+        await writer.execute(
+            wait.update()
+            .where(wait.c.id == opened.wait_id)
+            .values(observation=document)
+        )
+        if target is not None:
+            await writer.execute(
+                approval_request.update()
+                .where(approval_request.c.id == opened.approval_id)
+                .values(observed_head_sha=world.base)
+            )
+    fixture = _build_app(database, case, kora_capture, world.provider, world.context)
+    path = f"/api/v1/namespaces/default/inbox/bound/{opened.approval_id}"
+    headers = {"authorization": f"Bearer {REVIEWER_CREDENTIAL}"}
+
+    async with (
+        lifespan(fixture.app),
+        AsyncClient(
+            transport=ASGITransport(app=fixture.app), base_url=BASE_URL, trust_env=False
+        ) as http,
+    ):
+        detail = await http.get(path, headers=headers)
+        reply = await http.post(
+            path + "/respond",
+            headers=headers,
+            json={"revision": revision, "decision": "approve"},
+        )
+    async with database.read_transaction() as reader:
+        state = (
+            await reader.execute(
+                select(approval_request.c.status, approval_request.c.response)
+            )
+        ).one()
+
+    assert detail.status_code == reply.status_code == status
+    assert fixture.reader is not None
+    assert fixture.reader.calls == 0
+    assert state == ("pending", None)
 
 
 @pytest.mark.asyncio

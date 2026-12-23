@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 import jsonschema
 import pytest
@@ -22,7 +22,7 @@ from kora.api.application import create_application
 from kora.api.bound_inbox import BoundInboxRoutes
 from kora.api.exchange import ApiExchange
 from kora.api.installed_worker import installed_worker_profile
-from kora.client import KoraClient
+from kora.client import ApiError, KoraClient
 from kora.conformance.capture import Capture, captured
 from kora.conformance.common import CONFORMANCE_COMPONENT, context_for, utc_now
 from kora.conformance.github import (
@@ -53,7 +53,9 @@ from kora.engine.bound_approval import (
     BoundApprovalSpec,
     HeadReader,
     OpenedBoundApproval,
+    PendingHeadObservation,
     open_bound_approval,
+    read_bound_approval,
 )
 from kora.engine.draft_change_request import (
     DraftChangeRequestOutcome,
@@ -1217,6 +1219,147 @@ async def test_flagship_sql_orders_response_loss_reconciles_single_draft_pr(
         serialized = repr(outcome) + json.dumps(events)
         assert CREDENTIAL_MARKER not in serialized
         assert HOST_TEXT_MARKER not in serialized
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("decision", "initial_bytes", "restart"),
+    [
+        ("approve", 65_530, False),
+        ("reject", 65_530, False),
+        ("approve", 65_530, True),
+        ("reject", 65_530, True),
+        ("approve", 65_473, True),
+        ("reject", 65_474, True),
+        ("reject", 65_536, True),
+    ],
+)
+async def test_legacy_pending_review_at_capacity_survives_restart(
+    database: Database,
+    tmp_path: Path,
+    decision: Literal["approve", "reject"],
+    initial_bytes: int,
+    restart: bool,
+) -> None:
+    with _flagship_env(tmp_path, ChangeRequestCase.CREATE) as env:
+        _, filtered, _, _, gate_digests = await _publish_and_select(env)
+        ref = _github_dispatch_ref(filtered.ref)
+        approval = await _seed_and_open_approval(database, ref, gate_digests)
+        original = approval.opened.observation
+        document = original.model_dump(mode="json")
+        extra = initial_bytes - len(original.model_dump_json().encode())
+        document["current"]["ref"]["diff_stat"] += "é" * (extra // 2) + "x" * (
+            extra % 2
+        )
+        target = VcsRef.model_validate(document["current"]["ref"])
+        async with database.transaction() as writer:
+            await writer.execute(
+                wait.update()
+                .where(wait.c.id == approval.wait_id)
+                .values(observation=document)
+            )
+        api = _build_api(database, approval, env)
+        async with (
+            lifespan(api.app),
+            KoraClient(BASE_URL, REVIEWER_CREDENTIAL, asgi_app=api.app) as client,
+        ):
+            prior = await client.get_bound_inbox_item("default", approval.approval_id)
+        old_item = prior.response.item.model_copy(update={"target_ref": None})
+        stale = BoundInboxAnswer(revision=old_item.revision(), decision=decision)
+        restored = database
+        if restart:
+            await database.close()
+            restored = Database(database.settings)
+        api = _build_api(restored, approval, env)
+        api.clock.moment = START + timedelta(seconds=15)
+
+        try:
+            async with (
+                lifespan(api.app),
+                KoraClient(BASE_URL, REVIEWER_CREDENTIAL, asgi_app=api.app) as client,
+            ):
+                review = await client.get_bound_inbox_item(
+                    "default", approval.approval_id
+                )
+                with pytest.raises(ApiError) as refused:
+                    await client.respond_bound_inbox(
+                        "default", approval.approval_id, stale
+                    )
+                answer = BoundInboxAnswer(
+                    revision=review.response.revision, decision=decision
+                )
+                receipt = await client.respond_bound_inbox(
+                    "default", approval.approval_id, answer
+                )
+                after = await client.get_bound_inbox_item(
+                    "default", approval.approval_id
+                )
+        finally:
+            await restored.close()
+        reopened = Database(database.settings)
+        try:
+            async with reopened.read_transaction() as reader:
+                record = await read_bound_approval(
+                    reader, approval.scope.namespace_id, approval.approval_id
+                )
+                answered_at = await reader.scalar(
+                    select(approval_request.c.updated_at).where(
+                        approval_request.c.id == approval.approval_id
+                    )
+                )
+                saved = PendingHeadObservation.model_validate(
+                    await reader.scalar(
+                        select(wait.c.observation).where(wait.c.id == approval.wait_id)
+                    )
+                )
+            dispatch, context = env.dispatch_for(env.exercise(target.commit), target)
+            head = _TrackingHeadReader(env.provider, reopened)
+            outcome = await dispatch_draft_change_request(
+                reopened,
+                approval.scope.namespace_id,
+                approval.approval_id,
+                head,
+                env.provider,
+                dispatch,
+                env.context,
+                context,
+            )
+        finally:
+            await reopened.close()
+
+        assert prior.response == review.response
+        assert review.response.item.observed_head_sha is None
+        assert review.response.item.target_ref == target
+        assert (refused.value.status, refused.value.code) == (409, "API006")
+        assert api.reader.calls == 1
+        assert receipt.response.status == (
+            "approved" if decision == "approve" else "rejected"
+        )
+        assert receipt.response.observed_head_sha == target.commit
+        assert record is not None
+        assert record.wait_status == "resolved"
+        assert record.item == after.response.item
+        assert record.item.status == receipt.response.status
+        assert record.item.observed_head_sha == target.commit
+        assert answered_at == api.clock.now()
+        assert record.item.target_ref == target
+        assert record.revision == after.response.revision == answer.revision
+        assert saved.current is not None
+        assert saved.current.ref == target
+        assert saved.gate_digests == gate_digests
+        assert saved.draft_action is None
+        if initial_bytes == 65_473:
+            assert saved.last_observed_at == answered_at
+            assert saved.last_observed_head_sha == target.commit
+            assert len(saved.model_dump_json().encode()) == 65_536
+        else:
+            assert saved.model_dump(mode="json") == document
+            assert len(saved.model_dump_json().encode()) == initial_bytes
+        assert outcome.status == "refused"
+        assert outcome.reason == (
+            "observation_too_large" if decision == "approve" else "approval_rejected"
+        )
+        assert head.calls == env.host_state.posts == 0
 
 
 @pytest.mark.asyncio

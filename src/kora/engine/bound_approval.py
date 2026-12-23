@@ -350,14 +350,20 @@ def _canonical_json_size(value: JsonObject) -> int:
 
 
 def bounded_observation_document(
-    observation: PendingHeadObservation, *, opening: bool = False
+    observation: PendingHeadObservation,
+    *,
+    transition: Literal["open", "resolve"] | None = None,
 ) -> JsonObject:
     document = cast(JsonObject, observation.model_dump(mode="json"))
     size = _canonical_json_size(document)
-    if opening:
+    if transition == "open":
         size += INSTANT_SIZE - NULL_SIZE
         size += text_size(observation.bound_commit_sha) - NULL_SIZE
         size += DRAFT_ACTION_RESERVE_BYTES
+    elif transition == "resolve" and size > MAX_OBSERVATION_BYTES:
+        document["last_observed_at"] = None
+        document["last_observed_head_sha"] = None
+        size = _canonical_json_size(document)
     if size > MAX_OBSERVATION_BYTES:
         raise BoundApprovalInvalid("pending_head observation exceeds maximum byte size")
     return document
@@ -485,7 +491,7 @@ async def open_bound_approval(
     connection = context.connection
     form = _bounded_form_document(spec.form)
     observation = _build_initial_observation(spec)
-    observation_doc = bounded_observation_document(observation, opening=True)
+    observation_doc = bounded_observation_document(observation, transition="open")
     sorted_digests = cast(JsonObject, _sorted_gate_digests(spec.gate_digests))
     wake_at = None if spec.wake_at is None else normalise_timestamp(spec.wake_at)
     node_row = (
@@ -1920,7 +1926,9 @@ async def resolve_bound_approval(
         .where(wait.c.id == record.wait_id)
         .values(
             status=WAIT_STATUS_RESOLVED,
-            observation=bounded_observation_document(closed_observation),
+            observation=bounded_observation_document(
+                closed_observation, transition="resolve"
+            ),
             updated_at=now,
         )
     )
