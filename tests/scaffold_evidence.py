@@ -1013,21 +1013,22 @@ def observed_timings(
             yield lane_timings(directory, key, lane, plan[index])
 
 
-def unavailable_reports(
+def unavailable_evidence(
     root: Path, run_attempt: str, counts: Mapping[str, int], event: str
 ) -> Iterator[str]:
     for system, python, _ in ENVIRONMENTS:
         key = environment_key(system, python)
-        for lane in evidenced_general_lanes(system, counts[key], event):
+        for lane in evidenced_lanes(system, python, counts[key], event):
             directory = root / artifact_name(run_attempt, system, python, lane)
             missing: list[str] = []
-            for name in CHILD_NAMES:
-                report = directory / f"{name}.xml"
+            reports = (f"{name}.xml" for name in report_names(lane))
+            for name in ("receipt.json", *reports):
+                path = directory / name
                 if (
                     directory.is_symlink()
-                    or report.is_symlink()
-                    or not report.is_file()
-                    or not report.stat().st_size
+                    or path.is_symlink()
+                    or not path.is_file()
+                    or not path.stat().st_size
                 ):
                     missing.append(name)
             if missing:
@@ -1043,9 +1044,9 @@ def report_timings(
     output: TextIO,
     summary: TextIO,
 ) -> None:
-    gaps = list(unavailable_reports(root, run_attempt, counts, event))
+    gaps = list(unavailable_evidence(root, run_attempt, counts, event))
     if gaps:
-        summary.write("### Unavailable general test reports\n\n")
+        summary.write("### Unavailable lane evidence\n\n")
         summary.writelines(gaps)
     for timings in observed_timings(root, run_attempt, counts, table, event):
         output.write("".join(map(timing_lines, timings)))

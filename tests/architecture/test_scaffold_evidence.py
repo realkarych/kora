@@ -2432,10 +2432,53 @@ def test_timing_summary_lists_all_unavailable_reports_before_the_first_failure(
         )
 
     assert summary.getvalue().splitlines() == [
-        "### Unavailable general test reports",
+        "### Unavailable lane evidence",
         "",
-        "- ubuntu-24.04-3.11.18 general-1 — child-1, child-2",
-        "- ubuntu-24.04-3.15.3 general-2 — child-3",
+        "- ubuntu-24.04-3.11.18 general-1 — child-1.xml, child-2.xml",
+        "- ubuntu-24.04-3.15.3 general-2 — child-3.xml",
+    ]
+
+
+def test_timing_summary_identifies_a_launcher_without_a_receipt(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "evidence"
+    pull_request_evidence(root)
+    lane = lane_directory(root, "macos-15", "3.11.18", "local-runtime-launch-2")
+    (lane / "receipt.json").unlink()
+    (lane / "tests.exit").write_text("1\n")
+    (lane / "tests.stdout").write_text("private")
+    summary = io.StringIO()
+
+    report_timings(root, ATTEMPT, COUNTS, TABLE, "pull_request", io.StringIO(), summary)
+
+    assert summary.getvalue().splitlines() == [
+        "### Unavailable lane evidence",
+        "",
+        "- macos-15-3.11.18 local-runtime-launch-2 — receipt.json",
+    ]
+    with pytest.raises(FileNotFoundError, match="receipt.json"):
+        verify(root, event="pull_request")
+
+
+def test_timing_summary_includes_missing_special_and_scheduled_files(
+    tmp_path: Path,
+) -> None:
+    complete_evidence(tmp_path)
+    storage = lane_directory(tmp_path, "ubuntu-24.04", "3.11.18", "storage-source")
+    general = lane_directory(tmp_path, "macos-15", "3.11.18", "general-2")
+    (storage / "junit.xml").write_bytes(b"")
+    (general / "receipt.json").unlink()
+    (general / "receipt.json").symlink_to(storage / "receipt.json")
+    summary = io.StringIO()
+
+    report_timings(tmp_path, ATTEMPT, COUNTS, TABLE, "schedule", io.StringIO(), summary)
+
+    assert summary.getvalue().splitlines() == [
+        "### Unavailable lane evidence",
+        "",
+        "- ubuntu-24.04-3.11.18 storage-source — junit.xml",
+        "- macos-15-3.11.18 general-2 — receipt.json",
     ]
 
 
