@@ -60,6 +60,7 @@ from tests.scaffold_evidence import (
     planned_counts,
     record_lane,
     refresh_durations,
+    report_timings,
     required_host_fixtures,
     timing_lines,
     verify_scaffold,
@@ -2389,6 +2390,47 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
             assert [
                 row["pytest-arguments"] for row in rows[matrix] if row["lane"] == lane
             ] == ["@selection.txt"] * environments
+
+
+def test_timing_summary_lists_all_unavailable_reports_before_the_first_failure(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "evidence"
+    pull_request_evidence(root)
+    first = lane_directory(root, "ubuntu-24.04", "3.11.18", "general-1")
+    second = lane_directory(root, "ubuntu-24.04", "3.15.3", "general-2")
+    (first / "child-1.xml").unlink()
+    (first / "child-2.xml").write_bytes(b"")
+    (second / "child-3.xml").unlink()
+    (second / "child-3.xml").symlink_to(first / "child-3.xml")
+    (second / "private.xml").write_text("private")
+    summary = io.StringIO()
+
+    with pytest.raises(PlanFailure, match="not a regular file"):
+        report_timings(
+            root, ATTEMPT, COUNTS, TABLE, "pull_request", io.StringIO(), summary
+        )
+
+    assert summary.getvalue().splitlines() == [
+        "### Unavailable general test reports",
+        "",
+        "- ubuntu-24.04-3.11.18 general-1 — child-1, child-2",
+        "- ubuntu-24.04-3.15.3 general-2 — child-3",
+    ]
+
+
+def test_complete_pull_request_timings_do_not_require_scheduled_reports(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "evidence"
+    pull_request_evidence(root)
+    summary = io.StringIO()
+    output = io.StringIO()
+
+    report_timings(root, ATTEMPT, COUNTS, TABLE, "pull_request", output, summary)
+
+    assert not summary.getvalue()
+    assert output.getvalue().count("planned ") == LANES * 2 * len(CHILD_NAMES)
 
 
 def ubuntu_lane_evidence(

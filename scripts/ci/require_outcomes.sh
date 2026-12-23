@@ -51,6 +51,7 @@ require_scaffold_lane() {
     *) exit 1 ;;
   esac
   case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_LANE" in
+    macos-15:general-*) exit 1 ;;
     macos-15:local-runtime|macos-15:local-runtime-2|macos-15:storage-source) test "$FRONTEND_OUTCOME" = skipped ;;
     *) test "$FRONTEND_OUTCOME" = success ;;
   esac

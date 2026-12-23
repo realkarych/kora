@@ -435,7 +435,7 @@ Aim for feedback in 3–5 minutes. Keep the job and cleanup deadlines. Every pus
 
 ### Investigating CI failures
 
-Start with the failed prerequisites in the Scaffold summary. Missing reports can also fail downstream checks. For eligible failed runs, the [recovery workflow](../scripts/ci/ci_recovery.py) lists the first unsuccessful step in each affected job and links to the first 20 jobs by reported completion time. A deadline needs explicit evidence. The [rerun rules](contributing.md#ci-reruns) still apply.
+Start with the failed prerequisites in the Scaffold summary. Before parsing the first JUnit report, the timing step lists every general child whose report is missing, empty or unavailable. Missing reports can also fail downstream checks. For eligible failed runs, the [recovery workflow](../scripts/ci/ci_recovery.py) lists the first unsuccessful step in each affected job and links to the first 20 jobs by reported completion time. A deadline needs explicit evidence. The [rerun rules](contributing.md#ci-reruns) still apply.
 
 When cleanup runs, each incomplete general job reports the last six observed phases per affected child, in milliseconds since the process started. Match a test using the first 16 hexadecimal digits of the SHA-256 of its UTF-8 pytest node ID. The zero identifier denotes startup. A hard stop can prevent this report. Only the required exit records, JUnit reports and verified collection can establish success.
 

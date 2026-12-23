@@ -1013,6 +1013,27 @@ def observed_timings(
             yield lane_timings(directory, key, lane, plan[index])
 
 
+def unavailable_reports(
+    root: Path, run_attempt: str, counts: Mapping[str, int], event: str
+) -> Iterator[str]:
+    for system, python, _ in ENVIRONMENTS:
+        key = environment_key(system, python)
+        for lane in evidenced_general_lanes(system, counts[key], event):
+            directory = root / artifact_name(run_attempt, system, python, lane)
+            missing: list[str] = []
+            for name in CHILD_NAMES:
+                report = directory / f"{name}.xml"
+                if (
+                    directory.is_symlink()
+                    or report.is_symlink()
+                    or not report.is_file()
+                    or not report.stat().st_size
+                ):
+                    missing.append(name)
+            if missing:
+                yield f"- {key} {lane} — {', '.join(missing)}\n"
+
+
 def report_timings(
     root: Path,
     run_attempt: str,
@@ -1020,7 +1041,12 @@ def report_timings(
     table: Table,
     event: str,
     output: TextIO,
+    summary: TextIO,
 ) -> None:
+    gaps = list(unavailable_reports(root, run_attempt, counts, event))
+    if gaps:
+        summary.write("### Unavailable general test reports\n\n")
+        summary.writelines(gaps)
     for timings in observed_timings(root, run_attempt, counts, table, event):
         output.write("".join(map(timing_lines, timings)))
         output.flush()
@@ -1253,15 +1279,19 @@ def refresh_durations(artifacts: Path) -> Table:
     return table
 
 
+def step_summary() -> TextIO:
+    return Path(os.environ.get("GITHUB_STEP_SUMMARY") or os.devnull).open(
+        "a", encoding="utf-8"
+    )
+
+
 def main(arguments: list[str]) -> None:
     match arguments:
         case ["scheduled", report, operating_system, lane]:
             result = verify_scheduled(Path(report), operating_system, lane)
             sys.stdout.write(json.dumps(result) + "\n")
         case ["matrix", linux, macos]:
-            with Path(os.environ.get("GITHUB_STEP_SUMMARY", os.devnull)).open(
-                "a"
-            ) as summary:
+            with step_summary() as summary:
                 outputs = plan_outputs(Path(linux), Path(macos), load_table(), summary)
             sys.stdout.write(
                 "".join(f"{name}={value}\n" for name, value in outputs.items())
@@ -1324,14 +1354,16 @@ def main(arguments: list[str]) -> None:
                     f"{key}: {len(durations)} modules, {total / 1000:.1f} s\n"
                 )
         case ["timings", directory, attempt, lanes, event]:
-            report_timings(
-                Path(directory),
-                attempt,
-                planned_counts(lanes),
-                load_table(),
-                event,
-                sys.stdout,
-            )
+            with step_summary() as summary:
+                report_timings(
+                    Path(directory),
+                    attempt,
+                    planned_counts(lanes),
+                    load_table(),
+                    event,
+                    sys.stdout,
+                    summary,
+                )
         case ["verify", directory, run_id, attempt, checkout, requested, lanes, event]:
             verification = verify_scaffold(
                 Path(directory),

@@ -4,8 +4,13 @@ type Phase = 'build' | 'production-smoke' | 'development-smoke' | 'run-result' |
   | 'forced-cancellation' | 'report-collision' | 'artifact-limits' | 'network' | 'cleanup'
 
 const sources = new Set([
-  'live-run', 'page', 'run-list', 'run-result', 'run-steps', 'run-topology',
-  'graph-launch', 'auth-mode', 'runner-checks', 'smoke', 'ownership', 'run',
+  'artifacts', 'auth-mode', 'bound-inbox', 'build', 'candidates', 'checked-review',
+  'evaluations', 'experiments', 'failure', 'graph-launch', 'inbox-focus', 'limits',
+  'live-run', 'negative', 'network', 'ownership', 'ownership-checks', 'page', 'proxy',
+  'resources', 'run', 'run-artifacts', 'run-cost', 'run-events-api', 'run-history',
+  'run-inspection', 'run-list', 'run-result', 'run-steps', 'run-topology', 'runner-checks',
+  'runner-mode', 'server', 'session-run', 'smoke', 'team-bound-inbox', 'team-experiments',
+  'team-inbox', 'team-release',
 ])
 
 export function failureSite(error: Error): { source: string; line: number } | undefined {
