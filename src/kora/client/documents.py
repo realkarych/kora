@@ -2,7 +2,7 @@ import json
 import os
 import re
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import cast
@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from kora.ir.vcs_ref_json import finite_float, refuse_constant, unique_object
 from kora.models.graphs import DeployRequest
 
+YamlLines = dict[tuple[str | int, ...], int]
 MAX_DOCUMENT_BYTES = 4 * 1024 * 1024
 NAMESPACE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
@@ -42,6 +43,7 @@ class GraphDocumentError(ValueError):
 class GraphDeployment:
     namespace: str
     request: DeployRequest
+    yaml_lines: YamlLines | None = field(default=None, repr=False, compare=False)
 
 
 def _regular_file_bytes(path: Path) -> bytes:
@@ -62,32 +64,40 @@ def _regular_file_bytes(path: Path) -> bytes:
         os.close(descriptor)
 
 
-def _decode(text: str, yaml: bool) -> object:
+def _decode(text: str, lines: YamlLines | None) -> object:
     try:
-        return json.loads(
+        document: object = json.loads(
             text,
             object_pairs_hook=unique_object,
             parse_constant=refuse_constant,
             parse_float=finite_float,
         )
     except json.JSONDecodeError as error:
-        if yaml:
-            return _decode_yaml(text)
+        if lines is not None:
+            return _decode_yaml(text, lines)
         raise GraphDocumentError(
             DocumentProblem.NOT_JSON, position=(error.lineno, error.colno)
         ) from None
     except (ValueError, RecursionError) as error:
-        if yaml and isinstance(error, ValueError):
-            _decode_yaml(text)
-        problem = DocumentProblem.NOT_YAML if yaml else DocumentProblem.NOT_JSON
+        if lines is not None and isinstance(error, ValueError):
+            _decode_yaml(text, lines)
+        problem = (
+            DocumentProblem.NOT_YAML if lines is not None else DocumentProblem.NOT_JSON
+        )
         raise GraphDocumentError(problem) from None
+    if lines is not None:
+        try:
+            _decode_yaml(text, lines)
+        except GraphDocumentError:
+            lines.clear()
+    return document
 
 
-def _decode_yaml(text: str) -> object:
+def _decode_yaml(text: str, lines: YamlLines) -> object:
     from kora.client.yaml_document import YamlDocumentError, read_yaml_document
 
     try:
-        return read_yaml_document(text)
+        return read_yaml_document(text, lines)
     except YamlDocumentError as error:
         raise GraphDocumentError(
             DocumentProblem.NOT_YAML, position=error.position
@@ -96,7 +106,7 @@ def _decode_yaml(text: str) -> object:
         raise GraphDocumentError(DocumentProblem.NOT_YAML) from None
 
 
-def _parsed(path: Path, yaml: bool) -> object:
+def _parsed(path: Path, lines: YamlLines | None) -> object:
     try:
         data = _regular_file_bytes(path)
     except FileNotFoundError:
@@ -108,9 +118,11 @@ def _parsed(path: Path, yaml: bool) -> object:
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
-        problem = DocumentProblem.NOT_YAML if yaml else DocumentProblem.NOT_JSON
+        problem = (
+            DocumentProblem.NOT_YAML if lines is not None else DocumentProblem.NOT_JSON
+        )
         raise GraphDocumentError(problem) from None
-    return _decode(text, yaml)
+    return _decode(text, lines)
 
 
 def _check_request_size(request: DeployRequest) -> None:
@@ -135,7 +147,9 @@ def _object(value: object) -> dict[str, object]:
 
 def read_graph_deployment(path: Path) -> GraphDeployment:
     yaml = path.suffix.lower() in (".yaml", ".yml")
-    return graph_deployment(_parsed(path, yaml), check_size=yaml)
+    lines: YamlLines | None = {} if yaml else None
+    deployment = graph_deployment(_parsed(path, lines), check_size=yaml)
+    return replace(deployment, yaml_lines=lines)
 
 
 def graph_deployment(value: object, *, check_size: bool = True) -> GraphDeployment:

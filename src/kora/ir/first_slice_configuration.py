@@ -214,11 +214,19 @@ class ConfigurationChecks:
                 isinstance(node, CommandNode) and node.config.cmd != FEEDBACK_COMMAND
                 for node in graph.nodes.values()
             ):
+                prefix: Path = ("graph",)
+                nodes = graph.nodes
+                name = issue.name
+                if issue.body_node is not None and graph.subgraphs is not MISSING:
+                    body, name = issue.body_node
+                    prefix += ("subgraphs", body)
+                    nodes = graph.subgraphs[body].nodes
                 self.refuse(
                     issue.message,
-                    ("graph", "nodes", issue.name),
-                    graph.nodes[issue.name].source,
-                    issue.name,
+                    (*prefix, "nodes", name, *issue.path),
+                    nodes[name].source,
+                    name,
+                    hint=issue.hint or HINT,
                 )
                 self.ordering_checked = len(graph.nodes)
                 return

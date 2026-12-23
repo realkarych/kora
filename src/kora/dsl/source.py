@@ -21,11 +21,16 @@ class SourceRefusal(ValueError):
         line: int | None = None,
         code: str = "DSL016",
         hint: str | None = None,
+        *,
+        node: str | None = None,
+        path: tuple[str | int, ...] | None = None,
     ) -> None:
         super().__init__(message)
         self.diagnostic: Diagnostic = Diagnostic(
             code=code,
             message=message,
+            node=node,
+            path=path,
             location=SourceLocation(file=SOURCE_LABEL, line=line)
             if line and line > 0
             else None,

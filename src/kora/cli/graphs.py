@@ -45,6 +45,7 @@ from kora.client.documents import (
     read_graph_deployment,
 )
 from kora.client.errors import Outcome
+from kora.client.graph_diagnostics import graph_diagnostics
 from kora.client.personal import STATE_VARIABLE
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
@@ -250,14 +251,15 @@ def report(
 async def deploy_with_retry(
     client: KoraClient, deployment: GraphDeployment
 ) -> DeployedGraphVersion:
-    for delay in (0.1, 0.25, 0.5):
-        try:
-            return await client.deploy(deployment.namespace, deployment.request)
-        except ApiError as error:
-            if error.status != 503 or error.code != "API011":
-                raise
-        await asyncio.sleep(delay)
-    return await client.deploy(deployment.namespace, deployment.request)
+    with graph_diagnostics(deployment):
+        for delay in (0.1, 0.25, 0.5):
+            try:
+                return await client.deploy(deployment.namespace, deployment.request)
+            except ApiError as error:
+                if error.status != 503 or error.code != "API011":
+                    raise
+            await asyncio.sleep(delay)
+        return await client.deploy(deployment.namespace, deployment.request)
 
 
 def _preflight(
@@ -343,11 +345,12 @@ def stage_candidate_command(
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         deployment = _deployment(path, diagnostics, as_json)
         async with settings.client(diagnostics) as client:
-            return await client.stage_candidate(
-                deployment.namespace,
-                deployment.request,
-                expected_revision=expected_revision,
-            )
+            with graph_diagnostics(deployment):
+                return await client.stage_candidate(
+                    deployment.namespace,
+                    deployment.request,
+                    expected_revision=expected_revision,
+                )
 
     report(
         diagnostics,

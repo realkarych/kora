@@ -35,10 +35,13 @@ from kora.ir.personal_dag import (
     DEFAULT_RETRY,
     MAX_ATTEMPTS,
     MAX_NODES,
+    PROJECT_PATH,
     RETRYABLE,
     RULES,
+    SELECTION_HINT,
     builtin_config,
     check_operation_types,
+    project_hint,
     projected_schema,
     target_groups,
 )
@@ -46,7 +49,7 @@ from kora.ir.scalars import Duration, Expression, HarnessName, NodeId
 from kora.ir.structured_output import same_descriptor
 from kora.ir.text import PLACEHOLDERS, utf8_length
 from kora.ir.topology import BranchNode
-from kora.ir.transforms import InvalidTransform, path_text
+from kora.ir.transforms import InvalidProjectField, InvalidTransform, path_text
 
 MAX_TOKENS = 1024
 PREFLIGHT_LIMIT_HINT = (
@@ -2176,6 +2179,38 @@ def _dag(
     )
 
 
+def _transform_config(
+    config: dict[str, ast.expr],
+    inputs: dict[str, JsonObject],
+    schema: JsonObject,
+    name: str,
+    prefix: tuple[str, ...],
+) -> JsonObject:
+    op = literal(config["op"], config["op"].lineno)
+    source = config["spec"]
+    spec = literal_schema(source)
+    code = "DSL003"
+    try:
+        command = builtin_config(op, list(inputs), spec)
+        code = "IR028"
+        check_operation_types(op, spec, inputs, schema)
+    except InvalidProjectField as error:
+        line = source.lineno
+        if isinstance(source, ast.Dict):
+            line = source.values[list(spec).index(error.field)].lineno
+        raise SourceRefusal(
+            str(error),
+            line,
+            code,
+            project_hint(error.field, schema),
+            node=name,
+            path=(*prefix, name, *PROJECT_PATH),
+        ) from None
+    except InvalidTransform as error:
+        raise SourceRefusal(str(error), source.lineno, code, node=name) from None
+    return command
+
+
 def _dag_nodes(
     statements: list[ast.stmt],
     reserved: frozenset[str],
@@ -2184,15 +2219,26 @@ def _dag_nodes(
     params: JsonObject,
     definitions: dict[str, ast.FunctionDef] | None,
     subgraphs: JsonObject,
+    prefix: tuple[str, ...] = ("graph", "nodes"),
 ) -> tuple[
     dict[str, JsonObject], dict[str, tuple[str, str | None]], dict[str, JsonObject]
 ]:
     names: dict[str, tuple[str, str | None]] = {}
     nodes: dict[str, JsonObject] = {}
     schemas = {"$params": params}
-    predecessors: dict[str, dict[str, int]] = {}
+    predecessors: dict[str, dict[str, tuple[int, str | None]]] = {}
     pending: dict[str, dict[str, ast.expr]] = {}
     for statement in statements:
+        if (
+            isinstance(statement, ast.Expr)
+            and isinstance(statement.value, ast.BinOp)
+            and isinstance(statement.value.op, ast.RShift)
+        ):
+            raise SourceRefusal(
+                "Personal graphs do not support explicit >> edges.",
+                statement.lineno,
+                hint="Remove >>. The input bindings already set the execution order.",
+            )
         if isinstance(statement, ast.Expr) and is_node_call(
             statement.value, "human_input"
         ):
@@ -2242,7 +2288,14 @@ def _dag_nodes(
                 )
             body = definitions[ref.id]
             steps, locals_, body_schemas = _dag_nodes(
-                body.body[:-1], reserved, models, imports, params, None, subgraphs
+                body.body[:-1],
+                reserved,
+                models,
+                imports,
+                params,
+                None,
+                subgraphs,
+                ("graph", "subgraphs", ref.id, "nodes"),
             )
             last = body.body[-1]
             if (
@@ -2379,33 +2432,40 @@ def _dag_nodes(
             port = ir_literal(key, NODE_ID)
             if port in refs:
                 raise SourceRefusal("Declare each input once.", key.lineno, "DSL003")
-            ref = _reference(value, names, imports)
+            try:
+                ref = _reference(value, names, imports)
+            except SourceRefusal as error:
+                finding = error.diagnostic
+                raise SourceRefusal(
+                    finding.message,
+                    finding.location.line if finding.location else value.lineno,
+                    finding.code,
+                    finding.hint,
+                    node=name,
+                    path=(*prefix, name, "inputs", port),
+                ) from None
             producer = str(ref["from"])
             if producer != "$params":
-                predecessors[name][producer] = value.lineno
+                predecessors[name][producer] = value.lineno, port
             input_schemas[port] = schemas[producer]
             if isinstance(path := ref.get("path"), str):
                 try:
                     input_schemas[port] = projected_schema(schemas[producer], path)
                 except InvalidTransform as error:
-                    raise SourceRefusal(str(error), value.lineno, "DSL003") from None
+                    raise SourceRefusal(
+                        str(error),
+                        value.lineno,
+                        "DSL003",
+                        SELECTION_HINT,
+                        node=name,
+                        path=(*prefix, name, "inputs", port, "path"),
+                    ) from None
             refs[port] = ref
         declaration["inputs"] = refs
         if declaration["kind"] == "command" and "op" in config:
-            op = literal(config["op"], inputs.lineno)
-            try:
-                spec = literal_schema(config["spec"])
-                declaration["config"] = builtin_config(op, list(refs), spec)
-            except InvalidTransform as error:
-                raise SourceRefusal(
-                    str(error), config["spec"].lineno, "DSL003"
-                ) from None
-            try:
-                check_operation_types(op, spec, input_schemas, schemas[name])
-            except InvalidTransform as error:
-                raise SourceRefusal(
-                    str(error), config["spec"].lineno, "IR028"
-                ) from None
+            declaration["config"] = _transform_config(
+                config, input_schemas, schemas[name], name, prefix
+            )
         if declaration["kind"] == "branch":
             routing = _branch_config(
                 config, names, inputs.lineno, body=definitions is None
@@ -2426,7 +2486,7 @@ def _dag_nodes(
                             "Use distinct branch targets.", inputs.lineno, "DSL003"
                         )
                     nodes[target]["depends_on"] = [name]
-                    predecessors[target][name] = inputs.lineno
+                    predecessors[target][name] = inputs.lineno, None
     visiting: set[str] = set()
     verified: set[str] = set()
 
@@ -2434,9 +2494,17 @@ def _dag_nodes(
         if node in verified:
             return
         visiting.add(node)
-        for previous, line in predecessors[node].items():
+        for previous, (line, port) in predecessors[node].items():
             if previous in visiting:
-                raise SourceRefusal("Remove the cyclic dependency.", line, "DSL003")
+                suffix = ("inputs", port, "from") if port else ("depends_on",)
+                raise SourceRefusal(
+                    "Remove the cyclic dependency.",
+                    line,
+                    "DSL003",
+                    f"Check the dependency of {node} on {previous}.",
+                    node=node,
+                    path=(*prefix, node, *suffix),
+                )
             check_cycle(previous)
         visiting.remove(node)
         verified.add(node)
