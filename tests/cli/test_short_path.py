@@ -1258,18 +1258,20 @@ def test_report_registers_and_restores_signal_wakeup_fd(
 ) -> None:
     observed: list[tuple[int, bool | None]] = []
     previous_handler = signal.getsignal(signal.SIGINT)
-    previous_wakeup = signal.set_wakeup_fd(-1)
-    signal.set_wakeup_fd(previous_wakeup)
+    sentinel_reader, sentinel_writer = os.pipe()
+    os.set_blocking(sentinel_reader, False)
+    os.set_blocking(sentinel_writer, False)
+    previous_wakeup = signal.set_wakeup_fd(sentinel_writer, warn_on_full_buffer=False)
 
     def ignore_interrupt(_number: int, _frame: FrameType | None) -> None:
         return None
 
     async def probe() -> str:
         active = signal.set_wakeup_fd(-1)
-        signal.set_wakeup_fd(active)
+        signal.set_wakeup_fd(active, warn_on_full_buffer=False)
         blocking = None if active < 0 else os.get_blocking(active)
         observed.append((active, blocking))
-        if active >= 0:
+        if active >= 0 and active != sentinel_writer:
             os.write(active, bytes([signal.SIGINT]))
             await asyncio.sleep(0)
         return "ok"
@@ -1291,9 +1293,9 @@ def test_report_registers_and_restores_signal_wakeup_fd(
                 lambda value: {"status": value},
             )
             after_default = signal.set_wakeup_fd(-1)
-            signal.set_wakeup_fd(after_default)
+            signal.set_wakeup_fd(after_default, warn_on_full_buffer=False)
             closed_after = False
-            if observed[0][0] >= 0:
+            if observed[0][0] >= 0 and observed[0][0] != sentinel_writer:
                 try:
                     os.fstat(observed[0][0])
                 except OSError:
@@ -1309,19 +1311,25 @@ def test_report_registers_and_restores_signal_wakeup_fd(
                 lambda value: {"status": value},
             )
             after_custom = signal.set_wakeup_fd(-1)
-            signal.set_wakeup_fd(after_custom)
+            signal.set_wakeup_fd(after_custom, warn_on_full_buffer=False)
+        try:
+            sentinel_bytes = os.read(sentinel_reader, 16)
+        except BlockingIOError:
+            sentinel_bytes = b""
     finally:
         signal.signal(signal.SIGINT, previous_handler)
+        signal.set_wakeup_fd(previous_wakeup)
+        os.close(sentinel_writer)
+        os.close(sentinel_reader)
     output = capsys.readouterr()
 
     assert observed[0][0] >= 0
+    assert observed[0][0] != sentinel_writer
     assert observed[0][1] is False
     assert closed_after is True
-    assert after_default == previous_wakeup
-    assert observed[1] == (
-        previous_wakeup,
-        None if previous_wakeup < 0 else os.get_blocking(previous_wakeup),
-    )
-    assert after_custom == previous_wakeup
+    assert after_default == sentinel_writer
+    assert observed[1] == (sentinel_writer, False)
+    assert after_custom == sentinel_writer
+    assert sentinel_bytes == b""
     assert output.out == "ok\nok\n"
     assert output.err == ""
