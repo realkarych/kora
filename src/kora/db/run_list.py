@@ -49,6 +49,10 @@ async def read_run_page(
         .join(graph, graph.c.id == runs.graph_id)
         .where(
             runs.namespace_id == namespace_id,
+            or_(
+                runs.idempotency_key.is_(None),
+                ~runs.idempotency_key.startswith("experiment "),
+            ),
             graph.c.namespace_id == namespace_id,
         )
         .order_by(runs.created_at.desc(), runs.id.desc())

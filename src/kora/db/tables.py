@@ -34,6 +34,7 @@ from kora.db.claim_sources_v1 import TABLE_NAME as CLAIM_SOURCE_TABLE
 from kora.db.deadline_discovery_v1 import INDEXES as DEADLINE_INDEXES
 from kora.db.evaluations_v1 import RELEASE_FILTER, RELEASE_INDEX
 from kora.db.evaluations_v1 import TABLES as EVALUATION_TABLES
+from kora.db.experiments_v1 import TABLES as EXPERIMENT_TABLES
 from kora.db.first_claim_basis_v1 import TABLE_NAME as FIRST_CLAIM_BASIS_TABLE
 from kora.db.first_claim_basis_v1 import first_claim_basis_elements
 from kora.db.first_claim_catalog_v1 import TABLES as FIRST_CLAIM_CATALOG_TABLES
@@ -1060,4 +1061,8 @@ release_candidate = Table("release_candidate", metadata, *candidate_elements())
 
 eval_suite, eval_plan, eval_job, eval_observation, eval_action = (
     Table(name, metadata, *elements()) for name, elements in EVALUATION_TABLES
+)
+
+experiment, experiment_ticket, experiment_action = (
+    Table(name, metadata, *elements()) for name, elements in EXPERIMENT_TABLES
 )

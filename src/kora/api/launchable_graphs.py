@@ -249,6 +249,7 @@ class LaunchableGraphsRoute:
     services: GraphServices
     authenticator: Authenticator
     clock: Clock
+    experiments: Callable[[str, str], bool] | None = None
 
     async def page(self, ns: str, request: Request) -> Response:
         return await bounded_run_read(
@@ -408,6 +409,14 @@ class LaunchableGraphsRoute:
                             not topology
                             and current_exchange().authorize_run_read is not None
                         ):
+                            if (
+                                not entry.retired
+                                and self.experiments
+                                and self.experiments(
+                                    entry.graph_id, details.canonical_ir
+                                )
+                            ):
+                                response.headers["X-Kora-Experiments"] = "recorded"
                             response.headers["X-Kora-Start"] = (
                                 "unavailable"
                                 if entry.retired

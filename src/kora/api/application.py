@@ -30,6 +30,7 @@ from kora.api.errors import RequestRejection, definitive_error, request_rejectio
 from kora.api.eval_compare import EvalCompareRoute
 from kora.api.evaluations import EvaluationRoutes
 from kora.api.exchange import ApiExchange, current_exchange, method_of
+from kora.api.experiments import ExperimentRoutes
 from kora.api.graph_default_route import GraphDefaultRoute
 from kora.api.graph_deployment_route import deployment_handler
 from kora.api.graph_protection import ProtectionSettings
@@ -256,6 +257,7 @@ class ApiDispatch:
                     RouteName.RUN_RESULT,
                     RouteName.EVAL_COMPARE,
                     RouteName.EVALUATIONS,
+                    RouteName.EXPERIMENTS,
                     RouteName.RUN_LIST,
                     RouteName.CANCEL_PREVIEW,
                     RouteName.CANCEL_RUN,
@@ -365,6 +367,7 @@ class ApiDispatch:
                     RouteName.RUN_RESULT,
                     RouteName.EVAL_COMPARE,
                     RouteName.EVALUATIONS,
+                    RouteName.EXPERIMENTS,
                     RouteName.LOGIN_LINKS,
                     RouteName.ADMIN_MEMBERSHIPS,
                     RouteName.ADMIN_MEMBERSHIP,
@@ -725,13 +728,20 @@ def create_application(
             },
         )
 
+        experiments = ExperimentRoutes(evaluations) if evaluations and team else None
         if team is not None:
-            if evaluations is not None:
+            if evaluations is not None and experiments is not None:
                 evaluations.register(framework)
+                experiments.register(framework)
             CandidateRoutes(deployment, clock, protection, team.console).register(
                 framework
             )
-        launchable = LaunchableGraphsRoute(deployment, authenticator, clock)
+        launchable = LaunchableGraphsRoute(
+            deployment,
+            authenticator,
+            clock,
+            experiments.supports if experiments else None,
+        )
         GraphDefaultRoute(launchable, clock, team is not None, authenticator).register(
             framework
         )

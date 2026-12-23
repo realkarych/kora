@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.connection import Database, DatabaseSettings, Dialect
-from kora.db.evaluations_v1 import EVALUATIONS_REVISION
+from kora.db.experiments_v1 import EXPERIMENTS_REVISION
 from kora.db.first_claim_basis import first_claim_basis_available
 from kora.db.first_claim_catalog_v1 import CATALOG_TABLE_NAMES
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
@@ -90,8 +90,8 @@ async def test_run_event_metadata_upgrade_preserves_claim_receipt_and_qualifies(
             repeated = await upgrade_database(empty_database_settings)
             assert (migrated.from_revision, migrated.to_revision, migrated.steps) == (
                 "0033",
-                EVALUATIONS_REVISION,
-                9,
+                EXPERIMENTS_REVISION,
+                10,
             )
             assert repeated.steps == 0
         await database.close()
@@ -104,7 +104,7 @@ async def test_run_event_metadata_upgrade_preserves_claim_receipt_and_qualifies(
             new_catalog = await native_catalog(reader)
 
         assert predecessor is available is True
-        assert revision == EVALUATIONS_REVISION
+        assert revision == EXPERIMENTS_REVISION
         assert current == original
         assert old_catalog[1] is False
         assert set(old_catalog[0]) <= set(new_catalog[0])
@@ -116,6 +116,9 @@ async def test_run_event_metadata_upgrade_preserves_claim_receipt_and_qualifies(
             "graph_default",
             "graph_protection",
             "release_candidate",
+            "experiment",
+            "experiment_action",
+            "experiment_ticket",
             "eval_action",
             "eval_job",
             "eval_observation",
@@ -135,7 +138,7 @@ import sys
 import kora.__main__
 from kora.db.connection import Database, Dialect, read_database_settings
 from kora.db.migrations import database_is_at_head, upgrade_database
-from kora.db.evaluations_v1 import EVALUATIONS_REVISION
+from kora.db.experiments_v1 import EXPERIMENTS_REVISION
 
 async def exercise() -> None:
     settings = read_database_settings(os.environ)
@@ -145,7 +148,7 @@ async def exercise() -> None:
         assert not await database_is_at_head(database)
         report = await upgrade_database(settings)
         assert (report.from_revision, report.to_revision, report.steps) == (
-            "0033", EVALUATIONS_REVISION, 9,
+            "0033", EXPERIMENTS_REVISION, 10,
         )
         assert (await upgrade_database(settings)).steps == 0
         assert await database_is_at_head(database)
@@ -239,7 +242,7 @@ async def test_run_event_successor_claim_refuses_wrong_native_shape(
     statement: str | None,
 ) -> None:
     async with database.read_snapshot() as reader:
-        assert await reader.run_sync(current_revision) == EVALUATIONS_REVISION
+        assert await reader.run_sync(current_revision) == EXPERIMENTS_REVISION
         assert await first_claim_basis_available(reader)
     async with database.transaction() as writer:
         if database.dialect is Dialect.SQLITE:
@@ -251,4 +254,4 @@ async def test_run_event_successor_claim_refuses_wrong_native_shape(
         with pytest.raises(ClaimSourcesRejected, match="claim sources are unavailable"):
             await first_claim_basis_available(reader)
 
-        assert await reader.run_sync(current_revision) == EVALUATIONS_REVISION
+        assert await reader.run_sync(current_revision) == EXPERIMENTS_REVISION

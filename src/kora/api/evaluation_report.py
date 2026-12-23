@@ -23,6 +23,7 @@ from kora.models.eval_compare import case_change
 from kora.models.evaluations import (
     Classification,
     EvaluationPlan,
+    Message,
     Observation,
     Outcome,
     Scores,
@@ -93,7 +94,32 @@ async def observe(
 ) -> Observation:
     slot = row.slot
     case, target, _ = cell(plan, slot)
-    identity = row.run_id
+    return await inspect_run(
+        connection,
+        read,
+        plan,
+        row.run_id,
+        case.params,
+        target,
+        key(plan, slot),
+        now,
+        ledger,
+        case.expected,
+    )
+
+
+async def inspect_run(
+    connection: AsyncConnection,
+    read: EvidenceReader,
+    plan: EvaluationPlan,
+    identity: str,
+    source: Message,
+    target: Target,
+    occurrence: str,
+    now: datetime,
+    ledger: list[SavedAttemptCost],
+    expected_topic: Classification | None = None,
+) -> Observation:
     namespace = plan.namespace_id
     run_id = "run_" + identity
     parent = await storage.parent(connection, namespace, identity)
@@ -102,7 +128,7 @@ async def observe(
     if (
         parent.graph_id != plan.graph_id
         or parent.graph_version_id != target.version[3:]
-        or parent.idempotency_key != key(plan, slot)
+        or parent.idempotency_key != occurrence
         or parent.revision != plan.account_revision
         or parent.account_graph != plan.graph_id
     ):
@@ -161,11 +187,16 @@ async def observe(
             for period in (retention.transcripts, retention.artifact_payloads)
         ):
             return measured("missing")
-        params: JsonObject = {"message": case.params.message}
+        params: JsonObject = {"message": source.message}
         expected = prepare_manual_start_request(
             namespace, plan.graph_id, params, graph_version_id=target.version[3:]
         )
-        if not await input_matches(connection, plan, slot, identity):
+        if expected.parameter_bytes() != await read_params_preview(
+            connection,
+            RunInputBinding(namespace, plan.graph_id, target.version[3:], identity),
+            INPUT_LIMITS,
+            8192,
+        ):
             return measured("changed")
         saved = await read(
             connection, namespace, identity, params, target.prompt_digest
@@ -203,7 +234,8 @@ async def observe(
             cost=cost,
             evidence_digest=sha256(json.dumps(binding).encode()).hexdigest(),
             outcome="pass"
-            if same_descriptor(dict(result.output), {"topic": case.expected.topic})
+            if expected_topic is None
+            or same_descriptor(dict(result.output), {"topic": expected_topic.topic})
             else "fail",
         )
     except (

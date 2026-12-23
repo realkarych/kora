@@ -11,6 +11,7 @@ from kora.db.artifact_reads_v1 import ARTIFACT_READS_REVISION
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.deadline_discovery_v1 import PG_CANCEL
 from kora.db.evaluations_v1 import EVALUATIONS_REVISION
+from kora.db.experiments_v1 import EXPERIMENTS_REVISION
 from kora.db.first_claim_basis_v1 import (
     FIRST_CLAIM_BASIS_SQLITE_BYTES,
     MAX_CONFIGURED_STALL_US,
@@ -44,18 +45,21 @@ CATALOG_REVISIONS = (
     RUN_LIST_REVISION,
     PROTECTION_REVISION,
     EVALUATIONS_REVISION,
+    EXPERIMENTS_REVISION,
 )
 MIGRATION_REVISION = {
     SQLITE: text("""
         SELECT CASE WHEN version_num IN
                     ('0032', '0033', :run_events, :catalog, :team, :defaults,
-                     :webhooks, :artifacts, :runs, :protection, :evaluations)
+                     :webhooks, :artifacts, :runs, :protection, :evaluations,
+                     :experiments)
                     THEN version_num END FROM main.alembic_version LIMIT 2
         """),
     POSTGRESQL: text("""
         SELECT CASE WHEN version_num IN
                     ('0032', '0033', :run_events, :catalog, :team, :defaults,
-                     :webhooks, :artifacts, :runs, :protection, :evaluations)
+                     :webhooks, :artifacts, :runs, :protection, :evaluations,
+                     :experiments)
                     THEN version_num END FROM alembic_version LIMIT 2
         """),
 }
@@ -290,6 +294,7 @@ async def claim_basis_revision(connection: AsyncConnection) -> str:
                 "runs": RUN_LIST_REVISION,
                 "protection": PROTECTION_REVISION,
                 "evaluations": EVALUATIONS_REVISION,
+                "experiments": EXPERIMENTS_REVISION,
             },
         )
     ).all()

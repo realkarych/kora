@@ -20,6 +20,7 @@ from kora.db.artifact_reads_v1 import ARTIFACT_READS_REVISION
 from kora.db.completion import complete, wait_through_cancellations
 from kora.db.connection import Database, DatabaseSettings
 from kora.db.evaluations_v1 import EVALUATIONS_REVISION
+from kora.db.experiments_v1 import EXPERIMENTS_REVISION
 from kora.db.first_claim_catalog_v1 import FIRST_CLAIM_CATALOG_REVISION
 from kora.db.graph_default_v1 import GRAPH_DEFAULT_REVISION
 from kora.db.migrations import current_revision
@@ -62,6 +63,7 @@ async def prepare_revision(settings: DatabaseSettings, revision: str) -> None:
                 RUN_LIST_REVISION,
                 PROTECTION_REVISION,
                 EVALUATIONS_REVISION,
+                EXPERIMENTS_REVISION,
             )
         ) as writer:
             await writer.run_sync(
@@ -199,7 +201,7 @@ async def expect_upgrade(settings: DatabaseSettings, before: str, steps: int) ->
     result = await run_upgrade_cli(settings)
     assert (result.code, result.stdout) == (
         0,
-        f"{EVALUATIONS_REVISION}\n".encode(),
+        f"{EXPERIMENTS_REVISION}\n".encode(),
     )
     observed = {record["event"]: record for record in records(result)}
     assert observed["db.migration.started"]["from_revision"] == before
@@ -209,8 +211,9 @@ async def expect_upgrade(settings: DatabaseSettings, before: str, steps: int) ->
 
 def test_ordinary_upgrade_head_retains_the_exact_contiguous_ancestry() -> None:
     script = ScriptDirectory.from_config(alembic_config())
-    assert script.get_heads() == [EVALUATIONS_REVISION]
+    assert script.get_heads() == [EXPERIMENTS_REVISION]
     assert [migration.revision for migration in script.walk_revisions()] == [
+        EXPERIMENTS_REVISION,
         EVALUATIONS_REVISION,
         PROTECTION_REVISION,
         RUN_LIST_REVISION,
@@ -252,15 +255,15 @@ async def test_ordinary_upgrade_cli_preserves_receipt_from_wal(
     assert main.with_name(f"{main.name}-wal").stat().st_size > 0
     if source == RUN_EVENT_REVISION:
         await retain_upgrade_wal(settings, "0033", RUN_EVENT_REVISION)
-    await expect_upgrade(settings, source, 9 if source == "0033" else 8)
+    await expect_upgrade(settings, source, 10 if source == "0033" else 9)
     after = sqlite_files(main)
-    await expect_upgrade(settings, EVALUATIONS_REVISION, 0)
+    await expect_upgrade(settings, EXPERIMENTS_REVISION, 0)
     assert sqlite_files(main) == after
     reopened = Database(settings)
     try:
         assert (await claim.replay(reopened)).delivery == first.delivery
         async with reopened.read_snapshot() as reader:
-            assert await reader.run_sync(current_revision) == EVALUATIONS_REVISION
+            assert await reader.run_sync(current_revision) == EXPERIMENTS_REVISION
             assert await sqlite_run_event_page_available(reader)
             assert (await reader.execute(select(attempt_dispatcher))).one() == receipt
             assert (
@@ -296,15 +299,15 @@ async def test_ordinary_upgrade_cli_accepts_an_original_0031_database(
             ).fetchone() == (journal_mode,)
         assert set(sqlite_files(main)) == {main.name}
     identities = sqlite_files(main)
-    await expect_upgrade(settings, "0031", 11)
+    await expect_upgrade(settings, "0031", 12)
     after = sqlite_files(main)
-    await expect_upgrade(settings, EVALUATIONS_REVISION, 0)
+    await expect_upgrade(settings, EXPERIMENTS_REVISION, 0)
     assert sqlite_files(main) == after
     assert after[main.name][:2] == identities[main.name][:2]
     reopened = Database(settings)
     try:
         async with reopened.read_snapshot() as reader:
-            assert await reader.run_sync(current_revision) == EVALUATIONS_REVISION
+            assert await reader.run_sync(current_revision) == EXPERIMENTS_REVISION
             assert await sqlite_run_event_page_available(reader)
             assert (
                 await reader.execute(
@@ -319,15 +322,16 @@ async def test_ordinary_upgrade_cli_accepts_an_original_0031_database(
 @pytest.mark.parametrize(
     ("revision", "steps"),
     [
-        ("0031", 11),
-        (RUN_EVENT_REVISION, 8),
-        (FIRST_CLAIM_CATALOG_REVISION, 7),
-        (TEAM_AUTHORIZATION_REVISION, 6),
-        (GRAPH_DEFAULT_REVISION, 5),
-        (WEBHOOK_BINDING_REVISION, 4),
-        (ARTIFACT_READS_REVISION, 3),
-        (RUN_LIST_REVISION, 2),
-        (PROTECTION_REVISION, 1),
+        ("0031", 12),
+        (RUN_EVENT_REVISION, 9),
+        (FIRST_CLAIM_CATALOG_REVISION, 8),
+        (TEAM_AUTHORIZATION_REVISION, 7),
+        (GRAPH_DEFAULT_REVISION, 6),
+        (WEBHOOK_BINDING_REVISION, 5),
+        (ARTIFACT_READS_REVISION, 4),
+        (RUN_LIST_REVISION, 3),
+        (PROTECTION_REVISION, 2),
+        (EVALUATIONS_REVISION, 1),
     ],
 )
 async def test_ordinary_upgrade_cli_refuses_a_held_predecessor_writer(
@@ -350,12 +354,12 @@ async def test_ordinary_upgrade_cli_refuses_a_held_predecessor_writer(
         await closed.close()
 
     await expect_upgrade(settings, revision, steps)
-    await expect_upgrade(settings, EVALUATIONS_REVISION, 0)
+    await expect_upgrade(settings, EXPERIMENTS_REVISION, 0)
     assert (main.stat().st_dev, main.stat().st_ino) == before[main.name][:2]
     reopened = Database(settings)
     try:
         async with reopened.read_transaction() as reader:
-            assert await reader.run_sync(current_revision) == EVALUATIONS_REVISION
+            assert await reader.run_sync(current_revision) == EXPERIMENTS_REVISION
             assert await sqlite_run_event_page_available(reader)
     finally:
         await reopened.close()
@@ -409,16 +413,16 @@ async def test_ordinary_upgrade_cli_current_files_are_physically_unchanged(
 ) -> None:
     settings = sqlite_settings(tmp_path / "current.db")
     main = settings.sqlite_path
-    await expect_upgrade(settings, "base", 42)
+    await expect_upgrade(settings, "base", 43)
     if mode == "retained":
-        await retain_upgrade_wal(settings, EVALUATIONS_REVISION, EVALUATIONS_REVISION)
+        await retain_upgrade_wal(settings, EXPERIMENTS_REVISION, EXPERIMENTS_REVISION)
     else:
         with closing(sqlite3.connect(main)) as previous:
             assert previous.execute("PRAGMA journal_mode=delete").fetchone() == (
                 "delete",
             )
     frozen = sqlite_files(main)
-    await expect_upgrade(settings, EVALUATIONS_REVISION, 0)
+    await expect_upgrade(settings, EXPERIMENTS_REVISION, 0)
     assert sqlite_files(main) == frozen
 
 
@@ -471,7 +475,7 @@ async def test_ordinary_upgrade_cli_refuses_hot_rollback_until_recovered(
         payloads = previous.execute("SELECT DISTINCT contents FROM legacy_payload")
         assert payloads.fetchall() == [(b"original" * 512,)]
     assert not journal.exists()
-    await expect_upgrade(settings, "0033", 9)
+    await expect_upgrade(settings, "0033", 10)
 
 
 @pytest.mark.asyncio

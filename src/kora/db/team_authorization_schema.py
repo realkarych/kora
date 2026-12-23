@@ -8,6 +8,8 @@ from kora.db.artifact_reads_v1 import ARTIFACT_READS_REVISION
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.evaluations_v1 import EVALUATIONS_REVISION, RELEASE_FILTER, RELEASE_INDEX
 from kora.db.evaluations_v1 import TABLES as EVALUATION_TABLES
+from kora.db.experiments_v1 import EXPERIMENTS_REVISION
+from kora.db.experiments_v1 import TABLES as EXPERIMENT_TABLES
 from kora.db.first_claim_basis import claim_basis_revision, first_claim_basis_available
 from kora.db.graph_default_v1 import GRAPH_DEFAULT_REVISION
 from kora.db.protection_v1 import PROTECTION_REVISION
@@ -207,6 +209,7 @@ async def team_authorization_available(connection: AsyncConnection) -> bool:
         RUN_LIST_REVISION,
         PROTECTION_REVISION,
         EVALUATIONS_REVISION,
+        EXPERIMENTS_REVISION,
     )
     if not current:
         await first_claim_basis_available(connection)
@@ -371,3 +374,57 @@ def evaluations_available(connection: Connection) -> bool:
         connection.scalar(_RELEASE_POSTGRES) is True
         and connection.execute(_EVAL_POSTGRES).one()[1] is True
     )
+
+
+_EXPERIMENT_TABLES = tuple(metadata.tables[name] for name, _ in EXPERIMENT_TABLES)
+_EXPERIMENT_SQLITE = _SQLITE_SHAPE.bindparams(
+    bindparam(
+        "definitions",
+        expanding=True,
+        value=tuple(
+            (
+                table.name,
+                str(CreateTable(table).compile(dialect=sqlite_dialect())).strip(),
+            )
+            for table in _EXPERIMENT_TABLES
+        ),
+    )
+)
+_EXPERIMENT_POSTGRES = _POSTGRES_SHAPE.bindparams(
+    bindparam(
+        "names", expanding=True, value=tuple(table.name for table in _EXPERIMENT_TABLES)
+    ),
+    owner_index="",
+    objects=3,
+    indexes=9,
+    special=0,
+    columns=_columns(_EXPERIMENT_TABLES),
+    constraints=(
+        "fk_experiment_action_actor_id_team_identity:FOREIGN KEY (actor_id) "
+        "REFERENCES team_identity(id)",
+        "fk_experiment_action_series_id_experiment:FOREIGN KEY (series_id) "
+        "REFERENCES experiment(id)",
+        "fk_experiment_graph_id_graph:FOREIGN KEY (graph_id) REFERENCES graph(id)",
+        "fk_experiment_id_eval_plan:FOREIGN KEY (id) REFERENCES eval_plan(id)",
+        "fk_experiment_ticket_actor_id_team_identity:FOREIGN KEY (actor_id) "
+        "REFERENCES team_identity(id)",
+        "fk_experiment_ticket_run_id_run:FOREIGN KEY (run_id) REFERENCES run(id)",
+        "fk_experiment_ticket_series_id_experiment:FOREIGN KEY (series_id) "
+        "REFERENCES experiment(id)",
+        "pk_experiment:PRIMARY KEY (id)",
+        "pk_experiment_action:PRIMARY KEY (key_digest)",
+        "pk_experiment_ticket:PRIMARY KEY (id)",
+        "uq_experiment_action_series_id_number:UNIQUE (series_id, number)",
+        "uq_experiment_graph_id_number:UNIQUE (graph_id, number)",
+        "uq_experiment_graph_id_prompt_digest:UNIQUE (graph_id, prompt_digest)",
+        "uq_experiment_ticket_run_id:UNIQUE (run_id)",
+        "uq_experiment_ticket_series_id_slot:UNIQUE (series_id, slot)",
+        "uq_experiment_ticket_ticket_digest:UNIQUE (ticket_digest)",
+    ),
+)
+
+
+def experiments_available(connection: Connection) -> bool:
+    if connection.dialect.name == SQLITE:
+        return connection.execute(_EXPERIMENT_SQLITE).one() == (3, 3, 0)
+    return connection.execute(_EXPERIMENT_POSTGRES).one()[1] is True

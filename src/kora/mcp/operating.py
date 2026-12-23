@@ -19,6 +19,7 @@ from kora.client.transport import (
     CurrentSession,
     EvaluationAction,
     EvaluationListing,
+    ExperimentResult,
     GraphDetails,
     GraphListing,
     GraphMap,
@@ -44,6 +45,7 @@ from kora.models.artifacts import LineageDirection
 from kora.models.errors import WireRecord
 from kora.models.eval_compare import INVALID_REQUEST, EvalCompareRequest
 from kora.models.evaluations import EvaluationCommand, PlanId
+from kora.models.experiments import ExperimentCommand
 from kora.models.launchable_graphs import GraphName, VersionId
 from kora.models.run_cancellation import (
     CancellationCursor,
@@ -89,6 +91,8 @@ ACTIONS_TOOL = "kora_actions"
 ARTIFACTS_TOOL = "kora_artifacts"
 ARTIFACT_TOOL = "kora_artifact"
 LINEAGE_TOOL = "kora_lineage"
+EXPERIMENTS_TOOL = "kora_experiments"
+EXPERIMENT_ACTION_TOOL = "kora_experiment_action"
 EVALUATIONS_TOOL = "kora_evaluations"
 EVALUATION_ACTION_TOOL = "kora_evaluation_action"
 CANDIDATES_TOOL = "kora_candidates"
@@ -152,6 +156,14 @@ class BoundAnswerArguments(BoundInboxAnswer):
 class CandidateArguments(WireRecord):
     namespace: GraphName
     graph: GraphName
+
+
+class ExperimentsArguments(CandidateArguments):
+    labels: StrictBool = False
+
+
+class ExperimentActionArguments(CandidateArguments):
+    command: ExperimentCommand
 
 
 class EvaluationsArguments(CandidateArguments):
@@ -368,6 +380,19 @@ class OperatingTools:
                         "human decision."
                     ),
                     input_schema=EvaluationActionArguments.model_json_schema(),
+                ),
+                types.Tool(
+                    name=EXPERIMENTS_TOOL,
+                    description="Read synthetic intake or your blind queue.",
+                    input_schema=ExperimentsArguments.model_json_schema(),
+                ),
+                types.Tool(
+                    name=EXPERIMENT_ACTION_TOOL,
+                    description=(
+                        "Submit a staging action. Authorization and labels require "
+                        "explicit human decisions. Reuse the same key on retry."
+                    ),
+                    input_schema=ExperimentActionArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name=CANDIDATES_TOOL,
@@ -613,6 +638,28 @@ class OperatingTools:
                 params.name,
                 self.client.evaluation_action(
                     decision.namespace, decision.graph, decision.command
+                ),
+            )
+        if params.name == EXPERIMENTS_TOOL:
+            try:
+                view = ExperimentsArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error("Pass namespace, graph and an optional labels flag.")
+            return await self.invoke(
+                params.name,
+                self.client.experiments(view.namespace, view.graph, labels=view.labels),
+            )
+        if params.name == EXPERIMENT_ACTION_TOOL:
+            try:
+                submit = ExperimentActionArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error(
+                    "Pass namespace, graph and a valid experiment action."
+                )
+            return await self.invoke(
+                params.name,
+                self.client.experiment_action(
+                    submit.namespace, submit.graph, submit.command
                 ),
             )
         if params.name == CANDIDATES_TOOL:
@@ -889,6 +936,7 @@ class OperatingTools:
             | BoundInboxPageResult
             | BoundInboxReviewResult
             | BoundInboxReceiptResult
+            | ExperimentResult
             | EvaluationListing
             | EvaluationAction
             | CandidateListing

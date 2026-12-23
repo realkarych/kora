@@ -94,6 +94,10 @@ The latest result of an active evaluation is provisional until the worker closes
 
 A finished, unexpired report is eligible only if every pair has two verified responses, B matches every expected object on every repeat, no stop occurred and all checks remain current. A shared mistake blocks release. Re-read the original inputs, sealed requests, attempt IDs, session and summary artifacts and cost evidence when deciding. Missing or altered evidence blocks release even if a previous read passed. Eligibility remains separate from selection. The only decisions are manual, apply to recorded staging only and never allocate traffic.
 
+### Optional synthetic experiment
+
+A passing paired plan can authorize [one synthetic series](experiments.md). Once authorized, its frozen role and verified final report govern release of that candidate. A descriptive decision requires explicit acceptance of uncertainty when the result is inconclusive. A safety or integrity failure blocks either path.
+
 ### Planned execution
 
 General suite capture, arbitrary graph matrices, live providers and the scheduling designs below remain planned.

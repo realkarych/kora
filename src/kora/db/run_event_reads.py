@@ -160,9 +160,15 @@ async def run_event_scope(
     connection: AsyncConnection, namespace_id: str, run_id: str
 ) -> bool:
     statement = (
-        text("SELECT 1 FROM main.run WHERE namespace_id = :ns AND id = :run")
+        text(
+            "SELECT 1 FROM main.run WHERE namespace_id = :ns AND id = :run "
+            "AND (idempotency_key IS NULL OR idempotency_key NOT LIKE 'experiment %')"
+        )
         if connection.dialect.name == SQLITE
-        else text("SELECT 1 FROM run WHERE namespace_id = :ns AND id = :run")
+        else text(
+            "SELECT 1 FROM run WHERE namespace_id = :ns AND id = :run "
+            "AND (idempotency_key IS NULL OR idempotency_key NOT LIKE 'experiment %')"
+        )
     )
     return bool(await connection.scalar(statement, {"ns": namespace_id, "run": run_id}))
 

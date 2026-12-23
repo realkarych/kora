@@ -23,7 +23,7 @@ from tests.support.databases import sqlite_settings
 
 PREDECESSOR = "0019"
 REVISION = "0020"
-HEAD_REVISION = "team_evaluations_0042"
+HEAD_REVISION = "team_experiments_0043"
 SENTINEL = "kora.run-inputs.v1"
 ADD_INPUT_ENCODING = "ALTER TABLE run ADD COLUMN input_encoding_version INTEGER"
 RUN_IDENTIFIER = re.compile(r"\b(?:run|run_inputs)\b", re.IGNORECASE)
@@ -195,7 +195,7 @@ async def test_run_input_migration_adds_only_empty_native_storage(
         assert (report.from_revision, report.to_revision, report.steps) == (
             PREDECESSOR,
             HEAD_REVISION,
-            23,
+            24,
         )
         assert (repeated.from_revision, repeated.to_revision, repeated.steps) == (
             HEAD_REVISION,
@@ -240,7 +240,9 @@ async def test_run_input_migration_adds_only_empty_native_storage(
             after_index,
             predecessor,
             observation_table,
-        ) = scoped[-7:]
+            experiment_table,
+        ) = scoped[-8:]
+        assert experiment_table.startswith("CREATE TABLE experiment_ticket (")
         assert observation_table.startswith("CREATE TABLE eval_observation (")
         assert predecessor == after_index
         assert promotion.startswith("CREATE TABLE run_promotion_admission (")
@@ -260,7 +262,7 @@ async def test_run_input_migration_adds_only_empty_native_storage(
             assert after_index.startswith(
                 "SELECT EXISTS ( SELECT 1 FROM pg_catalog.pg_index"
             )
-        index_statements = scoped[2:-7]
+        index_statements = scoped[2:-8]
         if database.dialect is Dialect.POSTGRESQL:
             assert index_statements[0] == (
                 "SELECT indisvalid, indrelid = 'run'::regclass, indnkeyatts, "
@@ -471,7 +473,7 @@ async def test_run_input_migration_conflict_is_atomic_and_content_free(
             )
         )
         assert recovered.code == 0
-        assert recovered.stdout == b"team_evaluations_0042\n"
+        assert recovered.stdout == b"team_experiments_0043\n"
         assert recovered_revision == HEAD_REVISION
         assert events(recovered).count("db.migration.finished") == 1
     finally:
@@ -532,7 +534,7 @@ async def test_run_input_migration_interruption_releases_native_resources(
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             PREDECESSOR,
             HEAD_REVISION,
-            23,
+            24,
         )
         observation.assert_released()
     finally:

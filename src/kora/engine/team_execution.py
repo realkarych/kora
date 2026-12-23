@@ -52,6 +52,7 @@ class TeamExecution:
 
     recorded_supervisor: Callable[[object], bool] | None = None
     recorded_profile: str | None = None
+    recorded_prompts: frozenset[str] = frozenset()
     recorded_claim: Callable[[AsyncConnection, str], Awaitable[bool]] | None = None
 
     async def available_for(

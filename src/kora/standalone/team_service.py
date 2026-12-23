@@ -4,6 +4,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
+from secrets import token_bytes
 from typing import Literal
 
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -21,6 +22,7 @@ from kora.api.evaluation_plan import Environment
 from kora.api.evaluation_runner import EvaluationRunner
 from kora.api.evaluations import EvaluationRoutes
 from kora.api.exchange import ApiExchange
+from kora.api.experiment_runner import ExperimentRunner
 from kora.api.graph_deployment_limits import READ
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.graph_protection import (
@@ -44,7 +46,7 @@ from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
 from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.api.worker_usage_route import WorkerUsageRoute
 from kora.db.connection import Database, Dialect
-from kora.db.identifiers import IdentifierGenerator, is_identifier
+from kora.db.identifiers import IdentifierGenerator, Randomness, is_identifier
 from kora.db.reads import token_by_digest
 from kora.db.standalone_worker import (
     has_personal_authority,
@@ -147,6 +149,7 @@ class TeamService:
         webhook_secrets: Path | None = None,
         protection: ProtectionSettings | None = None,
         namespace: str = "default",
+        randomness: Randomness = token_bytes,
     ) -> ApiExchange:
         await self._check_database()
         deployment = GraphServices(
@@ -169,15 +172,24 @@ class TeamService:
                     deployment, self.clock, protection, team.console
                 )
                 self.evaluations = EvaluationRunner(
-                    Environment(routes, protection, self.execution, namespace),
+                    Environment(
+                        routes, protection, self.execution, namespace, randomness
+                    ),
                     self.records.evaluation_result,
                     self.profile.limits,
                 )
 
+            runner = self.evaluations
+
             async def tick() -> bool:
                 if await weekly.tick():
                     return True
-                return self.evaluations is not None and await self.evaluations.tick()
+                if runner is None or self.evaluations is not runner:
+                    return False
+                return await runner.tick() or (
+                    self.evaluations is runner
+                    and await ExperimentRunner(EvaluationRoutes(runner)).tick()
+                )
 
             self.scheduler.triggers = tick
         return create_application(
@@ -325,9 +337,15 @@ class TeamService:
             return True
 
         async def permits_recorded(connection: AsyncConnection, run_id: str) -> bool:
-            return self.evaluations is not None and await self.evaluations.permits(
-                connection, run_id
-            )
+            runner = self.evaluations
+            if runner is None or runner.env.team is not execution:
+                return False
+            allowed = await runner.permits(connection, run_id)
+            if not allowed and self.evaluations is runner:
+                allowed = await ExperimentRunner(EvaluationRoutes(runner)).permits(
+                    connection, run_id
+                )
+            return allowed and self.evaluations is runner and confirmed()
 
         pinned = supervisor.profile if type(supervisor) is RecordedTopics else ""
 
@@ -350,6 +368,9 @@ class TeamService:
             current,
             recorded_supervisor=matches if recorded else None,
             recorded_profile=pinned if recorded else None,
+            recorded_prompts=frozenset(key for key, _ in supervisor.replies)
+            if type(supervisor) is RecordedTopics
+            else frozenset(),
             recorded_claim=permits_recorded if recorded else None,
         )
         database, clock, ids = self.database, self.clock, self.identifiers

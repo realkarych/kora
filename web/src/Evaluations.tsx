@@ -4,10 +4,11 @@ import { checked, receipt, type Action, type Evaluations, type Observation, type
 import { valid, type Status } from './api/candidates'
 import { allowedBrowserOrigin, exactMatch, isRecord, namespacePattern, readResponse, runBudget } from './api/runEvents'
 import { boundedJsonStructure } from './api/runEventsBody'
+import Experiments from './Experiments'
 import './evaluations.css'
 
 type Props = {
-  namespace: string; version: string; marker: string; expire: () => void; unconfirmed: () => void
+  experiments?: boolean; namespace: string; version: string; marker: string; expire: () => void; unconfirmed: () => void
 }
 class ReportConflict extends Error {}
 
@@ -17,6 +18,11 @@ const labels: Record<Action, string> = {
   release: 'Release candidate', reject: 'Reject candidate', rollback: 'Roll back',
 }
 const messages: Record<string, string> = {
+  experiment_active: 'Finish the active experiment before changing the default.',
+  experiment_pending: 'This candidate has a recorded experiment. Finalize the report after its cutoff.',
+  experiment_blocked: 'The frozen experiment conditions block release. Keep A.',
+  experiment_stale: 'The original experiment evidence or eligibility changed. Keep A.',
+  critical: 'A critical classification error stopped intake and blocks release.',
   proposed: 'A separate decision maker must confirm the frozen plan.',
   confirmed: 'An operator can start the paired runs when the graph is free.',
   running: 'Runs in progress. Refresh for the latest evidence.',
@@ -137,7 +143,7 @@ function hasControl(text: string) {
   return false
 }
 
-export default function EvaluationPanel({ namespace, version, marker, expire, unconfirmed }: Props) {
+export default function EvaluationPanel({ experiments, namespace, version, marker, expire, unconfirmed }: Props) {
   const [view, setView] = useState<View>()
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
@@ -154,6 +160,7 @@ export default function EvaluationPanel({ namespace, version, marker, expire, un
   const data = view?.data
   const plan = data?.report?.plan.id ?? view?.selection
   const rollback = data?.rollback
+  const digest = data?.items.find(item => item.plan_id === plan)?.plan_digest
 
   function choose(action: Action) {
     setInvalidReason(false)
@@ -239,6 +246,7 @@ export default function EvaluationPanel({ namespace, version, marker, expire, un
           const base = { action, key: crypto.randomUUID(), expected_revision: current.revision }
           const reference = action === 'rollback' ? current.rollback : target
           const command = { ...base, plan_id: reference?.plan_id, plan_digest: reference?.plan_digest,
+            acknowledge_uncertainty: action === 'release' && current.report?.experiment_decision === 'descriptive_uncertainty' ? true : undefined,
             report_digest: decision ? current.report?.report_digest : undefined,
             previous_version: action === 'rollback' ? current.rollback?.previous_version : undefined,
             reason: action === 'start' ? undefined : reason.current?.value.trim() }
@@ -321,6 +329,12 @@ export default function EvaluationPanel({ namespace, version, marker, expire, un
         {actions(data, plan).map(action => <button key={action} type="button" disabled={busy}
           className={action === 'reject' || action === 'stop' ? '' : 'primary'}
           onClick={() => { if (action === 'start') void load(plan, action); else choose(action) }}>{labels[action]}</button>)}
+        {experiments && digest && data.report?.plan.rules.check === 'support_topic.exact.v1'
+          && data.report.eligible && data.report.actions.includes('release') && !data.report.experiment_decision &&
+          <Experiments namespace={namespace} marker={marker} expire={expire} unconfirmed={unconfirmed} proposal={{
+            plan_id: data.report.plan.id, digest, report_digest: data.report.report_digest,
+            baseline: data.report.plan.baseline.number, trial: data.report.plan.trial.number, reload: () => { void load(plan) },
+          }} />}
         {rollback?.can_rollback && <button type="button" disabled={busy} onClick={() => { choose('rollback') }}>Roll back to v{rollback.previous_number}</button>}
       </div>
       {choice && <form key={choice} className="eval-decision" onSubmit={event => {
@@ -335,6 +349,8 @@ export default function EvaluationPanel({ namespace, version, marker, expire, un
       }} onKeyDown={event => { if (event.key === 'Escape') setChoice(undefined) }}>
         <strong>{labels[choice]}</strong>
         {(choice === 'release' || choice === 'rollback') && <p>Change the default for future unpinned starts only. Accepted runs, pinned forms and schedules keep their versions.</p>}
+        {choice === 'release' && data.report?.experiment_decision === 'descriptive_uncertainty' &&
+          <label><input type="checkbox" required disabled={busy} /> I reviewed the descriptive report and accept that the effect remains uncertain.</label>}
         <label>Decision reason<textarea ref={reason} required maxLength={256} disabled={busy} autoComplete="off" rows={2}
           aria-invalid={invalidReason} aria-describedby={invalidReason ? reasonError : undefined}
           onChange={event => { setInvalidReason(hasControl(event.currentTarget.value)) }}

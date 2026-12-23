@@ -1,4 +1,5 @@
 import Icon from './Icon'
+import Experiments from './Experiments'
 import EvaluationPanel from './Evaluations'
 import ReleaseCandidates from './ReleaseCandidates'
 import { useNavigationLock } from './navigationLock'
@@ -322,6 +323,8 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
       <code className="graph-version">{view.details.graph_version_id}</code>
       {view.access === 'denied' && <p role="status">You need Operator access to start a run.</p>}
       {view.access === 'unavailable' && <p role="status">Starts are unavailable on this installation.</p>}
+      {view.experiments && view.details.graph === 'support_topic' && !locked &&
+        <Experiments namespace={namespace} marker={marker} expire={expire} unconfirmed={warnEvaluation} />}
       <div className="graph-inputs">
         <div>
           <GraphParameters details={view.details} draft={draft} locked={locked} canStart={view.access === 'request'}
@@ -358,7 +361,7 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
         </aside>
       </div>
       {view.details.graph === 'support_topic' && document.querySelector('meta[name="kora-auth-mode"]')?.getAttribute('content') === 'oidc'
-        && <EvaluationPanel key={view.details.graph_version_id} namespace={namespace} version={view.details.graph_version_id}
+        && <EvaluationPanel experiments={!!view.experiments} key={view.details.graph_version_id} namespace={namespace} version={view.details.graph_version_id}
           marker={marker} expire={expire} unconfirmed={warnEvaluation} />}
     </>}
   </section>

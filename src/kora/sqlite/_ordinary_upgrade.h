@@ -5,6 +5,7 @@ static int upgradeStamp(sqlite3 *db) {
   const char *defaults = "graph_default_0037";
   const char *webhooks = "webhook_binding_0038";
   const char *artifacts = "artifact_reads_0039";
+  const char *experiments = "team_experiments_0043";
   const char *evaluations = "team_evaluations_0042";
   const char *protection = "graph_protection_0041";
   const char *runs = "run_list_0040";
@@ -39,6 +40,8 @@ static int upgradeStamp(sqlite3 *db) {
       stamp = 41;
     } else if (value && size == strlen(evaluations) && !memcmp(value, evaluations, size)) {
       stamp = 42;
+    } else if (value && size == strlen(experiments) && !memcmp(value, experiments, size)) {
+      stamp = 43;
     }
     if (sqlite3_step(statement) != SQLITE_DONE) stamp = 0;
   }
@@ -210,7 +213,7 @@ static int upgradeBeginNative(NativeDb *owner, int full, int fullfsync, int prev
         !upgradeIdentity(&main, &current) || (hasWal &&
         (upgradeFile(pager->zWal, &current) != 1 || !upgradeIdentity(&log, &current)))))
       result = SQLITE_AUTH;
-    *currentHead = result == SQLITE_OK && stamp == 42;
+    *currentHead = result == SQLITE_OK && stamp == 43;
     if (result == SQLITE_OK && !preview && !*currentHead) {
       check.reading = 0;
       result = sqlite3_exec(db, fullfsync ? "PRAGMA fullfsync=ON" : "PRAGMA fullfsync=OFF",

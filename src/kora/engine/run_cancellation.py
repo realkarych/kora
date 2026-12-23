@@ -24,6 +24,8 @@ from kora.db.tables import (
     eval_observation,
     eval_plan,
     event,
+    experiment,
+    experiment_ticket,
     node_instance,
     run,
     wait,
@@ -159,7 +161,21 @@ class RunCancellation:
             ):
                 raise TeamAuthorityInvalid()
 
+        parent = run.c
+        visible = await connection.scalar(
+            select(parent.id).where(
+                parent.id == self.run_id,
+                parent.namespace_id == namespace,
+                parent.idempotency_key.is_(None)
+                | ~parent.idempotency_key.startswith("experiment "),
+                ~select(experiment_ticket.c.id)
+                .where(experiment_ticket.c.run_id == parent.id)
+                .exists(),
+            )
+        )
         check()
+        if visible is None:
+            raise RunMissing()
         if lock:
             writer_transaction(connection).before_commit(check)
         return namespace
@@ -420,6 +436,38 @@ class RunCancellation:
         await locks.acquire_run(self.run_id)
         namespace = await self._authorize(writer, True)
         return await self._cancel(writer, locks, namespace, revision, reason)
+
+    async def stop_experiment(self, writer: AsyncConnection, namespace: str) -> int:
+        locks = TransitionLocks(writer)
+        await locks.acquire_run(self.run_id)
+        t = experiment_ticket.c
+        row = (
+            await writer.execute(
+                select(experiment.c.state, t.assigned_at)
+                .join(experiment_ticket, t.series_id == experiment.c.id)
+                .where(
+                    t.run_id == self.run_id,
+                    t.actor_id == self.principal.owner,
+                    t.evidence.is_(None),
+                )
+            )
+        ).one_or_none()
+        if row is None:
+            raise StaleCancellation()
+        state, assigned = row
+        if state not in (
+            "critical",
+            "limit",
+            "stale",
+        ) and self.clock() < assigned + timedelta(minutes=10):
+            raise StaleCancellation()
+        return await self._cancel(
+            writer,
+            locks,
+            namespace,
+            None,
+            "timeout" if state not in ("critical", "limit", "stale") else state,
+        )
 
     async def stop_evaluation(self, writer: AsyncConnection, namespace: str) -> int:
         locks = TransitionLocks(writer)

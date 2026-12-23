@@ -8,10 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.evaluations_v1 import EVALUATIONS_REVISION
+from kora.db.experiments_v1 import EXPERIMENTS_REVISION
 from kora.db.first_claim_basis import claim_basis_revision
 from kora.db.identifiers import is_identifier
 from kora.db.tables import (
     eval_observation,
+    experiment_ticket,
     graph,
     graph_account_revision,
     graph_version,
@@ -155,6 +157,21 @@ class GraphAccounts:
             raise GraphAccountRejected()
         return row[0]
 
+    async def has_newer_revision(
+        self,
+        connection: AsyncConnection,
+        namespace_id: str,
+        graph_id: str,
+        revision: int,
+        *,
+        lock: bool,
+    ) -> bool:
+        await _require_graph(
+            connection, namespace_id, graph_id, lock="shared" if lock else None
+        )
+        latest = await self._revision(connection, graph_id, allow_disabled=True)
+        return latest > revision
+
     async def require_for_skip(
         self,
         connection: AsyncConnection,
@@ -267,6 +284,44 @@ class GraphAccounts:
     ) -> bool:
         if not await team_authorization_available(connection):
             return not team
+        revision = await claim_basis_revision(connection)
+        if revision in (EVALUATIONS_REVISION, EXPERIMENTS_REVISION):
+            pilot = (
+                select(eval_observation.c.run_id)
+                .where(eval_observation.c.run_id == run.c.id)
+                .exists()
+            )
+            if revision == EXPERIMENTS_REVISION:
+                pilot = (
+                    pilot
+                    | select(experiment_ticket.c.run_id)
+                    .where(experiment_ticket.c.run_id == run.c.id)
+                    .exists()
+                )
+            binding = (
+                await connection.execute(
+                    select(run.c.idempotency_key, graph_version.c.status, pilot)
+                    .join(graph_version, graph_version.c.id == run.c.graph_version_id)
+                    .where(run.c.id == run_id)
+                )
+            ).one_or_none()
+            if binding is None:
+                return False
+            key, status, assigned = binding
+            reserved = isinstance(key, str) and key.startswith(
+                ("evaluation ", "experiment ")
+            )
+            if assigned or reserved or status == "trial":
+                if (
+                    not team
+                    or not assigned
+                    or not reserved
+                    or recorded is None
+                    or status not in ("active", "trial")
+                ):
+                    return False
+                if not await recorded(connection, run_id):
+                    return False
         if not team:
             return (
                 await connection.scalar(
@@ -283,22 +338,4 @@ class GraphAccounts:
                 await self.require_current(connection, namespace_id, graph_id, run_id)
         except GraphAccountRejected:
             return False
-        if await claim_basis_revision(connection) != EVALUATIONS_REVISION:
-            return True
-        slot = eval_observation.c
-        key, trial, plan = (
-            await connection.execute(
-                select(run.c.idempotency_key, graph_version.c.status, slot.plan_id)
-                .select_from(
-                    run.join(
-                        graph_version, graph_version.c.id == run.c.graph_version_id
-                    ).outerjoin(eval_observation, slot.run_id == run.c.id)
-                )
-                .where(run.c.id == run_id)
-            )
-        ).one()
-        if plan is not None:
-            return recorded is not None and await recorded(connection, run_id)
-        return trial != "trial" and not (
-            isinstance(key, str) and key.startswith("evaluation ")
-        )
+        return True

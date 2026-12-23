@@ -11,7 +11,7 @@ export type Submission = { kind: 'start'; selected: LaunchableGraph; key: string
 type StartAccess = 'request' | 'denied' | 'unavailable'
 export type GraphView =
   | { kind: 'page'; page: LaunchableGraphs }
-  | { kind: 'release'; details: LaunchableGraphDetails; schema: string; full: boolean; access: StartAccess; currentDefault?: LaunchableGraph }
+  | { kind: 'release'; experiments?: boolean; details: LaunchableGraphDetails; schema: string; full: boolean; access: StartAccess; currentDefault?: LaunchableGraph }
   | { kind: 'changed'; currentDefault: LaunchableGraph }
   | { kind: 'accepted'; run: string }
   | { kind: 'skipped' }
@@ -117,6 +117,7 @@ export async function graphRequest(namespace: string, action: Browse | Submissio
       headers.set('Idempotency-Key', action.key)
     }
     budget.check()
+    let experiments = false
     let access: string | null = null
     const response = await readResponse(async () => {
       const wire = await window.fetch(url, {
@@ -124,6 +125,7 @@ export async function graphRequest(namespace: string, action: Browse | Submissio
         body: action.kind === 'start' ? action.body : undefined,
       })
       status = wire.status
+      experiments = wire.headers.get('X-Kora-Experiments') === 'recorded'
       access = wire.headers.get('X-Kora-Start')
       return wire
     }, budget.check, exchange, marker, action.kind === 'start')
@@ -147,7 +149,7 @@ export async function graphRequest(namespace: string, action: Browse | Submissio
         return { ...result, validation: { field, message: path + ' — ' + rule + hint } }
       }
     }
-    return result
+    return result.kind === 'release' ? { ...result, experiments } : result
   } catch (error) {
     if (!signal.aborted && (status === 401 || status === 403)) return { kind: 'access-error', status, requestId: exchange.requestId }
     try {
