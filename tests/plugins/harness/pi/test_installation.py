@@ -1,4 +1,5 @@
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -43,6 +44,73 @@ def _create_kit(root: Path, *, mcp_witness: bool = False) -> str:
     digest = write_manifest(root)
     (root / "manifest.json").chmod(0o600)
     return digest
+
+
+def _kit_with_directories(root: Path, names: list[str]) -> str:
+    _create_kit(root)
+    manifest = root / "manifest.json"
+    records: list[dict[str, str | int]] = json.loads(manifest.read_bytes())
+    records.extend({"kind": "directory", "path": name} for name in names)
+    payload = json.dumps(records).encode()
+    manifest.write_bytes(payload)
+    return hashlib.sha256(payload).hexdigest()
+
+
+def test_manifest_preserves_literal_names_at_maximum_depth(tmp_path: Path) -> None:
+    root = tmp_path.resolve() / "literal"
+    names = ["d/" * depth + "d" for depth in range(31)]
+    names.append("d/" * 31 + "C:\\.hidden ... \x7f\x80∕file")
+    digest = _kit_with_directories(root, names)
+    for name in names:
+        (root / "installed" / name).mkdir(mode=0o700)
+    clock = SystemClock()
+    cutoff = clock.monotonic_ns() + 5_000_000_000
+
+    kit = verify_pi_installation(root, cutoff, clock, expected_digest=digest)
+    kit.recheck(cutoff, clock)
+
+    assert set(names) <= kit.stamps.keys()
+
+
+class _CountingClock(SystemClock):
+    reads = 0
+
+    def monotonic_ns(self) -> int:
+        self.reads += 1
+        return self.reads
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("/a", id="absolute"),
+        pytest.param("//a", id="double-root"),
+        pytest.param("a/", id="trailing-slash"),
+        pytest.param("a//b", id="empty-part"),
+        pytest.param(".", id="dot"),
+        pytest.param("./a", id="leading-dot"),
+        pytest.param("a/./b", id="dot-part"),
+        pytest.param("a/../b", id="parent-part"),
+        pytest.param("a/\x00b", id="nul"),
+        pytest.param("a/\x01b", id="control"),
+        pytest.param("a/b\x1f", id="last-control"),
+        pytest.param("d/" * 32 + "d", id="33-parts"),
+        pytest.param("a" * 1025, id="1025-characters"),
+        pytest.param("bridge", id="duplicate"),
+    ],
+)
+def test_manifest_refuses_invalid_names_before_walking_files(
+    tmp_path: Path, name: str
+) -> None:
+    root = tmp_path.resolve() / "invalid"
+    digest = _kit_with_directories(root, [name])
+    clock = _CountingClock()
+
+    with pytest.raises(InstallationRefused, match="pi_installation_refused"):
+        verify_pi_installation(root, 100, clock, expected_digest=digest)
+
+    assert clock.reads == 1
 
 
 def test_verify_standard_installation_and_require_file(tmp_path: Path) -> None:
@@ -147,3 +215,21 @@ def test_recheck_refuses_post_verification_mutation(tmp_path: Path) -> None:
 
     with pytest.raises(InstallationRefused, match="pi_installation_refused"):
         kit.recheck(cutoff, clock)
+
+
+def test_recheck_refuses_changed_nested_mode_without_updating_stamps(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path.resolve() / "mode"
+    digest = _create_kit(root)
+    clock = SystemClock()
+    cutoff = clock.monotonic_ns() + 5_000_000_000
+    kit = verify_pi_installation(root, cutoff, clock, expected_digest=digest)
+    stamps = kit.stamps.copy()
+
+    kit.recheck(cutoff, clock)
+    (root / "installed" / "bridge" / "dist" / "bridge.js").chmod(0o400)
+
+    with pytest.raises(InstallationRefused, match="pi_installation_refused"):
+        kit.recheck(cutoff, clock)
+    assert kit.stamps == stamps

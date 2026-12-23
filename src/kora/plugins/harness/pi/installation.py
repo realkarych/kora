@@ -4,7 +4,7 @@ import re
 import stat
 from contextlib import ExitStack
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter, ValidationError
@@ -22,6 +22,8 @@ FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
 _STANDARD_ENTRY = "bridge/dist/standard_entry.js"
 _MCP_ENTRY = "bridge/dist/mcp_witness_entry.js"
 _MCP_PEER = "fixture/mcp_witness_peer.py"
+_MAX_PATH_PARTS = 32
+_PATH_CONTROL = re.compile(r"[\x00-\x1f]")
 Stamp = tuple[int, int, int, int, int, int, int, int]
 
 
@@ -110,18 +112,18 @@ def _entries(payload: bytes) -> dict[str, _Directory | _File]:
     names: dict[str, _Directory | _File] = {}
     total = 0
     for entry in entries:
-        path = PurePosixPath(entry.path)
+        name = entry.path
+        parts = name.split("/", _MAX_PATH_PARTS)
         if (
-            len(path.parts) > 32
-            or not path.parts
-            or path.is_absolute()
-            or path.as_posix() != entry.path
-            or ".." in path.parts
-            or entry.path in names
-            or any(ord(character) < 32 for character in entry.path)
+            len(parts) > _MAX_PATH_PARTS
+            or "" in parts
+            or "." in parts
+            or ".." in parts
+            or name in names
+            or _PATH_CONTROL.search(name) is not None
         ):
             raise InstallationRefused()
-        names[entry.path] = entry
+        names[name] = entry
         if isinstance(entry, _File):
             total += entry.size
     if total > MAX_INSTALLATION:
@@ -194,7 +196,8 @@ def _walk(
                     != stamp
                 ):
                     raise InstallationRefused()
-                stamps[name] = stamp
+                if expected_stamps is None or name == "node":
+                    stamps[name] = stamp
             finally:
                 os.close(descriptor)
 
@@ -388,6 +391,8 @@ def _verify(
             finally:
                 confirmed.close()
         _before(cutoff_ns, clock)
+        if previous is not None:
+            return previous
         return PiInstallation(
             root,
             stamp,
