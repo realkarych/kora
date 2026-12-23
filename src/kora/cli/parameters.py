@@ -81,9 +81,20 @@ def _parameter(position: int, key: str, value: str) -> JsonObject:
                 invalid = error
             return math.nan
 
+    def object_value(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        try:
+            return unique_object(pairs)
+        except ValueError:
+            raise ParameterSyntaxError(
+                position,
+                "duplicate_key",
+                "unique keys within each JSON object",
+                "duplicate key (use each key once per JSON object)",
+            ) from None
+
     parsed: JsonValue = json.loads(
         value,
-        object_pairs_hook=unique_object,
+        object_pairs_hook=object_value,
         parse_int=partial(_integer, position),
         parse_float=number,
         parse_constant=refuse_constant,

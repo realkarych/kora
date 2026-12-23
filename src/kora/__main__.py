@@ -28,7 +28,12 @@ from kora.cli import (
     THREAD_FAILED,
     build_app,
 )
-from kora.cli.app import STDERR_DESCRIPTOR, credential_output_available, write_stderr
+from kora.cli.app import (
+    STDERR_DESCRIPTOR,
+    SingleValueCommand,
+    credential_output_available,
+    write_stderr,
+)
 from kora.observability import (
     CATALOG,
     ComponentLogger,
@@ -83,6 +88,10 @@ WaitTimeout = Annotated[
     ),
 ]
 CURSOR_HELP = "Continue with the same --limit and filters used on the first page."
+WEBHOOK_HTTPS_HELP = (
+    "Local webhooks require the personal HTTPS console with a fixed, nonzero "
+    "--port matching KORA_API_HTTPS_ORIGIN."
+)
 INBOX_HELP = " Requires a team installation (kora serve-team)."
 BOUND_HELP = " Requires commit-bound review routes, unavailable in personal mode."
 MISSING_COMMAND: str = "a command or --version is required"
@@ -1554,7 +1563,7 @@ def compose_application(
             "or KORA_PERSONAL_PI to the absolute native executable path. The personal "
             "service must be the process group leader (PID = PGID). Start in a private "
             "working directory and reuse it for .kora-data. Protect stdout on first "
-            "startup because it contains credentials."
+            "startup because it contains credentials. " + WEBHOOK_HTTPS_HELP
         ),
     )
     def serve_api_command(
@@ -1644,9 +1653,7 @@ def compose_application(
 
     @app.command(name="compile", help="Compile a local Python graph to JSON IR.")
     def compile_source(
-        path: Annotated[
-            str | None, typer.Argument(help="Local Python graph source.")
-        ] = None,
+        path: Annotated[str, typer.Argument(help="Local Python graph source.")],
         output_format: str | None = typer.Option(
             None, "--format", help="Required output format: json."
         ),
@@ -1657,6 +1664,7 @@ def compose_application(
 
     @app.command(
         name="deploy",
+        cls=SingleValueCommand,
         short_help="Deploy a Python, JSON or YAML graph.",
         help="Deploy a Python, JSON or YAML graph without external command files. "
         "Python graphs are compiled statically.",
@@ -1706,7 +1714,9 @@ def compose_application(
         candidates_command(environment, diagnostics, namespace, graph, as_json)
 
     @app.command(
-        name="set-default", help="Select the default graph version for future starts."
+        name="set-default",
+        cls=SingleValueCommand,
+        help="Select the default graph version for future starts.",
     )
     def set_default(
         graph: str,
@@ -1828,6 +1838,7 @@ def compose_application(
 
     @app.command(
         name="launchable-graphs",
+        cls=SingleValueCommand,
         help="List active graphs or inspect inputs and topology.",
     )
     def launchable_graphs(
@@ -1864,6 +1875,7 @@ def compose_application(
 
     @app.command(
         name="run",
+        cls=SingleValueCommand,
         short_help="Deploy a graph, start it and wait for the saved result.",
         help="Statically compile Python or read JSON or YAML, deploy the graph, "
         "start that exact version and wait for the saved result. A new deployment "
@@ -1873,7 +1885,11 @@ def compose_application(
         path: Path,
         namespace: str | None = typer.Option(None, "--namespace"),
         state_dir: StateDir = None,
-        idempotency_key: str | None = typer.Option(None, "--idempotency-key"),
+        idempotency_key: str | None = typer.Option(
+            None,
+            "--idempotency-key",
+            help="Supply once per start. Reuse the same key and inputs for a retry.",
+        ),
         param: Annotated[
             list[str] | None,
             typer.Option("--param", metavar="KEY=JSON", help="Repeat for each input."),
@@ -1906,6 +1922,7 @@ def compose_application(
 
     @app.command(
         name="trigger",
+        cls=SingleValueCommand,
         help=(
             "Start a deployed graph with validated parameters. Replaying an accepted "
             "start with the same --idempotency-key and arguments returns the original "
@@ -1922,7 +1939,11 @@ def compose_application(
         graph_version: str | None = typer.Option(
             None, "--graph-version", help=GRAPH_VERSION_HELP
         ),
-        idempotency_key: str | None = typer.Option(None, "--idempotency-key"),
+        idempotency_key: str | None = typer.Option(
+            None,
+            "--idempotency-key",
+            help="Supply once per start. Reuse the same key and inputs for a retry.",
+        ),
         param: Annotated[
             list[str] | None,
             typer.Option(
@@ -1954,6 +1975,7 @@ def compose_application(
 
     @app.command(
         name="schedule",
+        cls=SingleValueCommand,
         help=(
             "Set, show, pause or resume a weekly schedule. "
             "kora schedule set requires --graph-version, --day, --time and --timezone. "
@@ -1997,9 +2019,12 @@ def compose_application(
     @app.command(
         name="webhook",
         help=(
-            "Set, show, pause or resume a webhook binding. After set, provision the "
-            "WEBHOOK_<binding_id> signing key file with mode 0600 in the directory "
-            "specified by KORA_API_WEBHOOK_SECRETS."
+            "Set, show, pause or resume a webhook binding. "
+            + WEBHOOK_HTTPS_HELP
+            + " For graph and trigger_name use 1-64 lowercase ASCII letters, digits "
+            "or underscores, starting with a letter. After set, keep the existing "
+            "WEBHOOK_<binding_id> signing key in KORA_API_WEBHOOK_SECRETS. "
+            "Create it with mode 0600 only if absent."
         ),
     )
     def webhook(
@@ -2109,7 +2134,11 @@ def compose_application(
 
         action_command(environment, diagnostics, graph, namespace, as_json)
 
-    experiments = typer.Typer(help="Run a recorded support-topic experiment.")
+    experiments = typer.Typer(
+        help="Run a recorded support-topic experiment. "
+        "Requires a recorded team installation. "
+        "Set KORA_URL and KORA_TOKEN using team credentials."
+    )
     app.add_typer(experiments, name="experiment")
 
     @experiments.command(
@@ -2201,7 +2230,11 @@ def compose_application(
 
         session_command(environment, diagnostics, cursor, as_json)
 
-    @app.command(name="runs", help="List namespace runs, newest first.")
+    @app.command(
+        name="runs",
+        cls=SingleValueCommand,
+        help="List namespace runs, newest first. Supply each filter only once.",
+    )
     def runs(
         namespace: str | None = typer.Option(None, "--namespace"),
         graph: str | None = typer.Option(None, "--graph"),
@@ -2423,7 +2456,14 @@ def run_application(
         if tuple(argv[:1]) == ("compile",) or tuple(argv[:2]) == ("--", "compile"):
             from kora.cli.compile import report_compile_argument
 
-            report_compile_argument(diagnostics, "arguments")
+            missing_path = (
+                isinstance(error, typer.BadParameter)
+                and error.param is not None
+                and error.param.name == "path"
+            )
+            report_compile_argument(
+                diagnostics, "path" if missing_path else "arguments"
+            )
             return EXIT_USAGE
         get_usage = getattr(getattr(error, "ctx", None), "get_usage", None)
         usage = str(get_usage()) if callable(get_usage) else ""

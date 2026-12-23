@@ -204,6 +204,8 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
                 "process group leader",
                 "PID = PGID",
                 "working directory",
+                "personal HTTPS console",
+                "fixed, nonzero --port matching KORA_API_HTTPS_ORIGIN",
             ],
         ),
         (["doctor"], ["--state-root", "personal API"]),
@@ -222,8 +224,21 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
         ),
         (
             ["webhook", "set"],
-            ["WEBHOOK_<binding_id>", "mode 0600", "KORA_API_WEBHOOK_SECRETS"],
+            [
+                "WEBHOOK_<binding_id>",
+                "mode 0600",
+                "KORA_API_WEBHOOK_SECRETS",
+                "personal HTTPS console",
+                "fixed, nonzero --port matching KORA_API_HTTPS_ORIGIN",
+                "trigger_name",
+                "1-64 lowercase ASCII letters",
+                "starting with a letter",
+                "only if absent",
+            ],
         ),
+        (["experiment"], ["recorded team installation", "KORA_URL", "KORA_TOKEN"]),
+        (["runs"], ["Supply each filter only once"]),
+        (["run"], ["Supply once per start", "Repeat for each input"]),
     ],
 )
 async def test_operator_help(command: list[str], phrases: list[str]) -> None:
@@ -683,9 +698,10 @@ async def test_cancel_receipt_agrees_with_outstanding_count(
 
 
 @pytest.mark.asyncio
-async def test_webhook_set_names_the_signing_key() -> None:
+@pytest.mark.parametrize("paused", [True, False])
+async def test_webhook_set_names_the_signing_key(paused: bool) -> None:
     identity = "3" * 26
-    document = {"items": [{"name": "orders", "binding_id": identity, "paused": False}]}
+    document = {"items": [{"name": "orders", "binding_id": identity, "paused": paused}]}
 
     human, machine = await cli_outputs(
         ["webhook", "set", "feedback", "orders"], json.dumps(document).encode()
@@ -695,6 +711,94 @@ async def test_webhook_set_names_the_signing_key() -> None:
     assert json.loads(machine.stdout) == document
     assert f"WEBHOOK_{identity}" in human.stdout.decode()
     assert b"KORA_API_WEBHOOK_SECRETS" in human.stdout
+    assert b"Keep the existing" in human.stdout
+    assert b"mode 0600 only if absent" in human.stdout
+    assert (b"paused" in human.stdout) is paused
+
+
+@pytest.mark.asyncio
+async def test_webhook_set_without_viewer_does_not_assume_a_new_key() -> None:
+    command = ["webhook", "set", "feedback", "order_created"]
+
+    human, machine = await cli_outputs(command, b'{"items":[]}')
+
+    assert human.code == machine.code == 0
+    assert json.loads(machine.stdout) == {"items": []}
+    assert b"Ask a Viewer" in human.stdout
+    assert b"Keep the existing WEBHOOK_<binding_id>" in human.stdout
+    assert b"mode 0600 only if absent" in human.stdout
+
+
+@pytest.mark.parametrize(
+    ("graph", "trigger", "field"),
+    [
+        ("feedback", "private-order", "trigger_name"),
+        ("feedback", "private" + "a" * 58, "trigger_name"),
+        ("_private", "orders", "graph"),
+    ],
+)
+def test_webhook_rejects_invalid_names_without_echoing_them(
+    graph: str, trigger: str, field: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    command = ["webhook", "set", graph, trigger]
+    syntax = (
+        "1-64 lowercase ASCII letters, digits or underscores, starting with a letter"
+    )
+
+    human = main(command, {})
+    text = capsys.readouterr()
+    machine = main([*command, "--json"], {})
+    raw = capsys.readouterr()
+
+    assert human == machine == 2
+    assert text.out == raw.err == ""
+    assert field in text.err
+    assert syntax in text.err
+    assert "private" not in text.err + raw.out
+    error = json.loads(raw.out)["error"]
+    assert error["code"] == "API003"
+    assert error["details"] == {
+        "field_path": field,
+        "rule": "invalid_id",
+        "expected": syntax,
+    }
+
+
+def test_experiment_without_profile_directs_reviewer_to_recorded_team(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    command = ["experiment", "show", "support_topic", "--labels", "--json"]
+    env = {"KORA_STATE_DIR": str(tmp_path)}
+
+    code = main(command, env)
+    output = capsys.readouterr()
+
+    assert code == 78
+    assert output.out == ""
+    assert "recorded team installation" in output.err
+    assert "KORA_URL" in output.err
+    assert "KORA_TOKEN" in output.err
+    assert "kora up" not in output.err
+
+
+def test_compile_usage_requires_source_and_retains_structured_refusal(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    command = ["compile"]
+
+    help_code = main([*command, "--help"], {})
+    usage = capsys.readouterr()
+    missing = main([*command, "--format", "json"], {})
+    refusal = capsys.readouterr()
+
+    assert help_code == 0
+    assert "[path]" not in usage.out
+    assert "Local Python graph source.  [required]" in usage.out
+    assert missing == 2
+    assert refusal.out == ""
+    (finding,) = json.loads(refusal.err)["errors"]
+    assert finding["code"] == "DSL016"
+    assert "source path" in finding["message"]
 
 
 def artifact_summary(identity: str, at: str, source: str | None) -> dict[str, object]:
@@ -759,6 +863,45 @@ async def test_lineage_escapes_controls_in_every_edge_label() -> None:
     assert human.stdout.decode().splitlines() == [
         f"{anchor} <- {peer_id} "
         r"[input\u000a] (relation\u007f) output\u001b type\u202e"
+        f" node=report@2.summarize {artifact['node_instance_id']}"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_downstream_lineage_identifies_each_peer_with_or_without_a_path() -> None:
+    anchor = "art_" + "1" * 26
+    at = "2026-12-18T09:00:00.000000Z"
+    first = artifact_summary("art_" + "2" * 26, at, "inline")
+    second = artifact_summary("art_" + "3" * 26, at, None)
+    second["node_instance_id"] = "node_" + "4" * 26
+    page = {
+        "artifact_id": anchor,
+        "direction": "downstream",
+        "items": [
+            {
+                "artifact_version_id": peer["id"],
+                "consumed_artifact_version_id": anchor,
+                "input_name": "data",
+                "relation": "consumed",
+                "artifact": peer,
+                "created_at": at,
+            }
+            for peer in (first, second)
+        ],
+        "next_cursor": None,
+        "observed_at": at,
+    }
+    command = ["lineage", anchor, "--direction", "downstream"]
+
+    human, machine = await cli_outputs(command, json.dumps(page).encode())
+
+    assert human.code == machine.code == 0
+    assert json.loads(machine.stdout) == page
+    assert human.stdout.decode().splitlines() == [
+        f"{anchor} -> {first['id']} [data] (consumed) summary StructuredOutput "
+        f"node=report@2.summarize {first['node_instance_id']}",
+        f"{anchor} -> {second['id']} [data] (consumed) summary AgentSession "
+        f"{second['node_instance_id']}",
     ]
 
 

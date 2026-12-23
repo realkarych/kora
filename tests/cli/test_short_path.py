@@ -1085,12 +1085,16 @@ async def test_run_checks_release_parameters_before_publish_and_reports_start_re
     first.write_text(SOURCE.replace("Route guide", "Route documentation"))
     second = tmp_path / "release2.py"
     second.write_text(SOURCE)
-    directory = storage_dir / ".local/share/kora/personal"
+    other = tmp_path / "other.py"
+    other.write_text(SOURCE.replace("route_issue", "other_issue"))
+    home = storage_dir / "operator's home $USER"
+    home.mkdir(mode=0o700)
+    directory = home / ".local/share/kora/personal"
     profile = ["--namespace", "default", "--state-dir", str(directory)]
     run = ["run", str(second), *profile, "--idempotency-key", "release-test"]
     inspect = ["launchable-graphs", "route_issue", *profile]
     large = ["--param", "issue=" + json.dumps("private-canary" * 5100)]
-    started = await start_personal(storage_dir)
+    started = await start_personal(home)
     try:
         release = await kora(
             ["deploy", str(first), "--state-dir", str(directory), "--json"], {}
@@ -1114,6 +1118,10 @@ async def test_run_checks_release_parameters_before_publish_and_reports_start_re
             *profile,
         ]
         restored = await kora([*rollback, "--json"], {})
+        stale = await kora(rollback, {})
+        details = await kora(inspect, {})
+        initial = await kora(["run", str(other), *profile, *large], {})
+        listing = await kora(["launchable-graphs", *profile, "--limit", "1"], {})
     finally:
         stopped = await kora(["down", "--state-dir", str(directory)], {})
 
@@ -1148,6 +1156,42 @@ async def test_run_checks_release_parameters_before_publish_and_reports_start_re
     assert b"private-canary" not in failed.stderr + reused.stderr + machine.stdout
     assert restored.code == 0
     assert json.loads(restored.stdout)["graph_version_id"] == previous
+    assert stale.code == initial.code == 1
+    assert b"API002" in stale.stderr
+    assert shlex.join(["kora", *inspect]) in stale.stderr.decode()
+    assert b"API003" in initial.stderr
+    assert b"byte_limit" in initial.stderr
+    assert b"first publication" in initial.stderr
+    assert b"set-default" not in initial.stderr
+    assert b"gv_PREVIOUS" not in initial.stderr
+    assert b"private-canary" not in initial.stderr
+    assert shlex.join(["kora", "launchable-graphs", "other_issue", *profile]) in (
+        initial.stderr.decode()
+    )
+    assert listing.code == details.code == 0
+    trigger = next(
+        line
+        for line in details.stdout.decode().splitlines()
+        if line.startswith("kora trigger ")
+    )
+    assert shlex.split(trigger) == [
+        "kora",
+        "trigger",
+        "route_issue",
+        *profile,
+        "--graph-version",
+        previous,
+        "--param",
+        "issue=<JSON>",
+    ]
+    assert (
+        shlex.join(["kora", "launchable-graphs", *profile, "--limit", "1", "--cursor"])
+        in listing.stdout.decode()
+    )
+    assert (
+        shlex.join(["kora", "launchable-graphs", "GRAPH", *profile])
+        in listing.stdout.decode()
+    )
 
 
 @pytest.mark.parametrize(

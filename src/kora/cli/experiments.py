@@ -68,5 +68,9 @@ def experiment_command(
         as_json,
         lambda item: item.response.model_dump_json(indent=2),
         lambda item: item.document,
+        configuration_hint=(
+            "Experiments require a recorded team installation. "
+            "Set KORA_URL and KORA_TOKEN using team credentials."
+        ),
         unknown_hint="Retry the identical JSON with the same action key.",
     )
