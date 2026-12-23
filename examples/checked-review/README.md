@@ -5,10 +5,10 @@ Run this example in a trusted checkout with the [development tools](../../design
 ```sh
 export KORA_BUILD_OFFLINE=1
 PYTHONPATH=src uv run --no-sync python -m kora compile examples/checked-review/graph.py --format json
-KORA_TEST_DATABASES=sqlite uv run --no-sync pytest -v tests/team_authorization/test_checked_review.py
+KORA_TEST_DATABASES=sqlite uv run --no-sync pytest -v tests/team_authorization/test_checked_*.py
 ```
 
-Set `KORA_TEST_DATABASES=sqlite,postgresql` for both engines with the repository's PostgreSQL test service available. The [stand](../../tests/team_authorization/test_checked_review.py) sets up an isolated team, recorded Codex worker, protected graph and synthetic inputs. It exercises HTTP, Python, CLI and MCP through the same API. The worker has no provider connection or tools. The ordinary server, Pi and personal installs cannot run this graph.
+Set `KORA_TEST_DATABASES=sqlite,postgresql` for both engines with the repository's PostgreSQL test service available. The [stand](../../tests/team_authorization/checked_stand.py) sets up an isolated team, recorded Codex worker, protected graph and synthetic inputs. It exercises HTTP, Python, CLI and MCP through the same API. The worker has no provider connection or tools. The ordinary server, Pi and personal installs cannot run this graph.
 
 ## Review one answer
 
