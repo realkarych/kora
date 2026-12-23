@@ -30,6 +30,7 @@ from kora.engine.agent_records import (
 )
 from kora.engine.approval_cost_totals import weakest
 from kora.engine.attempt_inputs import AttemptInputsRejected
+from kora.engine.quote_evidence import QuotePayloadMissing
 from kora.engine.report_inputs import BranchValue, SummarySource
 from kora.engine.run_input_values import RunInputValueRejected
 from kora.ir.agent_chain import AgentChain
@@ -523,7 +524,7 @@ class AgentRecords:
             if policy and policy.result_expired(self.clock.now()):
                 return None
             return result, summary, session
-        except AgentPayloadMissing:
+        except (AgentPayloadMissing, QuotePayloadMissing):
             return None
         except _READ_FAILURES:
             raise_safe(RunResultUnavailable())
@@ -682,7 +683,7 @@ class AgentRecords:
             if policy and policy.result_expired(self.clock.now()):
                 return None
             return result
-        except AgentPayloadMissing:
+        except (AgentPayloadMissing, QuotePayloadMissing):
             return None
         except _READ_FAILURES:
             raise_safe(RunResultUnavailable())

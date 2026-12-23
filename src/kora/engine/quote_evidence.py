@@ -1,9 +1,10 @@
 from dataclasses import dataclass
 from hashlib import sha256
 
-from sqlalchemy import and_, insert, select
+from sqlalchemy import and_, insert, or_, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.db.cost_reads import bounded_text, first_mapping
 from kora.db.run_input_reads import (
     RunInputBinding,
     RunInputField,
@@ -36,8 +37,12 @@ from kora.ir.checked_review import (
 from kora.ir.command_result import command_receipt
 from kora.ir.json import JsonObject, parse_json_object
 from kora.ir.structured_output import same_descriptor
-from kora.ir.vcs_ref_json import canonical_bytes
+from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
 from kora.protocols.inbox import QuoteBinding, QuoteFacts
+
+
+class QuotePayloadMissing(QuoteUnavailable):
+    pass
 
 
 def output_contract(checked: CheckedGraphVersionIdentity, name: str, kind: str) -> str:
@@ -194,7 +199,7 @@ async def check_nodes(
     connection: AsyncConnection,
     run_id: str,
     summary_id: str,
-    report_id: str,
+    proof: QuoteBinding,
     *,
     matched: bool,
     reviewing: bool,
@@ -204,6 +209,7 @@ async def check_nodes(
         raise QuoteUnavailable()
     if not trial and not matched:
         raise QuoteUnavailable()
+    report_id = proof.report_id
     node = node_instance.c
     expected: dict[str, tuple[str, JsonObject, list[str] | None]] = {
         "classify": ("succeeded", {}, None),
@@ -292,7 +298,7 @@ async def check_nodes(
                 request.response["decision"].as_string() == "approve",
                 request.response["revision"].as_string()
                 == request.bound_digests["review"].as_string(),
-                request.form["proof"]["report_id"].as_string() == report_id,
+                request.form["proof"] == proof.model_dump(),
                 wait.c.kind == "approval",
                 wait.c.status == "resolved",
                 wait.c.node_instance_id == identities["review"],
@@ -361,10 +367,11 @@ async def read_quote(
         connection,
         run.run_id,
         summary_id,
-        versions["report"],
+        proof.binding,
         matched=matched,
         reviewing=reviewing,
     )
+    missing = False
     for identity, name, kind, contract, data in proof.outputs():
         valid = and_(
             saved.id == identity,
@@ -379,16 +386,30 @@ async def read_quote(
             saved.validation_result == proof.validation(),
             saved.digest_selection == {"fields": [""]},
             saved.status == "published",
-            saved.payload_state == "present",
+            or_(
+                saved.payload_state == "present",
+                and_(
+                    saved.payload_state.in_(("missing", "expired")),
+                    saved.inline.is_(None),
+                ),
+            ),
             saved.size == len(canonical_bytes(data)),
             saved.digest == digest(data),
             saved.payload_digest == digest(data),
         )
-        if not same_descriptor(
-            await connection.scalar(
-                select(bounded_json(saved.inline, 4096)).where(valid)
-            ),
-            data,
+        row = await first_mapping(
+            connection,
+            select(
+                saved.payload_state, bounded_text(connection, saved.inline, 4096)
+            ).where(valid),
+        )
+        if row is None:
+            raise QuoteUnavailable()
+        inline = row["inline"]
+        if row["payload_state"] != "present":
+            missing = True
+        elif not isinstance(inline, str) or not same_descriptor(
+            decode_strict_json(inline.encode(), 4096, 32), data
         ):
             raise QuoteUnavailable()
     edge = artifact_lineage.c
@@ -408,6 +429,8 @@ async def read_quote(
         (identity, "answer", summary_id, "consumed") for identity in versions.values()
     }:
         raise QuoteUnavailable()
+    if missing:
+        raise QuotePayloadMissing()
     return QuoteFacts.model_validate(
         {
             "message": params["message"],
