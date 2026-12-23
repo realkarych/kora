@@ -1,3 +1,4 @@
+import errno
 import fcntl
 import os
 import socket
@@ -7,6 +8,7 @@ from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Literal, Self
 
@@ -24,6 +26,52 @@ DATA = ".kora-data"
 PRIVATE_LIMIT = 4096
 MANAGED = "KORA_PERSONAL_MANAGED"
 MANAGED_BINDING = "KORA_PERSONAL_BINDING"
+
+
+class PersonalStartupRefusal(StrEnum):
+    UNSUPPORTED_PLATFORM = "unsupported_platform"
+    EXECUTABLE_RELATIVE = "executable_relative"
+    EXECUTABLE_SYMLINK = "executable_symlink"
+    EXECUTABLE_MISSING = "executable_missing"
+    EXECUTABLE_NOT_FILE = "executable_not_file"
+    EXECUTABLE_PERMISSION_DENIED = "executable_permission_denied"
+    BINARY_MISMATCH = "binary_mismatch"
+    INSTALLATION_REFUSED = "installation_refused"
+    DATABASE_UPGRADE_REQUIRED = "database_upgrade_required"
+    STATE_PREPARATION_FAILED = "state_preparation_failed"
+    STATE_FILESYSTEM_ERROR = "state_filesystem_error"
+    STATE_LOCKED = "state_locked"
+    CREDENTIAL_OUTPUT_REQUIRED = "credential_output_required"
+    GROUP_LEADER_REQUIRED = "group_leader_required"
+    OS_ERROR = "os_error"
+
+
+def classify_executable_error(error: OSError) -> PersonalStartupRefusal:
+    """Map an executable inspection OS error to a bounded startup refusal code."""
+    if error.errno == errno.ELOOP:
+        return PersonalStartupRefusal.EXECUTABLE_SYMLINK
+    if error.errno in {errno.ENOENT, errno.ENOTDIR}:
+        return PersonalStartupRefusal.EXECUTABLE_MISSING
+    if error.errno in {errno.EACCES, errno.EPERM}:
+        return PersonalStartupRefusal.EXECUTABLE_PERMISSION_DENIED
+    return PersonalStartupRefusal.OS_ERROR
+
+
+def executable_refusal(executable: Path | str) -> PersonalStartupRefusal | None:
+    """Return a bounded refusal code when the personal executable path is unsuitable."""
+    if not os.path.isabs(executable):
+        return PersonalStartupRefusal.EXECUTABLE_RELATIVE
+    try:
+        info = os.lstat(executable)
+    except OSError as error:
+        return classify_executable_error(error)
+    if stat.S_ISLNK(info.st_mode):
+        return PersonalStartupRefusal.EXECUTABLE_SYMLINK
+    if not stat.S_ISREG(info.st_mode):
+        return PersonalStartupRefusal.EXECUTABLE_NOT_FILE
+    if not os.access(executable, os.X_OK):
+        return PersonalStartupRefusal.EXECUTABLE_PERMISSION_DENIED
+    return None
 
 
 @dataclass(frozen=True, slots=True)

@@ -5,7 +5,6 @@ import os
 import shlex
 import shutil
 import signal
-import stat
 import sys
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
@@ -31,6 +30,7 @@ from kora.client.personal import (
     STATE_VARIABLE,
     PersonalRuntime,
     binding,
+    executable_refusal,
     personal_directory,
     personal_token,
     private_descriptor,
@@ -40,7 +40,10 @@ from kora.client.personal import (
     state_root,
     verify_service,
 )
-from kora.ir.json import parse_json_object
+from kora.client.personal import PersonalStartupRefusal as Refusal
+from kora.ir.json import JsonObject, parse_json_object
+from kora.ir.vcs_ref_json import unique_object
+from kora.observability.catalog import SCHEMA_VERSION
 
 
 @dataclass(slots=True)
@@ -82,6 +85,22 @@ STOP_TIMEOUT = 20.0
 CONFIGURATION = 78
 CODEX = "KORA_PERSONAL_CODEX"
 PI = "KORA_PERSONAL_PI"
+PI_VERSION = "1.10.0"
+CODEX_VERSION = "0.179.0"
+LOG_LIMIT = 65536
+LOG_HINT = (
+    f"Check the private {LOG} in the selected state directory before retrying. "
+    "The next start replaces it. Use --state-dir, KORA_STATE_DIR or the default "
+    "$HOME/.local/share/kora/personal."
+)
+EXECUTABLE_ISSUES = {
+    Refusal.EXECUTABLE_MISSING: "executable is missing.",
+    Refusal.EXECUTABLE_SYMLINK: "path is a symlink. Use realpath.",
+    Refusal.EXECUTABLE_RELATIVE: "path must be absolute.",
+    Refusal.EXECUTABLE_NOT_FILE: "path is not a regular file.",
+    Refusal.EXECUTABLE_PERMISSION_DENIED: "executable access denied.",
+    Refusal.BINARY_MISMATCH: "binary mismatch.",
+}
 CREATE = os.O_CREAT | os.O_EXCL | os.O_WRONLY
 
 
@@ -89,24 +108,43 @@ class PersonalError(Exception):
     pass
 
 
-def codex_path(environment: Mapping[str, str], option: str | None) -> str:
-    selected = environment.get(CODEX) if option is None else option
+def _startup_hint(reason: Refusal | None, *, pi: bool) -> str:
+    if reason is Refusal.DATABASE_UPGRADE_REQUIRED:
+        return (
+            "The database schema is not current. Stop all writers and back up "
+            "the database and artifact store together. From the original state "
+            "directory, use the new installation to run\n"
+            "test -f .kora-data/kora.db && "
+            'KORA_DATABASE_URL="sqlite+aiosqlite:///$PWD/.kora-data/kora.db" '
+            "kora db upgrade"
+        )
+    if reason is Refusal.UNSUPPORTED_PLATFORM:
+        return "The personal service requires macOS on Apple silicon."
+    if reason is Refusal.INSTALLATION_REFUSED:
+        return "Check the personal installation made by scripts/install_personal.sh."
+    issue = EXECUTABLE_ISSUES.get(reason) if reason is not None else None
+    if issue is None:
+        return ""
+    name, version = ("Pi", PI_VERSION) if pi else ("Codex", CODEX_VERSION)
+    selector = PI if pi else f"--codex or {CODEX}"
+    return (
+        f"{name} {issue} Set {selector} to the absolute path of the pinned native "
+        f"{name} {version} executable."
+    )
+
+
+def _executable(environment: Mapping[str, str], codex: str | None) -> str:
+    pi = PI in environment
+    selected = codex if codex is not None else environment.get(PI if pi else CODEX)
     if selected is None:
         found = shutil.which("codex", path=environment.get("PATH", os.defpath))
         selected = os.path.realpath(found) if found else ""
-    try:
-        if (
-            os.path.isabs(selected)
-            and stat.S_ISREG(os.lstat(selected).st_mode)
-            and os.access(selected, os.X_OK)
-        ):
-            return selected
-    except OSError:
-        pass
-    raise PersonalError(
-        "Codex executable unavailable. Install Codex or pass --codex with the "
-        "absolute path to the native executable (resolve symlinks with realpath)."
-    )
+    reason = executable_refusal(selected) if selected else Refusal.EXECUTABLE_MISSING
+    if reason is not None:
+        raise PersonalError(
+            _startup_hint(reason, pi=pi) or "Cannot inspect the native executable."
+        )
+    return selected
 
 
 def _publish(root: int, runtime: PersonalRuntime) -> None:
@@ -211,28 +249,83 @@ async def _terminate(child: ServiceProcess, root: int, *, issuing: bool) -> None
         await _reap(child, 5)
 
 
-async def _bound_port(log: int, child: ServiceProcess) -> int:
+def _log_record(line: bytes) -> JsonObject | None:
+    try:
+        return parse_json_object(
+            json.loads(line.decode("utf-8"), object_pairs_hook=unique_object)
+        )
+    except (ValueError, RecursionError):
+        return None
+
+
+def _startup_refusal(log: int) -> Refusal | None:
+    payload = os.pread(log, LOG_LIMIT + 1, 0)
+    if len(payload) > LOG_LIMIT or not payload.endswith(b"\n"):
+        return None
+    lines = payload[:-1].split(b"\n")
+    if len(lines) < 2:
+        return None
+    refusal = _log_record(lines[-2])
+    final = _log_record(lines[-1])
+    if refusal is None or final is None:
+        return None
+    for record in (refusal, final):
+        version = record.get("schema_version")
+        if type(version) is not int or version != SCHEMA_VERSION:
+            return None
+    instance = refusal.get("instance_id")
+    reason = refusal.get("reason")
+    if (
+        not isinstance(instance, str)
+        or not instance
+        or not isinstance(reason, str)
+        or refusal.get("component") != "standalone"
+        or refusal.get("event") != "standalone.personal_startup_refused"
+        or refusal.get("level") != "ERROR"
+        or final.get("instance_id") != instance
+        or final.get("component") != "api"
+        or final.get("event") != "api.serving_refused"
+        or final.get("level") != "ERROR"
+        or final.get("reason") != "worker_configuration"
+    ):
+        return None
+    for line in lines[:-2]:
+        record = _log_record(line)
+        if (
+            record is None
+            or record.get("instance_id") != instance
+            or record.get("level") not in ("DEBUG", "INFO", "WARNING")
+        ):
+            return None
+    try:
+        return Refusal(reason)
+    except ValueError:
+        return None
+
+
+async def _bound_port(log: int, child: ServiceProcess, *, pi: bool) -> int:
     deadline = asyncio.get_running_loop().time() + START_TIMEOUT
     offset = 0
     while asyncio.get_running_loop().time() < deadline:
-        batch = os.pread(log, 65536, offset)
+        if child.exited():
+            reason = (
+                _startup_refusal(log) if child.returncode == CONFIGURATION else None
+            )
+            hint = _startup_hint(reason, pi=pi)
+            message = "Personal API startup failed."
+            if hint:
+                message += f" {hint}"
+            raise PersonalError(f"{message}\n{LOG_HINT}")
+        batch = os.pread(log, LOG_LIMIT, offset)
         for line in batch.split(b"\n")[:-1]:
             offset += len(line) + 1
-            try:
-                record = parse_json_object(json.loads(line))
-            except (ValueError, RecursionError):
-                continue
-            if record.get("event") == "api.serving_bound":
+            record = _log_record(line)
+            if record is not None and record.get("event") == "api.serving_bound":
                 port: object = record.get("port")
                 if type(port) is int and 1 <= port <= 65535:
                     return port
-        if child.exited():
-            raise PersonalError(
-                "Personal API startup failed. Check the macOS personal installation, "
-                "native agent version, state directory and port."
-            )
         await asyncio.sleep(0.05)
-    raise PersonalError("Timed out starting the personal API.")
+    raise PersonalError(f"Timed out starting the personal API. {LOG_HINT}")
 
 
 def spawn_service(
@@ -288,10 +381,7 @@ async def _start(
         for key in ("HOME", "PATH", "TMPDIR", "LANG")
         if key in environment
     }
-    if PI in environment:
-        variables[PI] = environment[PI]
-    else:
-        variables[CODEX] = codex_path(environment, codex)
+    variables[PI if PI in environment else CODEX] = _executable(environment, codex)
     variables[MANAGED] = str(directory)
     with ExitStack() as files:
         data = files.enter_context(
@@ -318,15 +408,7 @@ async def _start(
         child = None
         try:
             child = launch(variables, port, output, log)
-            try:
-                bound = await _bound_port(log, child)
-            except PersonalError:
-                if PI not in variables:
-                    raise
-                raise PersonalError(
-                    "Pi startup failed. Check the native Pi 1.10.0 binary "
-                    "(KORA_PERSONAL_PI), macOS installation, state and port."
-                ) from None
+            bound = await _bound_port(log, child, pi=PI in variables)
             identity = security().identify(child.pid)
             if identity is None or port not in (0, bound):
                 raise PersonalError("Cannot verify the personal API listener.")
@@ -380,8 +462,12 @@ async def _manage(
             return None, service is not None
         if service is not None:
             if service.harness != ("pi" if PI in environment else "codex"):
+                requested = "Pi" if PI in environment else "Codex"
+                active = "Pi" if service.harness == "pi" else "Codex"
                 raise PersonalError(
-                    "Run kora down first or choose another --state-dir."
+                    f"Requested {requested}, but {active} is already running. "
+                    "Run kora down for this state directory first or choose "
+                    "another --state-dir and port."
                 )
             return service, False
         return await _start(root, directory, environment, port, codex, launch), True
@@ -437,7 +523,7 @@ def personal_command(
                 home = Path(environment.get("HOME", ""))
                 environment = {
                     **environment,
-                    PI: str(home / ".local/share/kora/pi/1.10.0/pi"),
+                    PI: str(home / f".local/share/kora/pi/{PI_VERSION}/pi"),
                 }
         service, changed = asyncio.run(
             _lifecycle(environment, directory, port, codex, launch)

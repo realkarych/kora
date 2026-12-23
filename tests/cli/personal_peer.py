@@ -36,7 +36,11 @@ def launch(
     log: int,
 ) -> ServiceProcess:
     assert port == 0
-    assert environment["KORA_PERSONAL_CODEX"] == os.path.realpath(sys.executable)
+    if sys.argv[1] == "pi":
+        assert environment["KORA_PERSONAL_PI"] == os.path.realpath(sys.executable)
+        assert "KORA_PERSONAL_CODEX" not in environment
+    else:
+        assert environment["KORA_PERSONAL_CODEX"] == os.path.realpath(sys.executable)
     if sys.argv[1] == "fail-ignored":
         return spawn_service(
             ["-I", "-c", "raise SystemExit(1)"], environment, output, log
@@ -177,6 +181,7 @@ async def serve(directory: Path, status: ControlStatus) -> None:
                     ['{"owner":"docs"}', '{"owner":"engineering"}'],
                     [],
                     asyncio.Queue(),
+                    harness="pi" if "KORA_PERSONAL_PI" in os.environ else "codex",
                 )
                 await service.recover()
                 async with (
@@ -348,6 +353,12 @@ if __name__ == "__main__":
             try:
                 if sys.argv[1] == "interrupt":
                     interrupt_start(int(sys.argv[2]))
+                elif sys.argv[1] == "pi":
+                    profile = {
+                        **os.environ,
+                        "KORA_PERSONAL_PI": os.path.realpath(sys.executable),
+                    }
+                    personal_command(profile, True, port=0, pi=True, launch=launch)
                 else:
                     personal_command(
                         os.environ,

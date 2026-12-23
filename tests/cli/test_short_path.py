@@ -164,6 +164,9 @@ async def test_personal_run_corrects_and_replays_one_pinned_start(
     assert refused.code == 78
     assert b"Cannot verify" in refused.stderr
     assert mismatch.code == 78
+    assert mismatch.stdout == b""
+    assert b"Requested Pi" in mismatch.stderr
+    assert b"Codex is already running" in mismatch.stderr
     assert conflict.code == 78
     assert b"Select only one" in conflict.stderr
     assert first.code == reused.code == deployed.code == session.code == 0
@@ -218,6 +221,30 @@ async def test_personal_run_corrects_and_replays_one_pinned_start(
         assert response.stderr == b""
         for line in secrets.splitlines():
             assert line.partition(b"=")[2] not in response.stdout
+
+
+@pytest.mark.asyncio
+async def test_up_identifies_the_active_pi_service_before_codex_discovery(
+    storage_dir: Path,
+) -> None:
+    home = {"HOME": str(storage_dir), "PATH": str(storage_dir)}
+
+    first = await start_personal(storage_dir, mode="pi")
+    try:
+        refused = await kora(["up", "--port", "0"], home)
+        reused = await kora(["up", "--pi", "--json"], home)
+    finally:
+        stopped = await kora(["down"], home)
+
+    assert first.code == reused.code == stopped.code == 0
+    assert json.loads(reused.stdout) == {**json.loads(first.stdout), "started": False}
+    assert refused.code == 78
+    assert refused.stdout == b""
+    assert b"Requested Codex" in refused.stderr
+    assert b"Pi is already running" in refused.stderr
+    assert b"kora down" in refused.stderr
+    assert b"--state-dir" in refused.stderr
+    assert str(storage_dir).encode() not in refused.stderr
 
 
 RUN = "run_" + "1" * 26
