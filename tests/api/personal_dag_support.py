@@ -1,6 +1,6 @@
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,6 +30,8 @@ from kora.protocols.time import SystemClock
 from kora.standalone._startup import prepare_database, prepare_directory
 from kora.standalone.agent_artifacts import AgentArtifacts
 from kora.standalone.agent_records import AgentRecords
+from kora.standalone.personal_exchange import PersonalClient
+from kora.standalone.personal_worker import PersonalWorker
 from tests.api.deployment_cases import DEFAULT_POLICY, preparer
 from tests.api.personal_mcp import running_worker
 from tests.api.support import lifespan, storage_dir
@@ -209,6 +211,7 @@ async def running_scenario(
     storage: type[AgentArtifacts] = AgentArtifacts,
     slots: int = 1,
     harness: Literal["codex", "pi"] = "codex",
+    before_execute: Callable[[WorkerClaim], Awaitable[None]] | None = None,
 ) -> AsyncGenerator[Scenario, None]:
     clock = SystemClock()
     settings, exists = prepare_directory(storage_dir)
@@ -238,6 +241,29 @@ async def running_scenario(
     service.records = records(
         database, storage(service.root / "artifacts"), clock, service.identifiers
     )
+    if before_execute is not None:
+        inner = service.worker_type
+
+        class GatedWorker(PersonalWorker):
+            capacity = inner.capacity
+            turn = inner.turn
+            pi_turn = inner.pi_turn
+
+            async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
+                await before_execute(claim)
+                delegate = inner(
+                    self.executable,
+                    self.registry,
+                    self.installation,
+                    self.registration,
+                    self.channel,
+                    self.clock,
+                    self.stop,
+                    self.recovery,
+                )
+                await delegate.execute(client, claim)
+
+        service.worker_type = GatedWorker
     app = service.application(preparer)
     try:
         async with (

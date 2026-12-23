@@ -68,6 +68,8 @@ async def test_two_slot_branch_consumes_sibling_published_after_staging(
         spec={"text":{"literal":"review"}}, output_schema=Note,
     )
     """.replace("ALIASES", aliases).replace("inputs.b15", f"inputs.b{count - 1}")
+    claimed = asyncio.Barrier(2)
+    first_staged = asyncio.Event()
     ready = asyncio.Barrier(2)
     committed = asyncio.Event()
     prepared: set[str] = set()
@@ -77,12 +79,17 @@ async def test_two_slot_branch_consumes_sibling_published_after_staging(
     commits: list[str] = []
     loaded: list[str] = []
 
+    async def before_execute(claim: WorkerClaim) -> None:
+        if claim.node_path in (early, late) and await claimed.wait() == 1:
+            await first_staged.wait()
+
     class SimultaneousRecords(AgentRecords):
         async def prepare_report(self, claim: WorkerClaim) -> ReportRequest:
             request = await super().prepare_report(claim)
             name = claim.node_path
             if name in (early, late) and name in prepared:
                 staged[name] = request.source.branch_values
+                first_staged.set()
                 await ready.wait()
                 if name == late:
                     await committed.wait()
@@ -120,7 +127,12 @@ async def test_two_slot_branch_consumes_sibling_published_after_staging(
             )
 
     async with running_scenario(
-        storage_dir, api_capture, preparer, records=SimultaneousRecords, slots=2
+        storage_dir,
+        api_capture,
+        preparer,
+        records=SimultaneousRecords,
+        slots=2,
+        before_execute=before_execute,
     ) as active:
         output = await active.execute(body, {"a": "left", "b": "right"}, {})
         async with active.database.read_transaction() as reader:
