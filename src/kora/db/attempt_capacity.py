@@ -117,6 +117,10 @@ async def read_graph_cap_source(
     ) as result:
         row = result.one_or_none()
     if row is None:
-        with await connection.execute(candidates) as result:
+        with await connection.execute(
+            candidates.where(
+                graph_version.c.status != literal_column("'trial'", String())
+            )
+        ) as result:
             row = result.one_or_none()
     return None if row is None else GraphCapSource(*row)

@@ -178,6 +178,7 @@ async def claim_replay_authority(
         target.run.graph_id,
         target.run.id,
         team=team is not None,
+        recorded=team.recorded_claim if team else None,
         lock=False,
     ) or (
         team is not None
@@ -521,6 +522,7 @@ async def _claim(
             parent.graph_id,
             parent.id,
             team=team is not None,
+            recorded=team.recorded_claim if team else None,
             lock=True,
         )
         or (

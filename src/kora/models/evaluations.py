@@ -1,0 +1,265 @@
+import json
+from hashlib import sha256
+from typing import Annotated, Literal, Self
+
+from pydantic import Field, StrictBool, StrictInt, StrictStr, model_validator
+
+from kora.ir.cost import RunCost
+from kora.models.candidates import Candidate, Revision
+from kora.models.errors import WireRecord
+from kora.models.eval_compare import CaseId, Change
+from kora.models.graphs import Sha256Hex
+from kora.models.launchable_graphs import VersionId
+from kora.models.run_events import ULID_PATTERN, AttemptIdentity, RunIdentity
+from kora.models.team_admin import UlidId
+from kora.protocols.identity import Instant
+
+PlanId = Annotated[StrictStr, Field(pattern=f"^ev_{ULID_PATTERN}$")]
+CandidateId = Annotated[StrictStr, Field(pattern=f"^rc_{ULID_PATTERN}$")]
+Reason = Annotated[
+    StrictStr, Field(min_length=1, max_length=256, pattern=r"^[^\x00-\x1f\x7f]+$")
+]
+Action = Literal["propose", "confirm", "start", "stop", "reject", "release", "rollback"]
+State = Literal[
+    "proposed",
+    "confirmed",
+    "running",
+    "stopping",
+    "finished",
+    "rejected",
+    "released",
+    "rolled_back",
+]
+Stop = Literal["cancelled", "timeout", "stale", "limit"]
+Outcome = Literal[
+    "unstarted",
+    "pending",
+    "running",
+    "cancelled",
+    "failed",
+    "unavailable",
+    "changed",
+    "missing",
+    "pass",
+    "fail",
+    "timeout",
+    "limit",
+]
+HISTORY = 32
+COMMAND_BYTES = 32768
+EVALUATION_BYTES = 262144
+
+
+def fingerprint(value: WireRecord) -> str:
+    text = (
+        json.dumps(
+            value.model_dump(mode="json"), sort_keys=True, indent=2, ensure_ascii=False
+        )
+        + "\n"
+    )
+    return sha256(text.encode()).hexdigest()
+
+
+class Message(WireRecord):
+    message: Annotated[
+        StrictStr, Field(min_length=1, max_length=512, pattern=r"^[^\x00]+$")
+    ]
+
+
+class Classification(WireRecord):
+    topic: Literal["delivery", "billing", "other"]
+
+
+class TopicCase(WireRecord):
+    id: CaseId
+    params: Message
+    expected: Classification
+    rule: Reason
+
+
+class TopicSuite(WireRecord):
+    name: CaseId
+    cases: tuple[TopicCase, ...] = Field(min_length=1, max_length=4)
+
+    @model_validator(mode="after")
+    def distinct(self) -> Self:
+        if len({case.id for case in self.cases}) != len(self.cases):
+            raise ValueError("Duplicate case")
+        return self
+
+
+class EvaluationRules(WireRecord):
+    check: Literal["support_topic.exact.v1"]
+    repeats: Annotated[StrictInt, Field(ge=1, le=2)]
+    seconds: Annotated[StrictInt, Field(ge=10, le=600)]
+    require_price: StrictBool
+
+
+class Target(WireRecord):
+    version: VersionId
+    number: Revision
+    ir_digest: Sha256Hex
+    contract_digest: Sha256Hex
+    deployment_digest: Sha256Hex
+    source_digest: Sha256Hex
+    prompt_digest: Sha256Hex
+
+
+class EvaluationPlan(WireRecord):
+    id: PlanId
+    graph_id: UlidId
+    namespace_id: UlidId
+    namespace: CaseId
+    revision: Revision
+    account_revision: Revision
+    baseline: Target
+    trial: Target
+    candidate: Candidate
+    suite: TopicSuite
+    rules: EvaluationRules
+    suite_author: UlidId
+    submitted_by: UlidId
+    created_at: Instant
+    expires_at: Instant
+    settings_digest: Sha256Hex
+    suite_digest: Sha256Hex
+    rules_digest: Sha256Hex
+    checker_digest: Sha256Hex
+    profile_digest: Sha256Hex
+    policy_digest: Sha256Hex
+    max_runs: Annotated[StrictInt, Field(ge=2, le=16)]
+    attempts_per_run: Literal[1] = 1
+    concurrent_runs: Literal[1] = 1
+    events_per_run: Literal[32] = 32
+    turn_seconds: Literal[30] = 30
+    environment: Literal["recorded_staging"] = "recorded_staging"
+
+
+class EvaluationCommand(WireRecord):
+    action: Action
+    key: CaseId
+    expected_revision: Revision
+    candidate_id: CandidateId | None = None
+    suite: TopicSuite | None = Field(default=None, repr=False)
+    rules: EvaluationRules | None = None
+    plan_id: PlanId | None = None
+    plan_digest: Sha256Hex | None = None
+    report_digest: Sha256Hex | None = None
+    previous_version: VersionId | None = None
+    reason: Reason | None = Field(default=None, repr=False)
+
+    @model_validator(mode="after")
+    def shape(self) -> Self:
+        fields = {"action", "key", "expected_revision"}
+        if self.action == "propose":
+            fields.update(("candidate_id", "suite", "rules"))
+        else:
+            fields.update(("plan_id", "plan_digest"))
+        if self.action in ("release", "reject"):
+            fields.add("report_digest")
+        if self.action == "rollback":
+            fields.add("previous_version")
+        if self.action in ("confirm", "release", "reject", "stop", "rollback"):
+            fields.add("reason")
+        if (self.reason is not None and not self.reason.strip()) or set(
+            self.model_dump(exclude_none=True)
+        ) != fields:
+            raise ValueError("Invalid evaluation action")
+        return self
+
+
+class EvaluationReceipt(WireRecord):
+    environment: Literal["recorded_staging"] = "recorded_staging"
+    action: Action
+    plan_id: PlanId
+    plan_digest: Sha256Hex
+    report_digest: Sha256Hex | None
+    actor_id: UlidId
+    at: Instant
+    revision: Revision
+    baseline: VersionId
+    trial: VersionId
+    selected: VersionId
+    reason: Reason | None = Field(repr=False)
+
+
+class Observation(WireRecord):
+    outcome: Outcome
+    run_id: RunIdentity | None = None
+    attempts: tuple[AttemptIdentity, ...] = Field(default=(), max_length=2)
+    output: Classification | None = None
+    summary_id: UlidId | None = None
+    session_id: UlidId | None = None
+    evidence_digest: Sha256Hex | None = None
+    model: Annotated[StrictStr, Field(max_length=256)] | None = None
+    events: Annotated[StrictInt, Field(ge=0, le=33)] = 0
+    cost: RunCost | None = None
+
+
+class TopicPair(WireRecord):
+    case_id: CaseId
+    repeat: Revision
+    baseline: Observation
+    candidate: Observation
+    change: Change
+
+
+class Scores(WireRecord):
+    planned: StrictInt
+    complete: StrictInt
+    baseline: StrictInt
+    candidate: StrictInt
+    baseline_paired: StrictInt
+    candidate_paired: StrictInt
+    regressions: StrictInt
+    fixed: StrictInt
+    baseline_cost: RunCost
+    candidate_cost: RunCost
+
+
+class EvaluationReport(WireRecord):
+    plan: EvaluationPlan
+    reviewer_id: UlidId | None
+    operator_id: UlidId | None
+    started_at: Instant | None
+    finished_at: Instant | None
+    stop_reason: Stop | None
+    state: State
+    pairs: tuple[TopicPair, ...] = Field(max_length=8)
+    scores: Scores
+    blockers: tuple[CaseId, ...] = Field(max_length=24)
+    report_digest: Sha256Hex
+    eligible: StrictBool
+    actions: tuple[Action, ...] = Field(max_length=4)
+    history: tuple[EvaluationReceipt, ...] = Field(max_length=7)
+
+
+class EvaluationSummary(WireRecord):
+    plan_id: PlanId
+    number: Revision
+    revision: Revision
+    candidate_id: CandidateId
+    state: State
+    plan_digest: Sha256Hex
+    operator_action: Literal["start", "stop"] | None
+
+
+class Rollback(WireRecord):
+    plan_id: PlanId
+    plan_digest: Sha256Hex
+    previous_version: VersionId
+    previous_number: Revision
+    can_rollback: StrictBool
+
+
+class Evaluations(WireRecord):
+    environment: Literal["recorded_staging"] = "recorded_staging"
+    revision: Revision
+    selected: VersionId
+    selected_number: Revision
+    can_propose: StrictBool
+    can_read: StrictBool
+    available: StrictBool
+    rollback: Rollback | None
+    items: tuple[EvaluationSummary, ...] = Field(max_length=HISTORY)
+    report: EvaluationReport | None = Field(repr=False)

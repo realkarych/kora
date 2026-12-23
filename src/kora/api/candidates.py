@@ -118,6 +118,14 @@ class Access:
         self.check()
         if authority is None or authority.expires_at <= clock.now():
             raise TeamAuthorityInvalid()
+        if lock:
+
+            def check() -> None:
+                self.check()
+                if authority.expires_at <= clock.now():
+                    raise TeamAuthorityInvalid()
+
+            writer_transaction(connection).before_commit(check)
         return authority
 
     async def require_editor(
@@ -127,15 +135,8 @@ class Access:
         if not authority.editor:
             raise TeamAuthorityInvalid()
 
-        def check() -> None:
-            self.check()
-            if authority.expires_at <= clock.now():
-                raise TeamAuthorityInvalid()
 
-        writer_transaction(writer).before_commit(check)
-
-
-def _receipt(row: StoredCandidate, name: str) -> Candidate:
+def candidate_receipt(row: StoredCandidate, name: str) -> Candidate:
     return Candidate(
         candidate_id="rc_" + row.id,
         graph=name,
@@ -168,7 +169,6 @@ class CandidateRoutes:
             and self.settings.graph_id == record.graph_id
             and self.settings.suite_digest == record.suite_digest
             and self.settings.rules_digest == record.rules_digest
-            and self.settings.expected_graph_version == current
             and GRAPH_VERSION_PREFIX + record.baseline_id == current
             and record.baseline_digest == digest
         )
@@ -205,7 +205,7 @@ class CandidateRoutes:
                 )
             )
             rows = await candidate_history(reader, graph_id, MAX_CANDIDATES)
-            history = tuple(_receipt(row, name) for row in rows)
+            history = tuple(candidate_receipt(row, name) for row in rows)
         access.check()
         if authority.expires_at <= self.clock.now():
             raise TeamAuthorityInvalid()
@@ -277,7 +277,7 @@ class CandidateRoutes:
                     or existing.source_digest != profile.source
                 ):
                     return Code.CONFLICT
-                return _receipt(existing, name)
+                return candidate_receipt(existing, name)
             if (
                 await active_version_by_deployment_digest(
                     writer, graph_id, digests.deployment_digest
@@ -305,7 +305,7 @@ class CandidateRoutes:
                 execution_contract_digest=digests.execution_contract_digest,
             )
             await insert_candidate(writer, record_to_insert, logical.canonical_ir)
-            receipt = _receipt(record_to_insert, name)
+            receipt = candidate_receipt(record_to_insert, name)
             await insert_team_audit_event(
                 writer,
                 self.services.identifiers,

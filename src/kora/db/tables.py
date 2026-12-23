@@ -32,6 +32,8 @@ from kora.db.bootstrap_initialization_v1 import (
 from kora.db.claim_sources_v1 import LOCATORS, SQLITE_KEY, claim_source_elements
 from kora.db.claim_sources_v1 import TABLE_NAME as CLAIM_SOURCE_TABLE
 from kora.db.deadline_discovery_v1 import INDEXES as DEADLINE_INDEXES
+from kora.db.evaluations_v1 import RELEASE_FILTER, RELEASE_INDEX
+from kora.db.evaluations_v1 import TABLES as EVALUATION_TABLES
 from kora.db.first_claim_basis_v1 import TABLE_NAME as FIRST_CLAIM_BASIS_TABLE
 from kora.db.first_claim_basis_v1 import first_claim_basis_elements
 from kora.db.first_claim_catalog_v1 import TABLES as FIRST_CLAIM_CATALOG_TABLES
@@ -271,6 +273,15 @@ graph_version: Table = Table(
 )
 
 graph_default: Table = Table("graph_default", metadata, *graph_default_elements())
+
+Index(
+    RELEASE_INDEX,
+    graph_version.c.graph_id,
+    graph_version.c.number,
+    graph_version.c.id,
+    sqlite_where=literal_column(RELEASE_FILTER),
+    postgresql_where=literal_column(RELEASE_FILTER),
+)
 
 GRAPH_VERSION_SCOPE_INDEX: str = "ix_graph_version_graph_id_id"
 Index(GRAPH_VERSION_SCOPE_INDEX, graph_version.c.graph_id, graph_version.c.id).ddl_if(
@@ -1046,3 +1057,7 @@ Index(TEAM_OWNER_INDEX, team_token.c.owner_id)
 
 graph_protection = Table("graph_protection", metadata, *protection_elements())
 release_candidate = Table("release_candidate", metadata, *candidate_elements())
+
+eval_suite, eval_plan, eval_job, eval_observation, eval_action = (
+    Table(name, metadata, *elements()) for name, elements in EVALUATION_TABLES
+)

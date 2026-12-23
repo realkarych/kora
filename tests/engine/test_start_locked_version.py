@@ -38,7 +38,10 @@ from tests.engine.test_start_locked_replay import (
     expected_queries,
     scopes_for,
 )
-from tests.engine.test_start_replay import observed_statements
+from tests.engine.test_start_replay import (
+    assert_scoped_version_read,
+    observed_statements,
+)
 
 
 @pytest.mark.asyncio
@@ -118,6 +121,7 @@ async def test_locked_version_rechecks_the_original_selector_after_publication_w
     assert seen == [ManualStartVersionRecheck(MISSING, expected)]
     expected_queries(database, statements[:-1])
     candidate_query = statements[-1]
+    assert_scoped_version_read(candidate_query, explicit=explicit)
     assert "FROM graph_version" in candidate_query
     assert ("ORDER BY graph_version.number DESC" in candidate_query) is not explicit
     for excluded in (".ir", ".resources", ".execution_contract", "INSERT", "UPDATE"):

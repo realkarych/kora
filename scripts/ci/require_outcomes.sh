@@ -56,7 +56,10 @@ require_scaffold_lane() {
     test "$KORA_SCAFFOLD_PYTHON" = 3.11.18
   fi
   if [[ $KORA_SCAFFOLD_LANE == general-24 ]]; then
-    test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = ubuntu-24.04:3.11.18
+    case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" in
+      ubuntu-24.04:3.11.18|ubuntu-24.04:3.15.3) ;;
+      *) exit 1 ;;
+    esac
   fi
   case "$KORA_SCAFFOLD_LANE" in
     general-[1-9]|general-1[0-9]|general-2[0-4]|storage|storage-installed-2|local-runtime-launch-[12345])

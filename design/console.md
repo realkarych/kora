@@ -82,6 +82,16 @@ In the OIDC console open **Graphs**, select the working release and expand [Rele
 
 Returning to the window rechecks access and discards the draft. If that interrupts a submission, **Registration unconfirmed** stays visible after the refresh. Check the history before retrying. Kora never resubmits the draft automatically. The console rejects histories with duplicate IDs, trial numbers outside descending order or registration revisions newer than the graph's current protection revision.
 
+### Reviewing a recorded evaluation
+
+In the OIDC graph view for `support_topic`, expand [Evaluations and decisions](../web/src/Evaluations.tsx) below the launch form. The panel identifies the live default independently of the pinned form. Choose a staged trial and paste the two [frozen files](../examples/support-topic/evals/README.md). A separate decision maker checks the expected labels and confirms the plan. An Operator starts it and can stop further work. Refresh to see progress.
+
+With Viewer and Operator access you can select a plan in **Saved evaluations** and choose **Start paired runs** for a confirmed plan or **Stop evaluation** for a running plan. Without transcript access the Console uses only the plan listing, including before the action and after saving it. It never requests a report. A decision maker requires the Operator role to use these controls.
+
+Compare all planned passes with the complete-pair counts. Expand a case to see its input, labeling rule, expected topic, both original answers and links to the runs. Open the evidence, pricing and history disclosures for technical details. Actions reflect current server permissions. Enter a single-line reason for confirmation, stop and decisions. Correct invalid text in place without leaving the report.
+
+The Console rechecks the exact plan and selection before acting. Release and rejection also require an unchanged report digest. Progress can change while stopping. Proposals and rollback recheck the listing independently of the open report. A 409 while reading expired evidence clears the detail and reloads the listing. Lost access clears sensitive content. After an interrupted action inspect the saved receipt before retrying. Rollback changes future unpinned starts only. Accepted work, active version pins, open forms and weekly bindings retain their versions.
+
 ### Starting a published graph
 
 Sign in through OIDC or open the personal console with `kora open` and choose **Graphs** beside a namespace on **Your session**. [Published graphs](../web/src/GraphCatalog.tsx) lists each compatible graph's active default version. Choose a row to see that release. An empty page can still offer **Next page**. If the whole list is empty, publish a graph with `kora deploy` and choose **Refresh graphs**. If a publication or rollback changed the default before the form opened, reload the list and choose again.

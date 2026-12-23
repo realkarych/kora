@@ -6,6 +6,8 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 
 from kora.db.artifact_reads_v1 import ARTIFACT_READS_REVISION
 from kora.db.claim_source_values import ClaimSourcesRejected
+from kora.db.evaluations_v1 import EVALUATIONS_REVISION, RELEASE_FILTER, RELEASE_INDEX
+from kora.db.evaluations_v1 import TABLES as EVALUATION_TABLES
 from kora.db.first_claim_basis import claim_basis_revision, first_claim_basis_available
 from kora.db.graph_default_v1 import GRAPH_DEFAULT_REVISION
 from kora.db.protection_v1 import PROTECTION_REVISION
@@ -204,6 +206,7 @@ async def team_authorization_available(connection: AsyncConnection) -> bool:
         ARTIFACT_READS_REVISION,
         RUN_LIST_REVISION,
         PROTECTION_REVISION,
+        EVALUATIONS_REVISION,
     )
     if not current:
         await first_claim_basis_available(connection)
@@ -268,3 +271,103 @@ def protection_available(connection: Connection) -> bool:
     if connection.dialect.name == SQLITE:
         return connection.execute(_PROTECTION_SQLITE).one() == (2, 2, 0)
     return connection.execute(_PROTECTION_POSTGRES).one()[1] is True
+
+
+_EVAL_TABLES = tuple(metadata.tables[name] for name, _ in EVALUATION_TABLES)
+_EVAL_SQLITE = _SQLITE_SHAPE.bindparams(
+    bindparam(
+        "definitions",
+        expanding=True,
+        value=tuple(
+            (
+                table.name,
+                str(CreateTable(table).compile(dialect=sqlite_dialect())).strip(),
+            )
+            for table in _EVAL_TABLES
+        ),
+    )
+)
+_EVAL_POSTGRES = _POSTGRES_SHAPE.bindparams(
+    bindparam(
+        "names", expanding=True, value=tuple(table.name for table in _EVAL_TABLES)
+    ),
+    owner_index="",
+    objects=5,
+    indexes=10,
+    special=0,
+    columns=_columns(_EVAL_TABLES),
+    constraints=(
+        "fk_eval_action_actor_id_team_identity:FOREIGN KEY (actor_id) "
+        "REFERENCES team_identity(id)",
+        "fk_eval_action_graph_id_graph:FOREIGN KEY (graph_id) REFERENCES graph(id)",
+        "fk_eval_action_plan_id_eval_plan:FOREIGN KEY (plan_id) "
+        "REFERENCES eval_plan(id)",
+        "fk_eval_job_graph_id_graph:FOREIGN KEY (graph_id) REFERENCES graph(id)",
+        "fk_eval_job_plan_id_eval_plan:FOREIGN KEY (plan_id) REFERENCES eval_plan(id)",
+        "fk_eval_observation_plan_id_eval_plan:FOREIGN KEY (plan_id) "
+        "REFERENCES eval_plan(id)",
+        "fk_eval_observation_run_id_run:FOREIGN KEY (run_id) REFERENCES run(id)",
+        "fk_eval_plan_candidate_id_release_candidate:FOREIGN KEY (candidate_id) "
+        "REFERENCES release_candidate(id)",
+        "fk_eval_plan_graph_id_graph:FOREIGN KEY (graph_id) REFERENCES graph(id)",
+        "fk_eval_plan_operator_id_team_identity:FOREIGN KEY (operator_id) "
+        "REFERENCES team_identity(id)",
+        "fk_eval_plan_reviewer_id_team_identity:FOREIGN KEY (reviewer_id) "
+        "REFERENCES team_identity(id)",
+        "fk_eval_plan_revision_graph_protection:FOREIGN KEY (revision) "
+        "REFERENCES graph_protection(revision)",
+        "fk_eval_plan_trial_id_graph_version:FOREIGN KEY (trial_id) "
+        "REFERENCES graph_version(id)",
+        "fk_eval_suite_author_id_team_identity:FOREIGN KEY (author_id) "
+        "REFERENCES team_identity(id)",
+        "fk_eval_suite_graph_id_graph:FOREIGN KEY (graph_id) REFERENCES graph(id)",
+        "pk_eval_action:PRIMARY KEY (graph_id, key)",
+        "pk_eval_job:PRIMARY KEY (graph_id)",
+        "pk_eval_observation:PRIMARY KEY (plan_id, slot)",
+        "pk_eval_plan:PRIMARY KEY (id)",
+        "pk_eval_suite:PRIMARY KEY (graph_id, digest)",
+        "uq_eval_action_graph_id_number:UNIQUE (graph_id, number)",
+        "uq_eval_action_plan_id_action:UNIQUE (plan_id, action)",
+        "uq_eval_observation_run_id:UNIQUE (run_id)",
+        "uq_eval_plan_candidate_id_revision:UNIQUE (candidate_id, revision)",
+        "uq_eval_plan_graph_id_number:UNIQUE (graph_id, number)",
+    ),
+)
+
+
+_RELEASE_SQLITE = text("""
+    SELECT NOT EXISTS (SELECT 1 FROM sqlite_temp_schema
+                       WHERE name COLLATE NOCASE = :name)
+        AND EXISTS (SELECT 1 FROM main.sqlite_schema WHERE name = :name
+                    AND tbl_name = 'graph_version' AND type = 'index' AND sql = :ddl)
+    """).bindparams(
+    name=RELEASE_INDEX,
+    ddl=f"CREATE INDEX {RELEASE_INDEX} ON graph_version "
+    f"(graph_id, number, id) WHERE {RELEASE_FILTER}",
+)
+_RELEASE_POSTGRES = text("""
+    SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_index i
+        JOIN pg_catalog.pg_class t ON t.oid = i.indrelid
+        JOIN pg_catalog.pg_namespace ns ON ns.oid = t.relnamespace
+        JOIN pg_catalog.pg_class rev
+          ON rev.oid = pg_catalog.to_regclass('alembic_version')
+        WHERE i.indexrelid = pg_catalog.to_regclass(:name)
+          AND t.oid = pg_catalog.to_regclass('graph_version')
+          AND t.relnamespace = rev.relnamespace AND t.relowner = rev.relowner
+          AND i.indisvalid AND i.indisready AND i.indislive AND i.indimmediate
+          AND pg_catalog.pg_get_indexdef(i.indexrelid) = pg_catalog.format(
+              'CREATE INDEX %I ON %I.graph_version USING btree '
+              '(graph_id, number, id) WHERE ((status)::text <> ''trial''::text)',
+              CAST(:name AS text), ns.nspname))
+    """).bindparams(name=RELEASE_INDEX)
+
+
+def evaluations_available(connection: Connection) -> bool:
+    if connection.dialect.name == SQLITE:
+        return connection.scalar(_RELEASE_SQLITE) == 1 and connection.execute(
+            _EVAL_SQLITE
+        ).one() == (5, 5, 0)
+    return (
+        connection.scalar(_RELEASE_POSTGRES) is True
+        and connection.execute(_EVAL_POSTGRES).one()[1] is True
+    )

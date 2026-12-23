@@ -374,12 +374,15 @@ def test_penultimate_general_lane_requires_uploaded_evidence(
     [
         (LINUX, "3.11.18", "general-24", "success", True),
         (LINUX, "3.11.18", "general-24", "skipped", False),
-        (LINUX, "3.15.3", "general-24", "success", False),
+        (LINUX, "3.15.3", "general-24", "success", True),
+        (LINUX, "3.15.3", "general-24", "skipped", False),
+        (LINUX, "3.14.0", "general-24", "success", False),
+        (LINUX, "3.15.3", "general-25", "success", False),
         (MACOS, "3.11.18", "general-24", "success", False),
         (LINUX, "3.11.18", "general-25", "success", False),
     ],
 )
-def test_extra_general_lane_requires_the_ubuntu_python_floor_and_evidence(
+def test_extra_general_lane_requires_an_approved_ubuntu_python_and_evidence(
     tmp_path: Path, system: str, python: str, lane: str, upload: str, admitted: bool
 ) -> None:
     result = run_gate(

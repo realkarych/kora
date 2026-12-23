@@ -67,6 +67,7 @@ export async function candidateChecks() {
     await draft.fill(ir)
     status.graph_id = '5'.repeat(26)
     await stage.press('Enter')
+    await page.getByText('Protection details').press('Enter')
     await page.getByText(status.graph_id).waitFor()
     assert.equal(await draft.inputValue(), '')
     assert.equal(uploads.length, 0)
@@ -78,6 +79,7 @@ export async function candidateChecks() {
 
     await draft.fill(ir)
     await stage.press('Enter')
+    await page.getByText('Trial details').press('Enter')
     await page.getByText(trial.candidate_id, { exact: true }).waitFor()
     await page.setViewportSize({ width: 320, height: 900 })
 

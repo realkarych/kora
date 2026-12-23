@@ -1725,7 +1725,7 @@ def test_record_refuses_an_unplanned_lane_before_reading_evidence(
 @pytest.mark.parametrize(
     ("system", "python", "databases", "lane"),
     [
-        ("ubuntu-24.04", "3.15.3", "sqlite,postgresql", "general-24"),
+        ("ubuntu-24.04", "3.15.3", "sqlite,postgresql", "general-25"),
         ("macos-15", "3.15.3", "sqlite", "local-runtime-2"),
         ("macos-15", "3.11.18", "sqlite,postgresql", "local-runtime-2"),
         ("ubuntu-24.04", "3.11.18", "sqlite,postgresql", "general-25"),
@@ -2137,16 +2137,22 @@ def test_lane_assignment_writes_planned_nodes_and_records_evidence(
 
 
 @pytest.mark.parametrize(
-    ("lane", "lanes"), [("general-3", "2"), ("general-1", str(MAXIMUM_LANES + 1))]
+    ("system", "python", "lane", "lanes"),
+    [
+        ("macos-15", "3.11.18", "general-3", "2"),
+        ("macos-15", "3.11.18", "general-1", str(MAXIMUM_LANES + 1)),
+        ("ubuntu-24.04", "3.11.18", "general-1", "25"),
+        ("ubuntu-24.04", "3.15.3", "general-1", "25"),
+    ],
 )
 def test_lane_assignment_refuses_a_lane_outside_its_plan(
-    tmp_path: Path, lane: str, lanes: str
+    tmp_path: Path, system: str, python: str, lane: str, lanes: str
 ) -> None:
     complete = tmp_path / "complete.txt"
-    complete.write_text(collection_text(complete_nodes("macos-15")))
+    complete.write_text(collection_text(complete_nodes(system)))
 
     with pytest.raises(EvidenceFailure, match="planned"):
-        write_assignment(complete, "macos-15", "3.11.18", lane, lanes, tmp_path, TABLE)
+        write_assignment(complete, system, python, lane, lanes, tmp_path, TABLE)
 
     assert not any(tmp_path.glob("*.args"))
 
@@ -2235,35 +2241,34 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
             ] == ["@selection.txt"] * environments
 
 
-def ubuntu_floor_evidence(
+def ubuntu_lane_evidence(
     root: Path,
+    target: str,
 ) -> tuple[Path, dict[str, int], Table]:
-    floor, upper, macos = COUNTS
-    floor_nodes = (
+    selected = environment_key("ubuntu-24.04", target)
+    nodes = (
         *GENERAL_NODES,
         *(
             f"tests/test_extra_{index}.py::test_value"
             for index in range(24 * len(CHILD_NAMES) - len(GENERAL_NODES))
         ),
     )
-    floor_durations = {
-        module_of(node): Record(TARGET_MILLISECONDS, 1) for node in floor_nodes
-    }
+    durations = {module_of(node): Record(TARGET_MILLISECONDS, 1) for node in nodes}
     duration_table = Table(
-        TABLE.run, TABLE.revision, {**TABLE.environments, floor: floor_durations}
+        TABLE.run, TABLE.revision, {**TABLE.environments, selected: durations}
     )
-    complete = complete_nodes("ubuntu-24.04", *floor_nodes[len(GENERAL_NODES) :])
+    complete = complete_nodes("ubuntu-24.04", *nodes[len(GENERAL_NODES) :])
     linux_collection = root.parent / "linux.txt"
     macos_collection = root.parent / "macos.txt"
     linux_collection.write_text(collection_text(complete))
     macos_collection.write_text(collection_text(complete_nodes("macos-15")))
     outputs = plan_outputs(linux_collection, macos_collection, duration_table)
     counts = planned_counts(outputs["lanes"])
-    assert counts == {floor: 24, upper: 1, macos: 1}
+    assert counts == {key: 24 if key == selected else 1 for key in COUNTS}
     linux_rows = matrix_rows(counts)["linux"]
     assert json.loads(outputs["linux"]) == {"include": linux_rows}
     assert [row["python"] for row in linux_rows if row["lane"] == "general-24"] == [
-        "3.11.18"
+        target
     ]
 
     pull_request_evidence(root)
@@ -2290,12 +2295,13 @@ def ubuntu_floor_evidence(
                 (),
             )
     return (
-        lane_directory(root, "ubuntu-24.04", "3.11.18", "general-24"),
+        lane_directory(root, "ubuntu-24.04", target, "general-24"),
         counts,
         duration_table,
     )
 
 
+@pytest.mark.parametrize("python", ["3.11.18", "3.15.3"])
 @pytest.mark.parametrize(
     ("change", "failure"),
     [
@@ -2306,10 +2312,10 @@ def ubuntu_floor_evidence(
     ],
 )
 def test_scaffold_joins_exact_evidence_from_the_twenty_fourth_lane(
-    tmp_path: Path, change: str, failure: str | None
+    tmp_path: Path, python: str, change: str, failure: str | None
 ) -> None:
     root = tmp_path / "evidence"
-    lane, counts, duration_table = ubuntu_floor_evidence(root)
+    lane, counts, duration_table = ubuntu_lane_evidence(root, python)
     if change == "missing":
         shutil.rmtree(lane)
     if change == "assignment":
@@ -2342,7 +2348,7 @@ def test_scaffold_joins_exact_evidence_from_the_twenty_fourth_lane(
     children = write_assignment(
         lane / "complete.txt",
         "ubuntu-24.04",
-        "3.11.18",
+        python,
         "general-24",
         "24",
         tmp_path,
@@ -2371,7 +2377,7 @@ def test_scaffold_joins_exact_evidence_from_the_twenty_fourth_lane(
         '{"ubuntu-24.04-3.11.18": 1, "ubuntu-24.04-3.15.3": 1}',
         '{"ubuntu-24.04-3.11.18": 1, "ubuntu-24.04-3.15.3": 1, "macos-15-3.11.18": 0}',
         json.dumps({**COUNTS, "macos-15-3.11.18": MAXIMUM_LANES + 1}),
-        json.dumps({**COUNTS, "ubuntu-24.04-3.15.3": 24}),
+        json.dumps({**COUNTS, "ubuntu-24.04-3.15.3": 25}),
         json.dumps({**COUNTS, "ubuntu-24.04-3.11.18": 25}),
         '{"ubuntu-24.04-3.11.18": 1, "ubuntu-24.04-3.15.3": 1, '
         '"macos-15-3.11.18": true}',

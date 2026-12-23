@@ -11,6 +11,7 @@ from kora.db.connection import (
     Dialect,
     SqliteOrdinaryUpgradeRefused,
 )
+from kora.db.evaluations_v1 import EVALUATIONS_REVISION
 from kora.db.graph_defaults import clear_graph_default
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
@@ -69,7 +70,7 @@ async def test_protection_upgrade_preserves_release_and_explicit_default(
     try:
         with pytest.raises(
             RuntimeError,
-            match="restore a compatible backup to downgrade graph protection",
+            match="restore a compatible backup to downgrade team evaluations",
         ):
             async with after.migration_connection() as migrator:
                 await migrator.run_sync(
@@ -88,8 +89,8 @@ async def test_protection_upgrade_preserves_release_and_explicit_default(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         RUN_LIST_REVISION,
-        PROTECTION_REVISION,
-        1,
+        EVALUATIONS_REVISION,
+        2,
     )
     assert repeat.steps == 0
     assert ready
@@ -209,3 +210,57 @@ async def test_latest_protection_uses_index_across_long_inactive_history(
         assert "Index Cond:" in lookup
         assert "Index Scan Backward using pk_graph_protection" in global_lookup
         assert "Sort" not in lookup + global_lookup
+
+
+@pytest.mark.asyncio
+async def test_evaluation_upgrade_preserves_guard_and_refuses_index_loss(
+    empty_database_settings: DatabaseSettings,
+) -> None:
+    settings = empty_database_settings
+    await prepare_revision(settings, PROTECTION_REVISION)
+    before = Database(settings)
+    try:
+        async with before.transaction() as writer:
+            seed = Seeder.at(writer, START)
+            namespace = await seed.namespace()
+            graph = await seed.graph(namespace)
+            baseline = await seed.graph_version(graph)
+            await writer.execute(
+                insert(graph_protection).values(
+                    revision=1,
+                    namespace_id=namespace,
+                    graph_id=graph,
+                    baseline_id=baseline,
+                    baseline_digest=DIGEST,
+                    shape_digest=DIGEST,
+                    prompt_digest=DIGEST,
+                    suite_digest=DIGEST,
+                    rules_digest=DIGEST,
+                    settings_digest=DIGEST,
+                    enabled=True,
+                    created_at=START,
+                )
+            )
+            expected = await protection(writer, graph)
+    finally:
+        await before.close()
+
+    report = await upgrade_database(settings)
+    after = Database(settings)
+    try:
+        ready = await database_is_at_head(after)
+        async with after.transaction() as writer:
+            current = await protection(writer, graph)
+            await writer.exec_driver_sql("DROP INDEX ix_graph_version_released")
+        unsafe = await database_is_at_head(after)
+    finally:
+        await after.close()
+
+    assert (report.from_revision, report.to_revision, report.steps) == (
+        PROTECTION_REVISION,
+        EVALUATIONS_REVISION,
+        1,
+    )
+    assert current == expected
+    assert ready
+    assert not unsafe

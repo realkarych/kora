@@ -20,6 +20,9 @@ from kora.db.tables import (
     attempt,
     attempt_claim_read_admission,
     attempt_dispatcher,
+    eval_job,
+    eval_observation,
+    eval_plan,
     event,
     node_instance,
     run,
@@ -416,10 +419,42 @@ class RunCancellation:
         locks = TransitionLocks(writer)
         await locks.acquire_run(self.run_id)
         namespace = await self._authorize(writer, True)
+        return await self._cancel(writer, locks, namespace, revision, reason)
+
+    async def stop_evaluation(self, writer: AsyncConnection, namespace: str) -> int:
+        locks = TransitionLocks(writer)
+        await locks.acquire_run(self.run_id)
+        requested = await writer.scalar(
+            select(eval_plan.c.stop_reason)
+            .select_from(
+                eval_plan.join(eval_job, eval_job.c.plan_id == eval_plan.c.id).join(
+                    eval_observation, eval_observation.c.plan_id == eval_plan.c.id
+                )
+            )
+            .where(
+                eval_plan.c.operator_id == self.principal.owner,
+                eval_plan.c.state == "stopping",
+                eval_observation.c.run_id == self.run_id,
+            )
+        )
+        if requested not in ("cancelled", "stale", "limit", "timeout"):
+            raise StaleCancellation()
+        return await self._cancel(writer, locks, namespace, None, requested)
+
+    async def _cancel(
+        self,
+        writer: AsyncConnection,
+        locks: TransitionLocks,
+        namespace: str,
+        revision: str | None,
+        reason: str | None,
+    ) -> int:
         scope, saved, impact = await self._state(writer, namespace, 0, 0)
         if impact.status == "cancelled":
             return impact.outstanding
-        if not impact.cancellable or revision != impact.revision:
+        if not impact.cancellable or (
+            revision is not None and revision != impact.revision
+        ):
             raise StaleCancellation(terminal=impact.terminal)
         context = ExpiryContext(
             writer,
@@ -458,12 +493,14 @@ class RunCancellation:
                 namespace_id=namespace,
                 run_id=self.run_id,
                 kind="run.cancellation_requested",
-                actor={
+                actor={"kind": "system", "component": "scheduler"}
+                if revision is None
+                else {
                     "kind": "user",
                     "owner": self.principal.owner,
                     "token_id": self.principal.token_id,
                 },
-                payload={"revision": revision, "reason": reason},
+                payload={"revision": impact.revision, "reason": reason},
                 at=now,
                 created_at=now,
                 updated_at=now,

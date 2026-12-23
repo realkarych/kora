@@ -89,7 +89,17 @@ class TeamWorker:
     stop: asyncio.Event
     dispatch: Callable[[WorkerClaim, str], Awaitable[None]]
 
+    def _require_supervisor(self) -> None:
+        check = self.execution.recorded_supervisor
+        if self.execution.recorded_profile is not None and (
+            self.execution.harness != "codex"
+            or check is None
+            or not check(self.supervisor)
+        ):
+            raise AgentExecutionRefused()
+
     async def claim(self) -> WorkerClaim | None:
+        self._require_supervisor()
         identity = self.registration
         if not self.execution.confirmed():
             raise AgentExecutionRefused()
@@ -122,6 +132,7 @@ class TeamWorker:
         await self.execute(await self.next_claim())
 
     async def execute(self, claim: WorkerClaim) -> None:
+        self._require_supervisor()
         settled = False
         try:
             await self._execute(claim)
@@ -175,6 +186,8 @@ class TeamWorker:
             return
         now = self.clock.now()
         budget = min(90.0, (lease.lease_until - now).total_seconds() - 15)
+        if self.execution.recorded_profile is not None:
+            budget = min(budget, 30.0)
         stall = claim.limits.get("stall_after_us")
         if not isinstance(stall, str) or not stall.isdecimal():
             raise AgentExecutionRefused()
@@ -195,6 +208,7 @@ class TeamWorker:
 
         async def authorize() -> None:
             nonlocal authorized, cancelled
+            self._require_supervisor()
             if authorized or cancelled:
                 raise AgentExecutionRefused()
             try:
@@ -211,6 +225,7 @@ class TeamWorker:
             authorized = True
 
         async with asyncio.timeout_at(deadline):
+            self._require_supervisor()
             turn = await self.supervisor.run(
                 payload,
                 grant,

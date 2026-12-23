@@ -255,7 +255,9 @@ def test_lane_shell_admits_only_planned_lane_names(
     ("system", "python", "lane", "admitted"),
     [
         ("ubuntu-24.04", "3.11.18", "general-24", True),
-        ("ubuntu-24.04", "3.15.3", "general-24", False),
+        ("ubuntu-24.04", "3.15.3", "general-24", True),
+        ("ubuntu-24.04", "3.14.0", "general-24", False),
+        ("ubuntu-24.04", "3.15.3", "general-25", False),
         ("macos-15", "3.11.18", "general-24", False),
         ("ubuntu-24.04", "3.11.18", "general-25", False),
         ("ubuntu-24.04", "3.11.18", "local-runtime-2", True),

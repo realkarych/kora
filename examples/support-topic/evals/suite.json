@@ -1,0 +1,45 @@
+{
+  "cases": [
+    {
+      "expected": {
+        "topic": "billing"
+      },
+      "id": "double-charge",
+      "params": {
+        "message": "I was charged twice for delivery."
+      },
+      "rule": "Duplicate charges are billing issues, including delivery fees."
+    },
+    {
+      "expected": {
+        "topic": "delivery"
+      },
+      "id": "courier",
+      "params": {
+        "message": "My order is paid for. The courier is three days late."
+      },
+      "rule": "A late courier is a delivery issue even after payment."
+    },
+    {
+      "expected": {
+        "topic": "other"
+      },
+      "id": "language",
+      "params": {
+        "message": "Please change my language."
+      },
+      "rule": "Account settings are outside billing and delivery."
+    },
+    {
+      "expected": {
+        "topic": "delivery"
+      },
+      "id": "parcel",
+      "params": {
+        "message": "Where is my parcel?"
+      },
+      "rule": "Parcel tracking is a delivery issue."
+    }
+  ],
+  "name": "support-v3"
+}

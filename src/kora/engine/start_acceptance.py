@@ -20,7 +20,16 @@ from kora.db.cron import DueCron
 from kora.db.graph_value_json import GraphValueRejected
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.maintenance import NativeReadExpired, NativeReadUnavailable
-from kora.db.tables import event, graph_version, inbound_event, run, run_inputs
+from kora.db.tables import (
+    eval_job,
+    eval_plan,
+    event,
+    graph_protection,
+    graph_version,
+    inbound_event,
+    run,
+    run_inputs,
+)
 from kora.db.team_authentication import TeamDirectory
 from kora.db.transactions import raise_private_metadata_error, writer_transaction
 from kora.db.types import normalise_timestamp
@@ -459,6 +468,8 @@ async def _read_acquisition(
     status = await connection.scalar(
         select(graph_version.c.status).where(graph_version.c.id == candidate.version_id)
     )
+    if status == "trial":
+        return StartAcceptance(AcceptanceOutcome.MISSING)
     if status != "active":
         return StartAcceptance(AcceptanceOutcome.UNAVAILABLE)
     acquired = await acquire_graph_snapshot(
@@ -536,6 +547,7 @@ class StartWrite:
     at: datetime
     cron: DueCron | None = None
     webhook_id: str | None = None
+    evaluation: tuple[str, int] | None = None
 
     def origin(self) -> StartOrigin:
         if self.webhook_id is None:
@@ -694,6 +706,56 @@ async def active_start_version(
     return await connection.scalar(statement) == pin.version_id
 
 
+async def evaluation_start_version(
+    connection: AsyncConnection, acceptance: StartWrite
+) -> bool:
+    pin = acceptance.facts.pin
+    if acceptance.evaluation is None:
+        return False
+    identity, slot = acceptance.evaluation
+    if (
+        acceptance.origin().kind != "manual"
+        or not 0 <= slot < 16
+        or acceptance.key != f"evaluation ev_{identity} {slot}"
+    ):
+        return False
+    plan = eval_plan.c
+    version = graph_version.c
+    return (
+        await connection.scalar(
+            select(version.id)
+            .select_from(
+                graph_version.join(
+                    eval_job, eval_job.c.graph_id == version.graph_id
+                ).join(eval_plan, eval_job.c.plan_id == plan.id)
+            )
+            .where(
+                plan.graph_id == pin.graph_id,
+                plan.state == "running",
+                plan.id == identity,
+                version.id == pin.version_id,
+                version.execution_contract_digest == pin.execution_contract_digest,
+                ((version.status == "trial") & (plan.trial_id == version.id))
+                | (
+                    (version.status == "active")
+                    & (
+                        version.id
+                        == select(graph_protection.c.baseline_id)
+                        .where(
+                            graph_protection.c.revision == plan.revision,
+                            graph_protection.c.graph_id == pin.graph_id,
+                            graph_protection.c.enabled.is_(True),
+                        )
+                        .scalar_subquery()
+                    )
+                ),
+            )
+            .with_for_update(read=True)
+        )
+        == pin.version_id
+    )
+
+
 async def accept_locked_start(
     connection: AsyncConnection,
     locks: TransitionLocks,
@@ -733,7 +795,16 @@ async def accept_locked_start(
         return _replayed(recheck.replay)
     if not recheck.version_matches:
         return StartAcceptance(AcceptanceOutcome.STALE)
-    if not await active_start_version(connection, facts.pin):
+    if acceptance.evaluation is not None or acceptance.key.startswith("evaluation "):
+        if (
+            facts.team is None
+            or facts.team.harness != "codex"
+            or facts.team.recorded_profile is None
+            or acceptance.request.graph_version_id != facts.pin.version_id
+            or not await evaluation_start_version(connection, acceptance)
+        ):
+            return StartAcceptance(AcceptanceOutcome.UNAVAILABLE)
+    elif not await active_start_version(connection, facts.pin):
         return StartAcceptance(AcceptanceOutcome.UNAVAILABLE)
     overlap = facts.webhook_overlap if origin.kind == "webhook" else facts.overlap
     capacity = await check_manual_start_capacity(

@@ -12,7 +12,7 @@ import pytest
 
 from scripts.ci import ci_recovery
 from scripts.ci.editorial_scope import COMMAND_FILES
-from scripts.ci.lane_plan import MAXIMUM_LANES, UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES
+from scripts.ci.lane_plan import MAXIMUM_LANES, UBUNTU_MAXIMUM_LANES
 from tests.scaffold_evidence import (
     ENVIRONMENTS,
     STATIC_CHECK_LANE,
@@ -253,7 +253,7 @@ STATIC_CHECK_CONDITIONS = {
 }
 STATIC_CHECK_STEP_KEYS = frozenset({"name", "id", "if", "run"})
 LANE_JOB_DEFAULTS = {"run": {"shell": "bash"}}
-PLANNED_LANE_COUNTS = range(1, UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES + 1)
+PLANNED_LANE_COUNTS = range(1, UBUNTU_MAXIMUM_LANES + 1)
 LANE_TEST_COMMAND = "scaffold_lane.sh tests"
 MACOS = "macos-15"
 MACOS_PARALLEL_LIMIT = 4
@@ -1729,7 +1729,7 @@ def bounded_plan(count: int) -> Plan:
         {
             environment_key(system, python): (
                 count
-                if (system, python) == ("ubuntu-24.04", "3.11.18")
+                if system == "ubuntu-24.04" and python in ("3.11.18", "3.15.3")
                 else min(count, MAXIMUM_LANES)
             )
             for system, python, _ in ENVIRONMENTS

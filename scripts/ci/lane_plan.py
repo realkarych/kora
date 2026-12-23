@@ -12,7 +12,7 @@ from xml.parsers.expat import ParserCreate
 TARGET_MILLISECONDS = 210_000
 CHILDREN = 3
 MAXIMUM_LANES = 23
-UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES = 24
+UBUNTU_MAXIMUM_LANES = 24
 UBUNTU_PYTHON_FLOOR = "ubuntu-24.04-3.11.18"
 SPLIT_STORAGE_ENVIRONMENTS = (UBUNTU_PYTHON_FLOOR, "macos-15-3.11.18")
 EXTRA_RUNTIME_LANE = "local-runtime-2"
@@ -81,6 +81,16 @@ class Item:
     estimate: int
     key: str
     nodes: tuple[str, ...]
+
+
+def general_lane_limit(key: str) -> int:
+    if key in (UBUNTU_PYTHON_FLOOR, "ubuntu-24.04-3.15.3"):
+        return UBUNTU_MAXIMUM_LANES
+    return MAXIMUM_LANES
+
+
+def general_lanes(count: int) -> tuple[str, ...]:
+    return tuple(f"general-{index}" for index in range(1, count + 1))
 
 
 def local_runtime_launch_lanes(operating_system: str) -> tuple[str, ...]:
@@ -169,10 +179,7 @@ def assign(
 def assign_items(
     items: list[Item], lanes: int, children: int, maximum_lanes: int
 ) -> Plan:
-    if (
-        not 1 <= lanes <= maximum_lanes <= UBUNTU_PYTHON_FLOOR_MAXIMUM_LANES
-        or children < 1
-    ):
+    if not 1 <= lanes <= maximum_lanes <= UBUNTU_MAXIMUM_LANES or children < 1:
         raise PlanFailure("the lane plan has an invalid lane or child count")
     slots = lanes * children
     heap = [(0, slot) for slot in range(slots)]
@@ -320,7 +327,11 @@ def recorded_table(
         environment, lane = match["environment"], match["lane"]
         macos = environment.startswith("macos-15-")
         if (
-            (lane == "local-runtime-pi" and not macos)
+            (
+                lane.startswith("general-")
+                and lane not in general_lanes(general_lane_limit(environment))
+            )
+            or (lane == "local-runtime-pi" and not macos)
             or (
                 lane == EXTRA_RUNTIME_LANE
                 and environment
