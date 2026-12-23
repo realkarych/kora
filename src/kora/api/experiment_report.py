@@ -357,11 +357,14 @@ async def compute(
         label = data.labels.get(ticket.id)
         group = left if ticket.arm == "A" else right
         group.labeled += int(label is not None)
+        previous_costs = len(group.ledger)
         try:
             result = await observation(
                 store, read, plan, series, ticket, series.cutoff, group.ledger
             )
         except (Conflict, ValueError):
+            if len(group.ledger) == previous_costs:
+                group.ledger.append(None)
             result = Observation(run_id="run_" + ticket.run_id, outcome="changed")
         parent = await evaluations.parent(
             store.connection, plan.namespace_id, ticket.run_id
