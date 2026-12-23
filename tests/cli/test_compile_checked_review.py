@@ -38,6 +38,7 @@ def test_closed_branches_and_installation(checked_ir: JsonObject) -> None:
     other = (
         replace(RECORDED, harness="pi"),
         replace(RECORDED, recorded_codex=False),
+        replace(RECORDED, runtime_name="docker"),
         DeploymentSelection("codex", UNENFORCED, personal=True),
         DeploymentSelection("codex", UNENFORCED),
     )
@@ -57,6 +58,17 @@ def test_closed_branches_and_installation(checked_ir: JsonObject) -> None:
         "else": ["manual_source_verification"],
     }
     assert child(nodes, "manual_source_verification", "inputs") == {"proof": report}
+
+
+def test_checked_review_cannot_be_retargeted_to_docker(checked_ir: JsonObject) -> None:
+    child(checked_ir, "runtime")["runtime"] = "docker"
+    document = GraphDocument.model_validate(checked_ir)
+    selection = replace(RECORDED, runtime_name="docker")
+
+    findings = installation_findings(document, selection)
+
+    assert not findings.valid
+    assert any(error.path == ("graph", "nodes") for error in findings.errors)
 
 
 def test_personal_transforms_cannot_substitute_for_checked_review(
