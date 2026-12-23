@@ -26,7 +26,7 @@ The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover comp
 
 Use the [route declarations](../src/kora/api/routes.py) and the registered application as the inventory for a given build. A route in the source can still be unavailable in a particular installation.
 
-The authenticated `/api/v1/openapi.json` describes bearer-protected operations with `BearerAuth`. The health probe and signed webhook delivery use no bearer credential. When enabled, the current-session operation also accepts the console session cookie. HTTP 422 responses use `ApiErrorEnvelope` with a top-level `error` object.
+The authenticated `/api/v1/openapi.json` describes bearer-protected operations with `BearerAuth`. Operating MCP lists optional tools without contacting the service. If a tool returns `API001`, check whether the installation exposes the corresponding route before looking for the requested resource. The health probe and signed webhook delivery use no bearer credential. When enabled, the current-session operation also accepts the console session cookie. HTTP 422 responses use `ApiErrorEnvelope` with a top-level `error` object.
 
 | Intent | Boundary | Behavior to preserve |
 | --- | --- | --- |
@@ -392,6 +392,8 @@ The HTTP clients recognize the server's ULID and 32-character lowercase hexadeci
 When a graph rejects parameters, a caller with namespace read access receives HTTP 422 (`API003`) with a bounded `details.field_path`, `details.rule` and optional `details.expected`. The expectation uses up to 128 printable ASCII characters from a published schema constraint or a fixed report check. For example, a duplicate message can report `params.messages[5].id`, `duplicate_message_id` and `unique identifier`. Numeric bounds can report `>= 0`. Enum and constant checks name the rule without listing values. The expectation is null when no safe, bounded description is available. A path uses declared fields and array positions only. An unknown property stops the path at its containing object. For `additionalProperties`, the expectation lists the schema’s allowed properties in sorted order when the complete list fits the printable ASCII limit. No rejected values, unknown keys or exception messages appear. A caller without read access gets no schema details.
 
 Run and event pages report `invalid_cursor` for an invalid or mismatched cursor, `invalid_limit` for a page size outside 1–100 and `unsupported_option` for a follow request. Weekly schedules report `invalid_timezone` for an unknown IANA time zone. These 422 responses identify the option by name and omit the supplied value.
+
+The Python client and operating MCP check run and artifact IDs locally. A client-side `API003` reports `origin=client` and a null `request_id`. The CLI and MCP also identify invalid label fields and suggest corrections without printing the supplied values.
 
 Before reading client settings, the CLI validates run and artifact IDs used in API paths. A run ID must be `run_` followed by a 26-character uppercase ULID. An artifact ID must contain 1–255 ASCII letters, digits, underscores or hyphens. For an invalid ID, the CLI exits with status 2 and explains the field requirements without printing the supplied value. With `--json`, it returns `API003` with `field_path`, `rule` and `expected` in `details`.
 
