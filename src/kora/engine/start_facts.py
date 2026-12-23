@@ -43,7 +43,7 @@ from kora.ir.deployment_checks import (
 )
 from kora.ir.diagnostic_collection import DiagnosticCollection
 from kora.ir.document import GraphDocument
-from kora.ir.feedback import report_branch, report_join
+from kora.ir.feedback import FEEDBACK_COMMAND
 from kora.ir.parameter_issue import ParameterIssue, ParameterRule
 from kora.ir.runtime import Retention
 from kora.ir.topology import Node
@@ -244,13 +244,19 @@ def _facts(
                 ParameterRule.BYTE_LIMIT,
                 f"at most {MAX_CODEX_PARAMETER_BYTES} bytes",
             )
-        if selection.personal and any(
-            node.kind == "command" for node in document.graph.nodes.values()
-        ):
+        reports = {
+            "groups" in node.inputs
+            for node in document.graph.nodes.values()
+            if selection.personal
+            and node.kind == "command"
+            and node.config.cmd == FEEDBACK_COMMAND
+            and node.inputs is not MISSING
+        }
+        for grouping in sorted(reports):
             check = (
-                selection.selection_parameter_issue
-                if report_branch(document.graph) or report_join(document.graph)
-                else selection.report_parameter_issue
+                selection.report_parameter_issue
+                if grouping
+                else selection.selection_parameter_issue
             )
             if check is None:
                 return StartRefusal.PARAMETERS

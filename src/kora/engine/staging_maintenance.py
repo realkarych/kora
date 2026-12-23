@@ -46,6 +46,7 @@ from kora.engine.pending_promotion import MAX_PROMOTION_NODES
 from kora.engine.run_promotion_read import PromotionReadLimits
 from kora.engine.run_settlement import QueuedTeamAttempt, RunSettlementState, settle_run
 from kora.engine.team_execution import TeamExecution
+from kora.ir.personal_dag import MAX_NODES
 from kora.protocols.policy import is_node_path
 
 
@@ -53,11 +54,16 @@ async def admit_staging_inventory(
     connection: AsyncConnection, run_id: str, *, personal_codex: bool = False
 ) -> bool:
     node = node_instance.c
+    limit = MAX_NODES if personal_codex else MAX_PROMOTION_NODES
     staged_node = and_(
         node.top_level.is_(True),
         node.subgraph_attempt == 1,
         or_(
-            node.kind.in_(("agent", "command", "human_input")),
+            node.kind.in_(
+                ("agent", "command")
+                if personal_codex
+                else ("agent", "command", "human_input")
+            ),
             and_(
                 node.kind == "branch",
                 node.current_attempt_id.is_(None),
@@ -70,7 +76,7 @@ async def admit_staging_inventory(
     nodes = select(
         node.id, staged_node.label("staged"), (node.kind == "branch").label("branch")
     ).where(node.run_id == run_id)
-    inventory = nodes.limit(MAX_PROMOTION_NODES + 1).cte()
+    inventory = nodes.limit(limit + 1).cte()
     ids = select(inventory.c.id)
     attempts = select(1).where(attempt.c.node_instance_id.in_(ids))
     permitted = ~attempts.limit(1).offset(1).exists()
@@ -83,76 +89,58 @@ async def admit_staging_inventory(
             wait.c.node_instance_id,
         )
         .where(wait.c.node_instance_id.in_(ids), wait.c.status == "open")
-        .limit(3 if personal_codex else 2)
+        .limit(limit + 1 if personal_codex else 2)
         .cte()
     )
     open_waits = select(1).select_from(waits)
     permitted_waits = ~open_waits.offset(1).exists()
     if personal_codex:
-        comparison = and_(
-            ~ids.offset(3).exists(),
-            select(1).where(node.id.in_(ids), node.kind == "command").exists(),
-        )
-        waiting_agents = select(1).where(
-            node.id.in_(select(waits.c.node_instance_id)),
-            node.kind == "agent",
-            node.status == "waiting",
-            node.current_attempt_id.is_(None),
-            node.attempt_count == 0,
-        )
-        permitted_waits = or_(
-            permitted_waits,
-            and_(
-                comparison,
-                ~attempts.exists(),
-                ~open_waits.offset(2).exists(),
-                waiting_agents.offset(1).exists(),
-            ),
-        )
         current = (
-            select(1)
-            .select_from(
-                node_instance.join(attempt, attempt.c.node_instance_id == node.id)
-            )
+            select(attempt.c.id)
+            .join(node_instance, attempt.c.node_instance_id == node.id)
             .where(
                 node.id.in_(ids),
+                node.kind.in_(("agent", "command")),
+                node.attempt_count == 1,
                 node.current_attempt_id == attempt.c.id,
                 attempt.c.number == 1,
             )
         )
-        agents = current.where(node.kind == "agent")
-        successful = agents.where(
-            node.status == "succeeded", attempt.c.status == "succeeded"
-        )
-        command = current.where(node.kind == "command")
-        permitted = or_(
-            permitted,
-            and_(
-                ~attempts.limit(1).offset(2).exists(),
-                successful.exists(),
-                command.exists(),
-            ),
-            and_(
-                ~ids.offset(2).exists(),
-                ~attempts.offset(2).exists(),
-                successful.exists(),
-                agents.offset(1).exists(),
-                agents.where(
-                    node.consumed_versions["draft"].as_string().is_not(None)
-                ).exists(),
-            ),
-            and_(
-                comparison,
-                agents.limit(1).offset(1).exists(),
+        permitted = and_(
+            ~attempts.offset(limit).exists(),
+            ~select(1)
+            .where(attempt.c.node_instance_id.in_(ids), attempt.c.id.not_in(current))
+            .exists(),
+            ~select(1)
+            .where(
+                node.id.in_(ids),
                 or_(
-                    ~attempts.limit(1).offset(2).exists(),
+                    node.attempt_count.not_in((0, 1)),
+                    and_(node.attempt_count == 0, node.current_attempt_id.is_not(None)),
                     and_(
-                        ~attempts.limit(1).offset(3).exists(),
-                        successful.limit(1).offset(1).exists(),
-                        command.exists(),
+                        node.attempt_count == 1,
+                        or_(
+                            node.current_attempt_id.is_(None),
+                            node.current_attempt_id.not_in(current),
+                        ),
                     ),
                 ),
-            ),
+            )
+            .exists(),
+        )
+        waiting = select(node.id).where(
+            node.id.in_(ids),
+            node.kind.in_(("agent", "command")),
+            node.status == "waiting",
+            node.current_attempt_id.is_(None),
+            node.attempt_count == 0,
+        )
+        permitted_waits = and_(
+            ~open_waits.offset(limit).exists(),
+            ~open_waits.where(waits.c.node_instance_id.not_in(waiting)).exists(),
+            ~open_waits.group_by(waits.c.node_instance_id)
+            .having(func.count() > 1)
+            .exists(),
         )
     approvals = select(1).where(approval_request.c.wait_id == waits.c.id).exists()
     unsupported_wait = select(1).where(
@@ -164,11 +152,13 @@ async def admit_staging_inventory(
         parent.target_key.is_(None),
         parent.target_held_since.is_(None),
         ids.exists(),
-        ~ids.offset(MAX_PROMOTION_NODES).exists(),
-        ~ids.where(inventory.c.branch.is_(False))
-        .offset(MAX_PROMOTION_NODES - 1)
-        .exists(),
-        ~ids.where(inventory.c.branch.is_(True)).offset(1).exists(),
+        ~ids.offset(limit).exists(),
+        ~ids.where(inventory.c.branch.is_(False)).offset(3).exists()
+        if not personal_codex
+        else ids.where(inventory.c.branch.is_(False)).exists(),
+        ~ids.where(inventory.c.branch.is_(True)).offset(1).exists()
+        if not personal_codex
+        else ~ids.offset(limit).exists(),
         ~ids.where(inventory.c.staged.is_not(True)).exists(),
         permitted,
         permitted_waits,

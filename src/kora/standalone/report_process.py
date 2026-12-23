@@ -13,6 +13,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from kora.db.completion import complete
+from kora.ir import transforms
 from kora.ir.node import ExecutionFailureReason
 from kora.observability.errors import raise_safe
 from kora.plugins.harness.codex.personal_closure import PersonalClosure
@@ -28,6 +29,7 @@ from kora.runner.processes import GatedProcess, ProcessError, start_gated
 from kora.standalone.feedback_report import MAX_INPUT_BYTES, ReportFailure
 
 _REVISION = "01aaf8897496a9ee890cf6c852fb34a323759d1f2e7b7ea8fef6f2870f202b47"
+_BUILTIN_REVISION = "4f0d9a9caf79c22851b76843ed8f6e310b5ad4f1a1a24294b22b47ca5a2c8804"
 _MODULE = Path(__file__).with_name("feedback_report.py")
 _MAX_SCRIPT_BYTES = 65536
 _MAX_REPORT_BYTES = 256 * 1024
@@ -61,18 +63,19 @@ class ReportInvalid(ReportProcessError):
         return self.reason
 
 
-def report_revision() -> str:
-    return _REVISION
+def report_revision(*, builtin: bool = False) -> str:
+    return _BUILTIN_REVISION if builtin else _REVISION
 
 
-def report_launch() -> ProcessLaunch:
+def report_launch(*, builtin: bool = False) -> ProcessLaunch:
+    module = Path(transforms.__file__) if builtin else _MODULE
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    with os.fdopen(os.open(_MODULE, flags), "rb") as stream:
+    with os.fdopen(os.open(module, flags), "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= _MAX_SCRIPT_BYTES:
             raise ReportProcessError()
         script = stream.read(_MAX_SCRIPT_BYTES + 1)
-    if sha256(script).hexdigest() != report_revision():
+    if sha256(script).hexdigest() != report_revision(builtin=builtin):
         raise ReportProcessError()
     return ProcessLaunch(
         executable=sys.executable,
@@ -173,6 +176,7 @@ async def run_report(
     deadline: float,
     stop: asyncio.Event,
     closure: PersonalClosure,
+    builtin: bool = False,
 ) -> bytes:
     root = None
     gate = None
@@ -185,7 +189,7 @@ async def run_report(
                 raise ReportInvalid()
             if stop.is_set() or not math.isfinite(deadline) or deadline <= loop.time():
                 raise ReportProcessError()
-            launch = report_launch()
+            launch = report_launch(builtin=builtin)
             root = Path(tempfile.mkdtemp(prefix="kora-report-")).resolve()
             with closing(open_local_directory(root)) as workspace:
                 remaining = min(deadline - loop.time(), 10)

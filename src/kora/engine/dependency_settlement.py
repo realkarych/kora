@@ -6,7 +6,11 @@ from sqlalchemy import update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.db.dependency_reads import read_dependency_node, selected_target
+from kora.db.dependency_reads import (
+    read_dependency_node,
+    selected_group,
+    selected_target,
+)
 from kora.db.identifiers import is_identifier
 from kora.db.tables import node_instance
 from kora.db.transactions import raise_private_metadata_error
@@ -118,20 +122,38 @@ async def read_dependencies(
                 return DependencyDecision(DependencyOutcome.REFUSED)
             source = (entry.producer, entry.output)
             consumed = {entry.name: version.version_id}
-        choice = await selected_target(
-            connection,
-            run_id,
-            owner.path,
-            owner.targets,
-            source=source,
-            consumed=consumed,
-            body=target.body,
-            invariant=target.body is not None and owner.inputs[0].invariant,
+        if owner.choices:
+            group = await selected_group(connection, run_id, owner.path, owner.choices)
+            if group is None:
+                return DependencyDecision(DependencyOutcome.REFUSED)
+            if target.path not in group:
+                return DependencyDecision(
+                    DependencyOutcome.SKIPPED, "branch_not_selected"
+                )
+        else:
+            choice = await selected_target(
+                connection,
+                run_id,
+                owner.path,
+                owner.targets,
+                source=source,
+                consumed=consumed,
+                body=target.body,
+                invariant=target.body is not None and owner.inputs[0].invariant,
+            )
+            if choice is None:
+                return DependencyDecision(DependencyOutcome.REFUSED)
+            if choice != target.path:
+                return DependencyDecision(
+                    DependencyOutcome.SKIPPED, "branch_not_selected"
+                )
+    if target.personal_dag and any(
+        entry.optional and states.get(entry.producer) in FAILURES
+        for entry in target.inputs
+    ):
+        return DependencyDecision(
+            DependencyOutcome.UPSTREAM_FAILED, "required_input_unavailable"
         )
-        if choice is None:
-            return DependencyDecision(DependencyOutcome.REFUSED)
-        if choice != target.path:
-            return DependencyDecision(DependencyOutcome.SKIPPED, "branch_not_selected")
     if outcome is not DependencyOutcome.SATISFIED:
         return DependencyDecision(outcome, "trigger_rule_unsatisfied")
     required = decide_dependencies(

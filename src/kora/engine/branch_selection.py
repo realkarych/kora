@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from hashlib import sha256
 
+from pydantic import MISSING
 from sqlalchemy import select, update
 
 from kora.cel_eval.binding import BindingUnavailable
@@ -12,14 +13,16 @@ from kora.cel_eval.errors import (
 )
 from kora.cel_eval.evaluate import ResultType
 from kora.cel_eval.thread import Evaluator
-from kora.db.tables import artifact_version, node_instance
+from kora.db.cost_reads import bounded_text, required_text
+from kora.db.tables import artifact_version, event, node_instance
 from kora.db.types import normalise_timestamp
 from kora.engine.attempt_publication import published_input
-from kora.engine.expiry_context import ExpiryContext
+from kora.engine.expiry_context import ExpiryContext, bounded_json
 from kora.engine.graph_cel_facts import checked_saved_facts
 from kora.engine.graph_projection_paths import GraphProjectionReadLimits
 from kora.engine.graph_version_identity import CheckedGraphVersionIdentity
 from kora.engine.locks import COMPONENT
+from kora.engine.report_inputs import BranchValue
 from kora.ir.approval_inputs import InputFailure
 from kora.ir.cel_inventory_admission import (
     CheckedInventoryAdmission,
@@ -35,13 +38,15 @@ from kora.ir.graph_projection_paths import (
     cut_parameter_value,
     prepare_parameter_cut_paths,
 )
-from kora.ir.json import JsonObject
+from kora.ir.json import JsonObject, JsonValue
 from kora.ir.node import ErrorClass, EventReason, ExecutionFailureReason
+from kora.ir.personal_dag import target_groups
 from kora.ir.structured_output import (
     StructuredOutputValidationError,
     parse_structured_output_json,
 )
 from kora.ir.topology import BranchNode, GraphBody
+from kora.ir.transforms import InvalidTransform, project
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 
 FAILED: EventSpec = CATALOG.register(
@@ -59,11 +64,33 @@ FAILED: EventSpec = CATALOG.register(
 class BranchInputs:
     summary: bytes
     params: JsonObject
+    staged: tuple[BranchValue, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
 class BranchFailure:
     reason: EventReason
+
+
+async def prior_branch_failure(
+    context: ExpiryContext, owner_id: str, name: str
+) -> BranchFailure | None:
+    payload = await context.connection.scalar(
+        select(bounded_json(event.c.payload, 512))
+        .where(
+            event.c.namespace_id == context.scope.namespace_id,
+            event.c.run_id == context.run_id,
+            event.c.node_instance_id == owner_id,
+            event.c.attempt_id.is_(None),
+            event.c.kind == "node.failed",
+        )
+        .order_by(event.c.id)
+        .limit(1)
+    )
+    for reason in (ExecutionFailureReason.CEL_BOUND_EXCEEDED, ErrorClass.CONFIG_ERROR):
+        if payload == {"node_path": name, "reason": reason.value}:
+            return BranchFailure(reason)
+    return None
 
 
 async def select_branch(
@@ -86,60 +113,133 @@ async def select_branch(
     )
     graph = document.graph
     route = report_branch(graph)
-    if (
-        route is None
-        or len(sites) != 1
-        or sites[0].path
-        != ("graph", "nodes", route.owner, "config", "cases", 0, "when")
-    ):
+    if route is None:
         raise ValueError("invalid branch site")
+    selection = await choose_targets(
+        context, document, sites, limits, inputs, agent_attempt, route.owner, owner_id
+    )
+    return selection if isinstance(selection, BranchFailure) else selection[0]
+
+
+async def _branch_source(
+    context: ExpiryContext,
+    inputs: BranchInputs,
+    attempt_id: str,
+    producer: str,
+    kind: str,
+    output: str,
+) -> tuple[str, JsonValue]:
     source = await published_input(
-        context.connection,
-        context.run_id,
-        route.agent,
-        "agent",
-        "summary",
-        "StructuredOutput",
+        context.connection, context.run_id, producer, kind, output, "StructuredOutput"
     )
     if source is None:
         raise ValueError("missing published input")
     artifact = artifact_version.c
-    summary_id = await context.connection.scalar(
-        select(artifact.id).where(
-            artifact.id == source.version_id,
-            artifact.run_id == context.run_id,
-            artifact.attempt_id == agent_attempt,
-            artifact.status == "published",
-            artifact.output_name == "summary",
-            artifact.payload_digest == sha256(inputs.summary).hexdigest(),
-            artifact.size == len(inputs.summary),
+    row = (
+        await context.connection.execute(
+            select(
+                artifact.attempt_id,
+                bounded_text(context.connection, artifact.storage_ref, 2048),
+                artifact.size,
+                bounded_text(context.connection, artifact.payload_digest, 64),
+            ).where(
+                artifact.id == source.version_id,
+                artifact.run_id == context.run_id,
+                artifact.status == "published",
+                artifact.output_name == output,
+            )
         )
-    )
-    if summary_id != source.version_id:
-        raise ValueError("missing branch source")
-    branch = graph.nodes[route.owner]
-    if not isinstance(branch, BranchNode):
+    ).one()
+    if row.attempt_id == attempt_id:
+        data = inputs.summary
+    else:
+        staged = next(
+            (item for item in inputs.staged if item.producer == producer),
+            None,
+        )
+        if (
+            staged is None
+            or staged.version_id != source.version_id
+            or staged.attempt_id != required_text(row.attempt_id)
+            or staged.storage_ref != required_text(row.storage_ref)
+            or staged.size != row.size
+            or staged.digest != required_text(row.payload_digest)
+        ):
+            raise ValueError("missing or changed branch source")
+        data = staged.payload
+    if len(data) != row.size or sha256(data).hexdigest() != row.payload_digest:
+        raise ValueError("changed branch source")
+    return source.version_id, parse_structured_output_json(data).value
+
+
+async def choose_targets(
+    context: ExpiryContext,
+    document: GraphDocument,
+    sites: tuple[CheckedCelSite, ...],
+    limits: GraphProjectionReadLimits,
+    inputs: BranchInputs,
+    attempt_id: str,
+    name: str,
+    owner_id: str,
+) -> tuple[str, ...] | BranchFailure:
+    graph = document.graph
+    branch = graph.nodes[name]
+    if not isinstance(branch, BranchNode) or branch.inputs is MISSING:
         raise ValueError("missing branch")
-    result = await evaluate_branch(
-        context,
-        document,
-        graph,
-        branch,
-        route.when,
-        sites[0],
-        inputs,
-        route.input_name,
-        limits,
-        f"graph.nodes.{route.owner}.config.cases[0].when",
-    )
-    selection = (
-        result
-        if isinstance(result, BranchFailure)
-        else route.positive
-        if result
-        else route.negative
-    )
-    selected = selection if isinstance(selection, str) else None
+    versions: dict[str, str] = {}
+    resolved: JsonObject = {}
+    loaded: dict[tuple[str, str], tuple[str, JsonValue]] = {}
+    missing = False
+    for key, ref in branch.inputs.items():
+        if ref.from_ is MISSING or ref.output is MISSING:
+            raise ValueError("missing producer")
+        port = (ref.from_, ref.output)
+        if port not in loaded:
+            loaded[port] = await _branch_source(
+                context,
+                inputs,
+                attempt_id,
+                ref.from_,
+                graph.nodes[ref.from_].kind,
+                ref.output,
+            )
+        versions[key], value = loaded[port]
+        try:
+            resolved[key] = (
+                project(value, ref.path) if ref.path is not MISSING else value
+            )
+        except InvalidTransform:
+            missing = True
+    groups = target_groups(branch)
+    selection: tuple[str, ...] | BranchFailure = BranchFailure(ErrorClass.CONFIG_ERROR)
+    if not missing:
+        for index, case in enumerate(branch.config.cases):
+            path = ("graph", "nodes", name, "config", "cases", index, "when")
+            site = next((entry for entry in sites if entry.path == path), None)
+            if site is None:
+                raise ValueError("invalid branch site")
+            result = await evaluate_branch(
+                context,
+                document,
+                graph,
+                branch,
+                case.when,
+                site,
+                inputs,
+                "",
+                limits,
+                f"graph.nodes.{name}.config.cases[{index}].when",
+                resolved=resolved,
+            )
+            if isinstance(result, BranchFailure):
+                selection = result
+                break
+            if result:
+                selection = groups[index]
+                break
+        else:
+            selection = groups[-1]
+    selected = None if isinstance(selection, BranchFailure) else selection
     now = normalise_timestamp(context.clock())
     node = node_instance.c
     status = "succeeded" if selected else "failed"
@@ -148,7 +248,7 @@ async def select_branch(
         .where(
             node.id == owner_id,
             node.run_id == context.run_id,
-            node.node_path == route.owner,
+            node.node_path == name,
             node.kind == "branch",
             node.status == "pending",
             node.branch_selection.is_(None),
@@ -159,8 +259,8 @@ async def select_branch(
         .values(
             status=status,
             updated_at=now,
-            branch_selection=[selected] if selected else None,
-            consumed_versions={route.input_name: source.version_id},
+            branch_selection=list(selected) if selected else None,
+            consumed_versions=versions,
         )
         .returning(node.id)
     )
@@ -169,14 +269,14 @@ async def select_branch(
     if selected:
         await context.event(
             "branch.selected",
-            {"node_path": route.owner, "selected_targets": [selected]},
+            {"node_path": name, "selected_targets": list(selected)},
             now,
             owner_id,
         )
     await context.event(
         f"node.{status}",
         {
-            "node_path": route.owner,
+            "node_path": name,
             "reason": selection.reason.value
             if isinstance(selection, BranchFailure)
             else None,
@@ -200,10 +300,12 @@ async def evaluate_branch(
     field: str,
     *,
     condition: bool = True,
+    resolved: JsonObject | None = None,
 ) -> bool | str | BranchFailure:
     checked = site.checked
     try:
-        summary = parse_structured_output_json(inputs.summary).value
+        if resolved is None:
+            resolved = {input_name: parse_structured_output_json(inputs.summary).value}
         variables = InputParameterContexts(
             document.type_contracts,
             document.graph.params,
@@ -212,7 +314,7 @@ async def evaluate_branch(
         if isinstance(variables, InputFailure):
             raise ValueError("missing branch types")
         roots: dict[str, JsonObject] = {
-            "inputs": {input_name: summary},
+            "inputs": resolved,
             "params": inputs.params,
         }
         admission = ProjectionAdmission(limits.work, limits.scratch_bytes)

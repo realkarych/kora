@@ -4,7 +4,12 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.cost_reads import bounded_text
-from kora.db.dependency_reads import BodyIteration, current_body, selected_target
+from kora.db.dependency_reads import (
+    BodyIteration,
+    current_body,
+    selected_group,
+    selected_target,
+)
 from kora.db.identifiers import IDENTIFIER_LENGTH, is_identifier
 from kora.db.tables import artifact_version, attempt, node_instance
 from kora.db.types import DIGEST_LENGTH
@@ -124,6 +129,8 @@ class BranchGate:
     target: str
     input_name: str
     branch_input: tuple[str, str, str, bool] | None = None
+    sources: tuple[tuple[str, str, str, str], ...] = ()
+    choices: tuple[tuple[str, ...], ...] = ()
 
 
 async def inputs_current(
@@ -136,10 +143,24 @@ async def inputs_current(
     draft_contract: str | None = None,
 ) -> bool:
     if draft_contract is not None:
-        if len(inputs) != 1 or not await draft_current(
-            connection, run_id, inputs[0].version_id, draft_contract
-        ):
+        for item in inputs:
+            if not await draft_current(connection, run_id, item, draft_contract):
+                return False
+    if gate is not None and gate.sources:
+        versions: dict[str, str] = {}
+        for port, producer, producer_kind, output in gate.sources:
+            source = await published_input(
+                connection, run_id, producer, producer_kind, output, "StructuredOutput"
+            )
+            if source is None:
+                return False
+            versions[port] = source.version_id
+        group = await selected_group(
+            connection, run_id, gate.owner, gate.choices, consumed=versions
+        )
+        if group is None or gate.target not in group:
             return False
+        gate = None
     branch_inputs = inputs
     if body is not None and gate is not None:
         if gate.branch_input is None:
@@ -187,31 +208,34 @@ async def inputs_current(
 
 
 async def draft_current(
-    connection: AsyncConnection, run_id: str, version: str, contract: str
+    connection: AsyncConnection, run_id: str, item: PublishedInput, contract: str
 ) -> bool:
+    agent = item.producer_kind == "agent"
     summary = artifact_version.c
     session = artifact_version.alias("session").c
     validation = summary.validation_result
     statement = (
         select(1)
         .where(
-            summary.id == version,
+            summary.id == item.version_id,
             summary.run_id == run_id,
-            summary.output_name == "summary",
+            summary.output_name == item.output,
             summary.type_name == "StructuredOutput",
             summary.digest == summary.payload_digest,
             validation["outcome"].as_string() == "valid",
             validation["execution_contract_digest"].as_string() == contract,
             validation["attempt_id"].as_string() == summary.attempt_id,
             validation["worker_id"].as_string() == summary.worker_id,
-            validation["summary_digest"].as_string() == summary.digest,
-            validation["session_digest"].as_string() == session.digest,
+            validation["summary_digest" if agent else "report_digest"].as_string()
+            == summary.digest,
+            validation["session_digest" if agent else "result_digest"].as_string()
+            == session.digest,
             session.node_instance_id == summary.node_instance_id,
             session.attempt_id == summary.attempt_id,
             session.run_id == run_id,
             session.worker_id == summary.worker_id,
-            session.output_name == "session",
-            session.type_name == "AgentSession",
+            session.output_name == ("session" if agent else "result"),
+            session.type_name == ("AgentSession" if agent else "CommandResult"),
             session.digest == session.payload_digest,
             session.validation_result == validation,
             session.status == "published",

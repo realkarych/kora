@@ -27,7 +27,7 @@ require_scaffold_lane() {
     *) exit 1 ;;
   esac
   case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_LANE" in
-    macos-15:local-runtime|macos-15:local-runtime-2) test "$FRONTEND_OUTCOME" = skipped ;;
+    macos-15:local-runtime|macos-15:local-runtime-2|macos-15:storage-source) test "$FRONTEND_OUTCOME" = skipped ;;
     *) test "$FRONTEND_OUTCOME" = success ;;
   esac
   if [[ $KORA_SCAFFOLD_OS == macos-15 && ( $KORA_SCAFFOLD_LANE == storage || $KORA_SCAFFOLD_LANE == storage-installed-2 ) ]]; then
@@ -52,17 +52,19 @@ require_scaffold_lane() {
     static-checks) test "$DISTRIBUTIONS_OUTCOME" = success ;;
     *) test "$DISTRIBUTIONS_OUTCOME" = skipped ;;
   esac
-  if [[ $KORA_SCAFFOLD_LANE == storage-installed-2 ]]; then
-    test "$KORA_SCAFFOLD_PYTHON" = 3.11.18
-  fi
-  if [[ $KORA_SCAFFOLD_LANE == general-24 ]]; then
-    case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" in
-      ubuntu-24.04:3.11.18|ubuntu-24.04:3.15.3) ;;
-      *) exit 1 ;;
-    esac
-  fi
   case "$KORA_SCAFFOLD_LANE" in
-    general-[1-9]|general-1[0-9]|general-2[0-4]|storage|storage-installed-2|local-runtime-launch-[12345])
+    storage-installed-2) test "$KORA_SCAFFOLD_PYTHON" = 3.11.18 ;;
+    storage-source) test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = macos-15:3.11.18 ;;
+    general-2[4-6])
+      case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" in
+        ubuntu-24.04:3.11.18|ubuntu-24.04:3.15.3) ;;
+        *) exit 1 ;;
+      esac
+      ;;
+    general-27) test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = ubuntu-24.04:3.15.3 ;;
+  esac
+  case "$KORA_SCAFFOLD_LANE" in
+    general-[1-9]|general-1[0-9]|general-2[0-7]|storage|storage-source|storage-installed-2|local-runtime-launch-[12345])
       require_test_lane
       test "$PREPARATION_OUTCOME" = skipped
       test "$TEARDOWN_OUTCOME" = skipped
@@ -74,7 +76,7 @@ require_scaffold_lane() {
       ;;
     static-checks)
       test "$STATIC_OUTCOME" = success
-      if [[ $KORA_SCAFFOLD_OS == macos-15 || $KORA_SCAFFOLD_OS:${KORA_SCAFFOLD_PYTHON:-} == ubuntu-24.04:3.11.18 ]]; then
+      if [[ $KORA_SCAFFOLD_OS:${KORA_SCAFFOLD_PYTHON:-} == ubuntu-24.04:3.11.18 ]]; then
         test "$TESTS_OUTCOME" = success
         test "$UPLOAD_OUTCOME" = success
       else

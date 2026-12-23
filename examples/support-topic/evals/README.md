@@ -10,6 +10,7 @@ From a trusted checkout with the [development tools](../../../design/verificatio
 export KORA_BUILD_OFFLINE=1
 export KORA_TEST_DATABASES=sqlite
 uv run --no-sync pytest -v tests/team_authorization/test_evaluations.py \
+  tests/team_authorization/test_evaluation_rollback.py \
   -k 'recorded_release_journey or corrected_release_and_rollback'
 ```
 

@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from scripts.ci.lane_plan import (
+    CHILDREN,
     MAXIMUM_LANES,
     TABLE,
     TARGET_MILLISECONDS,
@@ -14,6 +15,7 @@ from scripts.ci.lane_plan import (
     Table,
     assign,
     estimates,
+    general_lane_limit,
     identity,
     load_table,
     minimum_plan,
@@ -254,13 +256,27 @@ def test_a_single_test_above_the_target_gets_a_child_of_its_own() -> None:
     ]
 
 
+def test_lane_limits_preserve_the_child_budget_and_supported_environments() -> None:
+    limits = {
+        "macos-15-3.11.18": 23,
+        "ubuntu-24.04-3.11.18": 26,
+        "ubuntu-24.04-3.15.3": 27,
+        "ubuntu-24.04-3.14.0": 23,
+    }
+
+    actual = {key: general_lane_limit(key) for key in limits}
+
+    assert actual == limits
+    assert (MAXIMUM_LANES, UBUNTU_MAXIMUM_LANES) == (23, 27)
+    assert (CHILDREN, TARGET_MILLISECONDS) == (3, 210_000)
+
+
 @pytest.mark.parametrize(
     ("required_lanes", "limit"),
     [
-        (MAXIMUM_LANES - 1, MAXIMUM_LANES),
-        (MAXIMUM_LANES, MAXIMUM_LANES),
-        (MAXIMUM_LANES, UBUNTU_MAXIMUM_LANES),
-        (UBUNTU_MAXIMUM_LANES, UBUNTU_MAXIMUM_LANES),
+        (required, limit)
+        for limit in (23, 26, 27)
+        for required in range(MAXIMUM_LANES - 1, limit + 1)
     ],
 )
 def test_lane_count_accepts_the_lanes_at_the_bound(
@@ -269,20 +285,23 @@ def test_lane_count_accepts_the_lanes_at_the_bound(
     nodes, durations = uniform_suite(3 * required_lanes)
 
     plan = minimum_plan(nodes, durations, 3, 100, maximum_lanes=limit)
+    assigned = assign(nodes, durations, required_lanes, 3, 100, maximum_lanes=limit)
 
-    assert plan == assign(nodes, durations, required_lanes, 3, 100, maximum_lanes=limit)
+    assert plan == assigned
     assert len(plan) == required_lanes
     assert all(len(lane) == 3 for lane in plan)
     assert all(child.milliseconds == 100 for lane in plan for child in lane)
     assert sorted(placed(plan)) == sorted(nodes)
 
 
-@pytest.mark.parametrize("limit", [MAXIMUM_LANES, UBUNTU_MAXIMUM_LANES])
+@pytest.mark.parametrize("limit", [23, 26, 27])
 def test_lane_count_refuses_more_than_the_lane_bound(limit: int) -> None:
     nodes, durations = uniform_suite(3 * (limit + 1))
 
-    with pytest.raises(PlanFailure, match=f"more than {limit} lanes"):
+    with pytest.raises(PlanFailure) as failure:
         minimum_plan(nodes, durations, 3, 100, maximum_lanes=limit)
+
+    assert str(failure.value) == f"the collection needs more than {limit} lanes"
 
 
 @pytest.mark.parametrize(
@@ -427,13 +446,20 @@ def recorded_lane(
     return directory
 
 
-@pytest.mark.parametrize("python", ["3.11.18", "3.15.3"])
-def test_timing_import_includes_the_last_ubuntu_lane(
-    tmp_path: Path, python: str
+@pytest.mark.parametrize(
+    ("python", "number"),
+    [
+        (python, number)
+        for python, limit in (("3.11.18", 26), ("3.15.3", 27))
+        for number in range(24, limit + 1)
+    ],
+)
+def test_timing_import_includes_each_extra_ubuntu_lane(
+    tmp_path: Path, python: str, number: int
 ) -> None:
     key = f"ubuntu-24.04-{python}"
     nodes = module_nodes("tests/test_a.py", 2)
-    recorded_lane(tmp_path, "general-24", nodes, 0.25, python=python)
+    recorded_lane(tmp_path, f"general-{number}", nodes, 0.25, python=python)
 
     table = recorded_table(tmp_path, validated_collection, frozenset({key}))
 
@@ -443,8 +469,8 @@ def test_timing_import_includes_the_last_ubuntu_lane(
 @pytest.mark.parametrize(
     ("lane", "system", "python"),
     [
-        ("general-25", "ubuntu-24.04", "3.11.18"),
-        ("general-25", "ubuntu-24.04", "3.15.3"),
+        ("general-27", "ubuntu-24.04", "3.11.18"),
+        ("general-28", "ubuntu-24.04", "3.15.3"),
         ("general-24", "ubuntu-24.04", "3.14.0"),
         ("general-24", "macos-15", "3.11.18"),
         ("storage-source", "ubuntu-24.04", "3.15.3"),
@@ -459,8 +485,10 @@ def test_timing_import_rejects_a_lane_outside_its_environment(
     artifact = timing_lane_directory(tmp_path, lane, "2", system=system, python=python)
     artifact.mkdir()
 
-    with pytest.raises(PlanFailure, match="unexpected lane for its platform"):
+    with pytest.raises(PlanFailure) as failure:
         recorded_table(tmp_path, validated_collection, frozenset())
+
+    assert "unexpected lane for its platform" in str(failure.value)
 
 
 @pytest.mark.parametrize("attempt", [None, "2"])

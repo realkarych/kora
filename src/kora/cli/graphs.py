@@ -1,6 +1,9 @@
 import asyncio
 import json
+import signal
+import threading
 from collections.abc import Callable, Coroutine, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
@@ -70,6 +73,7 @@ from kora.observability import (
     Level,
     ProcessDiagnostics,
 )
+from kora.observability.signals import own_signal_wakeup
 
 EXIT_FAILURE = 1
 EXIT_USAGE = 2
@@ -145,6 +149,18 @@ def _summary(deployed: DeployedGraphVersion) -> str:
     )
 
 
+def _run_with_signal_wakeup(
+    call: Callable[[], Coroutine[None, None, Result]],
+) -> Result:
+    with asyncio.Runner() as runner:
+        use_wakeup = (
+            threading.current_thread() is threading.main_thread()
+            and signal.getsignal(signal.SIGINT) is signal.default_int_handler
+        )
+        with own_signal_wakeup(runner.get_loop()) if use_wakeup else nullcontext():
+            return runner.run(call())
+
+
 def report(
     diagnostics: ProcessDiagnostics,
     finished: EventSpec,
@@ -159,7 +175,7 @@ def report(
 ) -> None:
     logger = diagnostics.logger(CLI_COMPONENT)
     try:
-        result = asyncio.run(call())
+        result = _run_with_signal_wakeup(call)
     except ClientConfigurationError as error:
         if error.variable == STATE_VARIABLE:
             _stderr(

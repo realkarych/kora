@@ -14,6 +14,7 @@ from kora.ir.config import BranchConfig
 from kora.ir.first_slice_configuration import validate_first_slice_configuration
 from kora.ir.graph_links import validate_graph_links
 from kora.ir.json import JsonObject
+from kora.ir.personal_dag import supported_dag
 from kora.ir.topology import BranchNode, Graph, Subgraph, SubgraphNode
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import raise_safe
@@ -57,6 +58,8 @@ class ReadinessNode:
     targets: tuple[str, ...] = ()
     body: BodyIteration | None = None
     invariant: bool = False
+    choices: tuple[tuple[str, ...], ...] = ()
+    personal_dag: bool = False
 
     @property
     def instance_path(self) -> str:
@@ -106,7 +109,16 @@ def version_readiness(
     return graph_readiness(scope, pin, document.graph)
 
 
-def branch_targets(config: BranchConfig) -> tuple[str, str]:
+def branch_groups(config: BranchConfig) -> tuple[tuple[str, ...], ...]:
+    if config.else_ is MISSING or not config.else_:
+        raise ReadinessRejected()
+    return (*(case.to for case in config.cases), config.else_)
+
+
+def branch_targets(config: BranchConfig, *, ordinary: bool = False) -> tuple[str, ...]:
+    if not ordinary:
+        return tuple(name for group in branch_groups(config) for name in group)
+
     if (
         len(config.cases) != 1
         or len(config.cases[0].to) != 1
@@ -125,6 +137,7 @@ def graph_readiness(
     body: BodyIteration | None = None,
 ) -> PreparedReadiness:
     nodes = graph.nodes
+    personal_dag = isinstance(graph, Graph) and supported_dag(graph)
     prepared: dict[str, ReadinessNode] = {}
     for name, node in nodes.items():
         inputs: list[ReadinessInput] = []
@@ -167,13 +180,17 @@ def graph_readiness(
             tuple(inputs),
             tuple(
                 target
-                for target in branch_targets(node.config)
+                for target in branch_targets(node.config, ordinary=body is not None)
                 if body is None or target != "$fail_attempt"
             )
             if isinstance(node, BranchNode)
             else (),
             body,
             body is not None and node.attempt_invariant is True,
+            branch_groups(node.config)
+            if personal_dag and isinstance(node, BranchNode)
+            else (),
+            personal_dag,
         )
     owners: set[str] = set()
     for owner in prepared.values():
@@ -245,7 +262,7 @@ def validate_ordinary_body(wrapper: SubgraphNode, definition: Subgraph) -> None:
         if node.kind not in ("branch", "command", "agent"):
             raise ReadinessRejected()
         if isinstance(node, BranchNode):
-            branch_targets(node.config)
+            branch_targets(node.config, ordinary=True)
             if node.inputs is MISSING or len(node.inputs) != 1:
                 raise ReadinessRejected()
             source = next(iter(node.inputs.values()))

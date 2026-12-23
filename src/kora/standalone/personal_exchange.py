@@ -24,6 +24,7 @@ from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.errors import ApiErrorCode
 from kora.models.first_agent import (
     FirstAgentInstallation,
+    NamedInputs,
     PersonalDraft,
     UnavailableDraft,
     prepare_personal_request,
@@ -45,7 +46,6 @@ from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.standalone.agent_artifacts import AgentArtifactError
 from kora.standalone.agent_records import AgentRecords
 from kora.standalone.feedback_report import FeedbackInvalid
-from kora.standalone.report_process import report_revision
 from kora.standalone.report_result import ReportRequest, ReportResult, UnavailableReport
 
 
@@ -61,7 +61,7 @@ class TurnDelivery:
 class PersonalChannel:
     delivery: TurnDelivery | None = None
     report: ReportRequest | UnavailableReport | None = None
-    draft: PersonalDraft | UnavailableDraft | None = None
+    draft: PersonalDraft | NamedInputs | UnavailableDraft | None = None
     claim: WorkerClaim | None = None
     descriptor: ClaimRequestDescriptor | None = None
     harness: Literal["codex", "pi"] = "codex"
@@ -166,7 +166,6 @@ class PersonalClaims(WorkerClaimsRoute):
                 self.channel.claim is not None
                 and self.execution.team is None
                 and self.channel.claim.execution_context.kind == "agent"
-                and len(self.channel.claim.input_bindings) > 1
             ):
                 try:
                     self.channel.draft, _ = await self.records.prepare_draft(
@@ -183,7 +182,7 @@ class PersonalClaims(WorkerClaimsRoute):
         descriptor: ClaimRequestDescriptor,
     ) -> SummarySource:
         fresh, source = await self.records.prepare_draft(claim, descriptor)
-        if fresh != self.channel.draft:
+        if fresh != self.channel.draft or source is None:
             raise RunResultUnavailable()
         request = prepare_personal_request(
             claim,
@@ -253,7 +252,7 @@ class PersonalClaims(WorkerClaimsRoute):
                     return self.refuse()
                 await self.execution.seal(claim, self.principal, descriptor)
                 self.channel.descriptor = descriptor
-                if isinstance(self.channel.draft, PersonalDraft):
+                if isinstance(self.channel.draft, PersonalDraft | NamedInputs):
                     try:
                         await self._verified_draft(context, claim, descriptor)
                     except RunResultUnavailable:
@@ -284,18 +283,32 @@ class PersonalClaims(WorkerClaimsRoute):
                     try:
                         report, receipt = outcome.checked(self.channel.report)
                         artifacts = await self.storage.save_report(
-                            context, claim, report, receipt, report_revision()
+                            context,
+                            claim,
+                            report,
+                            receipt,
+                            self.channel.report.revision,
                         )
+                        if self.channel.report.source.bound is not None:
+                            refreshed = await self.records.prepare_report(claim)
+                            if refreshed != self.channel.report:
+                                raise RunResultUnavailable()
+                            artifacts = (
+                                replace(artifacts[0], draft_source=refreshed.source),
+                                artifacts[1],
+                            )
                         source = report_digest(
                             digest, artifacts[0].digest, artifacts[1].digest
                         )
                     except (
                         AgentArtifactError,
                         FeedbackInvalid,
+                        RunResultUnavailable,
                         JsonShapeError,
                         CommandResultValidationError,
                         StructuredOutputValidationError,
                     ):
+                        artifacts = None
                         error = ErrorClass.ARTIFACT_INVALID
                     except KoraProtocolError:
                         error = ErrorClass.INFRASTRUCTURE
@@ -321,6 +334,7 @@ class PersonalClaims(WorkerClaimsRoute):
                             )
                         source = outcome.source_binding_digest
                     except (AgentArtifactError, RunResultUnavailable):
+                        artifacts = None
                         error = ErrorClass.ARTIFACT_INVALID
                     except KoraProtocolError:
                         error = ErrorClass.INFRASTRUCTURE

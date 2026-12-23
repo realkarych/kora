@@ -78,13 +78,17 @@ Under the run lock, the engine records the consumed summary version, `branch_sel
 
 A branch owns only the direct targets named in its cases or alternative. Selection remains mandatory for those targets even with a permissive trigger rule. An ordinary control dependency on the branch counts toward the dependent node's own rule. A skipped target does not automatically skip a later join.
 
+Personal branches stage each published input once per version before taking writer and capacity locks. Publication rechecks the version, attempt, storage reference, size and digest. If an unfinished sibling published since staging, Kora rolls back the transaction, reads the new artifact outside the locks and retries the same completion. Each retry must account for at least one previously unfinished producer. A changed source or corrupt payload fails verification. If an independent step succeeds after a branch fails, the final run event preserves the failure reason recorded on the branch.
+
 ### Two paths in one run
 
 The [engine scenario](../tests/engine/test_join_readiness.py) uses one pinned version and one run on SQLite and PostgreSQL. Both sibling steps can satisfy their dependencies before either has an attempt. Each reservation counts against the node and runtime limits. Together they occupy one running run. A smaller worker can defer the second grant even when both reservations fit. The [independent runs exercise](verification.md#independent-runs) measures a separate run per target.
 
-[Settlement](../src/kora/engine/dependency_settlement.py) and [admission](../src/kora/engine/attempt_admission.py) wait for all distinct data and control predecessors to finish, including for `one_success` and `one_failed`. The join then applies its own `trigger_rule` and requires every mandatory producer to have succeeded. A failed or skipped producer can supply an absent optional input. A missing publication from a successful producer blocks admission. Bind published versions by input name and recheck them under the run lock before reserving an attempt. Competing admissions can queue the join only once.
+[Settlement](../src/kora/engine/dependency_settlement.py) and [admission](../src/kora/engine/attempt_admission.py) wait for all distinct data and control predecessors to finish, including for `one_success` and `one_failed`. The join then applies its own `trigger_rule` and requires every mandatory producer to have succeeded. In the generic engine, a failed or skipped producer can supply an absent optional input. A missing publication from a successful producer blocks admission. Bind published versions by input name and recheck them under the run lock before reserving an attempt. Competing admissions can queue the join only once.
 
-The scenario uses the engine below the deployment checks, local worker evidence and fixture publications. It exercises both completion orders, reopening the database, cancellation, rollback and grant replay. The general form with arbitrary producers, trigger rules and optional inputs remains unavailable in both installations.
+The scenario uses the engine below the deployment checks, local worker evidence and fixture publications. It exercises both completion orders, reopening the database, cancellation, rollback and grant replay. Personal Codex and Pi graphs allow optional inputs from skippable branch paths at joins with `one_success` or `none_failed_min_one_success`. Only a skipped producer supplies an absent input. A failed producer blocks the join. Team installations reject these graphs with either harness.
+
+Saved single-agent and weekly-report runs keep their original trigger rules. A legacy weekly report binds the summary in its sealed request and records lineage on the report. The named-input format also records the consumed version on the command and lineage on the receipt. Replay verifies each format against its own request digest, prompt, bindings and lineage.
 
 ### Personal comparison
 

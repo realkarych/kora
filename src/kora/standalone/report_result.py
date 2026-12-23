@@ -7,11 +7,13 @@ from kora.ir.command_result import CommandResult
 from kora.ir.feedback import feedback_config
 from kora.ir.json import JsonObject, parse_json_object
 from kora.ir.parameter_issue import ParameterIssue, ParameterRule
+from kora.ir.personal_dag import builtin_operation
 from kora.ir.structured_output import (
     parse_structured_output,
     parse_structured_output_json,
     same_descriptor,
 )
+from kora.ir.transforms import InvalidTransform, transform
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.first_agent import FirstAgentInstallation, check_personal_grant
 from kora.models.worker_claims import WorkerClaim
@@ -55,9 +57,9 @@ class UnavailableReport:
 
     def sealed(self, claim: WorkerClaim, installation: FirstAgentInstallation) -> bytes:
         check_personal_grant(claim, installation, "command")
-        if claim.attempt_id != self.attempt_id or not same_descriptor(
-            dict(claim.resolved_config), feedback_config()
-        ):
+        if not same_descriptor(dict(claim.resolved_config), feedback_config()):
+            builtin_operation(dict(claim.resolved_config))
+        if claim.attempt_id != self.attempt_id:
             raise FirstAgentMismatch()
         return canonical_bytes(
             {
@@ -76,6 +78,16 @@ class ReportRequest:
     source: SummarySource
     summaries: dict[str, JsonObject]
 
+    @property
+    def builtin(self) -> bool:
+        return (
+            self.source.config is not None and self.source.config != feedback_config()
+        )
+
+    @property
+    def revision(self) -> str:
+        return report_revision(builtin=self.builtin)
+
     def sealed(self, claim: WorkerClaim, installation: FirstAgentInstallation) -> bytes:
         check_personal_grant(claim, installation, "command")
         source = self.source
@@ -85,7 +97,9 @@ class ReportRequest:
             or source.graph_version_id != claim.execution_context.graph_version_id
             or source.bindings() != claim.input_bindings
             or canonical_bytes(source.params) != canonical_bytes(claim.params)
-            or not same_descriptor(dict(claim.resolved_config), feedback_config())
+            or not same_descriptor(
+                dict(claim.resolved_config), source.config or feedback_config()
+            )
             or claim.execution_policy.get("values")
             != {"namespace": {}, "node": {"tool_policy": {}}}
             or claim.execution_policy.get("semantics")
@@ -100,15 +114,30 @@ class ReportRequest:
             )
         ):
             raise FirstAgentMismatch()
-        return source.report_request(claim.attempt_id, report_revision())
+        return source.report_request(claim.attempt_id, self.revision)
 
     def document(self) -> JsonObject:
-        return {"data": self.source.params, **self.summaries}
+        inputs = self.source.resolve(self.summaries)
+        if self.builtin and self.source.config is not None:
+            op, ports, spec = builtin_operation(self.source.config)
+            return {"op": op, "ports": list(ports), "spec": spec, "inputs": inputs}
+        return inputs
 
     def stdin(self) -> bytes:
         return canonical_bytes(self.document())
 
     def verify(self, value: JsonObject) -> None:
+        if self.builtin and self.source.config is not None:
+            op, ports, spec = builtin_operation(self.source.config)
+            try:
+                expected = transform(
+                    op, spec, ports, self.source.resolve(self.summaries)
+                )
+            except InvalidTransform:
+                raise FeedbackInvalid() from None
+            if not same_descriptor(value, expected):
+                raise FeedbackInvalid()
+            return
         expected = parse_json_object(
             checked_report(dict(self.document())), max_bytes=1024 * 1024
         )
@@ -158,4 +187,4 @@ class ReportResult:
             parse_structured_output_json(self.payload).value, max_bytes=1024 * 1024
         )
         request.verify(value)
-        return value, command_receipt(report_revision(), self.duration_ms)
+        return value, command_receipt(request.revision, self.duration_ms)

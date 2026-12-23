@@ -23,6 +23,7 @@ from kora.ir.expression_fields import CheckedCelSite, FieldPath
 from kora.ir.json import JsonObject
 from kora.ir.topology import (
     AgentNode,
+    BranchNode,
     CommandNode,
     GraphBody,
     HumanInputNode,
@@ -144,7 +145,7 @@ def source_trie(
         binding is None
         or binding.from_ is MISSING
         or binding.output is MISSING
-        or binding.path is not MISSING
+        or (binding.path is not MISSING and not isinstance(node, BranchNode))
         or binding.from_.startswith("$")
     ):
         raise ProjectionRejected(ProjectionFailure.ROUTE)
@@ -176,7 +177,11 @@ def compose_inputs(
         if not steps or not isinstance(steps[0], Field | Key):
             raise ProjectionRejected(ProjectionFailure.ROUTE)
         target = source_trie(body, node, prefix, steps[0].name, outputs, admission)
-        target.insert(steps[1:], whole, admission)
+        binding = None if node.inputs is MISSING else node.inputs.get(steps[0].name)
+        suffix = steps[1:]
+        if binding is not None and binding.path is not MISSING:
+            suffix = admission.parsed_path("." + binding.path) + suffix
+        target.insert(suffix, whole, admission)
 
 
 def admit_direct_output(document: GraphDocument, path: OutputPath) -> None:

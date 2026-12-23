@@ -28,6 +28,7 @@ from kora.engine.run_promotion_read import (
     PromotionReadLimits,
     read_pending_promotion_scope,
 )
+from kora.ir.personal_dag import MAX_NODES
 
 MAX_PROMOTION_NODES = 4
 
@@ -39,6 +40,7 @@ class PendingPromotion:
     limits: PromotionReadLimits
     clock: Clock
     identifiers: IdentifierGenerator
+    personal_codex: bool = False
 
     async def process(
         self, run_id: str, *, deadline: float, stopped: Callable[[], bool]
@@ -69,7 +71,9 @@ class PendingPromotion:
             materialization = prepare_run_materialization(
                 checked,
                 max_ir_bytes=self.graph.graph.resources.logical.ir_bytes,
-                max_top_level_nodes=MAX_PROMOTION_NODES,
+                max_top_level_nodes=MAX_NODES
+                if self.personal_codex
+                else MAX_PROMOTION_NODES,
             )
             del acquired, graph, checked
             if stopped():

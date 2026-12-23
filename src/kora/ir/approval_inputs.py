@@ -15,6 +15,7 @@ from kora.ir.contracts import BuiltinTypeContract, TypeContract
 from kora.ir.declarations import InputRef, OutputDecl
 from kora.ir.json import JsonObject
 from kora.ir.output_schemas import StructuredAncestry, is_native_output_role
+from kora.ir.personal_dag import projected_schema
 from kora.ir.schema_equality import compare_json
 from kora.ir.topology import (
     AgentNode,
@@ -27,6 +28,7 @@ from kora.ir.topology import (
     TimerNode,
     WaitEventNode,
 )
+from kora.ir.transforms import InvalidTransform
 
 
 class InputFailure(Enum):
@@ -147,12 +149,12 @@ class DirectInputContexts:
         return None
 
     def source(
-        self, body: GraphBody, binding: InputRef
+        self, body: GraphBody, binding: InputRef, *, branch: bool = False
     ) -> InputView | PublishedInput | None:
         if (
             binding.from_ is MISSING
             or binding.output is MISSING
-            or binding.path is not MISSING
+            or (binding.path is not MISSING and not branch)
             or binding.from_.startswith("$")
         ):
             return None
@@ -194,7 +196,17 @@ class DirectInputContexts:
         inputs = {} if node.inputs is MISSING else node.inputs
         sources: dict[str, InputView | PublishedInput] = {}
         for name, binding in inputs.items():
-            source = self.source(body, binding)
+            source = self.source(body, binding, branch=isinstance(node, BranchNode))
+            if binding.path is not MISSING:
+                if (
+                    not isinstance(source, InputView)
+                    or binding.type != "StructuredOutput"
+                ):
+                    return InputFailure.CONTEXT
+                try:
+                    source = InputView(projected_schema(source.schema, binding.path))
+                except InvalidTransform:
+                    return InputFailure.SCHEMA
             if source is None:
                 return InputFailure.CONTEXT
             sources[name] = source

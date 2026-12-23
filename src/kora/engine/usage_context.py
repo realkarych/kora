@@ -48,7 +48,7 @@ def prepare_usage_context(
             personal_pi
             and family == "pi"
             and isinstance(selected, AgentNode)
-            and literal_agent_config(selected)
+            and literal_agent_config(selected, named=True)
         ):
             allowed = frozenset({("price_table", "subscription")})
         elif family in {"fake", "pi"}:

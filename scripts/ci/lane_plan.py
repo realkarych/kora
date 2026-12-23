@@ -12,8 +12,9 @@ from xml.parsers.expat import ParserCreate
 TARGET_MILLISECONDS = 210_000
 CHILDREN = 3
 MAXIMUM_LANES = 23
-UBUNTU_MAXIMUM_LANES = 24
 UBUNTU_PYTHON_FLOOR = "ubuntu-24.04-3.11.18"
+UBUNTU_LANE_LIMITS = {UBUNTU_PYTHON_FLOOR: 26, "ubuntu-24.04-3.15.3": 27}
+UBUNTU_MAXIMUM_LANES = max(UBUNTU_LANE_LIMITS.values())
 SPLIT_STORAGE_ENVIRONMENTS = (UBUNTU_PYTHON_FLOOR, "macos-15-3.11.18")
 EXTRA_RUNTIME_LANE = "local-runtime-2"
 UNRECORDED_PERCENTILE = 90
@@ -84,9 +85,7 @@ class Item:
 
 
 def general_lane_limit(key: str) -> int:
-    if key in (UBUNTU_PYTHON_FLOOR, "ubuntu-24.04-3.15.3"):
-        return UBUNTU_MAXIMUM_LANES
-    return MAXIMUM_LANES
+    return UBUNTU_LANE_LIMITS.get(key, MAXIMUM_LANES)
 
 
 def general_lanes(count: int) -> tuple[str, ...]:

@@ -10,6 +10,7 @@ from kora.engine.readiness import ReadinessInput
 from kora.engine.start_records import MAX_PARAMS_BYTES
 from kora.ir.cost import PriceRevision
 from kora.ir.diagnostic_collection import MAX_DIAGNOSTIC_BYTES
+from kora.ir.personal_dag import MAX_PORTS
 from kora.protocols.worker_claim_wire import (
     MAX_IMMUTABLE_BYTES,
     MAX_NODE_POLICY_BYTES,
@@ -74,8 +75,10 @@ def installed_preparation_reservation(
     execution_contract_read_reservation(limits.graph)
     canonical = limits.graph.identity.max_encoded_bytes
     ir = min(canonical, limits.graph.resources.logical.ir_bytes)
-    count = 3 if personal_codex else int(team_codex)
-    return _reservation(ir, canonical, limits, count, 64 * count, True)
+    count = MAX_PORTS if personal_codex else int(team_codex)
+    return _reservation(
+        ir, canonical, limits, count, (4160 if personal_codex else 64) * count, True
+    )
 
 
 def _reservation(

@@ -12,7 +12,7 @@ from kora.engine.deadline_records import duration_us
 from kora.engine.graph_execution_contract import CheckedExecutionContract
 from kora.engine.graph_retry_policies import INTERPRETATION
 from kora.engine.locks import COMPONENT
-from kora.engine.readiness import branch_targets
+from kora.engine.readiness import branch_groups, branch_targets
 from kora.engine.run_input_reads import ReadRunInput
 from kora.engine.run_input_values import encode_run_input_value
 from kora.engine.start_records import MAX_PARAMS_BYTES
@@ -254,10 +254,15 @@ def select_claim_node(
             raise ClaimWireRejected()
         if owner.get("kind") == "branch":
             owner_config = BranchConfig.model_validate(owner.get("config"))
-            if node_name not in branch_targets(owner_config):
+            if node_name not in branch_targets(owner_config, ordinary=body is not None):
                 continue
             inputs = owner.get("inputs")
-            if gate is not None or not isinstance(inputs, dict) or len(inputs) != 1:
+            if (
+                gate is not None
+                or not isinstance(inputs, dict)
+                or not inputs
+                or (body and len(inputs) != 1)
+            ):
                 raise ClaimWireRejected()
             key = next(iter(inputs))
             branch_input = None
@@ -271,7 +276,33 @@ def select_claim_node(
                     cast(str, entry["output"]),
                     producer.get("attempt_invariant") is True,
                 )
-            gate = BranchGate(dependency, node_name, key, branch_input)
+            sources: list[tuple[str, str, str, str]] = []
+            simple = (
+                len(inputs) == len(declared_inputs) == 1
+                and len(branch_groups(owner_config)) == 2
+                and all(len(group) == 1 for group in branch_groups(owner_config))
+                and next(iter(declared_inputs.values())) == inputs[key]
+            )
+            if body is None and not simple:
+                for port, value in inputs.items():
+                    source = cast(str, cast(JsonObject, value)["from"])
+                    producer = cast(JsonObject, nodes[source])
+                    sources.append(
+                        (
+                            port,
+                            source,
+                            cast(str, producer["kind"]),
+                            cast(str, cast(JsonObject, value)["output"]),
+                        )
+                    )
+            gate = BranchGate(
+                dependency,
+                node_name,
+                key,
+                branch_input,
+                tuple(sources),
+                branch_groups(owner_config) if sources else (),
+            )
     return SelectedClaimNode(
         context,
         config,

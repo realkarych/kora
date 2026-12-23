@@ -10,6 +10,7 @@ from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollec
 from kora.ir.diagnostics import Diagnostic
 from kora.ir.document import GraphDocument
 from kora.ir.feedback import (
+    FEEDBACK_COMMAND,
     ReportBranchIssue,
     check_report_branch,
     report_join,
@@ -19,7 +20,8 @@ from kora.ir.feedback import (
 from kora.ir.graph_links import COMPONENT, outputs, safe_source
 from kora.ir.inbox import inbox_graph
 from kora.ir.link_cycles import cyclic_vertices
-from kora.ir.topology import Graph, Node
+from kora.ir.personal_dag import dag_issue, general_graph
+from kora.ir.topology import CommandNode, Graph, Node
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 
 Path = tuple[str | int, ...]
@@ -63,6 +65,7 @@ class FirstSliceConfigurationResult:
 
 class ConfigurationChecks:
     def __init__(self) -> None:
+        self.general = False
         self.branch: str | None = None
         self.candidate_selection: bool = False
         self.collector = DiagnosticCollector()
@@ -125,7 +128,9 @@ class ConfigurationChecks:
 
     def node(self, node: Node, name: str, path: Path) -> None:
         if node.kind not in KINDS and not (
-            node.kind == "branch" and name == self.branch and len(path) == 3
+            node.kind == "branch"
+            and (self.general or name == self.branch)
+            and len(path) == 3
         ):
             self.refuse(
                 "This node kind is unavailable in the first slice.",
@@ -170,6 +175,24 @@ class ConfigurationChecks:
 
     def topology(self, graph: Graph) -> None:
         route = check_report_branch(graph)
+        if general_graph(graph):
+            self.general = True
+            issue = dag_issue(graph)
+            if issue is None:
+                self.ordering_checked = len(graph.nodes)
+                return
+            if not isinstance(route, ReportBranchIssue) or any(
+                isinstance(node, CommandNode) and node.config.cmd != FEEDBACK_COMMAND
+                for node in graph.nodes.values()
+            ):
+                self.refuse(
+                    issue.message,
+                    ("graph", "nodes", issue.name),
+                    graph.nodes[issue.name].source,
+                    issue.name,
+                )
+                self.ordering_checked = len(graph.nodes)
+                return
         if route is not None:
             self.branch = route.owner
             if isinstance(route, ReportBranchIssue):

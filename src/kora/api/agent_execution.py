@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Protocol
 
 from pydantic import ValidationError
@@ -26,7 +27,7 @@ from kora.db.first_claim_basis import (
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.transactions import writer_transaction
 from kora.engine.agent_completion import cancelled_completion_matches, finish_agent
-from kora.engine.agent_records import AgentArtifact
+from kora.engine.agent_records import AgentArtifact, BranchSourcesPublished
 from kora.engine.branch_selection import BranchInputs
 from kora.engine.claim_context import ClaimTarget
 from kora.engine.claim_sources import (
@@ -47,6 +48,7 @@ from kora.engine.heartbeat_context import (
 )
 from kora.engine.heartbeat_preparation import heartbeat_parent
 from kora.engine.locks import LockError, TransitionLocks
+from kora.engine.report_inputs import BranchValue
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import ClaimPollLimits
 from kora.ir import ErrorClass
@@ -66,6 +68,10 @@ class AgentExecutionRefused(ValueError):
 
 
 class AgentPublisher(Protocol):
+    async def stage_branch_value(
+        self, namespace: str, producer: str, artifact: AgentArtifact
+    ) -> BranchValue: ...
+
     async def publish(
         self,
         connection: AsyncConnection,
@@ -373,6 +379,73 @@ class AgentExecution:
         *,
         reason: ExecutionFailureReason | None = None,
     ) -> None:
+        source = artifacts[0].draft_source if artifacts is not None else None
+        pending: frozenset[str] = (
+            source.branch_pending if source is not None else frozenset()
+        )
+        for _ in range(len(pending) + 1):
+            try:
+                await self._complete_once(
+                    claim,
+                    principal,
+                    descriptor,
+                    artifacts,
+                    source_binding_digest,
+                    error,
+                    reason=reason,
+                )
+                return
+            except BranchSourcesPublished as changed:
+                if (
+                    self.team is not None
+                    or source is None
+                    or artifacts is None
+                    or not changed.sources
+                    or not changed.sources.keys() <= pending
+                ):
+                    raise_safe(AgentExecutionRefused())
+                additions: list[BranchValue] = []
+                try:
+                    for name, item in changed.sources.items():
+                        additions.append(
+                            await self.records.stage_branch_value(
+                                claim.namespace_id, name, item
+                            )
+                        )
+                except RunResultUnavailable:
+                    raise_safe(AgentExecutionRefused())
+                pending = pending.difference(changed.sources)
+                source = replace(
+                    source,
+                    branch_pending=pending,
+                    branch_values=(*source.branch_values, *additions),
+                )
+                artifacts = (replace(artifacts[0], draft_source=source), artifacts[1])
+        raise AgentExecutionRefused()
+
+    async def _complete_once(
+        self,
+        claim: WorkerClaim,
+        principal: Principal,
+        descriptor: ClaimRequestDescriptor,
+        artifacts: tuple[AgentArtifact, AgentArtifact] | None,
+        source_binding_digest: str | None,
+        error: ErrorClass | None,
+        *,
+        reason: ExecutionFailureReason | None = None,
+    ) -> None:
+        inputs = None
+        if (
+            artifacts is not None
+            and artifacts[0].type_name == "StructuredOutput"
+            and artifacts[0].payload is not None
+        ):
+            source = artifacts[0].draft_source
+            inputs = BranchInputs(
+                artifacts[0].payload,
+                dict(claim.params),
+                source.branch_values if source is not None else (),
+            )
         async with self._transaction(claim, principal, sealed=True) as (
             authority,
             current,
@@ -417,11 +490,10 @@ class AgentExecution:
                     ),
                     self.limits.snapshot.graph,
                 ),
-                inputs=BranchInputs(artifacts[0].payload, dict(claim.params))
-                if artifacts is not None
-                and artifacts[0].output_name == "summary"
-                and artifacts[0].payload is not None
+                structured_name=artifacts[0].output_name
+                if artifacts and self.team is None
                 else None,
+                inputs=inputs if artifacts is not None else None,
             )
             if self.team is not None and error is None:
                 writer_transaction(authority.connection).before_commit(self._confirm)

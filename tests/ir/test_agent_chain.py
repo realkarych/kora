@@ -65,8 +65,8 @@ def test_static_summary_reference_is_an_order_independent_typed_edge(
 @pytest.mark.parametrize(
     "binding",
     [
-        '"data": "$params"',
-        '"draft": first.summary',
+        '"data": "$params", "data": "$params"',
+        '"draft": first.decision',
         '"data": "$params.log", "draft": first.summary',
         '"data": "$params", "draft": first.session',
         '"data": "$params", "draft": first.summary.cause',
@@ -107,11 +107,11 @@ def test_static_compiler_does_not_execute_an_input_expression(tmp_path: Path) ->
 @pytest.mark.parametrize(
     ("path", "changes"),
     [
-        (("inputs", "data"), {"path": "log"}),
+        (("inputs", "data"), {"path": "log.missing"}),
         (("inputs", "draft"), {"from": "unknown"}),
         (("inputs", "draft"), {"from": "check_evidence"}),
         (("inputs", "draft"), {"optional": True}),
-        (("inputs", "draft"), {"path": "cause"}),
+        (("inputs", "draft"), {"path": "unknown"}),
         (("inputs", "draft"), {"output": "session", "type": "AgentSession"}),
         (("inputs", "draft"), {"type": "AgentSession"}),
         (("config",), {"harness": "claude"}),

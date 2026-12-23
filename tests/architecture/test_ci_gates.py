@@ -46,6 +46,7 @@ LANE_OUTCOMES = {
     "general-20": TESTS_ONLY,
     f"general-{MAXIMUM_LANES}": TESTS_ONLY,
     "storage": TESTS_ONLY,
+    "storage-source": TESTS_ONLY,
     "storage-installed-2": TESTS_ONLY,
     "local-runtime": WITHOUT_STATIC_CHECKS,
     "local-runtime-2": WITHOUT_STATIC_CHECKS,
@@ -56,7 +57,7 @@ PLATFORM_LANES = tuple(
     (platform, lane)
     for platform in (LINUX, MACOS)
     for lane in LANE_OUTCOMES
-    if (lane not in MACOS_ONLY_LAUNCH_LANES and lane != "storage-installed-2")
+    if lane not in (*MACOS_ONLY_LAUNCH_LANES, "storage-installed-2", "storage-source")
     or platform == MACOS
 )
 UNPLANNED_LANES = (
@@ -231,14 +232,10 @@ def expected_lane_outcomes(platform: str, lane: str) -> dict[str, str]:
     return {
         **dict.fromkeys(COMPLETION_FIELDS, "success"),
         **LANE_OUTCOMES[lane],
-        **(
-            dict.fromkeys(WITHOUT_TESTS, "success")
-            if (platform, lane) == (MACOS, "static-checks")
-            else {}
-        ),
         "FRONTEND_OUTCOME": (
             "skipped"
-            if platform == MACOS and lane in ("local-runtime", "local-runtime-2")
+            if platform == MACOS
+            and lane in ("local-runtime", "local-runtime-2", "storage-source")
             else "success"
         ),
         **(
@@ -306,24 +303,34 @@ def test_lane_completion_rejects_every_incomplete_outcome(
         "KORA_SCAFFOLD_OS": platform,
         "KORA_SCAFFOLD_PYTHON": (
             "3.11.18"
-            if lane in (*MACOS_ONLY_LAUNCH_LANES, "local-runtime", "local-runtime-2")
+            if lane
+            in (
+                *MACOS_ONLY_LAUNCH_LANES,
+                "local-runtime",
+                "local-runtime-2",
+                "storage-source",
+                "storage-installed-2",
+            )
             else None
         ),
         "KORA_SCAFFOLD_LANE": lane,
     }
-
     versions = (
         ("3.11.18", "3.15.3")
         if platform == LINUX and lane in ("local-runtime", "local-runtime-2")
         else (values["KORA_SCAFFOLD_PYTHON"],)
     )
-    for python in versions:
-        result = run_gate(
+
+    results = [
+        run_gate(
             ["scaffold-lane"],
             {**values, "KORA_SCAFFOLD_PYTHON": python},
             tmp_path / "output",
         )
-        assert result.returncode != 0
+        for python in versions
+    ]
+
+    assert all(result.returncode != 0 for result in results)
 
 
 @pytest.mark.parametrize(
@@ -369,35 +376,50 @@ def test_penultimate_general_lane_requires_uploaded_evidence(
     assert (result.returncode == 0) is (upload == "success")
 
 
+@pytest.mark.parametrize("upload", ["success", "skipped"])
+@pytest.mark.parametrize("number", range(24, 29))
 @pytest.mark.parametrize(
-    ("system", "python", "lane", "upload", "admitted"),
+    ("system", "python", "limit"),
     [
-        (LINUX, "3.11.18", "general-24", "success", True),
-        (LINUX, "3.11.18", "general-24", "skipped", False),
-        (LINUX, "3.15.3", "general-24", "success", True),
-        (LINUX, "3.15.3", "general-24", "skipped", False),
-        (LINUX, "3.14.0", "general-24", "success", False),
-        (LINUX, "3.15.3", "general-25", "success", False),
-        (MACOS, "3.11.18", "general-24", "success", False),
-        (LINUX, "3.11.18", "general-25", "success", False),
+        (LINUX, "3.11.18", 26),
+        (LINUX, "3.15.3", 27),
+        (LINUX, "3.14.0", 23),
+        (MACOS, "3.11.18", 23),
     ],
 )
 def test_extra_general_lane_requires_an_approved_ubuntu_python_and_evidence(
-    tmp_path: Path, system: str, python: str, lane: str, upload: str, admitted: bool
+    tmp_path: Path, system: str, python: str, limit: int, number: int, upload: str
 ) -> None:
-    result = run_gate(
-        ["scaffold-lane"],
-        {
-            **expected_lane_outcomes(system, "general-1"),
-            "KORA_SCAFFOLD_OS": system,
-            "KORA_SCAFFOLD_PYTHON": python,
-            "KORA_SCAFFOLD_LANE": lane,
-            "UPLOAD_OUTCOME": upload,
-        },
-        tmp_path / "output",
-    )
+    values: dict[str, str | None] = {
+        **expected_lane_outcomes(system, "general-1"),
+        "KORA_SCAFFOLD_OS": system,
+        "KORA_SCAFFOLD_PYTHON": python,
+        "KORA_SCAFFOLD_LANE": f"general-{number}",
+        "UPLOAD_OUTCOME": upload,
+    }
 
-    assert (result.returncode == 0) is admitted
+    result = run_gate(["scaffold-lane"], values, tmp_path / "output")
+
+    assert (result.returncode == 0) is (number <= limit and upload == "success")
+
+
+@pytest.mark.parametrize(
+    ("system", "python"),
+    [(LINUX, "3.11.18"), (LINUX, "3.15.3"), (MACOS, "3.15.3"), (MACOS, "")],
+)
+def test_only_macos_python_floor_has_a_separate_storage_source_job(
+    tmp_path: Path, system: str, python: str
+) -> None:
+    values: dict[str, str | None] = {
+        **expected_lane_outcomes(system, "storage-source"),
+        "KORA_SCAFFOLD_OS": system,
+        "KORA_SCAFFOLD_PYTHON": python,
+        "KORA_SCAFFOLD_LANE": "storage-source",
+    }
+
+    result = run_gate(["scaffold-lane"], values, tmp_path / "output")
+
+    assert result.returncode != 0
 
 
 @pytest.mark.parametrize(
@@ -422,35 +444,31 @@ def test_macos_launcher_guard_refuses_every_other_environment(
     assert result.returncode != 0
 
 
+@pytest.mark.parametrize("tests", ["success", "skipped", "failure", "cancelled"])
+@pytest.mark.parametrize("upload", ["success", "skipped", "failure", "cancelled"])
 @pytest.mark.parametrize(
-    ("tests", "upload", "admitted"),
+    ("system", "python", "expected"),
     [
-        ("success", "success", True),
-        ("skipped", "success", False),
-        ("failure", "success", False),
-        ("cancelled", "success", False),
-        ("success", "skipped", False),
-        ("success", "failure", False),
-        ("success", "cancelled", False),
+        (LINUX, "3.11.18", "success"),
+        (LINUX, "3.15.3", "skipped"),
+        (MACOS, "3.11.18", "skipped"),
     ],
 )
-def test_linux_floor_static_guard_requires_storage_tests_and_upload(
-    tmp_path: Path, tests: str, upload: str, admitted: bool
+def test_static_checks_require_storage_tests_and_upload_only_on_linux_python_floor(
+    tmp_path: Path, system: str, python: str, expected: str, tests: str, upload: str
 ) -> None:
-    result = run_gate(
-        ["scaffold-lane"],
-        {
-            **expected_lane_outcomes(LINUX, "static-checks"),
-            "KORA_SCAFFOLD_OS": LINUX,
-            "KORA_SCAFFOLD_PYTHON": "3.11.18",
-            "KORA_SCAFFOLD_LANE": "static-checks",
-            "TESTS_OUTCOME": tests,
-            "UPLOAD_OUTCOME": upload,
-        },
-        tmp_path / "output",
-    )
+    values: dict[str, str | None] = {
+        **expected_lane_outcomes(system, "static-checks"),
+        "KORA_SCAFFOLD_OS": system,
+        "KORA_SCAFFOLD_PYTHON": python,
+        "KORA_SCAFFOLD_LANE": "static-checks",
+        "TESTS_OUTCOME": tests,
+        "UPLOAD_OUTCOME": upload,
+    }
 
-    assert (result.returncode == 0) is admitted
+    result = run_gate(["scaffold-lane"], values, tmp_path / "output")
+
+    assert (result.returncode == 0) is (tests == upload == expected)
 
 
 @pytest.mark.parametrize(

@@ -9,7 +9,13 @@ from kora.dsl.source import (
     local_source_label,
     read_source,
 )
-from kora.dsl.syntax import CandidateGraph, GraphSyntax, ParameterGraph, graph_syntax
+from kora.dsl.syntax import (
+    CandidateGraph,
+    DagSyntax,
+    GraphSyntax,
+    ParameterGraph,
+    graph_syntax,
+)
 from kora.ir.agent_chain import agent_inputs
 from kora.ir.deployment_checks import check_authored_document, merge_diagnostics
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
@@ -239,7 +245,7 @@ def candidate_nodes(syntax: CandidateGraph) -> JsonObject:
 
 
 def lower(
-    syntax: GraphSyntax | ParameterGraph | CandidateGraph, source: bytes
+    syntax: GraphSyntax | ParameterGraph | CandidateGraph | DagSyntax, source: bytes
 ) -> GraphDocument:
     runtime: JsonObject = {"runtime": "local", "vcs": "git"}
     if isinstance(syntax, CandidateGraph):
@@ -247,6 +253,14 @@ def lower(
         params: JsonObject = syntax.params
         nodes: JsonObject = candidate_nodes(syntax)
         runtime["approval_channels"] = {"vcs": {"provider": "github", "draft": True}}
+    elif isinstance(syntax, DagSyntax):
+        params = syntax.params
+        nodes = dict(syntax.nodes)
+        types = (
+            BUILTIN_TYPES
+            if any(node["kind"] == "command" for node in syntax.nodes.values())
+            else ("AgentSession", "StructuredOutput")
+        )
     elif isinstance(syntax, ParameterGraph):
         types = ("AgentSession", "StructuredOutput")
         params = syntax.params

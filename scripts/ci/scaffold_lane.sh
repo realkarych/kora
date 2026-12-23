@@ -11,12 +11,13 @@ admit_lane() {
   esac
   case "$KORA_SCAFFOLD_LANE" in
     general-[1-9]|general-1[0-9]|general-2[0-3]|storage|local-runtime|local-runtime-launch-[12]) ;;
-    general-24)
+    general-2[4-6])
       case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" in
         ubuntu-24.04:3.11.18|ubuntu-24.04:3.15.3) ;;
         *) exit 1 ;;
       esac
       ;;
+    general-27) test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = ubuntu-24.04:3.15.3 ;;
     local-runtime-2)
       case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" in
         ubuntu-24.04:3.11.18|ubuntu-24.04:3.15.3|macos-15:3.11.18) ;;

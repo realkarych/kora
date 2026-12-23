@@ -148,8 +148,27 @@ def test_invalid_single_agent_is_refused(tmp_path: Path, old: str, new: str) -> 
     assert result.diagnostics.errors
 
 
-@pytest.mark.parametrize("key", ['"decision"', "decision"])
-def test_agent_output_requires_summary_key(tmp_path: Path, key: str) -> None:
+def test_agent_ports_can_be_named(tmp_path: Path) -> None:
+    path = tmp_path / "graph.py"
+    source = EXAMPLE.read_text().replace('"summary":', '"decision":')
+    path.write_text(source.replace('"data":', '"tickets":'))
+
+    result = compile_graph(path)
+
+    assert isinstance(result, CompiledGraph)
+    node = child(result.document, "graph", "nodes", "triage")
+    assert child(node, "inputs", "tickets") == {
+        "type": "StructuredOutput",
+        "from": "$params",
+    }
+    assert child(node, "outputs") == {
+        "session": {"type": "AgentSession"},
+        "decision": {"type": "StructuredOutput"},
+    }
+
+
+@pytest.mark.parametrize("key", ['"session"', "decision"])
+def test_agent_output_requires_distinct_literal_key(tmp_path: Path, key: str) -> None:
     path = tmp_path / "graph.py"
     path.write_text(EXAMPLE.read_text().replace('"summary":', f"{key}:"))
 
@@ -159,8 +178,8 @@ def test_agent_output_requires_summary_key(tmp_path: Path, key: str) -> None:
     [error] = result.diagnostics.errors
     assert error.code == "DSL016"
     assert (
-        error.message == 'The agent output key must be named "summary". '
-        'Use output={"summary": StructuredOutput}.'
+        error.message
+        == "Declare one literal StructuredOutput port distinct from session."
     )
 
 
@@ -189,7 +208,7 @@ def test_schema_call_is_never_executed(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("original", "replacement", "code", "expected"),
     [
-        ('"data"', '"tickets"', "DSL003", 'inputs={"data": "$params"}'),
+        ('"$params"', '"tickets"', "DSL003", "Bind $params"),
         ("output_schema=", "private_keyword=", "DSL011", "output_schema"),
         ("_classify = ", "", "DSL016", "Assign the node.agent(...)"),
         ("node.agent", "node.agnet", "DSL016", "Unsupported node.* operation"),
