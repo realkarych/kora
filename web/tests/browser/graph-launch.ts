@@ -968,6 +968,20 @@ export async function graphLaunchChecks(output: string) {
 
     assert.equal(await page.locator('textarea').count(), 0)
     assert.equal(await page.locator('details[data-disclosure="schema"][open]').count(), 0)
+
+    const schema = page.getByText('Published input schema', { exact: true })
+    await schema.press('Enter')
+    await schema.evaluate(element => { element.scrollIntoView({ block: 'center' }) })
+    const viewerRefresh = page.waitForResponse(origin + details)
+
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await viewerRefresh
+    await page.getByRole('region', { name: 'Published input schema' }).waitFor()
+
+    await checkKeyboardFocus(schema)
+    assert.equal(await send.count(), 0)
+    assert.equal(await page.locator('textarea').count(), 0)
+
     for (const grant of ['cli-session', 'denied', 'unavailable', 'unrecognized']) {
       read = route => respond(route, grant)
 

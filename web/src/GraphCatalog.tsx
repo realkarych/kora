@@ -58,7 +58,7 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
   const panel = useRef<HTMLElement>(null)
   const refreshAfterStart = useRef(false)
   const focusRejection = useRef(false)
-  const recheck = useRef<(() => void) | null>(null)
+  const recheck = useRef<{ restore: () => void; viewerVersion?: string } | null>(null)
   const [position, setPosition] = useState<string | null>(null)
   const [selected, setSelected] = useState<LaunchableGraph | string | null>(initialGraph ?? null)
   const [view, setView] = useState<GraphView | { kind: 'refused'; failure: Failure } | null>(null)
@@ -141,7 +141,10 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
         refreshAfterStart.current = true
         return
       }
-      if (panel.current) recheck.current ??= rememberRecheck(panel.current)
+      if (panel.current) recheck.current ??= {
+        restore: rememberRecheck(panel.current),
+        viewerVersion: view?.kind === 'release' && view.access === 'denied' ? view.details.graph_version_id : undefined,
+      }
       flushSync(refresh)
     }
     window.addEventListener('focus', focus)
@@ -150,13 +153,14 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
       window.removeEventListener('focus', focus)
       document.removeEventListener('visibilitychange', focus)
     }
-  }, [current, pending, refresh])
+  }, [current, pending, refresh, view])
 
   useLayoutEffect(() => {
     if (!view) return
     const moved = recheck.current && document.activeElement !== document.body
     if (recheck.current) {
-      if (view.kind === 'page' || (view.kind === 'release' && view.access !== 'denied')) recheck.current()
+      if (view.kind === 'page' || (view.kind === 'release'
+        && (view.access !== 'denied' || recheck.current.viewerVersion === view.details.graph_version_id))) recheck.current.restore()
       else if (!moved) title.current?.focus()
       recheck.current = null
     }
@@ -245,7 +249,7 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
       setOutcome(result)
     }
     if (revalidate) {
-      if (panel.current) recheck.current = rememberRecheck(panel.current)
+      if (panel.current) recheck.current = { restore: rememberRecheck(panel.current) }
       refresh()
     }
   }
