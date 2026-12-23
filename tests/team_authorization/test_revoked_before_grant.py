@@ -2,12 +2,14 @@ import asyncio
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
 from sqlalchemy import delete, insert, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.api.graph_deployment import PreparedDeployment, prepare_graph_deployment
 from kora.cel_eval.thread import Evaluator
 from kora.db.connection import Database
 from kora.db.identifiers import IdentifierGenerator
@@ -21,27 +23,39 @@ from kora.db.tables import (
     node_instance,
     run_account,
 )
+from kora.dsl import CompiledGraph, compile_graph
 from kora.engine.attempt_claims import ClaimOutcome, claim_attempt
 from kora.engine.claim_selection import prepare_selected_claim
 from kora.engine.claim_snapshot import prepare_claim_snapshot
 from kora.engine.graph_accounts import GraphAccounts
+from kora.engine.graph_command_manifests import GraphDeploymentSelectors
 from kora.engine.run_settlement import RunSettlementFailed
 from kora.engine.staging_maintenance import StagingMaintenance, admit_staging_inventory
 from kora.engine.worker_registration import recover_registration
 from kora.ir.checked_review import KINDS
+from kora.ir.inbox import InboxStep
 from tests.api.claim_support import LIMITS, admit_expiry_run
-from tests.api.deployment_cases import evaluator
+from tests.api.deployment_cases import (
+    DEFAULT_POLICY,
+    NAMESPACE,
+    evaluator,
+)
+from tests.api.deployment_cases import SELECTION as DEPLOYMENT
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import START, Seeder, fixed_randomness
 from tests.engine.claim_support import (
     UNCERTAINTY,
     ClaimCase,
+    claim_case_from_deployment,
     state,
     wait_for_claim_waiter,
 )
+from tests.engine.graph_output_cases import child
 from tests.engine.test_claim_snapshot import SELECTION, acquire
 from tests.scheduler.test_first_claim_scheduler import held_sql
-from tests.team_authorization.test_account_claim import bound_case, profile
+from tests.support.output_bindings import publication_binding
+from tests.support.parameter_bindings import parameter_binding
+from tests.team_authorization.test_account_claim import profile, seed_account
 
 __all__ = ["evaluator"]
 
@@ -66,12 +80,50 @@ class Queued:
         )
 
 
+@pytest.fixture
+def shape() -> str:
+    return "agent"
+
+
 @pytest_asyncio.fixture
 async def queued(
-    database: Database, accounts: GraphAccounts, evaluator: Evaluator
+    database: Database, accounts: GraphAccounts, evaluator: Evaluator, shape: str
 ) -> AsyncGenerator[Queued]:
     ledger = ConnectionLedger(database)
-    case = await bound_case(database, accounts, evaluator)
+    example = "checked-review" if shape == "checked" else "support-topic"
+    compiled = compile_graph(Path("examples", example, "graph.py"))
+    assert isinstance(compiled, CompiledGraph)
+    ir = compiled.document
+    graph = child(ir, "graph")
+    graph["namespace"] = NAMESPACE
+    nodes = child(graph, "nodes")
+    if shape == "agent":
+        nodes["agent"] = nodes.pop("classify")
+        graph["params"] = {"type": "object"}
+    if shape == "inbox":
+        nodes["review"] = InboxStep(
+            "classify", "review", "Accept the topic?"
+        ).declaration()
+    deployment = await prepare_graph_deployment(
+        ir,
+        GraphDeploymentSelectors(NAMESPACE, "support_topic", "support_topic"),
+        replace(
+            DEPLOYMENT,
+            harness="codex",
+            team_agent=True,
+            recorded_codex=shape != "agent",
+        ),
+        DEFAULT_POLICY,
+        evaluator,
+        parameter_binding=parameter_binding(),
+        binding=publication_binding(),
+    )
+    assert isinstance(deployment, PreparedDeployment)
+    case = await claim_case_from_deployment(database, deployment)
+    parent = case.binding.run
+    await seed_account(
+        database, accounts, parent.namespace_id, parent.graph_id, parent.run_id
+    )
     await admit_expiry_run(database, case, "60s")
     async with database.transaction() as writer:
         await writer.execute(update(node_instance).values(attempt_count=1))
@@ -84,6 +136,7 @@ async def queued(
 
     team = replace(
         profile(case),
+        harness="codex",
         namespace_id=case.binding.run.namespace_id,
         current_registration=current,
     )
@@ -121,7 +174,6 @@ async def test_recorded_maintenance_settles_all_supported_queues(
 
     recorded = replace(
         team,
-        harness="codex",
         recorded_profile="a" * 64,
         recorded_supervisor=supervisor_matches,
         recorded_claim=deny_trial,

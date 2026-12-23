@@ -32,6 +32,7 @@ from kora.engine.run_promotion_read import (
 from kora.ir.agent_secrets import UNENFORCED, execution_nodes
 from kora.ir.checked_review import KINDS
 from kora.ir.deployment_checks import DeploymentSelection, installation_findings
+from kora.ir.document import GraphDocument
 from kora.ir.personal_dag import MAX_NODES
 from kora.ir.topology import AgentNode
 
@@ -51,6 +52,52 @@ def recorded_inventory(nodes: dict[str, str]) -> bool:
     )
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StagingProfile:
+    personal_codex: bool = False
+    checked_reviews: bool = False
+    team_agent: bool = False
+    harness: str | None = None
+    runtime_name: str | None = None
+
+    @property
+    def configured(self) -> bool:
+        return (
+            self.personal_codex
+            or self.team_agent
+            or self.checked_reviews
+            or self.harness is not None
+            or self.runtime_name is not None
+        )
+
+    def compatible(self, document: GraphDocument) -> bool:
+        harness = self.harness
+        runtime = self.runtime_name
+        if self.checked_reviews:
+            if harness not in (None, "codex") or runtime not in (None, "local"):
+                return False
+            harness = "codex"
+            runtime = "local"
+        if harness is None:
+            harness = next(
+                (
+                    node.config.harness
+                    for _, node, _ in execution_nodes(document)
+                    if isinstance(node, AgentNode)
+                ),
+                "codex",
+            )
+        selection = DeploymentSelection(
+            harness,
+            UNENFORCED,
+            personal=self.personal_codex,
+            team_agent=self.team_agent or self.checked_reviews,
+            runtime_name=document.runtime.runtime if runtime is None else runtime,
+            recorded_codex=self.checked_reviews,
+        )
+        return installation_findings(document, selection).valid
+
+
 @dataclass(frozen=True, slots=True)
 class PendingPromotion:
     database: Database
@@ -65,33 +112,19 @@ class PendingPromotion:
     runtime_name: str | None = None
 
     def _compatible(self, canonical_ir: str) -> bool:
-        if not (self.personal_codex or self.team_agent or self.checked_reviews):
+        profile = StagingProfile(
+            personal_codex=self.personal_codex,
+            checked_reviews=self.checked_reviews,
+            team_agent=self.team_agent,
+            harness=self.harness,
+            runtime_name=self.runtime_name,
+        )
+        if not profile.configured:
             return True
         document = read_document(
             canonical_ir, TextBudget(self.graph.graph.resources.logical.ir_bytes)
         )
-        harness = self.harness
-        if harness is None:
-            harness = next(
-                (
-                    node.config.harness
-                    for _, node, _ in execution_nodes(document)
-                    if isinstance(node, AgentNode)
-                ),
-                "codex",
-            )
-        runtime = self.runtime_name or document.runtime.runtime
-        if self.checked_reviews and (harness != "codex" or runtime != "local"):
-            return False
-        selection = DeploymentSelection(
-            harness,
-            UNENFORCED,
-            personal=self.personal_codex,
-            team_agent=self.team_agent or self.checked_reviews,
-            runtime_name=runtime,
-            recorded_codex=self.checked_reviews,
-        )
-        return installation_findings(document, selection).valid
+        return profile.compatible(document)
 
     async def process(
         self, run_id: str, *, deadline: float, stopped: Callable[[], bool]

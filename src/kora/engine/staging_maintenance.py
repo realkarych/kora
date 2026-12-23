@@ -3,7 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
-from pydantic import MISSING, ValidationError
+from pydantic import ValidationError
 from sqlalchemy import and_, case, false, func, literal_column, or_, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -51,14 +51,17 @@ from kora.engine.graph_version_identity import (
 from kora.engine.inbox import StaleReview, resolve_review
 from kora.engine.lease_recovery import close_undispatched_attempt, recover_expired_lease
 from kora.engine.locks import Scope, ScopeDeadlineExpired, ScopeKind, TransitionLocks
-from kora.engine.pending_promotion import recorded_inventory, staging_node_limit
+from kora.engine.pending_promotion import (
+    StagingProfile,
+    recorded_inventory,
+    staging_node_limit,
+)
 from kora.engine.run_promotion_read import PromotionReadLimits
 from kora.engine.run_settlement import QueuedTeamAttempt, RunSettlementState, settle_run
 from kora.engine.team_execution import TeamExecution
-from kora.ir.checked_review import KINDS, checked_review
+from kora.ir.checked_review import KINDS
 from kora.ir.document import GraphDocument
-from kora.ir.inbox import inbox_graph
-from kora.ir.personal_dag import MAX_ATTEMPTS, RETRYABLE, general_graph
+from kora.ir.personal_dag import MAX_ATTEMPTS, RETRYABLE
 from kora.protocols.policy import is_node_path
 
 STAGING_PAIR_BYTES = 16 * 1024**2
@@ -67,7 +70,53 @@ STAGING_IDENTITY = GraphVersionIdentityLimits(
 )
 
 
-async def _recorded_graph(connection: AsyncConnection, run_id: str) -> bool:
+async def _compatible_graph(
+    connection: AsyncConnection, scope: GraphResourceScope, profile: StagingProfile
+) -> bool:
+    try:
+        version = await acquire_graph_version(
+            connection,
+            scope.namespace_id,
+            scope.graph_id,
+            scope.version_id,
+            max_encoded_bytes=STAGING_IDENTITY.max_encoded_bytes,
+        )
+        if version is None:
+            return False
+        pin = GraphVersionPin(
+            scope.graph_id,
+            scope.version_id,
+            version.digests[1].decode(version.encoding),
+        )
+        checked = read_graph_version_identity(version, pin, limits=STAGING_IDENTITY)
+        document = GraphDocument.model_validate(checked.values.ir)
+    except (GraphValueRejected, UnicodeDecodeError, ValidationError):
+        return False
+    return profile.compatible(document)
+
+
+async def admit_staging_inventory(
+    connection: AsyncConnection,
+    run_id: str,
+    *,
+    personal_codex: bool = False,
+    checked_reviews: bool = False,
+    team_agent: bool = False,
+    harness: str | None = None,
+    runtime_name: str | None = None,
+    expected_nodes: dict[str, str] | None = None,
+) -> bool:
+    profile = StagingProfile(
+        personal_codex=personal_codex,
+        checked_reviews=checked_reviews,
+        team_agent=team_agent,
+        harness=harness,
+        runtime_name=runtime_name,
+    )
+    if not await _admitted_nodes(connection, run_id, profile, expected_nodes):
+        return False
+    if not profile.configured:
+        return True
     fields = (run.c.namespace_id, run.c.graph_id, run.c.graph_version_id)
     parent = (
         await connection.execute(
@@ -84,44 +133,20 @@ async def _recorded_graph(connection: AsyncConnection, run_id: str) -> bool:
         type(value) is str and is_identifier(value) for value in parent
     ):
         return False
-    try:
-        version = await acquire_graph_version(
-            connection,
-            parent.namespace_id,
-            parent.graph_id,
-            parent.graph_version_id,
-            max_encoded_bytes=STAGING_IDENTITY.max_encoded_bytes,
-        )
-        if version is None:
-            return False
-        pin = GraphVersionPin(
-            parent.graph_id,
-            parent.graph_version_id,
-            version.digests[1].decode(version.encoding),
-        )
-        checked = read_graph_version_identity(version, pin, limits=STAGING_IDENTITY)
-        document = GraphDocument.model_validate(checked.values.ir)
-    except (GraphValueRejected, UnicodeDecodeError, ValidationError):
-        return False
-    graph = document.graph
-    if graph.subgraphs is not MISSING or any(
-        node.retry is not MISSING for node in graph.nodes.values()
-    ):
-        return False
-    if len(graph.nodes) == 1:
-        node = next(iter(graph.nodes.values()))
-        return node.kind == "agent" and not general_graph(graph)
-    return inbox_graph(graph.nodes) or checked_review(document) is not None
+    scope = GraphResourceScope(
+        parent.namespace_id, parent.graph_id, parent.graph_version_id
+    )
+    return await _compatible_graph(connection, scope, profile)
 
 
-async def admit_staging_inventory(
+async def _admitted_nodes(
     connection: AsyncConnection,
     run_id: str,
-    *,
-    personal_codex: bool = False,
-    checked_reviews: bool = False,
+    profile: StagingProfile,
     expected_nodes: dict[str, str] | None = None,
 ) -> bool:
+    personal_codex = profile.personal_codex
+    checked_reviews = profile.checked_reviews
     node = node_instance.c
     limit = staging_node_limit(
         personal_codex=personal_codex, checked_reviews=checked_reviews
@@ -281,7 +306,7 @@ async def admit_staging_inventory(
     actual = {path: kind for path, kind in rows}
     if expected_nodes is not None and actual != expected_nodes:
         return False
-    return recorded_inventory(actual) and await _recorded_graph(connection, run_id)
+    return recorded_inventory(actual)
 
 
 async def retire_scheduling_mark(context: ExpiryContext) -> None:
@@ -323,6 +348,25 @@ class StagingMaintenance:
     personal_codex: bool = False
     team: TeamExecution | None = None
     sources: ClaimSourceReadLimits | None = None
+    checked_reviews: bool = False
+    team_agent: bool = False
+    harness: str | None = None
+    runtime_name: str | None = None
+
+    def _profile(self) -> StagingProfile:
+        team = self.team
+        return StagingProfile(
+            personal_codex=self.personal_codex,
+            checked_reviews=self.checked_reviews
+            or (team is not None and team.checked_reviews),
+            team_agent=self.team_agent or team is not None,
+            harness=team.harness
+            if team is not None and self.harness is None
+            else self.harness,
+            runtime_name=team.runtime
+            if team is not None and self.runtime_name is None
+            else self.runtime_name,
+        )
 
     async def _queued_team_attempt(
         self, writer: AsyncConnection, parent: ClaimRun
@@ -514,16 +558,15 @@ class StagingMaintenance:
                             )
                             is not None
                         )
+                    profile = self._profile()
                     if (
                         not cancelled_early
                         and not review
-                        and not await admit_staging_inventory(
-                            writer,
-                            run_id,
-                            personal_codex=self.personal_codex,
-                            checked_reviews=self.team is not None
-                            and self.team.checked_reviews,
-                        )
+                        and not await _admitted_nodes(writer, run_id, profile)
+                    ):
+                        return False
+                    if profile.configured and not await _compatible_graph(
+                        writer, scope, profile
                     ):
                         return False
                     scopes = (

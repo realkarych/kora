@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import delete, select, update
 from sqlalchemy import event as sqlalchemy_event
 from sqlalchemy.engine import Connection
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.installed_scheduler import installed_root_admission
@@ -26,11 +27,13 @@ from kora.db.tables import (
 )
 from kora.db.transactions import WRITER_LEASE
 from kora.dsl import CompiledGraph, compile_graph
+from kora.engine.admission_processing import AdmissionProcessor
 from kora.engine.graph_snapshot import GraphSnapshotLimits
 from kora.engine.pending_promotion import PendingPromotion
 from kora.engine.run_promotion import PromotionOutcome
-from kora.engine.staging_maintenance import admit_staging_inventory
+from kora.engine.staging_maintenance import StagingMaintenance, admit_staging_inventory
 from kora.engine.start_capacity import Overlap
+from kora.engine.team_execution import TeamExecution
 from kora.ir.deployment_checks import DeploymentSelection
 from kora.ir.document import GraphDocument
 from kora.models.graphs import DeployResponse
@@ -38,11 +41,13 @@ from kora.models.runs import AcceptedRun
 from kora.scheduler.loop import first_claim_scheduler
 from tests.api.deployment_cases import GRAPH, HARNESS, NAMESPACE, preparer, skeleton_ir
 from tests.api.personal_wave2_support import LOOP
+from tests.api.scheduler_claim_support import scheduler_claim_setup
 from tests.api.support import api_capture, application, client_for, deployment_services
 from tests.api.test_personal_dag_wave2_validation import PERSONAL, SINGLE, TEAM
 from tests.api.worker_support import CAPABILITIES
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import FakeClock, fixed_randomness
+from tests.engine.claim_support import state
 from tests.engine.graph_output_cases import child
 from tests.engine.test_http_trigger_admission import KEY
 from tests.plugins.authentication.support import seed_case
@@ -109,6 +114,8 @@ async def trigger(
 
 
 RECORDED = replace(TEAM, recorded_codex=True)
+CLAUDE = replace(TEAM, harness="claude", team_agent=False)
+DOCKER = replace(TEAM, runtime_name="docker")
 
 
 async def pending_graph(
@@ -131,6 +138,7 @@ async def pending_graph(
     compiled = compile_graph(path)
     assert isinstance(compiled, CompiledGraph)
     ir = compiled.document
+    child(ir, "runtime")["runtime"] = installation.runtime_name
     graph = GraphDocument.model_validate(ir).graph.id
     params = {"message": "delivery"} if graph == "support_topic" else {}
     async with client_for(app) as client:
@@ -149,10 +157,63 @@ async def pending_graph(
     return AcceptedRun.model_validate(started.json()).run_id.removeprefix("run_")
 
 
+async def two_ticks(admission: AdmissionProcessor) -> None:
+    scheduler = first_claim_scheduler(admission)
+    ticks = 0
+
+    async def trigger_tick() -> bool:
+        nonlocal ticks
+        if ticks == 2:
+            scheduler.stop()
+        ticks += 1
+        return True
+
+    scheduler.triggers = trigger_tick
+
+    await scheduler.run()
+
+
+def recorded_maintenance(
+    promotion: PendingPromotion, namespace_id: str
+) -> StagingMaintenance:
+    profile = installed_worker_profile("2000")
+    assert profile is not None
+
+    async def deny_trial(connection: AsyncConnection, identity: str) -> bool:
+        return False
+
+    team = TeamExecution(
+        "codex",
+        "local",
+        "worker",
+        "incarnation",
+        "domain",
+        lambda: True,
+        namespace_id=namespace_id,
+        recorded_profile="a" * 64,
+        recorded_supervisor=lambda _: True,
+        recorded_claim=deny_trial,
+    )
+    assert team.checked_reviews
+    return StagingMaintenance(
+        promotion.database,
+        promotion.limits,
+        profile.limits.snapshot.sources.attempt_row,
+        promotion.clock,
+        promotion.identifiers,
+        "local",
+        team=team,
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("example", "owner", "foreign"),
     [
+        ("single", PERSONAL, CLAUDE),
+        ("loop", PERSONAL, CLAUDE),
+        ("review", TEAM, CLAUDE),
+        ("support-topic", DOCKER, CLAUDE),
         ("single", PERSONAL, TEAM),
         ("single", PERSONAL, RECORDED),
         ("loop", PERSONAL, TEAM),
@@ -185,19 +246,18 @@ async def test_scheduler_leaves_incompatible_pins_pending(
         foreign,
         CAPABILITIES,
     )
-    scheduler = first_claim_scheduler(admission)
-    ticks = 0
+    direct = replace(
+        promotion,
+        personal_codex=foreign.personal,
+        team_agent=foreign.team_agent,
+        checked_reviews=foreign.recorded_codex,
+        harness=foreign.harness,
+        runtime_name=foreign.runtime_name,
+    )
+    deadline = asyncio.get_running_loop().time() + 10
 
-    async def trigger_tick() -> bool:
-        nonlocal ticks
-        if ticks == 2:
-            scheduler.stop()
-        ticks += 1
-        return True
-
-    scheduler.triggers = trigger_tick
-
-    await scheduler.run()
+    await two_ticks(admission)
+    outcome = await direct.process(run_id, deadline=deadline, stopped=lambda: False)
     async with database.read_snapshot() as reader:
         saved = (
             await reader.execute(
@@ -214,6 +274,7 @@ async def test_scheduler_leaves_incompatible_pins_pending(
             )
         )
 
+    assert outcome is PromotionOutcome.REFUSED
     assert tuple(saved) == ("pending", None)
     assert nodes is attempts is started is None
 
@@ -261,10 +322,154 @@ async def test_promotion_and_staging_respect_the_pinned_profile(
     applied = await allowed.process(run_id, deadline=deadline, stopped=lambda: False)
     async with database.read_snapshot() as reader:
         shared = await admit_staging_inventory(reader, run_id, checked_reviews=True)
+        wrong_harness = await admit_staging_inventory(
+            reader, run_id, checked_reviews=True, harness="pi"
+        )
+        wrong_runtime = await admit_staging_inventory(
+            reader, run_id, checked_reviews=True, runtime_name="docker"
+        )
+        local_team = await admit_staging_inventory(
+            reader, run_id, team_agent=True, harness="codex", runtime_name="local"
+        )
 
     assert outcomes == [PromotionOutcome.REFUSED] * len(denied)
     assert applied is PromotionOutcome.APPLIED
     assert shared is owner.team_agent
+    assert not wrong_harness
+    assert not wrong_runtime
+    assert local_team is (example in ("review", "support-topic"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("direct", [True, False])
+async def test_recorded_maintenance_leaves_overdue_claude_queue_untouched(
+    database: Database, preparer: DeploymentPreparer, api_capture: Capture, direct: bool
+) -> None:
+    setup = await scheduler_claim_setup(
+        database, preparer, api_capture, harness="claude"
+    )
+    headers = {"Authorization": str(setup.user.request.authorization)}
+    ir = skeleton_ir(harness="claude")
+    nodes = child(ir, "graph", "nodes")
+    del nodes["gate"], nodes["approve"]
+    child(ir, "runtime")["limits"] = {"timeout": "1h"}
+    async with client_for(setup.app) as client:
+        deployed = await client.post(
+            f"{graph_path(GRAPH)}/versions",
+            json={"graph": GRAPH, "ir": ir, "resources": []},
+            headers=headers,
+        )
+        assert deployed.status_code == 201, deployed.text
+        accepted = await trigger(client, headers)
+    run_id = accepted.run_id.removeprefix("run_")
+    setup.clock.advance(1)
+    promotion = replace(
+        pending_promotion(database),
+        clock=setup.clock.now,
+        identifiers=setup.processor.identifiers,
+        harness="claude",
+        runtime_name="local",
+    )
+    profile = installed_worker_profile("2000")
+    assert profile is not None
+    claude = installed_root_admission(
+        database,
+        profile.limits,
+        promotion.clock,
+        promotion.identifiers,
+        CLAUDE,
+        CAPABILITIES,
+    )
+    if direct:
+        applied = await promotion.process(
+            run_id,
+            deadline=asyncio.get_running_loop().time() + 10,
+            stopped=lambda: False,
+        )
+        assert applied is PromotionOutcome.APPLIED
+    await two_ticks(claude)
+    before = await state(database)
+    maintenance = recorded_maintenance(promotion, str(before["run"][0]["namespace_id"]))
+    foreign = installed_root_admission(
+        database,
+        profile.limits,
+        promotion.clock,
+        promotion.identifiers,
+        RECORDED,
+        CAPABILITIES,
+    )
+    setup.clock.advance(3602)
+    deadline = asyncio.get_running_loop().time() + 10
+
+    async with database.read_snapshot() as reader:
+        recorded = await admit_staging_inventory(reader, run_id, checked_reviews=True)
+    expired = await maintenance.expire_running(
+        run_id, deadline=deadline, stopped=lambda: False
+    )
+    settled = await maintenance.settle_marked(
+        run_id, deadline=deadline, stopped=lambda: False
+    )
+    await two_ticks(foreign)
+    after = await state(database)
+    await two_ticks(claude)
+    closed = await state(database)
+
+    assert before["run"][0]["status"] == "running"
+    assert before["run"][0]["limits"] == {"timeout": "1h"}
+    assert [row["status"] for row in before["attempt"]] == ["created"]
+    assert not recorded
+    assert not expired
+    assert not settled
+    assert after == before
+    assert closed["run"][0]["status"] == "failed"
+    assert closed["attempt"][0]["status"] == "cancelled"
+    assert closed["attempt"][0]["cancel_cause"] == "timeout"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("example", ["support-topic", "review"])
+async def test_recorded_maintenance_refuses_docker_graphs(
+    database: Database,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    tmp_path: Path,
+    example: str,
+) -> None:
+    run_id = await pending_graph(
+        database, preparer, api_capture, tmp_path, example, DOCKER
+    )
+    promotion = replace(
+        pending_promotion(database),
+        team_agent=True,
+        harness="codex",
+        runtime_name="docker",
+    )
+    deadline = asyncio.get_running_loop().time() + 10
+    applied = await promotion.process(run_id, deadline=deadline, stopped=lambda: False)
+    assert applied is PromotionOutcome.APPLIED
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(run)
+            .where(run.c.id == run_id)
+            .values(deadline_expired_at=promotion.clock())
+        )
+    before = await state(database)
+    maintenance = recorded_maintenance(promotion, str(before["run"][0]["namespace_id"]))
+
+    async with database.read_snapshot() as reader:
+        recorded = await admit_staging_inventory(reader, run_id, checked_reviews=True)
+        docker = await admit_staging_inventory(
+            reader, run_id, team_agent=True, harness="codex", runtime_name="docker"
+        )
+    expired = await maintenance.expire_running(
+        run_id, deadline=deadline, stopped=lambda: False
+    )
+    after = await state(database)
+
+    assert docker
+    assert not recorded
+    assert not expired
+    assert after == before
 
 
 @pytest.mark.asyncio

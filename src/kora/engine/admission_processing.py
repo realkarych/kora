@@ -142,6 +142,9 @@ class AdmissionProcessor:
             run.run_id,
             personal_codex=self.installation.personal,
             checked_reviews=self.installation.recorded_codex,
+            team_agent=self.installation.team_agent,
+            harness=self.installation.harness,
+            runtime_name=self.installation.runtime_name,
             expected_nodes={item.path: item.kind for item in source.readiness.nodes}
             if self.installation.recorded_codex
             else None,
