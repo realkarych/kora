@@ -23,6 +23,8 @@ from kora.api.run_result_route import (
 from kora.db.connection import DatabaseSnapshotFailure, DatabaseSnapshotRejected
 from kora.db.graph_deployment_reads import graph_id_by_name
 from kora.db.namespace_reads import granted_namespace_id
+from kora.db.retention import RetentionSnapshotError
+from kora.db.retention_reads import PayloadRetention, read_payload_retentions
 from kora.db.run_event_reads import (
     read_event_graph,
     read_result_status,
@@ -90,6 +92,7 @@ def _invalid(message: str) -> Response:
 class _VerifiedRuns:
     namespace_id: str
     statuses: dict[str, str]
+    retention: dict[str, PayloadRetention]
 
 
 async def _verify(
@@ -148,7 +151,13 @@ async def _verify(
             if baseline is not None and baseline != payload:
                 return _invalid("Each run pair must have identical saved parameters.")
             baseline = payload
-    return _VerifiedRuns(namespace, statuses)
+    retention = await read_payload_retentions(
+        connection,
+        namespace,
+        {key[4:] for key, status in statuses.items() if status == "succeeded"},
+        for_result=True,
+    )
+    return _VerifiedRuns(namespace, statuses, retention)
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,7 +228,7 @@ class EvalCompareRoute:
             if isinstance(runs, Response):
                 return runs, 0
             async with asyncio.timeout_at(deadline):
-                report = await self.compare(graph, runs, comparison)
+                outcomes = await self.compare(runs, comparison)
                 principal = current_exchange().principal
                 current = await authenticate_route(
                     request,
@@ -240,12 +249,19 @@ class EvalCompareRoute:
                     return refusal(ApiErrorCode.NOT_FOUND), 0
                 if not permits(current, runs.namespace_id, NamespaceOperation.RESULT):
                     return refusal(ApiErrorCode.FORBIDDEN), 0
+            now = self.clock.now()
+            for identity, policy in runs.retention.items():
+                if policy.result_expired(now):
+                    outcomes["run_" + identity] = "missing"
+            report = self.report(graph, comparison, outcomes)
             content = report.model_dump_json().encode()
             if len(content) > REPORT_BYTES:
                 return refusal(ApiErrorCode.CONFLICT, READ_BUDGET), 0
         except DatabaseSnapshotRejected as error:
             if error.reason is DatabaseSnapshotFailure.DEADLINE:
                 return refusal(ApiErrorCode.CONFLICT, READ_BUDGET), 0
+            return refusal(ApiErrorCode.UNAVAILABLE), 0
+        except RetentionSnapshotError:
             return refusal(ApiErrorCode.UNAVAILABLE), 0
         except (TimeoutError, ResultTooLarge):
             return refusal(ApiErrorCode.CONFLICT, READ_BUDGET), 0
@@ -261,6 +277,9 @@ class EvalCompareRoute:
             return status
         if status != "succeeded":
             raise ResultIdentityMismatch()
+        policy = runs.retention.get(run[4:])
+        if policy and policy.result_expired(self.clock.now()):
+            return "missing"
         try:
             result = await self.results.verified(
                 runs.namespace_id, run[4:], version_id=version
@@ -276,22 +295,31 @@ class EvalCompareRoute:
         )
 
     async def compare(
-        self, graph: str, runs: _VerifiedRuns, comparison: EvalCompareRequest
-    ) -> EvalReport:
-        cases: list[EvalCaseResult] = []
+        self, runs: _VerifiedRuns, comparison: EvalCompareRequest
+    ) -> dict[str, Outcome]:
+        outcomes: dict[str, Outcome] = {}
         for case in comparison.cases:
-            baseline = await self.outcome(
+            outcomes[case.baseline_run_id] = await self.outcome(
                 runs,
                 case.baseline_run_id,
                 comparison.baseline_version_id,
                 case.expected,
             )
-            candidate = await self.outcome(
+            outcomes[case.candidate_run_id] = await self.outcome(
                 runs,
                 case.candidate_run_id,
                 comparison.candidate_version_id,
                 case.expected,
             )
+        return outcomes
+
+    def report(
+        self, graph: str, comparison: EvalCompareRequest, outcomes: dict[str, Outcome]
+    ) -> EvalReport:
+        cases: list[EvalCaseResult] = []
+        for case in comparison.cases:
+            baseline = outcomes[case.baseline_run_id]
+            candidate = outcomes[case.candidate_run_id]
             cases.append(
                 EvalCaseResult(
                     id=case.id,

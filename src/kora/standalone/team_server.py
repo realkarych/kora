@@ -919,7 +919,7 @@ def build_team_server_apps(
         run_events=RunEventRoute(database, clock),
         run_result=RunResultRoute(database, records.read),
         run_artifacts=RunArtifactsRoute(database, clock),
-        artifact_detail=ArtifactDetailRoute(database),
+        artifact_detail=ArtifactDetailRoute(database, clock),
         artifact_lineage=ArtifactLineageRoute(database, clock),
         team=team,
         protection=settings.protection,

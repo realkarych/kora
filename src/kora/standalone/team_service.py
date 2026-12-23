@@ -217,7 +217,7 @@ class TeamService:
             run_events=RunEventRoute(self.database, self.clock),
             run_result=RunResultRoute(self.database, self.records.read),
             run_artifacts=RunArtifactsRoute(self.database, self.clock),
-            artifact_detail=ArtifactDetailRoute(self.database),
+            artifact_detail=ArtifactDetailRoute(self.database, self.clock),
             artifact_lineage=ArtifactLineageRoute(self.database, self.clock),
             team=team,
             protection=protection,

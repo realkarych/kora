@@ -331,6 +331,8 @@ class EvaluationRoutes:
             if await env.current(reader) != record:
                 raise Conflict()
         access.check()
+        if report is not None and env.routes.clock.now() >= report.plan.expires_at:
+            raise Conflict()
         return Evaluations(
             revision=record.revision,
             selected="gv_" + record.baseline_id,

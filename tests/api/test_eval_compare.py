@@ -2,6 +2,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 import httpx
 import pytest
@@ -707,3 +708,52 @@ async def test_aggregate_input_budget_stops_before_artifact_storage(
     )
     assert saved.reads == []
     assert ledger.outstanding == database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_comparison_drops_a_match_that_expires_while_reading_its_peer(
+    database: Database, api_capture: Capture
+) -> None:
+    saved = await saved_runs(database)
+    pair = saved.request.cases[0]
+    clock = AuthorityClock()
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(run)
+            .where(run.c.id == pair.baseline_run_id[4:])
+            .values(
+                finished_at=clock.now(),
+                retention_version=1,
+                retention={"transcripts": "forever", "artifact_payloads": "1d"},
+            )
+        )
+    cutoff = clock.now() + timedelta(days=1)
+
+    async def read(namespace: str, run_id: str) -> RunResult | None:
+        if run_id == pair.candidate_run_id[4:]:
+            clock.moment = cutoff
+        return await saved.read(namespace, run_id)
+
+    app = create_application(
+        StaticTokenAuthenticator({}, database),
+        api_capture.diagnostics,
+        clock,
+        RequestIds(),
+        run_result=RunResultRoute(database, read),
+    )
+
+    async with client_for(app) as client:
+        crossing = await client.post(PATH, json=saved.document, headers=HEADERS)
+        late = await client.post(PATH, json=saved.document, headers=HEADERS)
+
+    assert crossing.status_code == late.status_code == 200
+    assert crossing.json() == late.json()
+    report = EvalReport.model_validate_json(late.content)
+    assert report.cases[0].baseline == "missing"
+    assert report.cases[0].candidate == "pass"
+    assert report.counts.incomplete == 1
+    assert saved.reads == [
+        pair.baseline_run_id,
+        pair.candidate_run_id,
+        pair.candidate_run_id,
+    ]

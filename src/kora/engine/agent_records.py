@@ -115,6 +115,10 @@ class AgentRecordsRefused(ValueError):
     pass
 
 
+class AgentPayloadMissing(AgentRecordsRefused):
+    pass
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class AgentArtifact:
     run_id: str
@@ -708,7 +712,7 @@ async def _pair(
         return None
     if len(rows) != 2 or any(
         row["status"] != "published"
-        or row["payload_state"] != "present"
+        or row["payload_state"] not in ("present", "missing", "expired")
         or row["worker_id"] != target["worker_id"]
         for row in rows
     ):
@@ -742,6 +746,8 @@ async def _pair(
     expected = _validation(target, artifacts, rules)
     if any(item.validation_result != expected for item in artifacts):
         raise AgentRecordsRefused()
+    if any(row["payload_state"] != "present" for row in rows):
+        raise AgentPayloadMissing()
     if checked is not None:
         if rules.team_namespace != namespace_id:
             raise AgentRecordsRefused()
