@@ -35,6 +35,7 @@ from kora.engine.subgraphs import (
     advance_subgraphs,
     has_subgraph_wrapper,
 )
+from kora.ir.deployment_checks import installation_findings
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,9 +81,12 @@ class SubgraphScheduler:
             return None
         checked = checked_admission_graph(snapshot, limits)
         params = decode_run_input_value(raw, max_bytes=limits.inputs.params)
-        return SubgraphPlan.prepare(
+        plan = SubgraphPlan.prepare(
             run_id, checked, limits.graph.projection, params, self.closure_limits
         )
+        if not installation_findings(plan.document, self.admission.installation).valid:
+            return None
+        return plan
 
     async def apply(
         self,
@@ -101,6 +105,7 @@ class SubgraphScheduler:
             or owner.installation.team_agent
             or owner.installation.personal
             != any(node.personal_dag for node in plan.root.nodes)
+            or not installation_findings(plan.document, owner.installation).valid
         ):
             return Work()
         async with owner.database.transaction(admission_deadline=deadline) as writer:
