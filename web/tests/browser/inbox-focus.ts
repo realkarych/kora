@@ -33,6 +33,7 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
     assert.equal(article, false, 'Review must be hidden when revalidation starts')
   }
   const feedback = page.getByRole('textbox', { name: /Feedback/u })
+  const source = page.getByRole('link', { name: 'Open run (new tab)' })
   const open = page.getByRole('button', { name: 'Review in Inbox' })
   const draft = 'Private draft'
   const respond = question + '/respond'
@@ -40,6 +41,7 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
     code: 'API005', message: 'Forbidden', location: null, details: {}, request_id: 'req_synthetic', retryable: false,
   } } }
   const hidden = async () => {
+    assert.equal(await source.count(), 0)
     assert.equal(await page.locator('.inbox article, .inbox pre, .inbox textarea, .review-decision button').count(), 0)
     assert.equal(await page.getByText(item.question).count(), 0)
   }
@@ -243,6 +245,14 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   await expand.waitFor()
 
   await checkKeyboardFocus(expand)
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+
+  await checkKeyboardFocus(source)
+  assert.equal(await source.getAttribute('href'), '/console/runs/default/' + item.run_id)
+  assert.equal(await source.getAttribute('target'), '_blank')
+  assert.equal(await source.getAttribute('rel'), 'noreferrer')
+  assert(await page.locator('.review-decision').getByText(/check the original messages/u).isVisible())
   await page.keyboard.press('Escape')
   await row.waitFor()
 

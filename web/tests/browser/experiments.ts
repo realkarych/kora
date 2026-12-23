@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { join } from 'node:path'
+import { checkKeyboardFocus } from './page.ts'
 import { appearance, csrf, journey, origin, root, session } from './run-list.ts'
 
 export async function experimentChecks(output: string) {
@@ -10,6 +12,8 @@ export async function experimentChecks(output: string) {
     const plan_id = 'ev_' + '1'.repeat(26)
     const digest = 'a'.repeat(64)
     const item = '2'.repeat(26)
+    const other = '2'.repeat(12) + '3' + '2'.repeat(13)
+    let duplicate = false
     const deadline = '2026-12-22T10:00:00.000000Z'
     const source = { message: 'My shipping label says paid but the box is late.' }
     const ticket = 'e'.repeat(32)
@@ -49,7 +53,9 @@ export async function experimentChecks(output: string) {
           if (attempt === 5) replied.abort()
         }
       } else if (request.url() === url + '?queue=labels') {
-        await route.fulfill({ json: { instructions: 'Use only this first message.', items: [{ item, revision, deadline, source }],
+        const items = [{ item, revision, deadline, source }]
+        if (duplicate) items.unshift({ item: other, revision, deadline, source })
+        await route.fulfill({ json: { instructions: 'Use only this first message.', items,
           ...(invalid ? { recommendation: 'private' } : {}) } })
       } else {
         reads++
@@ -97,6 +103,28 @@ export async function experimentChecks(output: string) {
     }
 
     await intake.press('Enter')
+    const message = dialog.getByLabel('First message')
+    await message.waitFor()
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.evaluate(async () => { await document.fonts.ready })
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      await dialog.getByRole('button', { name: 'Refresh queue' }).press('Enter')
+      await message.waitFor()
+
+      for (let index = 0; index < 6; index++) await page.keyboard.press('Tab')
+
+      await checkKeyboardFocus(message)
+      assert(await message.evaluate(element => {
+        const bounds = element.closest('dialog')?.getBoundingClientRect()
+        const rect = element.getBoundingClientRect()
+        const style = getComputedStyle(element)
+        const margin = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset) + 1
+        return bounds && rect.top >= bounds.top + margin && rect.bottom <= bounds.bottom - margin
+          && rect.left >= bounds.left + margin && rect.right <= bounds.right - margin
+      }))
+      await page.screenshot({ path: join(output, 'experiment-message-' + colorScheme + '.png') })
+    }
     await dialog.getByLabel(/Persistent ticket/u).fill(ticket)
     await dialog.getByLabel('Idempotency key').fill('delivery-1')
     await dialog.getByLabel('First message').fill(source.message)
@@ -122,19 +150,36 @@ export async function experimentChecks(output: string) {
     await page.getByRole('button', { name: 'Blind labels' }).press('Enter')
     await dialog.getByText(source.message).waitFor()
     assert.doesNotMatch(await dialog.innerText(), /candidate|assigned|recommend|price|baseline/iu)
+    assert(await dialog.getByText(/Earlier evaluations may bias/u).isVisible())
     await appearance(page, output, 'experiment-labels')
     await dialog.getByLabel('Topic').selectOption('delivery')
     await dialog.getByRole('button', { name: 'Save label' }).press('Enter')
     await dialog.getByRole('button', { name: 'Correct label' }).waitFor()
     assert.equal(await dialog.getByLabel('Topic').inputValue(), '')
+    duplicate = true
     await reopen('Blind labels')
-    await dialog.getByRole('button', { name: 'Correct label' }).waitFor()
+    const correction = dialog.getByRole('form', { name: 'Item ' + item })
+    await correction.getByRole('button', { name: 'Correct label' }).waitFor()
+
+    assert.deepEqual(await dialog.locator('form code').allTextContents(), [other, item])
+    assert.equal(await dialog.getByText(source.message).count(), 2)
+    assert.equal(await correction.getByLabel('Topic').inputValue(), '')
+    assert.equal(await dialog.getByRole('form', { name: 'Item ' + other }).getByLabel('Topic').inputValue(), '')
+    assert.doesNotMatch(await dialog.innerText(), /candidate|assigned|recommend|price|baseline/iu)
+    await page.setViewportSize({ width: 320, height: 568 })
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      assert(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth))
+      await page.screenshot({ path: join(output, 'experiment-duplicates-' + colorScheme + '.png') })
+    }
+    duplicate = false
     invalid = true
     await dialog.getByRole('button', { name: 'Refresh queue' }).press('Enter')
     await dialog.getByText(/Could not verify/u).waitFor()
 
     assert.equal(reads, before)
     assert.equal(await dialog.getByText(source.message).count(), 0)
+    assert.equal(await dialog.locator('form code').count(), 0)
     assert.equal(writes.length, 2)
     assert.deepEqual(writes[1], { item, action: 'label', revision: 0, label: { topic: 'delivery' }, key: (writes[1] as Record<string, unknown>).key })
     diagnostics.check()
