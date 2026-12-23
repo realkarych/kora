@@ -1,31 +1,64 @@
+import json
 from collections.abc import Generator
 from contextlib import contextmanager
 from typing import cast
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from kora.client.documents import GraphDeployment, YamlLines
 from kora.client.errors import ApiError, ClientError, Failure
-from kora.ir.diagnostic_collection import DiagnosticCollection
+from kora.ir.diagnostic_collection import MAX_DIAGNOSTICS
 from kora.ir.diagnostics import Diagnostic, SourceLocation
-from kora.ir.json import JsonObject
-from kora.models.errors import ApiErrorEnvelope, ValidationDetails
+from kora.ir.json import JsonObject, JsonValue
+from kora.models.errors import ValidationDetails
 
 
-def _yaml_finding(finding: Diagnostic, lines: YamlLines) -> Diagnostic:
+def _known_fields(value: JsonObject, model: type[BaseModel]) -> JsonObject:
+    return {key: value[key] for key in model.model_fields if key in value}
+
+
+def _known_finding(value: JsonValue) -> JsonValue:
+    if not isinstance(value, dict):
+        return value
+    fields = _known_fields(value, Diagnostic)
+    location = fields.get("location")
+    if isinstance(location, dict):
+        fields["location"] = _known_fields(location, SourceLocation)
+    return fields
+
+
+def _validate_details(details: JsonObject) -> ValidationDetails:
+    fields = _known_fields(details, ValidationDetails)
+    for key in ("errors", "warnings"):
+        items = fields.get(key)
+        if isinstance(items, list) and len(items) <= MAX_DIAGNOSTICS:
+            fields[key] = [_known_finding(item) for item in items]
+    return ValidationDetails.model_validate(fields)
+
+
+def _yaml_finding(raw: JsonObject, finding: Diagnostic, lines: YamlLines) -> JsonObject:
     path = finding.path
     line = lines.get(path) if path else None
     if line is None and path and path[-1] == "trigger_rule":
         line = lines.get(path[:-1])
-    return Diagnostic(
-        code=finding.code,
-        message=finding.message,
-        path=path,
-        node=finding.node,
-        location=SourceLocation(file="<yaml>", line=line) if line else None,
-        offset=finding.offset,
-        hint=finding.hint,
-    )
+    location = raw.get("location")
+    if line is None:
+        return raw if location is None else {**raw, "location": None}
+    fields = location if isinstance(location, dict) else {}
+    return {**raw, "location": {**fields, "file": "<yaml>", "line": line}}
+
+
+def _yaml_details(
+    raw: JsonObject, details: ValidationDetails, lines: YamlLines
+) -> JsonObject:
+    mapped = raw.copy()
+    for key, findings in (("errors", details.errors), ("warnings", details.warnings)):
+        items = cast("list[JsonObject]", raw[key])
+        mapped[key] = [
+            _yaml_finding(item, finding, lines)
+            for item, finding in zip(items, findings, strict=True)
+        ]
+    return mapped
 
 
 class GraphValidationError(ApiError):
@@ -33,27 +66,27 @@ class GraphValidationError(ApiError):
         self,
         original: ApiError,
         deployment: GraphDeployment,
-        details: ValidationDetails,
+        raw: JsonObject,
     ) -> None:
-        body = original.body
+        body: JsonObject = original.body
         content = original.content
+        details = _validate_details(raw)
         lines = deployment.yaml_lines
         if lines is not None:
-            from kora.ir.deployment_checks import merge_diagnostics
-
-            mapped = DiagnosticCollection(
-                errors=tuple(_yaml_finding(item, lines) for item in details.errors),
-                warnings=tuple(_yaml_finding(item, lines) for item in details.warnings),
-                errors_omitted=details.errors_omitted,
-                warnings_omitted=details.warnings_omitted,
-            )
-            details = ValidationDetails.from_collection(merge_diagnostics((mapped,)))
-            record = cast("JsonObject", original.body["error"])
-            localized = ApiErrorEnvelope.model_validate(
-                {"error": {**record, "details": details}}
-            )
-            body = cast("JsonObject", localized.model_dump(mode="json"))
-            content = localized.model_dump_json().encode()
+            mapped = _yaml_details(raw, details, lines)
+            try:
+                details = _validate_details(mapped)
+            except ValidationError as error:
+                issues = error.errors(include_input=False, include_context=False)
+                if any(issue["type"] != "diagnostic_byte_limit" for issue in issues):
+                    raise
+                mapped = _yaml_details(raw, details, {})
+                details = _validate_details(mapped)
+            record = cast("JsonObject", body["error"])
+            body = {**body, "error": {**record, "details": mapped}}
+            content = json.dumps(
+                body, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+            ).encode()
         self.deployment = deployment
         self.findings = details.errors
         super().__init__(
@@ -75,8 +108,7 @@ def graph_diagnostics(deployment: GraphDeployment) -> Generator[None, None, None
         ):
             raise
         try:
-            validation = ValidationDetails.model_validate(details)
-            failure = GraphValidationError(error, deployment, validation)
+            failure = GraphValidationError(error, deployment, details)
         except ValidationError:
             raise ClientError(
                 Failure.STATUS_ENVELOPE, correlation=error.correlation
