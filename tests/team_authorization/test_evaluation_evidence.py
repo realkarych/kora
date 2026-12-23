@@ -38,8 +38,8 @@ async def short_evaluation(pilot: Pilot) -> tuple[EvaluationReceipt, EvaluationR
     await pilot.start(proposal)
     runner = pilot.case.service.evaluations
     assert runner is not None
-    async with asyncio.timeout(30):
-        for _ in range(2 * pilot.rules.repeats):
+    for _ in range(2 * pilot.rules.repeats):
+        async with asyncio.timeout(15):
             await runner.step()
             await pilot.worker.run_once()
     report = await pilot.finish(proposal)

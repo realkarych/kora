@@ -52,8 +52,8 @@ async def test_every_repeat_and_missing_price_block_release(
         early = await pilot.browser.post(
             EVAL, headers=pilot.maker, json=command(receipt, "release", running)
         )
-        async with asyncio.timeout(30):
-            for _ in range(2 * rules.repeats):
+        for _ in range(2 * rules.repeats):
+            async with asyncio.timeout(15):
                 await runner.step()
                 await pilot.worker.run_once()
         report = await pilot.finish(receipt)
