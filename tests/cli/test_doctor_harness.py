@@ -23,6 +23,7 @@ from tests.cel_eval.children import (
 )
 from tests.cli.test_doctor import configure_installation, statuses, url_text
 from tests.observability.test_entry_point_exit_paths import shell
+from tests.plugins.runtime.local.test_production_sources import CLAUDE, file_sections
 from tests.support.databases import DatabaseKind
 from tests.support.provider_tooling import (
     build_fixture_wheel,
@@ -33,6 +34,22 @@ DOCTOR: str = """
 from kora.__main__ import main
 sys.exit(main(
     ["doctor", "--json", "--state-root", sys.argv[2]],
+    {"KORA_DATABASE_URL": sys.argv[3], "KORA_LOG_LEVEL": "DEBUG"},
+))
+"""
+
+AUDIT_CREDENTIALS: str = """
+import os
+from kora.__main__ import main
+
+def audit(event, args):
+    if event == "open" and isinstance(args[0], (str, bytes)):
+        if os.path.basename(os.fsdecode(args[0])) in {"credentials", sys.argv[4]}:
+            sys.stderr.write("unexpected-credential-open\\n")
+
+sys.addaudithook(audit)
+sys.exit(main(
+    ["doctor", "--state-root", sys.argv[2], *sys.argv[5:]],
     {"KORA_DATABASE_URL": sys.argv[3], "KORA_LOG_LEVEL": "DEBUG"},
 ))
 """
@@ -200,6 +217,73 @@ def test_doctor_reports_harness_installation(
     assert sorted(root.iterdir()) == before
     assert not list((root / "credentials").glob("*"))
     assert "process.failed" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("case", "prefixes", "reason"),
+    [
+        ("missing-policy", ["PRIVATE_"], "policy_selection_required"),
+        ("wrong-prefix", ["ANTHROPIC_"], "secret_reference_not_allowed"),
+        ("empty-prefixes", [], "secret_reference_not_allowed"),
+        ("pi-prefix", ["ANTHROPIC_"], "secret_reference_not_allowed"),
+        ("second-prefix", ["ANTHROPIC_", "PRIVATE_"], None),
+    ],
+)
+def test_doctor_checks_local_credentials_without_opening_them(
+    database_settings: DatabaseSettings,
+    tmp_path: Path,
+    case: str,
+    prefixes: list[str],
+    reason: str | None,
+) -> None:
+    root = tmp_path.resolve()
+    root.chmod(0o700)
+    (root / "credentials").mkdir(mode=0o700)
+    name = "PRIVATE_FIXTURE_KEY"
+    key = root / "credentials" / name
+    key.write_text("private-fixture-content")
+    key.chmod(0o600)
+    reference = {"ANTHROPIC_API_KEY": f"secret://file/{name}"}
+    harness: dict[str, object] = {"claude": {"credentials": reference}}
+    if case == "pi-prefix":
+        harness["claude"] = CLAUDE
+        harness["pi"] = {
+            "installation": {
+                "root": str(root / "kit"),
+                "platform": "darwin-arm64",
+                "manifest_sha256": "0" * 64,
+            },
+            "credentials": reference,
+        }
+    secrets = file_sections(root)
+    secrets["file"]["namespace_prefixes"] = {"local-runner": [*prefixes]}
+    document: dict[str, object] = {
+        "format": "kora.runner/1",
+        "harness": harness,
+        "policy": {} if case == "missing-policy" else {"allow_deny": {}},
+        "secrets": secrets,
+    }
+    (root / "runner.json").write_text(json.dumps(document))
+    url = url_text(database_settings.url)
+
+    result = run_child(AUDIT_CREDENTIALS, full_path(), str(root), url, name, "--json")
+    plain = run_child(AUDIT_CREDENTIALS, full_path(), str(root), url, name)
+
+    checks = statuses(json.loads(result.stdout))
+    assert result.code == plain.code == (0 if reason is None else 1)
+    assert checks["installation"] == ("passed" if reason is None else "failed", reason)
+    if reason is None:
+        assert checks["harness:claude"] == ("passed", None)
+    else:
+        assert checks["harness"] == ("failed", "installation_refused")
+        assert f"installation failed {reason}" in plain.stdout.splitlines()
+    for marker in (
+        name,
+        "private-fixture-content",
+        "unexpected-credential-open",
+        "secrets.file.",
+    ):
+        assert marker not in result.stdout + result.stderr + plain.stdout + plain.stderr
 
 
 def test_doctor_stdout_survives_noisy_providers(
