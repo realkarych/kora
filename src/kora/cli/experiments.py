@@ -1,6 +1,8 @@
 import sys
 from collections.abc import Mapping
 
+from pydantic import ValidationError
+
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.filters import check_namespace
 from kora.cli.graphs import report
@@ -12,6 +14,7 @@ from kora.client.settings import (
     read_namespace,
 )
 from kora.client.transport import ExperimentResult
+from kora.client.validation import invalid_label
 from kora.ir.vcs_ref_json import decode_strict_json
 from kora.models.evaluations import COMMAND_BYTES
 from kora.models.experiments import ExperimentCommand
@@ -42,16 +45,20 @@ def experiment_command(
         invalid_argument("Invalid graph name.", as_json)
     command = None
     if labels is None:
+        invalid_json = "Expected one experiment action as JSON (up to 32 KiB)."
         try:
-            command = ExperimentCommand.model_validate(
-                decode_strict_json(
-                    sys.stdin.buffer.read(COMMAND_BYTES + 1), COMMAND_BYTES, 12
-                )
+            body = decode_strict_json(
+                sys.stdin.buffer.read(COMMAND_BYTES + 1), COMMAND_BYTES, 12
             )
         except (OSError, ValueError):
-            invalid_argument(
-                "Expected one experiment action as JSON (up to 32 KiB).", as_json
-            )
+            invalid_argument(invalid_json, as_json)
+        try:
+            command = ExperimentCommand.model_validate(body)
+        except ValidationError as error:
+            issue = invalid_label(error, body)
+            if issue is not None:
+                invalid_argument(issue.message, as_json, details=issue.details)
+            invalid_argument(invalid_json, as_json)
 
     async def call() -> ExperimentResult:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
