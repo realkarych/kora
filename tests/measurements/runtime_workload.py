@@ -272,11 +272,10 @@ def fits(model: type[BaseModel], payload: bytes) -> bool:
 
 
 def final_page_capacity(closures: list[dict[str, object]]) -> int:
-    return max(
-        count
-        for count in range(1, len(closures) + 1)
-        if fits(RecoveryPage, final_page(closures, count))
-    )
+    for count in range(len(closures), 0, -1):
+        if fits(RecoveryPage, final_page(closures, count)):
+            return count
+    raise ValueError("no final recovery page fits")
 
 
 def page_rows() -> dict[str, tuple[Action, int]]:

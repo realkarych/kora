@@ -16,6 +16,12 @@ from scripts.ci.lane_plan import (
 )
 from tests.measurements.storage_evidence_common import EvidenceFailure, junit_nodes
 from tests.scaffold_evidence import CHILD_NAMES, matrix_arguments
+from tests.support.ci_progress import (
+    Progress,
+    failure_summary,
+    job_context,
+    last_phases,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 COHORT_SCRIPT = ROOT / "scripts/ci/ordinary_cohorts.sh"
@@ -420,6 +426,10 @@ def test_children_run_exactly_their_argument_files(tmp_path: Path) -> None:
     }
     assert junit_nodes(output / "child-2.xml") == {"test_planned.test_second"}
     assert first_log.index("test_third") < first_log.index("test_first")
+    for child in ("child-1", "child-2"):
+        phases = last_phases(output / f"{child}.progress")
+        assert phases[0].endswith(" startup")
+        assert phases[-1].endswith(" finished")
     assert [(output / f"child-{index}.exit").read_text() for index in (1, 2)] == [
         "0\n",
         "0\n",
@@ -582,7 +592,14 @@ def test_interrupted_cohort_preserves_only_regular_evidence(tmp_path: Path) -> N
         **os.environ,
         "RUNNER_TEMP": str(tmp_path),
         "GITHUB_ENV": str(environment_file),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
         "KORA_SCAFFOLD_DIRECTORY": str(evidence),
+        "KORA_SCAFFOLD_RUN": "123",
+        "KORA_SCAFFOLD_ATTEMPT": "2",
+        "KORA_WORKFLOW_REVISION": "a" * 40,
+        "KORA_SCAFFOLD_OS": "ubuntu-24.04",
+        "KORA_SCAFFOLD_PYTHON": "3.15.3",
+        "KORA_SCAFFOLD_LANE": "general-27",
     }
     script = (
         "open_ordinary_output\n"
@@ -617,6 +634,14 @@ def test_interrupted_cohort_preserves_only_regular_evidence(tmp_path: Path) -> N
     os.mkfifo(output / "child-2.xml")
     (output / "child-3.xml").mkdir()
     (output / "child-3.args").write_text("tests/test_value.py::test_value\n")
+    (output / "child-1.progress").write_text(
+        "126ms 0123456789abcdef postgres-drop\n"
+        "127ms 0123456789abcdef fixture-payload\n"
+        "::error::private\n"
+    )
+    (output / "child-2.progress").symlink_to(output / "child-1.progress")
+    os.mkfifo(output / "child-3.progress")
+
     copied = subprocess.run(
         ["/bin/bash", str(LANE_SCRIPT), "preserve"],
         env={**environment, "KORA_ORDINARY_OUTPUT": str(output)},
@@ -631,6 +656,64 @@ def test_interrupted_cohort_preserves_only_regular_evidence(tmp_path: Path) -> N
     assert sorted(path.name for path in evidence.iterdir()) == ["child-1.log"]
     assert (evidence / "child-1.log").read_text() == "entered"
     assert not (evidence / "receipt.json").exists()
+    summary = (tmp_path / "summary").read_bytes()
+    assert summary == copied.stdout
+    assert b"Run 123, attempt 2" in summary
+    assert b"a" * 40 in summary
+    assert b"ubuntu-24.04, Python 3.15.3, general-27" in summary
+    assert (
+        job_context({**environment, "KORA_SCAFFOLD_RUN": "1\n::error::private"}) == ""
+    )
+    assert summary.count(b"no exit status recorded") == 3
+    assert summary.count(b"postgres-drop") == 1
+    assert b"fixture-payload" not in summary
+    assert b"private" not in summary
+
+
+def test_progress_retains_only_recent_bounded_phases_on_interrupt(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "child-1.progress"
+    tracker = Progress()
+
+    def interrupt() -> None:
+        with tracker.track(output):
+            tracker.mark("test", "private-module::test_example[sensitive]")
+            for _ in range(12):
+                tracker.mark("evaluation-step")
+            tracker.mark("postgres-drop")
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        interrupt()
+    tracker.mark("cleanup")
+
+    lines = last_phases(output)
+    assert len(lines) == 6
+    assert lines[-1].endswith(" postgres-drop")
+    assert len({line.split()[1] for line in lines}) == 1
+    assert "sensitive" not in output.read_text()
+    assert output.stat().st_size <= 512
+
+
+def test_progress_is_diagnostic_only_and_reports_missing_xml(tmp_path: Path) -> None:
+    for name in CHILD_NAMES:
+        (tmp_path / f"{name}.exit").write_text("0\n")
+        (tmp_path / f"{name}.xml").write_text("present")
+    (tmp_path / "child-1.progress").write_bytes(b"x" * 513)
+
+    passed = failure_summary(tmp_path)
+    (tmp_path / "child-1.exit").write_text("1\n")
+    (tmp_path / "child-2.exit").write_text("130\n")
+    (tmp_path / "child-3.xml").unlink()
+    failed = failure_summary(tmp_path)
+
+    assert passed == ""
+    assert "pytest failure" in failed
+    assert "interrupted" in failed
+    assert "missing test report" in failed
+    assert "xxx" not in failed
+    assert "private" not in failed
 
 
 @pytest.mark.parametrize("invalid", [None, "missing", "empty", "symlink"])

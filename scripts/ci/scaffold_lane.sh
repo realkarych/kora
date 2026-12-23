@@ -10,14 +10,9 @@ admit_lane() {
     *) exit 1 ;;
   esac
   case "$KORA_SCAFFOLD_LANE" in
-    general-[1-9]|general-1[0-9]|general-2[0-3]|storage|local-runtime|local-runtime-launch-[12]) ;;
-    general-2[4-6])
-      case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" in
-        ubuntu-24.04:3.11.18|ubuntu-24.04:3.15.3) ;;
-        *) exit 1 ;;
-      esac
-      ;;
-    general-27) test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = ubuntu-24.04:3.15.3 ;;
+    general-*) python3 -I -B "$(dirname "${BASH_SOURCE[0]}")/lane_limits.py" \
+      "$KORA_SCAFFOLD_OS" "${KORA_SCAFFOLD_PYTHON:-}" "$KORA_SCAFFOLD_LANE" ;;
+    storage|local-runtime|local-runtime-launch-[12]) ;;
     local-runtime-2)
       case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" in
         ubuntu-24.04:3.11.18|ubuntu-24.04:3.15.3|macos-15:3.11.18) ;;
@@ -235,6 +230,7 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     preserve)
       test -n "${KORA_ORDINARY_OUTPUT:-}"
       preserve_ordinary_evidence
+      python3 -I -B tests/support/ci_progress.py "$KORA_ORDINARY_OUTPUT"
       ;;
     *) exit 1 ;;
   esac

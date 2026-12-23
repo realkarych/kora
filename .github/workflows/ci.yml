@@ -158,6 +158,13 @@ jobs:
       - name: Install locked dependencies
         id: dependencies
         run: bash scripts/ci/scaffold_lane.sh dependencies
+      - name: Check lockfile and Python style
+        id: source_checks
+        if: ${{ matrix.lane == 'static-checks' }}
+        run: |
+          uv lock --check
+          uv run --no-sync ruff format --check .
+          uv run --no-sync ruff check --ignore-noqa .
       - name: Install locked frontend dependencies
         id: frontend_dependencies
         run: pnpm --dir web install --frozen-lockfile
@@ -174,11 +181,7 @@ jobs:
         id: static_checks
         if: ${{ matrix.lane == 'static-checks' }}
         run: |
-          uv lock --check
-          uv run --no-sync ruff format --check .
-          uv run --no-sync ruff check --ignore-noqa .
           NODE_OPTIONS=--max-old-space-size=4096 uv run --no-sync pyright
-          pnpm --dir web run typecheck
           pnpm --dir web run lint
           pnpm --dir web run build
       - name: Verify Linux unit collision ownership
@@ -250,8 +253,10 @@ jobs:
           PREPARATION_OUTCOME: ${{ steps.preparation.outcome }}
           TEARDOWN_OUTCOME: ${{ steps.teardown.outcome }}
           FRONTEND_OUTCOME: ${{ steps.frontend_dependencies.outcome }}
+          SOURCE_OUTCOME: ${{ steps.source_checks.outcome }}
           STATIC_OUTCOME: ${{ steps.static_checks.outcome }}
           TESTS_OUTCOME: ${{ steps.tests.outcome }}
+          PRESERVE_OUTCOME: ${{ steps.cohort_evidence.outcome }}
           UPLOAD_OUTCOME: ${{ steps.evidence_upload.outcome }}
           DISTRIBUTIONS_OUTCOME: ${{ steps.distributions.outcome }}
           FINAL_SYNC_OUTCOME: ${{ steps.final_sync.outcome }}
@@ -423,7 +428,6 @@ jobs:
           uv run --no-sync ruff format --check .
           uv run --no-sync ruff check --ignore-noqa .
           NODE_OPTIONS=--max-old-space-size=4096 uv run --no-sync pyright
-          pnpm --dir web run typecheck
           pnpm --dir web run lint
           pnpm --dir web run build
       - name: Stage the locked Pi SDK witness
@@ -441,10 +445,6 @@ jobs:
         id: tests
         if: ${{ matrix.lane != 'static-checks' }}
         run: bash scripts/ci/scaffold_lane.sh tests
-      - name: Preserve general lane evidence
-        id: cohort_evidence
-        if: ${{ always() && startsWith(matrix.lane, 'general-') }}
-        run: bash scripts/ci/scaffold_lane.sh preserve
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         id: evidence_upload
         if: ${{ always() && matrix.lane != 'static-checks' && steps.frontend_prepared.outcome != 'failure' }}
@@ -556,51 +556,20 @@ jobs:
       - name: Install locked frontend dependencies
         id: frontend_dependencies
         run: pnpm --dir web install --frozen-lockfile
-      - name: Check Python and frontend sources
-        id: static_checks
-        if: ${{ matrix.lane == 'static-checks' }}
-        run: |
-          uv lock --check
-          uv run --no-sync ruff format --check .
-          uv run --no-sync ruff check --ignore-noqa .
-          NODE_OPTIONS=--max-old-space-size=4096 uv run --no-sync pyright
-          pnpm --dir web run typecheck
-          pnpm --dir web run lint
-          pnpm --dir web run build
-      - name: Prepare local runtime host fixtures
-        id: preparation
-        if: ${{ matrix.lane == 'local-runtime' }}
-        run: |
-          SECONDS=0
-          sudo --preserve-env=RUNNER_TEMP scripts/ci/prepare-local-runtime-fixtures.sh prepare
-          printf 'Host fixture preparation took %s s\n' "$SECONDS"
       - name: Collect and execute the exact test lane
         id: tests
-        if: ${{ matrix.lane != 'static-checks' }}
         run: bash scripts/ci/scaffold_lane.sh tests
       - name: Preserve general lane evidence
         id: cohort_evidence
-        if: ${{ always() && startsWith(matrix.lane, 'general-') }}
+        if: ${{ always() }}
         run: bash scripts/ci/scaffold_lane.sh preserve
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         id: evidence_upload
-        if: ${{ always() && matrix.lane != 'static-checks' }}
+        if: ${{ always() }}
         with:
           name: scaffold-tests-attempt-${{ github.run_attempt }}-${{ matrix.os }}-${{ matrix.python }}-${{ matrix.lane }}
           path: ${{ env.KORA_SCAFFOLD_DIRECTORY }}
           if-no-files-found: error
-      - name: Remove local runtime host fixtures
-        id: teardown
-        if: ${{ always() && matrix.lane == 'local-runtime' }}
-        run: sudo scripts/ci/prepare-local-runtime-fixtures.sh teardown
-      - name: Build isolated distributions offline
-        id: distributions
-        if: ${{ matrix.lane == 'local-runtime' }}
-        run: |
-          KORA_BUILD_OFFLINE=1 uv build --offline \
-            --python "$PWD/.venv/bin/python" \
-            --build-constraints "$KORA_BUILD_CONSTRAINT_DIR/constraints.txt" \
-            --require-hashes --clear
       - name: Check the synced environment and unchanged dependency files
         id: final_sync
         run: |
@@ -616,17 +585,13 @@ jobs:
         if: ${{ always() }}
         env:
           DEPENDENCIES_OUTCOME: ${{ steps.dependencies.outcome }}
-          PREPARATION_OUTCOME: ${{ steps.preparation.outcome }}
-          TEARDOWN_OUTCOME: ${{ steps.teardown.outcome }}
           FRONTEND_OUTCOME: ${{ steps.frontend_dependencies.outcome }}
-          STATIC_OUTCOME: ${{ steps.static_checks.outcome }}
           TESTS_OUTCOME: ${{ steps.tests.outcome }}
+          PRESERVE_OUTCOME: ${{ steps.cohort_evidence.outcome }}
           UPLOAD_OUTCOME: ${{ steps.evidence_upload.outcome }}
-          DISTRIBUTIONS_OUTCOME: ${{ steps.distributions.outcome }}
           FINAL_SYNC_OUTCOME: ${{ steps.final_sync.outcome }}
-          PI_SDK_STAGE_OUTCOME: skipped
           WORKFLOW_CANCELLED: ${{ steps.workflow_cancellation.outcome != 'skipped' }}
-        run: bash scripts/ci/require_outcomes.sh scaffold-lane
+        run: bash scripts/ci/require_outcomes.sh macos-general
 
   scaffold-evidence:
     name: Scaffold evidence
@@ -713,7 +678,7 @@ jobs:
               )
               ;;
             console)
-              pnpm --dir web run build
+              pnpm --dir web exec vite build
               targets=(
                 tests/cli/test_open_console.py
                 tests/api/test_packaging.py::test_console_tls_profile_serves_packaged_run_history
@@ -1172,11 +1137,10 @@ jobs:
         run: |
           python3 scripts/ci/acquire.py run 120 -- pnpm --dir web exec playwright install --only-shell chromium
         if: ${{ needs.change-scope.outputs.browser != 'false' }}
-      - name: Check and build browser sources
+      - name: Check browser sources
         run: |
           pnpm --dir web run typecheck
           pnpm --dir web run lint
-          pnpm --dir web run build
         if: ${{ needs.change-scope.outputs.browser != 'false' }}
       - name: Run browser checks
         run: |

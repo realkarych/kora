@@ -144,6 +144,7 @@ def run_gate(
         {name: value for name, value in values.items() if value is not None}
     )
     environment["GITHUB_OUTPUT"] = str(output)
+    environment["GITHUB_STEP_SUMMARY"] = str(output.with_suffix(".md"))
     return subprocess.run(
         ["/bin/bash", str(GATES), *arguments],
         env=environment,
@@ -228,10 +229,36 @@ def test_outcome_gate_refuses_malformed_requirements(
     assert recorded(output) == ""
 
 
+def lane_gate(platform: str | None, lane: str | None) -> str:
+    if platform == MACOS and lane and lane.startswith("general-"):
+        return "macos-general"
+    return "scaffold-lane"
+
+
 def expected_lane_outcomes(platform: str, lane: str) -> dict[str, str]:
+    if lane_gate(platform, lane) == "macos-general":
+        return {
+            "DEPENDENCIES_OUTCOME": "success",
+            "FRONTEND_OUTCOME": "success",
+            "TESTS_OUTCOME": "success",
+            "PRESERVE_OUTCOME": "success",
+            "UPLOAD_OUTCOME": "success",
+            "FINAL_SYNC_OUTCOME": "success",
+            "WORKFLOW_CANCELLED": "false",
+        }
     return {
         **dict.fromkeys(COMPLETION_FIELDS, "success"),
         **LANE_OUTCOMES[lane],
+        **(
+            {
+                "SOURCE_OUTCOME": "success" if lane == "static-checks" else "skipped",
+                "PRESERVE_OUTCOME": "success"
+                if lane.startswith("general-")
+                else "skipped",
+            }
+            if platform == LINUX
+            else {}
+        ),
         "FRONTEND_OUTCOME": (
             "skipped"
             if platform == MACOS
@@ -303,9 +330,9 @@ def test_lane_completion_rejects_every_incomplete_outcome(
         "KORA_SCAFFOLD_OS": platform,
         "KORA_SCAFFOLD_PYTHON": (
             "3.11.18"
-            if lane
+            if platform == MACOS
+            or lane
             in (
-                *MACOS_ONLY_LAUNCH_LANES,
                 "local-runtime",
                 "local-runtime-2",
                 "storage-source",
@@ -323,7 +350,7 @@ def test_lane_completion_rejects_every_incomplete_outcome(
 
     results = [
         run_gate(
-            ["scaffold-lane"],
+            [lane_gate(platform, lane)],
             {**values, "KORA_SCAFFOLD_PYTHON": python},
             tmp_path / "output",
         )
@@ -398,7 +425,7 @@ def test_extra_general_lane_requires_an_approved_ubuntu_python_and_evidence(
         "UPLOAD_OUTCOME": upload,
     }
 
-    result = run_gate(["scaffold-lane"], values, tmp_path / "output")
+    result = run_gate([lane_gate(system, "general-1")], values, tmp_path / "output")
 
     assert (result.returncode == 0) is (number <= limit and upload == "success")
 
@@ -508,9 +535,75 @@ def test_lane_completion_accepts_exact_platform_and_lane_outcomes(
         "KORA_SCAFFOLD_LANE": lane,
     }
 
-    result = run_gate(["scaffold-lane"], values, tmp_path / "output")
+    result = run_gate([lane_gate(platform, lane)], values, tmp_path / "output")
 
     assert result.returncode == 0, result.stderr
+
+
+def test_specialized_macos_gate_rejects_general_lanes(tmp_path: Path) -> None:
+    values: dict[str, str | None] = {
+        **dict.fromkeys(COMPLETION_FIELDS, "success"),
+        **TESTS_ONLY,
+        "DISTRIBUTIONS_OUTCOME": "skipped",
+        "PI_SDK_STAGE_OUTCOME": "skipped",
+        "WORKFLOW_CANCELLED": "false",
+        "KORA_SCAFFOLD_OS": MACOS,
+        "KORA_SCAFFOLD_PYTHON": "3.11.18",
+        "KORA_SCAFFOLD_LANE": "general-1",
+    }
+
+    result = run_gate(["scaffold-lane"], values, tmp_path / "output")
+
+    assert result.returncode != 0
+
+
+@pytest.mark.parametrize(
+    ("system", "python", "lane", "admitted"),
+    [
+        (MACOS, "3.11.18", "general-23", True),
+        (MACOS, "3.11.18", "general-24", False),
+        (MACOS, "3.11.18", "storage", False),
+        (MACOS, "3.11.18", "static-checks", False),
+        (MACOS, "3.15.3", "general-1", False),
+        (LINUX, "3.11.18", "general-1", False),
+    ],
+)
+def test_macos_general_gate_only_admits_the_scheduled_matrix(
+    tmp_path: Path, system: str, python: str, lane: str, admitted: bool
+) -> None:
+    values: dict[str, str | None] = {
+        **expected_lane_outcomes(MACOS, "general-1"),
+        "KORA_SCAFFOLD_OS": system,
+        "KORA_SCAFFOLD_PYTHON": python,
+        "KORA_SCAFFOLD_LANE": lane,
+    }
+
+    result = run_gate(["macos-general"], values, tmp_path / "output")
+
+    assert (result.returncode == 0) is admitted
+
+
+def test_scaffold_failure_summary_separates_upstream_and_evidence(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "output"
+    values: dict[str, str | None] = {
+        **SCAFFOLD_SUCCESS,
+        "LANES_RESULT": "failure",
+        "MACOS_LANES_RESULT": "cancelled",
+        "VERIFICATION_OUTCOME": "failure",
+        "DOWNLOAD_OUTCOME": "private value",
+    }
+
+    result = run_gate(["scaffold-evidence"], values, output)
+
+    summary = output.with_suffix(".md").read_text()
+    assert result.returncode != 0
+    assert not recorded(output)
+    assert "LANES_RESULT failure" in summary
+    assert summary.index("MACOS_LANES_RESULT cancelled") < summary.index("Evidence job")
+    assert "VERIFICATION_OUTCOME failure" in summary
+    assert "private value" not in summary
 
 
 @pytest.mark.parametrize(

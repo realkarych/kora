@@ -11,7 +11,10 @@ launch_children() {
     names+=("$(basename "$arguments" .args)")
   done
   for name in "${names[@]}"; do
-    uv run --no-sync python -m tests.support.ordinary_pytest -v --exitfirst -o cache_dir="$KORA_ORDINARY_OUTPUT/cache-$name" --basetemp="$KORA_ORDINARY_OUTPUT/tmp-$name" --junitxml="$KORA_ORDINARY_OUTPUT/$name.xml" "@$KORA_ORDINARY_OUTPUT/$name.args" > "$KORA_ORDINARY_OUTPUT/$name.log" 2>&1 &
+    uv run --no-sync python -m tests.support.ordinary_pytest \
+      --ci-progress "$KORA_ORDINARY_OUTPUT/$name.progress" -v --exitfirst --durations=5 \
+      -o cache_dir="$KORA_ORDINARY_OUTPUT/cache-$name" --basetemp="$KORA_ORDINARY_OUTPUT/tmp-$name" \
+      --junitxml="$KORA_ORDINARY_OUTPUT/$name.xml" "@$KORA_ORDINARY_OUTPUT/$name.args" > "$KORA_ORDINARY_OUTPUT/$name.log" 2>&1 &
     pids+=("$!")
     evidence+=("$name.log" "$name.xml" "$name.exit")
   done
