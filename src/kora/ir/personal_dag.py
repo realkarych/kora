@@ -210,24 +210,27 @@ def _field(schema: JsonObject, name: str) -> JsonObject:
 def _schema_types(schema: JsonObject) -> frozenset[str]:
     declared = schema.get("type")
     if isinstance(declared, str):
-        return frozenset({declared})
-    if isinstance(declared, list):
-        return frozenset(item for item in declared if isinstance(item, str))
-    alternatives = schema.get("anyOf")
-    if not isinstance(alternatives, list):
-        return SIMPLE_TYPES
-    possible: set[str] = set()
-    for option in alternatives:
-        if not isinstance(option, dict):
+        possible = {declared}
+    elif isinstance(declared, list):
+        possible = {item for item in declared if isinstance(item, str)}
+    else:
+        alternatives = schema.get("anyOf")
+        if not isinstance(alternatives, list):
             return SIMPLE_TYPES
-        possible.update(_schema_types(option))
+        possible = set[str]()
+        for option in alternatives:
+            if not isinstance(option, dict):
+                return SIMPLE_TYPES
+            possible.update(_schema_types(option))
+    if "number" in possible:
+        possible.add("integer")
     return frozenset(possible)
 
 
 def _check_type(schema: JsonObject, actual: str | JsonObject) -> None:
     expected = _schema_types(schema)
     kinds = {actual} if isinstance(actual, str) else _schema_types(actual)
-    if kinds.isdisjoint(expected) and not ("integer" in kinds and "number" in expected):
+    if kinds.isdisjoint(expected):
         raise InvalidTransform("Projected field type does not match the output schema.")
 
 
@@ -272,7 +275,12 @@ def _check_row(row: JsonObject, key: JsonValue) -> None:
 
 
 def check_operation_types(
-    op: str, spec: JsonObject, schemas: dict[str, JsonObject], schema: JsonObject
+    op: str,
+    spec: JsonObject,
+    schemas: dict[str, JsonObject],
+    schema: JsonObject,
+    *,
+    replay_skipped: bool = False,
 ) -> None:
     if op == "project":
         for field, expression in spec.items():
@@ -284,6 +292,11 @@ def check_operation_types(
                 value = (
                     projected_schema(schemas[port], suffix) if suffix else schemas[port]
                 )
+                if replay_skipped and (
+                    not isinstance(value.get("type"), str)
+                    or not isinstance(target.get("type"), str | list)
+                ):
+                    continue
                 _check_type(target, value)
         return
     if spec.get("mode") == "winner":
@@ -371,6 +384,8 @@ def _validate_node(
     node: Node,
     controlled: dict[str, str],
     params: JsonObject | MISSING,
+    *,
+    replay_skipped: bool,
 ) -> None:
     if isinstance(node, SubgraphNode):
         if not isinstance(graph, Graph) or not node.model_dump().keys() <= {
@@ -488,7 +503,9 @@ def _validate_node(
             ref.optional is True for ref in node.inputs.values()
         ):
             raise InvalidTransform("Merge and compare require every input.")
-        check_operation_types(op, spec, schemas, structured[0].schema_)
+        check_operation_types(
+            op, spec, schemas, structured[0].schema_, replay_skipped=replay_skipped
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -497,7 +514,9 @@ class DagIssue:
     message: str
 
 
-def dag_issue(graph: Graph) -> DagIssue | None:
+def dag_issue(
+    graph: Graph, *, replay_skipped: frozenset[str] = frozenset()
+) -> DagIssue | None:
     definitions = {} if graph.subgraphs is MISSING else graph.subgraphs
     used: set[str] = set()
     total = len(graph.nodes)
@@ -553,11 +572,14 @@ def dag_issue(graph: Graph) -> DagIssue | None:
             return DagIssue(name, issue.message)
     if used != definitions.keys() or (graph.subgraphs is not MISSING and not used):
         return DagIssue(min(graph.nodes), "Use each declared subgraph.")
-    return _scope_issue(graph, graph.params)
+    return _scope_issue(graph, graph.params, replay_skipped=replay_skipped)
 
 
 def _scope_issue(
-    graph: Graph | Subgraph, params: JsonObject | MISSING
+    graph: Graph | Subgraph,
+    params: JsonObject | MISSING,
+    *,
+    replay_skipped: frozenset[str] = frozenset(),
 ) -> DagIssue | None:
     name = min(graph.nodes)
     if len(graph.nodes) > MAX_NODES:
@@ -599,7 +621,14 @@ def _scope_issue(
         edges: dict[str, set[str]] = {}
         for name in sorted(graph.nodes):
             node = graph.nodes[name]
-            _validate_node(graph, name, node, controlled, params)
+            _validate_node(
+                graph,
+                name,
+                node,
+                controlled,
+                params,
+                replay_skipped=name in replay_skipped,
+            )
             edges[name] = {controlled[name]} if name in controlled else set()
             if node.inputs is not MISSING:
                 edges[name].update(
@@ -711,8 +740,12 @@ def _route_issue(
     return None
 
 
-def supported_dag(graph: Graph) -> bool:
-    return general_graph(graph) and dag_issue(graph) is None
+def supported_dag(
+    graph: Graph, *, replay_skipped: frozenset[str] = frozenset()
+) -> bool:
+    return (
+        general_graph(graph) and dag_issue(graph, replay_skipped=replay_skipped) is None
+    )
 
 
 def personal_node(graph: Graph, path: str) -> Node | None:

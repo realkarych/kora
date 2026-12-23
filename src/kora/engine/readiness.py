@@ -143,9 +143,13 @@ def graph_readiness(
     pin: GraphVersionPin,
     graph: Graph | Subgraph,
     body: BodyIteration | None = None,
+    *,
+    replay_skipped: frozenset[str] = frozenset(),
 ) -> PreparedReadiness:
     nodes = graph.nodes
-    personal_dag = isinstance(graph, Graph) and supported_dag(graph)
+    personal_dag = isinstance(graph, Graph) and supported_dag(
+        graph, replay_skipped=replay_skipped
+    )
     prepared: dict[str, ReadinessNode] = {}
     for name, node in nodes.items():
         inputs: list[ReadinessInput] = []

@@ -95,6 +95,24 @@ def test_nullable_projection_checks_overlap_at_both_boundaries(
         )
 
 
+@pytest.mark.parametrize(("source", "target"), [("float", "int"), ("int", "float")])
+def test_nullable_numeric_projection_accepts_shared_integers(
+    tmp_path: Path, source: str, target: str
+) -> None:
+    path = tmp_path / "graph.py"
+    path.write_text(
+        NULLABLE.replace("Optional[str]", f"Optional[{source}]").replace("TYPE", target)
+    )
+
+    compiled = compile_graph(path)
+    assert isinstance(compiled, CompiledGraph)
+    checked = check_deployment_document(
+        GraphDocument.model_validate(compiled.document), PERSONAL, DEFAULT_POLICY
+    )
+
+    assert checked.deployable
+
+
 @pytest.mark.parametrize("attempts", [1, 2])
 def test_fixed_report_retry_points_to_keyword_and_ir_field(
     tmp_path: Path, attempts: int
