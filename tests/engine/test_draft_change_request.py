@@ -4,11 +4,13 @@ from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from hashlib import sha256
 from pathlib import Path
 from typing import Literal, cast
 
 import pytest
 from sqlalchemy import Connection, event, select, update
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.conformance.capture import Capture, captured
 from kora.conformance.common import CONFORMANCE_COMPONENT, context_for, utc_now
@@ -21,6 +23,7 @@ from kora.db.connection import Database
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.tables import approval_request, artifact_version, node_instance, run, wait
 from kora.engine.bound_approval import (
+    MAX_OBSERVATION_BYTES,
     BoundApprovalSpec,
     ObservationBackoff,
     PendingHeadObservation,
@@ -40,6 +43,7 @@ from kora.ir import PrincipalRef
 from kora.ir.json import JsonObjectField
 from kora.ir.node import ErrorClass
 from kora.ir.vcs_ref import VcsRef
+from kora.ir.vcs_ref_json import canonical_bytes
 from kora.observability import Level, LoggingSettings
 from kora.plugins.vcs.git import GitVcs, create_provider
 from kora.plugins.vcs.git.github_model import GitHubConfiguration
@@ -56,6 +60,7 @@ from kora.protocols.vcs import (
 from tests.db.closing import until
 from tests.db.seed import DIGEST, START, FakeClock, Seeder, fixed_randomness
 from tests.engine.promotion_support import READ_LIMITS
+from tests.engine.test_bound_approval import ObservingReader
 from tests.fixtures.provider_tooling.src.kora_tooling_fixture.github_exercises import (
     exercise_for,
 )
@@ -1230,29 +1235,104 @@ async def test_dispatch_sanitizes_protocol_error_diagnostics(
         assert HOST_TEXT_MARKER not in serialized
 
 
+async def _legacy_v2_answer(writer: AsyncConnection, seeded: SeededApproval) -> None:
+    record = await read_bound_approval(
+        writer, seeded.scope.namespace_id, seeded.approval_id
+    )
+    assert record is not None
+    item = record.item
+    assert item.target_ref is None
+    assert item.deadline is not None
+    facts = item.model_dump(
+        mode="json", exclude={"status", "observed_head_sha", "target_ref", "error"}
+    )
+    facts["deadline"] = item.deadline.isoformat()
+    response = {
+        "version": 2,
+        "decision": "approve",
+        "revision": sha256(canonical_bytes(facts)).hexdigest(),
+    }
+    await writer.execute(
+        update(approval_request)
+        .where(approval_request.c.id == seeded.approval_id)
+        .values(response=response)
+    )
+
+
 @pytest.mark.asyncio
-async def test_dispatch_supports_cleared_observation_current_target(
-    database: Database, tmp_path: Path
+@pytest.mark.parametrize("version", [1, 2])
+async def test_legacy_approval_without_target_never_authorizes_create(
+    database: Database, tmp_path: Path, version: int
 ) -> None:
     with _github_harness(tmp_path, ChangeRequestCase.CREATE) as harness:
         seeded = await _seed_approved(database, harness.published, clear_current=True)
         dispatch = _dispatch_for(harness.case, harness.published)
+        reader = FakeHeadReader()
+        if version == 2:
+            async with database.transaction() as writer:
+                await _legacy_v2_answer(writer, seeded)
+        await database.close()
+        restored = Database(database.settings)
 
-        outcome = await dispatch_draft_change_request(
+        try:
+            outcome = await dispatch_draft_change_request(
+                restored,
+                seeded.scope.namespace_id,
+                seeded.approval_id,
+                reader,
+                harness.provider,
+                dispatch,
+                harness.context,
+                harness.create_context,
+                recovery_search=_search_for(harness.recovery_search, harness.published),
+                recovery_context=harness.recovery_context,
+            )
+            saved = await _observation(restored, seeded)
+        finally:
+            await restored.close()
+
+        assert outcome.status == "refused"
+        assert outcome.reason == "dispatch_ref_mismatch"
+        assert saved.draft_action is None
+        assert reader.calls == harness.server.posts == 0
+        assert not harness.server.cases
+
+
+@pytest.mark.asyncio
+async def test_dispatch_reserves_space_for_the_result_before_a_post(
+    database: Database, tmp_path: Path
+) -> None:
+    with _github_harness(tmp_path, ChangeRequestCase.CREATE) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        observation = await _observation(database, seeded)
+        document = observation.model_dump(mode="json")
+        ref = document["current"]["ref"]
+        ref["diff_stat"] += "x" * (
+            MAX_OBSERVATION_BYTES - len(observation.model_dump_json().encode()) - 510
+        )
+        intent = replace(dispatch.call.intent, published=VcsRef.model_validate(ref))
+        request = replace(dispatch, call=replace(dispatch.call, intent=intent))
+        async with database.transaction() as writer:
+            await writer.execute(update(wait).values(observation=document))
+        head = FakeHeadReader()
+
+        result = await dispatch_draft_change_request(
             database,
             seeded.scope.namespace_id,
             seeded.approval_id,
+            head,
             harness.provider,
-            harness.provider,
-            dispatch,
+            request,
             harness.context,
             harness.create_context,
         )
+        saved = await _observation(database, seeded)
 
-        assert outcome.status == "created"
-        assert outcome.fact is not None
-        assert outcome.fact.draft is True
-        assert harness.server.cases[ChangeRequestCase.CREATE].posted_drafts == [True]
+        assert result.status == "refused"
+        assert result.reason == "observation_too_large"
+        assert saved.draft_action is None
+        assert head.calls == harness.server.posts == 0
 
 
 @pytest.mark.asyncio
@@ -1777,9 +1857,9 @@ async def test_retry_cannot_settle_outstanding_create_from_an_older_pr(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("damaged", [False, True])
+@pytest.mark.parametrize("state", ["stopped", "damaged", "legacy", "legacy_v2"])
 async def test_recovery_after_restart_requires_consistent_create_evidence(
-    database: Database, tmp_path: Path, damaged: bool
+    database: Database, tmp_path: Path, state: str
 ) -> None:
     scenario = ChangeRequestCase.RESPONSE_LOSS
     with _github_harness(tmp_path, scenario) as harness:
@@ -1800,14 +1880,19 @@ async def test_recovery_after_restart_requires_consistent_create_evidence(
         async with database.transaction() as writer:
             await writer.execute(select(1))
             await TransitionLocks(writer).acquire_run(seeded.run_id)
-            if damaged:
+            if state != "stopped":
                 document = observation.model_dump(mode="json")
-                document["draft_action"]["create_attempted"] = False
+                if state == "damaged":
+                    document["draft_action"]["create_attempted"] = False
+                else:
+                    document["current"] = None
                 await writer.execute(
                     update(wait)
                     .where(wait.c.id == seeded.wait_id)
                     .values(observation=document)
                 )
+                if state == "legacy_v2":
+                    await _legacy_v2_answer(writer, seeded)
             else:
                 await writer.execute(
                     update(run)
@@ -1835,7 +1920,10 @@ async def test_recovery_after_restart_requires_consistent_create_evidence(
                 recovery_search=recovery,
                 recovery_context=harness.recovery_context,
             )
-            saved = None if damaged else await _observation(restored, seeded)
+            saved = None if state == "damaged" else await _observation(restored, seeded)
+            if state in ("legacy", "legacy_v2"):
+                replay = await _retry_from_history(restored, seeded, harness)
+                assert replay.status == "refused"
         finally:
             await restored.close()
 
@@ -1845,7 +1933,7 @@ async def test_recovery_after_restart_requires_consistent_create_evidence(
         assert observation.draft_action.create_attempted
         assert head.calls == 0
         assert harness.server.cases[scenario].counts() == (1, 1)
-        if damaged:
+        if state == "damaged":
             assert retry.status == "refused"
             assert retry.reason == "observation_invalid"
             assert harness.server.cases[scenario].list_reads == 0
@@ -1857,6 +1945,129 @@ async def test_recovery_after_restart_requires_consistent_create_evidence(
             assert saved.draft_action is not None
             assert saved.draft_action.status == "reconciled"
             assert saved.draft_action.number == NUMBER
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grant", ["read", "wrong_scope"])
+async def test_local_grant_refusal_allows_one_verified_create_after_restart(
+    database: Database, tmp_path: Path, grant: str
+) -> None:
+    scenario = ChangeRequestCase.CREATE
+    with _github_harness(tmp_path, scenario) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        precreate = _search_for(harness.precreate_search, harness.published)
+        invalid = (
+            replace(dispatch, call=precreate.call) if grant == "read" else dispatch
+        )
+        head = ObservingReader(harness.provider, database)
+
+        async def issue(
+            reader: ObservingReader,
+            request: ChangeRequestDispatch,
+            ctx: ProtocolContext,
+        ) -> DraftChangeRequestOutcome:
+            return await dispatch_draft_change_request(
+                reader.database,
+                seeded.scope.namespace_id,
+                seeded.approval_id,
+                reader,
+                harness.provider,
+                request,
+                harness.context,
+                ctx,
+                precreate_search=precreate,
+                precreate_context=harness.precreate_context,
+                recovery_search=_search_for(harness.recovery_search, harness.published),
+                recovery_context=harness.recovery_context,
+            )
+
+        denied = await issue(head, invalid, harness.precreate_context)
+        posts = harness.server.posts
+        await database.close()
+        restored = Database(database.settings)
+        retried_head = ObservingReader(harness.provider, restored)
+        try:
+            before = await _observation(restored, seeded)
+            created = await issue(retried_head, dispatch, harness.create_context)
+            with pytest.raises(DraftChangeRequestConflict):
+                await issue(retried_head, dispatch, harness.create_context)
+            after = await _observation(restored, seeded)
+        finally:
+            await restored.close()
+
+        assert denied.status == "refused"
+        assert denied.reason == "vcs_binding_mismatch"
+        assert denied.error_class == ErrorClass.CONFIG_ERROR
+        assert before.draft_action is not None
+        assert before.draft_action.status == "refused"
+        assert before.draft_action.reason == "precreate_unresolved"
+        assert before.draft_action.error_class == ErrorClass.CONFIG_ERROR
+        assert not before.draft_action.create_attempted
+        assert posts == 0
+        assert created.status == "created"
+        assert after.draft_action is not None
+        assert after.draft_action.status == "created"
+        assert after.draft_action.intent_digest == before.draft_action.intent_digest
+        assert head.in_flight_during_call == retried_head.in_flight_during_call == [0]
+        assert harness.server.cases[scenario].counts() == (1, 1)
+        assert "recovery" not in harness.server.cases[scenario].repository_reads
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_ambiguous_grant_error_or_old_refusal_cannot_repeat_creation(
+    database: Database, tmp_path: Path, legacy: bool
+) -> None:
+    with _github_harness(tmp_path, ChangeRequestCase.CREATE) as harness:
+        seeded = await _seed_approved(database, harness.published)
+        dispatch = _dispatch_for(harness.case, harness.published)
+        requests = FakeChangeRequests(
+            create_error=KoraProtocolError("vcs_binding_mismatch", "invalid", False, {})
+        )
+        outcome = await dispatch_draft_change_request(
+            database,
+            seeded.scope.namespace_id,
+            seeded.approval_id,
+            FakeHeadReader(),
+            requests,
+            dispatch,
+            harness.context,
+            harness.create_context,
+        )
+        observation = await _observation(database, seeded)
+        if legacy:
+            document = observation.model_dump(mode="json")
+            document["draft_action"].update(
+                status="refused", error_class="config_error", create_attempted=False
+            )
+            async with database.transaction() as writer:
+                await writer.execute(update(wait).values(observation=document))
+        await database.close()
+        restored = Database(database.settings)
+
+        try:
+            if legacy:
+                with pytest.raises(DraftChangeRequestConflict):
+                    await _retry_from_history(restored, seeded, harness)
+            else:
+                retry = await _retry_from_history(restored, seeded, harness)
+                assert retry.status == "unknown"
+        finally:
+            await restored.close()
+
+        assert outcome.status == "unknown"
+        assert outcome.reason == "vcs_error"
+        assert observation.draft_action is not None
+        assert observation.draft_action.create_attempted
+        assert requests.create_calls == [dispatch]
+        assert harness.server.posts == 0
+        if legacy:
+            assert not harness.server.cases
+        else:
+            assert harness.server.cases[ChangeRequestCase.CREATE].repository_reads == [
+                "recovery"
+            ]
 
 
 @pytest.mark.asyncio
@@ -2134,16 +2345,17 @@ async def test_cancelled_contender_cannot_release_an_identical_live_marker(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "change", ["form", "gates", "during_check", "during_legacy_check"]
+    "change",
+    ["form", "gates", "target", "during_check", "during_legacy_check", "during_target"],
 )
 async def test_dispatch_rechecks_the_reviewed_facts_before_creating_a_draft(
     database: Database, tmp_path: Path, change: str
 ) -> None:
     with _github_harness(tmp_path, ChangeRequestCase.CREATE) as harness:
-        seeded = await _seed_approved(database, harness.published, clear_current=True)
+        seeded = await _seed_approved(database, harness.published)
         dispatch = _dispatch_for(harness.case, harness.published)
         selector = approval_request.c.id == seeded.approval_id
-        while_checking = change in ("during_check", "during_legacy_check")
+        while_checking = change.startswith("during_")
         async with database.transaction() as writer:
             record = await read_bound_approval(
                 writer, seeded.scope.namespace_id, seeded.approval_id
@@ -2166,8 +2378,15 @@ async def test_dispatch_rechecks_the_reviewed_facts_before_creating_a_draft(
                 update(approval_request).where(selector).values(response=response)
             )
 
-        async def edit_form() -> None:
+        async def edit_evidence() -> None:
             async with database.transaction() as writer:
+                if change in ("target", "during_target"):
+                    observation = PendingHeadObservation.model_validate(
+                        await writer.scalar(select(wait.c.observation))
+                    ).model_dump(mode="json")
+                    observation["current"]["ref"]["branch"] = "other"
+                    await writer.execute(update(wait).values(observation=observation))
+                    return
                 await writer.execute(
                     update(approval_request)
                     .where(selector)
@@ -2177,12 +2396,12 @@ async def test_dispatch_rechecks_the_reviewed_facts_before_creating_a_draft(
         class Reader(FakeHeadReader):
             async def head_sha(self, ref: VcsRef, ctx: ProtocolContext) -> str:
                 if while_checking:
-                    await edit_form()
+                    await edit_evidence()
                 return await super().head_sha(ref, ctx)
 
         head = Reader()
-        if change == "form":
-            await edit_form()
+        if change in ("form", "target"):
+            await edit_evidence()
 
         async def issue() -> DraftChangeRequestOutcome:
             return await dispatch_draft_change_request(
@@ -2202,6 +2421,8 @@ async def test_dispatch_rechecks_the_reviewed_facts_before_creating_a_draft(
         else:
             result = await issue()
             assert result.status == "refused"
+            if change == "target":
+                assert result.reason == "approval_response_invalid"
         saved = await _observation(database, seeded)
 
         assert head.calls == (1 if while_checking else 0)

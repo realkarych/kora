@@ -927,8 +927,11 @@ async def test_bound_inbox_rejected_with_private_registration(
 
 
 @pytest.mark.asyncio
-async def test_bound_inbox_refuses_gate_drift_with_the_same_commit(
-    database: Database, tmp_path: Path, kora_capture: Capture
+@pytest.mark.parametrize(
+    "change", ["gates", "repo", "branch", "base_commit", "diff_stat"]
+)
+async def test_bound_inbox_refuses_evidence_drift_with_the_same_commit(
+    database: Database, tmp_path: Path, kora_capture: Capture, change: str
 ) -> None:
     world = make_world(tmp_path, kora_capture)
     case = await seed_bound_case(database)
@@ -942,8 +945,11 @@ async def test_bound_inbox_refuses_gate_drift_with_the_same_commit(
         review = await client.get_bound_inbox_item("default", opened.approval_id)
         answer = BoundInboxAnswer(revision=review.response.revision, decision="approve")
         changed = opened.observation.model_dump(mode="json")
-        changed["gate_digests"]["checks"] = "c" * 64
-        changed["current"]["gate_digests"]["checks"] = "c" * 64
+        if change == "gates":
+            changed["gate_digests"]["checks"] = "c" * 64
+            changed["current"]["gate_digests"]["checks"] = "c" * 64
+        else:
+            changed["current"]["ref"][change] = "c" * 40
         async with database.transaction() as writer:
             await writer.execute(
                 wait.update()
@@ -951,6 +957,9 @@ async def test_bound_inbox_refuses_gate_drift_with_the_same_commit(
                 .values(observation=changed)
             )
 
+        if change != "gates":
+            refreshed = await client.get_bound_inbox_item("default", opened.approval_id)
+            assert refreshed.response.revision != review.response.revision
         with pytest.raises(ApiError) as failure:
             await client.respond_bound_inbox("default", opened.approval_id, answer)
         async with database.read_transaction() as reader:
@@ -962,7 +971,7 @@ async def test_bound_inbox_refuses_gate_drift_with_the_same_commit(
                 )
             ).one()
 
-    assert failure.value.code == "API006"
+    assert (failure.value.status, failure.value.code) == (409, "API006")
     assert fixture.reader is not None
     assert fixture.reader.calls == 0
     assert state == ("pending", None)

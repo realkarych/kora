@@ -3,7 +3,17 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import Table, Text, and_, case, cast, func, insert, select
+from sqlalchemy import (
+    ColumnElement,
+    Table,
+    Text,
+    and_,
+    case,
+    cast,
+    func,
+    insert,
+    select,
+)
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.claim_source_values import ClaimSourcesRejected
@@ -75,6 +85,27 @@ async def _require_graph(
 class GraphAccounts:
     revisions: Table = graph_account_revision
     bindings: Table = run_account
+
+    def current_run_binding(self) -> ColumnElement[bool]:
+        fields = self.revisions.c
+        binding = self.bindings.c
+        latest = (
+            select(case((fields.enabled.is_(True), fields.revision)))
+            .where(fields.graph_id == run.c.graph_id)
+            .order_by(fields.revision.desc())
+            .limit(1)
+            .correlate(run)
+            .scalar_subquery()
+        )
+        return (
+            select(binding.run_id)
+            .where(
+                binding.run_id == run.c.id,
+                binding.graph_id == run.c.graph_id,
+                binding.revision == latest,
+            )
+            .exists()
+        )
 
     async def set_enabled(
         self,

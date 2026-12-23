@@ -21,6 +21,7 @@ from kora.ir.vcs_ref import MAX_PATH_BYTES, MAX_PATHS, ChangedPath
 from kora.ir.vcs_ref_json import MAX_JSON_BYTES, canonical_size
 from kora.protocols.common import BoundaryModel, ProtocolContext, is_identifier
 from kora.protocols.deadlines import require
+from kora.protocols.errors import KoraProtocolError
 from kora.protocols.identity import Count, Identifier, Instant, object_size
 from kora.protocols.secret_value import SecretScope, SecretTransfer, SecretValue
 
@@ -466,6 +467,10 @@ class ChangeRequestIntent:
     repository_id: str
     base_branch: str
     published: VcsRef
+
+
+class ChangeRequestGrantRejected(KoraProtocolError):
+    """The provider rejected the grant locally before sending any request."""
 
 
 @dataclass(frozen=True)

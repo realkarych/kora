@@ -13,6 +13,7 @@ from kora.api.team_routes import TokenReceipt
 from kora.db.connection import Database
 from kora.db.tables import (
     approval_request,
+    artifact_version,
     node_instance,
     team_membership,
     team_token,
@@ -33,10 +34,14 @@ from tests.api.test_console_bound_inbox import (
     issue_cli,
 )
 from tests.api.test_console_sessions import LOGOUT, SAME_ORIGIN
+from tests.db.seed import Seeder
 from tests.engine.graph_output_cases import child
 from tests.engine.test_bound_approval import (
     BarrierReader,
+    BoundCase,
     delete_branch,
+    make_spec,
+    open_case_approval,
     push_new_commit,
 )
 from tests.plugins.authentication.test_oidc import client, signer
@@ -124,6 +129,99 @@ async def test_reads_require_the_runs_pinned_graph_account(
             assert response.headers["cache-control"] == "no-store"
             assert review.item.id not in response.text
             assert review.revision not in response.text
+
+
+@pytest.mark.asyncio
+async def test_mixed_inbox_pages_only_include_current_graph_accounts(
+    bound_console: BoundConsole,
+) -> None:
+    case = bound_console
+    old = case.run
+    scope = old.scope
+    accounts = GraphAccounts()
+
+    async def more_reviews(source: BoundCase, start: int, count: int) -> list[str]:
+        paths = [f"review_{i}" for i in range(start, start + count)]
+        async with case.database.transaction() as writer:
+            seed = Seeder(writer, source.clock, source.identifiers)
+            nodes = await seed.nodes(source.run_id, paths, "pending", True)
+        items: list[str] = []
+        for path, node_id in zip(paths, nodes, strict=True):
+            run = replace(source, node_id=node_id, node_path=path)
+            opened = await open_case_approval(
+                case.database, run, make_spec(run, case.world)
+            )
+            items.append(opened.approval_id)
+        return items
+
+    async with case.signed_in(case.application(case.routes)) as browser:
+        stale = await case.open_review(browser)
+        hidden = await more_reviews(old, 0, 25)
+        async with case.database.transaction() as writer:
+            seed = Seeder(writer, old.clock, old.identifiers)
+            await accounts.set_enabled(
+                writer, scope.namespace_id, scope.graph_id, True, case.clock.now()
+            )
+            values = seed.run_values(
+                scope.namespace_id, scope.graph_id, scope.version_id
+            )
+            await accounts.insert_run(writer, values)
+            run_id = str(values["id"])
+            node = await seed.node(run_id, "patch", status="succeeded")
+            artifact = (await writer.execute(select(artifact_version))).mappings().one()
+            artifact_id = seed.new_id()
+            await writer.execute(
+                artifact_version.insert().values(
+                    {
+                        **artifact,
+                        "id": artifact_id,
+                        "run_id": run_id,
+                        "node_instance_id": node,
+                    }
+                )
+            )
+        current = replace(old, run_id=run_id, artifact_id=artifact_id)
+        visible = await more_reviews(current, 0, 26)
+        hidden.extend(await more_reviews(old, 25, 1))
+        stale_path = f"{BOUND}/{stale.item.id}"
+        token = await issue_cli(browser)
+
+        first = await browser.get(BOUND, headers=SAME_ORIGIN)
+        second = await browser.get(
+            f"{PUBLIC}?status=all&cursor={visible[24]}",
+            headers={"authorization": "Bearer " + token.token},
+        )
+        end = await browser.get(f"{BOUND}?cursor={visible[-1]}", headers=SAME_ORIGIN)
+        hidden_cursor = await browser.get(
+            f"{BOUND}?cursor={hidden[0]}", headers=SAME_ORIGIN
+        )
+        denied = await browser.get(stale_path, headers=SAME_ORIGIN)
+        blocked = await browser.post(
+            stale_path + "/respond",
+            headers=mutation(browser),
+            json={"revision": stale.revision, "decision": "approve"},
+        )
+        detail = await browser.get(f"{BOUND}/{visible[0]}", headers=SAME_ORIGIN)
+        accepted = await browser.post(
+            f"{BOUND}/{visible[0]}/respond",
+            headers=mutation(browser),
+            json={"revision": detail.json()["revision"], "decision": "approve"},
+        )
+
+    assert first.status_code == second.status_code == 200
+    page = BoundInboxPage.model_validate_json(first.content)
+    tail = BoundInboxPage.model_validate_json(second.content)
+    assert [item.id for item in page.items] == visible[:25]
+    assert page.next_cursor == visible[24]
+    assert [item.id for item in tail.items] == visible[25:]
+    assert tail.next_cursor is None
+    assert end.json() == {"items": [], "next_cursor": None}
+    assert hidden_cursor.status_code == 409
+    assert hidden[0] not in hidden_cursor.text
+    assert all(key not in first.text + second.text for key in [stale.item.id, *hidden])
+    assert denied.status_code == blocked.status_code == 403
+    assert stale.revision not in denied.text + blocked.text
+    assert detail.status_code == accepted.status_code == 200
 
 
 @pytest.mark.asyncio

@@ -55,7 +55,10 @@ from kora.engine.bound_approval import (
     OpenedBoundApproval,
     open_bound_approval,
 )
-from kora.engine.draft_change_request import dispatch_draft_change_request
+from kora.engine.draft_change_request import (
+    DraftChangeRequestOutcome,
+    dispatch_draft_change_request,
+)
 from kora.engine.expiry_context import ExpiryContext
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.locks import TransitionLocks
@@ -1214,6 +1217,85 @@ async def test_flagship_sql_orders_response_loss_reconciles_single_draft_pr(
         serialized = repr(outcome) + json.dumps(events)
         assert CREDENTIAL_MARKER not in serialized
         assert HOST_TEXT_MARKER not in serialized
+
+
+@pytest.mark.asyncio
+async def test_reviewed_git_target_survives_restart_and_cannot_be_redirected(
+    database: Database, tmp_path: Path
+) -> None:
+    with _flagship_env(tmp_path, ChangeRequestCase.CREATE) as env:
+        _, filtered, _, _, gate_digests = await _publish_and_select(env)
+        ref = _github_dispatch_ref(filtered.ref)
+        approval = await _seed_and_open_approval(database, ref, gate_digests)
+        api = _build_api(database, approval, env)
+        case = env.exercise(ref.commit)
+        async with (
+            lifespan(api.app),
+            KoraClient(BASE_URL, REVIEWER_CREDENTIAL, asgi_app=api.app) as client,
+        ):
+            detail = await client.get_bound_inbox_item("default", approval.approval_id)
+            answer = BoundInboxAnswer(
+                revision=detail.response.revision, decision="approve"
+            )
+            await client.respond_bound_inbox("default", approval.approval_id, answer)
+        git(
+            env.home,
+            f"--git-dir={env.remote}",
+            "update-ref",
+            "refs/heads/other",
+            ref.commit,
+        )
+        await database.close()
+        restored = Database(database.settings)
+        reader = _TrackingHeadReader(env.provider, restored)
+        reopened_api = _build_api(restored, approval, env)
+
+        async def issue(target: VcsRef) -> DraftChangeRequestOutcome:
+            dispatch, context = env.dispatch_for(case, target)
+            return await dispatch_draft_change_request(
+                restored,
+                approval.scope.namespace_id,
+                approval.approval_id,
+                reader,
+                env.provider,
+                dispatch,
+                env.context,
+                context,
+            )
+
+        try:
+            async with (
+                lifespan(reopened_api.app),
+                KoraClient(
+                    BASE_URL, REVIEWER_CREDENTIAL, asgi_app=reopened_api.app
+                ) as client,
+            ):
+                saved = await client.get_bound_inbox_item(
+                    "default", approval.approval_id
+                )
+            redirected = [
+                await issue(ref.model_copy(update=change))
+                for change in (
+                    {"branch": "other"},
+                    {"repo": "other"},
+                    {"base_commit": env.alternate},
+                    {"diff_stat": "changed evidence"},
+                )
+            ]
+            before = (reader.calls, env.host_state.posts)
+            created = await issue(ref)
+        finally:
+            await restored.close()
+
+        assert saved.response.item.target_ref == ref
+        assert saved.response.revision == answer.revision
+        assert all(
+            outcome.status == "refused" and outcome.reason == "dispatch_ref_mismatch"
+            for outcome in redirected
+        )
+        assert before == (0, 0)
+        assert created.status == "created"
+        assert reader.calls == env.host_state.posts == 1
 
 
 @pytest.mark.asyncio
