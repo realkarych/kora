@@ -164,7 +164,7 @@ A branch reads required structured inputs. Use `branch("choose", inputs={"m": se
 
 The default trigger is `all_success`. Use `none_failed_min_one_success` or `one_success` at a join and wrap alternative outputs in `optional(ref)` or `optional(select(ref, "field"))`. Only a legitimate branch skip omits an input. Skips propagate through required dependencies and through a join when all its predecessors skip. All predecessors must finish. The compiler rejects mandatory inputs that cannot succeed together and routes with no completed data output left for the run result. A failed or cancelled producer blocks the join even with `one_success`. A required missing field or damaged artifact fails validation.
 
-The worker records the exact version consumed at each port. Replay verifies the stored requests, outputs, receipts, branch selections and lineage. The run result returns the completed sink's structured output. With multiple completed sinks it chooses the lexicographically first node ID. Usage and cost include every executed agent. See the [recorded runs](../tests/api/test_personal_dag.py) for complete examples.
+The worker records the exact version consumed at each port. Replay verifies the stored requests, outputs, receipts, branch selections and lineage. The run result returns the completed sink's structured output. With multiple completed sinks it chooses the lexicographically first node ID. Usage and cost include every executed agent. See the [recorded run harness](../tests/api/personal_dag_support.py) for complete examples.
 
 ### Built-in data operations
 
