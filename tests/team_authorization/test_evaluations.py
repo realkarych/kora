@@ -30,14 +30,18 @@ async def test_recorded_release_journey(
     tmp_path: Path,
 ) -> None:
     async with open_pilot(case, directory, client, preparer, tmp_path) as pilot:
+        scheduler = case.service.scheduler
+        runner = case.service.evaluations
+        assert scheduler is not None
+        assert runner is not None
+        scheduler.triggers = None
         proposal = await pilot.propose()
         await pilot.start(proposal)
-        runner = pilot.case.service.evaluations
-        assert runner is not None
 
         async with asyncio.timeout(60):
             for index in range(8):
-                await runner.step()
+                advanced = await runner.step()
+                assert advanced
                 claim = await pilot.worker.next_claim()
                 if index == 6:
                     path = BASE + "/runs/run_" + claim.run_id
