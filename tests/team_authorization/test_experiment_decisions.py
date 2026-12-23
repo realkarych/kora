@@ -6,6 +6,7 @@ from sqlalchemy import update
 
 from kora.api.experiment_stats import Counts, summarize
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.db.experiments import Store
 from kora.db.tables import run_inputs
 from kora.db.team_authentication import TeamDirectory
 from kora.models.experiments import ExperimentReceipt, ExperimentReport
@@ -151,7 +152,7 @@ async def test_changed_experiment_input_leaves_arm_spend_unknown(
     clock = case.service.clock
     assert isinstance(clock, AuthorityClock)
     async with open_pilot(
-        case, directory, client, preparer, tmp_path, ONE, randomness=Draws(0, 1)
+        case, directory, client, preparer, tmp_path, ONE, randomness=Draws(1, 0)
     ) as pilot:
         proposal, report = await short_evaluation(pilot)
         owner = await designate(pilot, directory)
@@ -171,6 +172,12 @@ async def test_changed_experiment_input_leaves_arm_spend_unknown(
         full = await status_of(pilot)
         assert full.series
         assert trial_id
+        async with case.service.database.read_snapshot() as reader:
+            tickets = await Store(reader, report.plan.graph_id).tickets(
+                opened.plan_id[3:]
+            )
+        assert tickets[0].run_id == trial_id[4:]
+        assert tickets[0].evidence is not None
 
         async with case.service.database.transaction() as writer:
             await writer.execute(
