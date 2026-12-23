@@ -115,7 +115,7 @@ def _startup_hint(reason: Refusal | None, *, pi: bool) -> str:
             "the database and artifact store together. From the original state "
             "directory, use the new installation to run\n"
             "test -f .kora-data/kora.db && "
-            'KORA_DATABASE_URL="sqlite+aiosqlite:///$PWD/.kora-data/kora.db" '
+            'KORA_DATABASE_URL="sqlite+aiosqlite:///.kora-data/kora.db" '
             "kora db upgrade"
         )
     if reason is Refusal.UNSUPPORTED_PLATFORM:

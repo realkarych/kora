@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import stat
+import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -13,6 +14,7 @@ from kora.__main__ import main, personal_access
 from kora.cli.personal import ServiceProcess, personal_command, spawn_service
 from kora.client.personal import personal_security
 from kora.db.evaluations_v1 import EVALUATIONS_REVISION
+from kora.db.experiments_v1 import EXPERIMENTS_REVISION
 from kora.observability.catalog import SCHEMA_VERSION
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
@@ -21,6 +23,7 @@ from kora.standalone._startup import (
     DatabaseUpgradeRequired,
     prepare_database,
     prepare_directory,
+    require_current_installation,
 )
 from tests.db.test_ordinary_sqlite_upgrade import prepare_revision, sqlite_files
 
@@ -215,3 +218,41 @@ def test_old_personal_database_needs_an_explicit_upgrade(
     assert "private-" not in output.err
     assert str(tmp_path) not in output.err
     assert sqlite_files(settings.sqlite_path) == before
+
+
+def test_upgrade_hint_keeps_percent_escapes_in_the_state_directory(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    original = tmp_path / "state%20A"
+    neighbor = tmp_path / "state A"
+    original.mkdir(mode=0o700)
+    neighbor.mkdir(mode=0o700)
+    selected, _ = prepare_directory(original)
+    other, _ = prepare_directory(neighbor)
+    asyncio.run(prepare_revision(selected, EVALUATIONS_REVISION))
+    asyncio.run(prepare_revision(other, EVALUATIONS_REVISION))
+    before = sqlite_files(other.sqlite_path)
+    shell = "/bin/zsh" if sys.platform == "darwin" else "/bin/sh"
+
+    status = failed_start(original, refusal("database_upgrade_required"), pi=True)
+    output = capfd.readouterr()
+    (command,) = [
+        line
+        for line in output.err.splitlines()
+        if line.startswith("test -f .kora-data/kora.db && ")
+    ]
+    result = subprocess.run(
+        [shell, "-f", "-c", command],
+        cwd=original,
+        env={"PATH": str(Path(sys.executable).parent)},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=30,
+    )
+
+    assert status == 78
+    assert output.out == ""
+    assert result.returncode == 0
+    assert result.stdout == f"{EXPERIMENTS_REVISION}\n".encode()
+    assert sqlite_files(other.sqlite_path) == before
+    asyncio.run(require_current_installation(selected.sqlite_path))
