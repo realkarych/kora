@@ -1,23 +1,17 @@
 import asyncio
 from pathlib import Path
 
-import pytest
-
 from kora.api.console_routes import CSRF, SESSION
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.db.team_authentication import TeamDirectory
 from kora.models.evaluations import Evaluations
 from kora.models.experiments import ExperimentReceipt
 from kora.plugins.authentication.oidc_identity import OidcClient
-from tests.api.deployment_cases import preparer
-from tests.api.support import storage_dir
 from tests.plugins.authentication.support import AuthorityClock
-from tests.plugins.authentication.test_oidc import client, signer
 from tests.team_authorization.evaluation_stand import (
     EVAL,
     FIXED,
     SUITE,
-    api_capture,
     command,
     open_pilot,
 )
@@ -34,13 +28,10 @@ from tests.team_authorization.experiment_stand import (
     status_of,
 )
 from tests.team_authorization.test_team_clients import pair
-from tests.team_authorization.test_team_worker import TeamCase, case
-
-__all__ = ["api_capture", "case", "client", "preparer", "signer", "storage_dir"]
+from tests.team_authorization.test_team_worker import TeamCase
 
 
-@pytest.mark.asyncio
-async def test_full_recorded_rehearsal_blocks_imbalanced_release(
+async def full_recorded_rehearsal(
     case: TeamCase,
     directory: TeamDirectory,
     client: OidcClient,
