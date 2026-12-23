@@ -263,12 +263,12 @@ def test_lane_shell_admits_only_planned_lane_names(
         *(
             (system, python, f"general-{number}", number <= limit)
             for system, python, limit in (
-                ("ubuntu-24.04", "3.11.18", 26),
-                ("ubuntu-24.04", "3.15.3", 27),
+                ("ubuntu-24.04", "3.11.18", 30),
+                ("ubuntu-24.04", "3.15.3", 31),
                 ("ubuntu-24.04", "3.14.0", 23),
                 ("macos-15", "3.11.18", 23),
             )
-            for number in range(24, 29)
+            for number in range(24, 33)
         ),
         ("macos-15", "3.11.18", "storage-source", True),
         ("macos-15", "3.15.3", "storage-source", False),

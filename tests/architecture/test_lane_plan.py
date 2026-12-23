@@ -318,15 +318,15 @@ def test_first_fit_counts_a_huge_single_case_as_one_slot() -> None:
 def test_lane_limits_preserve_the_child_budget_and_supported_environments() -> None:
     limits = {
         "macos-15-3.11.18": 23,
-        "ubuntu-24.04-3.11.18": 26,
-        "ubuntu-24.04-3.15.3": 27,
+        "ubuntu-24.04-3.11.18": 30,
+        "ubuntu-24.04-3.15.3": 31,
         "ubuntu-24.04-3.14.0": 23,
     }
 
     actual = {key: general_lane_limit(key) for key in limits}
 
     assert actual == limits
-    assert (MAXIMUM_LANES, UBUNTU_MAXIMUM_LANES) == (23, 27)
+    assert (MAXIMUM_LANES, UBUNTU_MAXIMUM_LANES) == (23, 31)
     assert (CHILDREN, TARGET_MILLISECONDS) == (3, 210_000)
 
 
@@ -334,7 +334,7 @@ def test_lane_limits_preserve_the_child_budget_and_supported_environments() -> N
     ("required_lanes", "limit"),
     [
         (required, limit)
-        for limit in (23, 26, 27)
+        for limit in (23, 26, 27, 30, 31)
         for required in range(MAXIMUM_LANES - 1, limit + 1)
     ],
 )
@@ -353,7 +353,7 @@ def test_lane_count_accepts_the_lanes_at_the_bound(
     assert sorted(placed(plan)) == sorted(nodes)
 
 
-@pytest.mark.parametrize("limit", [23, 26, 27])
+@pytest.mark.parametrize("limit", [23, 26, 27, 30, 31])
 def test_lane_count_refuses_more_than_the_lane_bound(limit: int) -> None:
     nodes, durations = uniform_suite(3 * (limit + 1))
 
@@ -509,7 +509,7 @@ def recorded_lane(
     ("python", "number"),
     [
         (python, number)
-        for python, limit in (("3.11.18", 26), ("3.15.3", 27))
+        for python, limit in (("3.11.18", 30), ("3.15.3", 31))
         for number in range(24, limit + 1)
     ],
 )
@@ -528,8 +528,8 @@ def test_timing_import_includes_each_extra_ubuntu_lane(
 @pytest.mark.parametrize(
     ("lane", "system", "python"),
     [
-        ("general-27", "ubuntu-24.04", "3.11.18"),
-        ("general-28", "ubuntu-24.04", "3.15.3"),
+        ("general-31", "ubuntu-24.04", "3.11.18"),
+        ("general-32", "ubuntu-24.04", "3.15.3"),
         ("general-24", "ubuntu-24.04", "3.14.0"),
         ("general-24", "macos-15", "3.11.18"),
         ("other", "ubuntu-24.04", "3.11.18"),

@@ -404,12 +404,12 @@ def test_penultimate_general_lane_requires_uploaded_evidence(
 
 
 @pytest.mark.parametrize("upload", ["success", "skipped"])
-@pytest.mark.parametrize("number", range(24, 29))
+@pytest.mark.parametrize("number", range(24, 33))
 @pytest.mark.parametrize(
     ("system", "python", "limit"),
     [
-        (LINUX, "3.11.18", 26),
-        (LINUX, "3.15.3", 27),
+        (LINUX, "3.11.18", 30),
+        (LINUX, "3.15.3", 31),
         (LINUX, "3.14.0", 23),
         (MACOS, "3.11.18", 23),
     ],
