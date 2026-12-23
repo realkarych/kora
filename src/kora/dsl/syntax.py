@@ -39,6 +39,7 @@ from kora.ir.personal_dag import (
     RETRYABLE,
     RULES,
     SELECTION_HINT,
+    InvalidProjectField,
     builtin_config,
     check_operation_types,
     project_hint,
@@ -49,7 +50,7 @@ from kora.ir.scalars import Duration, Expression, HarnessName, NodeId
 from kora.ir.structured_output import same_descriptor
 from kora.ir.text import PLACEHOLDERS, utf8_length
 from kora.ir.topology import BranchNode
-from kora.ir.transforms import InvalidProjectField, InvalidTransform, path_text
+from kora.ir.transforms import InvalidTransform, path_text
 
 MAX_TOKENS = 1024
 PREFLIGHT_LIMIT_HINT = (

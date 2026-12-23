@@ -32,7 +32,6 @@ from kora.ir.topology import (
     SubgraphNode,
 )
 from kora.ir.transforms import (
-    InvalidProjectField,
     InvalidTransform,
     path_text,
     references,
@@ -63,6 +62,23 @@ JOIN_HINT = (
 CYCLE_HINT = "Check the input bindings and branch targets for a reverse dependency."
 
 
+class InvalidProjectField(InvalidTransform):
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(message)
+        self.field = field
+
+
+def _invalid_project_field(ports: list[str], spec: JsonObject) -> str | None:
+    if not ports or len(ports) != len(set(ports)) or len(spec) > 128:
+        return None
+    for field, expression in spec.items():
+        try:
+            validate_spec("project", {field: expression}, ports)
+        except InvalidTransform:
+            return field
+    return None
+
+
 def project_hint(field: str, schema: JsonObject) -> str:
     properties = schema.get("properties")
     target = "the project mapping"
@@ -76,7 +92,15 @@ def project_hint(field: str, schema: JsonObject) -> str:
 
 
 def builtin_config(op: str, ports: list[str], spec: JsonObject) -> JsonObject:
-    validate_spec(op, spec, ports)
+    try:
+        validate_spec(op, spec, ports)
+    except InvalidTransform as error:
+        if (
+            op == "project"
+            and (field := _invalid_project_field(ports, spec)) is not None
+        ):
+            raise InvalidProjectField(field, str(error)) from None
+        raise
     payload = canonical_bytes({"ports": list(ports), "spec": spec})
     if len(payload) > 65536:
         raise InvalidTransform("Keep the transform specification within 64 KiB.")

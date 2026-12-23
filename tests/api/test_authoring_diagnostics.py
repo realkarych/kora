@@ -103,6 +103,7 @@ def deployed_errors(document: JsonObject) -> tuple[Diagnostic, ...]:
         ("urgent", "decision.queue", "IR028"),
         ("urgent", {"literal": "private-marker"}, "IR028"),
         ("queue", "unknown_port.private_marker", "DSL003"),
+        ("urgent", "decision..private_marker", "DSL003"),
         ("urgent", {"coalesce": ["decision.urgent", "decision.queue"]}, "DSL003"),
     ],
 )
@@ -151,6 +152,39 @@ def test_project_refusal_locates_only_the_declared_field(
     for error in (finding, *deployed):
         assert "private" not in error.model_dump_json()
         assert "decision.queue" not in error.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    ("ports", "extra_fields", "message"),
+    [
+        (["decision", "decision"], 0, "Declare distinct input ports."),
+        (["decision"], 128, "Declare 1 to 128 project fields."),
+    ],
+)
+def test_project_limits_take_precedence_over_invalid_fields(
+    tmp_path: Path, ports: list[str], extra_fields: int, message: str
+) -> None:
+    source = tmp_path / "triage.py"
+    source.write_text(TRIAGE)
+    valid = compile_graph(source)
+    assert isinstance(valid, CompiledGraph)
+    document = valid.document
+    spec: JsonObject = {"urgent": "decision..private_marker"}
+    spec.update({f"field{i}": "decision.queue" for i in range(extra_fields)})
+    child(document, "graph", "nodes", "route", "config")["cmd"] = [
+        "kora-builtin",
+        "project",
+        canonical_bytes({"ports": list(ports), "spec": spec}).decode(),
+    ]
+
+    errors = deployed_errors(document)
+
+    (issue,) = (item for item in errors if item.node == "route")
+    assert issue.code == "IR028"
+    assert issue.message == message
+    assert issue.path == ("graph", "nodes", "route")
+    assert "spec.urgent" not in issue.model_dump_json()
+    assert "private_marker" not in issue.model_dump_json()
 
 
 @pytest.mark.parametrize("key", ["unknown_marker", "private-marker", "x" * 257])

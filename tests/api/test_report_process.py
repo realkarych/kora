@@ -7,7 +7,10 @@ from typing import Literal
 
 import pytest
 
+from kora.engine.report_inputs import SummarySource
+from kora.ir import transforms
 from kora.ir.node import ExecutionFailureReason
+from kora.ir.personal_dag import builtin_config
 from kora.protocols.evidence import (
     EvidenceScope,
     NormalCompletionQuiescence,
@@ -22,6 +25,7 @@ from kora.standalone.report_process import (
     report_revision,
     run_report,
 )
+from kora.standalone.report_result import ReportRequest, ReportResult
 from tests.db.closing import WriterCutoffLoop
 from tests.plugins.harness.codex.test_personal import local_closure
 
@@ -41,12 +45,16 @@ PAYLOAD = json.dumps(
 ).encode()
 
 
-def test_only_the_pinned_code_is_supplied_to_the_isolated_interpreter() -> None:
-    script = Path(feedback_report.__file__).read_bytes()
+@pytest.mark.parametrize("builtin", [False, True])
+def test_only_the_pinned_code_is_supplied_to_the_isolated_interpreter(
+    builtin: bool,
+) -> None:
+    module = transforms if builtin else feedback_report
+    script = Path(module.__file__).read_bytes()
 
-    launch = report_launch()
+    launch = report_launch(builtin=builtin)
 
-    assert report_revision() == sha256(script).hexdigest()
+    assert report_revision(builtin=builtin) == sha256(script).hexdigest()
     assert launch.executable == sys.executable
     assert launch.environment == ()
     assert launch.argv == (
@@ -57,6 +65,45 @@ def test_only_the_pinned_code_is_supplied_to_the_isolated_interpreter() -> None:
         "-c",
         script.decode("ascii"),
     )
+
+
+@pytest.mark.asyncio
+async def test_isolated_project_preserves_saved_command_revision(
+    tmp_path: Path,
+) -> None:
+    closure = local_closure(tmp_path.resolve())
+    source = SummarySource(
+        "run",
+        "version",
+        "seed",
+        (),
+        {"value": None},
+        bound={"p": {"source": "run_parameter", "run_id": "run", "path": []}},
+        config=builtin_config(
+            "project", ["p"], {"value": "p.value", "count": {"literal": 7}}
+        ),
+    )
+    request = ReportRequest(source, {})
+    saved_revision = "4f0d9a9caf79c22851b76843ed8f6e310b5ad4f1a1a24294b22b47ca5a2c8804"
+
+    raw = await run_report(
+        payload=request.stdin(),
+        builtin=request.builtin,
+        deadline=asyncio.get_running_loop().time() + 10,
+        stop=asyncio.Event(),
+        closure=closure,
+    )
+    output, receipt = ReportResult(raw, 0).checked(request)
+
+    assert output == {"count": 7, "value": None}
+    assert (
+        receipt["commit"]
+        == receipt["base_commit"]
+        == request.revision
+        == saved_revision
+    )
+    assert closure.evidence is not None
+    assert isinstance(closure.evidence.runtime, NormalCompletionQuiescence)
 
 
 @pytest.mark.asyncio

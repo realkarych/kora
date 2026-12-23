@@ -17,12 +17,6 @@ class InvalidTransform(ValueError):
     pass
 
 
-class InvalidProjectField(InvalidTransform):
-    def __init__(self, field: str, message: str) -> None:
-        super().__init__(message)
-        self.field = field
-
-
 def path_text(value: Value) -> str:
     if not isinstance(value, str) or len(value) > 4096 or not PATH.fullmatch(value):
         raise InvalidTransform("Use a dotted object path.")
@@ -60,14 +54,11 @@ def validate_spec(op: str, spec: Object, ports: list[str]) -> None:
     if op == "project":
         if not spec or len(spec) > 128:
             raise InvalidTransform("Declare 1 to 128 project fields.")
-        for field, expression in spec.items():
-            try:
-                paths = references(expression)
-            except InvalidTransform as error:
-                raise InvalidProjectField(field, str(error)) from None
+        for expression in spec.values():
+            paths = references(expression)
             names = {path.split(".")[0] for path in paths}
             if not names.issubset(ports) or len(names) != len(paths):
-                raise InvalidProjectField(field, "Use distinct declared input ports.")
+                raise InvalidTransform("Use distinct declared input ports.")
         return
     mode = spec.get("mode")
     if op == "merge":
