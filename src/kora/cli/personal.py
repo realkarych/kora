@@ -2,7 +2,6 @@ import asyncio
 import fcntl
 import json
 import os
-import shlex
 import shutil
 import signal
 import sys
@@ -19,6 +18,7 @@ import httpx
 import typer
 
 from kora.cli.output import safe_text
+from kora.cli.wait import state_option
 from kora.client import ApiError, ClientError, KoraClient
 from kora.client.personal import (
     CREDENTIALS,
@@ -551,9 +551,7 @@ def personal_command(
             url=service.url, namespace="default", pid=service.pid, started=changed
         )
         action = "Started" if changed else "Already running"
-        option = ""
-        if STATE_VARIABLE in environment:
-            option = f" --state-dir {safe_text(shlex.quote(str(directory)))}"
+        option = state_option(directory) if STATE_VARIABLE in environment else ""
         message = (
             f"{action} at {service.url} (namespace default)\n"
             f"State directory {safe_text(str(directory))}\n"

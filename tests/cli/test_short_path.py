@@ -22,6 +22,7 @@ from kora.api.errors import (
 )
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.graphs import DEPLOY_FINISHED, report
+from kora.cli.wait import state_option
 from kora.client.personal import (
     PersonalRuntime,
     personal_security,
@@ -33,6 +34,7 @@ from kora.conformance.capture import captured
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.run_result import RunResult
 from kora.observability import Level, LoggingSettings
+from kora.observability.settings import MAX_STRING_BYTES
 from kora.protocols.time import SystemClock
 from tests.api.support import storage_dir
 from tests.api.test_personal_authoring import ISSUE, SOURCE
@@ -49,6 +51,44 @@ from tests.client.support import (
 from tests.support.observability import ProcessResult
 
 __all__ = ["storage_dir"]
+
+
+def test_state_option_quotes_the_complete_path_at_the_display_limit() -> None:
+    prefix = "/private state/"
+    directory = Path(prefix + "x" * (MAX_STRING_BYTES - len(prefix)))
+
+    option = state_option(directory)
+
+    assert shlex.split(option) == ["--state-dir", str(directory)]
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    ["\nother", "\u202eother", "é" * (MAX_STRING_BYTES // 2)],
+    ids=["newline", "bidi", "byte-limit"],
+)
+def test_changed_state_path_requires_the_original_directory(suffix: str) -> None:
+    directory = Path("/private-state/" + suffix)
+    option = state_option(directory)
+    shell = "/bin/zsh" if sys.platform == "darwin" else "/bin/sh"
+    command = [shell, "-f", "-c", r"printf '%s\0'" + option]
+    env = {"KORA_STATE_DIR": "/wrong-profile"}
+
+    unset = subprocess.run(command, env=env, capture_output=True, timeout=10)
+    supplied = subprocess.run(
+        command,
+        env={**env, "ORIGINAL_STATE_DIR": str(directory)},
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
+
+    assert "private-state" not in option
+    assert unset.returncode != 0
+    assert unset.stdout == b""
+    assert b"original state directory" in unset.stderr
+    assert supplied.stderr == b""
+    assert supplied.stdout == b"--state-dir\0" + str(directory).encode() + b"\0"
 
 
 async def start_personal(
