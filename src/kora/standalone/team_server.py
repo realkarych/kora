@@ -6,9 +6,9 @@ import signal
 import ssl
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit
 
 import httpx
@@ -17,7 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.action_status import RunActionsRoute
-from kora.api.agent_execution import AgentExecution
+from kora.api.agent_execution import AgentExecution, AgentExecutionRefused
 from kora.api.application import create_application
 from kora.api.artifact_routes import (
     ArtifactDetailRoute,
@@ -67,6 +67,7 @@ from kora.api.worker_agent_http import (
 )
 from kora.api.worker_claims_route import WorkerClaimsRoute
 from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
+from kora.api.worker_history_route import WorkerHistoryRoute
 from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.api.worker_usage_route import WorkerUsageRoute
 from kora.db.connection import (
@@ -92,6 +93,8 @@ from kora.engine.locks import LockError
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import WorkerClaimPoll
 from kora.ir.vcs_ref_json import decode_strict_json
+from kora.models.first_agent import prepare_docker_team_request
+from kora.models.worker_claims import WorkerClaim
 from kora.models.workers import WorkerName
 from kora.observability import (
     CATALOG,
@@ -102,8 +105,17 @@ from kora.observability import (
     ProcessDiagnostics,
 )
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
+from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
+from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
+from kora.plugins.runtime.docker import (
+    DEFAULT_MAX_RESPONSE_BYTES,
+    DEFAULT_TIMEOUT_SECONDS,
+    validate_image_ref,
+)
+from kora.plugins.runtime.docker import provider_metadata as docker_metadata
 from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
 from kora.plugins.vcs.git import GitHeadReader
+from kora.plugins.vcs.git import provider_metadata as git_metadata
 from kora.protocols.activity import NoActivity
 from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
@@ -118,6 +130,9 @@ from kora.standalone.team_storage import (
     open_team_artifacts,
     read_team_storage_settings,
 )
+
+if TYPE_CHECKING:
+    from kora.standalone.team_docker_worker import DockerWorkerConfiguration
 
 TEAM_NAMESPACE_ENV: Final = "KORA_TEAM_NAMESPACE"
 TEAM_ORIGIN_ENV: Final = "KORA_TEAM_HTTPS_ORIGIN"
@@ -203,6 +218,41 @@ class TeamWorkerBindingSettings:
     execution_domain_id: str
     runtime: str = DEFAULT_RUNTIME
     harness: str = DEFAULT_HARNESS
+    docker: "DockerWorkerConfiguration | None" = field(default=None, repr=False)
+
+    def docker_request(self) -> TeamRequestPreparer:
+        config = self.docker
+        if config is None or self.runtime != "docker":
+            raise TeamServerConfigError("invalid_docker_configuration")
+        runtime, installation = config.runtime, config.installation
+        version = CODEX_VERSION if config.harness == "codex" else PI_SUITE_VERSION
+        if (
+            runtime.worker_id != self.worker_id
+            or runtime.incarnation_id != self.incarnation_id
+            or runtime.execution_domain_id != self.execution_domain_id
+            or runtime.lease_epoch != 1
+            or not Path(runtime.socket_path).is_absolute()
+            or not Path(runtime.state_root).is_absolute()
+            or not Path(runtime.entrypoint[0]).is_absolute()
+            or runtime.timeout_seconds > DEFAULT_TIMEOUT_SECONDS
+            or runtime.max_response_bytes > DEFAULT_MAX_RESPONSE_BYTES
+            or installation.execution_domain_id != self.execution_domain_id
+            or installation.runtime.implementation_version != docker_metadata().version
+            or installation.vcs.implementation_version != git_metadata().version
+            or installation.harness.implementation_version != version
+            or config.harness != self.harness
+        ):
+            raise TeamServerConfigError("invalid_docker_configuration")
+
+        def prepare(claim: WorkerClaim) -> bytes:
+            payload = prepare_docker_team_request(
+                claim, installation, version=version, harness=config.harness
+            ).payload
+            if len(payload) > runtime.max_response_bytes // 2:
+                raise AgentExecutionRefused()
+            return payload
+
+        return prepare
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -619,6 +669,9 @@ class TeamServerController:
             confirmed=self.confirmed,
             namespace_id=self.namespace_id,
             current_registration=self.current_registration,
+            docker_image_digest=validate_image_ref(self.binding.docker.runtime.image)[1]
+            if self.binding.docker is not None
+            else None,
         )
 
     def activate(self) -> None:
@@ -699,15 +752,25 @@ def build_team_server_apps(
         raise TeamServerConfigError("worker_profile_unavailable")
     identifiers = IdentifierGenerator(clock.now)
     records = AgentRecords(database, artifacts, clock, identifiers, namespace_id)
-    capabilities = LocalRuntimeConfiguration(state_root=None).capabilities()
-    runtimes = {"local": capabilities}
+    binding = settings.worker_binding
+    runtime = binding.runtime if binding is not None else DEFAULT_RUNTIME
+    if binding is not None and binding.docker is not None:
+        if team is not None and settings.worker_port is None:
+            raise TeamServerConfigError("worker_application_unavailable")
+        prepare_request = binding.docker_request()
+        capabilities = binding.docker.runtime.capabilities()
+    elif runtime == DEFAULT_RUNTIME:
+        capabilities = LocalRuntimeConfiguration(state_root=None).capabilities()
+    else:
+        raise TeamServerConfigError("unsupported_worker_runtime")
+    runtimes = {runtime: capabilities}
     limits = profile.limits
-    harness = (
-        settings.worker_binding.harness
-        if settings.worker_binding is not None
-        else settings.unbound_harness
+    harness = binding.harness if binding is not None else settings.unbound_harness
+    selection = replace(
+        deployment_selection(harness, capabilities),
+        team_agent=True,
+        runtime_name=runtime,
     )
-    selection = replace(deployment_selection(harness, capabilities), team_agent=True)
 
     controller: TeamServerController | None = None
     execution: TeamExecution | None = None
@@ -778,6 +841,15 @@ def build_team_server_apps(
                 database, runtimes, clock, diagnostics
             ),
             worker_claims=worker_claims,
+            worker_history=WorkerHistoryRoute(
+                database,
+                limits.history,
+                clock,
+                worker_bytes=limits.worker_bytes,
+                read_timeout=limits.read_seconds,
+            )
+            if runtime == "docker"
+            else None,
             worker_heartbeat=WorkerHeartbeatRoute(
                 database,
                 limits.history,
@@ -787,6 +859,7 @@ def build_team_server_apps(
                 worker_bytes=limits.worker_bytes,
                 read_timeout=limits.read_seconds,
                 lock_timeout_ms=1000,
+                docker_team=execution if runtime == "docker" else None,
             ),
             worker_usage=WorkerUsageRoute(
                 database, READ, clock, identifiers, lock_timeout_ms=1000
@@ -864,7 +937,7 @@ def build_team_server_apps(
             identifiers=identifiers,
             instance_admins=settings.instance_admins,
         ),
-        worker_agent=worker_agent,
+        worker_agent=worker_agent if runtime == DEFAULT_RUNTIME else None,
     )
     return TeamServerApps(
         primary=primary,

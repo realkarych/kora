@@ -78,7 +78,7 @@ from tests.team_authorization.test_team_server_cli_and_worker import (
 __all__ = ["api_capture"]
 
 
-def _environment() -> dict[str, str]:
+def docker_environment() -> dict[str, str]:
     return {
         "KORA_URL": "https://127.0.0.1:8443",
         "KORA_WORKER_TOKEN": BEARER,
@@ -89,7 +89,7 @@ def _environment() -> dict[str, str]:
     }
 
 
-def _profile(
+def docker_profile(
     root: Path, socket: Path, harness: Literal["codex", "pi"] = "codex"
 ) -> tuple[DockerWorkerConfiguration, DockerHost, WorkerClaim]:
     worker, claim, _ = make_team_worker("docker", EvidenceScope.CONTAINER_CGROUP_V2)
@@ -172,7 +172,7 @@ def test_cli_requires_explicit_runtime_and_valid_config(
     content: str | None,
     capfd: pytest.CaptureFixture[str],
 ) -> None:
-    app = compose_application(_environment(), api_capture.diagnostics)
+    app = compose_application(docker_environment(), api_capture.diagnostics)
     options = ["worker", "--once", "--runtime", runtime]
     if content is not None:
         path = tmp_path / "private-config.json"
@@ -195,7 +195,7 @@ def test_cli_requires_explicit_runtime_and_valid_config(
 def test_cli_rejects_credentials_before_opening_the_engine(
     key: str, api_capture: Capture, capfd: pytest.CaptureFixture[str]
 ) -> None:
-    environment = {**_environment(), key: "sensitive-marker"}
+    environment = {**docker_environment(), key: "sensitive-marker"}
     app = compose_application(environment, api_capture.diagnostics)
 
     result = CliRunner().invoke(app, ["worker", "--docker-config", "missing"])
@@ -214,7 +214,7 @@ def test_worker_refuses_malformed_ca(
 ) -> None:
     bundle = tmp_path / "untrusted.pem"
     bundle.write_text("sensitive-marker")
-    app = compose_application(_environment(), api_capture.diagnostics)
+    app = compose_application(docker_environment(), api_capture.diagnostics)
 
     result = CliRunner().invoke(
         app, ["worker", "--ca-bundle", str(bundle), "--docker-config", "missing"]
@@ -254,12 +254,12 @@ def test_invalid_docker_installation_cannot_register(
 ) -> None:
     image: JsonObject = {"Id": IMAGE_DIGEST, "Config": {"Env": []}}
     state = FakeEngineState(images={IMAGE_REF: image})
-    environment = _environment()
+    environment = docker_environment()
     if problem == "missing_incarnation":
         del environment["KORA_WORKER_INCARNATION_ID"]
     settings = read_http_worker_settings(environment)
     with run_fake_engine(state) as engine:
-        config, host, _ = _profile(tmp_path, engine.socket_path)
+        config, host, _ = docker_profile(tmp_path, engine.socket_path)
         path = tmp_path / "worker.json"
         raw = config.model_dump(mode="json")
         changes: dict[str, object] = {
@@ -338,9 +338,9 @@ def test_wrong_harness_or_pin_is_refused_before_engine_or_registry_access(
     tmp_path: Path, api_capture: Capture, harness: str | None, version: str
 ) -> None:
     state = FakeEngineState(images={IMAGE_REF: {"Id": IMAGE_DIGEST, "Config": {}}})
-    settings = read_http_worker_settings(_environment())
+    settings = read_http_worker_settings(docker_environment())
     with run_fake_engine(state) as engine:
-        config, host, _ = _profile(tmp_path, engine.socket_path)
+        config, host, _ = docker_profile(tmp_path, engine.socket_path)
         raw = config.model_dump(mode="json", exclude={"harness"})
         if harness is not None:
             raw["harness"] = harness
@@ -390,7 +390,7 @@ def test_once_command_registers_and_claims_with_a_qualified_host(
         run_fake_engine(state) as engine,
         ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server,
     ):
-        config, host, _ = _profile(tmp_path, engine.socket_path)
+        config, host, _ = docker_profile(tmp_path, engine.socket_path)
         path = tmp_path / "worker.json"
         path.write_text(config.model_dump_json(exclude={"harness"}))
         server.socket = authority.context.wrap_socket(server.socket, server_side=True)
@@ -399,7 +399,7 @@ def test_once_command_registers_and_claims_with_a_qualified_host(
 
         try:
             code = run_worker_command(
-                _environment(),
+                docker_environment(),
                 api_capture.diagnostics,
                 errors.append,
                 url=f"https://127.0.0.1:{server.server_port}",
@@ -541,7 +541,7 @@ def _candidate(
     mode: str,
     harness: Literal["codex", "pi"] = "codex",
 ) -> tuple[DockerWorkerExecutor, CandidateEngine, WorkerClaim]:
-    config, host, claim = _profile(tmp_path, tmp_path / "engine.sock", harness)
+    config, host, claim = docker_profile(tmp_path, tmp_path / "engine.sock", harness)
     engine = CandidateEngine(host, mode)
     runtime = DockerRuntime(config.runtime, engine=engine)
     return (
@@ -1061,9 +1061,9 @@ async def test_mismatched_harness_or_policy_cannot_seal_or_submit(
     problem: str,
 ) -> None:
     state = FakeEngineState(images={IMAGE_REF: {"Id": IMAGE_DIGEST, "Config": {}}})
-    settings = read_http_worker_settings(_environment())
+    settings = read_http_worker_settings(docker_environment())
     with run_fake_engine(state) as engine:
-        config, host, claim = _profile(tmp_path, engine.socket_path, harness)
+        config, host, claim = docker_profile(tmp_path, engine.socket_path, harness)
         path = tmp_path / "worker.json"
         path.write_text(config.model_dump_json())
         executor = open_docker_worker(
@@ -1284,12 +1284,12 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
 
     app = Starlette(routes=[Route("/{path:path}", reply, methods=["POST"])])
     with run_fake_engine(state) as engine:
-        config, host, claim = _profile(tmp_path, engine.socket_path, harness)
+        config, host, claim = docker_profile(tmp_path, engine.socket_path, harness)
         state.on_inspect = inspect_candidate
         path = tmp_path / "worker.json"
         path.write_text(config.model_dump_json())
         settings = read_http_worker_settings(
-            {**_environment(), "HTTPS_PROXY": "http://127.0.0.1:1"},
+            {**docker_environment(), "HTTPS_PROXY": "http://127.0.0.1:1"},
             url=f"https://127.0.0.1:{port}",
             ca_bundle=None if mode == "untrusted" else str(authority.bundle),
         )

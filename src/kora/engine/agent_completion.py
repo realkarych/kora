@@ -276,7 +276,10 @@ def _verified_evidence(
             or (
                 not cancelled
                 and error is None
-                and not isinstance(runtime, NormalCompletionQuiescence)
+                and (
+                    not isinstance(runtime, NormalCompletionQuiescence)
+                    or (runtime.container.oom_killed and saved.desired_state == "run")
+                )
             )
         ):
             raise AgentCompletionRefused()
@@ -555,11 +558,15 @@ async def _request_digest(
         ):
             raise AgentCompletionRefused()
         return None
+    return await sealed_request_digest(authority.connection, saved.id)
+
+
+async def sealed_request_digest(connection: AsyncConnection, attempt_id: str) -> str:
     request = ClaimRequestDescriptor.model_validate(
         await connection.scalar(
             select(
                 bounded_json(attempt.c.execution_request, MAX_REQUEST_DESCRIPTOR_BYTES)
-            ).where(attempt.c.id == saved.id)
+            ).where(attempt.c.id == attempt_id)
         )
     )
     if (

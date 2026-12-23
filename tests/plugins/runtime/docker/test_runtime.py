@@ -230,7 +230,7 @@ async def test_full_lifecycle_enforces_container_evidence_and_cleanup_order(
     payload = engine.create_payloads[0]
     host = cast(JsonObject, payload["HostConfig"])
     assert host["NetworkMode"] == "none"
-    assert host["PidMode"] == "private"
+    assert host["PidMode"] == ""
     assert host["IpcMode"] == "private"
     assert host["Privileged"] is False
     assert host["ReadonlyRootfs"] is True

@@ -7,6 +7,7 @@ from kora.ir.json import JsonObject
 from kora.plugins.harness.codex.app_server_rpc import AppServerRpc, Notification
 from kora.plugins.harness.codex.app_server_session import AppServerTurnSession
 from kora.plugins.harness.codex.app_server_startup import (
+    ExecutionOs,
     StartupIdentity,
     initialize_app_server,
 )
@@ -100,6 +101,7 @@ async def team_turn(
     clock: Clock,
     confirm: Callable[[], bool],
     authorize: Callable[[], Awaitable[None]],
+    platform_os: ExecutionOs = "macos",
 ) -> SessionResult:
     def running() -> None:
         if stop.is_set() or confirm() is not True:
@@ -118,7 +120,7 @@ async def team_turn(
 
     await initialize_app_server(
         rpc,
-        StartupIdentity(CODEX_VERSION, "macos", home, "kora", "1"),
+        StartupIdentity(CODEX_VERSION, platform_os, home, "kora", "1"),
         deadline=deadline,
         experimental_api=True,
         observe=_startup,

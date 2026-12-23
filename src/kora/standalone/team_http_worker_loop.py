@@ -39,6 +39,7 @@ from kora.protocols.evidence import (
     ClosureEvidence,
     EvidenceScope,
     NormalCompletionQuiescence,
+    TerminationReceipt,
 )
 from kora.protocols.identity import Identifier, ProcessIdentity
 from kora.protocols.time import Clock, SystemClock
@@ -372,6 +373,18 @@ class TeamHttpWorkerLoop:
         if self.stop.is_set():
             return None
 
+        docker = None
+        if self.registration.runtime == "docker":
+            from kora.standalone.team_docker_recovery import recover_docker
+            from kora.standalone.team_docker_worker import DockerWorkerExecutor
+
+            if not isinstance(self.executor, DockerWorkerExecutor):
+                raise WorkerExecutionRefused()
+            docker = self.executor
+            if claim.mode == "recover":
+                await recover_docker(self.control, docker, claim)
+                return None
+
         payload = self.prepare_request(claim)
         digest_hex = sha256(payload).hexdigest()
         attempt_id = claim.attempt_id
@@ -387,8 +400,12 @@ class TeamHttpWorkerLoop:
             or "seal_request" not in lease.permitted_actions
             or lease.publication is not None
             or (
-                self.registration.runtime == "docker"
-                and lease.grant_history != claim.grant_history
+                docker is not None
+                and (
+                    lease.grant_history != claim.grant_history
+                    or lease.grant_history_verified is not None
+                    or lease.lease_until <= self.clock.now()
+                )
             )
         ):
             raise WorkerExecutionRefused()
@@ -429,8 +446,11 @@ class TeamHttpWorkerLoop:
             or lease.mode != "execute"
             or lease.publication is not None
             or (
-                self.registration.runtime == "docker"
-                and lease.grant_history != claim.grant_history
+                docker is not None
+                and (
+                    lease.grant_history != claim.grant_history
+                    or lease.grant_history_verified is not None
+                )
             )
         ):
             raise WorkerExecutionRefused()
@@ -452,24 +472,42 @@ class TeamHttpWorkerLoop:
             return None
 
         deadline = asyncio.get_running_loop().time() + budget
+        cancellation = False
         try:
-            async with asyncio.timeout_at(deadline):
-                outcome = await self.executor.execute(
-                    claim, payload, deadline=deadline, stop=self.stop
+            if docker is not None:
+                from kora.standalone.team_docker_cancellation import DockerExecution
+
+                execution = DockerExecution(
+                    self.control, docker, claim, deadline, self.stop, self.poll_interval
                 )
+                outcome = await execution.run(payload)
+                if outcome is None:
+                    return None
+                cancellation = execution.cancelled
+            else:
+                async with asyncio.timeout_at(deadline):
+                    outcome = await self.executor.execute(
+                        claim, payload, deadline=deadline, stop=self.stop
+                    )
         except asyncio.CancelledError:
             self.stop.set()
             raise
 
-        if self.stop.is_set():
+        if docker is None and self.stop.is_set():
             return None
         if outcome.closure is None:
             raise WorkerExecutionRefused()
         runtime = outcome.closure.runtime
-        if self.registration.runtime == "docker":
+        if docker is not None:
             dispatchers = outcome.closure.dispatchers
             if (
-                not isinstance(runtime, NormalCompletionQuiescence)
+                not (
+                    isinstance(runtime, NormalCompletionQuiescence)
+                    or (
+                        isinstance(runtime, TerminationReceipt)
+                        and outcome.error_class in ("timeout", "infrastructure")
+                    )
+                )
                 or runtime.scope != EvidenceScope.CONTAINER_CGROUP_V2
                 or runtime.attempt_id != attempt_id
                 or runtime.execution_domain_id != grant.execution_domain_id
@@ -498,10 +536,17 @@ class TeamHttpWorkerLoop:
             )
 
         closed = await report_closure(self.control, claim, outcome.closure, usage=usage)
+        if docker is not None and (
+            closed.grant_history is not None
+            or closed.publication is not None
+            or closed.lease_until <= self.clock.now()
+        ):
+            raise WorkerExecutionRefused()
         if cancelled_grant(claim, closed):
             return None
         if (
-            closed.desired_state != "run"
+            cancellation
+            or closed.desired_state != "run"
             or closed.mode != "execute"
             or closed.publication is not None
             or closed.grant_history_verified != claim.grant_history
@@ -509,7 +554,9 @@ class TeamHttpWorkerLoop:
         ):
             raise WorkerExecutionRefused()
         if self.stop.is_set():
-            return None
+            if docker is None:
+                return None
+            outcome = WorkerExecutionOutcome(error_class="infrastructure")
 
         try:
             return await self.worker_http.complete(

@@ -79,6 +79,7 @@ class DeploymentSelection:
     team_agent: bool = False
     selection_parameter_issue: Callable[[bytes], ParameterIssue | None] | None = None
     reads_heads: bool = False
+    runtime_name: str = LOCAL_RUNTIME
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,6 +162,10 @@ def node_refusal(
 class InstallationChecks:
     def __init__(self, selection: DeploymentSelection) -> None:
         self.selection = selection
+        self.runtime_message = (
+            f"Only the {selection.runtime_name} runtime is available "
+            "in this installation."
+        )
         self.collector = DiagnosticCollector()
 
     def refuse(
@@ -180,10 +185,13 @@ class InstallationChecks:
             )
         if not isinstance(config, AgentConfig | CommandConfig):
             return
-        if config.runtime is not MISSING and config.runtime != LOCAL_RUNTIME:
+        if (
+            config.runtime is not MISSING
+            and config.runtime != self.selection.runtime_name
+        ):
             self.refuse(
                 "IR028",
-                "Only the local runtime is available in this installation.",
+                self.runtime_message,
                 path + ("config", "runtime"),
                 node,
                 name,
@@ -202,11 +210,13 @@ class InstallationChecks:
             )
 
 
-def _literal_agent_graph(document: GraphDocument, *, team: bool = False) -> bool:
+def _literal_agent_graph(
+    document: GraphDocument, *, team: bool = False, runtime: str = LOCAL_RUNTIME
+) -> bool:
     graph = document.graph
     if (
         document.runtime.model_dump(mode="json", by_alias=True)
-        != {"runtime": "local", "vcs": "git"}
+        != {"runtime": runtime, "vcs": "git"}
         or document.secrets is not MISSING
     ):
         return False
@@ -279,7 +289,7 @@ def installation_findings(
         selection.harness not in ("codex", "pi")
         or selection.personal
         or graph.subgraphs is not MISSING
-        or not _literal_agent_graph(document, team=True)
+        or not _literal_agent_graph(document, team=True, runtime=selection.runtime_name)
     ):
         checks.collector.add(
             Diagnostic(
@@ -287,8 +297,8 @@ def installation_findings(
                 message="The graph is incompatible with team agent execution.",
                 path=("graph", "nodes"),
                 hint=(
-                    "Use one local agent step with a literal prompt, "
-                    "one $params input and a summary schema."
+                    f"Use one {selection.runtime_name} agent step with a literal "
+                    "prompt, one $params input and a summary schema."
                 ),
             )
         )
@@ -316,11 +326,14 @@ def installation_findings(
                 ),
             )
         )
-    if document.runtime.runtime != LOCAL_RUNTIME:
+    if document.runtime.runtime != selection.runtime_name or (
+        selection.runtime_name != LOCAL_RUNTIME
+        and not (selection.team_agent and selection.runtime_name == "docker")
+    ):
         checks.collector.add(
             Diagnostic(
                 code="IR028",
-                message="Only the local runtime is available in this installation.",
+                message=checks.runtime_message,
                 path=("runtime", "runtime"),
                 hint=INSTALLATION_HINT,
             )
@@ -393,7 +406,7 @@ def check_deployment_document(
     selection: DeploymentSelection,
     policy: NamespaceSecretPolicy,
 ) -> DeploymentCheckResult:
-    runtimes = {LOCAL_RUNTIME: selection.runtime}
+    runtimes = {selection.runtime_name: selection.runtime}
     outcomes = (
         *_authored_outcomes(document),
         (installation_findings(document, selection), True),

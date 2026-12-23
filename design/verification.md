@@ -224,7 +224,28 @@ python3 -I tests/plugins/runtime/docker/lifecycle.py /run/docker.sock
 
 Expect `Docker lifecycle verified`. The test kills its first supervisor once the candidate has a child in another session. A fresh process checks the full container ID, labels, image and unchanged start state. It refuses a different attempt, domain or container and stops the original job. The host verifies both process exits with pidfds, cgroup removal and continuity of a second disposable job. Both candidates ignore SIGTERM and have no external network or control mounts. Only the Engine and host supply evidence. Cleanup checks that each owned container and its anonymous workspace volume are gone.
 
-This covers [process recovery and cancellation](architecture.md#deployment-choices) with test-only host state. Worker recovery, sealed transfer, publication, secret isolation, runtime conformance and team acceptance remain open.
+Use the same empty Engine and the synced development environment for the [file transfer check](../tests/plugins/runtime/docker/transfer_probe.py). Run `uv run --no-sync python -m tests.plugins.runtime.docker.transfer_probe /run/docker.sock`. It verifies request readback, output and log reads after shutdown, offset handling and cleanup. It repeats the run with a changed request and restored permissions. All output reads must then fail integrity verification.
+
+### Docker team execution on Linux
+
+The [opt-in test](../tests/team_authorization/docker_execution.py) starts the team applications, a private HTTPS worker listener and a Docker worker. It exercises native Codex and Pi through a saved result read by another user. It also cancels a running Pi attempt and kills a worker after container startup. A fresh worker recovers the grant history and retires the original container twice to verify replay. The multi-grant attempt remains outstanding.
+
+Use a disposable Linux ARM64 host with the [Engine setup above](#docker-supervisor-restart-on-linux), the synced development environment and a trusted clean checkout. The account needs the private `/run/docker.sock`, access to the host cgroup hierarchy and permission to start a new session. Start with an empty Engine. The tests can also run alongside their own pinned PostgreSQL fixture. Keep user credentials and personal profiles off this host.
+
+Place `codex-aarch64-unknown-linux-musl.tar.gz` from [Codex 0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0) and `pi-linux-arm64.tar.gz` from [Pi 1.10.0](https://github.com/earendil-works/pi/releases/tag/v1.10.0) in `$archives`. The [builder](../tests/plugins/runtime/docker/build_candidate.sh) checks both archive digests and uses committed sources from `HEAD`. Host dependency setup can fetch hash-pinned wheels. Docker builds with networking disabled. The [test entrypoint](../tests/plugins/runtime/docker/candidate.py) accepts one specific synthetic request on the container's loopback interface.
+
+```sh
+set -eu
+export DOCKER_HOST=unix:///run/docker.sock
+image=$(bash tests/plugins/runtime/docker/build_candidate.sh \
+  "$archives/codex-aarch64-unknown-linux-musl.tar.gz" \
+  "$archives/pi-linux-arm64.tar.gz")
+KORA_TEST_DOCKER_IMAGE="$image" KORA_TEST_DATABASES=sqlite,postgresql \
+  setsid --wait "$PWD/.venv/bin/python" -I -m pytest -q tests/team_authorization/docker_execution.py
+docker image rm "${image%@*}"
+```
+
+Expect eight passing cases. Each successful session reports `{"ok":true}` and fixture usage of 100 input and 10 output tokens. Confirm that both the container and its volume disappear. The check supplies an internal server binding, a test identity exchange and a loopback model reply. It does not qualify a live provider, a production image, Git publication or the bundled Compose worker. The [ordinary HTTPS test](../tests/team_authorization/test_team_docker_path.py) uses a private Engine peer and needs no candidate image.
 
 ### Offline team worker
 

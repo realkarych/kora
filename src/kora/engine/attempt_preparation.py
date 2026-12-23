@@ -57,7 +57,7 @@ def _compatible(
         policy.get("require_network_enforcement") is True,
     )
     if not agent_secret_findings(
-        document, {"local": installation.runtime}, secret_policy
+        document, {installation.runtime_name: installation.runtime}, secret_policy
     ).valid:
         raise ClaimWireRejected()
     bodies = document.graph.subgraphs

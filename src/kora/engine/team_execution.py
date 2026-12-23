@@ -54,6 +54,7 @@ class TeamExecution:
     recorded_profile: str | None = None
     recorded_prompts: frozenset[str] = frozenset()
     recorded_claim: Callable[[AsyncConnection, str], Awaitable[bool]] | None = None
+    docker_image_digest: str | None = None
 
     async def available_for(
         self, connection: AsyncConnection, namespace_id: str, *, lock: bool

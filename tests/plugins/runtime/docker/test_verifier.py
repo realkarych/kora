@@ -4,6 +4,7 @@ from typing import cast
 
 import pytest
 
+from kora.conformance.capture import Capture
 from kora.plugins.runtime.docker import (
     BindingKey,
     BindingRegistry,
@@ -19,8 +20,12 @@ from kora.plugins.runtime.docker import (
     verify_termination,
 )
 from kora.plugins.runtime.docker.spec import JsonObject
+from kora.protocols.errors import KoraProtocolError
 from tests.plugins.runtime.docker.fake_engine import FakeEngineState, run_fake_engine
 from tests.plugins.runtime.docker.memory_engine import InMemoryDockerEngine
+from tests.plugins.runtime.docker.test_transfer import DIGEST, candidate, diagnostics
+
+__all__ = ["diagnostics"]
 
 DIGEST_IMAGE = "sha256:" + "a" * 64
 DIGEST_REQUEST = "sha256:" + "b" * 64
@@ -570,3 +575,64 @@ def test_verify_termination_rejects_invalid_and_overflow_timestamps(
             cgroup_root=cgroup_root,
             verified_at=bad_timestamp,
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after_get", [True, False])
+@pytest.mark.parametrize(
+    "drift",
+    [
+        "identity",
+        "labels",
+        "volume",
+        "mount",
+        "logging",
+        "start",
+        "state",
+        "exit",
+        "cgroup",
+        "registry",
+    ],
+)
+async def test_pre_and_post_inspection_fence_the_first_output_byte(
+    tmp_path: Path, diagnostics: Capture, after_get: bool, drift: str
+) -> None:
+    runtime, engine, handle, ctx = await candidate(tmp_path, diagnostics, finished=True)
+    engine.calls.clear()
+    info = engine.containers[CONTAINER_ID]
+    state = cast(JsonObject, info["State"])
+
+    def change() -> None:
+        if drift == "identity":
+            info["Image"] = DIGEST
+        elif drift == "labels":
+            cast(JsonObject, info["Config"])["Labels"] = {}
+        elif drift == "volume":
+            next(iter(engine.volumes.values()))["Labels"] = {}
+        elif drift == "mount":
+            cast(list[JsonObject], info["Mounts"])[0]["RW"] = False
+        elif drift == "logging":
+            cast(JsonObject, info["HostConfig"])["LogConfig"] = {"Type": "json-file"}
+        elif drift == "start":
+            state["StartedAt"] = "2026-12-19T21:00:01Z"
+        elif drift == "state":
+            state["Running"] = True
+        elif drift == "exit":
+            state["ExitCode"] = 1
+        elif drift == "cgroup":
+            cgroup_paths(CONTAINER_ID, Path(runtime.config.cgroup_root))[0].mkdir(
+                parents=True
+            )
+        else:
+            next(runtime.registry.root.glob("*.json")).unlink()
+
+    if after_get:
+        engine.after_get = change
+    else:
+        change()
+
+    with pytest.raises(KoraProtocolError) as error:
+        await anext(runtime.transfer_out(handle, "result.json", ctx))
+
+    assert engine.calls.count(("get", CONTAINER_ID)) == int(after_get)
+    assert "private-" not in str(error.value)

@@ -39,6 +39,7 @@ from kora.db.tables import (
     run,
     run_account,
 )
+from kora.db.worker_heartbeats import HEARTBEAT_VALUE_BYTES
 from kora.db.worker_usage import StoredUsage, read_attempt_usage
 from kora.engine.attempt_inputs import (
     AttemptInputsRejected,
@@ -55,6 +56,7 @@ from kora.engine.graph_version_identity import (
     GraphVersionPin,
     read_graph_version_identity,
 )
+from kora.engine.heartbeat_evidence import HeartbeatRecovery
 from kora.engine.readiness import ReadinessNode, graph_readiness
 from kora.engine.report_inputs import BranchValue, SummarySource, report_digest
 from kora.engine.run_input_reads import ReadRunInput
@@ -208,6 +210,9 @@ async def _targets(
             active.number,
             bounded_text(connection, node.node_path, 1024),
             active.id.label("attempt_id"),
+            bounded_text(connection, active.runtime, 256),
+            bounded_text(connection, active.execution_domain_id, 256),
+            *payload_projection(connection, active.recovery, HEARTBEAT_VALUE_BYTES),
             bounded_text(connection, active.worker_id, 256),
             bounded_text(connection, active.price_table_id, 26),
             dispatcher.id.label("dispatcher_id"),
@@ -313,6 +318,8 @@ async def _contracts(
         if plan is not None
         else await _version(connection, namespace_id, target, limits)
     )
+    if _object(checked.values.ir.get("runtime")).get("runtime") != target["runtime"]:
+        raise AgentRecordsRefused()
     outputs = checked.values.execution_contract.get("outputs")
     nodes = _object(_object(checked.values.ir.get("graph")).get("nodes"))
     if plan is not None:
@@ -630,12 +637,15 @@ async def _pair(
     return artifacts, successor, harness
 
 
-def checked_session_metadata(session: JsonObject, *, harness: str) -> JsonObject:
+def checked_session_metadata(
+    session: JsonObject, *, harness: str, image_digest: str | None = None
+) -> JsonObject:
     metadata = _object(session.get("metadata"))
     denials = _object(session.get("denials"))
     if (
         harness not in ("codex", "pi")
         or metadata.get("harness") != harness
+        or _object(metadata.get("provenance")).get("image_digest") != image_digest
         or metadata.get("stop_reason") != "completed"
         or type(metadata.get("turns")) is not int
         or metadata["turns"] != 1
@@ -648,6 +658,28 @@ def checked_session_metadata(session: JsonObject, *, harness: str) -> JsonObject
     return metadata
 
 
+def docker_session_image(
+    recovery: HeartbeatRecovery | None,
+    *,
+    attempt_id: str,
+    domain_id: str,
+    request_digest: str,
+) -> str:
+    worker = None if recovery is None else recovery.worker
+    if (
+        worker is None
+        or worker.termination is not None
+        or (normal := worker.normal_completion) is None
+        or normal.attempt_id != attempt_id
+        or normal.execution_domain_id != domain_id
+        or normal.container is None
+        or normal.container.oom_killed
+        or normal.container.labels.request_digest != request_digest
+    ):
+        raise AgentRecordsRefused()
+    return normal.container.image_digest
+
+
 def _usage(
     target: RowMapping,
     session: JsonObject,
@@ -657,7 +689,24 @@ def _usage(
     billing: BillingClass,
     harness: str,
 ) -> tuple[UsageRow, ...]:
-    metadata = checked_session_metadata(session, harness=harness)
+    image_digest = None
+    if target["runtime"] == "docker":
+        if billing != "api_key":
+            raise AgentRecordsRefused()
+        request = ClaimRequestDescriptor.model_validate(
+            payload(target, "execution_request", MAX_REQUEST_DESCRIPTOR_BYTES)
+        )
+        image_digest = docker_session_image(
+            HeartbeatRecovery.model_validate(
+                payload(target, "recovery", HEARTBEAT_VALUE_BYTES)
+            ),
+            attempt_id=target["attempt_id"],
+            domain_id=target["execution_domain_id"],
+            request_digest=request.digest,
+        )
+    metadata = checked_session_metadata(
+        session, harness=harness, image_digest=image_digest
+    )
     if (
         _object(metadata.get("provenance")).get("worker_id") != target["worker_id"]
         or metadata.get("price_table_id") != target["price_table_id"]

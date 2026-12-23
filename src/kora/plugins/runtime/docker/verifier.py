@@ -242,6 +242,45 @@ def verify_hardened_config(
         raise VerificationError("forbidden_mount_path")
 
 
+def verify_interactive_config(
+    data: Mapping[str, object],
+    *,
+    entrypoint: tuple[str, ...],
+    user: str,
+    pids_limit: int,
+    memory_bytes: int,
+) -> None:
+    config = _as_mapping(data.get("Config"), "invalid_config")
+    host = _as_mapping(data.get("HostConfig"), "invalid_host_config")
+    log = _as_mapping(host.get("LogConfig"), "invalid_log_config")
+    env = config.get("Env")
+    if env is not None and (
+        not isinstance(env, list)
+        or any(
+            not isinstance(item, str) or item.startswith("KORA_REQUEST_")
+            for item in cast(list[object], env)
+        )
+    ):
+        raise VerificationError("invalid_session_launch")
+    if (
+        host.get("PidsLimit") != pids_limit
+        or host.get("Memory") != memory_bytes
+        or config.get("Entrypoint") != list(entrypoint)
+        or config.get("Cmd") not in ([], None)
+        or config.get("User") != user
+        or config.get("WorkingDir") != "/work"
+        or config.get("Tty") is not False
+        or config.get("OpenStdin") is not True
+        or config.get("StdinOnce") is not True
+        or config.get("AttachStdin") is not True
+        or config.get("AttachStdout") is not True
+        or config.get("AttachStderr") is not True
+        or config.get("Healthcheck") is not None
+        or log.get("Type") != "none"
+    ):
+        raise VerificationError("invalid_session_launch")
+
+
 def resolve_ambiguous_create(
     engine: DockerEngine,
     record: BindingRecord,

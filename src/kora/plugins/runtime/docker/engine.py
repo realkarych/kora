@@ -5,17 +5,26 @@ import socket
 from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPConnection, HTTPException, HTTPResponse
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Protocol, cast, runtime_checkable
 from urllib.parse import quote, urlencode
 
+from kora.ir.vcs_ref_json import decode_strict_json
+from kora.plugins.runtime.docker.archive import (
+    MAX_ARCHIVE_BYTES,
+    ArchiveError,
+    request_archive,
+    verify_work_directory,
+    work_files,
+)
 from kora.plugins.runtime.docker.spec import JsonObject
 
 ENGINE_API_VERSION = "v1.45"
 DEFAULT_TIMEOUT_SECONDS = 10.0
 DEFAULT_MAX_RESPONSE_BYTES = 262_144
 
+_ENGINE_JSON_DEPTH = 64
 _CONTAINER_ID_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 _SAFE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 
@@ -60,40 +69,67 @@ def _validate_resource_name(value: str, code: str) -> str:
 def _decode_json_object(
     payload: bytes, *, method: str, endpoint: str, status: int
 ) -> JsonObject:
-    try:
-        decoded: object = json.loads(payload)
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise EngineError(
-            "invalid_response", method=method, endpoint=endpoint, status=status
-        ) from None
+    decoded = decode_strict_json(payload, len(payload), _ENGINE_JSON_DEPTH)
     if not isinstance(decoded, dict):
         raise EngineError(
             "invalid_response", method=method, endpoint=endpoint, status=status
-        )
+        ) from None
     return cast(JsonObject, decoded)
+
+
+def _archive_response(response: HTTPResponse, limit: int) -> bytes:
+    length = response.getheader("Content-Length")
+    encoding = response.getheader("Transfer-Encoding")
+    if (
+        response.getheader("Content-Encoding") is not None
+        or response.getheader("Trailer") is not None
+        or (length is None) == (encoding is None)
+    ):
+        raise EngineError("invalid_response")
+    if length is not None:
+        if re.fullmatch("[0-9]{1,20}", length) is None:
+            raise EngineError("invalid_response")
+        if int(length) > limit:
+            raise EngineError("response_too_large")
+        payload = response.read(int(length))
+        if len(payload) != int(length):
+            raise EngineError("invalid_response")
+        return payload
+    if encoding != "chunked":
+        raise EngineError("invalid_response")
+    data = bytearray()
+    while piece := response.read1(min(65_536, limit + 1 - len(data))):
+        data.extend(piece)
+        if len(data) > limit:
+            raise EngineError("response_too_large")
+    return bytes(data)
 
 
 def _decode_json_array(
     payload: bytes, *, method: str, endpoint: str, status: int
 ) -> list[JsonObject]:
-    try:
-        decoded: object = json.loads(payload)
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise EngineError(
-            "invalid_response", method=method, endpoint=endpoint, status=status
-        ) from None
+    decoded = decode_strict_json(payload, len(payload), _ENGINE_JSON_DEPTH)
     if not isinstance(decoded, list):
         raise EngineError(
             "invalid_response", method=method, endpoint=endpoint, status=status
-        )
+        ) from None
     items: list[JsonObject] = []
-    for entry in cast(list[object], decoded):
+    for entry in decoded:
         if not isinstance(entry, dict):
             raise EngineError(
                 "invalid_response", method=method, endpoint=endpoint, status=status
-            )
+            ) from None
         items.append(cast(JsonObject, entry))
     return items
+
+
+@runtime_checkable
+class ArchiveEngine(Protocol):
+    """Private workspace operations on a Docker Engine supporting archives."""
+
+    def get_work_files(self, container_id: str, user: str) -> dict[str, bytes]: ...
+
+    def put_request(self, container_id: str, payload: bytes, user: str) -> None: ...
 
 
 class DockerEngine(Protocol):
@@ -170,16 +206,21 @@ class EngineClient:
         endpoint: str,
         *,
         query: str = "",
-        body: Mapping[str, object] | None = None,
+        body: Mapping[str, object] | bytes | None = None,
         allowed_statuses: frozenset[int],
         stop_grace: int = 0,
+        archive: bool = False,
     ) -> tuple[int, bytes]:
         request_path = f"/{ENGINE_API_VERSION}/{endpoint}"
         if query:
             request_path = f"{request_path}?{query}"
-        encoded_body = None if body is None else json.dumps(dict(body)).encode("utf-8")
-        headers = {"Accept": "application/json"}
-        if encoded_body is not None:
+        headers = {"Accept": "application/x-tar" if archive else "application/json"}
+        encoded_body = None
+        if isinstance(body, bytes):
+            encoded_body = body
+            headers["Content-Type"] = "application/x-tar"
+        elif body is not None:
+            encoded_body = json.dumps(dict(body)).encode("utf-8")
             headers["Content-Type"] = "application/json"
         try:
             with (
@@ -205,6 +246,17 @@ class EngineClient:
                         )
                     if status in (204, 304, 404):
                         return status, b""
+                    if archive:
+                        if response.getheader("Content-Type") != "application/x-tar":
+                            raise EngineError("invalid_response")
+                        verify_work_directory(
+                            response.getheader("X-Docker-Container-Path-Stat", "")
+                        )
+                        return status, _archive_response(
+                            response, min(MAX_ARCHIVE_BYTES, self.max_response_bytes)
+                        )
+                    if isinstance(body, bytes):
+                        return status, _archive_response(response, 0)
                     payload = response.read(self.max_response_bytes + 1)
                     if len(payload) > self.max_response_bytes:
                         raise EngineError(
@@ -214,12 +266,46 @@ class EngineClient:
                             status=status,
                         )
                     return status, payload
+        except ArchiveError:
+            raise EngineError("invalid_archive") from None
         except TimeoutError:
             raise EngineError("timeout", method=method, endpoint=endpoint) from None
         except (OSError, HTTPException):
             raise EngineError(
                 "transport_error", method=method, endpoint=endpoint
             ) from None
+
+    def get_work_files(self, container_id: str, user: str) -> dict[str, bytes]:
+        validated = validate_container_id(container_id)
+        _, archive = self._raw_request(
+            "GET",
+            f"containers/{validated}/archive",
+            query=urlencode({"path": "/work"}),
+            allowed_statuses=frozenset({200}),
+            archive=True,
+        )
+        try:
+            return work_files(archive, user)
+        except ArchiveError:
+            raise EngineError("invalid_archive") from None
+
+    def put_request(self, container_id: str, payload: bytes, user: str) -> None:
+        validated = validate_container_id(container_id)
+        try:
+            body = request_archive(payload, user)
+        except ArchiveError:
+            raise EngineError("invalid_archive") from None
+        if len(body) + 512 > self.max_response_bytes:
+            raise EngineError("response_too_large")
+        self._raw_request(
+            "PUT",
+            f"containers/{validated}/archive",
+            query=urlencode(
+                {"path": "/work", "noOverwriteDirNonDir": "1", "copyUIDGID": "1"}
+            ),
+            body=body,
+            allowed_statuses=frozenset({200}),
+        )
 
     def info(self) -> JsonObject:
         status, payload = self._raw_request(

@@ -162,6 +162,7 @@ class CandidateSpec:
     role: str = "candidate"
     cmd: tuple[str, ...] = ()
     env: tuple[str, ...] = ()
+    attach_stdio: bool = False
 
     def __post_init__(self) -> None:
         validate_image_ref(self.image)
@@ -216,7 +217,7 @@ class CandidateSpec:
             "Volumes": {"/work": {}},
             "HostConfig": {
                 "NetworkMode": "none",
-                "PidMode": "private",
+                "PidMode": "",
                 "IpcMode": "private",
                 "Privileged": False,
                 "ReadonlyRootfs": True,
@@ -238,6 +239,15 @@ class CandidateSpec:
                 ],
             },
         }
+        if self.attach_stdio:
+            payload.update(
+                AttachStdin=True,
+                AttachStdout=True,
+                AttachStderr=True,
+                OpenStdin=True,
+                StdinOnce=True,
+                Tty=False,
+            )
         if self.cmd:
             payload["Cmd"] = list(self.cmd)
         if self.env:
