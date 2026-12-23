@@ -374,11 +374,15 @@ function chain(names: string[]) {
   }
 }
 
-async function checkMobileBack(output: string) {
+async function checkMobileBack(output: string, short = false) {
   await journey('disabled', async (page, diagnostics) => {
-    const steps = ['normalize', 'group', 'summarize', 'daily_report']
-    const body = chain([...Array.from({ length: 11 }, (_, i) => 'step_' + String(i)), 'social_daily_metrics', ...steps])
-    const items = [row(18, 'run.succeeded'), { ...row(17, 'node.succeeded', 'daily_report', 16), attempt_id: saved.attempt_id }]
+    const steps = short ? ['group', 'summarize', 'daily_report'] : ['normalize', 'group', 'summarize', 'daily_report']
+    const before = short ? 'task_60' : 'social_daily_metrics'
+    const prefix = short ? Array.from({ length: 60 }, (_, i) => 'task_' + String(i))
+      : Array.from({ length: 11 }, (_, i) => 'step_' + String(i))
+    const body = chain([...prefix, before, ...steps])
+    const count = body.nodes.length
+    const items = [row(count + 2, 'run.succeeded'), { ...row(count + 1, 'node.succeeded', 'daily_report', count), attempt_id: saved.attempt_id }]
     const button = (name: string) => page.getByRole('button', { name, exact: true })
     await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
     await page.route(version, route => route.fulfill({ json: { ...topology, root: body } }))
@@ -387,7 +391,7 @@ async function checkMobileBack(output: string) {
       headers: { 'X-Kora-Start': 'request' },
       json: { graph: pin.graph, number: 2, graph_version_id: pin.graph_version_id, params_schema: {} },
     }))
-    await page.setViewportSize({ width: 360, height: 800 })
+    await page.setViewportSize(short ? { width: 320, height: 568 } : { width: 360, height: 800 })
     await page.goto(url)
     const report = page.locator('#map-daily_report[aria-pressed="true"]')
     await report.waitFor()
@@ -396,7 +400,7 @@ async function checkMobileBack(output: string) {
 
     for (const [mode, selection] of [['Steps', 'suggested'], ['Graph', 'manual'], ['Steps', 'manual']] as const) {
       if (mode === 'Graph') {
-        await page.locator('#map-social_daily_metrics').press('Enter')
+        await page.locator('#map-' + before).press('Enter')
         for (const view of ['Graph', 'Steps', 'Graph']) await button(view).press('Enter')
         for (const step of steps) await button(step).press('Enter')
       } else await button(mode).press('Enter')
@@ -406,16 +410,50 @@ async function checkMobileBack(output: string) {
 
       await page.goBack()
       await report.waitFor()
-      await page.waitForFunction(() => {
-        const card = document.getElementById('map-daily_report')?.getBoundingClientRect()
+      await page.waitForFunction(short => {
+        const report = document.getElementById('map-daily_report')
+        const card = report?.getBoundingClientRect()
         const plot = document.querySelector('.map-steps, .map-plot')?.getBoundingClientRect()
-        return card && plot && card.top >= Math.max(0, plot.top) && card.bottom <= Math.min(innerHeight, plot.bottom)
+        return (!short || report === document.activeElement) && card && plot
+          && card.top >= Math.max(0, plot.top) && card.bottom <= Math.min(innerHeight, plot.bottom)
           && card.left >= plot.left && card.right <= plot.right
-      })
+      }, short)
 
       assert.equal(await button(mode).getAttribute('aria-pressed'), 'true')
       assert.equal(await page.locator('#step-title').innerText(), 'daily_report')
-      await page.screenshot({ path: join(output, 'back-' + mode + '-' + selection + '.png') })
+      await page.screenshot({ path: join(output, (short ? 'back-short-' : 'back-') + mode + '-' + selection + '.png') })
+      if (short) {
+        await checkKeyboardFocus(report)
+
+        await page.keyboard.press('Tab')
+
+        await checkKeyboardFocus(button(mode === 'Graph' ? 'Zoom out' : 'Inspect step and attempts'))
+        assert(await report.evaluate(element => {
+          const rect = element.getBoundingClientRect()
+          return rect.top >= 0 && rect.bottom <= innerHeight
+        }))
+      }
+    }
+
+    if (short) {
+      const offset = () => page.locator('.map-steps').evaluate(element => element.scrollTop)
+      await button('Find step').press('Enter')
+      const search = page.getByRole('searchbox', { name: 'Step name' })
+      await search.fill('task_60')
+      await search.press('Enter')
+      await button('Close step details').press('Enter')
+      await checkKeyboardFocus(page.locator('#map-task_60'))
+      const previous = await offset()
+      await button('New run on default').press('Enter')
+      await button('Start run').waitFor()
+
+      await page.goBack()
+      await page.locator('#map-task_60').waitFor()
+
+      assert(previous > 0)
+      assert.equal(await offset(), previous)
+      assert.equal(await button('Steps').getAttribute('aria-pressed'), 'true')
+      assert.equal(await page.locator('#step-title').count(), 0)
     }
 
     await button('Graph').press('Enter')
@@ -426,6 +464,7 @@ async function checkMobileBack(output: string) {
     await page.locator('.map-steps').waitFor()
 
     assert.equal(await button('Steps').getAttribute('aria-pressed'), 'true')
+    assert.equal(await page.locator('.map-steps').evaluate(element => element.scrollTop), 0)
     diagnostics.check()
   }, false, true)
 }
@@ -588,6 +627,7 @@ async function checkBindings(output: string) {
 export async function runTopologyChecks(output: string) {
   await checkBindings(output)
   await checkMobileBack(output)
+  await checkMobileBack(output, true)
   await checkLargeMap(output)
   await checkMapViewport(output)
   await checkUnchangedPlot()

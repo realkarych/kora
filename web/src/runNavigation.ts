@@ -16,6 +16,7 @@ export type GraphPosition = {
   selected?: string | null
   mode?: 'graph' | 'steps'
   viewport?: Viewport
+  stepsOffset?: number
 }
 type Position = Reading & { usage: boolean; offset: number; graph?: GraphPosition }
 type Return = { path: string; entry: string; position: Position }
@@ -46,10 +47,10 @@ export function rememberRecheck(panel: HTMLElement) {
 
   return () => {
     const current = document.activeElement
-    if (current !== active && current !== document.body) return
     for (const element of panel.querySelectorAll('details')) {
       element.open = disclosures.get(element.dataset.disclosure) ?? element.open
     }
+    if (current !== active && current !== document.body) return
     window.scrollTo(0, offset)
     if (current === active || current !== document.body) return
     const replacement = key && Array.from(panel.querySelectorAll<HTMLElement>('[data-focus], [data-run], pre'))

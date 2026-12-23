@@ -8,7 +8,7 @@ import { CopyId } from './RunIdentity'
 import Icon from './Icon'
 import { edgeKey, graphLayout, type Edge, type Layout, type Position } from './graphLayout'
 import { bodyChoices, kinds, stepEvidence } from './stepEvidence'
-import { restoreFocus, type GraphPosition, type Viewport } from './runNavigation'
+import { inView, restoreFocus, type GraphPosition, type Viewport } from './runNavigation'
 import { eventReason } from './runStates'
 import './runGraph.css'
 
@@ -181,9 +181,11 @@ export default function RunGraph({
   const [mode, switchMode] = useState(initial?.mode)
   const [narrow, resize] = useState(() => window.matchMedia('(max-width: 760px)').matches)
   const list = mode ? mode === 'steps' : narrow
+  const stage = useRef<HTMLDivElement>(null)
   const viewport = useRef<Viewport>(null)
   useImperativeHandle(ref, () => () => ({
     version, body: choice, selected: selection, mode, viewport: viewport.current ?? undefined,
+    stepsOffset: stage.current?.querySelector('.map-steps')?.scrollTop,
   }), [version, choice, selection, mode])
   const evidence = useMemo(() => stepEvidence(events, finished), [events, finished])
   const choices = useMemo(() => bodyChoices(definition, evidence), [definition, evidence])
@@ -199,15 +201,22 @@ export default function RunGraph({
   const id = selection === undefined ? suggestion.selected : selection
   const item = id && layout.nodes.get(id)
   const opener = useRef<string | null>(null)
-  const restored = useRef(initial && item ? item.node.id : undefined)
+  const restored = useRef(initial && choice === initial.body ? { step: item && item.node.id, offset: initial.stepsOffset } : null)
 
   useLayoutEffect(() => {
-    const target = restored.current
-    if (!target) return
+    if (!restored.current) return
+    const { step, offset } = restored.current
+    const steps = stage.current?.querySelector('.map-steps')
+    if (steps && offset !== undefined) steps.scrollTop = offset
+    if (!step) return
     const frame = requestAnimationFrame(() => {
-      if (!document.querySelector('dialog[open]')) {
-        document.getElementById('map-' + target)?.scrollIntoView({ block: 'nearest' })
-      }
+      const active = document.activeElement
+      if (document.querySelector('dialog[open]') || (active !== document.body && !active?.matches('.run-header h1'))) return
+      const target = document.getElementById('map-' + step)
+      target?.scrollIntoView({ block: 'nearest' })
+      if (!active.matches(':focus-visible') || inView(active)) return
+      if (viewport.current && viewport.current.zoom < .6) restoreFocus(stage.current?.querySelector('.map-canvas') ?? null)
+      else target?.focus({ preventScroll: true })
     })
     return () => { cancelAnimationFrame(frame) }
   }, [])
@@ -289,7 +298,7 @@ export default function RunGraph({
         {Array.from(choices, ([key, body]) => <option key={key} value={key}>{body.label}</option>)}
       </select>}
     </div>
-    <div className="graph-stage" key={choice} inert={paging}>
+    <div className="graph-stage" key={choice} ref={stage} inert={paging}>
       {list && <strong className="steps-heading">Steps <span>{body.nodes.length}</span></strong>}
       <Search layout={layout} choose={choose} />
       <GraphCanvas ref={viewport} initialView={choice === initial?.body ? initial.viewport : undefined}

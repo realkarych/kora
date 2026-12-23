@@ -156,7 +156,7 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
     if (!view) return
     const moved = recheck.current && document.activeElement !== document.body
     if (recheck.current) {
-      if (view.kind === 'page' || view.kind === 'release') recheck.current()
+      if (view.kind === 'page' || (view.kind === 'release' && view.access !== 'denied')) recheck.current()
       else if (!moved) title.current?.focus()
       recheck.current = null
     }
@@ -174,13 +174,13 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
   }, [leaving])
 
   useLayoutEffect(() => {
-    if (!initialGraph || !question || !('navigation' in window)) return
+    if (!question || !('navigation' in window)) return
     const guard = (event: NavigateEvent) => {
       if (event.navigationType === 'traverse' && event.cancelable && !window.confirm(question)) event.preventDefault()
     }
     window.navigation.addEventListener('navigate', guard)
     return () => { window.navigation.removeEventListener('navigate', guard) }
-  }, [initialGraph, question])
+  }, [question])
 
   function leave(destination: Exit, button?: HTMLButtonElement) {
     if (pending || !current()) return
