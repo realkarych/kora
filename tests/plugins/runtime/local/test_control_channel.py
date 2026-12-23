@@ -25,7 +25,7 @@ from kora.protocols.runtime import RuntimeStatus
 from kora.runner.channels import ChannelError
 from kora.runner.identity import NativeIdentityReader
 from kora.runner.peers import CredentialSource, PeerSource, exited, kernel_source
-from kora.runner.registry import Running
+from kora.runner.registry import Entry, Running, Transition
 from tests.plugins.runtime.local.frames_support import StepClock
 from tests.support.local_peers import (
     CONDITION_SECONDS,
@@ -52,11 +52,7 @@ from tests.support.local_runners import (
     written,
     zombie_children,
 )
-from tests.support.local_runtime import (
-    recorded,
-    runtime_context,
-    state_root,
-)
+from tests.support.local_runtime import runtime_context, state_root
 
 STALE_STAMP_NS: Final[int] = 10**18
 
@@ -285,15 +281,37 @@ async def observed_status(
     runtime = await open_spawning(root, ctx, sockets)
     try:
         handle = await runtime.submit(submitted(runtime, "attempt-1"), ctx)
-        entry = await recorded(runtime, "attempt-1")
+        key = runtime.registry.key(handle.attempt_id)
+        entry = await runtime.entry(key)
         assert isinstance(entry, Running)
         forged = await forge(entry)
-        if forged != entry:
-            await written(runtime, "attempt-1", forged, ctx)
+
+        async def query_status() -> RuntimeStatus | KoraProtocolError:
+            try:
+                return await runtime.status(handle, ctx)
+            except KoraProtocolError as refused:
+                return refused
+
+        if forged == entry:
+            return await query_status()
+
+        def restore(current: Entry | None) -> Transition:
+            if current == entry:
+                return Transition()
+            assert current == forged
+            return Transition(entry)
+
         try:
-            return await runtime.status(handle, ctx)
-        except KoraProtocolError as refused:
-            return refused
+            await written(runtime, handle.attempt_id, forged, ctx)
+            with pytest.raises(AssertionError, match="no verifiable registry entry"):
+                runner_pids(root)
+            result = await query_status()
+        finally:
+            await runtime.transition(key, restore, ctx, "test")
+
+        assert await runtime.entry(key) == entry
+        assert runner_pids(root) == (entry.runner.pid,)
+        return result
     finally:
         await runtime.close()
 
@@ -317,7 +335,7 @@ async def running_runner_reports_its_status(
 
 
 def with_runner(entry: Running, runner: ProcessIdentity) -> Running:
-    return entry.model_copy(update={"runner": runner})
+    return Running.model_validate({**entry.model_dump(), "runner": runner})
 
 
 async def listener_refused(
@@ -358,15 +376,18 @@ async def forged_runner_is_refused(root: Path, sockets: Path, capture: Capture) 
 
         await listener_refused(root, sockets, capture, forged)
 
+        assert other.poll() is None
+
 
 async def reused_runner_pid_is_refused(
     root: Path, sockets: Path, capture: Capture
 ) -> None:
     async def reused(entry: Running) -> Running:
         earlier = entry.runner.start_time - 1
-        return with_runner(
-            entry, entry.runner.model_copy(update={"start_time": earlier})
+        stale = ProcessIdentity.model_validate(
+            {**entry.runner.model_dump(), "start_time": earlier}
         )
+        return with_runner(entry, stale)
 
     await listener_refused(root, sockets, capture, reused)
 
