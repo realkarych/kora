@@ -5,7 +5,7 @@ import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Final
+from typing import Final, cast
 
 from kora.observability import (
     LoggingSettings,
@@ -79,6 +79,22 @@ class PipeReader:
 
     def records(self) -> list[dict[str, object]]:
         return [json.loads(line) for line in self.lines() if line.startswith("{")]
+
+    def drain_records(self) -> list[dict[str, object]]:
+        with self._condition:
+            if self._discarded:
+                raise CaptureOverflow(self._discarded)
+            end = self._buffer.rfind(b"\n") + 1
+            records: list[dict[str, object]] = []
+            for line in self._buffer[:end].decode("utf-8").split("\n"):
+                if not line:
+                    continue
+                record: object = json.loads(line)
+                if not isinstance(record, dict):
+                    raise ValueError("Expected a diagnostic object.")
+                records.append(cast("dict[str, object]", record))
+            del self._buffer[:end]
+            return records
 
     def wait_for_lines(
         self, count: int, deadline_seconds: float = WAIT_SECONDS

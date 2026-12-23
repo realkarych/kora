@@ -4,6 +4,7 @@ import socket
 import ssl
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
@@ -68,6 +69,21 @@ FIRST = SOURCE.replace("Return", "Treat paid orders as billing. Return")
 FIXED = SOURCE.replace(
     "Return", "Duplicate payments mean billing. Late couriers mean delivery. Return"
 )
+ACTIVE_CAPTURE = ContextVar[Capture | None]("evaluation_capture", default=None)
+
+
+def check_diagnostics(records: list[dict[str, object]]) -> None:
+    diagnostics = json.dumps(records)
+    assert all(
+        item.params.message not in diagnostics and item.rule not in diagnostics
+        for item in SUITE.cases
+    )
+
+
+async def check_stage(_response: httpx.Response) -> None:
+    capture = ACTIVE_CAPTURE.get()
+    if capture is not None:
+        check_diagnostics(capture.reader.drain_records())
 
 
 @pytest.fixture
@@ -79,12 +95,12 @@ def api_capture() -> Generator[Capture]:
         AuthorityClock().now,
         max_bytes=4 * 1024 * 1024,
     ) as capture:
-        yield capture
-        diagnostics = json.dumps(capture.finish())
-        assert all(
-            item.params.message not in diagnostics and item.rule not in diagnostics
-            for item in SUITE.cases
-        )
+        token = ACTIVE_CAPTURE.set(capture)
+        try:
+            yield capture
+        finally:
+            ACTIVE_CAPTURE.reset(token)
+            check_diagnostics(capture.finish())
 
 
 def replay(case: TeamCase) -> RecordedTopics:
@@ -334,6 +350,7 @@ async def open_pilot(
             async with (
                 lifespan(app),
                 httpx.AsyncClient(
+                    event_hooks={"response": [check_stage]},
                     transport=httpx.ASGITransport(app=app),
                     base_url=ORIGIN,
                     trust_env=False,
@@ -403,6 +420,7 @@ async def connected(
                 serve(app, listener, tls),
                 httpx.AsyncClient(
                     trust_env=False,
+                    event_hooks={"response": [check_stage]},
                     base_url=origin,
                     verify=ssl.create_default_context(cafile=str(tls.authority)),
                 ) as browser,
