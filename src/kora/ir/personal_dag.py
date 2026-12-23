@@ -227,20 +227,40 @@ def _schema_types(schema: JsonObject) -> frozenset[str]:
     return frozenset(possible)
 
 
-def _check_type(schema: JsonObject, actual: str | JsonObject) -> None:
+def _check_type(
+    schema: JsonObject, actual: str | JsonObject, *, unused: bool = False
+) -> None:
+    if unused:
+        if not isinstance(schema.get("type"), str | list):
+            return
+        if isinstance(actual, dict) and not isinstance(actual.get("type"), str):
+            return
     expected = _schema_types(schema)
     kinds = {actual} if isinstance(actual, str) else _schema_types(actual)
     if kinds.isdisjoint(expected):
         raise InvalidTransform("Projected field type does not match the output schema.")
 
 
-def _check_literal(schema: JsonObject, value: JsonValue) -> None:
+def _literal_type(value: JsonValue) -> str:
     if isinstance(value, dict):
-        _check_type(schema, "object")
+        return "object"
+    if isinstance(value, list):
+        return "array"
+    if value is None:
+        return "null"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, bool):
+        return "boolean"
+    return "integer" if isinstance(value, int) or value.is_integer() else "number"
+
+
+def _check_literal(schema: JsonObject, value: JsonValue, *, unused: bool) -> None:
+    _check_type(schema, _literal_type(value), unused=unused)
+    if isinstance(value, dict):
         for name, child in value.items():
-            _check_literal(_field(schema, name), child)
+            _check_literal(_field(schema, name), child, unused=unused)
     elif isinstance(value, list):
-        _check_type(schema, "array")
         prefix = schema.get("prefixItems")
         tail = schema.get("items")
         for index, item in enumerate(value):
@@ -252,18 +272,7 @@ def _check_literal(schema: JsonObject, value: JsonValue) -> None:
             if entry is False:
                 raise InvalidTransform("The output schema forbids this array element.")
             if isinstance(entry, dict):
-                _check_literal(entry, item)
-    elif value is None:
-        _check_type(schema, "null")
-    elif isinstance(value, str):
-        _check_type(schema, "string")
-    elif isinstance(value, bool):
-        _check_type(schema, "boolean")
-    else:
-        _check_type(
-            schema,
-            "integer" if isinstance(value, int) or value.is_integer() else "number",
-        )
+                _check_literal(entry, item, unused=unused)
 
 
 def _check_row(row: JsonObject, key: JsonValue) -> None:
@@ -280,24 +289,25 @@ def check_operation_types(
     schemas: dict[str, JsonObject],
     schema: JsonObject,
     *,
-    replay_skipped: bool = False,
+    skipped: bool = False,
+    absent_ports: frozenset[str] = frozenset(),
 ) -> None:
     if op == "project":
         for field, expression in spec.items():
             target = _field(schema, field)
             if isinstance(expression, dict) and "literal" in expression:
-                _check_literal(target, expression["literal"])
+                _check_literal(target, expression["literal"], unused=skipped)
             for path in references(expression):
                 port, _, suffix = path.partition(".")
                 value = (
                     projected_schema(schemas[port], suffix) if suffix else schemas[port]
                 )
-                if replay_skipped and (
-                    not isinstance(value.get("type"), str)
-                    or not isinstance(target.get("type"), str | list)
-                ):
-                    continue
-                _check_type(target, value)
+                unused = skipped or (
+                    isinstance(expression, dict)
+                    and "coalesce" in expression
+                    and port in absent_ports
+                )
+                _check_type(target, value, unused=unused)
         return
     if spec.get("mode") == "winner":
         for value in schemas.values():
@@ -385,7 +395,7 @@ def _validate_node(
     controlled: dict[str, str],
     params: JsonObject | MISSING,
     *,
-    replay_skipped: bool,
+    replay_skipped: frozenset[str],
 ) -> None:
     if isinstance(node, SubgraphNode):
         if not isinstance(graph, Graph) or not node.model_dump().keys() <= {
@@ -503,8 +513,18 @@ def _validate_node(
             ref.optional is True for ref in node.inputs.values()
         ):
             raise InvalidTransform("Merge and compare require every input.")
+        absent = frozenset(
+            port
+            for port, ref in node.inputs.items()
+            if ref.optional is True and ref.from_ in replay_skipped
+        )
         check_operation_types(
-            op, spec, schemas, structured[0].schema_, replay_skipped=replay_skipped
+            op,
+            spec,
+            schemas,
+            structured[0].schema_,
+            skipped=name in replay_skipped,
+            absent_ports=absent,
         )
 
 
@@ -622,12 +642,7 @@ def _scope_issue(
         for name in sorted(graph.nodes):
             node = graph.nodes[name]
             _validate_node(
-                graph,
-                name,
-                node,
-                controlled,
-                params,
-                replay_skipped=name in replay_skipped,
+                graph, name, node, controlled, params, replay_skipped=replay_skipped
             )
             edges[name] = {controlled[name]} if name in controlled else set()
             if node.inputs is not MISSING:
