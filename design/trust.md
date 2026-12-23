@@ -193,7 +193,9 @@ If the branch advances, invalidate the old request, fail the approval node and r
 
 Give the publication step the credentials it needs for the approved repository and destination. Keep publication credentials and signing keys away from the code under review (ADR-0023).
 
-Starting a draft requires an exact match between the saved target and the published `VcsRef`. The dispatcher reserves 1 KiB of the 64 KiB observation budget for the outcome before starting a new request. An older approval without a target cannot authorize a create. For an earlier uncertain create, the saved intent digest still permits [historical lookup](interfaces.md#inspect-external-actions) for that same intent once the original call has finished.
+Opening a bound approval requires room within the 64 KiB observation limit for the complete target, the verification time and head SHA, and 1 KiB for the draft outcome. Pending retries can use that last 1 KiB because answering clears the retry state. The dispatcher rechecks that the outcome will fit before starting a new request.
+
+Starting a draft requires an exact match between the saved target and the published `VcsRef`. An older approval without a target cannot authorize a create. For an earlier uncertain create, the saved intent digest still permits [historical lookup](interfaces.md#inspect-external-actions) for that same intent once the original call has finished.
 
 The GitHub provider distinguishes a grant it rejected locally before sending a request from a possible lost reply. Kora records that refusal as `refused` with `precreate_unresolved`, `config_error`, the verified head and `create_attempted=false`. A corrected grant for the same intent can retry after fresh checks. Other refusals remain final. A protocol error code alone cannot establish that a create was never sent.
 

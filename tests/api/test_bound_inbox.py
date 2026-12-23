@@ -31,7 +31,7 @@ from kora.db.tables import (
     run_account,
     wait,
 )
-from kora.engine.bound_approval import HeadReader
+from kora.engine.bound_approval import HeadReader, PendingHeadObservation
 from kora.engine.graph_accounts import GraphAccounts
 from kora.ir.json import parse_json_object
 from kora.ir.vcs_ref import VcsRef
@@ -44,12 +44,14 @@ from kora.protocols.inbox import BoundInboxAnswer
 from tests.api.support import RequestIds, lifespan
 from tests.db.seed import START, Seeder
 from tests.engine.test_bound_approval import (
+    MAX_INITIAL_SHA1_BYTES,
     BoundCase,
     delete_branch,
     make_spec,
     open_case_approval,
     push_new_commit,
     seed_bound_case,
+    sized_approval,
 )
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.vcs.git_support import GONE_REPO, make_world
@@ -327,6 +329,49 @@ async def test_bound_inbox_approve_reject_and_client_mcp_parity(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["approve", "reject"])
+async def test_bound_inbox_size_boundary_allows_decision_before_first_poll(
+    database: Database, tmp_path: Path, kora_capture: Capture, decision: str
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    await _seed_tokens(database, case)
+    spec = sized_approval(make_spec(case, world), MAX_INITIAL_SHA1_BYTES)
+    opened = await open_case_approval(database, case, spec)
+    fixture = _build_app(database, case, kora_capture, world.provider, world.context)
+    path = f"/api/v1/namespaces/default/inbox/bound/{opened.approval_id}"
+    headers = {"authorization": f"Bearer {REVIEWER_CREDENTIAL}"}
+    async with (
+        lifespan(fixture.app),
+        AsyncClient(
+            transport=ASGITransport(app=fixture.app), base_url=BASE_URL, trust_env=False
+        ) as http,
+    ):
+        detail = await http.get(path, headers=headers)
+        review = BoundInboxReview.model_validate_json(detail.content)
+
+        response = await http.post(
+            path + "/respond",
+            headers=headers,
+            json={"revision": review.revision, "decision": decision},
+        )
+        async with database.read_transaction() as reader:
+            saved = PendingHeadObservation.model_validate(
+                await reader.scalar(select(wait.c.observation))
+            )
+
+    assert review.item.observed_head_sha is None
+    assert response.status_code == 200
+    assert response.json()["status"] == (
+        "approved" if decision == "approve" else "rejected"
+    )
+    assert saved.current == opened.observation.current
+    assert saved.last_observed_at == case.clock.now()
+    assert saved.last_observed_head_sha == world.base
+    assert len(saved.model_dump_json().encode()) == 65_536 - 1_024
+
+
+@pytest.mark.asyncio
 async def test_bound_inbox_reject_moves_node_to_failed(
     database: Database, tmp_path: Path, kora_capture: Capture
 ) -> None:
@@ -380,7 +425,8 @@ async def test_bound_inbox_respond_durably_invalidates_moved_or_missing_head(
     world = make_world(tmp_path, kora_capture)
     case = await seed_bound_case(database)
     await _seed_tokens(database, case)
-    opened = await open_case_approval(database, case, make_spec(case, world))
+    spec = sized_approval(make_spec(case, world), MAX_INITIAL_SHA1_BYTES)
+    opened = await open_case_approval(database, case, spec)
     if scenario == "moved":
         moved_sha = push_new_commit(world, "moved before respond")
     else:
@@ -496,7 +542,8 @@ async def test_bound_inbox_expires_past_deadline_and_enforces_authorization(
     world = make_world(tmp_path, kora_capture)
     case = await seed_bound_case(database)
     await _seed_tokens(database, case)
-    opened = await open_case_approval(database, case, make_spec(case, world))
+    spec = sized_approval(make_spec(case, world), MAX_INITIAL_SHA1_BYTES)
+    opened = await open_case_approval(database, case, spec)
     fixture = _build_app(database, case, kora_capture, world.provider, world.context)
 
     async with (

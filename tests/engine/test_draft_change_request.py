@@ -1299,8 +1299,9 @@ async def test_legacy_approval_without_target_never_authorizes_create(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("spare", [510, 1_023, 1_024])
 async def test_dispatch_reserves_space_for_the_result_before_a_post(
-    database: Database, tmp_path: Path
+    database: Database, tmp_path: Path, spare: int
 ) -> None:
     with _github_harness(tmp_path, ChangeRequestCase.CREATE) as harness:
         seeded = await _seed_approved(database, harness.published)
@@ -1309,7 +1310,7 @@ async def test_dispatch_reserves_space_for_the_result_before_a_post(
         document = observation.model_dump(mode="json")
         ref = document["current"]["ref"]
         ref["diff_stat"] += "x" * (
-            MAX_OBSERVATION_BYTES - len(observation.model_dump_json().encode()) - 510
+            MAX_OBSERVATION_BYTES - len(observation.model_dump_json().encode()) - spare
         )
         intent = replace(dispatch.call.intent, published=VcsRef.model_validate(ref))
         request = replace(dispatch, call=replace(dispatch.call, intent=intent))
@@ -1329,10 +1330,17 @@ async def test_dispatch_reserves_space_for_the_result_before_a_post(
         )
         saved = await _observation(database, seeded)
 
-        assert result.status == "refused"
-        assert result.reason == "observation_too_large"
-        assert saved.draft_action is None
-        assert head.calls == harness.server.posts == 0
+        if spare == 1_024:
+            assert result.status == "created"
+            assert saved.draft_action is not None
+            assert saved.draft_action.status == "created"
+            assert len(saved.model_dump_json().encode()) <= MAX_OBSERVATION_BYTES
+            assert head.calls == harness.server.posts == 1
+        else:
+            assert result.status == "refused"
+            assert result.reason == "observation_too_large"
+            assert saved.draft_action is None
+            assert head.calls == harness.server.posts == 0
 
 
 @pytest.mark.asyncio

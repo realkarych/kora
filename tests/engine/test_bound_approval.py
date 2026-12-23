@@ -21,6 +21,7 @@ from kora.db.tables import (
     wait,
 )
 from kora.engine.bound_approval import (
+    MAX_BACKOFF_FAILURES,
     MAX_BACKOFF_SECONDS,
     MAX_EVALUATION_ERROR_BYTES,
     MAX_GATE_DIGESTS,
@@ -33,6 +34,7 @@ from kora.engine.bound_approval import (
     ObservationBackoff,
     OpenedBoundApproval,
     PendingHeadObservation,
+    PendingHeadTarget,
     check_bound_head,
     is_commit_sha,
     observe_pending_head,
@@ -62,6 +64,7 @@ from tests.plugins.vcs.git_support import GONE_REPO, REPO, World, git, make_worl
 BRANCH = "main"
 GATE_DIGEST_A = "a" * 64
 GATE_DIGEST_B = "b" * 64
+MAX_INITIAL_SHA1_BYTES = 64_449
 
 
 @pytest.fixture
@@ -213,6 +216,25 @@ def make_spec(
         form=JsonObjectField({"version": 2, "question": "Approve release?"}),
         wake_at=case.wake_at if wake_at is None else wake_at,
     )
+
+
+def sized_approval(spec: BoundApprovalSpec, initial_bytes: int) -> BoundApprovalSpec:
+    target = PendingHeadTarget(
+        ref=spec.target_ref,
+        bound_commit_sha=spec.bound_commit_sha,
+        gate_digests=spec.gate_digests,
+    )
+    observation = PendingHeadObservation(
+        current=target,
+        bound_commit_sha=spec.bound_commit_sha,
+        gate_digests=spec.gate_digests,
+    )
+    extra = initial_bytes - len(observation.model_dump_json().encode())
+    assert extra >= 0
+    padding = "é" * (extra // 2) + "x" * (extra % 2)
+    document = spec.model_dump(mode="json")
+    document["target_ref"]["diff_stat"] += padding
+    return BoundApprovalSpec.model_validate(document)
 
 
 async def open_case_approval(
@@ -991,24 +1013,64 @@ async def test_observe_pending_head_concurrent_unreachable_skips_double_backoff(
 
 
 @pytest.mark.asyncio
-async def test_observe_pending_head_caps_retry_backoff_delay(
-    database: Database, tmp_path: Path, kora_capture: Capture
+@pytest.mark.parametrize(
+    ("sha_length", "maximum"), [(40, MAX_INITIAL_SHA1_BYTES), (64, 64_425)]
+)
+async def test_open_reserves_room_for_the_verified_head_and_action(
+    database: Database,
+    tmp_path: Path,
+    kora_capture: Capture,
+    sha_length: int,
+    maximum: int,
 ) -> None:
     world = make_world(tmp_path, kora_capture)
     case = await seed_bound_case(database)
-    opened = await open_case_approval(
-        database, case, make_spec(case, world, repo=GONE_REPO)
+    spec = make_spec(case, world, commit="a" * sha_length)
+    too_large = [sized_approval(spec, size) for size in (maximum + 1, 65_530)]
+    fits = sized_approval(spec, maximum)
+
+    for oversized in too_large:
+        with pytest.raises(BoundApprovalInvalid, match="maximum byte size"):
+            await open_case_approval(database, case, oversized)
+    async with database.read_transaction() as reader:
+        request = await reader.scalar(select(approval_request.c.id))
+        timer = await reader.scalar(select(wait.c.id))
+        node = await reader.scalar(select(node_instance.c.status))
+    opened = await open_case_approval(database, case, fits)
+
+    assert MAX_OBSERVATION_BYTES == 65_536
+    assert (request, timer, node) == (None, None, "pending")
+    assert len(opened.observation.model_dump_json().encode()) == maximum
+    assert opened.observation.last_observed_head_sha is None
+    assert opened.observation.last_observed_at is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failures", [20, MAX_BACKOFF_FAILURES - 1])
+async def test_observe_pending_head_caps_retry_backoff_delay(
+    database: Database, tmp_path: Path, kora_capture: Capture, failures: int
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    spec = sized_approval(
+        make_spec(case, world, repo=GONE_REPO), MAX_INITIAL_SHA1_BYTES
     )
+    opened = await open_case_approval(database, case, spec)
     seeded = opened.observation.model_copy(
         update={
+            "last_observed_at": START,
+            "last_observed_head_sha": world.base,
             "backoff": ObservationBackoff(
-                failures=20,
+                failures=failures,
                 next_attempt_at=START - timedelta(seconds=1),
                 last_error_code="vcs_remote_unreachable",
-            )
+            ),
         }
     ).model_dump(mode="json")
     async with database.transaction() as writer:
+        await writer.execute(
+            update(approval_request).values(observed_head_sha=world.base)
+        )
         await writer.execute(
             update(wait).where(wait.c.id == opened.wait_id).values(observation=seeded)
         )
@@ -1030,7 +1092,10 @@ async def test_observe_pending_head_caps_retry_backoff_delay(
     assert outcome.status == "retry_backoff"
     assert outcome.backoff_until == START + timedelta(seconds=MAX_BACKOFF_SECONDS)
     parsed = PendingHeadObservation.model_validate(raw_obs)
-    assert parsed.backoff.failures == 21
+    assert parsed.backoff.failures == failures + 1
+    assert parsed.last_observed_head_sha == world.base
+    assert parsed.current == opened.observation.current
+    assert len(parsed.model_dump_json().encode()) <= MAX_OBSERVATION_BYTES
 
 
 @pytest.mark.asyncio
@@ -1061,9 +1126,10 @@ async def test_observe_pending_head_near_limit_observation_round_trips(
         form=JsonObjectField({"version": 2, "question": "Approve large patch?"}),
         wake_at=case.wake_at,
     )
-    opened = await open_case_approval(database, case, spec)
+    opened = await open_case_approval(
+        database, case, sized_approval(spec, MAX_INITIAL_SHA1_BYTES)
+    )
     raw_size = len(opened.observation.model_dump_json().encode("utf-8"))
-    assert 60_000 < raw_size <= MAX_OBSERVATION_BYTES
 
     outcome = await observe_pending_head(
         database,
@@ -1075,6 +1141,7 @@ async def test_observe_pending_head_near_limit_observation_round_trips(
         case.identifiers,
     )
 
+    assert raw_size == MAX_INITIAL_SHA1_BYTES
     assert outcome.status == "unchanged"
     assert outcome.observed_head_sha == world.base
 

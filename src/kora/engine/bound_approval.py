@@ -58,7 +58,14 @@ from kora.protocols.draft_action import (
     safe_draft_url,
 )
 from kora.protocols.errors import KoraProtocolError
-from kora.protocols.identity import Identifier, Instant, Sha256
+from kora.protocols.identity import (
+    INSTANT_SIZE,
+    NULL_SIZE,
+    Identifier,
+    Instant,
+    Sha256,
+    text_size,
+)
 from kora.protocols.inbox import (
     BoundApprovalError as WireBoundApprovalError,
 )
@@ -81,6 +88,7 @@ MAX_BOUND_DIGESTS_BYTES: Final[int] = 4_096
 MAX_FORM_BYTES: Final[int] = 16_384
 MAX_EVALUATION_ERROR_BYTES: Final[int] = 4_096
 MAX_OBSERVATION_BYTES: Final[int] = 65_536
+DRAFT_ACTION_RESERVE_BYTES: Final[int] = 1_024
 MAX_BACKOFF_FAILURES: Final[int] = 1_000_000
 BASE_BACKOFF_SECONDS: Final[int] = 5
 MAX_BACKOFF_SECONDS: Final[int] = 300
@@ -341,9 +349,16 @@ def _canonical_json_size(value: JsonObject) -> int:
     return len(canonical_json(value).encode("utf-8"))
 
 
-def bounded_observation_document(observation: PendingHeadObservation) -> JsonObject:
+def bounded_observation_document(
+    observation: PendingHeadObservation, *, opening: bool = False
+) -> JsonObject:
     document = cast(JsonObject, observation.model_dump(mode="json"))
-    if _canonical_json_size(document) > MAX_OBSERVATION_BYTES:
+    size = _canonical_json_size(document)
+    if opening:
+        size += INSTANT_SIZE - NULL_SIZE
+        size += text_size(observation.bound_commit_sha) - NULL_SIZE
+        size += DRAFT_ACTION_RESERVE_BYTES
+    if size > MAX_OBSERVATION_BYTES:
         raise BoundApprovalInvalid("pending_head observation exceeds maximum byte size")
     return document
 
@@ -470,7 +485,7 @@ async def open_bound_approval(
     connection = context.connection
     form = _bounded_form_document(spec.form)
     observation = _build_initial_observation(spec)
-    observation_doc = bounded_observation_document(observation)
+    observation_doc = bounded_observation_document(observation, opening=True)
     sorted_digests = cast(JsonObject, _sorted_gate_digests(spec.gate_digests))
     wake_at = None if spec.wake_at is None else normalise_timestamp(spec.wake_at)
     node_row = (

@@ -19,6 +19,7 @@ from kora.engine.bound_approval import (
     APPROVAL_STATUS_INVALIDATED,
     APPROVAL_STATUS_PENDING,
     CANDIDATE_MOVED_CODE,
+    DRAFT_ACTION_RESERVE_BYTES,
     ERROR_CODE_PATTERN,
     MAX_OBSERVATION_BYTES,
     WAIT_KIND_APPROVAL,
@@ -76,7 +77,6 @@ WAIT_STATUS_RESOLVED: Final[str] = "resolved"
 WAIT_STATUS_EXPIRED: Final[str] = "expired"
 MAX_RESPONSE_BYTES: Final[int] = 16_384
 MAX_APPROVER_BYTES: Final[int] = 4_096
-DRAFT_ACTION_RESERVE_BYTES: Final[int] = 1_024
 SAFE_ERROR_PATTERN: Final[re.Pattern[str]] = re.compile(ERROR_CODE_PATTERN)
 
 ACTION_REASON = TypeAdapter(ActionReason)
