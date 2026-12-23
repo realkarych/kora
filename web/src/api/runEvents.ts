@@ -391,12 +391,17 @@ export function readRunEvents(input: RunEventsRequest): Promise<RunEventsResult>
   return readPage(input, false)
 }
 
-export async function readBrowserRunEvents(input: BrowserSelection, session?: BrowserSession) {
+export async function readBrowserRunEvents(input: BrowserSelection, session?: BrowserSession & {
+  onDenied?: (requestId: string | null) => void
+}) {
   let status: number | undefined
   const result = await readPage({ ...input, authorization: undefined, origin: window.location.origin,
     fetch: async request => {
       const response = await window.fetch(request)
       status = response.status
+      if (status === 403 && !input.signal?.aborted) {
+        session?.onDenied?.(safeCorrelation(response.headers.get('x-request-id'), session.marker))
+      }
       return response
     },
   }, true, session)

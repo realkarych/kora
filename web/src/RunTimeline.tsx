@@ -268,24 +268,56 @@ export default function RunTimeline({
         ? { ...view, label: 'Loading events…' } : view)
     }, 1000)
     request.signal.addEventListener('abort', () => { window.clearTimeout(timer) }, { once: true })
-    const result = await readBrowserRunEvents({ namespace, run, cursor: requested.current, limit: eventLimit, signal: request.signal },
-      { marker, expire })
-    window.clearTimeout(timer)
-    if (request.signal.aborted || owned.current !== request) return
-    owned.current = null
-    if (poll.current === request) {
+    const finishPoll = () => {
+      if (poll.current !== request) return
       poll.current = null
       setPolling(false)
     }
+    const fail = (failure: Failure) => {
+      restoring.current = null
+      if (!failure.retry) {
+        setObservedEnd(undefined)
+        requested.current = null
+        returning.current = null
+        follow(null)
+      }
+      const active = document.activeElement
+      if (active && (active === earlier.current || active === latest.current || active === retryButton.current
+        || active.closest('.history-layout, .open-run, .run-destination, .run-cost'))) {
+        restore.current = 'history'
+      }
+      setView(failure)
+    }
+    const onDenied = (requestId: string | null) => {
+      if (owned.current !== request || request.signal.aborted) return
+      if (admitted !== csrfToken()) { expire(); return }
+      moving.current = null
+      navigation.clear()
+      flushSync(() => {
+        finishPoll()
+        select(null)
+        fail(historyFailure({ kind: 'denied', requestId }))
+        refreshed()
+      })
+    }
+    const result = await readBrowserRunEvents({ namespace, run, cursor: requested.current, limit: eventLimit, signal: request.signal },
+      { marker, expire, onDenied })
+    window.clearTimeout(timer)
+    if (request.signal.aborted || owned.current !== request) return
+    owned.current = null
+    finishPoll()
     moving.current = null
     const authorized = admitted === csrfToken()
     if (result.kind !== 'page' || !authorized) select(null)
     if (!authorized) { expire(); return }
 
-    const active = document.activeElement
-    restore.current = active && active === retryButton.current ? 'history' : null
-    const denied = result.kind === 'denied' || (result.kind === 'api-error' && result.status === 403)
+    if (result.kind === 'denied' || (result.kind === 'api-error' && result.status === 403)) {
+      setView(historyFailure(result))
+      return
+    }
     if (result.kind === 'page') {
+      const active = document.activeElement
+      restore.current = active && active === retryButton.current ? 'history' : null
       const finished = terminal(result.page.items)
       if (finished && active?.id === 'preview-cancellation' && inView(active)) restore.current = 'cancellation'
       if (finished) setObservedEnd(finished)
@@ -316,22 +348,11 @@ export default function RunTimeline({
         setView({ kind: 'ready', displayed: { page: result.page, cursor }, checkingAccess: revalidate })
       }
     } else if (result.kind !== 'cancelled') {
-      restoring.current = null
       const failure = historyFailure(result, cursor)
-      if (denied) navigation.clear()
       if (failure.code === 'API009') { expire(); return }
-      if (!failure.retry) {
-        setObservedEnd(undefined)
-        requested.current = null
-        returning.current = null
-        follow(null)
-      }
-      if (active && (active === earlier.current || active === latest.current || active.closest('.history-layout, .open-run, .run-destination, .run-cost'))) {
-        restore.current = 'history'
-      }
-      setView(failure)
+      fail(failure)
     }
-    if (revalidate || denied) refreshed()
+    if (revalidate) refreshed()
     return result.kind === 'page' ? result.page.items : undefined
   }, [namespace, run, marker, expire, refreshed, navigation, stopPoll])
 
