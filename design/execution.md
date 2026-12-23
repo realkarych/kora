@@ -142,6 +142,14 @@ A grant, an execution handle or an uncertain runtime keeps the reservation charg
 
 A worker rechecks the exact grant after a refused seal and before dispatch. When cancellation precedes launch, it records a no-runner receipt and dispatcher closure if its local registry supports them. If the team harness has already started, a cancelled dispatch requires the supervisor to confirm process shutdown, sweep the execution domain and record runtime and dispatcher closure before polling again. Without that proof, the reservation stays charged. The embedded worker retires only the matching private claim, descriptor and report channel. When cancellation commits between closure and completion, the worker endpoint returns a non-retryable `API002` with reason `grant_cancelled` only for the same worker, dispatcher, incarnation, domain, lease epoch and sealed request digest. The worker discards the late result and continues polling. Other conflicts remain failures.
 
+### When Docker capacity remains charged
+
+Check `kora cancel run_ID --namespace default --preview --json` in the run’s namespace. This [preview](interfaces.md#cancel-a-run) makes no changes. Read `outstanding_attempts` even when the run says `cancelled` or `affected_attempts` is zero. Work already stopping can still hold a slot.
+
+With one grant, verified runtime and dispatcher closure can settle a cancelled attempt. After a crash, a replacement can retire the original container and volume under a recovery grant. [Multiple dispatchers](#docker-worker-closure-contract) still keep the attempt charged. A lost create response can also leave execution uncertain. Resource absence alone cannot authorize reuse.
+
+If recovery leaves the count outstanding, keep the reservation and preserve the worker registry and control-plane records. Escalate privately to the installation owner and Kora maintainers with the namespace, run ID, available attempt IDs, worker and execution-domain IDs, timing and outstanding count. Exclude tokens, prompts and raw logs. There is no supported manual release in this workflow. Do not delete registry entries, edit dispatcher rows or relaunch the work to clear the slot.
+
 ## Implementation anchors
 
 - [Run promotion](../src/kora/engine/run_promotion.py), [attempt claims](../src/kora/engine/attempt_claims.py), [lease recovery](../src/kora/engine/lease_recovery.py), [completion](../src/kora/engine/completion.py) and [retry policies](../src/kora/engine/graph_retry_policies.py).

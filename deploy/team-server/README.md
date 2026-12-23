@@ -52,6 +52,23 @@ The Compose stack enforces three networks:
 
 Protect stdout when running `kora db issue-worker-token`. The command prints the token once. Pass it to the worker via `KORA_WORKER_TOKEN`. If stdout is closed, read-only or redirected to `/dev/null`, Kora refuses issuance or rotation before changing the token. If output fails after the change commits, use `--rotate` with a working private destination and update the worker with the new token.
 
+## Grant a colleague access
+
+With [OIDC configured](#tls-and-object-storage-notes), sign in directly as the bootstrap administrator. From that same-origin session, send `POST /api/v1/auth/tokens` with `Content-Type: application/json`, body `{"purpose":"cli"}`, the session cookies and `X-CSRF-Token` matching the `__Host-kora_csrf` cookie. Omit bearer authorization.
+
+In a separate CLI shell, set `KORA_URL` to the user-facing HTTPS origin and supply the one-time `token` from the 201 response as described in [Team sign-in](../../design/trust.md#team-sign-in). Keep user tokens out of logs, Compose and the worker.
+
+For a new colleague, an instance admin runs `kora admin identities create --issuer "$issuer" --subject "$subject" --json` with the colleague’s exact OIDC identity. Set `owner_id` to the returned owner ID. For an existing member, find the ID in the membership list.
+
+**Each `members set` replaces all six grants for that owner in the namespace.** As a namespace admin, check `kora admin members list --namespace default --json` first. If the member has Viewer and Operator and needs transcripts too, repeat all three flags.
+
+```sh
+kora admin members set "$owner_id" --namespace default --viewer --operator --transcripts --json
+kora admin members list --namespace default --json
+```
+
+This leaves Editor, Admin and approve off. Passing only `--transcripts` would also clear Viewer and Operator. Have the colleague run `kora session --json` with their own CLI token. Only namespaces with Viewer appear. Check the transcripts flag there and verify the full grant set in the admin list.
+
 ## HTTPS health check
 
 The image and Compose run the same `GET /healthz` probe. Compose mounts the CA bundle from `KORA_CA_BUNDLE_HOST_PATH` read-only in both containers. When running the server image directly, mount it at `/etc/kora/tls/ca.crt` too.

@@ -57,7 +57,48 @@ This option serves existing, trusted commit-bound waits. It adds no way to submi
 
 The installed [`runtime.docker` provider](../src/kora/plugins/runtime/docker/) exposes its configuration schema through `kora plugins list --json --schema`. Discovery never opens the Engine socket. To start the [Docker worker](../src/kora/standalone/team_docker_worker.py), select `--runtime docker` (or `KORA_WORKER_RUNTIME=docker`) and pass `--docker-config /absolute/path/worker.json`. Without both, or when qualification fails, the worker exits with code 78 and `worker_runtime_unavailable` before registration. HTTPS settings, CA validation and the credential exclusions in [the worker contract](trust.md) still apply. Neither HTTP client follows redirects or uses environment proxies.
 
-The JSON file contains `runtime` ([`DockerRuntimeConfiguration`](../src/kora/plugins/runtime/docker/runtime.py)) and `installation` ([`FirstAgentInstallation`](../src/kora/models/first_agent.py)). Docker requires an explicit incarnation ID. Set `--incarnation-id` or `KORA_WORKER_INCARNATION_ID` to the file’s `runtime.incarnation_id`. The worker and execution-domain IDs must also match. Supply first lease epoch 1, the installed Docker provider version and the corresponding pinned harness version. The top-level `harness` defaults to `codex` (0.179.0). Set it to `pi` for Pi 1.10.0. The graph and worker must match. This selection does not grant network access. Run as a process-group leader on the Linux host with an absolute Engine API 1.45 Unix socket, private local state directory, preloaded digest-pinned image whose Engine ID equals the configured digest, absolute candidate entrypoint, numeric non-root user and bounded memory and PID limits. The worker checks the host cgroup v2 mount at `/sys/fs/cgroup`, the memory and PID controllers and the Engine's cgroup driver before it polls.
+**Discovery describes only the [`runtime` object](../src/kora/plugins/runtime/docker/runtime.py).** A complete `worker.json` also requires the sibling [`installation`](../src/kora/models/first_agent.py). This example follows the [offline admission fixture](../tests/team_authorization/test_team_docker_admission.py) with synthetic IDs and image digest. It illustrates the file format. Stock `serve-team` admits only local work and the bundled Compose worker omits this file.
+
+```json
+{
+  "runtime": {
+    "socket_path": "/run/docker.sock",
+    "state_root": "/worker",
+    "execution_domain_id": "domain-1",
+    "worker_id": "team-worker",
+    "incarnation_id": "inc-1",
+    "lease_epoch": 1,
+    "image": "offline/candidate@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "user": "65534:65534",
+    "entrypoint": ["/candidate"],
+    "pids_limit": 16,
+    "memory_bytes": 67108864
+  },
+  "installation": {
+    "execution_domain_id": "domain-1",
+    "runtime": {
+      "selection_id": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "selection_revision": 1,
+      "implementation_version": "1"
+    },
+    "vcs": {
+      "selection_id": "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+      "selection_revision": 1,
+      "implementation_version": "1"
+    },
+    "harness": {
+      "selection_id": "01ARZ3NDEKTSV4RRFFQ69G5FAX",
+      "selection_revision": 1,
+      "implementation_version": "0.179.0"
+    }
+  },
+  "harness": "codex"
+}
+```
+
+Get the worker identity and the Docker, Git and harness selection IDs, revisions and versions from the installation owner who configured the trusted [server binding](../src/kora/standalone/team_server.py). Plugin discovery cannot supply those IDs. Match both execution-domain fields and the worker settings. Docker requires an explicit `--incarnation-id` or `KORA_WORKER_INCARNATION_ID` matching `runtime.incarnation_id`. Use first lease epoch 1. The top-level `harness` defaults to `codex` (0.179.0). For Pi, select `pi` and its matching 1.10.0 provider in the binding and worker. The graph must use the same harness.
+
+Replace the fixture paths, image and limits with the qualified host settings. Run as a process-group leader on the Linux host with an absolute Engine API 1.45 Unix socket, private local state directory, preloaded digest-pinned image whose Engine ID equals the configured digest, absolute candidate entrypoint, numeric non-root user and bounded memory and PID limits. The worker checks the host cgroup v2 mount at `/sys/fs/cgroup`, the memory and PID controllers and the Engine's cgroup driver before it polls. Selecting a harness grants no network access.
 
 Only the first execute grant for a tool-free team agent can launch. The worker verifies grant history and seals the canonical Docker request over HTTPS. Both ends limit the request to half of `max_response_bytes`. The installed worker command keeps the original lifecycle protocol with a base64 request in ordered `KORA_REQUEST_000`, `KORA_REQUEST_001` and subsequent environment entries. It cannot turn an exit status into an answer.
 
@@ -67,7 +108,7 @@ The worker locks the first grant during submission. An identical grant may retry
 
 For a running candidate, the [original deadline](execution.md#attempts) fixes interruption and escalation 30 seconds apart. During shutdown, each identity or termination inspection can retry once on a timeout or transport error. Retrying confirmation never repeats a successful stop. Before either of at most two stop requests, the worker verifies the original container and binding and calculates the remaining grace. Cleanup requires durable termination evidence. An unresolved stop keeps capacity charged.
 
-The supervisor checks the populated cgroup and requires [container termination](execution.md#docker-worker-closure-contract) before releasing either resource. It records the dispatcher acknowledgement before reporting closure. The server validates the sealed request, image, session and usage at publication. A teammate can then read the checked result. A replacement worker in the same execution domain can verify and retire the original candidate. It never launches a second session for the attempt.
+The supervisor checks the populated cgroup and requires [container termination](execution.md#docker-worker-closure-contract) before releasing either resource. It records the dispatcher acknowledgement before reporting closure. The server validates the sealed request, image, session and usage at publication. A teammate can then read the checked result. A replacement worker in the same execution domain can verify and retire the original candidate. It never launches a second session for the attempt. If capacity remains charged, follow the [recovery guidance](execution.md#when-docker-capacity-remains-charged).
 
 Keep candidate and publisher in separate containers. The candidate must have no control mounts, Docker socket, privileged mode or host PID namespace. Verify whole-container termination and private sealed transfer before giving the publisher only its reviewed input and trusted metadata. This requires separate runtime conformance, including descendant, volume and secret isolation checks.
 

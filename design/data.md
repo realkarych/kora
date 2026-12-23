@@ -135,18 +135,26 @@ When a command node publishes its output artifacts in [`publish_agent_records`](
 
 In a [two-agent chain](execution.md#sequential-personal-agents), the second agent publishes its `summary` and `session` in the same transaction as their lineage rows. Each row points to the exact version of the first agent’s `summary` and records `input_name = "draft"` and `relation = "consumed"`.
 
-On a personal Mac, [install the new release](../scripts/install_personal.sh) in a fresh application directory. Stop the service and back up the database and artifact store together. Keep the original state directory, artifact root and file permissions in place. Startup refuses an older schema. From the directory containing `.kora-data`, use the new executable to upgrade the existing database explicitly.
+The pair of issuer and subject identifies one team owner with exact, case-sensitive comparisons. The issuer accepts 1–2048 visible ASCII bytes and the subject 1–255 ASCII bytes excluding NUL. Membership records carry the six independent grants per owner and namespace. Separate CLI and MCP tokens retain a unique digest, expiry and optional revocation time. Each graph account has a positive revision and a permissions document. A run binds to one graph and revision. Readers must verify that binding against the run and namespace. Unknown or incomplete schema evidence must never turn a bound run into a legacy run.
+
+ADR-0031 reserves a controlled maintenance window for event positions. Use the next free ordinary revision after the deployed head when preparing that change. Before switching, verify the database and release, stop old writers and admission, prepare and validate positions, and keep incomplete work resumable. Reopen only with compatible writers and startup checks. An ordinary schema migration grants no installed execution authority.
+
+#### Personal SQLite backups and upgrades
+
+On a personal Mac, [install the new release](../scripts/install_personal.sh) in a fresh application directory. Stop the service and back up the database and artifact store together. Protect the backup like the original private state. Upgrade in place with the original state directory, ownership and permissions intact.
+
+**A file archive alone cannot guarantee recovery of saved results.** The [local store](../src/kora/plugins/storage/files.py) checks the canonical path, filesystem identity, device, owner and inode of `.kora-data/artifacts`. It also checks the [original inode of `artifacts/control.sqlite`](../src/kora/plugins/storage/state.py). Extracting a copy at the same path or replacing just that file with identical bytes can cause `API011` on a result read. A readable run list or inline preview does not verify the stored payload.
+
+Startup refuses an older schema. From the directory containing `.kora-data`, use the new executable to upgrade the existing database explicitly.
 
 ```sh
 test -f .kora-data/kora.db &&
     KORA_DATABASE_URL="sqlite+aiosqlite:///$PWD/.kora-data/kora.db" /path/to/new/app/bin/kora db upgrade
 ```
 
-After success, restart from that directory with the original credentials and HTTPS settings. Use `kora result run_ID --json` to verify a saved result and its usage. A cancelled upgrade from 0035, 0036, 0037, 0038, 0039 or 0040 can be retried after the writer has stopped. To downgrade, restore the compatible backup.
+After success, restart from that directory with the original credentials and HTTPS settings. Use `kora result run_ID --json` to verify a known, unexpired result and its usage. A cancelled upgrade from 0035, 0036, 0037, 0038, 0039 or 0040 can be retried after the writer has stopped.
 
-The pair of issuer and subject identifies one team owner with exact, case-sensitive comparisons. The issuer accepts 1–2048 visible ASCII bytes and the subject 1–255 ASCII bytes excluding NUL. Membership records carry the six independent grants per owner and namespace. Separate CLI and MCP tokens retain a unique digest, expiry and optional revocation time. Each graph account has a positive revision and a permissions document. A run binds to one graph and revision. Readers must verify that binding against the run and namespace. Unknown or incomplete schema evidence must never turn a bound run into a legacy run.
-
-ADR-0031 reserves a controlled maintenance window for event positions. Use the next free ordinary revision after the deployed head when preparing that change. Before switching, verify the database and release, stop old writers and admission, prepare and validate positions, and keep incomplete work resumable. Reopen only with compatible writers and startup checks. An ordinary schema migration grants no installed execution authority.
+For a downgrade, use only a compatible backup with a verified recovery procedure that preserves those identities. There is no supported way to rebind a copied store after disk loss. If the original files are lost or a restore fails the result check, stop the service, preserve the remaining state and backups, and escalate to the installation owner and Kora maintainers. Provide the release, schema revision, run ID and error code privately. Keep credentials and payloads out of the report. Do not edit the manifest, recreate the control file or bypass identity checks.
 
 ## Cost of one useful result
 
@@ -164,7 +172,7 @@ The [Claude harness](../src/kora/plugins/harness/claude/usage.py) reads `output_
 
 The [Claude adapter](../src/kora/plugins/harness/claude/run.py) stops reading at the first result. In the [post-result recording](../tests/plugins/harness/claude/recordings/constructed-usage-post-result-2.1.301.ndjson), a third call follows that result. The [current replay](../tests/plugins/harness/claude/test_usage.py) reports two calls and `complete` coverage. Late usage can therefore be missing even when Kora reports full coverage. [Issue #1704](https://github.com/realkarych/kora/issues/1704) tracks the outstanding requirement to retain that usage, mark coverage partial and keep shutdown bounded.
 
-A dollar estimate is a soft limit. Account for reporting delay and the configured overshoot allowance. A disconnected worker can delay updates indefinitely. Mark the last known total as partial and show its observation time. Keep the namespace's accounting date in its configured time zone. When estimating daily usage, assign attempts to their start date. Distinguish budget warnings from enforceable time and event limits.
+Personal deployments [reject USD budgets and budget headroom](../src/kora/ir/first_slice_configuration.py). Cost reads report observations and cannot stop spending. The design for soft dollar thresholds must account for reporting delay and the configured overshoot allowance. A disconnected worker can delay updates indefinitely. Mark the last known total as partial and show its observation time. Keep the namespace's accounting date in its configured time zone. When estimating daily usage, assign attempts to their start date. Distinguish budget warnings from enforceable time and event limits.
 
 Snapshot the usage that was available at approval time and show its coverage. Later reports can improve totals without silently rewriting what the reviewer saw. Preserve the distinction between an empty history, a known zero, an unsettled execution and a provider that supplies no monetary rate. See [approval cost tests](../tests/engine/test_approval_cost.py).
 

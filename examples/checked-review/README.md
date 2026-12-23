@@ -1,6 +1,8 @@
 # Check a support quote before review
 
-Run this example in a trusted checkout with the [development tools](../../design/verification.md#local-checks) and locked dependencies installed. The graph is a static declaration. Kora reads its syntax without running the file.
+This is an **automated exercise**. The tests shut down the isolated team installation when they finish. No running server, Console session or Inbox remains to open. The sections below describe what the tests exercise.
+
+Run it in a trusted checkout with the [development tools](../../design/verification.md#local-checks) and locked dependencies installed. The graph is a static declaration. Kora reads its syntax without running the file.
 
 ```sh
 export KORA_BUILD_OFFLINE=1
@@ -14,11 +16,11 @@ Set `KORA_TEST_DATABASES=sqlite,postgresql` for both engines with the repository
 
 [The graph](graph.py) asks for a topic and an exact quote. For `📦 Hello courier, hello courier.`, the first `courier` starts at Unicode code point 8 and ends just before 15. Count the parcel as one code point. The original text, including spaces and punctuation, stays intact.
 
-Open **Inbox** in the example namespace with Viewer, transcripts and approve. Compare the highlighted text and the proposed topic with the full message. The reviewer can inspect the saved sources, run and agent attempt. Approval completes only that run. Rejection or expiry fails it. Nothing is sent or published. If the quote is absent, the run fails with `manual_source_verification` and creates no question. Unreadable or inconsistent evidence blocks a decision.
+The [Inbox test](../../tests/team_authorization/test_checked_inbox.py) reads the question as a reviewer with Viewer, transcripts and approve in the example namespace. The reviewer can compare the quote and proposed topic with the full message and inspect the saved sources, run and agent attempt. Approval completes only that run. Rejection or expiry fails it. Nothing is sent or published. If the quote is absent, the run fails with `manual_source_verification` and creates no question. Unreadable or inconsistent evidence blocks a decision.
 
 ## Compare two prompts
 
-Start from a fresh checked pair. The example uses the first two cases in the [support suite](../support-topic/evals/suite.json) with [checked rules](rules.json). Only the literal prompt changes. Each evaluation run stops before a person would be asked to act.
+The [paired test](../../tests/team_authorization/test_checked_review.py) uses the first two cases in the [support suite](../support-topic/evals/suite.json) with [checked rules](rules.json). Only the literal prompt changes. Each evaluation run stops before a person would be asked to act.
 
 | Message | Expected topic | A | First B | Corrected B |
 | --- | --- | --- | --- | --- |

@@ -125,9 +125,9 @@ These are Kora's architectural guarantees across shipped and target layers (see 
 
 - **Agents reason; independent code verifies.** Keep graphs coarse-grained: let the coding agent own its inner loop, and let independent tests, schema checks, or benchmarks decide success. An agent never declares itself done.
 - **Static graph validation and isolated publishing.** Graph definitions are validated statically without executing author Python locally or on the control plane. For Git workflows, untrusted candidate execution and privileged publication run in separate containers with verified termination before sealed artifact transfer ([trust model](design/trust.md)).
-- **Fail-closed policy and bounded blast radius.** Repo configs are untrusted by default, policy denials win, unsupported restrictions fail closed, and remote MCP read-only boundaries are enforced by Kora rather than trusting a server's self-reported read-only hint. Bounded concurrency, step timeouts, soft spend thresholds, per-graph service accounts (which never stand in for human approval), and instant default-version rollback keep active runs isolated and new runs reversible.
+- **Fail-closed policy and bounded blast radius.** Repo configs are untrusted by default, policy denials win, unsupported restrictions fail closed, and remote MCP read-only boundaries are enforced by Kora rather than trusting a server's self-reported read-only hint. Bounded concurrency, step timeouts, per-graph service accounts (which never stand in for human approval), and instant default-version rollback keep active runs isolated and new runs reversible. Soft spend thresholds are planned. Personal deployments reject USD budgets.
 - **Pin what you control; catch drift in what you don't.** Releases pin the graph definition, checks, and harness/model config today, with planned hash-pinned local skills, MCP tool-manifest drift checks, and candidate-only regression evals on the same engine ([evals design](design/evals.md)).
-- **Real cost per accepted change and API parity.** Usage is tracked per attempt across failures and discarded branches (with retries planned) so teams compare coding agents, models, and graph versions by what an accepted fix actually costs. Operational CLI, HTTP API, and MCP endpoints share per-namespace permissions, while in-run coding agents have zero access to Kora's management API, MCP server, or operator credentials.
+- **Real cost per accepted change and API parity.** Usage is tracked per attempt across failures, [personal step retries](#retries-and-cost) and discarded branches so teams can compare coding agents, models and graph versions. Operational CLI, HTTP API, and MCP endpoints share per-namespace permissions, while in-run coding agents have zero access to Kora's management API, MCP server, or operator credentials.
 
 <h2 align="center"><a name="status"></a>🚧 Status</h2>
 
@@ -150,11 +150,19 @@ kora run graph.py --idempotency-key feedback-001 \
   --param 'M3="Where is my invoice?"' --param 'M4="My shipment is late."'
 ```
 
-To use **Pi with ChatGPT**, [install the pinned native Pi 1.10.0 executable](design/verification.md#pi-with-a-chatgpt-subscription). Sign in once with `pi auth login openai-codex`. Set `harness="pi"` on every agent in your copy of the graph. Start with `kora up --pi` and use the same `kora run` command with a fresh idempotency key. Use `kora down` before changing harnesses or give each service a separate `--state-dir` and port.
-
 Check the saved answer against the four messages. Expect `delivery` for M1 and M4 and `billing` for M2 and M3. A successful run means execution finished and the answer passed the output schema. You still need to check whether the labels are correct. Add `--json` to include the run ID, pinned version and usage alongside `output`.
 
-`kora up` starts or reuses a private loopback service. It looks for the native Codex executable on `PATH`. If your command is a wrapper, pass the absolute native path with `--codex` or set `KORA_PERSONAL_CODEX`. Use `--port 0` to let the OS choose a free port. **Stop the service with `kora down`.** It keeps the database and the original CLI and MCP credentials in `$HOME/.local/share/kora/personal`. Keep this directory private.
+**Find the saved answer again.** Plain output shows only the labels. With the service running, list the runs and replace `run_ID` with the ID of your run. These reads start no new work. If you chose a different state directory, use that path below.
+
+```sh
+export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
+kora runs --graph feedback
+kora result run_ID --json
+```
+
+To use **Pi with ChatGPT**, [install the pinned native Pi 1.10.0 executable](design/verification.md#pi-with-a-chatgpt-subscription). Sign in once with `pi auth login openai-codex`. Set `harness="pi"` on every agent in your copy of the graph. Start with `kora up --pi` and use the same `kora run` command with a fresh idempotency key. Use `kora down` before changing harnesses or give each service a separate `--state-dir` and port.
+
+`kora up` starts or reuses a private loopback service. It looks for the native Codex executable on `PATH`. If your command is a wrapper, pass the absolute native path with `--codex` or set `KORA_PERSONAL_CODEX`. Use `--port 0` to let the OS choose a free port. **Stop the service with `kora down`.** It keeps the database and the original CLI and MCP credentials in `$HOME/.local/share/kora/personal` by default. Keep this directory private and review [backup limits](design/data.md#personal-sqlite-backups-and-upgrades) before moving or restoring files.
 
 `kora run` statically compiles Python without executing it, or reads JSON or YAML. It deploys the graph and starts that exact version. **Publishing a new version with `run` or `deploy` makes it the default for future unpinned starts.** Reusing an existing version preserves the current default. You can [switch the default back](design/interfaces.md#switch-the-default-version).
 
@@ -177,15 +185,21 @@ cd examples/feedback
 
 #### Inspect a personal run
 
-In the same shell, select the private directory for other commands.
-
-```sh
-export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
-kora open
-kora runs --graph feedback
-```
+With `KORA_STATE_DIR` set as above, use `kora open` to browse runs in the console.
 
 The Runs view and `kora runs --target` filter on target keys recorded by team workflows. Personal runs have no target key. Use the graph or status filter instead. Even after failure or cancellation, check `kora events run_ID` for the cause and `kora cost run_ID` for recorded usage. Keep a local copy of inputs over 16 KiB for later comparison. The [input preview](design/interfaces.md#inspect-run-inputs) omits oversized inputs.
+
+For a writing workflow, give the writer and reviewer the same explicit acceptance criteria. Suppose the brief requires “CSV is the only export format. You have 7 days to download your export.” Check the final text in `kora result run_ID --json` against **both** requirements. “Download your CSV within 7 days” leaves the format restriction implicit. If your graph returns `approved: false`, hold publication even when the run succeeded.
+
+#### Retries and cost
+
+Personal steps default to one attempt. To allow one automatic retry, add `retry={"max_attempts": 2}` to the `triage` agent in the feedback graph. The [step policy](design/graph.md#retry-a-step-or-repeat-a-check) allows 1–3 total attempts on eligible agents and built-in `op=` steps. Keep the fixed `cmd=` feedback report on one attempt.
+
+By default, extra attempts cover `attempt_failed`, `artifact_invalid`, `timeout` and `harness_error`. A `provider_limited` failure stops the step. To retry only invalid answers, use `retry={"max_attempts": 2, "retry_on": ["artifact_invalid"]}`. An answer that passes the schema but gets a label wrong will not trigger this retry.
+
+An eligible failure repeats just that step with the same inputs once Kora verifies shutdown. A retry can consume more subscription usage. Replaying the original request with its key returns the same run even after retries run out. Look for `attempt.failed` followed by `node.queued` with a new attempt ID for that step in `kora events run_ID --json`.
+
+Use `kora cost run_ID --json` for [recorded usage](design/data.md#cost-of-one-useful-result) across attempts, including failed and cancelled work. Result usage covers successful attempts. Missing usage stays unknown and subscription usage has no USD estimate. Personal deployment rejects `runtime.limits.budget_usd` (`API003` / `IR028`). An attempt limit bounds the number of tries and provides no dollar cap.
 
 #### Manual service and deployment
 
@@ -303,7 +317,7 @@ A new run returns 201. Repeat the sender block with the same delivery ID and bod
 ### More examples
 
 - [Run a local Codex or Pi workflow on macOS](design/verification.md#run-the-feedback-graph-on-a-mac) (or explore [`examples/weekly-report/graph.py`](examples/weekly-report/graph.py) and [`examples/match-request/graph.py`](examples/match-request/graph.py)) and inspect saved outputs and usage with `kora result run_ID --json` after restart.
-- [Compare two agents’ ticket matches](examples/compare-matches/graph.py) by cause and symptom.
+- [Compare two agents’ ticket matches](examples/compare-matches/graph.py) by cause and symptom, or [intersect three lists and check record keys](examples/compare-matches/README.md) with built-in operations. The stock personal worker runs one step at a time.
 - [Publish a reviewed Git commit](design/interfaces.md#publish-a-graph-from-git) as a versioned graph release, and [switch the default version](design/interfaces.md#switch-the-default-version) to roll back future starts while active runs keep their pinned release.
 - [Check isolated team storage on Linux](design/verification.md#isolated-team-storage-on-linux) with `bash deploy/team/check.sh` against PostgreSQL and a versioned S3 bucket.
 
