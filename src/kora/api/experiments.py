@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from typing import TypedDict
 
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -67,6 +68,13 @@ INSTRUCTIONS = (
     "duplicate charges, delivery for delays including paid orders, and other "
     "for everything else."
 )
+
+
+class ReceiptContext(TypedDict):
+    action: Action
+    plan_id: str
+    digest: str
+    actor_id: str
 
 
 def public(saved: ExperimentReceipt) -> ExperimentReceipt | LabelReceipt:
@@ -428,12 +436,11 @@ class ExperimentRoutes:
                     row, series, now, authority, maker=maker, toggles=data.toggles
                 ):
                     raise Conflict()
-                saved = ExperimentReceipt(
+                context = ReceiptContext(
                     action=action,
                     plan_id=series.plan_id,
                     digest=row.digest,
                     actor_id=actor.owner,
-                    at=now,
                 )
                 if action in ("deliver", "resume"):
                     for previous in data.tickets:
@@ -464,16 +471,15 @@ class ExperimentRoutes:
                     ticket = await self.runner.deliver(
                         store, locks, actor, row, series, plan, command, run_id
                     )
-                    saved = saved.model_copy(
-                        update={
-                            "at": ticket.assigned_at,
-                            "item": ticket.id,
-                            "arm": ticket.arm,
-                            "source_digest": ticket.source_digest,
-                            "ticket_digest": ticket.ticket_digest,
-                            "run_id": "run_" + run_id,
-                            "version": version(series, ticket).version,
-                        }
+                    saved = ExperimentReceipt(
+                        **context,
+                        at=ticket.assigned_at,
+                        item=ticket.id,
+                        arm=ticket.arm,
+                        source_digest=ticket.source_digest,
+                        ticket_digest=ticket.ticket_digest,
+                        run_id="run_" + run_id,
+                        version=version(series, ticket).version,
                     )
                     row = replace(
                         row,
@@ -493,13 +499,13 @@ class ExperimentRoutes:
                     ):
                         raise Conflict()
                     check_time(env, writer, item.assigned_at + timedelta(days=1))
-                    saved = saved.model_copy(
-                        update={
-                            "item": item.id,
-                            "source_digest": item.source_digest,
-                            "label": command.label,
-                            "revision": command.revision + 1,
-                        }
+                    saved = ExperimentReceipt(
+                        **context,
+                        at=now,
+                        item=item.id,
+                        source_digest=item.source_digest,
+                        label=command.label,
+                        revision=command.revision + 1,
                     )
                     result = await observation(
                         store, self.evaluations.runner.read, plan, series, item, now, []
@@ -514,17 +520,18 @@ class ExperimentRoutes:
                     report = await compute(
                         store, self.evaluations.runner.read, plan, row, series, data
                     )
-                    saved = saved.model_copy(
-                        update={"report_digest": fingerprint(report)}
+                    saved = ExperimentReceipt(
+                        **context, at=now, report_digest=fingerprint(report)
                     )
                     row = replace(
                         row,
                         report=report.model_dump_json(),
-                        report_digest=fingerprint(report),
+                        report_digest=saved.report_digest,
                         state="closed" if row.state in ("open", "full") else row.state,
                     )
                 else:
                     check_time(env, writer, series.intake_until)
+                    saved = ExperimentReceipt(**context, at=now)
                     row = replace(
                         row,
                         state="paused"

@@ -1,6 +1,7 @@
 import asyncio
 import json
 from datetime import timedelta
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from kora.client.transport import KoraClient
 from kora.db.tables import experiment_ticket, run
 from kora.db.team_authentication import TeamDirectory
 from kora.ir.json import JsonObject
+from kora.models.evaluations import fingerprint
 from kora.models.experiments import ExperimentCommand, ExperimentReceipt, ExperimentView
 from kora.plugins.authentication.oidc_identity import OidcClient
 from tests.api.deployment_cases import preparer
@@ -150,6 +152,18 @@ async def test_ab_repeated_text_replay_blinding_and_release(
         assert "reject" not in blocked_original.actions
         assert "release" not in damaged.actions
         assert "experiment_stale" in damaged.blockers
+        assert blocked_original.actions == ()
+        assert damaged.actions == ("reject",)
+        assert decision.actions == ("reject", "release")
+        assert decision.eligible
+        for withheld in (blocked_original, damaged):
+            assert not withheld.eligible
+            assert "experiment_decision" not in withheld.model_fields_set
+            assert "stop_reason" in withheld.model_fields_set
+            assert withheld.stop_reason is None
+            assert withheld.pairs == decision.pairs == report.pairs
+            assert withheld.scores == decision.scores
+            assert withheld.history == decision.history == report.history
         assert (
             blocked.status_code
             == refused.status_code
@@ -164,6 +178,40 @@ async def test_ab_repeated_text_replay_blinding_and_release(
         assert view.report is None
         assert final.report
         assert final.history
+        delivered = [entry for entry in final.history if entry.action == "deliver"]
+        assert [entry.model_dump(mode="json") for entry in delivered] == [
+            first.json(),
+            second.json(),
+        ]
+        assert [entry.version for entry in delivered] == [
+            proposal.baseline,
+            proposal.trial,
+        ]
+        assert [entry.source_digest for entry in delivered] == list(view.series.sources)
+        assert [entry.ticket_digest for entry in delivered] == [
+            sha256(f"{index:032x}".encode()).hexdigest() for index in (1, 2)
+        ]
+        votes = [entry for entry in final.history if entry.action == "label"]
+        assert [entry.revision for entry in votes] == [1, 2]
+        assert [entry.label.topic for entry in votes if entry.label] == [
+            "delivery",
+            "billing",
+        ]
+        assert all(
+            entry.item == delivered[0].item
+            and entry.actor_id == owner
+            and entry.source_digest == delivered[0].source_digest
+            and entry.run_id
+            is entry.arm
+            is entry.version
+            is entry.ticket_digest
+            is None
+            for entry in votes
+        )
+        proof = fingerprint(final.report)
+        assert final.history[-1].report_digest == proof
+        combined = sha256((report.report_digest + opened.digest + proof).encode())
+        assert decision.report_digest == selected.report_digest == combined.hexdigest()
         assert final.report.baseline.incorrect == 1
         assert final.report.trial.unknown == 1
         assert final.report.difference_bounds == (0, 1)

@@ -145,26 +145,24 @@ class EvaluationRoutes:
             report.report_digest,
             lock=lock,
         )
-        if blocker:
-            return report.model_copy(
-                update={
-                    "report_digest": digest,
-                    "eligible": False,
-                    "blockers": (*report.blockers, blocker),
-                    "actions": tuple(
-                        action
-                        for action in report.actions
-                        if action != "release"
-                        and not (
-                            action == "reject"
-                            and blocker in ("experiment_pending", "critical")
-                        )
-                    ),
-                }
-            )
-        return report.model_copy(
-            update={"report_digest": digest, "experiment_decision": decision}
+        fields: dict[str, object] = report.model_dump(
+            round_trip=True, exclude_unset=True
         )
+        fields["report_digest"] = digest
+        if blocker:
+            fields["eligible"] = False
+            fields["blockers"] = (*report.blockers, blocker)
+            fields["actions"] = tuple(
+                action
+                for action in report.actions
+                if action != "release"
+                and not (
+                    action == "reject" and blocker in ("experiment_pending", "critical")
+                )
+            )
+        else:
+            fields["experiment_decision"] = decision
+        return EvaluationReport.model_validate(fields)
 
     async def paired(
         self,

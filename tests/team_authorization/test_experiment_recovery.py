@@ -27,6 +27,7 @@ from tests.team_authorization.evaluation_stand import (
     connected,
     open_pilot,
     replay,
+    stand_worker,
 )
 from tests.team_authorization.experiment_stand import (
     INPUT,
@@ -106,10 +107,13 @@ async def test_aa_fence_recovery_stop_race_and_required_gate(
         assert refused is None
         assert case.runner.turns == 0
     async with (
-        service.worker(
-            case.credential, case.runner.installation, case.runner.worker, replay(case)
-        ) as worker,
-        connected(pilot, preparer, client, randomness=draw) as (restored, _),
+        stand_worker(case, replay(case)) as (worker, new_owner),
+        connected(
+            replace(pilot, worker=worker, worker_owner=new_owner),
+            preparer,
+            client,
+            randomness=draw,
+        ) as (restored, _),
     ):
         replayed = await post(restored, first, operator=True)
         async with asyncio.timeout(30):
@@ -119,6 +123,7 @@ async def test_aa_fence_recovery_stop_race_and_required_gate(
             await worker.run_once()
         await label(restored, owner, other.json()["item"], "delivery")
         third = delivery(opened, 3, SAME)
+        stopped_at = clock.now()
         stopped, accepted = await asyncio.gather(
             post(restored, action(opened, "stop")),
             restored.browser.post(URL, headers=pilot.author, json=third),
@@ -144,6 +149,16 @@ async def test_aa_fence_recovery_stop_race_and_required_gate(
 
         assert replayed.json() == duplicate.json() == saved.model_dump(mode="json")
         assert stopped.status_code == 200
+        assert final.history
+        stop = next(item for item in final.history if item.action == "stop")
+        assert stop.model_dump(mode="json") == stopped.json()
+        assert stop.model_dump(exclude_none=True) == {
+            "action": "stop",
+            "plan_id": opened.plan_id,
+            "digest": opened.digest,
+            "actor_id": opened.actor_id,
+            "at": stopped_at,
+        }
         assert accepted.status_code in (200, 409)
         assert len(runs) == len(assignments) + 2
         assert len(assignments) == 2 + int(accepted.status_code == 200)
