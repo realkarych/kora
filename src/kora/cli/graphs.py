@@ -579,6 +579,10 @@ def trigger_command(
                     graph_version=receipt.graph_version_id,
                     state_dir=settings.state_dir,
                 )
+            except (KeyboardInterrupt, asyncio.CancelledError):
+                if as_json:
+                    typer.echo(receipt.model_dump_json())
+                raise
             except (ApiError, ClientError) as error:
                 run = RunTarget(receipt.run_id, namespace, settings.state_dir)
                 raise AcceptedRunError(run, error) from None

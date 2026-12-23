@@ -1143,6 +1143,53 @@ def published_report(graph: Path) -> bytes:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["trigger", "run"])
+async def test_json_interrupt_returns_only_a_confirmed_receipt(
+    tmp_path: Path, command: str
+) -> None:
+    graph = tmp_path / "report.json"
+    deployment = published_report(graph)
+    target = str(graph) if command == "run" else "report"
+    args = [command, target, "--json", "--idempotency-key", "private-key"]
+    if command == "trigger":
+        args.append("--wait")
+    blocked = asyncio.Event()
+    requests: list[bytes] = []
+    accepted = json.loads(ACCEPTED)
+    response = json.dumps({**accepted, "extra": "private-value"}).encode()
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        request = await read_request(reader)
+        operation = request.split()[1].rsplit(b"/", 1)[1]
+        requests.append(operation)
+        if operation == b"versions":
+            reply(writer, deployment, b"HTTP/1.1 201 Created")
+        elif operation == b"runs" and confirmed:
+            reply(writer, response, b"HTTP/1.1 201 Created")
+        else:
+            blocked.set()
+            assert await asyncio.wait_for(reader.read(), 10) == b""
+
+    async with peer(handle) as api:
+        env = {"KORA_URL": api.url, "KORA_TOKEN": CREDENTIAL, "KORA_NAMESPACE": "team"}
+
+        confirmed = False
+        uncertain = await interrupt_pending_cli(args, env, blocked)
+        blocked.clear()
+        confirmed = True
+        interrupted = await interrupt_pending_cli(args, env, blocked)
+
+    start = [b"versions", b"runs"] if command == "run" else [b"runs"]
+    assert requests == [*start, *start, b"events"]
+    assert uncertain.code == interrupted.code == 130
+    assert uncertain.stdout == uncertain.stderr == b""
+    assert json.loads(interrupted.stdout) == accepted
+    assert f"kora result {RUN} --namespace team --wait".encode() in interrupted.stderr
+    for marker in (b"private-key", b"private-value", CREDENTIAL.encode(), b"Traceback"):
+        assert marker not in interrupted.stdout + interrupted.stderr
+
+
+@pytest.mark.asyncio
 async def test_interrupt_after_publish_discloses_default_and_uncertain_start(
     tmp_path: Path,
 ) -> None:
