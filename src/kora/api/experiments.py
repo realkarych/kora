@@ -171,8 +171,6 @@ class ExperimentRoutes:
             series = binding(row)
             if labels:
                 await self.reviewer(reader, access, series, lock=False)
-            elif actor == series.reviewer_id:
-                raise TeamAuthorityInvalid()
             now = env.routes.clock.now()
             if (
                 now >= series.expires_at
@@ -181,6 +179,8 @@ class ExperimentRoutes:
                 if labels or not await retire_previous(store, row, env, commit=False):
                     raise Conflict()
                 return ExperimentView()
+            if not labels and actor == series.reviewer_id:
+                raise TeamAuthorityInvalid()
             series, plan = await self.runner.verify(store, row, lock=False)
             data = await records(store, row, series)
             items: list[BlindItem] = []

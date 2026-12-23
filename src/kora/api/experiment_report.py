@@ -430,10 +430,13 @@ async def retire_previous(
     elif (
         env.routes.clock.now() < series.expires_at
         and (await env.current(connection)).revision <= series.selection_revision
-        and await GraphAccounts().require_for_skip(
-            connection, plan.namespace_id, plan.graph_id, lock=commit
+        and not await GraphAccounts().has_newer_revision(
+            connection,
+            plan.namespace_id,
+            plan.graph_id,
+            series.account_revision,
+            lock=commit,
         )
-        <= series.account_revision
         and await qualifications(
             connection, plan, series.maker_id, series.reviewer_id, lock=commit
         )

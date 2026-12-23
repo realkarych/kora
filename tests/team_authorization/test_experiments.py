@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select, update
 
+from kora.api.console_routes import CSRF, SESSION
 from kora.api.experiment_report import exact_classifier
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.db.tables import experiment_ticket
@@ -14,6 +15,7 @@ from kora.models.experiments import ExperimentReceipt, ExperimentView
 from kora.plugins.authentication.oidc_identity import OidcClient
 from tests.api.deployment_cases import preparer
 from tests.api.support import storage_dir
+from tests.api.test_console_sessions import SAME_ORIGIN
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.test_oidc import client, signer
 from tests.team_authorization.evaluation_stand import (
@@ -23,6 +25,7 @@ from tests.team_authorization.evaluation_stand import (
     open_pilot,
 )
 from tests.team_authorization.experiment_stand import (
+    BLIND,
     INPUT,
     SAME,
     Draws,
@@ -131,8 +134,16 @@ async def test_ab_repeated_text_replay_blinding_and_release(
             pilot.maker, release | {"acknowledge_uncertainty": True}
         )
         after = await status_of(pilot)
+        session = pilot.team.console.sessions.start_team(owner)
+        assert session
+        pilot.browser.cookies.set(SESSION, session[0])
+        pilot.browser.cookies.set(CSRF, session[1].csrf)
+        reviewer_view = await pilot.browser.get(BLIND, headers=SAME_ORIGIN)
+        pilot.browser.cookies.clear()
 
         assert after == ExperimentView()
+        assert reviewer_view.status_code == 200, reviewer_view.text
+        assert ExperimentView.model_validate_json(reviewer_view.content) == after
         assert exact_classifier(report.plan)
         assert not exact_classifier(
             report.plan.model_copy(update={"checker_digest": "0" * 64})

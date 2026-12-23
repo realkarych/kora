@@ -157,6 +157,21 @@ class GraphAccounts:
             raise GraphAccountRejected()
         return row[0]
 
+    async def has_newer_revision(
+        self,
+        connection: AsyncConnection,
+        namespace_id: str,
+        graph_id: str,
+        revision: int,
+        *,
+        lock: bool,
+    ) -> bool:
+        await _require_graph(
+            connection, namespace_id, graph_id, lock="shared" if lock else None
+        )
+        latest = await self._revision(connection, graph_id, allow_disabled=True)
+        return latest > revision
+
     async def require_for_skip(
         self,
         connection: AsyncConnection,
