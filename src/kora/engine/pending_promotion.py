@@ -9,10 +9,11 @@ from kora.db.connection import (
     DatabaseWriterFailure,
     DatabaseWriterRejected,
 )
-from kora.db.graph_value_json import GraphValueRejected
+from kora.db.graph_value_json import GraphValueRejected, TextBudget
 from kora.db.identifiers import Clock, IdentifierGenerator, is_identifier
 from kora.engine.graph_execution_contract import check_detached_execution_contract
 from kora.engine.graph_snapshot import GraphSnapshotLimits, acquire_graph_snapshot
+from kora.engine.graph_types import read_document
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import ScopeDeadlineExpired, TransitionLocks
 from kora.engine.run_materialization import (
@@ -28,8 +29,11 @@ from kora.engine.run_promotion_read import (
     PromotionReadLimits,
     read_pending_promotion_scope,
 )
+from kora.ir.agent_secrets import UNENFORCED, execution_nodes
 from kora.ir.checked_review import KINDS
+from kora.ir.deployment_checks import DeploymentSelection, installation_findings
 from kora.ir.personal_dag import MAX_NODES
+from kora.ir.topology import AgentNode
 
 MAX_PROMOTION_NODES = 4
 
@@ -56,6 +60,38 @@ class PendingPromotion:
     identifiers: IdentifierGenerator
     personal_codex: bool = False
     checked_reviews: bool = False
+    team_agent: bool = False
+    harness: str | None = None
+    runtime_name: str | None = None
+
+    def _compatible(self, canonical_ir: str) -> bool:
+        if not (self.personal_codex or self.team_agent or self.checked_reviews):
+            return True
+        document = read_document(
+            canonical_ir, TextBudget(self.graph.graph.resources.logical.ir_bytes)
+        )
+        harness = self.harness
+        if harness is None:
+            harness = next(
+                (
+                    node.config.harness
+                    for _, node, _ in execution_nodes(document)
+                    if isinstance(node, AgentNode)
+                ),
+                "codex",
+            )
+        runtime = self.runtime_name or document.runtime.runtime
+        if self.checked_reviews and (harness != "codex" or runtime != "local"):
+            return False
+        selection = DeploymentSelection(
+            harness,
+            UNENFORCED,
+            personal=self.personal_codex,
+            team_agent=self.team_agent or self.checked_reviews,
+            runtime_name=runtime,
+            recorded_codex=self.checked_reviews,
+        )
+        return installation_findings(document, selection).valid
 
     async def process(
         self, run_id: str, *, deadline: float, stopped: Callable[[], bool]
@@ -63,7 +99,12 @@ class PendingPromotion:
         limit = staging_node_limit(
             personal_codex=self.personal_codex, checked_reviews=self.checked_reviews
         )
-        if not limit or not is_identifier(run_id) or stopped():
+        if (
+            not limit
+            or (self.personal_codex and self.team_agent)
+            or not is_identifier(run_id)
+            or stopped()
+        ):
             return PromotionOutcome.REFUSED
         timer = asyncio.timeout_at(deadline)
         try:
@@ -86,6 +127,8 @@ class PendingPromotion:
                 acquired.owners,
                 limits=self.graph.graph,
             )
+            if not self._compatible(checked.canonical_ir):
+                return PromotionOutcome.REFUSED
             materialization = prepare_run_materialization(
                 checked,
                 max_ir_bytes=self.graph.graph.resources.logical.ir_bytes,

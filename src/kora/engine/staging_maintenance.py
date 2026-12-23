@@ -3,6 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
+from pydantic import MISSING, ValidationError
 from sqlalchemy import and_, case, false, func, literal_column, or_, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -16,6 +17,8 @@ from kora.db.connection import (
     DatabaseWriterRejected,
 )
 from kora.db.deadline_discovery_v1 import LEASE_ROWS
+from kora.db.graph_value_json import GraphValueRejected
+from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.identifiers import (
     IDENTIFIER_LENGTH,
     Clock,
@@ -39,6 +42,12 @@ from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, ExpiryState
 from kora.engine.expiry_reads import read_expiry_run_source
 from kora.engine.graph_accounts import GraphAccountRejected
 from kora.engine.graph_resource_references import GraphResourceScope
+from kora.engine.graph_version_identity import (
+    GraphVersionIdentityLimits,
+    GraphVersionPin,
+    graph_version_hash_bytes,
+    read_graph_version_identity,
+)
 from kora.engine.inbox import StaleReview, resolve_review
 from kora.engine.lease_recovery import close_undispatched_attempt, recover_expired_lease
 from kora.engine.locks import Scope, ScopeDeadlineExpired, ScopeKind, TransitionLocks
@@ -46,9 +55,63 @@ from kora.engine.pending_promotion import recorded_inventory, staging_node_limit
 from kora.engine.run_promotion_read import PromotionReadLimits
 from kora.engine.run_settlement import QueuedTeamAttempt, RunSettlementState, settle_run
 from kora.engine.team_execution import TeamExecution
-from kora.ir.checked_review import KINDS
-from kora.ir.personal_dag import MAX_ATTEMPTS, RETRYABLE
+from kora.ir.checked_review import KINDS, checked_review
+from kora.ir.document import GraphDocument
+from kora.ir.inbox import inbox_graph
+from kora.ir.personal_dag import MAX_ATTEMPTS, RETRYABLE, general_graph
 from kora.protocols.policy import is_node_path
+
+STAGING_PAIR_BYTES = 16 * 1024**2
+STAGING_IDENTITY = GraphVersionIdentityLimits(
+    STAGING_PAIR_BYTES, graph_version_hash_bytes(STAGING_PAIR_BYTES, 0)
+)
+
+
+async def _recorded_graph(connection: AsyncConnection, run_id: str) -> bool:
+    fields = (run.c.namespace_id, run.c.graph_id, run.c.graph_version_id)
+    parent = (
+        await connection.execute(
+            select(*fields).where(
+                run.c.id == run_id,
+                *(
+                    func.octet_length(field) <= 2 * IDENTIFIER_LENGTH
+                    for field in fields
+                ),
+            )
+        )
+    ).one_or_none()
+    if parent is None or not all(
+        type(value) is str and is_identifier(value) for value in parent
+    ):
+        return False
+    try:
+        version = await acquire_graph_version(
+            connection,
+            parent.namespace_id,
+            parent.graph_id,
+            parent.graph_version_id,
+            max_encoded_bytes=STAGING_IDENTITY.max_encoded_bytes,
+        )
+        if version is None:
+            return False
+        pin = GraphVersionPin(
+            parent.graph_id,
+            parent.graph_version_id,
+            version.digests[1].decode(version.encoding),
+        )
+        checked = read_graph_version_identity(version, pin, limits=STAGING_IDENTITY)
+        document = GraphDocument.model_validate(checked.values.ir)
+    except (GraphValueRejected, UnicodeDecodeError, ValidationError):
+        return False
+    graph = document.graph
+    if graph.subgraphs is not MISSING or any(
+        node.retry is not MISSING for node in graph.nodes.values()
+    ):
+        return False
+    if len(graph.nodes) == 1:
+        node = next(iter(graph.nodes.values()))
+        return node.kind == "agent" and not general_graph(graph)
+    return inbox_graph(graph.nodes) or checked_review(document) is not None
 
 
 async def admit_staging_inventory(
@@ -218,7 +281,7 @@ async def admit_staging_inventory(
     actual = {path: kind for path, kind in rows}
     if expected_nodes is not None and actual != expected_nodes:
         return False
-    return recorded_inventory(actual)
+    return recorded_inventory(actual) and await _recorded_graph(connection, run_id)
 
 
 async def retire_scheduling_mark(context: ExpiryContext) -> None:

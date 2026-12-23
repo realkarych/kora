@@ -11,11 +11,13 @@ from sqlalchemy import event as sqlalchemy_event
 from sqlalchemy.engine import Connection
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.installed_scheduler import installed_root_admission
 from kora.api.installed_worker import installed_worker_profile
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.tables import (
+    attempt,
     event,
     inbound_event,
     node_instance,
@@ -29,10 +31,16 @@ from kora.engine.pending_promotion import PendingPromotion
 from kora.engine.run_promotion import PromotionOutcome
 from kora.engine.staging_maintenance import admit_staging_inventory
 from kora.engine.start_capacity import Overlap
+from kora.ir.deployment_checks import DeploymentSelection
+from kora.ir.document import GraphDocument
 from kora.models.graphs import DeployResponse
 from kora.models.runs import AcceptedRun
+from kora.scheduler.loop import first_claim_scheduler
 from tests.api.deployment_cases import GRAPH, HARNESS, NAMESPACE, preparer, skeleton_ir
+from tests.api.personal_wave2_support import LOOP
 from tests.api.support import api_capture, application, client_for, deployment_services
+from tests.api.test_personal_dag_wave2_validation import PERSONAL, SINGLE, TEAM
+from tests.api.worker_support import CAPABILITIES
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import FakeClock, fixed_randomness
 from tests.engine.graph_output_cases import child
@@ -98,6 +106,165 @@ async def trigger(
     )
     assert response.status_code == 201
     return AcceptedRun.model_validate(response.json())
+
+
+RECORDED = replace(TEAM, recorded_codex=True)
+
+
+async def pending_graph(
+    database: Database,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    tmp_path: Path,
+    example: str,
+    installation: DeploymentSelection,
+) -> str:
+    user = await seed_case(database, NAMESPACE)
+    headers = {"Authorization": str(user.request.authorization)}
+    services = deployment_services(database, preparer, installation.harness)
+    app = application(database, api_capture, replace(services, selection=installation))
+    source = {"single": SINGLE, "loop": LOOP}.get(example)
+    if source is None:
+        source = Path("examples", example, "graph.py").read_text()
+    path = tmp_path / "graph.py"
+    path.write_text(source.replace('namespace="default"', f'namespace="{NAMESPACE}"'))
+    compiled = compile_graph(path)
+    assert isinstance(compiled, CompiledGraph)
+    ir = compiled.document
+    graph = GraphDocument.model_validate(ir).graph.id
+    params = {"message": "delivery"} if graph == "support_topic" else {}
+    async with client_for(app) as client:
+        deployed = await client.post(
+            f"{graph_path(graph)}/versions",
+            json={"graph": graph, "ir": ir, "resources": []},
+            headers=headers,
+        )
+        assert deployed.status_code == 201, deployed.text
+        started = await client.post(
+            f"{graph_path(graph)}/runs",
+            json={"params": params},
+            headers=headers | {"Idempotency-Key": KEY},
+        )
+        assert started.status_code == 201, started.text
+    return AcceptedRun.model_validate(started.json()).run_id.removeprefix("run_")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("example", "owner", "foreign"),
+    [
+        ("single", PERSONAL, TEAM),
+        ("single", PERSONAL, RECORDED),
+        ("loop", PERSONAL, TEAM),
+        ("loop", PERSONAL, RECORDED),
+        ("review", TEAM, PERSONAL),
+        ("checked-review", RECORDED, PERSONAL),
+        ("checked-review", RECORDED, TEAM),
+    ],
+)
+async def test_scheduler_leaves_incompatible_pins_pending(
+    database: Database,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    tmp_path: Path,
+    example: str,
+    owner: DeploymentSelection,
+    foreign: DeploymentSelection,
+) -> None:
+    run_id = await pending_graph(
+        database, preparer, api_capture, tmp_path, example, owner
+    )
+    profile = installed_worker_profile("2000")
+    assert profile is not None
+    promotion = pending_promotion(database)
+    admission = installed_root_admission(
+        database,
+        profile.limits,
+        promotion.clock,
+        promotion.identifiers,
+        foreign,
+        CAPABILITIES,
+    )
+    scheduler = first_claim_scheduler(admission)
+    ticks = 0
+
+    async def trigger_tick() -> bool:
+        nonlocal ticks
+        if ticks == 2:
+            scheduler.stop()
+        ticks += 1
+        return True
+
+    scheduler.triggers = trigger_tick
+
+    await scheduler.run()
+    async with database.read_snapshot() as reader:
+        saved = (
+            await reader.execute(
+                select(run.c.status, run.c.started_at).where(run.c.id == run_id)
+            )
+        ).one()
+        nodes = await reader.scalar(
+            select(node_instance.c.id).where(node_instance.c.run_id == run_id)
+        )
+        attempts = await reader.scalar(select(attempt.c.id))
+        started = await reader.scalar(
+            select(event.c.id).where(
+                event.c.run_id == run_id, event.c.kind == "run.started"
+            )
+        )
+
+    assert tuple(saved) == ("pending", None)
+    assert nodes is attempts is started is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("example", "owner"),
+    [
+        ("single", PERSONAL),
+        ("loop", PERSONAL),
+        ("review", TEAM),
+        ("checked-review", RECORDED),
+        ("support-topic", RECORDED),
+    ],
+)
+async def test_promotion_and_staging_respect_the_pinned_profile(
+    database: Database,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    tmp_path: Path,
+    example: str,
+    owner: DeploymentSelection,
+) -> None:
+    run_id = await pending_graph(
+        database, preparer, api_capture, tmp_path, example, owner
+    )
+    promotion = pending_promotion(database)
+    deadline = asyncio.get_running_loop().time() + 10
+    recorded = replace(promotion, checked_reviews=True)
+    personal = replace(promotion, personal_codex=True)
+    ordinary = replace(promotion, team_agent=True)
+    allowed = (
+        personal if owner.personal else recorded if owner.recorded_codex else ordinary
+    )
+    denied = [replace(personal, team_agent=True)]
+    if owner.personal:
+        denied.extend([ordinary, recorded])
+    elif example != "support-topic":
+        denied.append(personal)
+
+    outcomes = [
+        await profile.process(run_id, deadline=deadline, stopped=lambda: False)
+        for profile in denied
+    ]
+    applied = await allowed.process(run_id, deadline=deadline, stopped=lambda: False)
+    async with database.read_snapshot() as reader:
+        shared = await admit_staging_inventory(reader, run_id, checked_reviews=True)
+
+    assert outcomes == [PromotionOutcome.REFUSED] * len(denied)
+    assert applied is PromotionOutcome.APPLIED
+    assert shared is owner.team_agent
 
 
 @pytest.mark.asyncio

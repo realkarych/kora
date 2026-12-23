@@ -6,6 +6,8 @@ Each run uses one graph version. The scheduler selects ready nodes, a worker cla
 
 The [scheduler](../src/kora/scheduler/) repeatedly finds bounded sets of eligible work. The [engine](../src/kora/engine/) commits changes under the owning transaction. Concurrent schedulers must agree on one winning owner. A request waiting for capacity stays distinguishable from a failed launch.
 
+Before it creates nodes or emits `run.started`, the installed scheduler checks the [pinned graph against its execution profile](../tests/engine/test_pending_promotion.py). An incompatible run stays pending. Personal retries and subgraphs require a personal scheduler. Inbox reviews require a team scheduler, and a checked review requires the recorded local Codex profile.
+
 After a run finishes, the next scheduling pass clears its mark under the run lock once all nodes and attempts have settled and no recovery, open wait or target hold remains. Later work can mark the run again.
 
 ADR-0020 separates accepted backlog, logical run state and physical work. Count physical attempts until their execution actually ends. Waiting without an active workload consumes no worker slot. Track any outstanding acceptance and target hold separately. Count a run only once against its graph's running-run limit even when several branches execute concurrently. Apply the graph limit across versions. Refuse excess backlog. Keep capacity charged during uncertain cancellation and cleanup. Do not hold a database transaction while waiting on an agent or a code host.

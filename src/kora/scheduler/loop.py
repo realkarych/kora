@@ -149,6 +149,9 @@ def _claim_tick(
             identifiers,
             personal_codex=admission.installation.personal,
             checked_reviews=admission.installation.recorded_codex,
+            team_agent=admission.installation.team_agent,
+            harness=admission.installation.harness,
+            runtime_name=admission.installation.runtime_name,
         ),
         admission,
         StagingMaintenance(
