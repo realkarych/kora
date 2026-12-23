@@ -45,24 +45,29 @@ async def test_corrected_release_and_rollback(
         assert scheduler is not None
         trigger = scheduler.triggers
         assert trigger is not None
+        attached = asyncio.Event()
         advanced = asyncio.Event()
 
         async def notify_progress() -> bool:
+            attached.set()
             fired = await trigger()
             if fired:
                 advanced.set()
             return fired
 
         scheduler.triggers = notify_progress
-        await pilot.start(proposal)
-
-        async with asyncio.timeout(60):
-            for _ in range(8):
+        try:
+            async with asyncio.timeout(60):
+                await attached.wait()
+                await pilot.start(proposal)
+                for _ in range(8):
+                    await advanced.wait()
+                    advanced.clear()
+                    await pilot.worker.run_once()
                 await advanced.wait()
-                advanced.clear()
-                await pilot.worker.run_once()
-            await advanced.wait()
-            report = await pilot.report(proposal)
+                report = await pilot.report(proposal)
+        finally:
+            scheduler.triggers = trigger
 
         assert report.state == "finished"
         assert report.eligible, report.model_dump_json()
