@@ -365,6 +365,8 @@ class ExperimentRunner:
                 series, plan = await self.verify(store, row, lock=True)
                 updated = await self.settle(store, row, series, plan)
             except (Conflict, ValueError, WorkingVersionMissing, TeamAuthorityInvalid):
+                if not env.team.confirmed():
+                    raise Conflict() from None
                 updated = halt(row, "stale")
             if row != updated:
                 await store.update(updated)

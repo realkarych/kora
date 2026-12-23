@@ -1,9 +1,11 @@
 import asyncio
+from contextlib import AsyncExitStack
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import Connection, event, select
+from sqlalchemy.util import await_
 
 from kora.api.agent_execution import AgentExecutionRefused
 from kora.api.graph_deployment_worker import DeploymentPreparer
@@ -54,9 +56,13 @@ async def test_aa_fence_recovery_stop_race_and_required_gate(
     clock = service.clock
     assert isinstance(clock, AuthorityClock)
     draw = Draws(0, 1, 0)
-    async with open_pilot(
-        case, directory, client, preparer, tmp_path, ONE, randomness=draw
-    ) as pilot:
+    async with (
+        AsyncExitStack() as cleanup,
+        asyncio.TaskGroup() as tasks,
+        open_pilot(
+            case, directory, client, preparer, tmp_path, ONE, randomness=draw
+        ) as pilot,
+    ):
         proposal, report = await short_evaluation(pilot)
         owner = await designate(pilot, directory)
         body = approve(proposal, report, owner)
@@ -90,6 +96,29 @@ async def test_aa_fence_recovery_stop_race_and_required_gate(
         wrong = replace(pilot.worker, supervisor=case.runner)
         with pytest.raises(AgentExecutionRefused):
             await wrong.claim()
+        engine = service.database.reader_engine.sync_engine
+        reading = asyncio.Event()
+
+        def wait_for_exit(
+            connection: Connection, cursor: object, statement: str, *args: object
+        ) -> None:
+            if asyncio.current_task() is tick and "FROM experiment_ticket" in statement:
+                reading.set()
+                await_(pilot.worker.stop.wait())
+
+        async def trigger() -> bool:
+            scheduler = service.scheduler
+            assert scheduler is not None
+            assert scheduler.triggers is not None
+            return await scheduler.triggers()
+
+        tick = tasks.create_task(trigger())
+        event.listen(engine, "after_cursor_execute", wait_for_exit)
+        cleanup.callback(event.remove, engine, "after_cursor_execute", wait_for_exit)
+        async with asyncio.timeout(10):
+            await reading.wait()
+
+    assert not tick.result()
     async with case.open() as (fallback, _):
         refused = await fallback.claim()
 
