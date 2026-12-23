@@ -32,6 +32,8 @@ body:has(.inspection[open]) { overflow: hidden; }
 .run-timeline dialog.inspection[open]:has(> .inspection-head code) { height: auto; max-height: min(48rem, 100dvh - 24px); }
 .input-comparison { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .input-comparison h3 { overflow-wrap: anywhere; }
+.comparison-guide { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.comparison-guide mark { background: var(--attention-bg); color: var(--attention); font-weight: 700; }
 @media (min-width: 1024px) {
   .run-timeline dialog.inspection[open]:has(> .inspection-body > .input-comparison) { width: min(84rem, 100% - 48px); }
   .input-comparison { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }

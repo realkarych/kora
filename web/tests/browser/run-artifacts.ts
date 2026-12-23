@@ -314,6 +314,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   const [left, right] = await panes()
   assert(left && right && left.right < right.left && left.top === right.top && right.bottom <= 900)
   assert.equal(await compared.getByRole('region', { name: 'JSON preview' }).innerText(), '{"message_ids":["M1"]}')
+  assert.deepEqual(await compared.locator('mark').allTextContents(), ['M2'])
   assert.match(await inputs.innerText(), /M2/u)
   await checkKeyboardFocus(page.getByRole('heading', { name: 'Run inputs' }))
   assert.equal(requests.at(-1), path + 'inputs')
@@ -369,6 +370,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     await dialog.getByText(/Preview redacted/u).waitFor()
 
     assert.equal(await compare.count(), 0)
+    assert.equal(await compared.count(), 0)
     assert.equal(await button(page, 'Show run inputs').count(), 0)
     assert.equal(await inputs.count(), 0)
     assert.equal(await preview.count(), 0)
@@ -426,6 +428,42 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
 
   assert(await compare.isVisible())
 
+  const groups = [{ topic: 'billing', message_ids: ['M1'] }, { topic: 'delivery', message_ids: ['M5'] }]
+  for (const variant of ['complete', 'truncated inputs', 'truncated preview', 'invalid ID', 'over limit']) {
+    const truncated = variant === 'truncated preview'
+    const data = variant === 'invalid ID' ? { message_ids: ['M1', 2] }
+      : variant === 'over limit' ? { message_ids: Array<string>(1001).fill('M5') } : { groups }
+    read = route => route.fulfill({ json: { ...detail, preview_truncated: truncated, preview: truncated ? null : data } })
+    if (variant === 'truncated inputs') {
+      await page.route(origin + path + 'inputs', route => route.fulfill({ json: {
+        ...pin, run_id: run, truncated: true, params: null,
+      } }), { times: 1 })
+    }
+    await page.reload()
+    await press(page, 'Show run artifacts')
+    await output.press('Enter')
+
+    await compare.press('Enter')
+    await compared.waitFor()
+
+    const guide = compared.locator('.comparison-guide')
+    if (variant === 'complete') {
+      assert.deepEqual(await guide.locator('mark').allTextContents(), ['M5', 'M2'])
+      assert.match(await guide.innerText(), /Only in artifact \(1\) M5/u)
+      assert.match(await guide.innerText(), /Only in run inputs \(1\) M2/u)
+      await page.setViewportSize({ width: 320, height: 568 })
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        assert(await compared.evaluate(element => element.scrollWidth <= element.clientWidth))
+        await page.screenshot({ path: join(directory, 'compare-ids-' + colorScheme + '.png') })
+      }
+      await page.setViewportSize({ width: 1280, height: 900 })
+    } else {
+      assert.equal(await guide.locator('mark').count(), 0)
+      assert.match(await guide.innerText(), /Compare the previews manually/u)
+    }
+  }
+  read = route => route.fulfill({ json: detail })
   event.kind = 'node.started'
 
   await page.reload()

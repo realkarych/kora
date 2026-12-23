@@ -72,6 +72,7 @@ function curveLabel(x: number, y: number, end: number, bottom: number, bend: num
 
 type CurveLabel = { point: Point; span: number; at: (t: number) => Point }
 const labelHeight = 23
+const trackSpacing = labelHeight + 3
 const maxBacktracks = 256
 const labelPositions = [.6, .4, .55, .45, .5, .575, .425, .525, .475]
 
@@ -244,7 +245,7 @@ export function graphLayout(body: GraphBody): Layout {
     const count = lanes[side] ?? 0
     const lane = count % 6
     lanes[side] = count + 1
-    const track = (side === 0 ? 0 : height) + direction * (22 + lane * 10)
+    const track = (side === 0 ? 0 : height) + direction * (22 + lane * trackSpacing)
     const startX = x + 22 + lane * 4, endX = end - 22 - lane * 4
     const r = direction * 14
     const path = [
@@ -252,12 +253,13 @@ export function graphLayout(body: GraphBody): Layout {
       'H', endX - 14, 'Q', endX, track, endX, track - r, 'V', bottom + r, 'Q', endX, bottom, ...finish,
     ].join(' ')
     const secondary = indirect.has(edge)
-    if (!secondary) mainInset = Math.max(mainInset, (lane + 1) * 10 + 16)
+    if (!secondary) mainInset = Math.max(mainInset, lane * trackSpacing + 36)
     wires.push({ edge, path, secondary,
       label: labeled ? { x: (startX + endX) / 2 + 3 * spread, y: track } : undefined })
   }
   for (const column of labels.values()) staggerLabels(column)
-  const inset = Math.min(6, Math.max(...lanes)) * 10 + 16
+  const tracks = Math.min(6, Math.max(...lanes))
+  const inset = tracks ? (tracks - 1) * trackSpacing + 36 : 16
   const last = columns.at(-1)
   width -= last?.some(node => node.kind === 'branch') ? 116 : 80
   return { nodes, wires, width, height, inset, mainInset }

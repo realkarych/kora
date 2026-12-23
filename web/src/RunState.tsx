@@ -24,6 +24,7 @@ const states = new Map<string, [Shape, string]>([
   ['finishing', ['active', 'Finishing']],
   ['succeeded', ['success', 'Succeeded']],
   ['failed', ['failure', 'Failed']],
+  ['upstream_failed', ['failure', 'Upstream step failed']],
   ['lost', ['failure', 'Lost']],
 ])
 
