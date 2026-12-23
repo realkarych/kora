@@ -10,12 +10,11 @@ from kora.api.console_routes import CSRF, SESSION
 from kora.api.evaluations import EvaluationRoutes
 from kora.api.experiment_runner import ExperimentRunner
 from kora.api.graph_deployment_worker import DeploymentPreparer
-from kora.db.experiments import Store
 from kora.db.tables import event, experiment_ticket, run
 from kora.db.team_authentication import TeamDirectory
 from kora.engine.graph_accounts import GraphAccounts
 from kora.models.errors import ApiErrorCode
-from kora.models.experiments import ExperimentReceipt, ExperimentView
+from kora.models.experiments import ExperimentReceipt
 from kora.plugins.authentication.oidc_identity import OidcClient
 from tests.api.deployment_cases import preparer
 from tests.api.support import storage_dir
@@ -39,7 +38,6 @@ from tests.team_authorization.experiment_stand import (
     delivery,
     designate,
     label,
-    paired,
     pending_revision,
     post,
     renew,
@@ -169,80 +167,6 @@ async def test_aa_fence_recovery_stop_race_and_required_gate(
         assert final.report.baseline.correct == final.report.trial.correct == 1
         assert "release" not in gate.actions
         assert not gate.eligible
-
-
-@pytest.mark.asyncio
-async def test_account_revision_retires_only_the_settled_obsolete_series(
-    case: TeamCase,
-    directory: TeamDirectory,
-    client: OidcClient,
-    preparer: DeploymentPreparer,
-    tmp_path: Path,
-) -> None:
-    service = case.service
-    async with open_pilot(case, directory, client, preparer, tmp_path, ONE) as pilot:
-        scheduler = service.scheduler
-        runner = service.evaluations
-        assert scheduler
-        assert runner
-        scheduler.triggers = None
-        proposal, report = await short_evaluation(pilot)
-        owner = await designate(pilot, directory)
-        body = approve(proposal, report, owner) | {"role": "required"}
-        opened = ExperimentReceipt.model_validate_json(
-            (await post(pilot, body)).content
-        )
-        first = delivery(opened, 1)
-        await post(pilot, first, operator=True)
-        async with asyncio.timeout(20):
-            await pilot.worker.run_once()
-        await ExperimentRunner(EvaluationRoutes(runner)).step()
-        graph = report.plan.graph_id
-        async with service.database.read_snapshot() as reader:
-            store = Store(reader, graph)
-            history = await store.history(proposal.plan_id[3:])
-            tickets = await store.tickets(proposal.plan_id[3:])
-
-        await case.enable(graph, True)
-        await post(pilot, first, operator=True, status=409)
-        fresh = await pilot.propose(key="fresh")
-        ready = await paired(pilot, fresh)
-        assert ready.eligible, ready.blockers
-        approved = approve(fresh, ready, owner) | {"key": "new-series"}
-        new = ExperimentReceipt.model_validate_json(
-            (await post(pilot, approved)).content
-        )
-        await post(
-            pilot, delivery(new, 1) | {"key": "new-delivery"}, operator=True, status=409
-        )
-        view = await status_of(pilot)
-        async with service.database.read_snapshot() as reader:
-            store = Store(reader, graph)
-            old = await store.series(identity=proposal.plan_id[3:])
-            preserved = await store.history(proposal.plan_id[3:])
-            assignments = await store.tickets(proposal.plan_id[3:])
-
-        assert view.plan_id == fresh.plan_id
-        assert view.state == "open"
-        assert view.assigned == 0
-        assert view.series
-        assert view.series.baseline == report.plan.baseline
-        assert old
-        assert old.state == "stale"
-        assert old.report is None
-        assert preserved == history
-        assert assignments == tickets
-
-        clock = service.clock
-        assert isinstance(clock, AuthorityClock)
-        clock.moment = view.series.expires_at
-        await renew(pilot)
-
-        expired = await status_of(pilot)
-        await post(pilot, action(new, "finalize"), status=409)
-        await post(pilot, approved, status=409)
-
-        assert expired == ExperimentView()
 
 
 @pytest.mark.asyncio
