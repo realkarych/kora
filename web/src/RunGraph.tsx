@@ -216,7 +216,7 @@ export default function RunGraph({
       target?.scrollIntoView({ block: 'nearest' })
       if (!active.matches(':focus-visible') || inView(active)) return
       if (viewport.current && viewport.current.zoom < .6) restoreFocus(stage.current?.querySelector('.map-canvas') ?? null)
-      else target?.focus({ preventScroll: true })
+      else restoreFocus(target)
     })
     return () => { cancelAnimationFrame(frame) }
   }, [])

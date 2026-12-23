@@ -424,6 +424,12 @@ async function checkMobileBack(output: string, short = false) {
       await page.screenshot({ path: join(output, (short ? 'back-short-' : 'back-') + mode + '-' + selection + '.png') })
       if (short) {
         await checkKeyboardFocus(report)
+        assert(await report.evaluate(element => {
+          const style = getComputedStyle(element)
+          const margin = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)
+          const rect = element.getBoundingClientRect()
+          return rect.top >= margin && rect.bottom <= innerHeight - margin
+        }))
 
         await page.keyboard.press('Tab')
 
