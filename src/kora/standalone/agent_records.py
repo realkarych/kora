@@ -59,6 +59,7 @@ from kora.protocols.time import Clock
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.standalone.agent_artifacts import AgentArtifactError, AgentArtifacts
 from kora.standalone.feedback_report import FeedbackInvalid
+from kora.standalone.personal_diagnostics import ArtifactIssue, log_artifact_issue
 from kora.standalone.report_result import ReportRequest, command_receipt
 
 
@@ -445,7 +446,12 @@ class AgentRecords:
                     source,
                     {item.name: outputs[item.node_path] for item in source.inputs},
                 )
-                request.document()
+                try:
+                    request.document()
+                except InvalidTransform as error:
+                    if error.args == ("missing_field",):
+                        log_artifact_issue(claim, ArtifactIssue.MISSING_FIELD)
+                    raise
                 return request
             async with self.database.read_snapshot() as connection:
                 saved = await read_agent_records(

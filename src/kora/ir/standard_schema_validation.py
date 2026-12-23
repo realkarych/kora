@@ -44,7 +44,7 @@ def value_decision(
     accounting = admit(sources, value_stats, source_stats, domain)
     issues: list[ParameterIssue] = []
     valid = evaluate(
-        value, source, sources, issues if domain is SchemaDomain.PARAMETERS else None
+        value, source, sources, issues, output=domain is SchemaDomain.OUTPUT
     )
     return SchemaDecision(
         "valid" if valid else "invalid",

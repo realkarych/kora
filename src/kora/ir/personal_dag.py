@@ -19,6 +19,7 @@ from kora.ir.feedback import (
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.link_cycles import cyclic_vertices
 from kora.ir.node import ErrorClass
+from kora.ir.schema_keywords import SIMPLE_TYPES
 from kora.ir.topology import (
     AgentNode,
     BranchNode,
@@ -206,12 +207,27 @@ def _field(schema: JsonObject, name: str) -> JsonObject:
     return additional if isinstance(additional, dict) else {}
 
 
-def _check_type(schema: JsonObject, actual: JsonValue) -> None:
-    expected = schema.get("type")
-    if not isinstance(actual, str) or not isinstance(expected, str | list):
-        return
-    allowed = expected if isinstance(expected, list) else [expected]
-    if actual not in allowed and not (actual == "integer" and "number" in allowed):
+def _schema_types(schema: JsonObject) -> frozenset[str]:
+    declared = schema.get("type")
+    if isinstance(declared, str):
+        return frozenset({declared})
+    if isinstance(declared, list):
+        return frozenset(item for item in declared if isinstance(item, str))
+    alternatives = schema.get("anyOf")
+    if not isinstance(alternatives, list):
+        return SIMPLE_TYPES
+    possible: set[str] = set()
+    for option in alternatives:
+        if not isinstance(option, dict):
+            return SIMPLE_TYPES
+        possible.update(_schema_types(option))
+    return frozenset(possible)
+
+
+def _check_type(schema: JsonObject, actual: str | JsonObject) -> None:
+    expected = _schema_types(schema)
+    kinds = {actual} if isinstance(actual, str) else _schema_types(actual)
+    if kinds.isdisjoint(expected) and not ("integer" in kinds and "number" in expected):
         raise InvalidTransform("Projected field type does not match the output schema.")
 
 
@@ -268,7 +284,7 @@ def check_operation_types(
                 value = (
                     projected_schema(schemas[port], suffix) if suffix else schemas[port]
                 )
-                _check_type(target, value.get("type"))
+                _check_type(target, value)
         return
     if spec.get("mode") == "winner":
         for value in schemas.values():

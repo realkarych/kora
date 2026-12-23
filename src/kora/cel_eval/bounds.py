@@ -1,4 +1,5 @@
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import cast
@@ -16,6 +17,7 @@ from kora.cel.cost import (
     is_plain_mapping,
 )
 from kora.cel.paths import JsonValue
+from kora.cel.projection import DataLimit
 from kora.cel_eval.errors import ErrorKind
 
 MAX_BYTES: int = DATA_BYTES
@@ -106,6 +108,21 @@ def measure(value: object) -> Size | ErrorKind:
         if size > MAX_BYTES:
             return ErrorKind.BOUND_EXCEEDED
     return Size(size, count)
+
+
+def combined_limit(values: Iterable[JsonValue]) -> DataLimit | None:
+    size = count = 0
+    for value in values:
+        measured = measure(value)
+        if isinstance(measured, ErrorKind):
+            return None
+        size += measured.bytes
+        count += measured.values
+        if size > DATA_BYTES:
+            return DataLimit.BYTES
+        if count > DATA_VALUES:
+            return DataLimit.VALUES
+    return None
 
 
 def checked_bound(bound: object) -> ValueBound:

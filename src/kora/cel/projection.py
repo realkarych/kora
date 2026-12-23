@@ -236,20 +236,29 @@ def empty(value: JsonValue) -> JsonValue:
     raise BoundError("a projection value is not JSON")
 
 
+class DataLimit(Enum):
+    BYTES = f"bytes_limit_{DATA_BYTES}"
+    VALUES = f"values_limit_{DATA_VALUES}"
+    STRING_BYTES = f"string_bytes_limit_{DATA_STRING_BYTES}"
+    ITEMS = f"items_limit_{DATA_ITEMS}"
+    DEPTH = f"depth_limit_{DATA_DEPTH}"
+
+
 class ProjectionBoundExceeded(BoundError):
-    def __init__(self) -> None:
+    def __init__(self, limit: DataLimit) -> None:
+        self.limit = limit
         super().__init__("a projection exceeds the data bounds")
 
 
 def string_bytes(value: str, meter: Meter) -> int:
     if len(value) > DATA_STRING_BYTES:
-        raise ProjectionBoundExceeded()
+        raise ProjectionBoundExceeded(DataLimit.STRING_BYTES)
     meter.tick(len(value))
     if any(0xD800 <= ord(character) <= 0xDFFF for character in value):
         raise BoundError("a projection value is not JSON")
     encoded = value.encode("utf-8")
     if len(encoded) > DATA_STRING_BYTES:
-        raise ProjectionBoundExceeded()
+        raise ProjectionBoundExceeded(DataLimit.STRING_BYTES)
     return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
 
@@ -263,7 +272,7 @@ def scalar_bytes(value: JsonValue, meter: Meter) -> int:
     if type(value) is int:
         meter.tick(min(value.bit_length(), INTEGER_LIMIT.bit_length()))
         if value >= INTEGER_LIMIT or value <= NEGATIVE_INTEGER_LIMIT:
-            raise ProjectionBoundExceeded()
+            raise ProjectionBoundExceeded(DataLimit.BYTES)
         size = len(str(value))
         meter.tick(size)
         return size
@@ -279,7 +288,7 @@ def children(value: JsonValue, plan: Trie, meter: Meter) -> Iterator[Child]:
     if type(value) is dict:
         if plan.whole:
             if len(value) > DATA_ITEMS:
-                raise ProjectionBoundExceeded()
+                raise ProjectionBoundExceeded(DataLimit.ITEMS)
             for name, child in value.items():
                 if type(name) is not str:
                     raise BoundError("a projection key is not a string")
@@ -291,7 +300,7 @@ def children(value: JsonValue, plan: Trie, meter: Meter) -> Iterator[Child]:
                     yield name, value[name], selected
     elif type(value) is list and (plan.whole or plan.element is not None):
         if len(value) > DATA_ITEMS:
-            raise ProjectionBoundExceeded()
+            raise ProjectionBoundExceeded(DataLimit.ITEMS)
         selected = plan if plan.whole else plan.element
         if selected is not None:
             for index, child in enumerate(value):
@@ -317,13 +326,15 @@ class Cutter:
     def charge(self, size: int) -> None:
         self.bytes += size
         if self.bytes > DATA_BYTES:
-            raise ProjectionBoundExceeded()
+            raise ProjectionBoundExceeded(DataLimit.BYTES)
 
     def enter(self, value: JsonValue, plan: Trie, depth: int) -> JsonValue:
         self.meter.tick()
         self.values += 1
-        if depth > DATA_DEPTH or self.values > DATA_VALUES:
-            raise ProjectionBoundExceeded()
+        if depth > DATA_DEPTH:
+            raise ProjectionBoundExceeded(DataLimit.DEPTH)
+        if self.values > DATA_VALUES:
+            raise ProjectionBoundExceeded(DataLimit.VALUES)
         target = empty(value)
         if type(value) is dict or type(value) is list:
             self.charge(2)

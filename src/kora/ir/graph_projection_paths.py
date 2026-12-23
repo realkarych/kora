@@ -10,6 +10,7 @@ from kora.cel.meter import Meter
 from kora.cel.paths import Field
 from kora.cel.projection import (
     Cutter,
+    DataLimit,
     Key,
     PathSet,
     ProjectionBoundExceeded,
@@ -47,10 +48,10 @@ class ProjectionFailure(Enum):
 
 class ProjectionRejected(Exception):
     def __init__(
-        self, reason: ProjectionFailure, *, bound_exceeded: bool = False
+        self, reason: ProjectionFailure, *, limit: DataLimit | None = None
     ) -> None:
         self.reason: ProjectionFailure = reason
-        self.bound_exceeded = bound_exceeded
+        self.limit = limit
         super().__init__(reason.value)
 
 
@@ -274,7 +275,7 @@ def cut_parameter_value(
     except BoundError as error:
         raise ProjectionRejected(
             ProjectionFailure.DATA,
-            bound_exceeded=isinstance(error, ProjectionBoundExceeded),
+            limit=error.limit if isinstance(error, ProjectionBoundExceeded) else None,
         ) from None
     if not isinstance(cut, dict):
         raise ProjectionRejected(ProjectionFailure.ROUTE)

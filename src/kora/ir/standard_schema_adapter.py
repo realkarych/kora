@@ -87,12 +87,14 @@ def _expectation(rule: ParameterRule, argument: object) -> str | None:
     return _EXPECTATIONS.get(rule)
 
 
-def _parameter_issue(error: ValidationError) -> ParameterIssue:
+def _schema_issue(error: ValidationError, *, output: bool) -> ParameterIssue:
     keyword: object = error.validator
     try:
         rule = ParameterRule(keyword)
     except ValueError:
         rule = ParameterRule.SCHEMA
+    if output:
+        return ParameterIssue("output", rule)
     path = "params"
     schema = iter(error.schema_path)
     positions = iter(error.path)
@@ -148,13 +150,17 @@ def _parameter_issue(error: ValidationError) -> ParameterIssue:
 
 
 def boolean_decision(
-    engine: Engine, instance: View, issues: list[ParameterIssue] | None = None
+    engine: Engine,
+    instance: View,
+    issues: list[ParameterIssue] | None = None,
+    *,
+    output: bool = False,
 ) -> bool:
     errors = engine.iter_errors(instance)
     try:
         error = next(errors, None)
         if error is not None and issues is not None:
-            issues.append(_parameter_issue(error))
+            issues.append(_schema_issue(error, output=output))
         return error is None
     finally:
         errors.close()
@@ -259,6 +265,8 @@ def evaluate(
     source: object,
     sources: Sources,
     issues: list[ParameterIssue] | None = None,
+    *,
+    output: bool = False,
 ) -> bool:
     view = numerical_view(value)
     schemas = schema_views(source, sources)
@@ -272,6 +280,6 @@ def evaluate(
             registry=registry,
             _resolver=registry.resolver(ORDINALS[root]),
         )
-        if not boolean_decision(engine, view, issues):
+        if not boolean_decision(engine, view, issues, output=output):
             return False
     return True

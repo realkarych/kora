@@ -39,6 +39,7 @@ from kora.protocols.harness import SessionResult
 from kora.protocols.time import Clock
 from kora.protocols.worker_heartbeats import WorkerHeartbeat
 from kora.runner.filesystem import FilesystemError
+from kora.standalone.personal_diagnostics import log_artifact_issue, projection_issue
 from kora.standalone.personal_exchange import (
     PersonalChannel,
     PersonalClient,
@@ -227,6 +228,10 @@ class PersonalWorker:
             except (ApiError, ClientError):
                 outcome = ErrorClass.INFRASTRUCTURE
             except ReportInvalid as invalid:
+                if report.builtin and invalid.execution_reason is None:
+                    issue = projection_issue(report.document())
+                    if issue is not None:
+                        log_artifact_issue(claim, issue)
                 outcome = ErrorClass.ARTIFACT_INVALID
                 reason = invalid.execution_reason
             except ReportProcessError as failure:

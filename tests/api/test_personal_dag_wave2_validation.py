@@ -203,6 +203,10 @@ def test_native_body_and_expanded_node_bound(tmp_path: Path) -> None:
     assert child(raw, "graph", "nodes", "refine")["kind"] == "subgraph"
     assert not result.deployable
     assert any("32 nodes" in error.message for error in result.diagnostics.errors)
+    assert all(
+        "Additional attempts" not in error.message
+        for error in result.diagnostics.errors
+    )
 
 
 def test_examples_compile_identically_to_wave_one() -> None:

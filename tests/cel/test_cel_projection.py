@@ -6,6 +6,7 @@ import pytest
 
 import kora.cel as cel
 from kora.cel.meter import Meter
+from kora.cel.projection import PathSet, ProjectionBoundExceeded, cut
 from kora.cel.types import DYN, INT, STRING, ListOf, MapOf, Record, RecordField
 
 
@@ -344,3 +345,29 @@ def test_cel_projection_refuses_huge_negative_integers_with_bounded_counted_work
         cel.cut(value, paths, meter)
 
     assert 256 < meter.steps < 20_000
+
+
+@pytest.mark.parametrize(
+    ("ids", "reason"),
+    [
+        (["x"] * 253, None),
+        (["x"] * 254, "values_limit_256"),
+        (["x" * 4073], None),
+        (["x" * 4074], "bytes_limit_4096"),
+        (["é" * 2037], "bytes_limit_4096"),
+        (["é" * 8193], "string_bytes_limit_16384"),
+        (["x"] * 1001, "items_limit_1000"),
+    ],
+)
+def test_branch_projection_reports_only_the_limit_crossed(
+    ids: list[str], reason: str | None
+) -> None:
+    value: cel.JsonValue = {"choice": {"ids": [*ids]}}
+    paths = PathSet((".choice.ids",), ())
+
+    try:
+        result = cut(value, paths)
+    except ProjectionBoundExceeded as error:
+        result = error.limit.value
+
+    assert result == (value if reason is None else reason)

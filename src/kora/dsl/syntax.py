@@ -21,6 +21,8 @@ from kora.ir.checked_review import ANSWER_SCHEMA, QUOTE, RULE, SOURCE, valid_par
 from kora.ir.contracts import SCHEMA_DIALECT, permits_parameter_object
 from kora.ir.feedback import (
     FEEDBACK_COMMAND,
+    FEEDBACK_RETRY_HINT,
+    FEEDBACK_RETRY_REFUSAL,
     REPORT_FILE,
     ReportBranch,
     ReportMode,
@@ -523,6 +525,11 @@ def report_call(
     name = ir_literal(call.args[0], NODE_ID)
     if any(name == item.agent.name for item in producers):
         raise SourceRefusal("Node IDs must be distinct.", call.lineno, "DSL002")
+    for keyword in call.keywords:
+        if keyword.arg == "retry":
+            raise SourceRefusal(
+                FEEDBACK_RETRY_REFUSAL, keyword.lineno, "DSL011", FEEDBACK_RETRY_HINT
+            )
     config = fields(call, {"cmd", "inputs", "output", "output_file"})
     cmd = config["cmd"]
     if (

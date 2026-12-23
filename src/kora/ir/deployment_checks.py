@@ -164,6 +164,7 @@ def node_refusal(
 class InstallationChecks:
     def __init__(self, selection: DeploymentSelection) -> None:
         self.selection = selection
+        self.personal_policy_refused = False
         self.runtime_message = (
             f"Only the {selection.runtime_name} runtime is available "
             "in this installation."
@@ -177,6 +178,28 @@ class InstallationChecks:
 
     def node(self, node: Node, name: str, path: Path) -> None:
         config = node.config
+        if self.selection.personal and isinstance(config, AgentConfig):
+            for field, value in (
+                ("tool_policy", config.tool_policy),
+                ("sandbox", config.sandbox),
+                ("permission_mode", config.permission_mode),
+                ("network_policy", config.network_policy),
+            ):
+                if value is not MISSING:
+                    self.personal_policy_refused = True
+                    self.collector.add(
+                        Diagnostic(
+                            code="IR028",
+                            message=(
+                                "Personal agents are tool-free and do not support "
+                                f"{field}."
+                            ),
+                            path=path + ("config", field),
+                            location=safe_source(node.source),
+                            node=name,
+                            hint=f"Remove {field} from this agent.",
+                        )
+                    )
         if isinstance(config, AgentConfig) and config.harness != self.selection.harness:
             self.refuse(
                 "IR018",
@@ -330,10 +353,20 @@ def installation_findings(
                 path=("graph", "nodes"),
             )
         )
-    if selection.personal and (
-        selection.harness not in ("codex", "pi")
-        or (graph.subgraphs is not MISSING and not supported_dag(graph))
-        or not _literal_agent_graph(document)
+    for name, node in graph.nodes.items():
+        checks.node(node, name, ("graph", "nodes", name))
+    bodies = {} if graph.subgraphs is MISSING else graph.subgraphs
+    for body_name, body in bodies.items():
+        for name, node in body.nodes.items():
+            checks.node(node, name, ("graph", "subgraphs", body_name, "nodes", name))
+    if (
+        selection.personal
+        and (
+            selection.harness not in ("codex", "pi")
+            or (graph.subgraphs is not MISSING and not supported_dag(graph))
+            or not _literal_agent_graph(document)
+        )
+        and not checks.personal_policy_refused
     ):
         checks.collector.add(
             Diagnostic(
@@ -358,12 +391,6 @@ def installation_findings(
                 hint=INSTALLATION_HINT,
             )
         )
-    for name, node in graph.nodes.items():
-        checks.node(node, name, ("graph", "nodes", name))
-    bodies = {} if graph.subgraphs is MISSING else graph.subgraphs
-    for body_name, body in bodies.items():
-        for name, node in body.nodes.items():
-            checks.node(node, name, ("graph", "subgraphs", body_name, "nodes", name))
     return checks.collector.finish()
 
 
