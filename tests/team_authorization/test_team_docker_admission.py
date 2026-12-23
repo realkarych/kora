@@ -12,6 +12,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
+from httpx import AsyncClient
 from sqlalchemy import select, update
 
 from kora.api.console_assets import ConsoleAssets
@@ -331,7 +332,7 @@ async def docker_listener(
             .where(api_token.c.id == case.credential.principal.token_id)
             .values(runtime="docker")
         )
-    transport = create_autospec(httpx.AsyncClient, instance=True)
+    transport = create_autospec(AsyncClient, instance=True)
     team = team_routes(
         ORIGIN,
         ConsoleAssets(b"doc", {}),
