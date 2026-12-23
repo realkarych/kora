@@ -54,8 +54,11 @@ async def test_full_recorded_rehearsal_blocks_imbalanced_release(
     async with open_pilot(
         case, directory, client, preparer, tmp_path, randomness=draw
     ) as pilot:
+        scheduler = case.service.scheduler
         runner = case.service.evaluations
+        assert scheduler
         assert runner
+        scheduler.triggers = None
         proposal = await pilot.propose(FIXED)
         await pilot.start(proposal)
         for _ in range(2 * len(SUITE.cases)):
