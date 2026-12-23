@@ -208,3 +208,11 @@ async def test_only_unsealed_active_tail_is_provisional(
         assert not future.eligible
         assert future.pairs[0].candidate.outcome == "unavailable"
         assert future.actions == ("reject",)
+        assert future.pairs[0].candidate.cost is None
+        cost = future.scores.candidate_cost
+        assert cost.missing_report_attempts == 1
+        assert cost.completeness == "unavailable"
+        assert cost.pricing_status == "unpriced"
+        assert cost.usd_estimate is cost.known_usd_estimate is None
+        assert cost.observed_at is None
+        assert not cost.models

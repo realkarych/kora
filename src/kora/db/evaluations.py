@@ -119,7 +119,9 @@ class Store:
         )
         return tuple(Summary(*row) for row in rows)
 
-    async def unexpired(self, ids: tuple[str, ...], as_of: str) -> frozenset[str]:
+    async def startable(
+        self, ids: tuple[str, ...], as_of: str, account_revision: int
+    ) -> frozenset[str]:
         if not ids:
             return frozenset()
         p = eval_plan.c
@@ -133,6 +135,7 @@ class Store:
                 p.graph_id == self.graph_id,
                 p.id.in_(ids),
                 document["expires_at"].as_string() > as_of,
+                document["account_revision"].as_integer() == account_revision,
             )
         )
         return frozenset(rows)

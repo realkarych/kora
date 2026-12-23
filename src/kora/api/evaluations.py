@@ -55,8 +55,8 @@ from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.locks import LockError, TransitionLocks
 from kora.engine.start_capacity import manual_start_scopes
 from kora.engine.start_replay import StartReadFailed
+from kora.models.errors import ApiError, ApiErrorEnvelope, EmptyDetails, WireRecord
 from kora.models.errors import ApiErrorCode as Code
-from kora.models.errors import ApiErrorEnvelope, WireRecord
 from kora.models.evaluations import (
     COMMAND_BYTES,
     EVALUATION_BYTES,
@@ -72,6 +72,10 @@ from kora.models.evaluations import (
 )
 from kora.models.run_events import ULID_PATTERN
 from kora.protocols.identity import instant_wire
+
+
+class StaleStart(Conflict):
+    pass
 
 
 async def release_history(
@@ -198,7 +202,7 @@ class EvaluationRoutes:
         pairs, scores, blockers, digest = await compare(
             connection, self.runner.read, plan, job, now, active=busy == identity
         )
-        if not valid:
+        if not valid and "stale" not in blockers:
             blockers.append("stale")
         if state == "finished" and (
             not reviewer
@@ -278,9 +282,17 @@ class EvaluationRoutes:
                     for row in rows
                     if row.state == "confirmed" and row.revision == record.revision
                 )
-                starts = await store.unexpired(
-                    confirmed, instant_wire(env.routes.clock.now())
-                )
+                if confirmed:
+                    try:
+                        revision = await GraphAccounts().require_for_skip(
+                            reader, settings.namespace_id, graph, lock=False
+                        )
+                    except GraphAccountRejected:
+                        starts = frozenset()
+                    else:
+                        starts = await store.startable(
+                            confirmed, instant_wire(env.routes.clock.now()), revision
+                        )
             items = tuple(
                 EvaluationSummary(
                     plan_id="ev_" + row.id,
@@ -429,6 +441,8 @@ class EvaluationRoutes:
                     report = await self.report(
                         writer, record, identity, actor.owner, authority, lock=True
                     )
+                    if action == "start" and "stale" in report.blockers:
+                        raise StaleStart()
                     decision = report.experiment_decision
                     if action == "release" and (
                         (command.acknowledge_uncertainty is True)
@@ -645,6 +659,20 @@ async def recorded_response(
         envelope = definitive_error(Code.UNAUTHENTICATED, request_id=identifier)
     except TeamAuthorityInvalid:
         envelope = definitive_error(Code.FORBIDDEN, request_id=identifier)
+    except StaleStart:
+        envelope = ApiErrorEnvelope(
+            error=ApiError(
+                code=Code.CONFLICT,
+                message=(
+                    "This plan is stale. Refresh the evaluation listing and ask "
+                    "the graph owner to check the worker and graph account. "
+                    "If the account changed, request a new plan and confirmation."
+                ),
+                retryable=False,
+                details=EmptyDetails(),
+                request_id=identifier,
+            )
+        )
     except (
         Conflict,
         GraphProtected,

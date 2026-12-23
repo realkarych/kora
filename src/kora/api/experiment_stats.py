@@ -3,8 +3,7 @@ from datetime import datetime
 from math import comb, sqrt
 from statistics import NormalDist
 
-from kora.api.run_cost_route import cost_tree
-from kora.db.run_cost import SavedAttemptCost
+from kora.api.evaluation_report import CostLedger, total_cost
 from kora.models.experiments import ArmResult, ExperimentReport, Pair, Role
 
 
@@ -19,7 +18,7 @@ class Counts:
     late: int = 0
     unverified: int = 0
     seconds: list[float] = field(default_factory=list[float])
-    ledger: list[SavedAttemptCost] = field(default_factory=list[SavedAttemptCost])
+    ledger: CostLedger = field(default_factory=CostLedger)
 
     def result(self, identity: str, cutoff: datetime) -> ArmResult:
         n = (
@@ -31,7 +30,7 @@ class Counts:
             + self.cancelled
             + self.unverified
         )
-        cost = cost_tree("run_" + identity, cutoff, tuple(self.ledger)).cost
+        cost = total_cost(identity, cutoff, self.ledger)
         priced = (
             cost.completeness == "complete"
             and cost.usd_estimate is not None

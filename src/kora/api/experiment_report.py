@@ -13,12 +13,11 @@ from kora.api.evaluation_plan import (
     independent,
     named,
 )
-from kora.api.evaluation_report import EvidenceReader, inspect_run
+from kora.api.evaluation_report import CostLedger, EvidenceReader, inspect_run
 from kora.api.experiment_stats import Counts, summarize
 from kora.api.run_inputs_route import INPUT_LIMITS
 from kora.db import evaluations
 from kora.db.experiments import Saved, SeriesRow, Store, Ticket
-from kora.db.run_cost import SavedAttemptCost
 from kora.db.run_input_reads import RunInputBinding, read_params_preview
 from kora.db.team_authentication import TeamDirectory
 from kora.engine.graph_accounts import GraphAccounts
@@ -308,7 +307,7 @@ async def observation(
     series: Series,
     ticket: Ticket,
     now: datetime,
-    ledger: list[SavedAttemptCost],
+    ledger: CostLedger,
 ) -> Observation:
     source = await source_for(store.connection, plan, series, ticket)
     result = await inspect_run(
