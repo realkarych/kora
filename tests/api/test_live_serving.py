@@ -234,7 +234,8 @@ async def aborted_bytes(reader: asyncio.StreamReader) -> bytes:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("https", [False, True], ids=["http", "https"])
 @pytest.mark.parametrize(
-    "case", ["expired", "draining", "disconnected", "cancelled", "forced"]
+    "case",
+    ["expired", "draining", "disconnected", "cancelled", "forced", "forced-thread"],
 )
 async def test_installed_live_interruption_releases_the_original_request(
     serving_installation: Path,
@@ -243,8 +244,9 @@ async def test_installed_live_interruption_releases_the_original_request(
     https: bool,
     case: Interruption,
 ) -> None:
-    reason = "draining" if case == "forced" else case
-    shutdown_started = case in {"draining", "forced"}
+    forced = case in {"forced", "forced-thread"}
+    reason = "draining" if forced else case
+    shutdown_started = reason == "draining"
     async with installed_listener(
         serving_installation, tmp_path, sqlite_template, https, case
     ) as installed:
@@ -255,7 +257,7 @@ async def test_installed_live_interruption_releases_the_original_request(
                 accepted_handshake = await extras.enter_async_context(
                     pending_tls_handshake(installed.port, installed.material.authority)
                 )
-            if case == "forced":
+            if forced:
                 held_request, closing = await extras.enter_async_context(
                     client(installed.port, installed.tls)
                 )
@@ -275,9 +277,10 @@ async def test_installed_live_interruption_releases_the_original_request(
                     writer.transport.abort()
                 interrupted = await installed.stdout.readline()
                 assert interrupted == f"interrupted-{reason}\n".encode("ascii")
-                if case == "forced":
+                if forced:
                     await serving_event(installed.stderr, "api.serving_draining")
-                    installed.process.send_signal(signal.SIGINT)
+                    if case == "forced":
+                        installed.process.send_signal(signal.SIGINT)
                 if case == "disconnected":
                     partial = b""
                 else:
@@ -301,9 +304,9 @@ async def test_installed_live_interruption_releases_the_original_request(
 
     assert UNSUBMITTED_RECORD not in partial
     assert not partial.endswith(b"\r\n0\r\n\r\n")
-    expected_exit = 130 if case == "forced" else 0
+    expected_exit = 130 if forced else 0
     expected_output = b"original-settled\ndatabase-settled\n"
-    if case == "forced":
+    if forced:
         expected_output = b"ordinary-settled\n" + expected_output
     assert remaining == expected_output
     assert installed.process.returncode == expected_exit, installed.early + trailing
