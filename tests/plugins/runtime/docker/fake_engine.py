@@ -1,5 +1,6 @@
 import json
 import secrets
+import socket
 import socketserver
 import tempfile
 import threading
@@ -37,6 +38,7 @@ def _empty_requests() -> list[RecordedRequest]:
 @dataclass
 class FakeEngineState:
     cgroup_version: str = "2"
+    on_attach: Callable[[str, socket.socket], None] | None = None
     on_inspect: Callable[[str, JsonObject], None] | None = None
     images: dict[str, JsonObject] = field(default_factory=_empty_objects)
     volumes: dict[str, JsonObject] = field(default_factory=_empty_objects)
@@ -91,6 +93,19 @@ class FakeEngineState:
             "Entrypoint": spec.get("Entrypoint", []),
             "Labels": dict(cast(dict[str, str], spec.get("Labels", {}))),
         }
+        for field_name in (
+            "Cmd",
+            "Env",
+            "WorkingDir",
+            "Tty",
+            "OpenStdin",
+            "StdinOnce",
+            "AttachStdin",
+            "AttachStdout",
+            "AttachStderr",
+        ):
+            if field_name in spec:
+                config[field_name] = spec[field_name]
         record: JsonObject = {
             "Id": container_id,
             "Name": f"/{name}",
@@ -330,6 +345,16 @@ def _build_handler(
                         self._send_json(404, {"message": "container not found"})
                         return
                     self._send_json(200, record)
+                    return
+                if (
+                    method == "POST"
+                    and remainder.endswith("/attach")
+                    and state.on_attach is not None
+                ):
+                    target = remainder.removesuffix("/attach")
+                    self.close_connection = True
+                    self.connection.settimeout(5)
+                    state.on_attach(target, self.connection)
                     return
                 if method == "POST" and remainder.endswith("/start"):
                     target = unquote(remainder.removesuffix("/start"))

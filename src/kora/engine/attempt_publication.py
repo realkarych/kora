@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from sqlalchemy import and_, select
+from sqlalchemy import String, and_, cast, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.cost_reads import bounded_text
@@ -13,7 +13,7 @@ from kora.db.dependency_reads import (
 from kora.db.identifiers import IDENTIFIER_LENGTH, is_identifier
 from kora.db.tables import artifact_version, attempt, node_instance
 from kora.db.types import DIGEST_LENGTH
-from kora.engine.readiness import PreparedReadiness, ReadinessNode
+from kora.engine.readiness import ExportSource, PreparedReadiness, ReadinessNode
 from kora.protocols.worker_claim_wire import ClaimWireRejected
 
 
@@ -26,6 +26,7 @@ class PublishedInput:
     version_id: str
     contract_digest: str
     invariant: bool = False
+    export: ExportSource | None = None
 
 
 async def published_input(
@@ -37,9 +38,44 @@ async def published_input(
     type_name: str,
     body: BodyIteration | None = None,
     invariant: bool = False,
+    export: ExportSource | None = None,
 ) -> PublishedInput | None:
     node, active, artifact = node_instance.c, attempt.c, artifact_version.c
     number = 1 if body is None or invariant else body.number
+    if producer_kind == "subgraph":
+        if body is not None or export is None:
+            return None
+        wrapper = node_instance.alias("export_owner").c
+        source = and_(
+            wrapper.run_id == run_id,
+            wrapper.node_path == producer,
+            wrapper.kind == "subgraph",
+            wrapper.top_level.is_(True),
+            wrapper.status == "succeeded",
+            wrapper.current_attempt_id.is_(None),
+            wrapper.consumed_versions[output].as_string() == artifact.id,
+            node.top_level.is_(False),
+            node.subgraph_attempt == wrapper.subgraph_attempt,
+            node.node_path
+            == producer
+            + "@"
+            + cast(wrapper.subgraph_attempt, String)
+            + "."
+            + export.node,
+            node.kind == export.kind,
+            artifact.output_name == export.port,
+            artifact.validation_result["outcome"].as_string() == "valid",
+        )
+    else:
+        source = and_(
+            current_body(run_id, body),
+            node.node_path
+            == (producer if body is None else f"{body.wrapper}@{number}.{producer}"),
+            node.kind == producer_kind,
+            node.top_level.is_(body is None),
+            node.subgraph_attempt == number,
+            artifact.output_name == output,
+        )
     statement = (
         select(
             bounded_text(connection, artifact.id, IDENTIFIER_LENGTH),
@@ -64,15 +100,9 @@ async def published_input(
         )
         .where(
             node.run_id == run_id,
-            current_body(run_id, body),
-            node.node_path
-            == (producer if body is None else f"{body.wrapper}@{number}.{producer}"),
-            node.kind == producer_kind,
-            node.top_level.is_(body is None),
-            node.subgraph_attempt == number,
+            source,
             node.status == "succeeded",
             active.status == "succeeded",
-            artifact.output_name == output,
         )
         .limit(2)
     )
@@ -89,7 +119,7 @@ async def published_input(
     ):
         return None
     return PublishedInput(
-        producer, producer_kind, output, type_name, version, digest, invariant
+        producer, producer_kind, output, type_name, version, digest, invariant, export
     )
 
 
@@ -115,6 +145,7 @@ async def read_published_inputs(
             entry.type_name,
             node.body,
             entry.invariant,
+            entry.export,
         )
         if saved is not None:
             published[entry.name] = saved
@@ -200,6 +231,7 @@ async def inputs_current(
                 item.type_name,
                 body,
                 item.invariant,
+                item.export,
             )
             != item
         ):
@@ -210,6 +242,17 @@ async def inputs_current(
 async def draft_current(
     connection: AsyncConnection, run_id: str, item: PublishedInput, contract: str
 ) -> bool:
+    if item.producer_kind == "subgraph":
+        if item.export is None:
+            return False
+        item = PublishedInput(
+            item.producer,
+            item.export.kind,
+            item.export.port,
+            item.type_name,
+            item.version_id,
+            item.contract_digest,
+        )
     agent = item.producer_kind == "agent"
     summary = artifact_version.c
     session = artifact_version.alias("session").c

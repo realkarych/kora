@@ -68,6 +68,8 @@ async def current_usage_target(
     context: UsageBinding | None,
     attempt_id: str,
     principal: Principal,
+    *,
+    personal_subgraphs: bool = False,
 ) -> RowMapping:
     if principal.kind != "service":
         raise UsageAccessRejected(UsageAccess.FORBIDDEN)
@@ -126,7 +128,9 @@ async def current_usage_target(
                 if context is not None
                 else ()
             ),
-            node_instance.c.top_level.is_(True),
+            node_instance.c.current_attempt_id == attempt_id
+            if personal_subgraphs or (context and "@" in context.node_path)
+            else node_instance.c.top_level.is_(True),
         )
     )
     try:

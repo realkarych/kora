@@ -2,7 +2,7 @@ import json
 from hashlib import sha256
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, StrictBool, StrictInt, StrictStr, model_validator
+from pydantic import MISSING, Field, StrictBool, StrictInt, StrictStr, model_validator
 
 from kora.ir.cost import RunCost
 from kora.models.candidates import Candidate, Revision
@@ -13,6 +13,7 @@ from kora.models.launchable_graphs import VersionId
 from kora.models.run_events import ULID_PATTERN, AttemptIdentity, RunIdentity
 from kora.models.team_admin import UlidId
 from kora.protocols.identity import Instant
+from kora.protocols.inbox import QuoteFacts
 
 PlanId = Annotated[StrictStr, Field(pattern=f"^ev_{ULID_PATTERN}$")]
 CandidateId = Annotated[StrictStr, Field(pattern=f"^rc_{ULID_PATTERN}$")]
@@ -70,6 +71,10 @@ class Classification(WireRecord):
     topic: Literal["delivery", "billing", "other"]
 
 
+class QuotedClassification(Classification):
+    quote: Annotated[StrictStr, Field(min_length=1, max_length=160, repr=False)]
+
+
 class TopicCase(WireRecord):
     id: CaseId
     params: Message
@@ -89,7 +94,7 @@ class TopicSuite(WireRecord):
 
 
 class EvaluationRules(WireRecord):
-    check: Literal["support_topic.exact.v1"]
+    check: Literal["support_topic.exact.v1", "support_topic.quote.v1"]
     repeats: Annotated[StrictInt, Field(ge=1, le=2)]
     seconds: Annotated[StrictInt, Field(ge=10, le=600)]
     require_price: StrictBool
@@ -195,13 +200,33 @@ class Observation(WireRecord):
     outcome: Outcome
     run_id: RunIdentity | None = None
     attempts: tuple[AttemptIdentity, ...] = Field(default=(), max_length=2)
-    output: Classification | None = None
+    output: QuotedClassification | Classification | None = None
+    evidence: QuoteFacts | MISSING = MISSING
     summary_id: UlidId | None = None
     session_id: UlidId | None = None
     evidence_digest: Sha256Hex | None = None
     model: Annotated[StrictStr, Field(max_length=256)] | None = None
     events: Annotated[StrictInt, Field(ge=0, le=33)] = 0
     cost: RunCost | None = None
+
+    @model_validator(mode="after")
+    def checked_evidence(self) -> Self:
+        if (self.outcome in ("pass", "fail")) != (self.output is not None):
+            raise ValueError("Inconsistent evaluation outcome")
+        if isinstance(self.output, QuotedClassification):
+            if (
+                self.evidence is MISSING
+                or not self.run_id
+                or not self.summary_id
+                or not self.session_id
+                or not self.evidence_digest
+                or len(self.attempts) != 1
+            ):
+                raise ValueError("Missing quote evidence")
+            self.evidence.verify(self.run_id, self.summary_id, self.output.model_dump())
+        elif self.evidence is not MISSING:
+            raise ValueError("Unexpected quote evidence")
+        return self
 
 
 class TopicPair(WireRecord):
@@ -243,6 +268,40 @@ class EvaluationReport(WireRecord):
     eligible: StrictBool
     actions: tuple[Action, ...] = Field(max_length=4)
     history: tuple[EvaluationReceipt, ...] = Field(max_length=7)
+
+    @model_validator(mode="after")
+    def bound_pairs(self) -> Self:
+        cases = self.plan.suite.cases
+        planned = len(cases) * self.plan.rules.repeats
+        if (
+            len(self.pairs) != planned
+            or self.scores.planned != planned
+            or self.plan.max_runs != 2 * planned
+        ):
+            raise ValueError("Inconsistent evaluation size")
+        quoted = self.plan.rules.check == "support_topic.quote.v1"
+        for index, pair in enumerate(self.pairs):
+            repeat, case_index = divmod(index, len(cases))
+            case = cases[case_index]
+            if pair.case_id != case.id or pair.repeat != repeat + 1:
+                raise ValueError("Unexpected evaluation pair")
+            for observation, target in (
+                (pair.baseline, self.plan.baseline),
+                (pair.candidate, self.plan.trial),
+            ):
+                if observation.output is None:
+                    continue
+                if isinstance(observation.output, QuotedClassification) != quoted:
+                    raise ValueError("Incompatible evaluation output")
+                evidence = observation.evidence
+                if quoted and (
+                    evidence is MISSING
+                    or evidence.message != case.params.message
+                    or evidence.proof.prompt_digest != target.prompt_digest
+                    or evidence.proof.execution_contract != target.contract_digest
+                ):
+                    raise ValueError("Unbound evaluation evidence")
+        return self
 
 
 class EvaluationSummary(WireRecord):

@@ -1,13 +1,14 @@
+import { answer, facts, type Answer, type QuoteFacts } from './quoteEvidence'
 import { hash, id, integer } from './candidates'
 import { exactMatch, instant, isRecord } from './runEvents'
 
 export type Action = 'propose' | 'confirm' | 'start' | 'stop' | 'reject' | 'release' | 'rollback'
-type Target = { version: string; number: number; deployment_digest: string; prompt_digest: string }
+type Target = { version: string; number: number; deployment_digest: string; prompt_digest: string; contract_digest: string }
 type Topic = { topic: 'delivery' | 'billing' | 'other' }
 type Example = { id: string; expected: Topic; params: { message: string }; rule: string }
 type Cost = { completeness: string; usd_estimate: string | null; pricing_status: string }
 export type Observation = {
-  run_id: string | null; attempts: string[]; outcome: string; output: Topic | null; events: number
+  run_id: string | null; attempts: string[]; outcome: string; output: Topic | Answer | null; evidence?: QuoteFacts; events: number
   summary_id: string | null; session_id: string | null; evidence_digest: string | null; model: string | null; cost: Cost | null
 }
 type Plan = {
@@ -48,7 +49,8 @@ function label(value: unknown): value is string {
   return typeof value === 'string' && exactMatch(key, value)
 }
 function target(value: unknown): value is Target {
-  return isRecord(value) && integer(value.number) && identifier(value.version, 'gv_') && hash(value.deployment_digest) && hash(value.prompt_digest)
+  return isRecord(value) && integer(value.number) && identifier(value.version, 'gv_')
+    && hash(value.deployment_digest) && hash(value.prompt_digest) && hash(value.contract_digest)
 }
 function topic(value: unknown) {
   return isRecord(value) && Object.keys(value).length === 1 && member(value.topic, ['billing', 'delivery', 'other'])
@@ -62,8 +64,15 @@ function cost(value: unknown) {
     && member(value.pricing_status, ['estimated', 'partially_priced', 'not_billable', 'unpriced'])
     && (value.usd_estimate === null || (typeof value.usd_estimate === 'string' && exactMatch(/^[0-9.]{1,64}$/u, value.usd_estimate)))
 }
-function observation(value: unknown): value is Observation {
-  return isRecord(value) && label(value.outcome) && (value.output === null || topic(value.output)) && integer(value.events, 0)
+function observation(value: unknown, pinned: Target | undefined, message?: string): value is Observation {
+  if (!isRecord(value) || !label(value.outcome)) return false
+  if (pinned && value.output !== null) {
+    if (!answer(value.output) || !facts(value.evidence, value.output) || value.evidence.message !== message
+      || value.evidence.proof.prompt_digest !== pinned.prompt_digest || value.evidence.proof.execution_contract !== pinned.contract_digest
+      || !value.run_id || !value.summary_id || !value.session_id || !value.evidence_digest
+      || !Array.isArray(value.attempts) || value.attempts.length !== 1) return false
+  } else if ('evidence' in value || (value.output !== null && !topic(value.output))) return false
+  return integer(value.events, 0)
     && (value.run_id === null || identifier(value.run_id, 'run_')) && (value.cost === null || cost(value.cost))
     && Array.isArray(value.attempts) && value.attempts.length <= 2 && value.attempts.every(item => identifier(item, 'att_'))
     && (value.model === null || typeof value.model === 'string') && (value.evidence_digest === null || hash(value.evidence_digest))
@@ -88,12 +97,16 @@ function report(value: unknown, namespace: string, planId: string): value is Rep
     || !integer(plan.candidate.number) || !identifier(plan.candidate.candidate_id, 'rc_') || plan.candidate.graph !== 'support_topic'
     || !isRecord(plan.suite) || !label(plan.suite.name) || !Array.isArray(plan.suite.cases)
     || !plan.suite.cases.every(example) || !plan.suite.cases.length || plan.suite.cases.length > 4
-    || !isRecord(plan.rules) || plan.rules.check !== 'support_topic.exact.v1' || !integer(plan.rules.repeats) || plan.rules.repeats > 2
+    || !isRecord(plan.rules) || !member(plan.rules.check, ['support_topic.exact.v1', 'support_topic.quote.v1']) || !integer(plan.rules.repeats) || plan.rules.repeats > 2
     || !integer(plan.rules.seconds) || typeof plan.rules.require_price !== 'boolean') return false
   const cases = plan.suite.cases
+  const quoted = plan.rules.check === 'support_topic.quote.v1'
+  const { baseline, trial } = plan
   return Array.isArray(pairs) && pairs.length === cases.length * plan.rules.repeats && plan.max_runs === 2 * pairs.length
     && pairs.every((pair: unknown, index) => isRecord(pair) && pair.case_id === cases[index % cases.length]?.id
-      && pair.repeat === 1 + Math.floor(index / cases.length) && observation(pair.baseline) && observation(pair.candidate)
+      && pair.repeat === 1 + Math.floor(index / cases.length)
+      && observation(pair.baseline, quoted ? baseline : undefined, cases[index % cases.length]?.params.message)
+      && observation(pair.candidate, quoted ? trial : undefined, cases[index % cases.length]?.params.message)
       && member(pair.change, ['fixed', 'regressed', 'still_passing', 'still_failing', 'incomplete']))
     && scores.planned === pairs.length && cost(scores.baseline_cost) && cost(scores.candidate_cost)
     && [scores.complete, scores.baseline, scores.candidate, scores.baseline_paired, scores.candidate_paired,

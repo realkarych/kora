@@ -77,7 +77,9 @@ def installed_root_admission(
             personal_codex=selection.personal,
             team_codex=selection.team_agent,
         ),
-        ClaimRuntimeSelection("local", "git", capabilities.default_stall_after),
+        ClaimRuntimeSelection(
+            selection.runtime_name, "git", capabilities.default_stall_after
+        ),
         selection,
         clock,
         identifiers,

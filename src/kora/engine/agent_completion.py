@@ -1,12 +1,14 @@
 from datetime import datetime
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import MISSING, TypeAdapter, ValidationError
 from sqlalchemy import Update, and_, func, insert, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.db.claim_sources import ClaimSourceReadLimits
 from kora.db.cost_reads import bounded_text
-from kora.db.dependency_reads import BodyIteration
+from kora.db.dependency_reads import BodyIteration, current_body
+from kora.db.grant_history import GrantHistoryRejected, HistoryReadLimits
 from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.tables import (
     artifact_lineage,
@@ -20,13 +22,17 @@ from kora.db.tables import (
 from kora.db.types import normalise_timestamp
 from kora.engine.approval_cost import ApprovalCostUnavailable
 from kora.engine.approval_cost_totals import ApprovalCostOverflow
+from kora.engine.attempt_admission import queue_personal_retry
 from kora.engine.branch_selection import (
     BranchFailure,
     BranchInputs,
     choose_targets,
     prior_branch_failure,
 )
+from kora.engine.checked_review import advance_review
+from kora.engine.claim_context import claim_body
 from kora.engine.claim_snapshot import PreparedClaimSnapshot, claim_inputs_current
+from kora.engine.claim_sources import DecodedClaimSources
 from kora.engine.completion import decide_attempt_completion
 from kora.engine.completion_models import (
     WORKER_ERROR_CLASSES,
@@ -57,7 +63,7 @@ from kora.engine.graph_version_identity import (
     GraphVersionPin,
     read_graph_version_identity,
 )
-from kora.engine.heartbeat_context import HeartbeatContext
+from kora.engine.heartbeat_context import HeartbeatContext, closed_heartbeat_context
 from kora.engine.heartbeat_evidence import (
     HeartbeatEvidenceRejected,
     accept_heartbeat_evidence,
@@ -66,15 +72,24 @@ from kora.engine.inbox import open_review
 from kora.engine.locks import LockError
 from kora.engine.outcome_records import prepare_outcome_record, receipt_document
 from kora.engine.readiness import version_readiness
+from kora.engine.retry_history import personal_retry_policy, retry_allowed
 from kora.engine.run_settlement import (
     RunSettlementFailed,
     RunSettlementState,
     settle_run,
 )
+from kora.engine.worker_history import HistoryAccessRejected
 from kora.ir import ErrorClass
+from kora.ir.checked_review import KINDS
+from kora.ir.document import GraphDocument
 from kora.ir.inbox import inbox_step
 from kora.ir.json import JsonObject
 from kora.ir.node import EventReason, ExecutionFailureReason
+from kora.ir.personal_dag import (
+    MAX_ATTEMPTS,
+    personal_node,
+    supported_dag,
+)
 from kora.observability.errors import raise_safe
 from kora.protocols.authentication import Principal
 from kora.protocols.evidence import (
@@ -84,7 +99,6 @@ from kora.protocols.evidence import (
     PublicationOutcome,
     TerminationReceipt,
 )
-from kora.protocols.history import chain_step, record_bytes
 from kora.protocols.identity import GrantBinding, Sha256
 from kora.protocols.report import AttemptError, TerminalReport
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
@@ -110,6 +124,7 @@ async def cancelled_completion_matches(
     lease_epoch: int,
     dispatcher_id: str,
     request_digest: str,
+    personal: bool = False,
 ) -> bool:
     work, grant = attempt.c, attempt_dispatcher.c
     statement = (
@@ -123,7 +138,10 @@ async def cancelled_completion_matches(
         .where(
             work.id == attempt_id,
             run.c.namespace_id.in_(namespaces),
-            run.c.status == "cancelled",
+            (run.c.status == "cancelled")
+            | and_(node_instance.c.top_level.is_(False), work.cancel_cause == "cancel")
+            if personal
+            else run.c.status == "cancelled",
             node_instance.c.current_attempt_id == work.id,
             node_instance.c.status == "cancelled",
             work.status == "cancelled",
@@ -168,17 +186,11 @@ def _checked_grant(
     body: BodyIteration | None = None,
     *,
     cancelled: bool = False,
+    personal: bool = False,
 ) -> GrantBinding:
     saved, grant, node = current.attempt, current.grant, current.node
     history = current.history()
-    binding = GrantBinding(
-        dispatcher_id=grant.id,
-        worker_id=grant.worker_id,
-        incarnation_id=grant.incarnation_id,
-        lease_epoch=grant.lease_epoch,
-        execution_domain_id=grant.execution_domain_id,
-        process=grant.process,
-    )
+    binding = grant.verified_execution_binding(history)
     if cancelled:
         if (
             saved.desired_state != "cancel"
@@ -207,7 +219,7 @@ def _checked_grant(
         raise AgentCompletionRefused()
     if (
         saved.status != "claimed"
-        or saved.number != 1
+        or not 1 <= saved.number <= (MAX_ATTEMPTS if personal else 1)
         or saved.runtime not in ("local", "docker")
         or saved.worker_id != grant.worker_id
         or saved.lease_owner != grant.worker_id
@@ -219,11 +231,7 @@ def _checked_grant(
         or node.top_level != (body is None)
         or node.current_attempt_id != saved.id
         or node.run_id != current.run.id
-        or grant.mode != "execute"
-        or grant.attempt_id != saved.id
-        or history.count != 1
-        or history.upper_epoch != grant.lease_epoch
-        or history.digest != chain_step(history.seed(), record_bytes(binding))
+        or binding is None
         or (
             saved.verified_history_epoch,
             saved.verified_history_count,
@@ -276,7 +284,10 @@ def _verified_evidence(
             or (
                 not cancelled
                 and error is None
-                and not isinstance(runtime, NormalCompletionQuiescence)
+                and (
+                    not isinstance(runtime, NormalCompletionQuiescence)
+                    or (runtime.container.oom_killed and saved.desired_state == "run")
+                )
             )
         ):
             raise AgentCompletionRefused()
@@ -411,6 +422,7 @@ async def _advance_successor(
     attempt_id: str,
     inputs: BranchInputs | None,
     team: bool,
+    checked_reviews: bool,
 ) -> bool | BranchFailure:
     scope = authority.scope
     stored = await acquire_graph_version(
@@ -426,6 +438,11 @@ async def _advance_successor(
     readiness = version_readiness(
         scope, pin, checked.canonical_ir, limits.identity.max_encoded_bytes
     )
+    if any(item.kind == "subgraph" for item in readiness.nodes):
+        if team:
+            raise AgentCompletionRefused()
+        await authority.mark(authority.clock())
+        return True
     if len(readiness.nodes) == 1:
         return False
     nodes = {item.path: item for item in readiness.nodes}
@@ -434,6 +451,18 @@ async def _advance_successor(
     review = (
         inbox_step(object_at(checked.values.ir, ["graph", "nodes"])) if team else None
     )
+    if team and len(readiness.nodes) == len(KINDS):
+        if not checked_reviews or agent != "classify":
+            raise AgentCompletionRefused()
+        return await advance_review(
+            authority,
+            checked,
+            readiness,
+            limits.projection,
+            attempt_id,
+            success,
+            inputs,
+        )
     if team and (review is None or readiness.nodes[0].path != agent or len(nodes) != 2):
         raise AgentCompletionRefused()
     node = node_instance.c
@@ -555,11 +584,15 @@ async def _request_digest(
         ):
             raise AgentCompletionRefused()
         return None
+    return await sealed_request_digest(authority.connection, saved.id)
+
+
+async def sealed_request_digest(connection: AsyncConnection, attempt_id: str) -> str:
     request = ClaimRequestDescriptor.model_validate(
         await connection.scalar(
             select(
                 bounded_json(attempt.c.execution_request, MAX_REQUEST_DESCRIPTOR_BYTES)
-            ).where(attempt.c.id == saved.id)
+            ).where(attempt.c.id == attempt_id)
         )
     )
     if (
@@ -609,6 +642,8 @@ async def record_attempt_completion(
     personal_codex: bool,
     *,
     subgraph_claim: PreparedClaimSnapshot | None = None,
+    personal_body: BodyIteration | None = None,
+    retrying: bool = False,
     structured_name: str | None = None,
     reason: ExecutionFailureReason | None = None,
 ) -> None:
@@ -634,7 +669,14 @@ async def record_attempt_completion(
         raise AgentCompletionRefused()
     await _outputs(authority, current, source_binding_digest, kind, structured_name)
     now = normalise_timestamp(authority.clock())
-    body = None
+    body = personal_body
+    if body is not None and (
+        not personal_codex
+        or subgraph_claim is not None
+        or not body.owns(node.node_path)
+        or not await connection.scalar(select(current_body(authority.run_id, body)))
+    ):
+        raise AgentCompletionRefused()
     if subgraph_claim is not None:
         owner = subgraph_claim.sources.binding
         body = owner.body
@@ -647,7 +689,7 @@ async def record_attempt_completion(
             or owner.node_path != node.node_path
             or owner.run.run_id != authority.run_id
             or not await claim_inputs_current(
-                connection, subgraph_claim, cleanup=cancelled
+                connection, subgraph_claim, cleanup=cancelled, number=saved.number
             )
         ):
             raise AgentCompletionRefused()
@@ -686,7 +728,9 @@ async def record_attempt_completion(
                 ],
             )
         now = normalise_timestamp(authority.clock())
-    binding = _checked_grant(current, now, body, cancelled=cancelled)
+    binding = _checked_grant(
+        current, now, body, cancelled=cancelled, personal=personal_codex
+    )
     report = _report(
         current,
         error,
@@ -777,7 +821,7 @@ async def record_attempt_completion(
         node.id,
         saved.id,
     )
-    if cancelled:
+    if cancelled or retrying:
         await authority.mark(now)
         return
     await authority.event(
@@ -789,8 +833,33 @@ async def record_attempt_completion(
     )
 
 
+async def close_stopped_attempt(
+    context: ExpiryContext,
+    attempt_id: str,
+    history: HistoryReadLimits,
+    worker_bytes: int,
+    *,
+    personal_codex: bool,
+    rejected_body: BodyIteration | None = None,
+) -> None:
+    try:
+        current = await closed_heartbeat_context(
+            context, attempt_id, history, worker_bytes
+        )
+    except (GrantHistoryRejected, HistoryAccessRejected, ValidationError):
+        return
+    if current is not None:
+        await close_cancelled_attempt(
+            context, current, personal_codex=personal_codex, rejected_body=rejected_body
+        )
+
+
 async def close_cancelled_attempt(
-    authority: ExpiryContext, current: HeartbeatContext, *, personal_codex: bool
+    authority: ExpiryContext,
+    current: HeartbeatContext,
+    *,
+    personal_codex: bool,
+    rejected_body: BodyIteration | None = None,
 ) -> None:
     connection = authority.connection
     saved, node, grant = current.attempt, current.node, current.grant
@@ -801,9 +870,13 @@ async def close_cancelled_attempt(
         or current.run.namespace_id != authority.scope.namespace_id
         or current.run.graph_id != authority.scope.graph_id
         or current.run.graph_version_id != authority.scope.version_id
-        or current.run.status != "cancelled"
+        or current.run.status != ("running" if rejected_body else "cancelled")
+        or (
+            rejected_body is not None
+            and (node.top_level or saved.cancel_cause != "cancel")
+        )
         or saved.cancel_cause not in ("cancel", "timeout")
-        or not node.top_level
+        or (not node.top_level and not personal_codex)
         or saved.recovery is None
         or saved.recovery.worker is None
     ):
@@ -819,7 +892,14 @@ async def close_cancelled_attempt(
         return
     try:
         digest = await _request_digest(authority, current, True)
-        _checked_grant(current, authority.clock(), cancelled=True)
+        body = None
+        if not node.top_level:
+            body = await claim_body(connection, node)
+            if body is None or (rejected_body is not None and body != rejected_body):
+                return
+        _checked_grant(
+            current, authority.clock(), body, cancelled=True, personal=personal_codex
+        )
         _verified_evidence(
             current,
             None,
@@ -854,6 +934,45 @@ async def close_cancelled_attempt(
         await authority.mark(now)
 
 
+async def _personal_retry(
+    authority: ExpiryContext,
+    current: HeartbeatContext,
+    graph: tuple[GraphVersionPin, ExecutionContractReadLimits],
+    error: ErrorClass | None,
+) -> bool:
+    pin, limits = graph
+    stored = await acquire_graph_version(
+        authority.connection,
+        authority.scope.namespace_id,
+        pin.graph_id,
+        pin.version_id,
+        max_encoded_bytes=limits.identity.max_encoded_bytes,
+    )
+    if stored is None:
+        raise AgentCompletionRefused()
+    version = read_graph_version_identity(stored, pin, limits=limits.identity)
+    document = GraphDocument.model_validate(version.values.ir)
+    root = document.graph
+    node = personal_node(root, current.node.node_path)
+    if node is None:
+        raise AgentCompletionRefused()
+    number = current.attempt.number
+    retry = node.retry
+    if retry is MISSING:
+        if number != 1:
+            raise AgentCompletionRefused()
+        return False
+    if (
+        not supported_dag(root)
+        or retry.max_attempts is MISSING
+        or number > retry.max_attempts
+    ):
+        raise AgentCompletionRefused()
+    if error is None:
+        return False
+    return retry_allowed(personal_retry_policy(retry), number, error)
+
+
 async def finish_agent(
     authority: ExpiryContext,
     current: HeartbeatContext,
@@ -867,8 +986,24 @@ async def finish_agent(
     inputs: BranchInputs | None = None,
     structured_name: str | None = None,
     personal_codex: bool = True,
+    checked_reviews: bool = False,
+    personal_sources: tuple[DecodedClaimSources, ClaimSourceReadLimits] | None = None,
 ) -> None:
     try:
+        body = (
+            personal_sources[0].binding.body if personal_sources is not None else None
+        )
+        retrying = False
+        if (
+            personal_codex
+            and graph
+            and personal_sources
+            and (error is not None or current.attempt.number > 1)
+        ):
+            retrying = (
+                await _personal_retry(authority, current, graph, error)
+                and reason is not ExecutionFailureReason.WORKER_SHUTDOWN
+            )
         await record_attempt_completion(
             authority,
             current,
@@ -879,7 +1014,21 @@ async def finish_agent(
             personal_codex,
             reason=reason,
             structured_name=structured_name,
+            personal_body=body,
+            retrying=retrying,
         )
+        if retrying and personal_sources:
+            await queue_personal_retry(
+                authority,
+                *personal_sources,
+                current.attempt.number + 1,
+                current.attempt.runtime,
+                normalise_timestamp(authority.clock()),
+            )
+            return
+        if body is not None:
+            await authority.mark(authority.clock())
+            return
         failure: EventReason | None = reason
         if (kind == "agent" or personal_codex) and graph is not None:
             successor = await _advance_successor(
@@ -890,6 +1039,7 @@ async def finish_agent(
                 current.attempt.id,
                 inputs,
                 not personal_codex,
+                checked_reviews,
             )
             if isinstance(successor, BranchFailure):
                 failure = successor.reason

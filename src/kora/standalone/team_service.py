@@ -153,7 +153,15 @@ class TeamService:
     ) -> ApiExchange:
         await self._check_database()
         deployment = GraphServices(
-            self.database, preparer, self.selection, self.identifiers, self.execution
+            self.database,
+            preparer,
+            replace(
+                self.selection,
+                recorded_codex=self.execution is not None
+                and self.execution.checked_reviews,
+            ),
+            self.identifiers,
+            self.execution,
         )
         if protection is not None:
             await configure_protection(
@@ -420,7 +428,14 @@ class TeamService:
             ),
         )
         scheduler = first_claim_scheduler(
-            self.admission, read_seconds=limits.read_seconds, team=execution
+            replace(
+                self.admission,
+                installation=replace(
+                    self.selection, recorded_codex=execution.checked_reviews
+                ),
+            ),
+            read_seconds=limits.read_seconds,
+            team=execution,
         )
         binding = EmbeddedWorkerBinding(
             task,

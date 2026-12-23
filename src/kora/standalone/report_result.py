@@ -3,7 +3,7 @@ from hashlib import sha256
 
 from kora.engine.report_inputs import SummarySource
 from kora.engine.run_input_values import RunInputValueRejected, decode_run_input_value
-from kora.ir.command_result import CommandResult
+from kora.ir.command_result import command_receipt as command_receipt
 from kora.ir.feedback import feedback_config
 from kora.ir.json import JsonObject, parse_json_object
 from kora.ir.parameter_issue import ParameterIssue, ParameterRule
@@ -143,38 +143,6 @@ class ReportRequest:
         )
         if not same_descriptor(value, expected):
             raise FeedbackInvalid()
-
-
-def command_receipt(revision: str, duration_ms: int) -> JsonObject:
-    digest = "sha256:" + sha256(b"").hexdigest()
-    stream: JsonObject = {
-        "storage_ref": digest,
-        "payload_digest": digest,
-        "size": 0,
-        "observed_bytes": 0,
-        "eof": True,
-        "truncated": False,
-        "tail_base64": "",
-    }
-    return CommandResult(
-        {
-            "exit_code": 0,
-            "signal": None,
-            "termination": "none",
-            "stop_reason": "completed",
-            "duration_ms": duration_ms,
-            "repo": "local",
-            "commit": revision,
-            "base_commit": revision,
-            "protected_paths": [],
-            "protection": "unprotected",
-            "resources": [],
-            "resource_set_digest": None,
-            "resource_protection": "none",
-            "stdout": stream,
-            "stderr": dict(stream),
-        }
-    ).value
 
 
 @dataclass(frozen=True, slots=True, repr=False)

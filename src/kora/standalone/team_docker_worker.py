@@ -4,8 +4,8 @@ import fcntl
 import os
 import stat
 import threading
-from collections.abc import Generator
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable, Generator
+from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -34,7 +34,9 @@ from kora.plugins.runtime.docker import (
     validate_container_id,
     validate_image_ref,
 )
+from kora.plugins.runtime.docker.attach import AttachError, attach
 from kora.plugins.runtime.docker.runtime import COMPONENT
+from kora.plugins.runtime.docker.session import DockerSessionError
 from kora.protocols.activity import NoActivity
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.common import ProtocolContext
@@ -78,6 +80,7 @@ from kora.runner.registry import (
     synchronize,
     write_atomically,
 )
+from kora.standalone.team_docker_session import AttachedTurn, team_outcome
 from kora.standalone.team_http_worker_loop import (
     FORBIDDEN_WORKER_ENV,
     HttpWorkerConfigError,
@@ -194,6 +197,7 @@ def open_docker_worker(
     clock: Clock,
     *,
     host: DockerHost | None = None,
+    attach_stdio: bool = False,
 ) -> "DockerWorkerExecutor":
     try:
         config = _read_config(path)
@@ -238,7 +242,7 @@ def open_docker_worker(
         _verify_engine(engine, runtime)
         open_created_directory(state).close()
         return DockerWorkerExecutor(
-            DockerRuntime(runtime, engine=engine),
+            DockerRuntime(runtime, engine=engine, attach_stdio=attach_stdio),
             installation,
             local,
             diagnostics,
@@ -259,8 +263,8 @@ def open_docker_worker(
         raise HttpWorkerConfigError(_UNAVAILABLE) from None
 
 
-def _workload(claim: WorkerClaim, payload: bytes) -> Workload:
-    encoded = base64.b64encode(payload).decode("ascii")
+def _workload(claim: WorkerClaim, payload: bytes, *, interactive: bool) -> Workload:
+    encoded = "" if interactive else base64.b64encode(payload).decode("ascii")
     parts = range(0, len(encoded), MAX_ARGUMENT_BYTES)
     deadline = claim.deadline.value
     return Workload(
@@ -363,6 +367,52 @@ class DockerWorkerExecutor:
         deadline: float,
         stop: asyncio.Event,
     ) -> WorkerExecutionOutcome:
+        if self.runtime.attach_stdio:
+            raise WorkerExecutionRefused()
+        return await self._execute(
+            claim, request_payload, deadline=deadline, stop=stop, turn=None
+        )
+
+    async def execute_authorized(
+        self,
+        claim: WorkerClaim,
+        request_payload: bytes,
+        *,
+        deadline: float,
+        stop: asyncio.Event,
+        authorize: Callable[[], Awaitable[None]],
+    ) -> WorkerExecutionOutcome:
+        if not self.runtime.attach_stdio:
+            return await self.execute(
+                claim, request_payload, deadline=deadline, stop=stop
+            )
+        try:
+            request = prepare_docker_team_request(
+                claim,
+                self.installation,
+                version=_harness_version(self.harness),
+                harness=self.harness,
+            )
+        except ValueError:
+            raise WorkerExecutionRefused() from None
+        if request.payload != request_payload:
+            raise WorkerExecutionRefused()
+        turn = AttachedTurn(
+            self.harness, request, asyncio.get_running_loop(), authorize
+        )
+        return await self._execute(
+            claim, request_payload, deadline=deadline, stop=stop, turn=turn
+        )
+
+    async def _execute(
+        self,
+        claim: WorkerClaim,
+        request_payload: bytes,
+        *,
+        deadline: float,
+        stop: asyncio.Event,
+        turn: AttachedTurn | None,
+    ) -> WorkerExecutionOutcome:
         sample = self.clock.sample()
         remaining = deadline - asyncio.get_running_loop().time()
         if stop.is_set() or remaining <= 0:
@@ -381,8 +431,12 @@ class DockerWorkerExecutor:
             try:
                 if request_payload != self.prepare_request(claim):
                     raise WorkerExecutionRefused()
-                workload = _workload(claim, request_payload)
-                return asyncio.run(self._run(claim, workload, interrupt, schedule))
+                workload = _workload(
+                    claim, request_payload, interactive=turn is not None
+                )
+                return asyncio.run(
+                    self._run(claim, workload, interrupt, schedule, stop, turn)
+                )
             except (
                 KoraProtocolError,
                 EngineError,
@@ -411,6 +465,8 @@ class DockerWorkerExecutor:
         workload: Workload,
         interrupt: threading.Event,
         schedule: LocalThresholds,
+        stop: asyncio.Event,
+        turn: AttachedTurn | None,
     ) -> WorkerExecutionOutcome:
         ctx = ProtocolContext(
             namespace_id=claim.namespace_id,
@@ -426,8 +482,10 @@ class DockerWorkerExecutor:
         )
 
         def allowed() -> bool:
-            return not interrupt.is_set() and not interruption_due(
-                schedule, self.clock.monotonic_ns()
+            return (
+                not stop.is_set()
+                and not interrupt.is_set()
+                and not interruption_due(schedule, self.clock.monotonic_ns())
             )
 
         self.host.verify_hierarchy()
@@ -454,21 +512,51 @@ class DockerWorkerExecutor:
                 return WorkerExecutionOutcome(error_class="timeout")
             handle = await runtime.submit(workload, ctx)
         observed_running = False
-        unstarted = False
+        unstarted = True
         evidence = None
+        session = None
+        exit_code = None
+        started = self.clock.monotonic_ns()
+        deadline = (
+            asyncio.get_running_loop().time()
+            + remaining_ns(schedule.interrupt_at_ns, started) / NANOSECONDS_PER_SECOND
+        )
         try:
-            if not allowed() or not await runtime.start_if(
-                handle, ctx, allowed=allowed
-            ):
-                unstarted = True
-                return WorkerExecutionOutcome(error_class="timeout")
-            self.host.verify_running(handle)
-            observed_running = True
+            async with AsyncExitStack() as stack:
+                streams = None
+                if turn is not None and allowed():
+                    async with asyncio.timeout(runtime.config.timeout_seconds):
+                        streams = await stack.enter_async_context(
+                            attach(
+                                runtime.config.socket_path,
+                                validate_container_id(handle.data.get("container_id")),
+                                deadline=deadline,
+                            )
+                        )
+                if not allowed():
+                    raise TimeoutError
+                unstarted = False
+                if not await runtime.start_if(handle, ctx, allowed=allowed):
+                    unstarted = True
+                    raise TimeoutError
+                self.host.verify_running(handle)
+                observed_running = True
+                if turn is not None and streams is not None:
+                    await turn.run(
+                        runtime,
+                        handle,
+                        ctx,
+                        streams,
+                        deadline=deadline,
+                        allowed=allowed,
+                        verify_running=self.host.verify_running,
+                    )
             while True:
                 if not allowed():
                     return WorkerExecutionOutcome(error_class="timeout")
                 status = await runtime.status(handle, ctx)
                 if status.state == "exited":
+                    exit_code = status.exit_code
                     break
                 if status.state != "running":
                     raise WorkerExecutionRefused()
@@ -478,6 +566,25 @@ class DockerWorkerExecutor:
                 interrupt.wait(min(remaining / NANOSECONDS_PER_SECOND, 0.2))
             self.host.verify_hierarchy()
             evidence = await runtime.quiescence(handle, ctx)
+            if turn is not None:
+                terminal = await runtime.status(handle, ctx)
+                if terminal.state != "exited" or terminal.exit_code != exit_code:
+                    raise WorkerExecutionRefused()
+                observation = await runtime.session_observation(handle, ctx)
+                if observation.kind != "result" or observation.cause is not None:
+                    raise WorkerExecutionRefused()
+                session = observation.result
+        except TimeoutError:
+            return WorkerExecutionOutcome(error_class="timeout")
+        except WorkerExecutionRefused:
+            if not allowed():
+                return WorkerExecutionOutcome(error_class="timeout")
+            raise
+        except (DockerSessionError, AttachError):
+            if not observed_running:
+                raise WorkerExecutionRefused() from None
+            if not allowed():
+                return WorkerExecutionOutcome(error_class="timeout")
         finally:
             if unstarted:
                 self.host.verify_hierarchy()
@@ -491,6 +598,7 @@ class DockerWorkerExecutor:
                 if observed_running:
                     self.host.verify_hierarchy()
                     runtime.confirm_cancellation(handle, ctx)
+                    evidence = await runtime.quiescence(handle, ctx)
             if observed_running:
                 await runtime.release(handle, ctx)
 
@@ -501,8 +609,17 @@ class DockerWorkerExecutor:
         closure = self._acknowledge(
             claim, workload, evidence, directory, grant_name, grant
         )
+        if session is not None:
+            return team_outcome(
+                claim,
+                session,
+                closure,
+                version=_harness_version(self.harness),
+                duration_ms=(self.clock.monotonic_ns() - started) // 1_000_000,
+                exit_code=exit_code,
+            )
         return WorkerExecutionOutcome(
-            error_class="harness_error" if status.exit_code else "artifact_invalid",
+            error_class="artifact_invalid" if exit_code == 0 else "harness_error",
             closure=closure,
         )
 

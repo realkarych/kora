@@ -37,6 +37,9 @@ def output_path(value: JsonValue) -> list[str]:
         len(path) == 5
         and path[0:2] == ["graph", "nodes"]
         and path[3] == "outputs"
+        or len(path) == 5
+        and path[:2] == ["graph", "subgraphs"]
+        and path[3] == "outputs"
         or len(path) == 7
         and path[0:2] == ["graph", "subgraphs"]
         and path[3] == "nodes"
@@ -65,6 +68,32 @@ def graph_output_source(
     node_path = selected[:-2]
     node = object_at(raw, node_path)
     declaration = object_at(raw, selected)
+    if (len(selected) == 5 and selected[1] == "subgraphs") or node.get(
+        "kind"
+    ) == "subgraph":
+        body_name = (
+            selected[2]
+            if selected[1] == "subgraphs"
+            else object_at(node, ["config"]).get("body")
+        )
+        if not isinstance(body_name, str):
+            raise GraphValueRejected(GraphValueFailure.INVALID)
+        prefix = ["graph", "subgraphs", body_name]
+        export = object_at(raw, [*prefix, "outputs", selected[-1]])
+        producer, port = export.get("from"), export.get("output")
+        if not isinstance(producer, str) or not isinstance(port, str):
+            raise GraphValueRejected(GraphValueFailure.INVALID)
+        node_path = [*prefix, "nodes", producer]
+        node = object_at(raw, node_path)
+        selected = [*node_path, "outputs", port]
+        source = object_at(raw, selected)
+        if (
+            source["type"] != export["type"]
+            or source["type"] != declaration["type"]
+            or node.get("kind") not in ("agent", "command")
+        ):
+            raise GraphValueRejected(GraphValueFailure.INVALID)
+        declaration = source
     config = object_at(node, ["config"])
     kind = node["kind"]
     declared = declaration["type"]

@@ -1,3 +1,4 @@
+import { QuoteEvidence } from './QuoteEvidence'
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { csrfToken, sessionRequest } from './api/currentSession'
 import { checked, receipt, type Action, type Evaluations, type Observation, type Report } from './api/evaluations'
@@ -29,6 +30,7 @@ const messages: Record<string, string> = {
   settling: 'The latest result is provisional while the worker closes and evidence is saved.',
   stopping: 'Stopping after the current attempt closes.',
   stale: 'The selection, access or installation changed. This plan cannot authorize a release.',
+  unmatched_quote: 'A candidate quote is absent from the original input.',
   wrong_topic: 'A candidate response has the wrong topic.', cancelled: 'A run was cancelled.',
   unavailable: 'Original evidence unavailable.', changed: 'The saved evidence no longer matches.',
   missing: 'An original input or response is missing.', failed: 'A run failed before producing a valid answer.',
@@ -41,13 +43,17 @@ const date = (value: string) => new Date(value).toLocaleString()
 const cost = (value: NonNullable<Observation['cost']>) =>
   (value.usd_estimate === null ? 'No price' : '$' + value.usd_estimate) + ' · ' + value.completeness + ' usage'
 
-function Answer({ side, result, namespace }: { side: string; result: Observation; namespace: string }) {
+function Answer({ side, result, namespace, expected }: { side: string; expected: string; result: Observation; namespace: string }) {
+  const attempt = result.attempts[0]
   return <div>
     <strong>{side}</strong>
     <p data-result={result.outcome}>{result.output?.topic ?? title(result.outcome)} · {result.output ? result.outcome : messages[result.outcome] ?? 'No answer yet'}</p>
-    {result.output && <pre>{JSON.stringify(result.output)}</pre>}
+    {result.evidence && result.run_id && result.output && 'quote' in result.output && attempt
+      ? <QuoteEvidence evidence={result.evidence} namespace={namespace} run={result.run_id} output={result.output}
+          attempt={attempt} expected={expected} />
+      : result.output && <pre>{JSON.stringify(result.output)}</pre>}
     {result.run_id && <>
-      <a target="_blank" rel="noreferrer" href={'/console/runs/' + namespace + '/' + result.run_id}>Open {side} run ↗</a>
+      {!result.evidence && <a target="_blank" rel="noreferrer" href={'/console/runs/' + namespace + '/' + result.run_id}>Open {side} run ↗</a>}
       {result.cost && <p>{cost(result.cost)}</p>}
       <details><summary>Run evidence</summary><pre>{JSON.stringify(result, null, 2)}</pre></details>
     </>}
@@ -96,14 +102,15 @@ function Evidence({ report }: { report: Report }) {
             <p><bdi>{example.params.message}</bdi></p>
             <p><strong>Expected · {example.expected.topic}</strong> · <bdi>{example.rule}</bdi></p>
             <div className="eval-columns">
-              <Answer side="A" namespace={plan.namespace} result={pair.baseline} />
-              <Answer side="B" namespace={plan.namespace} result={pair.candidate} />
+              <Answer side="A" namespace={plan.namespace} expected={example.expected.topic} result={pair.baseline} />
+              <Answer side="B" namespace={plan.namespace} expected={example.expected.topic} result={pair.candidate} />
             </div>
           </div>
         </details>
       })}
     </div>
-    <p>Exact JSON · {plan.rules.repeats} {plan.rules.repeats === 1 ? 'round' : 'rounds'} · {plan.max_runs} fresh runs · one at a time · {plan.rules.seconds}s limit.
+    <p>{plan.rules.check === 'support_topic.quote.v1'
+      ? 'Exact topic and literal quote. Trials stop before Inbox review without granting approval.' : 'Exact JSON'} · {plan.rules.repeats} {plan.rules.repeats === 1 ? 'round' : 'rounds'} · {plan.max_runs} fresh runs · one at a time · {plan.rules.seconds}s limit.
       {' '}Every pair must complete and B must pass every repeat.{plan.rules.require_price && ' Full pricing required.'}</p>
     <details><summary>Frozen plan and digests</summary>
       <p>Evidence expires by {date(plan.expires_at)}.</p>

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { checkedInbox, quoteFacts } from './checked-review.ts'
 import { appearance, csrf, journey, origin, root, session } from './run-list.ts'
 
 const graph = 'support_topic'
@@ -9,7 +10,7 @@ const digest = 'a'.repeat(64)
 const environment = 'recorded_staging'
 const at = '2026-12-22T10:00:00.000000Z'
 const cost = { completeness: 'partial', pricing_status: 'unpriced', usd_estimate: null }
-const target = { deployment_digest: digest, prompt_digest: digest }
+const target = { deployment_digest: digest, prompt_digest: digest, contract_digest: digest }
 const baseline = { ...target, version: version.graph_version_id, number: 1 }
 const trial = { ...target, version: 'gv_' + plan.slice(3), number: 2 }
 const evidence = {
@@ -19,6 +20,7 @@ const evidence = {
 }
 
 export async function evaluationChecks(output: string) {
+  await checkedInbox(output)
   await journey('disabled', async (page, diagnostics) => {
     const url = origin + root + 'graphs/' + graph + '/evals'
     const base = { environment, revision: 1, selected: baseline.version, selected_number: 1, can_propose: false, available: true, rollback: null }
@@ -40,6 +42,9 @@ export async function evaluationChecks(output: string) {
     const reason = 'The courier case regressed.'
     const decision = { action: 'reject', plan_id: plan, plan_digest: digest, environment, actor_id: '4'.repeat(26), at, reason }
     const posts: unknown[] = []
+    let quoted = false
+    let absent = false
+    let passing = false
     let revoked = false
     let malformed = false
     let expired = false
@@ -81,8 +86,23 @@ export async function evaluationChecks(output: string) {
         const detail = request.url() === url + '?plan=' + plan
         if (detail && report.state === 'running') report.report_digest = report.report_digest === digest ? 'f'.repeat(64) : digest
         const rollback = expired && !rolledBack ? { plan_id: plan, plan_digest: digest, can_rollback: true, previous_version: trial.version, previous_number: 2 } : null
+        const snapshot = quoted ? {
+          ...report, plan: { ...report.plan, rules: { ...report.plan.rules, check: 'support_topic.quote.v1' } },
+          eligible: passing, actions: passing ? ['release'] : report.actions,
+          blockers: passing ? [] : absent ? ['unmatched_quote'] : report.blockers,
+          scores: passing ? { ...report.scores, candidate: 1, candidate_paired: 1, regressions: 0 } : report.scores,
+          pairs: report.pairs.map(pair => ({
+            ...pair, change: passing ? 'still_passing' : pair.change,
+            baseline: { ...pair.baseline, output: { topic: 'delivery', quote: 'courier' }, evidence: quoteFacts(message, [26, 33]) },
+            candidate: passing
+              ? { ...pair.candidate, outcome: 'pass', output: { topic: 'delivery', quote: 'three days late' }, evidence: quoteFacts(message, [37, 52]) }
+              : absent
+                ? { ...pair.candidate, output: { topic: 'delivery', quote: 'refunded' }, evidence: quoteFacts(message, []) }
+                : { ...pair.candidate, output: { topic: 'billing', quote: 'paid' }, evidence: quoteFacts(message, [12, 16]) },
+          })),
+        } : report
         await route.fulfill({ json: { ...base, can_propose: expired, rollback, can_read: !revoked, items: [item],
-          report: detail ? { ...report, history: posts.length ? [decision] : [] } : null } })
+          report: detail ? { ...snapshot, history: !passing && posts.length ? [decision] : [] } : null } })
       }
     })
 
@@ -139,6 +159,51 @@ export async function evaluationChecks(output: string) {
       report_digest: report.report_digest, key: (posts[0] as Record<string, unknown>).key })
     await page.getByText('Decision history (1)').press('Enter')
     await page.getByText(reason).waitFor()
+    quoted = true
+    await page.getByRole('button', { name: 'Refresh evaluations' }).press('Enter')
+    await page.getByText(/Trials stop before Inbox/u).waitFor()
+    const selection = page.getByText(example.id, { exact: true }).locator('..')
+    if (!await page.locator('.quote-source').first().isVisible()) await selection.press('Enter')
+
+    assert.deepEqual(await page.locator('.quote-source mark').allTextContents(), ['courier', 'paid'])
+    assert.equal(await page.getByRole('button', { name: 'Approve and finish' }).count(), 0)
+    assert(await page.getByText('Topic · billing').isVisible())
+
+    absent = true
+    await page.getByRole('button', { name: 'Refresh evaluations' }).press('Enter')
+    await page.getByText(/A candidate quote is absent/u).waitFor()
+    if (!await page.locator('.quote-source').first().isVisible()) await selection.press('Enter')
+    await page.getByText(/Verify the source manually/u).waitFor()
+
+    assert.deepEqual(await page.locator('.quote-source mark').allTextContents(), ['courier'])
+    assert.equal(await page.getByRole('button', { name: 'Release candidate', exact: true }).count(), 0)
+
+    for (const field of ['prompt_digest', 'contract_digest'] as const) {
+      trial[field] = 'c'.repeat(64)
+      await page.getByRole('button', { name: 'Refresh evaluations' }).press('Enter')
+      await page.getByText(/Could not verify this evaluation/u).waitFor()
+
+      assert.equal(await page.locator('.quote-source').count(), 0)
+      assert.equal(await page.getByRole('link', { name: 'Open A run' }).count(), 0)
+
+      trial[field] = digest
+      await page.getByRole('button', { name: 'Refresh evaluations' }).press('Enter')
+      await page.getByText(/A candidate quote is absent/u).waitFor()
+    }
+
+    absent = false
+    passing = true
+    await page.getByRole('button', { name: 'Refresh evaluations' }).press('Enter')
+    await page.getByRole('button', { name: 'Release candidate', exact: true }).waitFor()
+    if (!await page.locator('.quote-source').first().isVisible()) await selection.press('Enter')
+
+    assert.deepEqual(await page.locator('.quote-source mark').allTextContents(), ['courier', 'three days late'])
+    for (const name of ['Experiments', 'Blind labels', 'Plan experiment']) {
+      assert.equal(await page.getByRole('button', { name, exact: true }).count(), 0)
+    }
+
+    passing = false
+    quoted = false
     report.actions = ['stop']
     item.state = report.state = 'running'
     const refresh = page.getByRole('button', { name: 'Refresh evaluations' })

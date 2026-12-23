@@ -239,6 +239,17 @@ async def choose_targets(
                 break
         else:
             selection = groups[-1]
+    await record_selection(context, owner_id, name, versions, selection)
+    return selection
+
+
+async def record_selection(
+    context: ExpiryContext,
+    owner_id: str,
+    name: str,
+    versions: dict[str, str],
+    selection: tuple[str, ...] | BranchFailure,
+) -> None:
     selected = None if isinstance(selection, BranchFailure) else selection
     now = normalise_timestamp(context.clock())
     node = node_instance.c
@@ -284,7 +295,6 @@ async def choose_targets(
         now,
         owner_id,
     )
-    return selection
 
 
 async def evaluate_branch(

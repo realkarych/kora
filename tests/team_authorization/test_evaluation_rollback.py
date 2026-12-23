@@ -47,10 +47,12 @@ async def test_corrected_release_and_rollback(
         assert trigger is not None
         attached = asyncio.Event()
         advanced = asyncio.Event()
+        turn = asyncio.Lock()
 
         async def notify_progress() -> bool:
             attached.set()
-            fired = await trigger()
+            async with turn:
+                fired = await trigger()
             if fired:
                 advanced.set()
             return fired
@@ -63,7 +65,9 @@ async def test_corrected_release_and_rollback(
                 for _ in range(8):
                     await advanced.wait()
                     advanced.clear()
-                    await pilot.worker.run_once()
+                    claim = await pilot.worker.next_claim()
+                    async with turn:
+                        await pilot.worker.execute(claim)
                 await advanced.wait()
                 report = await pilot.report(proposal)
         finally:

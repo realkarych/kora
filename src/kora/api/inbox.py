@@ -284,6 +284,11 @@ class InboxRoutes:
                 current = await pending(reader, namespace, request_id=item)
                 if current != [review] or review.item.deadline <= clock.now():
                     return refusal(Code.APPROVAL_STALE)
+                facts = await review.verified_quote(reader)
+                if expiry <= clock.now():
+                    return refusal(Code.FORBIDDEN)
+                if review.item.deadline <= clock.now():
+                    return refusal(Code.APPROVAL_STALE)
                 if (
                     session
                     and self.console.sessions.current(session[0]) is not session[1]
@@ -294,6 +299,7 @@ class InboxRoutes:
                     item=review.item,
                     revision=review.item.revision(),
                     result=result,
+                    evidence=facts,
                     cost=cost,
                 )
             )

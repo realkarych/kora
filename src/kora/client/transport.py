@@ -858,7 +858,8 @@ class KoraClient:
                 or (
                     report
                     and (
-                        report.plan.namespace != namespace
+                        not status.can_read
+                        or report.plan.namespace != namespace
                         or report.plan.candidate.graph != graph
                         or any(
                             row.plan_digest != fingerprint(report.plan)

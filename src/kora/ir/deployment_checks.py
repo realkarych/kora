@@ -12,6 +12,7 @@ from kora.ir.agent_secrets import (
 from kora.ir.approval_defaults import validate_approval_defaults
 from kora.ir.approval_predicates import validate_approval_response_predicates
 from kora.ir.branch_expressions import validate_branch_expressions
+from kora.ir.checked_review import checked_review
 from kora.ir.cli_approval_installation import cli_approval_installation_findings
 from kora.ir.config import AgentConfig, CommandConfig
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
@@ -79,6 +80,8 @@ class DeploymentSelection:
     team_agent: bool = False
     selection_parameter_issue: Callable[[bytes], ParameterIssue | None] | None = None
     reads_heads: bool = False
+    runtime_name: str = LOCAL_RUNTIME
+    recorded_codex: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,6 +164,10 @@ def node_refusal(
 class InstallationChecks:
     def __init__(self, selection: DeploymentSelection) -> None:
         self.selection = selection
+        self.runtime_message = (
+            f"Only the {selection.runtime_name} runtime is available "
+            "in this installation."
+        )
         self.collector = DiagnosticCollector()
 
     def refuse(
@@ -180,10 +187,13 @@ class InstallationChecks:
             )
         if not isinstance(config, AgentConfig | CommandConfig):
             return
-        if config.runtime is not MISSING and config.runtime != LOCAL_RUNTIME:
+        if (
+            config.runtime is not MISSING
+            and config.runtime != self.selection.runtime_name
+        ):
             self.refuse(
                 "IR028",
-                "Only the local runtime is available in this installation.",
+                self.runtime_message,
                 path + ("config", "runtime"),
                 node,
                 name,
@@ -202,11 +212,13 @@ class InstallationChecks:
             )
 
 
-def _literal_agent_graph(document: GraphDocument, *, team: bool = False) -> bool:
+def _literal_agent_graph(
+    document: GraphDocument, *, team: bool = False, runtime: str = LOCAL_RUNTIME
+) -> bool:
     graph = document.graph
     if (
         document.runtime.model_dump(mode="json", by_alias=True)
-        != {"runtime": "local", "vcs": "git"}
+        != {"runtime": runtime, "vcs": "git"}
         or document.secrets is not MISSING
     ):
         return False
@@ -275,11 +287,29 @@ def installation_findings(
                 hint=INSTALLATION_HINT,
             )
         )
+    checked = checked_review(document) is not None
+    if checked and (
+        not selection.team_agent
+        or not selection.recorded_codex
+        or selection.runtime_name != LOCAL_RUNTIME
+        or selection.harness != "codex"
+        or selection.personal
+    ):
+        checks.collector.add(
+            Diagnostic(
+                code="IR028",
+                message="Checked review requires the recorded team Codex installation.",
+                path=("graph", "nodes"),
+            )
+        )
     if selection.team_agent and (
         selection.harness not in ("codex", "pi")
         or selection.personal
         or graph.subgraphs is not MISSING
-        or not _literal_agent_graph(document, team=True)
+        or not (
+            checked
+            or _literal_agent_graph(document, team=True, runtime=selection.runtime_name)
+        )
     ):
         checks.collector.add(
             Diagnostic(
@@ -287,8 +317,8 @@ def installation_findings(
                 message="The graph is incompatible with team agent execution.",
                 path=("graph", "nodes"),
                 hint=(
-                    "Use one local agent step with a literal prompt, "
-                    "one $params input and a summary schema."
+                    f"Use one {selection.runtime_name} agent step with a literal "
+                    "prompt, one $params input and a summary schema."
                 ),
             )
         )
@@ -302,7 +332,7 @@ def installation_findings(
         )
     if selection.personal and (
         selection.harness not in ("codex", "pi")
-        or graph.subgraphs is not MISSING
+        or (graph.subgraphs is not MISSING and not supported_dag(graph))
         or not _literal_agent_graph(document)
     ):
         checks.collector.add(
@@ -316,11 +346,14 @@ def installation_findings(
                 ),
             )
         )
-    if document.runtime.runtime != LOCAL_RUNTIME:
+    if document.runtime.runtime != selection.runtime_name or (
+        selection.runtime_name != LOCAL_RUNTIME
+        and not (selection.team_agent and selection.runtime_name == "docker")
+    ):
         checks.collector.add(
             Diagnostic(
                 code="IR028",
-                message="Only the local runtime is available in this installation.",
+                message=checks.runtime_message,
                 path=("runtime", "runtime"),
                 hint=INSTALLATION_HINT,
             )
@@ -338,7 +371,7 @@ def approval_installation_findings(
     document: GraphDocument, *, reads_heads: bool = False
 ) -> DiagnosticCollection:
     collector = DiagnosticCollector()
-    if inbox_graph(document.graph.nodes):
+    if inbox_graph(document.graph.nodes) or checked_review(document) is not None:
         return collector.finish()
     for name, node in document.graph.nodes.items():
         if not isinstance(node, HumanInputNode):
@@ -393,7 +426,7 @@ def check_deployment_document(
     selection: DeploymentSelection,
     policy: NamespaceSecretPolicy,
 ) -> DeploymentCheckResult:
-    runtimes = {LOCAL_RUNTIME: selection.runtime}
+    runtimes = {selection.runtime_name: selection.runtime}
     outcomes = (
         *_authored_outcomes(document),
         (installation_findings(document, selection), True),

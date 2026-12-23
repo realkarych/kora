@@ -98,19 +98,28 @@ def _structured_name(claim: WorkerClaim) -> str:
         path = entry.get("path")
         if (
             isinstance(path, list)
-            and len(path) == 5
-            and isinstance(path[4], str)
+            and len(path) in (5, 7)
+            and isinstance(path[-1], str)
             and _object(entry.get("contract")).get("declared_type")
             == "StructuredOutput"
         ):
-            return path[4]
+            return path[-1]
     raise AgentArtifactError()
 
 
 def _contract(claim: WorkerClaim, name: str, kind: str) -> tuple[JsonObject, str]:
     path = ["graph", "nodes", claim.node_path, "outputs", name]
     for entry in claim.output_contract:
-        if entry.get("path") != path:
+        actual = entry.get("path")
+        if "@" in claim.node_path and isinstance(actual, list) and len(actual) == 7:
+            if actual[:2] != ["graph", "subgraphs"] or actual[3:] != [
+                "nodes",
+                claim.node_path.rpartition(".")[2],
+                "outputs",
+                name,
+            ]:
+                continue
+        elif actual != path:
             continue
         contract = _object(entry.get("contract"))
         text = render_object(contract, TextBudget(MAX_IMMUTABLE_BYTES))

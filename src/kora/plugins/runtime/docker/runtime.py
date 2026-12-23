@@ -1,7 +1,10 @@
+import asyncio
 import math
 import re
 import secrets
-from collections.abc import AsyncIterator, Callable, Mapping
+import threading
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Mapping
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Final, Literal, Never, cast
@@ -17,9 +20,12 @@ from pydantic import (
 from kora.ir import VcsRef
 from kora.ir.json import JsonObject, JsonObjectField, parse_json_object
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
+from kora.plugins.runtime.docker.archive import LOGS, RESULT
+from kora.plugins.runtime.docker.attach import DockerStreams
 from kora.plugins.runtime.docker.engine import (
     DEFAULT_MAX_RESPONSE_BYTES,
     DEFAULT_TIMEOUT_SECONDS,
+    ArchiveEngine,
     DockerEngine,
     EngineClient,
     EngineError,
@@ -45,6 +51,7 @@ from kora.plugins.runtime.docker.spec import (
     validate_image_ref,
     validate_non_root_user,
 )
+from kora.plugins.runtime.docker.transfer import Workspace, collect_request
 from kora.plugins.runtime.docker.verifier import (
     DEFAULT_CGROUP_ROOT,
     VerificationError,
@@ -54,11 +61,12 @@ from kora.plugins.runtime.docker.verifier import (
     resolve_ambiguous_create,
     verify_container_identity,
     verify_hardened_config,
+    verify_interactive_config,
     verify_termination,
 )
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.common import ProtocolContext
-from kora.protocols.deadlines import NANOSECONDS_PER_SECOND, remaining_ns
+from kora.protocols.deadlines import NANOSECONDS_PER_SECOND, remaining_ns, thresholds
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.evidence import (
     ContainerLabels,
@@ -78,6 +86,7 @@ from kora.protocols.history import (
 )
 from kora.protocols.identity import Count, GrantBinding, Handle, Identifier
 from kora.protocols.runtime import (
+    MAX_CAPTURE_BYTES,
     MAX_EXIT_CODE,
     MIN_EXIT_CODE,
     AdoptedSession,
@@ -89,9 +98,11 @@ from kora.protocols.runtime import (
     RuntimePhase,
     RuntimeStatus,
     SessionObservation,
+    SessionResultObservation,
     TransferItem,
     Workload,
 )
+from kora.protocols.storage_models import MAX_CHUNK_BYTES
 from kora.protocols.vcs import WorkspaceTarget, printable_path
 
 RUNTIME_NAME: Final[str] = "docker"
@@ -368,8 +379,13 @@ class DockerRuntime:
         *,
         engine: DockerEngine | None = None,
         registry: BindingRegistry | None = None,
+        attach_stdio: bool = False,
     ) -> None:
         self.config = config
+        self.attach_stdio = attach_stdio
+        self._sessions: dict[
+            BindingKey, tuple[SessionResultObservation, bytes, bytes]
+        ] = {}
         self.execution_domain_id: str = config.execution_domain_id
         _, self._image_digest = validate_image_ref(config.image)
         self._cgroup_root = Path(config.cgroup_root)
@@ -387,6 +403,10 @@ class DockerRuntime:
             if registry is not None
             else BindingRegistry(Path(config.state_root))
         )
+        self._preparation_lock = threading.Lock()
+        self._preparing: set[BindingKey] = set()
+        self._staged: set[BindingKey] = set()
+        self._seals: dict[str, dict[str, str]] = {}
 
     def capabilities(self) -> RuntimeCapabilities:
         """Return immutable capabilities advertised by this Docker runtime."""
@@ -580,6 +600,7 @@ class DockerRuntime:
                 pids_limit=self.config.pids_limit,
                 memory_bytes=self.config.memory_bytes,
                 role="candidate",
+                attach_stdio=self.attach_stdio,
                 env=env,
             )
         except SpecValidationError as error:
@@ -762,6 +783,13 @@ class DockerRuntime:
                 "domain_mismatch",
                 "the workload execution domain does not match this runtime",
             )
+        if self.attach_stdio and (workload.kind != "agent" or workload.env):
+            self._refuse(
+                ctx,
+                "submit",
+                "invalid_session_launch",
+                "invalid attached agent request",
+            )
         if workload.secret_refs or workload.harness_credentials:
             self._refuse(
                 ctx,
@@ -847,6 +875,36 @@ class DockerRuntime:
     ) -> bool:
         """Recheck permission after inspection, immediately before Engine start."""
         record = self._binding_for_handle(handle, ctx, "start")
+        with self._preparation(record, ctx, "start"):
+            return self._start(record, handle, ctx, allowed)
+
+    @contextmanager
+    def _preparation(
+        self, record: BindingRecord, ctx: ProtocolContext, operation: str
+    ) -> Generator[None]:
+        with self._preparation_lock:
+            if record.key in self._preparing:
+                self._refuse(
+                    ctx,
+                    operation,
+                    "workload_busy",
+                    "another preparation is in progress",
+                    retryable=True,
+                )
+            self._preparing.add(record.key)
+        try:
+            yield
+        finally:
+            with self._preparation_lock:
+                self._preparing.remove(record.key)
+
+    def _start(
+        self,
+        record: BindingRecord,
+        handle: Handle,
+        ctx: ProtocolContext,
+        allowed: Callable[[], bool],
+    ) -> bool:
         labels = self._verify_expected_labels(record, ctx, "start")
         if record.container_id is None:
             self._refuse(
@@ -896,6 +954,10 @@ class DockerRuntime:
             )
             verify_hardened_config(inspected, expected_volume_id=record.volume_id)
             _verify_unstarted(inspected)
+            if self.attach_stdio:
+                self._verify_attached(record, inspected, labels)
+            if record.key in self._staged:
+                self._workspace(record, handle, ctx, "start").check_prepared()
             if not allowed():
                 return False
             self.engine.start_container(record.container_id)
@@ -924,6 +986,7 @@ class DockerRuntime:
             )
         except (EngineError, RegistryError, VerificationError) as error:
             self._refuse_from_error(ctx, "start", error)
+        self._staged.discard(record.key)
         self._emit_lifecycle(ctx, "start", "started")
         return True
 
@@ -967,6 +1030,7 @@ class DockerRuntime:
                 raise VerificationError("resource_still_present")
         except (EngineError, VerificationError) as error:
             self._refuse_from_error(ctx, "discard_unstarted", error)
+        self._staged.discard(record.key)
         self._emit_lifecycle(ctx, "discard_unstarted", "discarded")
 
     async def lookup(self, attempt_id: str, ctx: ProtocolContext) -> Handle | None:
@@ -1021,6 +1085,7 @@ class DockerRuntime:
         ctx: ProtocolContext,
         *,
         retry_inspection: bool = False,
+        dispatch: bool = False,
     ) -> RuntimeStatus:
         now = ctx.clock.now()
         try:
@@ -1067,6 +1132,9 @@ class DockerRuntime:
                 expected_labels=labels,
                 expected_labels_digest=record.labels_digest,
             )
+            if dispatch:
+                verify_hardened_config(inspected, expected_volume_id=record.volume_id)
+                self._verify_attached(record, inspected, labels)
             restart_count = inspected.get("RestartCount")
             if isinstance(restart_count, bool) or restart_count != 0:
                 raise VerificationError("container_restarted")
@@ -1225,6 +1293,7 @@ class DockerRuntime:
             cleanup_verified_container(self.engine, self.registry, terminated.key)
         except (EngineError, RegistryError, VerificationError) as error:
             self._refuse_from_error(ctx, "retire", error)
+        self._forget_workspace(terminated)
         self._emit_lifecycle(ctx, "retire", "cleaned")
         return TerminationReceipt(
             kind="termination",
@@ -1244,7 +1313,113 @@ class DockerRuntime:
             cleanup_verified_container(self.engine, self.registry, record.key)
         except (EngineError, RegistryError, VerificationError) as error:
             self._refuse_from_error(ctx, "release", error)
+        self._forget_workspace(record)
         self._emit_lifecycle(ctx, "release", "cleaned")
+
+    def _forget_workspace(self, record: BindingRecord) -> None:
+        self._sessions.pop(record.key, None)
+        self._staged.discard(record.key)
+        if record.container_id is not None:
+            self._seals.pop(record.container_id, None)
+
+    def _workspace(
+        self,
+        record: BindingRecord,
+        handle: Handle,
+        ctx: ProtocolContext,
+        operation: str,
+    ) -> Workspace:
+        if self.attach_stdio or not isinstance(self.engine, ArchiveEngine):
+            raise VerificationError("unsupported")
+        key = record.key
+        preparing = operation in ("transfer_in", "start")
+        container_id = record.container_id
+        if (
+            container_id is None
+            or record.role != "candidate"
+            or record.volume_id != key.volume_name()
+            or record.image_digest != self._image_digest
+            or key.worker_id != self.config.worker_id
+            or key.incarnation_id != self.config.incarnation_id
+            or key.lease_epoch != self.config.lease_epoch
+            or handle != _handle_for_record(record)
+            or ctx.attempt_id not in (None, key.attempt_id)
+            or ctx.request_digest not in (None, key.request_digest)
+        ):
+            raise VerificationError("binding_mismatch")
+        expected = BindingState.CREATED if preparing else BindingState.TERMINATED
+        if record.state != expected:
+            raise VerificationError("transfer_refused")
+        labels = self._verify_expected_labels(record, ctx, operation)
+
+        def verify() -> None:
+            self._verify_workspace(record, container_id, labels)
+            if self._binding_for_handle(handle, ctx, operation) != record:
+                raise VerificationError("binding_mismatch")
+            if preparing and ctx.deadline is not None:
+                sample = ctx.clock.sample()
+                if (
+                    thresholds(ctx.deadline, sample).interrupt_at_ns
+                    <= sample.monotonic_ns
+                ):
+                    raise VerificationError("deadline_expired")
+
+        return Workspace(
+            self.engine, container_id, self.config.user, key.request_digest, verify
+        )
+
+    def _verify_workspace(
+        self, record: BindingRecord, container_id: str, labels: Mapping[str, str]
+    ) -> None:
+        volume = record.volume_id
+        _verify_volume(self.engine.inspect_volume(volume), volume, labels)
+        inspected = self.engine.inspect_container(container_id)
+        if inspected is None:
+            raise VerificationError("container_missing")
+        verify_hardened_config(inspected, expected_volume_id=volume)
+        config = cast(Mapping[str, object], inspected["Config"])
+        host = cast(Mapping[str, object], inspected["HostConfig"])
+        log = host.get("LogConfig")
+        mount = cast(list[Mapping[str, object]], inspected["Mounts"])[0]
+        state = _extract_state(inspected)
+        if (
+            config.get("User") != self.config.user
+            or not isinstance(log, dict)
+            or cast(Mapping[str, object], log).get("Type") != "none"
+            or mount.get("RW") is not True
+            or any(
+                state.get(flag, False) is not False
+                for flag in ("Running", "Restarting", "Paused", "Dead")
+            )
+            or state.get("Error", "") != ""
+        ):
+            raise VerificationError("transfer_refused")
+        if record.state == BindingState.CREATED:
+            verify_container_identity(
+                inspected,
+                expected_id=container_id,
+                expected_name=record.container_name,
+                expected_image_digest=record.image_digest,
+                expected_labels=labels,
+                expected_labels_digest=record.labels_digest,
+            )
+            _verify_unstarted(inspected)
+            if record.started_at is not None or not cgroup_v2_absent(
+                container_id, self._cgroup_root
+            ):
+                raise VerificationError("invalid_state")
+        elif (
+            record.termination is None
+            or verify_termination(
+                inspected,
+                record,
+                labels,
+                cgroup_root=self._cgroup_root,
+                verified_at=record.termination.verified_at,
+            )
+            != record.termination
+        ):
+            raise VerificationError("termination_evidence_mismatch")
 
     async def transfer_in(
         self,
@@ -1253,7 +1428,22 @@ class DockerRuntime:
         chunks: AsyncIterator[bytes],
         ctx: ProtocolContext,
     ) -> None:
-        self._refuse(ctx, "transfer_in", "unsupported", "transfer_in is unsupported")
+        record = self._binding_for_handle(handle, ctx, "transfer_in")
+        with self._preparation(record, ctx, "transfer_in"):
+            try:
+                workspace = self._workspace(record, handle, ctx, "transfer_in")
+                request = await collect_request(
+                    item,
+                    chunks,
+                    record.key.request_digest,
+                    ctx,
+                    self.config.timeout_seconds,
+                )
+                self._staged.add(record.key)
+                workspace.prepare(request)
+            except (EngineError, RegistryError, VerificationError) as error:
+                self._refuse_from_error(ctx, "transfer_in", error)
+        self._emit_lifecycle(ctx, "transfer_in", "verified")
 
     async def _unsupported_stream(
         self, ctx: ProtocolContext, operation: str
@@ -1272,7 +1462,7 @@ class DockerRuntime:
     def transfer_out(
         self, handle: Handle, name: str, ctx: ProtocolContext
     ) -> AsyncIterator[bytes]:
-        return self._unsupported_stream(ctx, "transfer_out")
+        return self._output(handle, name, 0, ctx, "transfer_out")
 
     def read_log(
         self,
@@ -1281,7 +1471,40 @@ class DockerRuntime:
         from_offset: int,
         ctx: ProtocolContext,
     ) -> AsyncIterator[bytes]:
-        return self._unsupported_stream(ctx, "read_log")
+        return self._output(handle, which, from_offset, ctx, "read_log")
+
+    async def _output(
+        self,
+        handle: Handle,
+        name: str,
+        offset: int,
+        ctx: ProtocolContext,
+        operation: Literal["transfer_out", "read_log"],
+    ) -> AsyncIterator[bytes]:
+        record = self._binding_for_handle(handle, ctx, operation)
+        try:
+            if (
+                type(name) is not str
+                or name not in (LOGS if operation == "read_log" else (RESULT,))
+                or type(offset) is not int
+                or not 0 <= offset <= MAX_CAPTURE_BYTES
+            ):
+                raise VerificationError("transfer_refused")
+            if self.attach_stdio and operation == "read_log":
+                _, stdout, stderr = self._completed_session(record, ctx, operation)
+                payload = stdout if name == "stdout" else stderr
+            else:
+                workspace = self._workspace(record, handle, ctx, operation)
+                payload = workspace.read_output(name, self._seals)
+            if offset > len(payload):
+                raise VerificationError("transfer_refused")
+            for start in range(offset, len(payload), MAX_CHUNK_BYTES):
+                if self.registry.get(record.key) != record:
+                    raise VerificationError("binding_mismatch")
+                yield payload[start : start + MAX_CHUNK_BYTES]
+        except (EngineError, RegistryError, VerificationError) as error:
+            self._refuse_from_error(ctx, operation, error)
+        self._emit_lifecycle(ctx, operation, "verified")
 
     def read_transcript(
         self, handle: Handle, ctx: ProtocolContext
@@ -1343,15 +1566,102 @@ class DockerRuntime:
     ) -> RecoveryProgress | RecoveryPage:
         self._refuse(ctx, "recovery", "unsupported", "recovery is unsupported")
 
+    def _verify_attached(
+        self,
+        record: BindingRecord,
+        inspected: Mapping[str, object],
+        labels: Mapping[str, str],
+    ) -> None:
+        verify_interactive_config(
+            inspected,
+            entrypoint=self.config.entrypoint,
+            user=self.config.user,
+            pids_limit=self.config.pids_limit,
+            memory_bytes=self.config.memory_bytes,
+        )
+        _verify_volume(
+            self.engine.inspect_volume(record.volume_id), record.volume_id, labels
+        )
+
+    def verify_dispatch(self, handle: Handle, ctx: ProtocolContext) -> None:
+        """Reinspect the sealed candidate and its isolation before sending input."""
+        record = self._binding_for_handle(handle, ctx, "session")
+        if (
+            not self.attach_stdio
+            or record.state != BindingState.RUNNING
+            or record.image_digest != self._image_digest
+            or record.role != "candidate"
+            or ctx.attempt_id != record.key.attempt_id
+            or ctx.request_digest != record.key.request_digest
+            or self._status(record, ctx, dispatch=True).state != "running"
+        ):
+            self._refuse(ctx, "session", "invalid_state", "session unavailable")
+
+    async def run_attached_session(
+        self,
+        handle: Handle,
+        ctx: ProtocolContext,
+        streams: DockerStreams,
+        *,
+        harness: Literal["codex", "pi"],
+        prompt: str,
+        schema: JsonObject,
+        deadline: float,
+        stop: asyncio.Event,
+        confirm: Callable[[], bool],
+        authorize: Callable[[], Awaitable[None]],
+    ) -> None:
+        from kora.plugins.runtime.docker.session import run_team_turn
+
+        record = self._binding_for_handle(handle, ctx, "session")
+        if (
+            not self.attach_stdio
+            or record.state != BindingState.RUNNING
+            or ctx.request_digest != record.key.request_digest
+            or record.key in self._sessions
+        ):
+            self._refuse(ctx, "session", "invalid_state", "session unavailable")
+        result = await run_team_turn(
+            harness,
+            streams.stdout,
+            streams.stdin,
+            prompt=prompt,
+            schema=schema,
+            deadline=deadline,
+            stop=stop,
+            clock=ctx.clock,
+            confirm=confirm,
+            authorize=authorize,
+        )
+        if self._binding_for_handle(handle, ctx, "session") != record:
+            self._refuse(ctx, "session", "binding_mismatch", "session unavailable")
+        self._sessions[record.key] = (
+            SessionResultObservation(
+                kind="result", result=result, cause=None, journal_complete=False
+            ),
+            bytes(streams.stdout_log),
+            bytes(streams.stderr),
+        )
+
+    def _completed_session(
+        self, record: BindingRecord, ctx: ProtocolContext, operation: str
+    ) -> tuple[SessionResultObservation, bytes, bytes]:
+        session = self._sessions.get(record.key)
+        if (
+            not self.attach_stdio
+            or record.state != BindingState.TERMINATED
+            or record.termination is None
+            or ctx.request_digest != record.key.request_digest
+            or session is None
+        ):
+            self._refuse(ctx, operation, "invalid_state", "session unavailable")
+        return session
+
     async def session_observation(
         self, handle: Handle, ctx: ProtocolContext
     ) -> SessionObservation:
-        self._refuse(
-            ctx,
-            "session_observation",
-            "unsupported",
-            "session_observation is unsupported",
-        )
+        record = self._binding_for_handle(handle, ctx, "session_observation")
+        return self._completed_session(record, ctx, "session_observation")[0]
 
     async def record_dispatcher_quiescence(
         self,

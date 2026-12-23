@@ -36,6 +36,13 @@ class ReadinessRejected(ValueError):
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class ExportSource:
+    node: str
+    kind: str
+    port: str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class ReadinessInput:
     name: str
     producer: str
@@ -45,6 +52,7 @@ class ReadinessInput:
     optional: bool
     invariant: bool = False
     producer_kind: str | None = None
+    export: ExportSource | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -151,6 +159,22 @@ def graph_readiness(
                 and (source.from_ not in nodes or source.output is MISSING)
             ):
                 raise ReadinessRejected()
+            export = None
+            producer = nodes.get(source.from_)
+            if isinstance(producer, SubgraphNode) and personal_dag:
+                if (
+                    not isinstance(graph, Graph)
+                    or graph.subgraphs is MISSING
+                    or source.output is MISSING
+                ):
+                    raise ReadinessRejected()
+                definition = graph.subgraphs[producer.config.body]
+                if definition.outputs is MISSING:
+                    raise ReadinessRejected()
+                ref = definition.outputs[source.output]
+                export = ExportSource(
+                    ref.from_, definition.nodes[ref.from_].kind, ref.output
+                )
             inputs.append(
                 ReadinessInput(
                     input_name,
@@ -165,6 +189,7 @@ def graph_readiness(
                     nodes[source.from_].kind
                     if body and source.from_ in nodes
                     else None,
+                    export,
                 )
             )
             if source.from_ != "$params":
@@ -293,11 +318,13 @@ def ordinary_readiness(
         for node in graph.nodes.values()
     ):
         raise ReadinessRejected()
+    personal = supported_dag(graph)
     for wrapper in wrappers.values():
         definition = graph.subgraphs.get(wrapper.config.body)
         if definition is None:
             raise ReadinessRejected()
-        validate_ordinary_body(wrapper, definition)
+        if not personal:
+            validate_ordinary_body(wrapper, definition)
     if body is None:
         return graph_readiness(checked.scope, checked.pin, graph)
     if not body.valid() or body.wrapper not in wrappers:

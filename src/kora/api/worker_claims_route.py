@@ -8,6 +8,7 @@ from kora.api.errors import (
 from kora.api.exchange import current_exchange
 from kora.api.responses import error_response
 from kora.engine.claim_context import ClaimAccessRejected, ClaimQuery
+from kora.engine.claim_snapshot import RetryHistoryUnavailable
 from kora.engine.worker_claim_poll import ClaimOverloaded, WorkerClaimPoll
 from kora.models.errors import ApiErrorCode
 from kora.models.worker_claims import WorkerClaimRequest
@@ -45,6 +46,14 @@ class WorkerClaimsRoute:
 
                 admit = admit_embedded
             delivery = await self.poll.poll(query, principal, admit=admit)
+        except RetryHistoryUnavailable:
+            return error_response(
+                dependency_unavailable(
+                    DependencyRetryContext.EXPLICIT_OPERATION_SAFE_RETRY,
+                    request_id=exchange.request_id,
+                ),
+                method="POST",
+            )
         except ClaimOverloaded:
             return error_response(
                 dependency_unavailable(

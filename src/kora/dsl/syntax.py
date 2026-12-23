@@ -17,6 +17,7 @@ from kora.dsl.pydantic_schema import (
     parse_model_classes,
 )
 from kora.dsl.source import SOURCE_LABEL, SourceRefusal
+from kora.ir.checked_review import ANSWER_SCHEMA, QUOTE, RULE, SOURCE, valid_params
 from kora.ir.contracts import SCHEMA_DIALECT, permits_parameter_object
 from kora.ir.feedback import (
     FEEDBACK_COMMAND,
@@ -29,7 +30,10 @@ from kora.ir.feedback import (
 from kora.ir.inbox import InboxStep
 from kora.ir.json import JsonObject, JsonShapeError, JsonValue, parse_json_object
 from kora.ir.personal_dag import (
+    DEFAULT_RETRY,
+    MAX_ATTEMPTS,
     MAX_NODES,
+    RETRYABLE,
     RULES,
     builtin_config,
     check_operation_types,
@@ -37,6 +41,7 @@ from kora.ir.personal_dag import (
     target_groups,
 )
 from kora.ir.scalars import Duration, Expression, HarnessName, NodeId
+from kora.ir.structured_output import same_descriptor
 from kora.ir.text import PLACEHOLDERS, utf8_length
 from kora.ir.topology import BranchNode
 from kora.ir.transforms import InvalidTransform, path_text
@@ -123,6 +128,7 @@ class ParameterGraph:
     last_line: int
     join: ReportTarget | None
     review: InboxStep | None
+    checked: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -344,7 +350,14 @@ def check_graph_statements(function: ast.FunctionDef, *, branching: bool) -> Non
             ):
                 continue
             operation = call.func.attr
-            if operation not in ("agent", "command", "transform", "human_input"):
+            if operation not in (
+                "agent",
+                "command",
+                "transform",
+                "human_input",
+                "check",
+                "subgraph",
+            ):
                 raise SourceRefusal(
                     "Unsupported node.* operation. Check the node method name.",
                     call.lineno,
@@ -719,6 +732,87 @@ def parameter_agent(
     )
 
 
+def checked_step(
+    function: ast.FunctionDef,
+    reserved: frozenset[str],
+    initial: ParameterAgent,
+    params: JsonObject,
+) -> InboxStep:
+    if function.name != "support_topic" or not valid_params(params):
+        raise SourceRefusal(
+            "Use support_topic with one required message string.",
+            function.lineno,
+            "DSL016",
+        )
+    agent = initial.agent
+    if (
+        agent.name != "classify"
+        or agent.harness != "codex"
+        or not same_descriptor(initial.output_schema, ANSWER_SCHEMA)
+    ):
+        raise SourceRefusal(
+            "Require Codex classify, topic and a quote of 1 to 160 characters.",
+            agent.line,
+            "DSL016",
+        )
+    proof, check = assignment(function.body[1], reserved | {initial.binding})
+    node_call(check, "check", check.lineno)
+    args = fields(check, {"rule", "inputs", "source", "quote"})
+    for value, expected in (
+        (check.args[0], "quote_source"),
+        (args["rule"], RULE),
+        (args["source"], SOURCE),
+        (args["quote"], QUOTE),
+    ):
+        if literal(value, value.lineno) != expected:
+            raise SourceRefusal(
+                f"Use {expected} for this quote check.", value.lineno, "DSL003"
+            )
+    inputs = args["inputs"]
+    refs = (
+        {
+            literal(key, inputs.lineno): value
+            for key, value in zip(inputs.keys, inputs.values, strict=True)
+        }
+        if isinstance(inputs, ast.Dict)
+        else {}
+    )
+    if (
+        not isinstance(inputs, ast.Dict)
+        or len(inputs.keys) != 2
+        or refs.keys() != {"data", "answer"}
+        or literal(refs["data"], inputs.lineno) != "$params"
+    ):
+        raise SourceRefusal(
+            "Bind data to $params and answer to classify's summary.",
+            inputs.lineno,
+            "DSL003",
+        )
+    _output_binding(refs["answer"], {initial.binding}, "summary")
+    last = function.body[2]
+    if not isinstance(last, ast.Expr) or not is_node_call(last.value, "human_input"):
+        raise SourceRefusal(
+            "End the checked graph with node.human_input.", last.lineno, "DSL016"
+        )
+    step = last.value
+    review = fields(step, {"result", "question", "evidence"})
+    _output_binding(review["evidence"], {proof}, "report")
+    question = literal(review["question"], step.lineno)
+    if (
+        ir_literal(step.args[0], NODE_ID) != "review"
+        or not is_name(review["result"], initial.binding)
+        or not question.strip()
+        or len(question) > 512
+        or not question.isprintable()
+    ):
+        raise SourceRefusal(
+            "Use review with the original agent and a short printable question.",
+            step.lineno,
+            "DSL003",
+        )
+    return InboxStep("classify", "review", question)
+
+
 def parameter_graph(
     function: ast.FunctionDef,
     decorator: ast.Call,
@@ -759,7 +853,10 @@ def parameter_graph(
     branch = None
     review = None
     last = function.body[-1]
-    if (
+    checked = _checked_graph(function.body)
+    if checked:
+        review = checked_step(function, reserved_names, initial, params)
+    elif (
         len(function.body) == 2
         and isinstance(last, ast.Expr)
         and is_node_call(last.value, "human_input")
@@ -828,6 +925,7 @@ def parameter_graph(
         last.lineno,
         join,
         review,
+        checked,
     )
 
 
@@ -1471,7 +1569,9 @@ def graph_function(
     }
     parameterized = "approval" not in imports
     helpers: set[str] = (
-        imports & {"select", "optional", "branch"} if parameterized else set()
+        imports & {"select", "optional", "branch", "subgraph"}
+        if parameterized
+        else set()
     )
     required = {
         "kora": {"graph", "node"} | helpers
@@ -1548,7 +1648,7 @@ def graph_function(
         )
     if parameterized and not any(
         isinstance(part, ast.Name) and part.id == "StructuredOutput"
-        for part in ast.walk(trailing)
+        for part in ast.walk(module)
     ):
         required.pop("kora.artifacts", None)
     if required:
@@ -1556,6 +1656,12 @@ def graph_function(
     if not isinstance(trailing, ast.FunctionDef):
         raise SourceRefusal("Declare one synchronous graph function.", trailing.lineno)
     model_statements = body_statements[:-1]
+    if "subgraph" in helpers:
+        model_statements = [
+            statement
+            for statement in model_statements
+            if not isinstance(statement, ast.FunctionDef)
+        ]
     if model_statements and not pydantic_names and not typing_names:
         if isinstance(model_statements[0], ast.ClassDef):
             raise SourceRefusal(
@@ -1590,10 +1696,26 @@ def graph_function(
     )
 
 
+def _checked_graph(body: list[ast.stmt]) -> bool:
+    return (
+        len(body) == 3
+        and isinstance(body[1], ast.Assign)
+        and is_node_call(body[1].value, "check")
+    )
+
+
 def _legacy_graph(body: list[ast.stmt], branching: bool) -> bool:
+    if _checked_graph(body):
+        return True
     last = body[-1]
     if isinstance(last, ast.Expr) and is_node_call(last.value, "human_input"):
         return len(body) == 2
+    if any(
+        isinstance(part, ast.keyword) and part.arg == "retry"
+        for stmt in body
+        for part in ast.walk(stmt)
+    ):
+        return False
     if branching and any(branch_calls(statement) for statement in body):
         return True
     if len(body) not in (2, 3):
@@ -1715,11 +1837,14 @@ def graph_syntax(
             raise SourceRefusal(
                 "Declare at most 32 nodes.", function.body[MAX_NODES].lineno
             )
-        if _legacy_graph(function.body, branching):
+        if "subgraph" not in extra_reserved and _legacy_graph(function.body, branching):
             return parameter_graph(
                 function, decorator, reserved_names, models, branching=branching
             )
-        return _dag(function, decorator, reserved_names, models, extra_reserved)
+        bodies = [
+            item for item in module.body[:-1] if isinstance(item, ast.FunctionDef)
+        ]
+        return _dag(function, decorator, reserved_names, models, extra_reserved, bodies)
     if candidate_mode:
         return candidate_graph(function, decorator, reserved_names, models)
     config = fields(decorator, {"namespace", "repo", "rev", "runtime", "vcs"}, "DSL016")
@@ -1784,6 +1909,7 @@ class DagSyntax:
     params: JsonObject
     nodes: dict[str, JsonObject]
     line: int
+    subgraphs: JsonObject
 
 
 def _port(output: ast.expr | None, default: str, reserved: str) -> str:
@@ -1862,7 +1988,11 @@ def _reference(
 
 
 def _branch_config(
-    config: dict[str, ast.expr], names: dict[str, tuple[str, str | None]], line: int
+    config: dict[str, ast.expr],
+    names: dict[str, tuple[str, str | None]],
+    line: int,
+    *,
+    body: bool,
 ) -> JsonObject:
     def targets(value: ast.expr) -> list[JsonValue]:
         items = value.elts if isinstance(value, ast.List | ast.Tuple) else [value]
@@ -1870,6 +2000,13 @@ def _branch_config(
             raise SourceRefusal("Choose at least one target.", value.lineno, "DSL003")
         result: list[JsonValue] = []
         for item in items:
+            if (
+                body
+                and isinstance(item, ast.Constant)
+                and item.value == "$fail_attempt"
+            ):
+                result.append("$fail_attempt")
+                continue
             if not isinstance(item, ast.Name) or item.id not in names:
                 raise SourceRefusal(
                     "Use a declared node variable as a branch target.",
@@ -1906,7 +2043,60 @@ def _branch_config(
         default = config["default"]
     else:
         raise SourceRefusal("Use when, then and otherwise or cases and default.", line)
-    return {"cases": cases, "else": targets(default)}
+    routing: JsonObject = {"cases": cases, "else": targets(default)}
+    if body:
+        for route in cases:
+            if isinstance(route, dict) and route["to"] == ["$fail_attempt"]:
+                route["reason"] = "'attempt_failed'"
+        if routing["else"] == ["$fail_attempt"]:
+            routing["else_reason"] = "'attempt_failed'"
+    return routing
+
+
+def _attempts(value: ast.expr) -> int:
+    if (
+        not isinstance(value, ast.Constant)
+        or type(value.value) is not int
+        or not 1 <= value.value <= MAX_ATTEMPTS
+    ):
+        raise SourceRefusal(
+            "Use an integer max_attempts from 1 to 3.", value.lineno, "DSL003"
+        )
+    return value.value
+
+
+def _retry(value: ast.expr) -> JsonObject:
+    if not isinstance(value, ast.Dict):
+        raise SourceRefusal("Declare a literal retry policy.", value.lineno, "DSL003")
+    result: JsonObject = {}
+    for key, entry in zip(value.keys, value.values, strict=True):
+        name = literal(key, value.lineno)
+        if name in result or name not in ("max_attempts", "retry_on"):
+            raise SourceRefusal(
+                "Use only max_attempts and retry_on once each.",
+                key.lineno if key else value.lineno,
+                "DSL003",
+            )
+        if name == "max_attempts":
+            result[name] = _attempts(entry)
+            continue
+        if not isinstance(entry, ast.List):
+            raise SourceRefusal(
+                "Use a list of retryable error classes.", entry.lineno, "DSL003"
+            )
+        classes: list[JsonValue] = []
+        for item in entry.elts:
+            error = literal(item, item.lineno)
+            if error not in RETRYABLE or error in classes:
+                raise SourceRefusal(
+                    "Use distinct retryable error classes.", item.lineno, "DSL003"
+                )
+            classes.append(error)
+        result[name] = classes
+    if "max_attempts" not in result:
+        raise SourceRefusal("Declare max_attempts from 1 to 3.", value.lineno, "DSL003")
+    result.setdefault("retry_on", [item.value for item in DEFAULT_RETRY])
+    return result
 
 
 def _dag(
@@ -1915,6 +2105,7 @@ def _dag(
     reserved: frozenset[str],
     models: Mapping[str, ModelSpec],
     imports: frozenset[str],
+    bodies: list[ast.FunctionDef],
 ) -> DagSyntax:
     graph = fields(decorator, {"namespace", "runtime"}, "DSL016", optional=("params",))
     fixed_value(graph["runtime"], "local")
@@ -1927,17 +2118,80 @@ def _dag(
         raise SourceRefusal(
             "The parameter schema must allow an object.", graph["params"].lineno
         )
+    definitions: dict[str, ast.FunctionDef] = {}
+    for body in bodies:
+        args = body.args
+        if (
+            len(body.decorator_list) != 1
+            or not is_name(body.decorator_list[0], "subgraph")
+            or body.name in reserved | definitions.keys()
+            or body.name == function.name
+            or getattr(body, "type_params", ())
+            or args.args
+            or args.posonlyargs
+            or args.kwonlyargs
+            or args.vararg
+            or args.kwarg
+            or body.returns is not None
+            or len(body.body) < 2
+            or not isinstance(body.body[-1], ast.Return)
+        ):
+            raise SourceRefusal(
+                "Declare a distinct parameterless @subgraph with a final return.",
+                body.lineno,
+                "DSL003",
+            )
+        if len(body.body) > MAX_NODES + 1:
+            raise SourceRefusal("Declare at most 32 nodes.", body.lineno)
+        definitions[ir_value(body.name, NODE_ID, body.lineno)] = body
+    subgraphs: JsonObject = {}
+    nodes, _, _ = _dag_nodes(
+        function.body,
+        reserved | frozenset(definitions),
+        models,
+        imports,
+        params,
+        definitions,
+        subgraphs,
+    )
+    for name, body in definitions.items():
+        if name not in subgraphs:
+            raise SourceRefusal(
+                "Call each declared subgraph once.", body.lineno, "DSL003"
+            )
+    return DagSyntax(
+        ir_value(function.name, NODE_ID, function.lineno),
+        ir_literal(graph["namespace"], NODE_ID),
+        params,
+        nodes,
+        function.lineno,
+        subgraphs,
+    )
+
+
+def _dag_nodes(
+    statements: list[ast.stmt],
+    reserved: frozenset[str],
+    models: Mapping[str, ModelSpec],
+    imports: frozenset[str],
+    params: JsonObject,
+    definitions: dict[str, ast.FunctionDef] | None,
+    subgraphs: JsonObject,
+) -> tuple[
+    dict[str, JsonObject], dict[str, tuple[str, str | None]], dict[str, JsonObject]
+]:
     names: dict[str, tuple[str, str | None]] = {}
     nodes: dict[str, JsonObject] = {}
     schemas = {"$params": params}
     predecessors: dict[str, dict[str, int]] = {}
     pending: dict[str, dict[str, ast.expr]] = {}
-    for statement in function.body:
+    for statement in statements:
         if isinstance(statement, ast.Expr) and is_node_call(
             statement.value, "human_input"
         ):
             raise SourceRefusal(
-                "Use node.human_input only in the two-step Inbox graph.",
+                "Use node.human_input only in a two-step Inbox graph "
+                "or a checked review.",
                 statement.lineno,
             )
         if (
@@ -1965,6 +2219,60 @@ def _dag(
                 optional=("when", "then", "otherwise", "cases", "default"),
             )
             declaration["kind"] = "branch"
+        elif is_node_call(call, "subgraph"):
+            config = fields(call, {"body", "max_attempts"})
+            ref = config["body"]
+            if (
+                definitions is None
+                or not isinstance(ref, ast.Name)
+                or ref.id not in definitions
+                or ref.id in subgraphs
+            ):
+                raise SourceRefusal(
+                    "Use one declared, non-nested subgraph body per wrapper.",
+                    ref.lineno,
+                    "DSL003",
+                )
+            body = definitions[ref.id]
+            steps, locals_, body_schemas = _dag_nodes(
+                body.body[:-1], reserved, models, imports, params, None, subgraphs
+            )
+            last = body.body[-1]
+            if (
+                not isinstance(last, ast.Return)
+                or not isinstance(last.value, ast.Dict)
+                or len(last.value.keys) != 1
+                or (key := last.value.keys[0]) is None
+            ):
+                raise SourceRefusal(
+                    "Return one named body output.", last.lineno, "DSL003"
+                )
+            port = ir_literal(key, NODE_ID)
+            export = _reference(last.value.values[0], locals_, imports)
+            producer = str(export["from"])
+            if producer not in steps or "optional" in export or "path" in export:
+                raise SourceRefusal(
+                    "Return a complete node output.", last.lineno, "DSL003"
+                )
+            schemas[name] = body_schemas[producer]
+            subgraphs[ref.id] = {
+                "source": {"file": SOURCE_LABEL, "line": body.lineno},
+                "nodes": dict(steps),
+                "outputs": {port: export},
+                "retry": {
+                    "max_attempts": _attempts(config["max_attempts"]),
+                    "retry_on": ["attempt_failed"],
+                },
+            }
+            declaration.update(
+                {
+                    "kind": "subgraph",
+                    "config": {"body": ref.id},
+                    "outputs": {
+                        port: {"type": "StructuredOutput", "schema": schemas[name]}
+                    },
+                }
+            )
         elif is_node_call(call, "command") and any(
             key.arg == "cmd" for key in call.keywords
         ):
@@ -1993,7 +2301,26 @@ def _dag(
             required = {"inputs", "output_schema"} | (
                 {"harness", "prompt"} if agent_step else {"op", "spec"}
             )
-            config = fields(call, required, optional=("output", "trigger_rule"))
+            config = fields(
+                call,
+                required,
+                optional=("output", "trigger_rule", "retry", "attempt_invariant"),
+            )
+            if "retry" in config:
+                declaration["retry"] = _retry(config["retry"])
+            if "attempt_invariant" in config:
+                invariant = config["attempt_invariant"]
+                if (
+                    definitions is not None
+                    or not isinstance(invariant, ast.Constant)
+                    or invariant.value is not True
+                ):
+                    raise SourceRefusal(
+                        "Use attempt_invariant=True only inside a subgraph.",
+                        invariant.lineno,
+                        "DSL003",
+                    )
+                declaration["attempt_invariant"] = True
             declaration["kind"] = "agent" if agent_step else "command"
             if "trigger_rule" in config:
                 rule = config["trigger_rule"]
@@ -2030,7 +2357,8 @@ def _dag(
             names[binding] = name, port
         nodes[name] = declaration
         predecessors[name] = {}
-        pending[name] = config
+        if declaration["kind"] != "subgraph":
+            pending[name] = config
     for name, config in pending.items():
         declaration = nodes[name]
         inputs = config["inputs"]
@@ -2072,7 +2400,9 @@ def _dag(
                     str(error), config["spec"].lineno, "IR028"
                 ) from None
         if declaration["kind"] == "branch":
-            routing = _branch_config(config, names, inputs.lineno)
+            routing = _branch_config(
+                config, names, inputs.lineno, body=definitions is None
+            )
             declaration["config"] = routing
             try:
                 groups = target_groups(BranchNode.model_validate(declaration))
@@ -2082,6 +2412,8 @@ def _dag(
                 ) from None
             for group in groups:
                 for target in group:
+                    if target == "$fail_attempt":
+                        continue
                     if "depends_on" in nodes[target]:
                         raise SourceRefusal(
                             "Use distinct branch targets.", inputs.lineno, "DSL003"
@@ -2104,10 +2436,4 @@ def _dag(
 
     for name in nodes:
         check_cycle(name)
-    return DagSyntax(
-        ir_value(function.name, NODE_ID, function.lineno),
-        ir_literal(graph["namespace"], NODE_ID),
-        params,
-        nodes,
-        function.lineno,
-    )
+    return nodes, names, schemas

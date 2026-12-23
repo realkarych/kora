@@ -141,6 +141,13 @@ class AdmissionProcessor:
             context.connection,
             run.run_id,
             personal_codex=self.installation.personal,
+            checked_reviews=self.installation.recorded_codex,
+            team_agent=self.installation.team_agent,
+            harness=self.installation.harness,
+            runtime_name=self.installation.runtime_name,
+            expected_nodes={item.path: item.kind for item in source.readiness.nodes}
+            if self.installation.recorded_codex
+            else None,
         ):
             return False
         saved = await read_expiry_run(context)
@@ -175,7 +182,7 @@ class AdmissionProcessor:
         timer = asyncio.timeout_at(deadline)
         try:
             if (body is not None and not subgraphs) or (
-                subgraphs and (self.installed or self.installation.team_agent)
+                subgraphs and (self.initial_root_only or self.installation.team_agent)
             ):
                 return AttemptAdmissionState.REFUSED
             limits = self.limits

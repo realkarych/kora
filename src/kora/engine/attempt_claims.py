@@ -243,7 +243,9 @@ def _delivery(
         handle=prepared.handle,
         acknowledged_segment_offset=saved.acknowledged_segment_offset,
         permitted_actions=("seal_request",)
-        if mode == "execute" and history.count == 1
+        if mode == "execute"
+        and history.count == 1
+        and (saved.runtime != "docker" or prepared.request is None)
         else ("observe", "retire"),
     )
     snapshot = prepared.snapshot
@@ -553,7 +555,7 @@ async def _claim(
         and saved.lease_epoch > 0
     )
     if (target.body is not None and team is not None) or not await claim_inputs_current(
-        connection, prepared.snapshot, cleanup=cleanup
+        connection, prepared.snapshot, cleanup=cleanup, number=saved.number
     ):
         return ClaimDecision(ClaimOutcome.INELIGIBLE)
     if not await recheck_claim_sources(
@@ -733,6 +735,7 @@ async def _claim(
         if eligible
         and saved.status != "finishing"
         and (not prepared.snapshot.has_subgraph or first)
+        and (first or team is None or team.runtime != "docker")
         else "recover"
     )
     return await _grant(

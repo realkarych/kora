@@ -1,0 +1,24 @@
+.quote-evidence {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  margin-block: 12px;
+}
+
+.quote-evidence bdi { white-space: pre-wrap; }
+.quote-evidence a + a { margin-inline-start: 16px; }
+
+.quote-source {
+  margin-block: 10px;
+  padding: 10px 14px;
+  border-inline-start: 3px solid var(--accent);
+  background: var(--surface);
+  max-height: 16rem;
+  overflow: auto;
+}
+
+.quote-source mark {
+  background: var(--attention-bg);
+  color: var(--attention);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

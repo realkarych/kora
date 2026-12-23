@@ -182,7 +182,7 @@ export type ErrorClass = 'harness_error' | 'command_failed' | 'timeout' | 'event
 /**
  * ExecutionFailureReason
  */
-export type ExecutionFailureReason = 'cel_bound_exceeded' | 'worker_shutdown' | 'nonzero_exit' | 'invalid_topic' | 'unknown_message_id' | 'duplicate_message_id' | 'missing_message_id' | 'unknown_candidate_id' | 'duplicate_candidate_id';
+export type ExecutionFailureReason = 'cel_bound_exceeded' | 'worker_shutdown' | 'nonzero_exit' | 'invalid_topic' | 'unknown_message_id' | 'duplicate_message_id' | 'missing_message_id' | 'unknown_candidate_id' | 'duplicate_candidate_id' | 'manual_source_verification';
 
 /**
  * GraphTopology

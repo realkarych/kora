@@ -71,7 +71,7 @@ def test_build_hardened_candidate_payload() -> None:
     }
     host = cast(dict[str, object], payload["HostConfig"])
     assert host["NetworkMode"] == "none"
-    assert host["PidMode"] == "private"
+    assert host["PidMode"] == ""
     assert host["IpcMode"] == "private"
     assert host["Privileged"] is False
     assert host["ReadonlyRootfs"] is True

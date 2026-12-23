@@ -17,7 +17,7 @@ from kora.db.run_failure_summary import (
     encoding_code,
     read_run_failure_summary,
 )
-from kora.db.tables import node_instance, run
+from kora.db.tables import event, node_instance, run
 from kora.db.transactions import raise_private_metadata_error, writer_transaction
 from kora.db.types import (
     POSTGRESQL,
@@ -36,7 +36,7 @@ from kora.engine.lease_recovery import close_undispatched_attempt
 from kora.engine.locks import COMPONENT, Scope, ScopeKind
 from kora.engine.team_execution import TeamExecution
 from kora.engine.writer_mode import writable_postgres_transaction
-from kora.ir.node import EventReason
+from kora.ir.node import ErrorClass, EventReason
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import clear_exception_details
 
@@ -170,7 +170,7 @@ class QueuedTeamAttempt:
     node_id: str
     node_path: str
     attempt_id: str
-    review: tuple[str, str] | None = None
+    successors: tuple[tuple[str, str], ...] = ()
 
     def require_profile(self) -> None:
         if self.team.confirmed() is not True:
@@ -193,10 +193,7 @@ async def _settle_queued(
         context, queued.attempt_id, refused_at=now, revoked_runtime=queued.team.runtime
     ):
         return RunSettlementState.UNCHANGED
-    for entry in ((queued.node_id, queued.node_path), queued.review):
-        if entry is None:
-            continue
-        node_id, path = entry
+    for node_id, path in ((queued.node_id, queued.node_path), *queued.successors):
         await context.connection.execute(
             update(node_instance)
             .where(
@@ -299,6 +296,28 @@ async def _settle_run(
     payload = _run_payload(context, saved)
     if decision.status == "failed":
         payload["failed_nodes"] = failure_payload(summary)
+        if reason is None and any(
+            item.state == "failed" and item.error_class is None
+            for item in summary.sample
+        ):
+            exhausted = await context.connection.scalar(
+                select(event.c.id)
+                .join(node_instance, node_instance.c.id == event.c.node_instance_id)
+                .where(
+                    event.c.namespace_id == context.scope.namespace_id,
+                    event.c.run_id == context.run_id,
+                    event.c.kind == "node.failed",
+                    event.c.payload["reason"].as_string()
+                    == ErrorClass.ATTEMPT_FAILED.value,
+                    node_instance.c.run_id == context.run_id,
+                    node_instance.c.kind == "subgraph",
+                    node_instance.c.top_level.is_(True),
+                    node_instance.c.status == "failed",
+                )
+                .limit(1)
+            )
+            if exhausted is not None:
+                reason = ErrorClass.ATTEMPT_FAILED
         if reason is not None:
             payload["reason"] = reason.value
     await context.event(f"run.{decision.status}", payload, now)

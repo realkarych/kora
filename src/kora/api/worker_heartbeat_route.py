@@ -27,6 +27,7 @@ from kora.engine.heartbeat_evidence import HeartbeatEvidenceRejected
 from kora.engine.heartbeat_preparation import heartbeat_parent, lock_heartbeat_worker
 from kora.engine.locks import TransitionLocks
 from kora.engine.run_promotion_read import PromotionReadLimits
+from kora.engine.team_execution import TeamExecution
 from kora.engine.usage_acceptance import UsageRefusal, UsageRejected
 from kora.engine.worker_history import HistoryAccessRejected
 from kora.models.errors import ApiError, ApiErrorCode, ApiErrorEnvelope, ConflictDetails
@@ -48,6 +49,7 @@ class WorkerHeartbeatRoute:
         read_timeout: float,
         lock_timeout_ms: int,
         personal_codex: bool = False,
+        docker_team: TeamExecution | None = None,
     ) -> None:
         if not math.isfinite(read_timeout) or read_timeout <= 0:
             raise ValueError("the heartbeat read timeout must be positive and finite")
@@ -55,6 +57,7 @@ class WorkerHeartbeatRoute:
             raise ValueError("the heartbeat lock timeout must be positive")
         self.database = database
         self.personal_codex = personal_codex
+        self.docker_team = docker_team
         self.limits = limits
         self.expiry_limits = expiry_limits
         self.clock = clock
@@ -112,6 +115,7 @@ class WorkerHeartbeatRoute:
                 self.limits,
                 self.worker_bytes,
                 personal_codex=self.personal_codex,
+                docker_team=self.docker_team,
             )
             if (
                 cancelled

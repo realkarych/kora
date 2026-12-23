@@ -8,6 +8,7 @@ from kora.engine.usage_acceptance import UsageMapping, UsageRefusal, UsageReject
 from kora.ir.agent_chain import literal_agent_config
 from kora.ir.config import AgentConfig, CommandConfig
 from kora.ir.cost import Basis, BillingClass
+from kora.ir.personal_dag import personal_node, supported_dag
 from kora.ir.topology import AgentNode
 
 
@@ -26,6 +27,8 @@ def prepare_usage_context(
 ) -> UsageContext:
     document = read_document(checked.canonical_ir, TextBudget(max_ir_bytes))
     selected = document.graph.nodes.get(node_path)
+    if selected is None and "@" in node_path and supported_dag(document.graph):
+        selected = personal_node(document.graph, node_path)
     allowed: frozenset[tuple[Basis, BillingClass]] = frozenset()
     corrections: frozenset[tuple[Basis, Basis]] = frozenset()
     if selected is None:

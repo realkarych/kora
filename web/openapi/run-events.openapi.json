@@ -387,7 +387,8 @@
           "duplicate_message_id",
           "missing_message_id",
           "unknown_candidate_id",
-          "duplicate_candidate_id"
+          "duplicate_candidate_id",
+          "manual_source_verification"
         ],
         "title": "ExecutionFailureReason",
         "type": "string"

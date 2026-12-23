@@ -2,19 +2,23 @@ import asyncio
 from datetime import timedelta
 from typing import cast as typed_cast
 
+from pydantic import ValidationError
 from sqlalchemy import func, insert, literal, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.sql.elements import ColumnElement
 
 from kora.db.grant_history import GrantHistoryRejected, HistoryReadLimits
 from kora.db.tables import attempt, attempt_dispatcher, event, run, worker
+from kora.db.transactions import writer_transaction
 from kora.db.types import POSTGRESQL, JsonObject
 from kora.db.worker_heartbeats import (
     HEARTBEAT_VALUE_BYTES,
     heartbeat_dispatchers,
     reserve_heartbeat_row,
 )
+from kora.engine.agent_completion import AgentCompletionRefused, sealed_request_digest
 from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, set_json_field
+from kora.engine.graph_accounts import GraphAccounts
 from kora.engine.heartbeat_context import (
     HeartbeatContext,
     admit_heartbeat,
@@ -31,6 +35,7 @@ from kora.engine.heartbeat_evidence import (
     accept_heartbeat_evidence,
 )
 from kora.engine.locks import COMPONENT
+from kora.engine.team_execution import TeamExecution
 from kora.engine.usage_acceptance import UsageRejected, changed_coverage
 from kora.engine.worker_history import HistoryAccessRejected
 from kora.engine.writer_mode import writable_postgres_transaction
@@ -96,6 +101,92 @@ def heartbeat_observation(
     return recovery, state, changed
 
 
+async def _check_docker_heartbeat(
+    authority: ExpiryContext,
+    team: TeamExecution,
+    current: HeartbeatContext,
+    body: WorkerHeartbeat,
+    response: HeartbeatResponse,
+) -> None:
+    connection = authority.connection
+    grant, saved, parent = current.grant, current.attempt, current.run
+    if (
+        saved.runtime != "docker"
+        or team.runtime != saved.runtime
+        or grant.worker_id != team.worker_id
+        or grant.incarnation_id != team.incarnation_id
+        or grant.execution_domain_id != team.execution_domain_id
+        or parent.namespace_id != team.namespace_id
+    ):
+        raise HistoryAccessRejected("forbidden")
+    evidence = body.evidence
+    if evidence is not None and evidence.runtime is not None:
+        container = evidence.runtime.container
+        try:
+            digest = (
+                await sealed_request_digest(connection, saved.id)
+                if current.sealed
+                else None
+            )
+        except (AgentCompletionRefused, ValidationError):
+            digest = None
+        if (
+            container is None
+            or container.image_digest != team.docker_image_digest
+            or container.labels.request_digest != digest
+        ):
+            raise HeartbeatEvidenceRejected(
+                RuntimeEvidenceDetails(reason="evidence_unbound", item="runtime")
+            )
+        previous = None if saved.recovery is None else saved.recovery.worker
+        if saved.grant_history_count == 1 and previous is not None:
+            prior = previous.termination or previous.normal_completion
+            if prior is not None and prior.kind != evidence.runtime.kind:
+                raise HeartbeatEvidenceRejected(
+                    RuntimeEvidenceDetails(reason="evidence_conflict", item="runtime")
+                )
+        return
+    if (
+        response.mode != "execute"
+        or response.desired_state != "run"
+        or (evidence is not None and evidence.dispatchers)
+    ):
+        return
+
+    def confirm() -> None:
+        now = authority.clock()
+        if (
+            team.confirmed() is not True
+            or saved.lease_until is None
+            or saved.lease_until <= now
+            or (saved.deadline is not None and saved.deadline <= now)
+        ):
+            raise HistoryAccessRejected("stale")
+
+    if (
+        grant.closed_at is not None
+        or grant.evidence is not None
+        or saved.execution_state == "stopped"
+        or saved.current_dispatcher_open is not True
+        or saved.recovery_required
+        or saved.status != "claimed"
+        or current.node.status != "queued"
+        or grant.lease_epoch != 1
+        or saved.grant_history_count != 1
+        or not await GraphAccounts().permits_claim(
+            connection,
+            parent.namespace_id,
+            parent.graph_id,
+            parent.id,
+            team=True,
+            lock=True,
+        )
+        or not await team.available_for(connection, parent.namespace_id, lock=True)
+    ):
+        raise HistoryAccessRejected("stale")
+    writer_transaction(connection).before_commit(confirm)
+
+
 async def heartbeat_attempt(
     authority: ExpiryContext,
     attempt_id: str,
@@ -105,6 +196,7 @@ async def heartbeat_attempt(
     worker_bytes: int,
     *,
     personal_codex: bool = False,
+    docker_team: TeamExecution | None = None,
 ) -> HeartbeatResponse:
     connection = authority.connection
     context: HeartbeatContext | None = None
@@ -127,7 +219,7 @@ async def heartbeat_attempt(
             worker_bytes,
             run_id=authority.run_id,
         )
-        return await _apply_heartbeat(
+        response = await _apply_heartbeat(
             authority,
             context,
             body,
@@ -136,6 +228,11 @@ async def heartbeat_attempt(
             worker_bytes,
             personal_codex=personal_codex,
         )
+        if docker_team is not None:
+            await _check_docker_heartbeat(
+                authority, docker_team, context, body, response
+            )
+        return response
     except asyncio.CancelledError as error:
         clear_exception_details(error)
         raise

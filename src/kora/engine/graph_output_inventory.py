@@ -27,7 +27,9 @@ from kora.engine.graph_outputs import (
     prepared_output,
 )
 from kora.engine.graph_type_references import array_text
+from kora.engine.graph_types import read_document
 from kora.ir.json import JsonObject, JsonValue
+from kora.ir.personal_dag import supported_dag
 
 
 def capture_inventory_types(
@@ -84,6 +86,7 @@ def derive_inventory(
     raw = ObjectReader(ir_text).object()
     by_name = {cast(str, record["name"]): record for record in records}
     paths: list[str] = []
+    personal_exports = False
     for path in inventory_paths(raw):
         paths.append(array_text(path, budget))
     paths.sort()
@@ -99,8 +102,12 @@ def derive_inventory(
         prepaid = source_size + len(path_text)
         budget.reserve(prepaid)
         selected = cast(list[str], saved_array(path_text))
-        if len(selected) == 5 and selected[1] == "subgraphs":
-            raise GraphValueRejected(GraphValueFailure.VERSION)
+        if len(selected) == 5 and selected[1] == "subgraphs" and not personal_exports:
+            if not supported_dag(
+                read_document(ir_text, TextBudget(len(ir_text))).graph
+            ):
+                raise GraphValueRejected(GraphValueFailure.VERSION)
+            personal_exports = True
         name = cast(str, object_at(raw, selected)["type"])
         if binding is None:
             if index >= len(saved):

@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -7,7 +8,26 @@ from kora.plugins.runtime.docker import (
     EngineClient,
     EngineError,
 )
+from kora.plugins.runtime.docker.archive import request_archive
+from kora.plugins.runtime.docker.attach import AttachError, attach
+from tests.plugins.runtime.docker.engine_peers import (
+    CONTAINER,
+    ENDPOINT,
+    STAT,
+    UPGRADE,
+    engine_peer,
+    frame,
+    peer_socket,
+)
 from tests.plugins.runtime.docker.fake_engine import FakeEngineState, run_fake_engine
+from tests.plugins.runtime.docker.test_archive import (
+    ARCHIVE,
+    END,
+    ROOT,
+    SECRET,
+    USER,
+    member,
+)
 
 DIGEST_IMAGE = "sha256:" + "a" * 64
 DIGEST_REQUEST = "sha256:" + "b" * 64
@@ -208,3 +228,300 @@ def test_engine_strips_raw_json_decode_cause_and_timeout_cause() -> None:
     assert "SENSITIVE_BODY_SENTINEL_NOT_JSON" not in str(bad_json.value)
     assert timed_out.value.__cause__ is None
     assert timed_out.value.__suppress_context__ is True
+
+
+def test_directory_archive_only_returns_the_four_exact_names() -> None:
+    files = {
+        "request.json": b"{}",
+        "stdout": b"\xff\x00",
+        "stderr": b"",
+        "result.json": SECRET,
+    }
+    data = ROOT + b"".join(member("work/" + k, v) for k, v in files.items()) + END
+
+    headers = (
+        ("Content-Type", "application/x-tar"),
+        ("Content-Length", str(len(data))),
+    )
+    with engine_peer(data, headers=headers) as (client, _):
+        parsed = client.get_work_files(CONTAINER, USER)
+
+    assert parsed == files
+
+
+def test_put_targets_the_work_volume_on_the_full_container_id() -> None:
+    with engine_peer(b"", headers=(("Content-Length", "0"),), directory=None) as (
+        client,
+        calls,
+    ):
+        client.put_request(CONTAINER, SECRET, USER)
+
+    assert calls == [
+        (
+            "PUT",
+            ENDPOINT + "&noOverwriteDirNonDir=1&copyUIDGID=1",
+            "application/x-tar",
+            request_archive(SECRET, USER),
+        )
+    ]
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_get_accepts_bounded_uncompressed_tar_over_the_private_socket(
+    chunked: bool,
+) -> None:
+    if chunked:
+        framing = ("Transfer-Encoding", "chunked")
+        body = b"a00\r\n" + ARCHIVE + b"\r\n0\r\n\r\n"
+    else:
+        framing = ("Content-Length", str(len(ARCHIVE)))
+        body = ARCHIVE
+    headers = (("Content-Type", "application/x-tar"), framing)
+    with engine_peer(body, headers=headers, limit=len(ARCHIVE)) as (client, calls):
+        files = client.get_work_files(CONTAINER, USER)
+
+    assert files == {"result.json": SECRET}
+    assert calls == [("GET", ENDPOINT, "", b"")]
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        (),
+        (("Content-Length", "9999"),),
+        (("Content-Length", "2560"), ("Content-Length", "2560")),
+        (("Content-Length", "2560"), ("Transfer-Encoding", "chunked")),
+        (("Transfer-Encoding", "gzip"),),
+        (("Content-Length", "2560"), ("Content-Encoding", "gzip")),
+        (("Content-Length", "2560"), ("Content-Type", "application/json")),
+    ],
+)
+def test_get_rejects_ambiguous_or_incomplete_http_responses(
+    headers: tuple[tuple[str, str], ...],
+) -> None:
+    fields = (("Content-Type", "application/x-tar"), *headers)
+    with engine_peer(ARCHIVE, headers=fields) as (client, _):
+        with pytest.raises(EngineError) as error:
+            client.get_work_files(CONTAINER, USER)
+
+    assert SECRET.decode() not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "directory",
+    [
+        None,
+        {**STAT, "linkTarget": "/other"},
+        {**STAT, "name": "other"},
+        {**STAT, "mode": 0o600},
+    ],
+)
+def test_get_checks_workspace_path_metadata(
+    directory: dict[str, object] | None,
+) -> None:
+    headers = (("Content-Type", "application/x-tar"), ("Content-Length", "2560"))
+    with engine_peer(ARCHIVE, headers=headers, directory=directory) as (client, _):
+        with pytest.raises(EngineError) as error:
+            client.get_work_files(CONTAINER, USER)
+
+    assert SECRET.decode() not in str(error.value)
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_archive_length_limit_includes_tar_headers_and_padding(chunked: bool) -> None:
+    if chunked:
+        body = b"a00\r\n" + ARCHIVE + b"\r\n0\r\n\r\n"
+        framing = ("Transfer-Encoding", "chunked")
+    else:
+        body = ARCHIVE
+        framing = ("Content-Length", str(len(body)))
+    fields = (("Content-Type", "application/x-tar"), framing)
+
+    with engine_peer(body, headers=fields, limit=len(ARCHIVE) - 1) as (client, _):
+        with pytest.raises(EngineError) as error:
+            client.get_work_files(CONTAINER, USER)
+
+    assert error.value.code == "response_too_large"
+
+
+def test_refuse_missing_chunk_terminator_even_after_complete_tar() -> None:
+    body = b"a00\r\n" + ARCHIVE + b"\r\n"
+    fields = (("Content-Type", "application/x-tar"), ("Transfer-Encoding", "chunked"))
+
+    with engine_peer(body, headers=fields) as (client, _):
+        with pytest.raises(EngineError) as error:
+            client.get_work_files(CONTAINER, USER)
+
+    assert error.value.code == "transport_error"
+
+
+@pytest.mark.parametrize("status", [200, 302, 404, 500])
+def test_put_rejects_unexpected_reply_without_disclosing_payload(status: int) -> None:
+    headers = (("Content-Length", str(len(SECRET))),)
+
+    with engine_peer(SECRET, headers=headers, status=status) as (client, _):
+        with pytest.raises(EngineError) as error:
+            client.put_request(CONTAINER, SECRET, USER)
+
+    assert SECRET.decode() not in str(error.value)
+
+
+def test_insufficient_readback_budget_refuses_before_connecting(tmp_path: Path) -> None:
+    client = EngineClient.from_path(tmp_path / "missing", max_response_bytes=4095)
+
+    with pytest.raises(EngineError) as error:
+        client.put_request(CONTAINER, SECRET, USER)
+
+    assert error.value.code == "response_too_large"
+
+
+def test_inspection_does_not_discard_duplicate_identity_fields() -> None:
+    body = b'{"State":{"Running":true,"Running":false}}'
+    headers = (("Content-Length", str(len(body))),)
+
+    with engine_peer(body, headers=headers, directory=None) as (client, _):
+        with pytest.raises(EngineError) as error:
+            client.inspect_container(CONTAINER)
+
+    assert error.value.code == "invalid_response"
+
+
+@pytest.mark.asyncio
+async def test_half_close_drains_separate_bounded_output_streams() -> None:
+    received: list[bytes] = []
+
+    async def peer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writer.write(UPGRADE + frame(1, b"ready"))
+        await writer.drain()
+        received.append(await reader.read())
+        writer.write(frame(2, b"diagnostic") + frame(1, b"result"))
+        await writer.drain()
+
+    deadline = asyncio.get_running_loop().time() + 5
+
+    async with (
+        peer_socket(peer) as path,
+        attach(path, CONTAINER, deadline=deadline) as streams,
+    ):
+        greeting = await streams.stdout.readexactly(5)
+        streams.stdin.write(b"request")
+        await streams.stdin.drain()
+        streams.stdin.write_eof()
+        result = await streams.stdout.read()
+
+    assert received == [b"request"]
+    assert greeting == b"ready"
+    assert result == b"result"
+    assert streams.stderr == b"diagnostic"
+    assert streams.stdout.input_closed
+    assert streams.stdin.is_closing()
+    assert "diagnostic" not in repr(streams)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "response",
+    [
+        b"HTTP/1.1 200 OK\r\n\r\n",
+        UPGRADE.replace(b"multiplexed", b"raw"),
+        UPGRADE.replace(b"tcp", b"websocket"),
+        UPGRADE.replace(b"Upgrade: tcp", b"Upgrade: tcp\r\nUpgrade: tcp"),
+        UPGRADE.replace(b"Upgrade: tcp", b"Content-Length: 0\r\nUpgrade: tcp"),
+        b"HTTP/1.1 101 UPGRADED\r\nX: " + b"a" * 8193,
+        UPGRADE + b"\x01",
+        UPGRADE + frame(2, b"message")[:-1],
+        UPGRADE + frame(3, b"error"),
+        UPGRADE + frame(0, b"stdin"),
+        UPGRADE + b"\x01\x01\x00\x00\x00\x00\x00\x01a",
+        UPGRADE + frame(1, b""),
+        UPGRADE + b"\x01\x00\x00\x00\xff\xff\xff\xff",
+        UPGRADE + b"\x02\x00\x00\x00\x00\x10\x00\x01",
+    ],
+    ids=[
+        "downgrade",
+        "tty",
+        "wrong-upgrade",
+        "duplicate",
+        "framing",
+        "overlong",
+        "short-header",
+        "short-data",
+        "engine-error",
+        "stdin",
+        "reserved",
+        "empty",
+        "oversize",
+        "large-stderr",
+    ],
+)
+async def test_attach_refuses_invalid_peer_without_leaking_data(
+    response: bytes,
+) -> None:
+    async def peer(_: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writer.write(response)
+        await writer.drain()
+
+    deadline = asyncio.get_running_loop().time() + 5
+
+    async with peer_socket(peer) as path:
+        with pytest.raises(AttachError) as refused:
+            async with attach(path, CONTAINER, deadline=deadline) as streams:
+                await streams.stdout.read()
+
+    assert str(refused.value) == "Docker attach stream refused"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handshake", [True, False])
+async def test_cancellation_closes_socket_and_joins_reader(handshake: bool) -> None:
+    ready = asyncio.Event()
+    closed = asyncio.Event()
+    deadline = asyncio.get_running_loop().time() + 5
+
+    async def peer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if handshake:
+            ready.set()
+        else:
+            writer.write(UPGRADE)
+            await writer.drain()
+        if not await reader.read():
+            closed.set()
+
+    async def consume(path: str) -> None:
+        async with attach(path, CONTAINER, deadline=deadline) as streams:
+            ready.set()
+            await streams.stdout.read()
+
+    async with peer_socket(peer) as path:
+        task = asyncio.create_task(consume(path))
+        await asyncio.wait_for(ready.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert closed.is_set()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'[{"Id":"first","Id":"second"}]',
+        b'[{"Labels":{"private":NaN}}]',
+        b'[{"Labels":{"private":Infinity}}]',
+        b'[{"private":1e999}]',
+        b'[{"private":' + b"[" * 4096 + b"]" * 4096 + b"}]",
+    ],
+    ids=["duplicate", "nan", "infinity", "overflow", "depth"],
+)
+def test_container_discovery_refuses_ambiguous_engine_json(body: bytes) -> None:
+    headers = (("Content-Length", str(len(body))),)
+
+    with engine_peer(body, headers=headers, directory=None) as (client, _):
+        with pytest.raises(EngineError) as error:
+            client.list_containers_by_labels({"attempt": "a"})
+
+    assert error.value.code == "invalid_response"
+    assert error.value.endpoint == "containers/json"
+    assert error.value.__cause__ is None
+    assert error.value.__suppress_context__ is True
+    assert "private" not in str(error.value)

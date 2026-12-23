@@ -28,8 +28,9 @@ from kora.db.identifiers import IdentifierGenerator
 from kora.db.transactions import writer_transaction
 from kora.engine.agent_completion import cancelled_completion_matches, finish_agent
 from kora.engine.agent_records import AgentArtifact, BranchSourcesPublished
+from kora.engine.attempt_claims import claim_policy_current
 from kora.engine.branch_selection import BranchInputs
-from kora.engine.claim_context import ClaimTarget
+from kora.engine.claim_context import ClaimTarget, claim_body
 from kora.engine.claim_sources import (
     DecodedClaimSources,
     decode_claim_sources,
@@ -52,11 +53,14 @@ from kora.engine.report_inputs import BranchValue
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import ClaimPollLimits
 from kora.ir import ErrorClass
+from kora.ir.json import JsonObject
 from kora.ir.node import ExecutionFailureReason
+from kora.ir.personal_dag import MAX_ATTEMPTS
 from kora.models.team_http_worker import WorkerAgentBinding
 from kora.models.worker_claims import WorkerClaim
 from kora.observability.errors import raise_safe
 from kora.protocols.authentication import Principal
+from kora.protocols.history import chain_step, record_bytes
 from kora.protocols.time import Clock
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.protocols.worker_heartbeats import WorkerHeartbeat
@@ -82,16 +86,34 @@ class AgentPublisher(Protocol):
     ) -> None: ...
 
 
-def _check_identity(claim: WorkerClaim, current: HeartbeatContext) -> None:
+def _check_identity(
+    claim: WorkerClaim, current: HeartbeatContext, team: TeamExecution | None
+) -> None:
     saved, grant = current.attempt, current.grant
+    if saved.runtime == "docker":
+        history = claim.grant_history
+        if (
+            team is None
+            or team.runtime != saved.runtime
+            or team.namespace_id != current.run.namespace_id
+            or claim.execution_context.kind != "agent"
+            or grant.lease_epoch != 1
+            or grant.process is None
+            or not grant.process.leads_group
+            or None in grant.process.identity_key()
+            or history.digest
+            != chain_step(history.seed(), record_bytes(claim.current_grant))
+        ):
+            raise AgentExecutionRefused()
+    elif saved.runtime != "local":
+        raise AgentExecutionRefused()
     if (
         claim.mode != "execute"
         or grant.mode != claim.mode
         or claim.execution_context.kind not in ("agent", "command")
-        or claim.execution_context.runtime != "local"
         or saved.runtime != claim.execution_context.runtime
         or saved.status != "claimed"
-        or saved.number != 1
+        or not 1 <= saved.number <= (MAX_ATTEMPTS if team is None else 1)
         or saved.recovery_required
         or saved.price_table_id != claim.price_table_id
         or saved.deadline_binding != claim.deadline
@@ -159,6 +181,7 @@ class AgentExecution:
                     lease_epoch=binding.lease_epoch,
                     dispatcher_id=binding.dispatcher_id,
                     request_digest=binding.request_digest,
+                    personal=team is None,
                 )
         except (DatabaseSnapshotRejected, SQLAlchemyError, ValidationError):
             return False
@@ -255,13 +278,20 @@ class AgentExecution:
                     limits.worker_bytes,
                     run_id=claim.run_id,
                 )
-                _check_identity(claim, current)
+                _check_identity(claim, current, self.team)
                 if current.sealed != sealed or not await first_claim_basis_available(
                     writer
                 ):
                     raise AgentExecutionRefused()
                 basis = await read_first_claim_basis(writer, claim.dispatcher_id)
                 target = ClaimTarget(current.attempt, current.node, current.run)
+                if not current.node.top_level:
+                    if self.team is not None:
+                        raise AgentExecutionRefused()
+                    iteration = await claim_body(writer, current.node)
+                    if iteration is None:
+                        raise AgentExecutionRefused()
+                    target = replace(target, body=iteration)
                 sources = await acquire_claim_sources(
                     writer, target.binding(), limits.snapshot.sources
                 )
@@ -319,10 +349,23 @@ class AgentExecution:
             ):
                 raise AgentExecutionRefused()
             limits = self.limits.snapshot.sources
-            allowance = limits.fields[SOURCE_FIELDS.index("execution_request")]
+            values: JsonObject = {
+                "execution_request": descriptor.model_dump(mode="json")
+            }
+            if current.attempt.runtime == "docker":
+                revision = claim.execution_policy.get("namespace_revision")
+                if (
+                    sources.values["execution_policy"] is not None
+                    or type(revision) is not int
+                    or not await claim_policy_current(
+                        authority.connection, claim.namespace_id, revision
+                    )
+                ):
+                    raise AgentExecutionRefused()
+                values["execution_policy"] = dict(claim.execution_policy)
             prepared = prepare_claim_sources(
-                {"execution_request": descriptor.model_dump(mode="json")},
-                {"execution_request": allowance},
+                values,
+                {name: limits.fields[SOURCE_FIELDS.index(name)] for name in values},
             )
             await update_claim_sources(
                 authority.connection,
@@ -482,6 +525,10 @@ class AgentExecution:
                 reason=reason,
                 kind=claim.execution_context.kind,
                 personal_codex=self.team is None,
+                checked_reviews=self.team is not None and self.team.checked_reviews,
+                personal_sources=(sources, self.limits.snapshot.sources)
+                if self.team is None
+                else None,
                 graph=(
                     GraphVersionPin(
                         current.run.graph_id,

@@ -17,6 +17,7 @@ from kora.dsl.syntax import (
     graph_syntax,
 )
 from kora.ir.agent_chain import agent_inputs
+from kora.ir.checked_review import review_nodes
 from kora.ir.deployment_checks import check_authored_document, merge_diagnostics
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
 from kora.ir.diagnostics import Diagnostic, SourceLocation
@@ -258,7 +259,8 @@ def lower(
         nodes = dict(syntax.nodes)
         types = (
             BUILTIN_TYPES
-            if any(node["kind"] == "command" for node in syntax.nodes.values())
+            if syntax.subgraphs
+            or any(node["kind"] == "command" for node in syntax.nodes.values())
             else ("AgentSession", "StructuredOutput")
         )
     elif isinstance(syntax, ParameterGraph):
@@ -289,7 +291,11 @@ def lower(
                 "source": location(syntax.last_line),
             }
         if syntax.review is not None:
-            nodes[syntax.review.name] = syntax.review.declaration()
+            if syntax.checked:
+                types = BUILTIN_TYPES
+                nodes.update(review_nodes(syntax.review))
+            else:
+                nodes[syntax.review.name] = syntax.review.declaration()
         owner = None
         if syntax.branch is not None:
             owner = syntax.branch.owner
@@ -323,6 +329,11 @@ def lower(
                 "params": params,
                 "triggers": [{"kind": "manual"}],
                 "nodes": nodes,
+                **(
+                    {"subgraphs": syntax.subgraphs}
+                    if isinstance(syntax, DagSyntax) and syntax.subgraphs
+                    else {}
+                ),
             },
             "runtime": runtime,
         }

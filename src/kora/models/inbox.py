@@ -1,12 +1,18 @@
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field
+from pydantic import MISSING, Field, model_validator
 
 from kora.ir.cost import RunCost
 from kora.models.errors import WireRecord
 from kora.models.run_result import RunResult
 from kora.protocols.identity import Sha256
-from kora.protocols.inbox import BoundApprovalItem, CommitSha, InboxItem, Key
+from kora.protocols.inbox import (
+    BoundApprovalItem,
+    CommitSha,
+    InboxItem,
+    Key,
+    QuoteFacts,
+)
 
 
 class InboxPage(WireRecord):
@@ -19,6 +25,20 @@ class InboxReview(WireRecord):
     revision: Sha256
     result: RunResult
     cost: RunCost
+    evidence: QuoteFacts | MISSING = MISSING
+
+    @model_validator(mode="after")
+    def checked_evidence(self) -> Self:
+        if self.evidence is MISSING:
+            if self.item.proof is not MISSING:
+                raise ValueError("Missing quote evidence")
+        else:
+            if self.item.proof != self.evidence.proof or not self.evidence.matched:
+                raise ValueError("Invalid review evidence")
+            self.evidence.verify(
+                self.item.run_id, self.item.result_id, dict(self.result.output)
+            )
+        return self
 
 
 class InboxReceipt(WireRecord):

@@ -60,15 +60,19 @@ from kora.engine.graph_snapshot import GraphSnapshotLimits, acquire_graph_snapsh
 from kora.engine.graph_types import read_document
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT
+from kora.engine.retry_history import personal_retry_policy, retry_history_current
+from kora.engine.retry_models import NodeRetryPolicyFacts
 from kora.engine.run_input_reads import ReadRunInput
 from kora.engine.run_input_values import decode_run_input_value
 from kora.engine.start_records import MAX_PARAMS_BYTES
 from kora.engine.team_execution import TeamExecution, supported_attempt_policy
+from kora.ir.checked_review import checked_review
 from kora.ir.cost import PriceRevision
+from kora.ir.document import GraphDocument
 from kora.ir.graph_json import ObjectReader, TextBudget
 from kora.ir.inbox import inbox_step
 from kora.ir.json import JsonObject
-from kora.ir.personal_dag import supported_dag
+from kora.ir.personal_dag import personal_node, supported_dag
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import raise_safe
 from kora.protocols.worker_claim_policy import prepare_claim_policy
@@ -86,6 +90,10 @@ ACQUIRED: EventSpec = CATALOG.register(
 
 
 class UnsupportedTeamPolicy(ClaimSourcesRejected):
+    pass
+
+
+class RetryHistoryUnavailable(ClaimSourcesRejected):
     pass
 
 
@@ -168,18 +176,25 @@ class PreparedClaimSnapshot:
     consumed: tuple[tuple[str, str], ...] = ()
     has_subgraph: bool = False
     draft: bool = False
+    retry_policy: NodeRetryPolicyFacts | None = None
 
 
 async def claim_inputs_current(
     connection: AsyncConnection,
     snapshot: PreparedClaimSnapshot,
     *,
+    number: int,
     cleanup: bool = False,
+    replay: bool = False,
 ) -> bool:
     binding = snapshot.sources.binding
     body, run_id = binding.body, binding.run.run_id
     material = snapshot.material
-    if body is not None or snapshot.has_subgraph or snapshot.draft:
+    retry = snapshot.retry_policy
+    check_retry = (
+        retry is not None and not cleanup and (number > 1 or retry.max_attempts > 1)
+    )
+    if body is not None or snapshot.has_subgraph or snapshot.draft or check_retry:
         node = node_instance.c
         owner = (
             select(node.id)
@@ -211,6 +226,21 @@ async def claim_inputs_current(
         )
         if not cleanup:
             owner = owner.where(current_body(run_id, body))
+        if check_retry and retry is not None:
+            owner = owner.where(
+                node.attempt_count == number, attempt.c.number == number
+            )
+            if not await retry_history_current(
+                connection,
+                binding.run.namespace_id,
+                binding.node_id,
+                number,
+                snapshot.sources.values["input_bindings"],
+                retry,
+            ):
+                if replay:
+                    raise RetryHistoryUnavailable()
+                return False
         if not await connection.scalar(owner):
             return False
         if cleanup and not snapshot.draft:
@@ -376,7 +406,15 @@ def _prepare_claim_snapshot(
         and team.namespace_id is not None
         and (
             team.namespace_id != scope.namespace_id
-            or (len(nodes) != 1 and inbox_step(nodes) is None)
+            or (
+                len(nodes) != 1
+                and inbox_step(nodes) is None
+                and not (
+                    team.checked_reviews
+                    and binding.node_path == "classify"
+                    and checked_review(GraphDocument.model_validate(raw)) is not None
+                )
+            )
             or "subgraphs" in cast(JsonObject, raw["graph"])
             or "secrets" in raw
         )
@@ -392,11 +430,17 @@ def _prepare_claim_snapshot(
         raise ClaimSourcesRejected()
     declarations = cast(JsonObject, node.get("inputs", {}))
     general = False
-    if binding.body is None and not has_subgraph and team is None and declarations:
+    retry_policy = None
+    if team is None and declarations:
         document = read_document(
             checked.canonical_ir, TextBudget(len(checked.canonical_ir))
         )
         general = supported_dag(document.graph)
+        if general:
+            declared = personal_node(document.graph, binding.node_path)
+            if declared is None:
+                raise ClaimSourcesRejected()
+            retry_policy = personal_retry_policy(declared.retry)
     artifacts, parameters = split_attempt_inputs(
         declarations, params, personal_dag=general
     )
@@ -462,6 +506,7 @@ def _prepare_claim_snapshot(
         consumed,
         has_subgraph,
         draft=draft,
+        retry_policy=retry_policy,
     )
 
 

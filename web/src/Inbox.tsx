@@ -1,3 +1,4 @@
+import { QuoteEvidence } from './QuoteEvidence'
 import Icon from './Icon'
 import { useNavigationLock } from './navigationLock'
 import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react'
@@ -71,8 +72,8 @@ function Deadline({ deadline, now }: { deadline: string; now: number }) {
     {' · '}{new Date(deadline).toLocaleString()}</time>
 }
 
-function Evidence({ review, now, send, comments, write }: {
-  review: Review; now: number; send: (action: Decision) => void; comments: string; write: (value: string) => void
+function Evidence({ namespace, review, now, send, comments, write }: {
+  namespace: string; review: Review; now: number; send: (action: Decision) => void; comments: string; write: (value: string) => void
 }) {
   const { item, result, cost, json, revision } = review
   const answer = (decision: 'approve' | 'reject') => {
@@ -88,7 +89,10 @@ function Evidence({ review, now, send, comments, write }: {
     <div className="review-columns">
       <div>
         <h3>Saved result · <code>{item.agent}</code></h3>
-        <JsonEvidence title="Saved result JSON" json={json} />
+        {review.checked ? <>
+          <QuoteEvidence {...review.checked} namespace={namespace} run={item.run_id} attempt={result.attempt_id} />
+          <details><summary>Saved result JSON</summary><JsonEvidence title="Saved result JSON" json={json} /></details>
+        </> : <JsonEvidence title="Saved result JSON" json={json} />}
         <details><summary>Versions and SHA-256 digests</summary>
           <dl>{Object.entries({
             'Graph version': item.graph_version_id, Graph: item.graph_digest, Attempt: item.attempt_id,
@@ -100,7 +104,8 @@ function Evidence({ review, now, send, comments, write }: {
       </div>
       <div className="review-decision">
         <h3>Evidence</h3>
-        <p>Kora verified the output schema and saved result and session digests. No independent quality check was supplied.</p>
+        {review.checked ? <p>Kora found the exact quote in the saved input. Check whether the full message supports the topic.</p>
+          : <p>Kora verified the output schema and saved result and session digests. No independent quality check was supplied.</p>}
         <p>Estimated cost <strong>{cost.usd_estimate === null ? cost.pricing_status.replaceAll('_', ' ')
           : '$' + cost.usd_estimate}</strong> · {cost.completeness} coverage</p>
         <Usage result={result} />
@@ -272,7 +277,7 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
         Next page
       </button>}
     </>}
-    {view?.kind === 'review' && <Evidence review={view} now={now} send={send}
+    {view?.kind === 'review' && <Evidence namespace={namespace} review={view} now={now} send={send}
       comments={draft?.comments ?? ''} write={comments => { save({ revision: view.revision, comments }) }} />}
   </section>
 }

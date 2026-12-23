@@ -127,3 +127,35 @@ def require_command_result_revision(descriptor: object) -> None:
 
 def command_result_revision_descriptor() -> JsonObject:
     return cast(JsonObject, detach_ir_data(_DESCRIPTOR))
+
+
+def command_receipt(revision: str, duration_ms: int) -> JsonObject:
+    digest = "sha256:" + sha256(b"").hexdigest()
+    stream: JsonObject = {
+        "storage_ref": digest,
+        "payload_digest": digest,
+        "size": 0,
+        "observed_bytes": 0,
+        "eof": True,
+        "truncated": False,
+        "tail_base64": "",
+    }
+    return CommandResult(
+        {
+            "exit_code": 0,
+            "signal": None,
+            "termination": "none",
+            "stop_reason": "completed",
+            "duration_ms": duration_ms,
+            "repo": "local",
+            "commit": revision,
+            "base_commit": revision,
+            "protected_paths": [],
+            "protection": "unprotected",
+            "resources": [],
+            "resource_set_digest": None,
+            "resource_protection": "none",
+            "stdout": stream,
+            "stderr": dict(stream),
+        }
+    ).value

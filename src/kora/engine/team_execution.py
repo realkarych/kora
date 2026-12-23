@@ -5,6 +5,7 @@ from pydantic import MISSING
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.engine.claim_context import ClaimAccessRejected, ClaimQuery
+from kora.ir.checked_review import checked_review
 from kora.ir.document import GraphDocument
 from kora.ir.inbox import inbox_graph
 from kora.ir.json import JsonObject
@@ -54,6 +55,7 @@ class TeamExecution:
     recorded_profile: str | None = None
     recorded_prompts: frozenset[str] = frozenset()
     recorded_claim: Callable[[AsyncConnection, str], Awaitable[bool]] | None = None
+    docker_image_digest: str | None = None
 
     async def available_for(
         self, connection: AsyncConnection, namespace_id: str, *, lock: bool
@@ -79,8 +81,21 @@ class TeamExecution:
         if not self.matches(query):
             raise ClaimAccessRejected("stale")
 
+    @property
+    def checked_reviews(self) -> bool:
+        return (
+            self.harness == "codex"
+            and self.runtime == "local"
+            and self.namespace_id is not None
+            and self.recorded_supervisor is not None
+            and self.recorded_claim is not None
+            and self.recorded_profile is not None
+        )
+
     def supports(self, document: GraphDocument) -> bool:
         graph = document.graph
+        if checked_review(document) is not None:
+            return self.checked_reviews and self.confirmed() is True
         review = self.namespace_id is not None and inbox_graph(graph.nodes)
         return (
             self.confirmed() is True

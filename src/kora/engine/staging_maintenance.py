@@ -3,7 +3,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import and_, case, func, literal_column, or_, select, update
+from pydantic import ValidationError
+from sqlalchemy import and_, case, false, func, literal_column, or_, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -16,6 +17,8 @@ from kora.db.connection import (
     DatabaseWriterRejected,
 )
 from kora.db.deadline_discovery_v1 import LEASE_ROWS
+from kora.db.graph_value_json import GraphValueRejected
+from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.identifiers import (
     IDENTIFIER_LENGTH,
     Clock,
@@ -39,25 +42,127 @@ from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, ExpiryState
 from kora.engine.expiry_reads import read_expiry_run_source
 from kora.engine.graph_accounts import GraphAccountRejected
 from kora.engine.graph_resource_references import GraphResourceScope
+from kora.engine.graph_version_identity import (
+    GraphVersionIdentityLimits,
+    GraphVersionPin,
+    graph_version_hash_bytes,
+    read_graph_version_identity,
+)
 from kora.engine.inbox import StaleReview, resolve_review
 from kora.engine.lease_recovery import close_undispatched_attempt, recover_expired_lease
 from kora.engine.locks import Scope, ScopeDeadlineExpired, ScopeKind, TransitionLocks
-from kora.engine.pending_promotion import MAX_PROMOTION_NODES
+from kora.engine.pending_promotion import (
+    StagingProfile,
+    recorded_inventory,
+    staging_node_limit,
+)
 from kora.engine.run_promotion_read import PromotionReadLimits
 from kora.engine.run_settlement import QueuedTeamAttempt, RunSettlementState, settle_run
 from kora.engine.team_execution import TeamExecution
-from kora.ir.personal_dag import MAX_NODES
+from kora.ir.checked_review import KINDS
+from kora.ir.document import GraphDocument
+from kora.ir.personal_dag import MAX_ATTEMPTS, RETRYABLE
 from kora.protocols.policy import is_node_path
+
+STAGING_PAIR_BYTES = 16 * 1024**2
+STAGING_IDENTITY = GraphVersionIdentityLimits(
+    STAGING_PAIR_BYTES, graph_version_hash_bytes(STAGING_PAIR_BYTES, 0)
+)
+
+
+async def _compatible_graph(
+    connection: AsyncConnection, scope: GraphResourceScope, profile: StagingProfile
+) -> bool:
+    try:
+        version = await acquire_graph_version(
+            connection,
+            scope.namespace_id,
+            scope.graph_id,
+            scope.version_id,
+            max_encoded_bytes=STAGING_IDENTITY.max_encoded_bytes,
+        )
+        if version is None:
+            return False
+        pin = GraphVersionPin(
+            scope.graph_id,
+            scope.version_id,
+            version.digests[1].decode(version.encoding),
+        )
+        checked = read_graph_version_identity(version, pin, limits=STAGING_IDENTITY)
+        document = GraphDocument.model_validate(checked.values.ir)
+    except (GraphValueRejected, UnicodeDecodeError, ValidationError):
+        return False
+    return profile.compatible(document)
 
 
 async def admit_staging_inventory(
-    connection: AsyncConnection, run_id: str, *, personal_codex: bool = False
+    connection: AsyncConnection,
+    run_id: str,
+    *,
+    personal_codex: bool = False,
+    checked_reviews: bool = False,
+    team_agent: bool = False,
+    harness: str | None = None,
+    runtime_name: str | None = None,
+    expected_nodes: dict[str, str] | None = None,
 ) -> bool:
+    profile = StagingProfile(
+        personal_codex=personal_codex,
+        checked_reviews=checked_reviews,
+        team_agent=team_agent,
+        harness=harness,
+        runtime_name=runtime_name,
+    )
+    if not await _admitted_nodes(connection, run_id, profile, expected_nodes):
+        return False
+    if not profile.configured:
+        return True
+    fields = (run.c.namespace_id, run.c.graph_id, run.c.graph_version_id)
+    parent = (
+        await connection.execute(
+            select(*fields).where(
+                run.c.id == run_id,
+                *(
+                    func.octet_length(field) <= 2 * IDENTIFIER_LENGTH
+                    for field in fields
+                ),
+            )
+        )
+    ).one_or_none()
+    if parent is None or not all(
+        type(value) is str and is_identifier(value) for value in parent
+    ):
+        return False
+    scope = GraphResourceScope(
+        parent.namespace_id, parent.graph_id, parent.graph_version_id
+    )
+    return await _compatible_graph(connection, scope, profile)
+
+
+async def _admitted_nodes(
+    connection: AsyncConnection,
+    run_id: str,
+    profile: StagingProfile,
+    expected_nodes: dict[str, str] | None = None,
+) -> bool:
+    personal_codex = profile.personal_codex
+    checked_reviews = profile.checked_reviews
     node = node_instance.c
-    limit = MAX_NODES if personal_codex else MAX_PROMOTION_NODES
+    limit = staging_node_limit(
+        personal_codex=personal_codex, checked_reviews=checked_reviews
+    )
+    if not limit:
+        return False
     staged_node = and_(
-        node.top_level.is_(True),
-        node.subgraph_attempt == 1,
+        or_(
+            and_(node.top_level.is_(True), node.subgraph_attempt == 1),
+            and_(
+                node.subgraph_attempt.between(1, MAX_ATTEMPTS),
+                or_(node.top_level.is_(False), node.kind == "subgraph"),
+            )
+            if personal_codex
+            else false(),
+        ),
         or_(
             node.kind.in_(
                 ("agent", "command")
@@ -65,7 +170,9 @@ async def admit_staging_inventory(
                 else ("agent", "command", "human_input")
             ),
             and_(
-                node.kind == "branch",
+                node.kind.in_(
+                    ("branch", "subgraph") if personal_codex else ("branch",)
+                ),
                 node.current_attempt_id.is_(None),
                 node.attempt_count == 0,
             ),
@@ -101,24 +208,49 @@ async def admit_staging_inventory(
             .where(
                 node.id.in_(ids),
                 node.kind.in_(("agent", "command")),
-                node.attempt_count == 1,
+                node.attempt_count.between(1, MAX_ATTEMPTS),
                 node.current_attempt_id == attempt.c.id,
-                attempt.c.number == 1,
+                attempt.c.number == node.attempt_count,
+            )
+        )
+        earlier = (
+            select(attempt.c.id)
+            .join(node_instance, attempt.c.node_instance_id == node.id)
+            .where(
+                node.id.in_(ids),
+                attempt.c.number.between(1, node.attempt_count - 1),
+                attempt.c.status == "failed",
+                attempt.c.error_class.in_(RETRYABLE),
+                attempt.c.recovery_required.is_(False),
+                attempt.c.execution_state == "stopped",
+                attempt.c.current_dispatcher_open.is_(False),
+                attempt.c.lease_owner.is_(None),
             )
         )
         permitted = and_(
-            ~attempts.offset(limit).exists(),
+            ~attempts.offset(limit * MAX_ATTEMPTS).exists(),
+            select(func.count())
+            .select_from(attempt)
+            .where(attempt.c.node_instance_id.in_(ids))
+            .scalar_subquery()
+            == select(func.sum(node.attempt_count))
+            .where(node.id.in_(ids))
+            .scalar_subquery(),
             ~select(1)
-            .where(attempt.c.node_instance_id.in_(ids), attempt.c.id.not_in(current))
+            .where(
+                attempt.c.node_instance_id.in_(ids),
+                attempt.c.id.not_in(current),
+                attempt.c.id.not_in(earlier),
+            )
             .exists(),
             ~select(1)
             .where(
                 node.id.in_(ids),
                 or_(
-                    node.attempt_count.not_in((0, 1)),
+                    ~node.attempt_count.between(0, MAX_ATTEMPTS),
                     and_(node.attempt_count == 0, node.current_attempt_id.is_not(None)),
                     and_(
-                        node.attempt_count == 1,
+                        node.attempt_count > 0,
                         or_(
                             node.current_attempt_id.is_(None),
                             node.current_attempt_id.not_in(current),
@@ -153,7 +285,7 @@ async def admit_staging_inventory(
         parent.target_held_since.is_(None),
         ids.exists(),
         ~ids.offset(limit).exists(),
-        ~ids.where(inventory.c.branch.is_(False)).offset(3).exists()
+        ~ids.where(inventory.c.branch.is_(False)).offset(limit - 1).exists()
         if not personal_codex
         else ids.where(inventory.c.branch.is_(False)).exists(),
         ~ids.where(inventory.c.branch.is_(True)).offset(1).exists()
@@ -164,7 +296,17 @@ async def admit_staging_inventory(
         permitted_waits,
         ~unsupported_wait.exists(),
     )
-    return await connection.scalar(admitted) is not None
+    if not checked_reviews:
+        return await connection.scalar(admitted) is not None
+    rows = await connection.execute(
+        select(node.node_path, node.kind)
+        .where(node.run_id == run_id, admitted.exists())
+        .limit(limit + 1)
+    )
+    actual = {path: kind for path, kind in rows}
+    if expected_nodes is not None and actual != expected_nodes:
+        return False
+    return recorded_inventory(actual)
 
 
 async def retire_scheduling_mark(context: ExpiryContext) -> None:
@@ -206,6 +348,25 @@ class StagingMaintenance:
     personal_codex: bool = False
     team: TeamExecution | None = None
     sources: ClaimSourceReadLimits | None = None
+    checked_reviews: bool = False
+    team_agent: bool = False
+    harness: str | None = None
+    runtime_name: str | None = None
+
+    def _profile(self) -> StagingProfile:
+        team = self.team
+        return StagingProfile(
+            personal_codex=self.personal_codex,
+            checked_reviews=self.checked_reviews
+            or (team is not None and team.checked_reviews),
+            team_agent=self.team_agent or team is not None,
+            harness=team.harness
+            if team is not None and self.harness is None
+            else self.harness,
+            runtime_name=team.runtime
+            if team is not None and self.runtime_name is None
+            else self.runtime_name,
+        )
 
     async def _queued_team_attempt(
         self, writer: AsyncConnection, parent: ClaimRun
@@ -223,8 +384,7 @@ class StagingMaintenance:
         ):
             return None
         node = node_instance.c
-        review = and_(
-            node.kind == "human_input",
+        pending = and_(
             node.status == "pending",
             node.current_attempt_id.is_(None),
             node.attempt_count == 0,
@@ -234,22 +394,29 @@ class StagingMaintenance:
         )
         siblings = (
             await writer.execute(
-                select(node.id, node.node_path, review.label("review"))
+                select(node.id, node.node_path, node.kind, pending.label("pending"))
                 .where(node.run_id == parent.id, node.kind != "agent")
-                .limit(2)
+                .limit(len(KINDS))
             )
         ).all()
-        successor = None
-        if siblings:
-            sibling = siblings[0]
-            if (
-                len(siblings) != 1
-                or sibling.review is not True
-                or not is_identifier(sibling.id)
-                or not is_node_path(sibling.node_path)
-            ):
-                return None
-            successor = (sibling.id, sibling.node_path)
+        if any(
+            sibling.pending is not True
+            or not is_identifier(sibling.id)
+            or not is_node_path(sibling.node_path)
+            for sibling in siblings
+        ):
+            return None
+        if (
+            siblings
+            and not (len(siblings) == 1 and siblings[0].kind == "human_input")
+            and not (
+                team.checked_reviews
+                and {entry.node_path: entry.kind for entry in siblings}
+                == {key: kind for key, kind in KINDS.items() if kind != "agent"}
+            )
+        ):
+            return None
+        successors = tuple((entry.id, entry.node_path) for entry in siblings)
         other_nodes = (
             select(1).where(node.run_id == parent.id).limit(1).offset(1 + len(siblings))
         )
@@ -281,6 +448,7 @@ class StagingMaintenance:
                 for value in (row.id, row.current_attempt_id)
             )
             or not is_node_path(row.node_path)
+            or (len(successors) > 1 and row.node_path != "classify")
         ):
             return None
         admission = await read_claim_source_admission(
@@ -299,7 +467,7 @@ class StagingMaintenance:
                 raise GraphAccountRejected() from None
             raise
         return QueuedTeamAttempt(
-            team, row.id, row.node_path, row.current_attempt_id, successor
+            team, row.id, row.node_path, row.current_attempt_id, successors
         )
 
     async def _parent(self, reader: AsyncConnection, run_id: str) -> ClaimRun | None:
@@ -390,12 +558,15 @@ class StagingMaintenance:
                             )
                             is not None
                         )
+                    profile = self._profile()
                     if (
                         not cancelled_early
                         and not review
-                        and not await admit_staging_inventory(
-                            writer, run_id, personal_codex=self.personal_codex
-                        )
+                        and not await _admitted_nodes(writer, run_id, profile)
+                    ):
+                        return False
+                    if profile.configured and not await _compatible_graph(
+                        writer, scope, profile
                     ):
                         return False
                     scopes = (

@@ -11,8 +11,14 @@ from kora.protocols.evidence import (
     NormalCompletionQuiescence,
     TerminationReceipt,
 )
-from kora.protocols.history import record_bytes
-from kora.protocols.identity import Count, Identifier, ProcessIdentity, Sha256
+from kora.protocols.history import GrantHistorySnapshot, chain_step, record_bytes
+from kora.protocols.identity import (
+    Count,
+    GrantBinding,
+    Identifier,
+    ProcessIdentity,
+    Sha256,
+)
 from kora.protocols.runtime import RuntimeStatus
 from kora.protocols.worker_heartbeats import (
     DispatcherEvidenceDetails,
@@ -59,6 +65,28 @@ class HeartbeatGrant(BoundaryModel):
     evidence: DispatcherClosure | None
     prefix_count: Count
     prefix_digest: Sha256
+
+    def verified_execution_binding(
+        self, history: GrantHistorySnapshot
+    ) -> GrantBinding | None:
+        binding = GrantBinding(
+            dispatcher_id=self.id,
+            worker_id=self.worker_id,
+            incarnation_id=self.incarnation_id,
+            lease_epoch=self.lease_epoch,
+            execution_domain_id=self.execution_domain_id,
+            process=self.process,
+        )
+        if (
+            self.mode != "execute"
+            or self.attempt_id != history.attempt_id
+            or self.execution_domain_id != history.execution_domain_id
+            or history.count != 1
+            or history.upper_epoch != self.lease_epoch
+            or history.digest != chain_step(history.seed(), record_bytes(binding))
+        ):
+            return None
+        return binding
 
 
 class HeartbeatEvidenceRejected(ValueError):

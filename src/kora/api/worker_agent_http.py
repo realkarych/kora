@@ -37,7 +37,11 @@ from kora.db.first_claim_basis import (
 from kora.db.identifiers import is_identifier
 from kora.db.run_input_reads import RunInputField, acquire_run_input_on_connection
 from kora.db.standalone_worker import read_attempt_status
-from kora.engine.agent_records import AgentArtifact, checked_session_metadata
+from kora.engine.agent_records import (
+    AgentArtifact,
+    checked_session_metadata,
+    docker_session_image,
+)
 from kora.engine.claim_context import claim_target
 from kora.engine.claim_material import ClaimRuntimeSelection, SelectedClaimNode
 from kora.engine.claim_selection import ClaimDelivery, prepare_selected_claim
@@ -63,6 +67,7 @@ from kora.engine.heartbeat_context import (
     heartbeat_context,
     require_heartbeat_lease,
 )
+from kora.engine.heartbeat_evidence import HeartbeatRecovery
 from kora.engine.heartbeat_preparation import heartbeat_parent
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import ClaimPollLimits
@@ -138,6 +143,7 @@ class _LoadedAttempt:
     claim: WorkerClaim
     descriptor: ClaimRequestDescriptor | None
     permitted: bool
+    recovery: HeartbeatRecovery | None
 
 
 def _runtime_selection(
@@ -335,7 +341,7 @@ class WorkerAgentHttpRoute:
     ) -> _LoadedAttempt:
         if (
             principal.owner != binding.worker_id
-            or principal.runtime is None
+            or principal.runtime != self.team.runtime
             or self.team.worker_id != binding.worker_id
             or self.team.incarnation_id != binding.incarnation_id
             or self.team.execution_domain_id != binding.execution_domain_id
@@ -435,6 +441,8 @@ class WorkerAgentHttpRoute:
             if decoded.values["execution_policy"] is not None:
                 policy: AcquiredClaimPolicy | None = None
             elif sealed:
+                if self.team.runtime == "docker":
+                    raise ClaimSourcesRejected()
                 policy = AcquiredClaimPolicy(revision=1, payload=b"{}")
             else:
                 policy = await acquire_claim_policy(reader, scope.namespace_id)
@@ -516,7 +524,9 @@ class WorkerAgentHttpRoute:
             claim = decoded_claim(ObjectReader(encoded.decode("utf-8")).object()).claim
             if claim is None:
                 raise ClaimSourcesRejected()
-            return _LoadedAttempt(claim, descriptor, permitted)
+            return _LoadedAttempt(
+                claim, descriptor, permitted, current.attempt.recovery
+            )
 
     def _refuse_access(self, error: HistoryAccessRejected, method: str) -> Response:
         codes = {
@@ -637,6 +647,13 @@ class WorkerAgentHttpRoute:
             if descriptor is None:
                 return self._conflict(request.method)
             digest = "sha256:" + body.request_digest
+            if self.team.runtime == "docker":
+                payload = self.prepare_request(loaded.claim)
+                if (
+                    sha256(payload).hexdigest() != body.request_digest
+                    or descriptor.storage_ref.total_size != len(payload)
+                ):
+                    return self._conflict(request.method)
             artifacts: tuple[AgentArtifact, AgentArtifact] | None = None
             source: str | None = None
             error: ErrorClass | None = None
@@ -647,12 +664,27 @@ class WorkerAgentHttpRoute:
             elif body.result is not None:
                 if self.team.confirmed() is not True:
                     raise AgentExecutionRefused()
+                if (
+                    self.team.runtime == "docker"
+                    and docker_session_image(
+                        loaded.recovery,
+                        attempt_id=attempt_id,
+                        domain_id=body.execution_domain_id,
+                        request_digest=digest,
+                    )
+                    != self.team.docker_image_digest
+                ):
+                    raise AgentExecutionRefused()
                 context = _protocol_context(
                     loaded.claim, digest, self.clock, self.diagnostics
                 )
                 try:
                     session = dict(body.result.session)
-                    checked_session_metadata(session, harness=self.team.harness)
+                    checked_session_metadata(
+                        session,
+                        harness=self.team.harness,
+                        image_digest=self.team.docker_image_digest,
+                    )
                     artifacts = await self.store.save(
                         context,
                         loaded.claim,

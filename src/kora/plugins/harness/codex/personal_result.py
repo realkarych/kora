@@ -232,6 +232,7 @@ def prepare_agent_artifacts(
     node_path: str,
     duration_ms: int,
     request_digest: str,
+    image_digest: str | None = None,
 ) -> PersonalResult:
     if result.stop_reason == "failed":
         raise _turn_failure(result.error_class)
@@ -247,7 +248,7 @@ def prepare_agent_artifacts(
             price,
             harness=result.harness,
             worker_id=worker_id,
-            image_digest=None,
+            image_digest=image_digest,
             duration_ms=duration_ms,
             capture="unavailable",
         )

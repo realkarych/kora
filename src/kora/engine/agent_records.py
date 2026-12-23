@@ -1,6 +1,6 @@
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import cast
 
@@ -20,7 +20,12 @@ from kora.db.cost_reads import (
     required_text,
     scalar_projection,
 )
-from kora.db.dependency_reads import selected_group, selected_target
+from kora.db.dependency_reads import (
+    BodyIteration,
+    rejected_route,
+    selected_group,
+    selected_target,
+)
 from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.identifiers import IdentifierGenerator, is_identifier
 from kora.db.run_input_reads import (
@@ -39,6 +44,7 @@ from kora.db.tables import (
     run,
     run_account,
 )
+from kora.db.worker_heartbeats import HEARTBEAT_VALUE_BYTES
 from kora.db.worker_usage import StoredUsage, read_attempt_usage
 from kora.engine.attempt_inputs import (
     AttemptInputsRejected,
@@ -47,6 +53,7 @@ from kora.engine.attempt_inputs import (
 )
 from kora.engine.dependency_rules import UNFINISHED, DependencyOutcome
 from kora.engine.dependency_settlement import read_dependencies
+from kora.engine.graph_output_sources import object_at
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_types import read_document
 from kora.engine.graph_version_identity import (
@@ -55,14 +62,19 @@ from kora.engine.graph_version_identity import (
     GraphVersionPin,
     read_graph_version_identity,
 )
+from kora.engine.heartbeat_evidence import HeartbeatRecovery
+from kora.engine.quote_evidence import read_quote
 from kora.engine.readiness import ReadinessNode, graph_readiness
 from kora.engine.report_inputs import BranchValue, SummarySource, report_digest
+from kora.engine.retry_history import personal_retry_policy, retry_history_current
 from kora.engine.run_input_reads import ReadRunInput
 from kora.engine.run_input_values import RunInputValueRejected, decode_run_input_value
 from kora.ir.agent_chain import AgentChain, agent_chain
 from kora.ir.agent_session import AgentSessionValidationError, parse_agent_session_json
 from kora.ir.agent_session_validation import MAX_LOGICAL_BYTES
+from kora.ir.checked_review import KINDS, checked_review
 from kora.ir.cost import BillingClass, UsageCoverage, UsageRow
+from kora.ir.document import GraphDocument
 from kora.ir.feedback import (
     ReportMode,
     ReportTarget,
@@ -84,13 +96,15 @@ from kora.ir.personal_dag import (
     dag_issue,
     general_graph,
     legacy_parameter,
+    personal_node,
 )
 from kora.ir.structured_json import MAX_JSON_BYTES
 from kora.ir.structured_output import same_descriptor
-from kora.ir.topology import AgentNode, CommandNode, Graph
+from kora.ir.topology import AgentNode, CommandNode, Graph, SubgraphNode
 from kora.ir.vcs_ref_json import JsonRefusal, decode_strict_json
 from kora.observability.errors import raise_safe
 from kora.protocols.first_agent import SummaryReference
+from kora.protocols.inbox import QuoteFacts
 from kora.protocols.storage_models import ContentRef
 from kora.protocols.time import Clock
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor, ClaimSystem
@@ -117,6 +131,7 @@ class AgentArtifact:
     payload: bytes | None = None
     version_id: str | None = None
     draft_source: SummarySource | None = None
+    facts: QuoteFacts | None = None
 
     def branch_value(self, producer: str, data: bytes) -> BranchValue:
         return BranchValue(
@@ -192,6 +207,8 @@ async def _targets(
     team_namespace: str | None = None,
     kind: str = "agent",
     running: bool = False,
+    failed_evaluation: bool = False,
+    include_body: bool = False,
 ) -> tuple[RowMapping, ...]:
     node = node_instance.c
     active = attempt.c
@@ -205,9 +222,13 @@ async def _targets(
             node.id.label("node_id"),
             node.kind,
             node.subgraph_attempt,
+            node.attempt_count,
             active.number,
             bounded_text(connection, node.node_path, 1024),
             active.id.label("attempt_id"),
+            bounded_text(connection, active.runtime, 256),
+            bounded_text(connection, active.execution_domain_id, 256),
+            *payload_projection(connection, active.recovery, HEARTBEAT_VALUE_BYTES),
             bounded_text(connection, active.worker_id, 256),
             bounded_text(connection, active.price_table_id, 26),
             dispatcher.id.label("dispatcher_id"),
@@ -246,9 +267,15 @@ async def _targets(
         .where(
             run.c.namespace_id == namespace_id,
             run.c.id == run_id,
-            run.c.status == ("running" if publishing or running else "succeeded"),
+            run.c.status
+            == (
+                "running"
+                if publishing or running
+                else "failed"
+                if failed_evaluation
+                else "succeeded"
+            ),
             node.kind == kind,
-            node.top_level.is_(True),
             node.status.in_(("queued", "running") if publishing else ("succeeded",)),
             active.status.in_(
                 ("claimed", "submitted", "running", "finishing")
@@ -258,6 +285,8 @@ async def _targets(
         )
         .limit(MAX_NODES + 1 if team_namespace is None else 2)
     )
+    if team_namespace is not None or not include_body:
+        statement = statement.where(node.top_level.is_(True))
     if team_namespace is not None:
         if namespace_id != team_namespace or kind != "agent":
             return ()
@@ -306,35 +335,81 @@ async def _contracts(
     limits: GraphVersionIdentityLimits,
     output_contract: tuple[JsonObject, ...] | None = None,
     summary_version: str | None = None,
+    *,
     plan: "DagPlan | None" = None,
-) -> tuple[dict[str, str], ReportTarget | AgentChain | None, str]:
+    team: bool,
+) -> tuple[
+    dict[str, str],
+    ReportTarget | AgentChain | None,
+    str,
+    CheckedGraphVersionIdentity | None,
+]:
     checked = (
         plan.version
         if plan is not None
         else await _version(connection, namespace_id, target, limits)
     )
+    if _object(checked.values.ir.get("runtime")).get("runtime") != target["runtime"]:
+        raise AgentRecordsRefused()
     outputs = checked.values.execution_contract.get("outputs")
     nodes = _object(_object(checked.values.ir.get("graph")).get("nodes"))
-    if plan is not None:
+    name = required_text(target["node_path"])
+    prefix = ["graph"]
+    checked_step = team and len(nodes) == len(KINDS)
+    successor: ReportTarget | AgentChain | None = None
+    if checked_step:
         if (
-            target["subgraph_attempt"] != 1
+            plan is not None
+            or checked_review(GraphDocument.model_validate(checked.values.ir)) is None
+            or not isinstance(outputs, list)
+            or len(outputs) != 6
+            or target["kind"] != "agent"
+            or target["node_path"] != "classify"
             or target["number"] != 1
+            or target["subgraph_attempt"] != 1
+        ):
+            raise AgentRecordsRefused()
+        _check_agent_inputs(target, {})
+    elif plan is not None:
+        declared = personal_node(plan.graph, name)
+        if not isinstance(declared, AgentNode | CommandNode):
+            raise AgentRecordsRefused()
+        ordinal = 1
+        if "@" in name:
+            owner, _, suffix = name.partition("@")
+            wrapper = plan.graph.nodes.get(owner)
+            if not isinstance(wrapper, SubgraphNode):
+                raise AgentRecordsRefused()
+            number, _, name = suffix.partition(".")
+            ordinal = int(number)
+            prefix.extend(["subgraphs", wrapper.config.body])
+            nodes = object_at(checked.values.ir, [*prefix, "nodes"])
+        if (
+            target["subgraph_attempt"] != ordinal
+            or target["number"] != target["attempt_count"]
             or target["graph_version_id"] != checked.pin.version_id
             or target["graph_id"] != checked.pin.graph_id
             or target["execution_contract_digest"]
             != checked.pin.execution_contract_digest
             or not isinstance(outputs, list)
-            or _object(nodes.get(target["node_path"])).get("kind") != target["kind"]
+            or declared.kind != target["kind"]
         ):
             raise AgentRecordsRefused()
-        successor = None
+        if not await retry_history_current(
+            connection,
+            namespace_id,
+            required_text(target["node_id"]),
+            target["number"],
+            payload(target, "input_bindings", _BINDING_BYTES),
+            personal_retry_policy(declared.retry),
+        ):
+            raise AgentRecordsRefused()
     else:
         commands = [
             name
             for name, node in nodes.items()
             if _object(node).get("kind") == "command"
         ]
-        successor: ReportTarget | AgentChain | None = None
         review = inbox_step(nodes) is not None
         chain = None
         if len(nodes) == 2 and not commands and not review:
@@ -356,7 +431,7 @@ async def _contracts(
         if (
             not isinstance(outputs, list)
             or len(outputs) != (agents + len(commands)) * 2 + int(review)
-            or _object(nodes.get(target["node_path"])).get("kind") != target["kind"]
+            or _object(nodes.get(name)).get("kind") != target["kind"]
         ):
             raise AgentRecordsRefused()
         if join is not None or chain is not None:
@@ -406,15 +481,16 @@ async def _contracts(
             successor = ReportTarget(path, ((ReportMode.RANK.value, agent),))
         elif not review and (len(nodes) != 1 or commands):
             raise AgentRecordsRefused()
+    output_path = [
+        *prefix,
+        "nodes",
+        required_text(target["node_path"]).rpartition(".")[2],
+        "outputs",
+    ]
     selected: list[JsonObject] = []
     for item in outputs:
         path = _object(item).get("path")
-        if isinstance(path, list) and path[:4] == [
-            "graph",
-            "nodes",
-            target["node_path"],
-            "outputs",
-        ]:
+        if isinstance(path, list) and path[:-1] == output_path:
             selected.append(_object(item))
     outputs = selected
     if len(outputs) != 2:
@@ -430,7 +506,7 @@ async def _contracts(
     results: dict[str, str] = {}
     spec = _REPORT_OUTPUTS if target["kind"] == "command" else _OUTPUTS
     if plan is not None:
-        node = plan.graph.nodes[target["node_path"]]
+        node = personal_node(plan.graph, required_text(target["node_path"]))
         if not isinstance(node, AgentNode | CommandNode):
             raise AgentRecordsRefused()
         port = next(
@@ -443,16 +519,15 @@ async def _contracts(
         entry = _object(item)
         for name, kind, _ in spec:
             if (
-                entry.get("path")
-                == ["graph", "nodes", target["node_path"], "outputs", name]
+                entry.get("path") == [*output_path, name]
                 and _object(entry.get("contract")).get("declared_type") == kind
             ):
                 results[name] = _digest(entry.get("contract_digest"))
     if len(results) != 2:
         raise AgentRecordsRefused()
-    config = _object(_object(nodes[target["node_path"]]).get("config"))
+    config = _object(_object(nodes[output_path[-2]]).get("config"))
     harness = required_text(config.get("harness")) if target["kind"] == "agent" else ""
-    return results, successor, harness
+    return results, successor, harness, checked if checked_step else None
 
 
 def _validation(
@@ -556,6 +631,43 @@ def _artifact(row: RowMapping) -> AgentArtifact:
     )
 
 
+async def branch_output(
+    connection: AsyncConnection, version_id: str
+) -> tuple[str, str, str, str, int, str]:
+    saved = artifact_version.c
+    row = (
+        await connection.execute(
+            select(
+                run.c.namespace_id,
+                saved.run_id,
+                saved.attempt_id,
+                bounded_text(connection, saved.storage_ref, 8192),
+                saved.size,
+                bounded_text(connection, saved.payload_digest, 64),
+            )
+            .select_from(artifact_version.join(run, run.c.id == saved.run_id))
+            .where(
+                saved.id == version_id,
+                saved.type_name == "StructuredOutput",
+                saved.status == "published",
+                saved.payload_state == "present",
+                saved.size.between(1, MAX_JSON_BYTES),
+                run.c.status == "running",
+            )
+        )
+    ).one_or_none()
+    if row is None:
+        raise AgentRecordsRefused()
+    return (
+        required_text(row[0]),
+        required_text(row[1]),
+        required_text(row[2]),
+        required_text(row[3]),
+        row[4],
+        _digest(row[5]),
+    )
+
+
 async def _pair(
     connection: AsyncConnection,
     namespace_id: str,
@@ -563,6 +675,8 @@ async def _pair(
     target: RowMapping,
     rules: AgentRecordRules,
     plan: "DagPlan | None" = None,
+    *,
+    reviewing: bool = False,
 ) -> (
     tuple[tuple[AgentArtifact, AgentArtifact], ReportTarget | AgentChain | None, str]
     | None
@@ -615,27 +729,46 @@ async def _pair(
     if items.keys() != {first, second}:
         raise AgentRecordsRefused()
     artifacts = (items[first], items[second])
-    contracts, successor, harness = await _contracts(
+    contracts, successor, harness, checked = await _contracts(
         connection,
         namespace_id,
         target,
         rules.limits,
         plan=plan,
+        team=rules.team_namespace is not None,
         summary_version=artifacts[0].version_id if target["kind"] == "agent" else None,
     )
     _check(target, run_id, artifacts, contracts)
     expected = _validation(target, artifacts, rules)
     if any(item.validation_result != expected for item in artifacts):
         raise AgentRecordsRefused()
+    if checked is not None:
+        if rules.team_namespace != namespace_id:
+            raise AgentRecordsRefused()
+        summary = artifacts[0]
+        facts = await read_quote(
+            connection,
+            RunInputBinding(
+                namespace_id, checked.pin.graph_id, checked.pin.version_id, run_id
+            ),
+            required_text(summary.version_id),
+            summary.digest,
+            reviewing=reviewing,
+            checked=checked,
+        )
+        artifacts = (replace(summary, facts=facts), artifacts[1])
     return artifacts, successor, harness
 
 
-def checked_session_metadata(session: JsonObject, *, harness: str) -> JsonObject:
+def checked_session_metadata(
+    session: JsonObject, *, harness: str, image_digest: str | None = None
+) -> JsonObject:
     metadata = _object(session.get("metadata"))
     denials = _object(session.get("denials"))
     if (
         harness not in ("codex", "pi")
         or metadata.get("harness") != harness
+        or _object(metadata.get("provenance")).get("image_digest") != image_digest
         or metadata.get("stop_reason") != "completed"
         or type(metadata.get("turns")) is not int
         or metadata["turns"] != 1
@@ -648,6 +781,28 @@ def checked_session_metadata(session: JsonObject, *, harness: str) -> JsonObject
     return metadata
 
 
+def docker_session_image(
+    recovery: HeartbeatRecovery | None,
+    *,
+    attempt_id: str,
+    domain_id: str,
+    request_digest: str,
+) -> str:
+    worker = None if recovery is None else recovery.worker
+    if (
+        worker is None
+        or worker.termination is not None
+        or (normal := worker.normal_completion) is None
+        or normal.attempt_id != attempt_id
+        or normal.execution_domain_id != domain_id
+        or normal.container is None
+        or normal.container.oom_killed
+        or normal.container.labels.request_digest != request_digest
+    ):
+        raise AgentRecordsRefused()
+    return normal.container.image_digest
+
+
 def _usage(
     target: RowMapping,
     session: JsonObject,
@@ -657,7 +812,24 @@ def _usage(
     billing: BillingClass,
     harness: str,
 ) -> tuple[UsageRow, ...]:
-    metadata = checked_session_metadata(session, harness=harness)
+    image_digest = None
+    if target["runtime"] == "docker":
+        if billing != "api_key":
+            raise AgentRecordsRefused()
+        request = ClaimRequestDescriptor.model_validate(
+            payload(target, "execution_request", MAX_REQUEST_DESCRIPTOR_BYTES)
+        )
+        image_digest = docker_session_image(
+            HeartbeatRecovery.model_validate(
+                payload(target, "recovery", HEARTBEAT_VALUE_BYTES)
+            ),
+            attempt_id=target["attempt_id"],
+            domain_id=target["execution_domain_id"],
+            request_digest=request.digest,
+        )
+    metadata = checked_session_metadata(
+        session, harness=harness, image_digest=image_digest
+    )
     if (
         _object(metadata.get("provenance")).get("worker_id") != target["worker_id"]
         or metadata.get("price_table_id") != target["price_table_id"]
@@ -721,17 +893,21 @@ async def read_agent_records(
     rules: AgentRecordRules,
     *,
     running: bool = False,
+    failed_evaluation: bool = False,
 ) -> tuple[SavedAgentRecords, ...]:
     targets = await _targets(
         connection,
         namespace_id,
         run_id,
         running=running,
+        failed_evaluation=failed_evaluation,
         team_namespace=rules.team_namespace,
     )
     records: dict[str, SavedAgentRecords] = {}
     for target in targets:
-        pair = await _pair(connection, namespace_id, run_id, target, rules)
+        pair = await _pair(
+            connection, namespace_id, run_id, target, rules, reviewing=running
+        )
         if pair is None:
             if len(targets) == 1:
                 return ()
@@ -739,6 +915,8 @@ async def read_agent_records(
         attempt_id = required_text(target["attempt_id"])
         path = required_text(target["node_path"])
         if path in records:
+            raise AgentRecordsRefused()
+        if failed_evaluation and (pair[0][0].facts is None or pair[0][0].facts.matched):
             raise AgentRecordsRefused()
         records[path] = SavedAgentRecords(
             target,
@@ -1005,6 +1183,7 @@ async def publish_agent_records(
             publishing=True,
             team_namespace=rules.team_namespace,
             kind=publication.kind,
+            include_body=rules.team_namespace is None,
         )
         target = next(
             (row for row in targets if row["attempt_id"] == claim.attempt_id), None
@@ -1028,13 +1207,14 @@ async def publish_agent_records(
         ):
             raise AgentRecordsRefused()
         plan = await _dag_plan(connection, claim.namespace_id, target, rules)
-        contracts, successor, harness = await _contracts(
+        contracts, successor, harness, _ = await _contracts(
             connection,
             claim.namespace_id,
             target,
             rules.limits,
             publication.output_contract,
             plan=plan,
+            team=rules.team_namespace is not None,
         )
         if (
             plan is None
@@ -1182,7 +1362,7 @@ async def publish_agent_records(
                             "artifact_version_id": output,
                             "input_name": item.name,
                             "consumed_artifact_version_id": item.version_id,
-                            "relation": "consumed",
+                            "relation": _relation(claim.node_path, item.node_path),
                             "created_at": now,
                             "updated_at": now,
                         }
@@ -1272,10 +1452,17 @@ async def read_dag(
     if rules.team_namespace is not None:
         return None
     targets = await _targets(
-        connection, namespace_id, run_id, publishing=claim is not None, kind=kind
+        connection,
+        namespace_id,
+        run_id,
+        publishing=claim is not None,
+        kind=kind,
+        include_body=True,
     )
     if claim is None and not targets:
-        targets = await _targets(connection, namespace_id, run_id, kind="command")
+        targets = await _targets(
+            connection, namespace_id, run_id, kind="command", include_body=True
+        )
     if claim is None:
         if not targets:
             return None
@@ -1308,6 +1495,82 @@ async def read_dag(
     )
 
 
+def _relation(consumer: str, producer: str) -> str:
+    if "@" in consumer and consumer.partition(".")[0] != producer.partition(".")[0]:
+        return "reused_invariant"
+    return "consumed"
+
+
+def _occurrences(
+    plan: DagPlan, namespace_id: str, owners: dict[str, RowMapping]
+) -> tuple[tuple[ReadinessNode, ...], dict[str, tuple[str, str]]]:
+    ordered: list[ReadinessNode] = []
+    aliases: dict[str, tuple[str, str]] = {}
+    pin = plan.version.pin
+    scope = GraphResourceScope(namespace_id, pin.graph_id, pin.version_id)
+    for root in plan.nodes:
+        if root.kind == "subgraph":
+            owner = owners.get(root.path)
+            wrapper = plan.graph.nodes[root.path]
+            if (
+                owner is None
+                or not isinstance(wrapper, SubgraphNode)
+                or plan.graph.subgraphs is MISSING
+            ):
+                raise AgentRecordsRefused()
+            body = plan.graph.subgraphs[wrapper.config.body]
+            latest = owner["subgraph_attempt"]
+            if (
+                body.retry is MISSING
+                or body.retry.max_attempts is MISSING
+                or not 1 <= latest <= body.retry.max_attempts
+                or body.outputs is MISSING
+            ):
+                raise AgentRecordsRefused()
+            if owner["status"] == "pending":
+                if latest != 1:
+                    raise AgentRecordsRefused()
+            else:
+                for number in range(1, latest + 1):
+                    iteration = BodyIteration(
+                        required_text(owner["id"]), root.path, number
+                    )
+                    if not iteration.valid():
+                        raise AgentRecordsRefused()
+                    local = graph_readiness(scope, pin, body, iteration)
+                    paths = {
+                        node.path: replace(iteration, number=1).path(node.path)
+                        if node.invariant
+                        else node.instance_path
+                        for node in local.nodes
+                    }
+                    for child in local.nodes:
+                        if number > 1 and child.invariant:
+                            continue
+                        ordered.append(
+                            replace(
+                                child,
+                                path=child.instance_path,
+                                predecessors=tuple(
+                                    paths[key] for key in child.predecessors
+                                ),
+                                inputs=tuple(
+                                    replace(
+                                        entry,
+                                        producer=paths.get(
+                                            entry.producer, entry.producer
+                                        ),
+                                    )
+                                    for entry in child.inputs
+                                ),
+                            )
+                        )
+                ((port, export),) = body.outputs.items()
+                aliases[root.path] = (port, f"{root.path}@{latest}.{export.from_}")
+        ordered.append(root)
+    return tuple(ordered), aliases
+
+
 async def _dag_records(
     connection: AsyncConnection,
     namespace_id: str,
@@ -1331,41 +1594,57 @@ async def _dag_records(
     )
     node = node_instance.c
     states = (
-        await connection.execute(
-            select(
-                bounded_text(connection, node.node_path, 64),
-                bounded_text(connection, node.status, 32),
-                bounded_text(connection, node.kind, 32),
-                node.attempt_count,
-                node.current_attempt_id,
+        (
+            await connection.execute(
+                select(
+                    node.id,
+                    node.top_level,
+                    node.subgraph_attempt,
+                    bounded_text(connection, node.node_path, 132),
+                    bounded_text(connection, node.status, 32),
+                    bounded_text(connection, node.kind, 32),
+                    node.attempt_count,
+                    node.current_attempt_id,
+                )
+                .where(node.run_id == run_id)
+                .limit(MAX_NODES + 1)
             )
-            .where(
-                node.run_id == run_id,
-                node.top_level.is_(True),
-                node.subgraph_attempt == 1,
-            )
-            .limit(MAX_NODES + 1)
         )
-    ).all()
-    status = {row.node_path: row.status for row in states}
-    nodes = {item.path: item for item in plan.nodes}
+        .mappings()
+        .all()
+    )
+    owners = {required_text(row["node_path"]): row for row in states}
+    ordered, aliases = _occurrences(plan, namespace_id, owners)
+    status = {key: row["status"] for key, row in owners.items()}
+    nodes = {item.path: item for item in ordered}
     if (
         len(states) != len(nodes)
         or status.keys() != nodes.keys()
         or any(
-            row.kind != nodes[row.node_path].kind
+            row["kind"] != nodes[key].kind
+            or row["top_level"] != (nodes[key].body is None)
             or (
-                (row.status == "skipped" or row.kind == "branch")
-                and (row.attempt_count or row.current_attempt_id is not None)
+                row["kind"] != "subgraph"
+                and row["subgraph_attempt"]
+                != (iteration.number if (iteration := nodes[key].body) else 1)
             )
-            for row in states
+            or (
+                (row["status"] == "skipped" or row["kind"] in ("branch", "subgraph"))
+                and (row["attempt_count"] or row["current_attempt_id"] is not None)
+            )
+            for key, row in owners.items()
         )
     ):
         raise AgentRecordsRefused()
     targets: dict[str, RowMapping] = {}
     for kind in ("agent", "command"):
         for target in await _targets(
-            connection, namespace_id, run_id, kind=kind, running=current is not None
+            connection,
+            namespace_id,
+            run_id,
+            kind=kind,
+            running=current is not None,
+            include_body=True,
         ):
             path = required_text(target["node_path"])
             if path in targets or path not in nodes:
@@ -1380,19 +1659,48 @@ async def _dag_records(
     consumed: set[str] = set()
     parameter = plan.legacy_parameter
     edges: set[tuple[str, str, str, str]] = set()
-    for item in plan.nodes:
+    rejected_targets: set[str] = set()
+    for item in ordered:
         name = item.path
         state = status[name]
+        body = item.body
+        prior = (
+            body is not None and body.number < owners[body.wrapper]["subgraph_attempt"]
+        )
+        if state == "skipped" and name in rejected_targets:
+            continue
         if name != active and state not in ("succeeded", "skipped"):
-            if current is None:
+            if prior and state == "cancelled" and item.kind != "branch":
+                continue
+            if current is None or prior:
                 raise AgentRecordsRefused()
             continue
-        decision = await read_dependencies(
-            connection, run_id, item, tuple(nodes[key] for key in item.predecessors)
-        )
-        if state == "skipped" and decision.outcome is DependencyOutcome.SKIPPED:
+        if item.kind == "subgraph":
+            port, source_name = aliases[name]
+            if source_name not in records or not await connection.scalar(
+                select(node.id).where(
+                    node.id == owners[name]["id"],
+                    node.consumed_versions
+                    == {port: records[source_name].artifacts[0].version_id},
+                )
+            ):
+                raise AgentRecordsRefused()
             continue
-        if decision.outcome is not DependencyOutcome.SATISFIED or state == "skipped":
+        if body is None:
+            decision = await read_dependencies(
+                connection, run_id, item, tuple(nodes[key] for key in item.predecessors)
+            )
+            if state == "skipped" and decision.outcome is DependencyOutcome.SKIPPED:
+                continue
+            if (
+                decision.outcome is not DependencyOutcome.SATISFIED
+                or state == "skipped"
+            ):
+                raise AgentRecordsRefused()
+        elif (
+            any(status[key] != "succeeded" for key in item.predecessors)
+            or state == "skipped"
+        ):
             raise AgentRecordsRefused()
         consumed.update(item.predecessors)
         declared, param_bindings = split_attempt_inputs(
@@ -1405,23 +1713,47 @@ async def _dag_records(
                 entry.optional and status[entry.producer] == "skipped"
             ):
                 continue
-            if entry.producer not in records:
+            alias = aliases.get(entry.producer)
+            producer = alias[1] if alias else entry.producer
+            if producer not in records:
                 raise AgentRecordsRefused()
-            summary = records[entry.producer].artifacts[0]
+            summary = records[producer].artifacts[0]
             version = required_text(summary.version_id)
-            if entry.output != summary.output_name or not is_identifier(version):
+            if entry.output != (
+                alias[0] if alias else summary.output_name
+            ) or not is_identifier(version):
                 raise AgentRecordsRefused()
             versions[entry.name] = version
             refs.append(
                 SummaryReference(
                     entry.name,
-                    entry.producer,
+                    producer,
                     summary.attempt_id,
                     version,
                     summary.digest,
                 )
             )
         if item.kind == "branch":
+            if body is not None:
+                selection = node.branch_selection == list(item.targets)
+                if prior:
+                    selection = rejected_route(run_id, body, item.targets)
+                elif status[body.wrapper] in ("running", "failed"):
+                    selection = selection | rejected_route(run_id, body, item.targets)
+                rejected = await connection.scalar(
+                    select(node.branch_selection == []).where(
+                        node.id == owners[name]["id"],
+                        node.consumed_versions == versions,
+                        selection,
+                    )
+                )
+                if rejected is None:
+                    raise AgentRecordsRefused()
+                if rejected:
+                    rejected_targets.update(
+                        body.path(target) for target in item.targets
+                    )
+                continue
             if (
                 await selected_group(
                     connection, run_id, name, item.choices, consumed=versions
@@ -1444,7 +1776,10 @@ async def _dag_records(
             key: versions.get(key) for key in declared
         } or consumed_versions != ({} if legacy_report else versions):
             raise AgentRecordsRefused()
-        config = plan.graph.nodes[name].config.model_dump(mode="json", by_alias=True)
+        declaration = personal_node(plan.graph, name)
+        if not isinstance(declaration, AgentNode | CommandNode):
+            raise AgentRecordsRefused()
+        config = declaration.config.model_dump(mode="json", by_alias=True)
         source = SummarySource(
             run_id,
             pin.version_id,
@@ -1456,6 +1791,15 @@ async def _dag_records(
         )
         sources[name] = source
         if name == active:
+            if target["number"] > 1:
+                await _contracts(
+                    connection,
+                    namespace_id,
+                    target,
+                    rules.limits,
+                    plan=plan,
+                    team=False,
+                )
             continue
         pair = await _pair(connection, namespace_id, run_id, target, rules, plan)
         if pair is None:
@@ -1475,7 +1819,7 @@ async def _dag_records(
                         required_text(artifact.version_id),
                         ref.name,
                         ref.version_id,
-                        "consumed",
+                        _relation(name, ref.node_path),
                     )
                 )
         records[name] = SavedAgentRecords(
@@ -1538,7 +1882,17 @@ async def _dag_records(
     return DagRecords(
         sources,
         records,
-        tuple(sorted(records.keys() - consumed)),
+        tuple(
+            aliases[name][1] if name in aliases else name
+            for name in sorted(
+                {
+                    item.path
+                    for item in plan.nodes
+                    if item.path in records or item.path in aliases
+                }
+                - consumed
+            )
+        ),
         parameter,
         branch_sources,
     )

@@ -4,6 +4,7 @@ from graphlib import TopologicalSorter
 from pydantic import MISSING
 
 from kora.ir.agent_chain import literal_agent_config, literal_parameter
+from kora.ir.config import Retry
 from kora.ir.declarations import InputRef
 from kora.ir.feedback import (
     FEEDBACK_COMMAND,
@@ -17,7 +18,16 @@ from kora.ir.feedback import (
 )
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.link_cycles import cyclic_vertices
-from kora.ir.topology import AgentNode, BranchNode, CommandNode, Graph, Node
+from kora.ir.node import ErrorClass
+from kora.ir.topology import (
+    AgentNode,
+    BranchNode,
+    CommandNode,
+    Graph,
+    Node,
+    Subgraph,
+    SubgraphNode,
+)
 from kora.ir.transforms import (
     InvalidTransform,
     path_text,
@@ -27,6 +37,14 @@ from kora.ir.transforms import (
 )
 from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
 
+MAX_ATTEMPTS = 3
+DEFAULT_RETRY = (
+    ErrorClass.ATTEMPT_FAILED,
+    ErrorClass.ARTIFACT_INVALID,
+    ErrorClass.TIMEOUT,
+    ErrorClass.HARNESS_ERROR,
+)
+RETRYABLE = (*DEFAULT_RETRY, ErrorClass.COMMAND_FAILED)
 MAX_NODES = 32
 MAX_PORTS = 32
 RULES = ("all_success", "none_failed_min_one_success", "one_success")
@@ -80,6 +98,15 @@ def legacy_parameter(graph: Graph) -> str | None:
 
 def general_graph(graph: Graph) -> bool:
     nodes = tuple(graph.nodes.values())
+    if any(isinstance(node, SubgraphNode) for node in nodes):
+        return graph.subgraphs is not MISSING and all(
+            isinstance(node, AgentNode | CommandNode | BranchNode | SubgraphNode)
+            for node in nodes
+        )
+    if any(node.retry is not MISSING for node in nodes) and all(
+        isinstance(node, (AgentNode, CommandNode, BranchNode)) for node in nodes
+    ):
+        return True
     commands = [node for node in nodes if isinstance(node, CommandNode)]
     if any(node.config.cmd[0] == BUILTIN for node in commands):
         return True
@@ -130,7 +157,9 @@ def projected_schema(schema: JsonObject, path: str) -> JsonObject:
     return schema
 
 
-def input_schema(graph: Graph, ref: InputRef) -> JsonObject:
+def input_schema(
+    graph: Graph | Subgraph, ref: InputRef, params: JsonObject | MISSING
+) -> JsonObject:
     if ref.type != "StructuredOutput" or ref.from_ is MISSING:
         raise InvalidTransform("Bind a StructuredOutput producer.")
     schema: JsonObject | MISSING
@@ -139,10 +168,14 @@ def input_schema(graph: Graph, ref: InputRef) -> JsonObject:
             raise InvalidTransform(
                 "Use a required parameter binding without an output."
             )
-        schema = {} if graph.params is MISSING else graph.params
+        schema = {} if params is MISSING else params
     else:
         producer = graph.nodes.get(ref.from_)
-        if not isinstance(producer, AgentNode | CommandNode) or ref.output is MISSING:
+        if (
+            not isinstance(producer, AgentNode | CommandNode | SubgraphNode)
+            or ref.output is MISSING
+            or producer.outputs is MISSING
+        ):
             raise InvalidTransform("Bind an agent or command output.")
         output = producer.outputs.get(ref.output)
         if output is None or output.type != "StructuredOutput":
@@ -271,7 +304,7 @@ def target_groups(node: BranchNode) -> tuple[tuple[str, ...], ...]:
     return (*(case.to for case in config.cases), config.else_)
 
 
-def _feedback(graph: Graph, name: str, node: CommandNode) -> None:
+def _feedback(graph: Graph | Subgraph, name: str, node: CommandNode) -> None:
     if node.inputs is MISSING:
         raise InvalidTransform("Declare the feedback inputs.")
     producers: list[tuple[str, str]] = []
@@ -282,6 +315,10 @@ def _feedback(graph: Graph, name: str, node: CommandNode) -> None:
             agent := graph.nodes.get(ref.from_), AgentNode
         ):
             raise InvalidTransform("Use complete agent summaries for feedback.")
+        if key in ("left", "right") and agent.retry is not MISSING:
+            raise InvalidTransform(
+                "Keep the installed comparison's producers on a single attempt."
+            )
         if key == "groups":
             if not valid_feedback_topics(agent):
                 raise InvalidTransform("Require supported feedback topics.")
@@ -300,9 +337,35 @@ def _feedback(graph: Graph, name: str, node: CommandNode) -> None:
         raise InvalidTransform("Use the installed feedback report bindings.")
 
 
+def personal_retry(retry: Retry) -> bool:
+    return (
+        retry.max_attempts is not MISSING
+        and 1 <= retry.max_attempts <= MAX_ATTEMPTS
+        and retry.model_dump().keys() <= {"max_attempts", "retry_on"}
+        and (
+            retry.retry_on is MISSING
+            or all(item in RETRYABLE for item in retry.retry_on)
+        )
+    )
+
+
 def _validate_node(
-    graph: Graph, name: str, node: Node, controlled: dict[str, str]
+    graph: Graph | Subgraph,
+    name: str,
+    node: Node,
+    controlled: dict[str, str],
+    params: JsonObject | MISSING,
 ) -> None:
+    if isinstance(node, SubgraphNode):
+        if not isinstance(graph, Graph) or not node.model_dump().keys() <= {
+            "source",
+            "description",
+            "kind",
+            "outputs",
+            "config",
+        }:
+            raise InvalidTransform("Use a top-level subgraph without overrides.")
+        return
     if not isinstance(node, AgentNode | CommandNode | BranchNode):
         raise InvalidTransform("Use agents, built-in transforms and branches.")
     if node.inputs is MISSING or not 1 <= len(node.inputs) <= MAX_PORTS:
@@ -318,8 +381,34 @@ def _validate_node(
         "config",
         "depends_on",
         "trigger_rule",
+        "retry",
+        "attempt_invariant",
     }:
         raise InvalidTransform("Unsupported personal node configuration.")
+    if node.retry is not MISSING and (
+        isinstance(node, BranchNode) or not personal_retry(node.retry)
+    ):
+        raise InvalidTransform(
+            "Use only a bounded personal retry on an agent or transform."
+        )
+    if node.attempt_invariant is not MISSING and (
+        not isinstance(graph, Subgraph)
+        or node.attempt_invariant is not True
+        or isinstance(node, BranchNode)
+        or name in controlled
+        or any(
+            ref.from_ != "$params"
+            and (
+                ref.from_ is MISSING
+                or ref.from_ not in graph.nodes
+                or graph.nodes[ref.from_].attempt_invariant is not True
+            )
+            for ref in node.inputs.values()
+        )
+    ):
+        raise InvalidTransform(
+            "An invariant must depend only on parameters or invariant steps in a body."
+        )
     if node.depends_on != ((controlled[name],) if name in controlled else MISSING):
         raise InvalidTransform("Only a branch can add a control dependency.")
     schemas: dict[str, JsonObject] = {}
@@ -328,7 +417,7 @@ def _validate_node(
             raise InvalidTransform(
                 "Use optional only for branch alternatives at a join."
             )
-        schemas[port] = input_schema(graph, ref)
+        schemas[port] = input_schema(graph, ref, params)
     if isinstance(node, AgentNode):
         if not literal_agent_config(node, named=True):
             raise InvalidTransform(
@@ -337,8 +426,17 @@ def _validate_node(
     elif isinstance(node, BranchNode):
         if (
             node.outputs is not MISSING
-            or node.config.else_reason is not MISSING
-            or any(case.reason is not MISSING for case in node.config.cases)
+            or node.config.else_reason
+            != (
+                "'attempt_failed'"
+                if node.config.else_ == ("$fail_attempt",)
+                else MISSING
+            )
+            or any(
+                case.reason
+                != ("'attempt_failed'" if case.to == ("$fail_attempt",) else MISSING)
+                for case in node.config.cases
+            )
             or any(
                 ref.optional is True or ref.from_ == "$params"
                 for ref in node.inputs.values()
@@ -384,25 +482,108 @@ class DagIssue:
 
 
 def dag_issue(graph: Graph) -> DagIssue | None:
+    definitions = {} if graph.subgraphs is MISSING else graph.subgraphs
+    used: set[str] = set()
+    total = len(graph.nodes)
+    for name, node in graph.nodes.items():
+        if not isinstance(node, SubgraphNode):
+            continue
+        body = definitions.get(node.config.body)
+        if body is None or node.config.body in used:
+            return DagIssue(name, "Declare one distinct body for each subgraph.")
+        used.add(node.config.body)
+        if (
+            body.retry is MISSING
+            or not personal_retry(body.retry)
+            or body.retry.retry_on != (ErrorClass.ATTEMPT_FAILED,)
+            or body.retry.max_attempts is MISSING
+            or body.inputs is not MISSING
+            or body.limits is not MISSING
+            or body.outputs is MISSING
+            or len(body.outputs) != 1
+            or node.outputs is MISSING
+            or node.outputs.keys() != body.outputs.keys()
+        ):
+            return DagIssue(
+                name, "Declare one body output and retry attempt_failed up to 3 times."
+            )
+        total += len(body.nodes) * body.retry.max_attempts
+        if total > MAX_NODES:
+            return DagIssue(name, "Declare at most 32 nodes across all iterations.")
+        port, export = next(iter(body.outputs.items()))
+        producer = body.nodes.get(export.from_)
+        output = node.outputs[port]
+        if (
+            not isinstance(producer, AgentNode | CommandNode)
+            or export.type != "StructuredOutput"
+            or export.output not in producer.outputs
+            or producer.outputs[export.output].type != "StructuredOutput"
+            or output.type != export.type
+            or output.collect is not MISSING
+            or output.schema_ is MISSING
+            or output.schema_
+            != (
+                producer.config.output_schema
+                if isinstance(producer, AgentNode)
+                else producer.outputs[export.output].schema_
+            )
+        ):
+            return DagIssue(
+                name,
+                "Export a declared structured body output with its original schema.",
+            )
+        issue = _scope_issue(body, graph.params)
+        if issue is not None:
+            return DagIssue(name, issue.message)
+    if used != definitions.keys() or (graph.subgraphs is not MISSING and not used):
+        return DagIssue(min(graph.nodes), "Use each declared subgraph.")
+    return _scope_issue(graph, graph.params)
+
+
+def _scope_issue(
+    graph: Graph | Subgraph, params: JsonObject | MISSING
+) -> DagIssue | None:
     name = min(graph.nodes)
     if len(graph.nodes) > MAX_NODES:
         return DagIssue(name, "Declare at most 32 nodes.")
     controlled: dict[str, str] = {}
     try:
+        branches = 0
         for name in sorted(graph.nodes):
             node = graph.nodes[name]
             if isinstance(node, BranchNode):
-                for group in target_groups(node):
+                branches += 1
+                groups = target_groups(node)
+                if isinstance(graph, Subgraph):
+                    if (
+                        len(groups) != 2
+                        or any(len(group) != 1 for group in groups)
+                        or groups.count(("$fail_attempt",)) != 1
+                        or node.inputs is MISSING
+                        or len(node.inputs) != 1
+                        or next(iter(node.inputs.values())).path is not MISSING
+                    ):
+                        return DagIssue(
+                            name,
+                            "Branch on one complete output and include $fail_attempt.",
+                        )
+                elif graph.subgraphs is not MISSING:
+                    return DagIssue(name, "Place the branch inside the bounded body.")
+                for group in groups:
                     for target in group:
+                        if isinstance(graph, Subgraph) and target == "$fail_attempt":
+                            continue
                         if target in controlled or target not in graph.nodes:
                             raise InvalidTransform(
                                 "Use distinct declared branch targets."
                             )
                         controlled[target] = name
+        if isinstance(graph, Subgraph) and branches != 1:
+            return DagIssue(name, "Declare one exit branch in the body.")
         edges: dict[str, set[str]] = {}
         for name in sorted(graph.nodes):
             node = graph.nodes[name]
-            _validate_node(graph, name, node, controlled)
+            _validate_node(graph, name, node, controlled, params)
             edges[name] = {controlled[name]} if name in controlled else set()
             if node.inputs is not MISSING:
                 edges[name].update(
@@ -418,7 +599,7 @@ def dag_issue(graph: Graph) -> DagIssue | None:
 
 
 def _route_issue(
-    graph: Graph, edges: dict[str, set[str]], controlled: dict[str, str]
+    graph: Graph | Subgraph, edges: dict[str, set[str]], controlled: dict[str, str]
 ) -> DagIssue | None:
     routes: list[tuple[set[str], set[str]]] = [(set(), set())]
     data_nodes: set[str] = set()
@@ -429,11 +610,9 @@ def _route_issue(
             *(ancestors[source] for source in edges[name])
         )
         node = graph.nodes[name]
-        if node.inputs is MISSING:
-            raise InvalidTransform("Declare named inputs.")
         required = {
             ref.from_
-            for ref in node.inputs.values()
+            for ref in (() if node.inputs is MISSING else node.inputs.values())
             if ref.from_ is not MISSING
             and ref.from_ != "$params"
             and ref.optional is not True
@@ -441,6 +620,7 @@ def _route_issue(
         if (
             isinstance(node, CommandNode)
             and node.config.cmd == FEEDBACK_COMMAND
+            and node.inputs is not MISSING
             and "left" in node.inputs
             and any(required & ancestors[producer] for producer in required)
         ):
@@ -471,8 +651,31 @@ def _route_issue(
                 name, "Mandatory inputs cannot succeed together on any branch route."
             )
         routes = expanded
+    if isinstance(graph, Subgraph):
+        if graph.outputs is MISSING:
+            raise InvalidTransform("Declare the exit output.")
+        exit_node = next(iter(graph.outputs.values())).from_
+        for completed, selected in routes:
+            if "$fail_attempt" in selected:
+                continue
+            if exit_node not in completed or ancestors[exit_node] != set(
+                graph.nodes
+            ) - {exit_node}:
+                return DagIssue(
+                    exit_node, "Return the terminal output of the successful branch."
+                )
+        branch = next(
+            name for name, node in graph.nodes.items() if isinstance(node, BranchNode)
+        )
+        if any(
+            node.attempt_invariant is True and name not in ancestors[branch]
+            for name, node in graph.nodes.items()
+        ):
+            return DagIssue(branch, "Complete invariant steps before branching.")
     guaranteed = set(graph.nodes)
-    for completed, _ in routes:
+    for completed, selected in routes:
+        if "$fail_attempt" in selected:
+            continue
         guaranteed.intersection_update(completed)
         sinks = completed & data_nodes
         for name in completed:
@@ -493,6 +696,27 @@ def _route_issue(
 
 
 def supported_dag(graph: Graph) -> bool:
-    return (
-        general_graph(graph) and graph.subgraphs is MISSING and dag_issue(graph) is None
-    )
+    return general_graph(graph) and dag_issue(graph) is None
+
+
+def personal_node(graph: Graph, path: str) -> Node | None:
+    wrapper, marker, suffix = path.partition("@")
+    if not marker:
+        return graph.nodes.get(path)
+    owner = graph.nodes.get(wrapper)
+    number, _, local = suffix.partition(".")
+    if not isinstance(owner, SubgraphNode) or graph.subgraphs is MISSING:
+        return None
+    body = graph.subgraphs.get(owner.config.body)
+    if (
+        body is None
+        or body.retry is MISSING
+        or body.retry.max_attempts is MISSING
+        or number not in ("1", "2", "3")
+        or int(number) > body.retry.max_attempts
+    ):
+        return None
+    node = body.nodes.get(local)
+    if node is None or (node.attempt_invariant is True and number != "1"):
+        return None
+    return node
