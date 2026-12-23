@@ -19,6 +19,8 @@ from scripts.ci.ci_recovery import (
     Run,
     Step,
     classify,
+    failure_overview,
+    interrupted_jobs,
     mapping,
     parse_job,
     parse_run,
@@ -229,6 +231,88 @@ def test_failing_joins_with_root_jobs_present_do_not_rerun() -> None:
 
     assert decision.verdict == "no_rerun"
     assert decision.reason == "no_infrastructure_cause"
+
+
+@pytest.mark.parametrize(
+    ("fixture", "cause", "joins"),
+    [
+        ("failed_test_lane", "test execution", 4),
+        ("deadline_during_tests", "test execution (deadline)", 4),
+        ("download_failure_and_deadline", "host setup (deadline)", 4),
+        ("unacquired_general_lanes", "runner unassigned", 5),
+    ],
+)
+def test_failure_overview_distinguishes_the_first_step_from_downstream_gates(
+    fixture: str, cause: str, joins: int
+) -> None:
+    evidence = recorded(fixture)
+    original = classify(evidence)
+
+    overview = "\n".join(failure_overview(evidence, REPOSITORY))
+
+    assert cause in overview
+    assert (
+        f"https://github.com/{REPOSITORY}/actions/runs/{evidence.run.id}/job/"
+        in overview
+    )
+    assert f"{joins} downstream checks" in overview
+    assert classify(evidence) == original
+    if fixture == "download_failure_and_deadline":
+        assert overview.count("dependency setup") == 2
+        assert "artifact upload" not in overview
+
+
+def test_overview_orders_observed_steps_without_echoing_untrusted_values() -> None:
+    evidence = recorded("failed_test_lane")
+    failures = (
+        ("Install browser system packages", "2026-12-23T11:11:04Z"),
+        ("private-step", "private-time"),
+        ("Collect and execute the exact test lane", "2026-12-23T11:11:03Z"),
+    )
+    jobs = tuple(
+        dataclasses.replace(
+            gate_job(index, "untrusted", name),
+            steps=(Step(name, "failure", when),),
+        )
+        for index, (name, when) in enumerate(failures, 1)
+    )
+
+    overview = "\n".join(
+        failure_overview(dataclasses.replace(evidence, jobs=jobs), REPOSITORY)
+    )
+
+    assert overview.index("test execution") < overview.index("dependency setup")
+    assert overview.index("dependency setup") < overview.index("time unavailable")
+    assert "untrusted" not in overview
+    assert "private" not in overview
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_deadline_diagnostics_cannot_authorize_a_rerun(available: bool) -> None:
+    original = first_attempt(recorded("deadline_during_tests"))
+    evidence = dataclasses.replace(original, annotations={})
+    requests: list[int] = []
+
+    def read(job: int) -> tuple[str, ...]:
+        requests.append(job)
+        if not available:
+            raise TimeoutError("private")
+        return (
+            *original.annotations[job],
+            "The job was not acquired by Runner private",
+        )
+
+    observed = interrupted_jobs(evidence, read)
+    overview = "\n".join(failure_overview(observed, REPOSITORY))
+
+    assert requests == [
+        job.id for job in evidence.jobs if job.conclusion == "cancelled"
+    ]
+    assert classify(evidence) == classify(observed)
+    assert classify(observed).verdict == "no_rerun"
+    assert ("(deadline)" if available else "(interrupted)") in overview
+    assert "private" not in str(observed.annotations)
+    assert "private" not in overview
 
 
 def test_failed_test_lane_does_not_rerun() -> None:
@@ -533,6 +617,8 @@ def test_fork_run_is_skipped() -> None:
 
 
 class RerunFake:
+    repository = REPOSITORY
+
     def __init__(self, trigger: int, status: int, observation: Run | Exception) -> None:
         self.trigger = trigger
         self.status = status

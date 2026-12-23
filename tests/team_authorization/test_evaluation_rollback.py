@@ -11,6 +11,7 @@ from kora.plugins.authentication.oidc_identity import OidcClient
 from tests.api.deployment_cases import preparer
 from tests.api.support import storage_dir
 from tests.plugins.authentication.test_oidc import client, signer
+from tests.support.ci_progress import progress
 from tests.team_authorization.evaluation_stand import (
     EVAL,
     FIXED,
@@ -60,14 +61,19 @@ async def test_corrected_release_and_rollback(
         scheduler.triggers = notify_progress
         try:
             async with asyncio.timeout(60):
+                progress.mark("await-progress")
                 await attached.wait()
                 await pilot.start(proposal)
                 for _ in range(8):
+                    progress.mark("await-progress")
                     await advanced.wait()
                     advanced.clear()
+                    progress.mark("claim")
                     claim = await pilot.worker.next_claim()
                     async with turn:
+                        progress.mark("execute")
                         await pilot.worker.execute(claim)
+                progress.mark("await-progress")
                 await advanced.wait()
                 report = await pilot.report(proposal)
         finally:

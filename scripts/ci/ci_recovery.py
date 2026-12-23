@@ -24,12 +24,14 @@ WORKFLOW_NAME = "CI"
 WORKFLOW_PATH = ".github/workflows/ci.yml"
 DEFAULT_BRANCH = "master"
 NOT_ACQUIRED = "The job was not acquired by Runner"
+DEADLINE = "The job has exceeded the maximum execution time"
 HOSTED_LABELS = frozenset({"ubuntu-24.04", "ubuntu-latest", "macos-15"})
 GATE_INPUTS = (
     ".github/workflows/ci.yml",
     "scripts/ci/require_outcomes.sh",
     "tests/scaffold_evidence.py",
     "scripts/ci/lane_plan.py",
+    "scripts/ci/lane_limits.py",
     "scripts/ci/mermaid_inputs.py",
     "scripts/ci/macos_storage_frontend.py",
     "scripts/ci/macos_storage_frontend.sh",
@@ -142,6 +144,7 @@ class RecoveryError(RuntimeError):
 class Step:
     name: str
     conclusion: str | None
+    completed_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -287,6 +290,7 @@ def parse_job(value: object) -> Job:
             Step(
                 name=text(mapping(step)["name"]),
                 conclusion=optional_text(mapping(step)["conclusion"]),
+                completed_at=optional_text(mapping(step).get("completed_at")),
             )
             for step in sequence(data["steps"])
         ),
@@ -603,6 +607,9 @@ class Client:
 
 class RerunService(Protocol):
     @property
+    def repository(self) -> str: ...
+
+    @property
     def trigger(self) -> int: ...
 
     def run(self, run_id: int) -> Run: ...
@@ -688,6 +695,107 @@ def job_record(item: Classified, evidence: Evidence | None) -> dict[str, object]
     }
 
 
+def failure_phase(step: Step | None) -> str:
+    if step is None:
+        return "no failed step reported"
+    if step.name.startswith(("Install ", "Prepare verified ", "Prepare browser ")):
+        return "dependency setup"
+    if step.name.startswith("Run actions/upload-artifact@"):
+        return "artifact upload"
+    if step.name.startswith("Run actions/download-artifact@"):
+        return "artifact download"
+    return {
+        "Plan general lanes from measured test durations": "lane planning",
+        "Collect and execute the exact test lane": "test execution",
+        "Prepare local runtime host fixtures": "host setup",
+        "Remove local runtime host fixtures": "host cleanup",
+        "Run browser checks": "browser checks",
+        "Check browser sources": "browser sources",
+        "Check Python and frontend sources": "static checks",
+        "Check lockfile and Python style": "lockfile and Ruff",
+        "Build isolated distributions offline": "distribution build",
+        VERIFY_STEP: "coverage verification",
+        TIMINGS_STEP: "timing verification",
+    }.get(step.name, "other step")
+
+
+def interrupted_jobs(
+    evidence: Evidence, annotations: Callable[[int], tuple[str, ...]]
+) -> Evidence:
+    messages = dict(evidence.annotations)
+    interrupted = [
+        job for job in evidence.jobs if job.steps and job.conclusion == "cancelled"
+    ]
+    for job in interrupted[:3]:
+        try:
+            if any(line.startswith(DEADLINE) for line in annotations(job.id)):
+                messages[job.id] = (DEADLINE,)
+        except (
+            RecoveryError,
+            OSError,
+            HTTPException,
+            ValueError,
+            KeyError,
+            RecursionError,
+        ):
+            break
+    return dataclasses.replace(evidence, annotations=messages)
+
+
+def failure_overview(evidence: Evidence, repository: str) -> list[str]:
+    failures: list[tuple[str, int, str]] = []
+    joins = 0
+    for item in classify_jobs(evidence):
+        job = item.job
+        broken = [step for step in job.steps if step_failed(step.conclusion)]
+        if item.kind == "dependent" or any(
+            job.name in join.names
+            and broken
+            and all(step.name in join.checks for step in broken)
+            and any(
+                failed(other.conclusion)
+                for group in join.needs
+                for other in members(evidence.jobs, group)
+            )
+            for join in JOINS
+        ):
+            joins += 1
+            continue
+        step = broken[0] if broken else None
+        when = step.completed_at if step else None
+        if not when or not re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", when
+        ):
+            when = "time unavailable"
+        phase = "runner unassigned" if item.kind == "no_runner" else failure_phase(step)
+        if (
+            job.conclusion == "timed_out"
+            or (step and step.conclusion == "timed_out")
+            or any(
+                line.startswith(DEADLINE)
+                for line in evidence.annotations.get(job.id, ())
+            )
+        ):
+            phase += " (deadline)"
+        elif step and step.conclusion == "cancelled":
+            phase += " (interrupted)"
+        failures.append((when, job.id, phase))
+    if not failures and not joins:
+        return []
+    url = f"https://github.com/{repository}/actions/runs/{evidence.run.id}/job"
+    return [
+        "### First unsuccessful step per job",
+        "",
+        *(
+            f"- {when} — {phase} ([job {identifier}]({url}/{identifier}))"
+            for when, identifier, phase in sorted(failures)[:20]
+        ),
+        "",
+        f"{len(failures)} jobs to inspect, {joins} downstream checks.",
+        "",
+    ]
+
+
 def run_record(
     run: Run, decision: Decision, evidence: Evidence | None, attempt: int | None
 ) -> dict[str, object]:
@@ -757,6 +865,8 @@ def main() -> int:
     if early is None:
         evidence = collect(client, run, checkout)
         decision = classify(evidence)
+        if decision.verdict == "no_rerun":
+            evidence = interrupted_jobs(evidence, client.annotations)
     else:
         decision = Decision("skip", early)
     return report_recovery(
@@ -793,8 +903,13 @@ def report_recovery(
         summary["rerun_http_status"] = status
         summary["rerun_readback"] = "attempt_observed" if attempt else "unconfirmed"
     emit(summary)
+    overview = (
+        failure_overview(evidence, client.repository) if evidence is not None else []
+    )
     with open(summary_path, "a", encoding="utf-8") as stream:
-        stream.write("\n".join([*table_lines([summary]), *table_lines(jobs)]) + "\n")
+        stream.write(
+            "\n".join([*overview, *table_lines([summary]), *table_lines(jobs)]) + "\n"
+        )
     return 1 if status == 502 else 0
 
 

@@ -9,14 +9,34 @@ from pathlib import Path
 import pytest
 
 from scripts.ci.secret_scan import (
+    FINDINGS,
     Artifact,
     cached_archive,
     executable,
     git,
     log_options,
+    scan_command,
     scan_range,
 )
 from tests.support.secret_scan_probe import commit, repository
+
+
+def test_secret_scan_separates_findings_from_tool_errors(tmp_path: Path) -> None:
+    scanner = tmp_path / "scanner"
+
+    command = scan_command(scanner, tmp_path, "--all")
+
+    assert FINDINGS == 41
+    assert command == [
+        str(scanner),
+        "git",
+        str(tmp_path),
+        "--redact=100",
+        "--no-banner",
+        "--log-level=error",
+        "--exit-code=41",
+        f"--log-opts={log_options('--all')}",
+    ]
 
 
 def pull_event(base: str, head: str) -> dict[str, object]:

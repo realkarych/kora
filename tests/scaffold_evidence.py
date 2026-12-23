@@ -1,9 +1,11 @@
 import hashlib
 import json
+import os
 import re
 import stat
 import sys
 import tempfile
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +15,7 @@ from pydantic import Field, StrictStr
 
 from kora.protocols.common import BoundaryModel
 from scripts.ci.lane_plan import (
+    ARTIFACT,
     CHILDREN,
     EXTRA_RUNTIME_LANE,
     LOCAL_RUNTIME_LAUNCH_LANES,
@@ -25,12 +28,15 @@ from scripts.ci.lane_plan import (
     STORAGE_EXTRA_INSTALLED_LANE,
     STORAGE_SOURCE_LANE,
     TABLE,
+    TARGET_MILLISECONDS,
     UBUNTU_PYTHON_FLOOR,
     Child,
     Durations,
     Plan,
+    PlanFailure,
     Table,
     assign,
+    estimates,
     general_lane_limit,
     general_lanes,
     identity,
@@ -39,8 +45,10 @@ from scripts.ci.lane_plan import (
     local_runtime_launch_lanes,
     minimum_plan,
     module_of,
+    projected_lanes,
     recorded_table,
     table_text,
+    unrecorded_rate,
 )
 from tests.measurements.storage_evidence_common import (
     EvidenceFailure,
@@ -523,7 +531,6 @@ def local_runtime_partition(
         PI_NATIVE_TOOLS_MODULE: MACOS_PI_TOOLS_LANE if macos else first,
     }
     pi_launch_lanes = dict.fromkeys(PI_LAUNCH_EXCEPTIONS, extra_lane)
-    first_lane_cases: set[str] = set()
     if macos:
         pi_launch_lanes.update(
             {
@@ -533,10 +540,6 @@ def local_runtime_partition(
                 PI_SUBSTITUTION_TEST: second,
             }
         )
-        tools = sorted(
-            node for node in launch_nodes if module_of(node) == PI_NATIVE_TOOLS_MODULE
-        )
-        first_lane_cases.update(PI_SUPERVISOR_HTTP_AND_POLICY, tools[4::5])
     missing = set(PI_LAUNCH_EXCEPTIONS)
     assigned: dict[str, list[str]] = {
         lane: [] for lane in local_runtime_launch_lanes(operating_system)
@@ -545,7 +548,15 @@ def local_runtime_partition(
         module = module_of(node)
         name = selection_test_name(node, LOCAL_RUNTIME_LAUNCH_MODULES)
         lane = module_lanes[module]
-        if node in first_lane_cases:
+        if macos and (
+            node in PI_SUPERVISOR_HTTP_AND_POLICY
+            or (module == PI_NATIVE_TOOLS_MODULE and name.startswith("test_pi_mcp_"))
+            or (
+                module == PI_NATIVE_LAUNCH_MODULE
+                and name == PI_SUBSTITUTION_TEST
+                and node.endswith("/package.json]")
+            )
+        ):
             lane = first
         elif module == PI_NATIVE_LAUNCH_MODULE and name in pi_launch_lanes:
             lane = pi_launch_lanes[name]
@@ -800,6 +811,7 @@ def matrix_rows(counts: Mapping[str, int]) -> dict[str, list[MatrixRow]]:
     rows["linux"].sort(key=lambda row: str(row["lane"]).startswith("general-"))
     rows["macos"].sort(
         key=lambda row: (
+            row["lane"] == STORAGE_SOURCE_LANE,
             row["lane"] in INSTALLED_STORAGE_LANES,
             row["lane"] in ("local-runtime", EXTRA_RUNTIME_LANE),
         )
@@ -819,27 +831,85 @@ def compact(value: object) -> str:
     return json.dumps(value, separators=(",", ":"), sort_keys=True)
 
 
-def plan_outputs(linux: Path, macos: Path, table: Table) -> dict[str, str]:
+def capacity_line(
+    key: str, nodes: Iterable[str], durations: Durations, plan: Plan
+) -> str:
+    estimated = estimates(nodes, durations)
+    unknown = Counter(
+        module_of(node) for node in estimated if module_of(node) not in durations
+    )
+    rate = unrecorded_rate(durations)
+    limit = general_lane_limit(key)
+    total = sum(estimated.values())
+    remaining = limit * CHILDREN * TARGET_MILLISECONDS - total
+    required = str(len(plan)) if plan else projected_lanes(estimated, durations)
+    peak = (
+        f"{max(child.milliseconds for lane in plan for child in lane) / 1000:.1f} s"
+        if plan
+        else "no admitted plan"
+    )
+
+    def additional(count: int) -> str:
+        added = {f"<new module>::test[{i}]": rate for i in range(count)}
+        return projected_lanes(estimated | added, durations)
+
+    def module_label(module: str) -> str:
+        if module not in durations:
+            return "new module"
+        name = module.rpartition("/")[2]
+        return (
+            name
+            if re.fullmatch(r"test_[a-z0-9_]{1,80}\.py", name)
+            else "recorded module"
+        )
+
+    slower = {node: (cost * 11 + 9) // 10 for node, cost in estimated.items()}
+    outlier = estimated | {"<long test>::test": TARGET_MILLISECONDS * 2}
+    costs: Counter[str] = Counter()
+    for node, cost in estimated.items():
+        costs[module_of(node)] += cost
+    largest = ", ".join(
+        f"{module_label(module)} {ms / 1000:.1f}" for module, ms in costs.most_common(3)
+    )
+    return (
+        f"{key}: {len(estimated)} general tests, {total / 1000:.1f} s planned in "
+        f"{required}/{limit} lanes, largest child {peak}. "
+        f"Budget remaining {remaining / 1000:+.1f} s. "
+        f"{unknown.total()} tests in {len(unknown)} new modules at {rate} ms each. "
+        f"Largest modules (s): {largest}. "
+        f"Projected lanes with 181 new tests: {additional(181)}, "
+        f"with 500 new tests: {additional(500)}, "
+        f"with 10% slower tests: {projected_lanes(slower, durations)}, "
+        f"with one extra 420 s test: {projected_lanes(outlier, durations)}."
+    )
+
+
+def plan_outputs(
+    linux: Path, macos: Path, table: Table, summary: TextIO | None = None
+) -> dict[str, str]:
     collections = {
         "ubuntu-24.04": general_nodes(validated_collection(linux)),
         MACOS: general_nodes(validated_collection(macos)),
     }
     counts: dict[str, int] = {}
+    failures: list[str] = []
     for system, python, _ in ENVIRONMENTS:
         key = environment_key(system, python)
         nodes = collections[system]
-        plan = minimum_plan(
-            nodes,
-            environment_durations(table, key),
-            maximum_lanes=general_lane_limit(key),
-        )
-        counts[key] = len(plan)
-        largest = max(child.milliseconds for lane in plan for child in lane)
-        planned = sum(child.milliseconds for lane in plan for child in lane)
-        sys.stderr.write(
-            f"{key}: {len(nodes)} general tests, {planned / 1000:.1f} s planned in "
-            f"{len(plan)} lanes, largest child {largest / 1000:.1f} s\n"
-        )
+        durations = environment_durations(table, key)
+        try:
+            plan = minimum_plan(nodes, durations, maximum_lanes=general_lane_limit(key))
+        except PlanFailure as error:
+            failures.append(f"{key}: {error}")
+            plan = ()
+        else:
+            counts[key] = len(plan)
+        line = capacity_line(key, nodes, durations, plan)
+        sys.stderr.write(line + "\n")
+        if summary is not None:
+            summary.write(f"- {line}\n")
+    if failures:
+        raise PlanFailure("; ".join(failures))
     rows = matrix_rows(counts)
     return {
         "linux": compact({"include": rows["linux"]}),
@@ -1146,6 +1216,30 @@ def timing_lines(timing: ChildTiming) -> str:
     return line
 
 
+def compare_durations(artifacts: Path, current: Table, candidate: Table) -> None:
+    collections = {
+        match["environment"]: directory / "complete.txt"
+        for directory in artifacts.iterdir()
+        if (match := ARTIFACT.fullmatch(directory.name))
+        and match["lane"] == "general-1"
+    }
+    for system, python, _ in ENVIRONMENTS:
+        key = environment_key(system, python)
+        if key not in collections:
+            raise PlanFailure(f"missing collection for {key}")
+        nodes = general_nodes(validated_collection(collections[key]))
+        for label, profile in (("Current", current), ("Candidate", candidate)):
+            durations = environment_durations(profile, key)
+            try:
+                plan = minimum_plan(
+                    nodes, durations, maximum_lanes=general_lane_limit(key)
+                )
+            except PlanFailure:
+                plan = ()
+            line = capacity_line(key, nodes, durations, plan)
+            sys.stderr.write(f"{label} {line}\n")
+
+
 def refresh_durations(artifacts: Path) -> Table:
     table = recorded_table(
         artifacts,
@@ -1154,6 +1248,7 @@ def refresh_durations(artifacts: Path) -> Table:
             environment_key(system, python) for system, python, _ in ENVIRONMENTS
         ),
     )
+    compare_durations(artifacts, load_table(), table)
     TABLE.write_text(table_text(table))
     return table
 
@@ -1164,7 +1259,10 @@ def main(arguments: list[str]) -> None:
             result = verify_scheduled(Path(report), operating_system, lane)
             sys.stdout.write(json.dumps(result) + "\n")
         case ["matrix", linux, macos]:
-            outputs = plan_outputs(Path(linux), Path(macos), load_table())
+            with Path(os.environ.get("GITHUB_STEP_SUMMARY", os.devnull)).open(
+                "a"
+            ) as summary:
+                outputs = plan_outputs(Path(linux), Path(macos), load_table(), summary)
             sys.stdout.write(
                 "".join(f"{name}={value}\n" for name, value in outputs.items())
             )

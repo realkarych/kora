@@ -231,6 +231,7 @@ def test_pull_requests_that_edit_a_scheduled_input_run_the_daily_workflow() -> N
     expected = [
         ".github/workflows/daily-lanes.yml",
         "scripts/ci/lane_plan.py",
+        "scripts/ci/lane_limits.py",
         "scripts/ci/scheduled_lanes.sh",
         "scripts/ci/scheduled_report.py",
         "tests/scaffold_evidence.py",

@@ -22,6 +22,7 @@ from scripts.ci.lane_plan import (
     module_of,
     packing_items,
     parsed_table,
+    projected_lanes,
     recorded_table,
     table_text,
 )
@@ -111,7 +112,9 @@ def test_oversized_module_is_split_into_contiguous_chunks_of_sorted_tests() -> N
         "tests/test_small.py": Record(30, 3),
     }
 
-    items = packing_items(estimates([*small, *reversed(large)], durations), 300)
+    items = packing_items(
+        estimates([*small, *reversed(large)], durations), durations, 300
+    )
 
     assert [item.nodes for item in items] == [
         tuple(large[2:5]),
@@ -142,7 +145,7 @@ def test_every_chunk_of_an_oversized_module_stays_within_the_target(
         **{module_of(node): Record(10_000, 1) for node in fillers},
     }
 
-    items = packing_items(estimates(nodes, durations), TARGET_MILLISECONDS)
+    items = packing_items(estimates(nodes, durations), durations, TARGET_MILLISECONDS)
     plan = minimum_plan([*nodes, *fillers], durations)
 
     assert sorted(len(item.nodes) for item in items) == sizes
@@ -197,6 +200,40 @@ def test_unknown_modules_use_the_single_recorded_module_rate() -> None:
     estimated = estimates(nodes, durations)
 
     assert [estimated[node] for node in nodes] == [8, 8]
+
+
+def test_unrecorded_tests_spread_before_sharing_a_child() -> None:
+    recorded = module_nodes("tests/test_existing.py", 2)
+    new = module_nodes("tests/test_new.py", 3)
+    durations = {
+        "tests/test_existing.py": Record(80, 2),
+        "tests/test_reference.py": Record(400, 40),
+    }
+    nodes = [*new, *recorded]
+
+    plan = minimum_plan(nodes, durations, target=100)
+
+    assert plan == assign(reversed(nodes), durations, 1, target=100)
+    assert sorted(placed(plan)) == sorted(nodes)
+    assert len(owners(plan, "tests/test_existing.py")) == 1
+    assert all(len(child.nodes.intersection(new)) == 1 for child in plan[0])
+    assert sorted(child.milliseconds for child in plan[0]) == [10, 10, 90]
+
+
+@pytest.mark.parametrize("cost", [95, 150])
+def test_spreading_new_tests_respects_full_and_oversized_children(cost: int) -> None:
+    measured = "tests/test_expensive.py::test_case"
+    durations = {
+        module_of(measured): Record(cost, 1),
+        "tests/test_reference.py": Record(400, 40),
+    }
+    nodes = [measured, *module_nodes("tests/test_new.py", 7)]
+
+    plan = minimum_plan(nodes, durations, target=100)
+
+    assert plan[0][0].nodes == {measured}
+    assert sorted(placed(plan)) == sorted(nodes)
+    assert [child.milliseconds for child in plan[0]] == [cost, 40, 30]
 
 
 def test_unknown_module_percentile_preserves_ties_and_rounds_rates_up() -> None:
@@ -254,6 +291,28 @@ def test_a_single_test_above_the_target_gets_a_child_of_its_own() -> None:
         *([60] * 5),
         500,
     ]
+
+
+def test_forecast_can_show_growth_without_authorizing_extra_lanes() -> None:
+    additional = UBUNTU_MAXIMUM_LANES + 1
+    nodes, durations = uniform_suite(CHILDREN * additional)
+    costs = {module: Record(TARGET_MILLISECONDS, 2) for module in durations}
+
+    forecast = projected_lanes(estimates(nodes, costs), costs)
+    with pytest.raises(PlanFailure, match="needs more than"):
+        minimum_plan(nodes, costs, maximum_lanes=UBUNTU_MAXIMUM_LANES)
+
+    assert forecast == str(additional)
+
+
+def test_first_fit_counts_a_huge_single_case_as_one_slot() -> None:
+    nodes = [f"tests/test_{i}.py::test_example" for i in range(3)]
+    costs = {module_of(node): Record(20_000_000, 1) for node in nodes}
+
+    plan = minimum_plan(nodes, costs)
+
+    assert len(plan) == 1
+    assert all(len(child.nodes) == 1 for child in plan[0])
 
 
 def test_lane_limits_preserve_the_child_budget_and_supported_environments() -> None:
@@ -473,6 +532,7 @@ def test_timing_import_includes_each_extra_ubuntu_lane(
         ("general-28", "ubuntu-24.04", "3.15.3"),
         ("general-24", "ubuntu-24.04", "3.14.0"),
         ("general-24", "macos-15", "3.11.18"),
+        ("other", "ubuntu-24.04", "3.11.18"),
         ("storage-source", "ubuntu-24.04", "3.15.3"),
         ("storage-installed-2", "ubuntu-24.04", "3.15.3"),
         ("local-runtime-2", "macos-15", "3.15.3"),
@@ -638,6 +698,7 @@ GREEN_COMPLETE_RUN = "one green complete master run"
         ("two attempts", PlanFailure, GREEN_COMPLETE_RUN),
         ("wrong named attempt", PlanFailure, GREEN_COMPLETE_RUN),
         ("duplicate lane", PlanFailure, "repeats a lane"),
+        ("duplicate case", PlanFailure, "repeats a test"),
         ("pull request merge", PlanFailure, GREEN_COMPLETE_RUN),
         ("failed child", PlanFailure, GREEN_COMPLETE_RUN),
         ("missing receipt", PlanFailure, "not a regular file"),
@@ -666,6 +727,8 @@ def test_refresh_refuses_artifacts_outside_one_green_complete_run(
         directory.rename(qualified)
     elif corruption == "duplicate lane":
         recorded_lane(tmp_path, "general-1", nodes, 0.25, attempt="1")
+    elif corruption == "duplicate case":
+        recorded_lane(tmp_path, "general-2", nodes[:1], 0.25)
     elif corruption == "pull request merge":
         write_receipt(directory, requested="d" * 40)
     elif corruption == "failed child":

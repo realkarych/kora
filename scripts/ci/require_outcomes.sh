@@ -18,12 +18,36 @@ require_test_lane() {
   test "$UPLOAD_OUTCOME" = success
 }
 
+require_general_name() {
+  python3 -I -B "$(dirname "${BASH_SOURCE[0]}")/lane_limits.py" \
+    "$KORA_SCAFFOLD_OS" "${KORA_SCAFFOLD_PYTHON:-}" "$KORA_SCAFFOLD_LANE"
+}
+
+require_macos_general() {
+  require_each KORA_SCAFFOLD_OS=macos-15 KORA_SCAFFOLD_PYTHON=3.11.18 \
+    DEPENDENCIES_OUTCOME=success FRONTEND_OUTCOME=success TESTS_OUTCOME=success \
+    PRESERVE_OUTCOME=success UPLOAD_OUTCOME=success FINAL_SYNC_OUTCOME=success WORKFLOW_CANCELLED=false
+  require_general_name
+}
+
 require_scaffold_lane() {
   test "$DEPENDENCIES_OUTCOME" = success
   test "$FINAL_SYNC_OUTCOME" = success
   test "$WORKFLOW_CANCELLED" = false
   case "$KORA_SCAFFOLD_OS" in
-    ubuntu-24.04|macos-15) ;;
+    ubuntu-24.04)
+      if [[ $KORA_SCAFFOLD_LANE == static-checks ]]; then
+        test "$SOURCE_OUTCOME" = success
+      else
+        test "$SOURCE_OUTCOME" = skipped
+      fi
+      if [[ $KORA_SCAFFOLD_LANE == general-* ]]; then
+        test "$PRESERVE_OUTCOME" = success
+      else
+        test "$PRESERVE_OUTCOME" = skipped
+      fi
+      ;;
+    macos-15) ;;
     *) exit 1 ;;
   esac
   case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_LANE" in
@@ -55,16 +79,10 @@ require_scaffold_lane() {
   case "$KORA_SCAFFOLD_LANE" in
     storage-installed-2) test "$KORA_SCAFFOLD_PYTHON" = 3.11.18 ;;
     storage-source) test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = macos-15:3.11.18 ;;
-    general-2[4-6])
-      case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" in
-        ubuntu-24.04:3.11.18|ubuntu-24.04:3.15.3) ;;
-        *) exit 1 ;;
-      esac
-      ;;
-    general-27) test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = ubuntu-24.04:3.15.3 ;;
+    general-*) require_general_name ;;
   esac
   case "$KORA_SCAFFOLD_LANE" in
-    general-[1-9]|general-1[0-9]|general-2[0-7]|storage|storage-source|storage-installed-2|local-runtime-launch-[12345])
+    general-*|storage|storage-source|storage-installed-2|local-runtime-launch-[12345])
       require_test_lane
       test "$PREPARATION_OUTCOME" = skipped
       test "$TEARDOWN_OUTCOME" = skipped
@@ -90,7 +108,39 @@ require_scaffold_lane() {
   esac
 }
 
+report_scaffold_failures() {
+  local field result
+  local -a upstream=() evidence=()
+  for field in SCOPE_RESULT PLAN_RESULT LANES_RESULT MACOS_STORAGE_PREPARATION_RESULT \
+    MACOS_LANES_RESULT MACOS_GENERAL_LANES_RESULT FOCUSED_OUTCOME DEPENDENCIES_OUTCOME \
+    DOWNLOAD_OUTCOME VERIFICATION_OUTCOME; do
+    result="${!field}"
+    case "$result" in
+      failure|cancelled)
+        case "$field" in
+          *_RESULT) upstream+=("$field $result") ;;
+          *) evidence+=("$field $result") ;;
+        esac
+        ;;
+    esac
+  done
+  if (( ${#upstream[@]} + ${#evidence[@]} > 0 )); then
+    printf '### Scaffold failures\n\n'
+    if (( ${#upstream[@]} )); then
+      printf 'Check the failed prerequisites first. Their missing reports can also fail evidence checks.\n\n'
+      printf -- '- %s\n' "${upstream[@]}"
+    fi
+    if (( ${#evidence[@]} )); then
+      printf '\nEvidence job\n\n'
+      printf -- '- %s\n' "${evidence[@]}"
+    fi
+  fi
+}
+
 require_scaffold_evidence() {
+  if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
+    report_scaffold_failures >> "$GITHUB_STEP_SUMMARY"
+  fi
   test "$SCOPE_RESULT" = success
   test "$SCOPE_VERIFIED" = true
   test "$WORKFLOW_CANCELLED" = false
@@ -117,7 +167,7 @@ require_scaffold_evidence() {
   test "$MACOS_LANES_RESULT" = success
   if test "$MACOS_OFFLINE_BUILD" != \
     "$KORA_SCAFFOLD_RUN:$KORA_SCAFFOLD_ATTEMPT:$KORA_WORKFLOW_REVISION:$KORA_REQUESTED_REVISION"; then
-    printf '::error::macOS offline build evidence does not match this CI run, attempt and revision.\n'
+    printf '::error::macOS offline build evidence does not match this CI run, attempt and revision. Partial reruns cannot supply fresh evidence. See design/contributing.md for eligible recovery.\n'
     exit 1
   fi
   case "$EVENT_NAME" in
@@ -177,6 +227,7 @@ case "$mode:$#" in
     printf 'verified=true\n' >> "$GITHUB_OUTPUT"
     ;;
   scaffold-lane:0) require_scaffold_lane ;;
+  macos-general:0) require_macos_general ;;
   scaffold-evidence:0) require_scaffold_evidence ;;
   cel-measurements:0) require_cel_measurements ;;
   browser:0) require_browser_checks ;;

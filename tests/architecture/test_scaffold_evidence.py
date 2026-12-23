@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import shutil
 import subprocess
@@ -43,7 +44,9 @@ from tests.scaffold_evidence import (
     STORAGE_SOURCE_ARGUMENTS,
     ChildTiming,
     Verification,
+    capacity_line,
     collection_nodes,
+    compare_durations,
     environment_key,
     evidenced_lanes,
     general_lanes,
@@ -228,7 +231,6 @@ MACOS_LAUNCH_ASSIGNMENTS = {
         LAUNCH_NODES[4],
         *MACOS_NATIVE_CASES,
         *NATIVE_NEIGHBOURS,
-        *MACOS_TOOL_CASES[:2],
     ),
     SECOND_LAUNCH: (LAUNCH_NODES[3], INSTALLED_PI_SUITE, CLAUDE_NEIGHBOUR),
     MACOS_EXTRA_LAUNCH_LANE: (
@@ -238,7 +240,7 @@ MACOS_LAUNCH_ASSIGNMENTS = {
         *INSTALLATION_CASES,
         *ADMISSION_CASES,
     ),
-    MACOS_PI_TOOLS_LANE: (LAUNCH_NODES[8], *MACOS_TOOL_CASES[2:]),
+    MACOS_PI_TOOLS_LANE: (LAUNCH_NODES[8], *MACOS_TOOL_CASES),
     MACOS_PI_SEQUENCE_LANE: MACOS_SEQUENCE_CASES,
 }
 LANES = 2
@@ -798,10 +800,13 @@ def test_linux_launcher_artifact_cannot_supply_a_macos_only_lane(
     [
         pytest.param(
             {
-                FIRST_LAUNCH: MACOS_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH][:-2],
-                MACOS_PI_TOOLS_LANE: (LAUNCH_NODES[8], *MACOS_TOOL_CASES),
+                FIRST_LAUNCH: (
+                    *MACOS_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH],
+                    *MACOS_TOOL_CASES[:2],
+                ),
+                MACOS_PI_TOOLS_LANE: (LAUNCH_NODES[8], *MACOS_TOOL_CASES[2:]),
             },
-            id="all-pi-tools-in-fourth",
+            id="every-fifth-tool-in-first",
         ),
         pytest.param(
             {
@@ -827,7 +832,6 @@ def test_linux_launcher_artifact_cannot_supply_a_macos_only_lane(
                     *MACOS_NATIVE_CASES,
                     MACOS_SEQUENCE_CASES[0],
                     *NATIVE_NEIGHBOURS,
-                    *MACOS_TOOL_CASES[:2],
                 ),
                 MACOS_PI_SEQUENCE_LANE: MACOS_SEQUENCE_CASES[1:],
             },
@@ -971,6 +975,14 @@ def test_installed_pi_cases_share_launch_lanes_only_on_macos(platform: str) -> N
         f"{LAUNCH_MODULES[3]}::{doctor}[{member}]"
         for member in ("node", "bridge/dist/standard_entry.js")
     )
+    package_checks = tuple(
+        f"{LAUNCH_MODULES[3]}::{doctor}[bridge/node_modules/{name}/package.json]"
+        for name in ("pi-ai", "pi-coding-agent")
+    )
+    witnesses = (
+        f"{LAUNCH_MODULES[-1]}::test_pi_mcp_witness_allows_once",
+        f"{LAUNCH_MODULES[-1]}::test_pi_mcp_witness_refuses_invalid_stdio[deny]",
+    )
     neighbours = (
         f"{LAUNCH_MODULES[3]}::Case::{supervisor}[success]",
         f"{LAUNCH_MODULES[3]}::Case::{supervisor}[timeout]",
@@ -980,7 +992,15 @@ def test_installed_pi_cases_share_launch_lanes_only_on_macos(platform: str) -> N
     other_module = tuple(
         f"{LAUNCH_MODULES[2]}::{supervisor}[{case}]" for case in ("success", "timeout")
     )
-    native = (*sessions, *failures, *substitutions, *rechecks, *neighbours)
+    native = (
+        *sessions,
+        *failures,
+        *substitutions,
+        *package_checks,
+        *witnesses,
+        *rechecks,
+        *neighbours,
+    )
     nodes = (*launch_nodes(platform), *native, *other_module)
 
     partition = local_runtime_partition(nodes, platform)
@@ -989,6 +1009,8 @@ def test_installed_pi_cases_share_launch_lanes_only_on_macos(platform: str) -> N
         assert partition[FIRST_LAUNCH] == (
             *MACOS_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH],
             *failures,
+            *package_checks,
+            *witnesses,
             *neighbours,
         )
         assert partition[SECOND_LAUNCH] == (
@@ -2187,6 +2209,97 @@ def test_storage_source_evidence_has_exactly_one_owner_per_split_environment(
     assert all(len(names) == len(set(names)) for names in lanes.values())
 
 
+def test_capacity_reports_bounded_module_names_without_parameters() -> None:
+    durations = {
+        "tests/api/test_slow.py": Record(91000, 2),
+        "tests/test_unsafe\n.py": Record(80000, 1),
+    }
+    nodes = [
+        "tests/api/test_slow.py::test_case[private]",
+        "tests/api/test_slow.py::test_case[secret]",
+        "tests/test_unsafe\n.py::test_case",
+        "tests/test_new.py::test_unrecorded",
+    ]
+
+    line = capacity_line("ubuntu-24.04-3.11.18", nodes, durations, ())
+
+    assert "test_slow.py 91.0" in line
+    assert "recorded module 80.0" in line
+    assert "test_new.py" not in line
+    assert "private" not in line
+    assert "secret" not in line
+    assert "::" not in line
+    assert "\n" not in line
+
+
+def test_plan_reports_all_environments_when_both_linux_profiles_overflow(
+    tmp_path: Path,
+) -> None:
+    linux, macos = tmp_path / "linux.txt", tmp_path / "macos.txt"
+    nodes = tuple(f"tests/test_{i}.py::test_case[private]" for i in range(99))
+    linux.write_text(collection_text(nodes))
+    macos.write_text(collection_text(complete_nodes("macos-15")))
+    summary = io.StringIO()
+    table = Table(
+        TABLE.run,
+        TABLE.revision,
+        {
+            key: {"tests/known.py": Record(TARGET_MILLISECONDS, 1)}
+            if key.startswith("ubuntu")
+            else durations
+            for key, durations in TABLE.environments.items()
+        },
+    )
+
+    with pytest.raises(PlanFailure) as error:
+        plan_outputs(linux, macos, table, summary)
+
+    assert all(key in str(error.value) for key in COUNTS if key.startswith("ubuntu"))
+    lines = summary.getvalue().splitlines()
+    assert len(lines) == 3
+    assert all("33/" in line and "no admitted plan" in line for line in lines[:2])
+    assert all("99 tests in 99 new modules" in line for line in lines[:2])
+    assert "macos-15" in lines[2]
+    assert "1/23 lanes" in lines[2]
+    assert "private" not in summary.getvalue()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_duration_comparison_reuses_the_collection_without_writing_the_table(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], legacy: bool
+) -> None:
+    complete_evidence(tmp_path)
+    if legacy:
+        for path in tmp_path.glob("scaffold-tests-attempt-*-general-1"):
+            path.rename(path.with_name(path.name.replace(f"attempt-{ATTEMPT}-", "")))
+        assert len(list(tmp_path.glob("scaffold-tests-ubuntu-*-general-1"))) == 2
+    table_path = ROOT / "scripts/ci/lane_durations.json"
+    before = table_path.read_bytes()
+    candidate = Table(
+        "2",
+        REVISION,
+        dict.fromkeys(COUNTS, {"tests/recent.py": Record(1700, 1)}),
+    )
+
+    compare_durations(tmp_path, TABLE, candidate)
+
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 6
+    for key in COUNTS:
+        current, proposed = (line for line in lines if key in line)
+        assert current.startswith(f"Current {key}: {len(GENERAL_NODES)} general tests")
+        assert proposed.startswith(
+            f"Candidate {key}: {len(GENERAL_NODES)} general tests"
+        )
+        assert "1700 ms each" in proposed
+    for line in lines:
+        assert "181 new tests" in line
+        assert "500 new tests" in line
+        assert "10% slower" in line
+        assert "420 s test" in line
+    assert table_path.read_bytes() == before
+
+
 def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
     linux, macos = tmp_path / "linux.txt", tmp_path / "macos.txt"
     linux.write_text(collection_text(complete_nodes("ubuntu-24.04")))
@@ -2210,11 +2323,11 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
         MACOS_EXTRA_LAUNCH_LANE,
         MACOS_PI_TOOLS_LANE,
         MACOS_PI_SEQUENCE_LANE,
-        STORAGE_SOURCE_LANE,
         "local-runtime",
         "local-runtime-2",
         "storage",
         STORAGE_EXTRA_INSTALLED_LANE,
+        STORAGE_SOURCE_LANE,
     ]
     assert [row["lane"] for row in rows["linux"][-2:]] == ["general-1", "general-1"]
     assert [row["lane"] for row in rows["macos_general"]] == ["general-1"]

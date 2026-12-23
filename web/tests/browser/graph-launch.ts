@@ -5,6 +5,7 @@ import type { Page, Route } from 'playwright'
 import { evaluationChecks } from './evaluations.ts'
 import { experimentChecks } from './experiments.ts'
 import { candidateChecks } from './candidates.ts'
+import { checkPhase } from './check-phase.ts'
 import { boundInboxChecks } from './bound-inbox.ts'
 import { runInspectionChecks } from './run-inspection.ts'
 import { journey, runListChecks } from './run-list.ts'
@@ -640,10 +641,10 @@ export async function graphLaunchChecks(output: string) {
   await rejectionAfterRefresh()
   await checkLocalValidation(output)
   await checkParameterSources()
-  await refreshDuringStart()
+  await checkPhase('launch-refresh', refreshDuringStart)
   await changedDefault()
-  await rejectionChecks(output)
-  await reloadChecks()
+  await checkPhase('launch-rejection', () => rejectionChecks(output))
+  await checkPhase('launch-reload', reloadChecks)
   await runListChecks(output)
   await runInspectionChecks(output)
   await boundInboxChecks(output)

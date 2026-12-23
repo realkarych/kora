@@ -157,7 +157,7 @@ GATE_SCRIPT = "scripts/ci/require_outcomes.sh"
 GATE_JOBS = {
     "ci.yml:scaffold-tests": "scaffold-lane",
     "ci.yml:scaffold-tests-macos": "scaffold-lane",
-    "ci.yml:scaffold-tests-macos-general": "scaffold-lane",
+    "ci.yml:scaffold-tests-macos-general": "macos-general",
     "ci.yml:scaffold-evidence": "scaffold-evidence",
     "ci.yml:scaffold": "check",
     "ci.yml:cel-producer": "verify",
@@ -203,22 +203,10 @@ UNGATED_STEPS = {
     "ci.yml:scaffold-tests:unit_collisions": (
         "precedes Linux host fixture preparation; its failure fails the lane job itself"
     ),
-    "ci.yml:scaffold-tests:cohort_evidence": (
-        "copies general lane evidence that the shared Scaffold evidence job "
-        "verifies; its failure fails the lane job itself"
-    ),
     "ci.yml:scaffold-evidence:timings": (
         "prints planned and recorded child times as a diagnostic; its failure "
         "fails the evidence job, whose success the Scaffold joins require; the "
         "gate reads verification, never this step"
-    ),
-    "ci.yml:scaffold-tests-macos:cohort_evidence": (
-        "copies general lane evidence that the shared Scaffold evidence job "
-        "verifies; its failure fails the lane job itself"
-    ),
-    "ci.yml:scaffold-tests-macos-general:cohort_evidence": (
-        "copies general lane evidence that the shared Scaffold evidence job "
-        "verifies; its failure fails the lane job itself"
     ),
 }
 COMPUTED_MATRIX_ROWS = {
@@ -232,12 +220,13 @@ SAMPLE_LANE_COUNTS = {
 PLANNED_MATRIX = "${{{{ fromJSON(needs.scaffold-plan.outputs.{platform}) }}}}"
 SCAFFOLD_JOIN = "ci.yml:scaffold"
 STATIC_CHECK_STEP = "static_checks"
-STATIC_CHECK_COMMANDS = (
+SOURCE_CHECK_COMMANDS = (
     "uv lock --check",
     "uv run --no-sync ruff format --check .",
     "uv run --no-sync ruff check --ignore-noqa .",
+)
+STATIC_CHECK_COMMANDS = (
     "NODE_OPTIONS=--max-old-space-size=4096 uv run --no-sync pyright",
-    "pnpm --dir web run typecheck",
     "pnpm --dir web run lint",
     "pnpm --dir web run build",
 )
@@ -673,6 +662,7 @@ def run_gate(
     }
     environment.update(values)
     environment["GITHUB_OUTPUT"] = str(output)
+    environment["GITHUB_STEP_SUMMARY"] = str(output.with_suffix(".md"))
     return subprocess.run(
         ["/bin/bash", "-e", "-c", str(gate.get("run", ""))],
         cwd=ROOT,
@@ -689,7 +679,7 @@ def matrix_scenarios(
     conditions = " ".join(str(step.get("if", "")) for step in step_list(job))
     keys = set(MATRIX_REFERENCE.findall(conditions))
     if location in COMPUTED_MATRIX_ROWS:
-        keys.update(("os", "python"))
+        keys.update(("os", "python", "lane"))
     rows = gate_rows(location, job)
     if rows is None:
         return None
@@ -705,6 +695,8 @@ def expected_outcome(step: dict[str, object], scenario: dict[str, str]) -> str:
     condition = str(step.get("if", ""))
     if "needs.change-scope.outputs.full == 'false'" in condition:
         return "skipped"
+    if condition == "${{ always() && startsWith(matrix.lane, 'general-') }}":
+        return "success" if scenario["lane"].startswith("general-") else "skipped"
     if LINUX_STORAGE_TESTS_CONDITION in condition:
         return (
             "skipped"
@@ -1776,23 +1768,63 @@ def misplaced_static_checks(jobs: dict[str, dict[str, object]]) -> list[str]:
         for index, step in enumerate(step_list(job))
         if runs_static_checks(step)
         and not focused_step(location, job, step)
+        and not (location == LINUX_LANE_JOB and step.get("id") == "source_checks")
         and (
-            location not in COMPUTED_MATRIX_ROWS or step.get("id") != STATIC_CHECK_STEP
+            location not in (LINUX_LANE_JOB, MACOS_PLATFORM_JOB)
+            or step.get("id") != STATIC_CHECK_STEP
         )
     ]
 
 
 def lane_job_static_violations(location: str, job: dict[str, object]) -> list[str]:
     steps = {str(step["id"]): step for step in step_list(job) if "id" in step}
+    if location == MACOS_GENERAL_JOB:
+        required = {
+            "dependencies",
+            "frontend_dependencies",
+            "tests",
+            "cohort_evidence",
+            "evidence_upload",
+            "final_sync",
+            "workflow_cancellation",
+        }
+        if (
+            set(steps) != required
+            or "if" in steps["tests"]
+            or steps["tests"].get("run") != "bash scripts/ci/scaffold_lane.sh tests"
+            or steps["cohort_evidence"].get("run")
+            != "bash scripts/ci/scaffold_lane.sh preserve"
+            or steps["cohort_evidence"].get("if") != ALWAYS
+            or steps["evidence_upload"].get("if") != ALWAYS
+            or job.get("defaults") != LANE_JOB_DEFAULTS
+        ):
+            return [f"{location}: unexpected general test steps"]
+        return []
     static = steps.get(STATIC_CHECK_STEP, {})
     commands = tuple(str(static.get("run", "")).splitlines())
+    expected = SOURCE_CHECK_COMMANDS + STATIC_CHECK_COMMANDS
     conditions = dict(STATIC_CHECK_CONDITIONS)
     if location == LINUX_LANE_JOB:
         conditions["tests"] = f"${{{{ {LINUX_STORAGE_TESTS_CONDITION} }}}}"
+        conditions["source_checks"] = conditions[STATIC_CHECK_STEP]
+        source = steps.get("source_checks", {})
+        order = (
+            "dependencies",
+            "source_checks",
+            "frontend_dependencies",
+            "distributions",
+        )
+        if (
+            frozenset(source) != STATIC_CHECK_STEP_KEYS
+            or tuple(str(source.get("run", "")).splitlines()) != SOURCE_CHECK_COMMANDS
+            or tuple(name for name in steps if name in order) != order
+        ):
+            return [f"{location}: misplaced or incomplete early source checks"]
+        expected = STATIC_CHECK_COMMANDS
     return [
         *(
             [f"{location}: static check commands {commands}"]
-            if commands != STATIC_CHECK_COMMANDS
+            if commands != expected
             else []
         ),
         *(
@@ -2175,6 +2207,18 @@ def narrow_a_static_check_command(workflows: Workflows, plan: Plan) -> None:
     rewrite_run(step, "uv run --no-sync pyright", "uv run --no-sync pyright src")
 
 
+def narrow_early_formatting(workflows: Workflows, plan: Plan) -> None:
+    step = lane_job_step(workflows, "scaffold-tests", "source_checks")
+    rewrite_run(step, "ruff format --check .", "ruff format --check src")
+
+
+def move_early_checks_after_the_build(workflows: Workflows, plan: Plan) -> None:
+    steps = cast(list[object], job_of(workflows, "ci.yml", "scaffold-tests")["steps"])
+    source = lane_job_step(workflows, "scaffold-tests", "source_checks")
+    steps.remove(source)
+    steps.insert(-1, source)
+
+
 def run_tests_in_the_static_check_rows(workflows: Workflows, plan: Plan) -> None:
     del lane_job_step(workflows, "scaffold-tests", "tests")["if"]
 
@@ -2216,6 +2260,8 @@ def run_the_lane_jobs_under_another_shell(workflows: Workflows, plan: Plan) -> N
         run_the_static_checks_in_the_local_runtime_lane,
         add_the_static_checks_to_the_test_step,
         narrow_a_static_check_command,
+        narrow_early_formatting,
+        move_early_checks_after_the_build,
         run_tests_in_the_static_check_rows,
         run_tests_in_the_macos_static_check_row,
         let_only_the_last_static_check_decide,
@@ -2438,6 +2484,36 @@ def test_classifier_check_refuses_a_mutated_workflow(
     assert violations
 
 
+def test_browser_checks_build_and_verify_one_set_of_production_assets() -> None:
+    workflows = repository_workflows()
+    steps = step_list(job_of(workflows, "ci.yml", "browser"))
+    checks = next(step for step in steps if step.get("name") == "Check browser sources")
+    verify = lane_job_step(workflows, "browser", "verification")
+    runner = (ROOT / "web/tests/browser/run.ts").read_text()
+
+    commands = [
+        line for step in steps for line in str(step.get("run", "")).splitlines()
+    ]
+    build = runner.index("if (!cancelProbe) await checkPhase('build', () => build(")
+    before = runner.index("const headAssets = await assetHashes(webRoot)")
+    exercised = runner.index("await checkPhase('production-smoke'")
+    after = runner.index("assert.deepEqual(await assetHashes(webRoot), headAssets")
+
+    assert steps.index(checks) < steps.index(verify)
+    assert checks["if"] == verify["if"]
+    assert str(checks["run"]).splitlines() == [
+        "pnpm --dir web run typecheck",
+        "pnpm --dir web run lint",
+    ]
+    assert commands.count("pnpm --dir web run test:browser") == 1
+    assert not any(
+        "vite build" in command or "run build" in command for command in commands
+    )
+    assert "test_installed_console_browser" in str(verify["run"])
+    assert runner.count("build({") == 1
+    assert build < before < exercised < after
+
+
 def test_focused_pr_keeps_static_and_component_checks() -> None:
     workflows = repository_workflows()
     job = job_of(workflows, "ci.yml", "scaffold-evidence")
@@ -2454,7 +2530,10 @@ def test_focused_pr_keeps_static_and_component_checks() -> None:
     }
 
     assert focused_step("ci.yml:scaffold-evidence", job, step)
-    assert set(STATIC_CHECK_COMMANDS[:-1]) <= set(commands)
+    assert set(SOURCE_CHECK_COMMANDS + STATIC_CHECK_COMMANDS[:-1]) <= set(commands)
+    assert commands.count("pnpm --dir web run typecheck") == 1
+    assert "pnpm --dir web exec vite build" in console_checks
+    assert "pnpm --dir web run build" not in console_checks
     assert table(step["env"])["KORA_TEST_DATABASES"] == "sqlite,postgresql"
     assert "tests/architecture/test_no_suppression.py" in str(step["run"])
     assert "tests/architecture/test_import_layers.py" in str(step["run"])

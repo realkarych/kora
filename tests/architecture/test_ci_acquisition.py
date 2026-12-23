@@ -125,7 +125,6 @@ STATIC_CHECK_JOBS = frozenset(
     {
         "ci.yml:scaffold-tests",
         "ci.yml:scaffold-tests-macos",
-        "ci.yml:scaffold-tests-macos-general",
     }
 )
 STATIC_CHECK_STEP = "static_checks"
@@ -895,7 +894,6 @@ def test_nfs_acquisition_uses_one_runner_ubuntu_scope() -> None:
     ]
     assert set(default_preparations) == {
         ("ci.yml:scaffold-tests-macos", "preparation"),
-        ("ci.yml:scaffold-tests-macos-general", "preparation"),
     }
     assert 'prepare:Linux) prepare_common; prepare_linux "$@" ;;' in fixture_script
     assert "prepare-disk:Linux) prepare_root; mount_linux_disk ;;" in fixture_script
@@ -1016,13 +1014,13 @@ def test_root_package_installation_is_bounded_inside_each_attempt() -> None:
     tools = step_running(browser_steps, "pnpm --dir web install --frozen-lockfile")
     system_packages = step_running(browser_steps, BROWSER_SYSTEM_PACKAGES)
     browser = step_running(browser_steps, "playwright install --only-shell chromium")
-    build = [step.get("name") for step in browser_steps].index(
-        "Check and build browser sources"
+    source_checks = [step.get("name") for step in browser_steps].index(
+        "Check browser sources"
     )
 
     for command, limit in commands:
         assert_root_command_is_bounded(command, limit)
-    assert tools < witness < system_packages < browser < build
+    assert tools < witness < system_packages < browser < source_checks
     assert "/etc/apt" not in str(browser_steps[tools]["run"])
     assert browser_steps[witness]["if"] == browser_steps[system_packages]["if"]
     assert browser_steps[system_packages]["if"] == browser_steps[browser]["if"]
