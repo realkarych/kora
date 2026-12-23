@@ -145,11 +145,11 @@ On a personal Mac, [install the new release](../scripts/install_personal.sh) in 
 
 **A file archive alone cannot guarantee recovery of saved results.** The [local store](../src/kora/plugins/storage/files.py) checks the canonical path, filesystem identity, device, owner and inode of `.kora-data/artifacts`. It also checks the [original inode of `artifacts/control.sqlite`](../src/kora/plugins/storage/state.py). Extracting a copy at the same path or replacing just that file with identical bytes can cause `API011` on a result read. A readable run list or inline preview does not verify the stored payload.
 
-Startup refuses an older schema. From the directory containing `.kora-data`, use the new executable to upgrade the existing database explicitly.
+Startup refuses an older schema. From the directory containing `.kora-data`, use the new executable to upgrade the existing database explicitly. Keep the database URL relative so that URL decoding cannot change the path to the selected state directory.
 
 ```sh
 test -f .kora-data/kora.db &&
-    KORA_DATABASE_URL="sqlite+aiosqlite:///$PWD/.kora-data/kora.db" /path/to/new/app/bin/kora db upgrade
+    KORA_DATABASE_URL="sqlite+aiosqlite:///.kora-data/kora.db" /path/to/new/app/bin/kora db upgrade
 ```
 
 After success, restart from that directory with the original credentials and HTTPS settings. Use `kora result run_ID --json` to verify a known, unexpired result and its usage. A cancelled upgrade from 0035, 0036, 0037, 0038, 0039 or 0040 can be retried after the writer has stopped.
