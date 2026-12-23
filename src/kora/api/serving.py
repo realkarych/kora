@@ -1,7 +1,6 @@
 import asyncio
 import errno
 import logging
-import os
 import signal
 import socket
 from collections.abc import Awaitable, Callable, Generator, Mapping
@@ -48,6 +47,7 @@ from kora.db.connection import (
 from kora.db.migrations import database_is_at_head
 from kora.db.run_event_page_v1 import sqlite_run_event_page_available
 from kora.observability import CATALOG, ComponentLogger, EventSpec, FieldKind, Level
+from kora.observability.signals import own_signal_wakeup as own_signal_wakeup
 from kora.protocols.scheduler_lifecycle import SchedulerFailure
 
 LOOPBACK: str = "127.0.0.1"
@@ -199,21 +199,6 @@ class ServingSignals:
                 signal.signal(signal.SIGTERM, terminate)
         finally:
             signal.signal(signal.SIGINT, interrupt)
-
-
-@contextmanager
-def own_signal_wakeup(loop: asyncio.AbstractEventLoop) -> Generator[None]:
-    with ExitStack() as cleanup:
-        receiver, sender = os.pipe()
-        cleanup.callback(os.close, receiver)
-        cleanup.callback(os.close, sender)
-        os.set_blocking(receiver, False)
-        os.set_blocking(sender, False)
-        loop.add_reader(receiver, os.read, receiver, 4096)
-        cleanup.callback(loop.remove_reader, receiver)
-        previous = signal.set_wakeup_fd(sender, warn_on_full_buffer=False)
-        cleanup.callback(signal.set_wakeup_fd, previous)
-        yield
 
 
 @contextmanager

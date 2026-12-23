@@ -10,6 +10,7 @@ import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import FrameType
 
 import pytest
 
@@ -19,6 +20,8 @@ from kora.api.errors import (
     definitive_error,
     dependency_unavailable,
 )
+from kora.cli.app import CLI_COMPONENT
+from kora.cli.graphs import DEPLOY_FINISHED, report
 from kora.client.personal import (
     PersonalRuntime,
     personal_security,
@@ -26,8 +29,11 @@ from kora.client.personal import (
     state_root,
     verify_service,
 )
+from kora.conformance.capture import captured
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.run_result import RunResult
+from kora.observability import Level, LoggingSettings
+from kora.protocols.time import SystemClock
 from tests.api.support import storage_dir
 from tests.api.test_personal_authoring import ISSUE, SOURCE
 from tests.cli.process import collect_cli, kora
@@ -1245,3 +1251,77 @@ async def test_busy_deployment_retries_only_the_same_version_request(
     assert b"failed during deploy" in failure.stderr
     assert b"failed during start" not in failure.stderr
     assert machine.stdout == busy + b"\n"
+
+
+def test_report_registers_and_restores_signal_wakeup_fd(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    observed: list[tuple[int, bool | None]] = []
+    previous_handler = signal.getsignal(signal.SIGINT)
+    previous_wakeup = signal.set_wakeup_fd(-1)
+    signal.set_wakeup_fd(previous_wakeup)
+
+    def ignore_interrupt(_number: int, _frame: FrameType | None) -> None:
+        return None
+
+    async def probe() -> str:
+        active = signal.set_wakeup_fd(-1)
+        signal.set_wakeup_fd(active)
+        blocking = None if active < 0 else os.get_blocking(active)
+        observed.append((active, blocking))
+        if active >= 0:
+            os.write(active, bytes([signal.SIGINT]))
+            await asyncio.sleep(0)
+        return "ok"
+
+    try:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        with captured(
+            CLI_COMPONENT,
+            LoggingSettings(level=Level.ERROR),
+            "wakeup-test",
+            SystemClock().now,
+        ) as capture:
+            report(
+                capture.diagnostics,
+                DEPLOY_FINISHED,
+                probe,
+                False,
+                lambda value: value,
+                lambda value: {"status": value},
+            )
+            after_default = signal.set_wakeup_fd(-1)
+            signal.set_wakeup_fd(after_default)
+            closed_after = False
+            if observed[0][0] >= 0:
+                try:
+                    os.fstat(observed[0][0])
+                except OSError:
+                    closed_after = True
+
+            signal.signal(signal.SIGINT, ignore_interrupt)
+            report(
+                capture.diagnostics,
+                DEPLOY_FINISHED,
+                probe,
+                False,
+                lambda value: value,
+                lambda value: {"status": value},
+            )
+            after_custom = signal.set_wakeup_fd(-1)
+            signal.set_wakeup_fd(after_custom)
+    finally:
+        signal.signal(signal.SIGINT, previous_handler)
+    output = capsys.readouterr()
+
+    assert observed[0][0] >= 0
+    assert observed[0][1] is False
+    assert closed_after is True
+    assert after_default == previous_wakeup
+    assert observed[1] == (
+        previous_wakeup,
+        None if previous_wakeup < 0 else os.get_blocking(previous_wakeup),
+    )
+    assert after_custom == previous_wakeup
+    assert output.out == "ok\nok\n"
+    assert output.err == ""
