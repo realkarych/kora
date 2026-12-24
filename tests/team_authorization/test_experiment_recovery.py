@@ -135,6 +135,8 @@ async def test_aa_fence_recovery_stop_race_and_required_gate(
             randomness=draw,
         ) as (restored, _),
     ):
+        restored.browser.headers["Connection"] = "close"
+
         replayed = await post(restored, first, operator=True)
         async with asyncio.timeout(30):
             progress.mark("worker-turn")
@@ -152,7 +154,7 @@ async def test_aa_fence_recovery_stop_race_and_required_gate(
         )
         duplicate = await post(restored, first, operator=True)
         await post(restored, delivery(opened, 4, SAME), operator=True, status=409)
-        await post(restored, action(opened, "resume"), status=409)
+        refused_resume = await post(restored, action(opened, "resume"), status=409)
         if accepted.status_code == 200:
             async with asyncio.timeout(20):
                 progress.mark("worker-turn")
@@ -170,6 +172,8 @@ async def test_aa_fence_recovery_stop_race_and_required_gate(
             ).all()
             runs = (await reader.scalars(select(run.c.id))).all()
 
+        for response in (replayed, other, refused_resume):
+            assert response.headers.get("connection") == "close"
         assert replayed.json() == duplicate.json() == saved.model_dump(mode="json")
         assert stopped.status_code == 200
         assert final.history
