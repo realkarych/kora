@@ -445,6 +445,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
 
     await compare.press('Enter')
     await compared.waitFor()
+    await page.evaluate(fontsReady)
 
     const guide = compared.locator('.comparison-guide')
     if (variant === 'complete') {

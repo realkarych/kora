@@ -123,7 +123,7 @@ function Labels({ view, submit }: { view: Queue; submit: Submit }) {
       submit({ action: 'label', item: item.item, revision: item.revision, label: { topic } })
     }}>
       <strong id={prefix + item.item}>Item <code>{item.item}</code></strong>
-      <p><bdi>{item.source.message}</bdi></p>
+      <p className="eval-message"><bdi>{item.source.message}</bdi></p>
       <label>Topic<select required name="topic" defaultValue="" aria-describedby={prefix + item.item}>
         <option value="">Choose a topic</option>
         {['billing', 'delivery', 'other'].map(value => <option key={value} value={value}>{value}</option>)}

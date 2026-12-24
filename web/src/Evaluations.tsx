@@ -100,7 +100,7 @@ function Evidence({ report }: { report: Report }) {
             <span className="eval-badge" data-result={pair.change}>{title(pair.change)}</span>
           </summary>
           <div className="eval-example">
-            <p><bdi>{example.params.message}</bdi></p>
+            <p className="eval-message"><bdi>{example.params.message}</bdi></p>
             <p><strong>Expected · {example.expected.topic}</strong> · <bdi>{example.rule}</bdi></p>
             <div className="eval-columns">
               <Answer side="A" namespace={plan.namespace} expected={example.expected.topic} result={pair.baseline} />

@@ -645,6 +645,8 @@ async function checkEventDenial() {
       if (trigger === 'focus') await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
       else await reload.press('Enter')
       await notice.getByText('HTTP 403').waitFor()
+      await page.getByRole('button', { name: 'Account and access, reviewer' }).waitFor()
+      await page.evaluate(async () => { await document.fonts.ready })
 
       assert.match(await notice.innerText(), /don’t have access.*events/u)
       assert.match(await notice.innerText(), /req_denied/u)
@@ -670,6 +672,7 @@ async function checkMissingGraph() {
 
       await page.goto(url)
       await notice.getByText(/Recorded events are still available/u).waitFor()
+      await page.evaluate(async () => { await document.fonts.ready })
 
       assert.equal((await notice.innerText()).includes('may be an unpublished candidate'), code === 'API001')
       assert.doesNotMatch(await notice.innerText(), /private/u)

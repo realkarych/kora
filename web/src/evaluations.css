@@ -67,7 +67,7 @@
 .eval-pairs > details[open] > summary::before { transform: rotate(90deg); }
 .eval-pairs > details > summary::-webkit-details-marker { display: none; }
 .eval-example { margin-bottom: 14px; }
-.eval-example > p:first-child { white-space: pre-wrap; font-size: 17px; }
+.eval-example > .eval-message { white-space: pre-wrap; font-size: 17px; }
 .eval-example .eval-columns > div { margin-top: 8px; padding: 14px; background: var(--canvas); border-radius: 8px; }
 .eval-history { padding-block: 12px; }
 .eval-decision { margin-block: 12px; }

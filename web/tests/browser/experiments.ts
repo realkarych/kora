@@ -15,7 +15,7 @@ export async function experimentChecks(output: string) {
     const other = '2'.repeat(12) + '3' + '2'.repeat(13)
     let duplicate = false
     const deadline = '2026-12-22T10:00:00.000000Z'
-    const source = { message: 'My shipping label says paid but the box is late.' }
+    const source = { message: 'My shipping label says  paid\nbut the box is late.' }
     const ticket = 'e'.repeat(32)
     const series = { plan_id, environment: 'recorded_staging', intake_until: deadline, cutoff: deadline, expires_at: deadline,
       role: 'required', hypothesis: 'Improve classification.', baseline: { number: 1 }, trial: { number: 2 } }
@@ -149,6 +149,10 @@ export async function experimentChecks(output: string) {
     const before = reads
     await page.getByRole('button', { name: 'Blind labels' }).press('Enter')
     await dialog.getByText(source.message).waitFor()
+
+    const displayed = dialog.getByRole('form', { name: 'Item ' + item }).getByText(source.message)
+    assert.equal(await displayed.innerText(), source.message)
+    assert.equal(await displayed.evaluate(element => getComputedStyle(element).fontSize), '17px')
     assert.doesNotMatch(await dialog.innerText(), /candidate|assigned|recommend|price|baseline/iu)
     assert(await dialog.getByText(/Earlier evaluations may bias/u).isVisible())
     await appearance(page, output, 'experiment-labels')
