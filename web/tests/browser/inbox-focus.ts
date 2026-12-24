@@ -411,12 +411,13 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
     const releaseSession = await hold(page, session, account, { 'X-Kora-Inbox': 'default' })
     let rechecking: Promise<Request>
     try {
-      await Promise.all([page.waitForRequest(session), focus()])
+      const [request] = await Promise.all([page.waitForRequest(session), focus()])
       const checking = page.getByRole('button', { name: 'Account and access', exact: true })
       await checking.waitFor()
       await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => { resolve() }))))
 
       await retained()
+      assert.equal(await request.headerValue('authorization'), null)
       assert.equal(await checking.evaluate(element => element.getBoundingClientRect().height), accountHeight)
       rechecking = page.waitForRequest(question)
     } finally {
