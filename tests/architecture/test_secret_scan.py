@@ -10,11 +10,15 @@ import pytest
 
 from scripts.ci.secret_scan import (
     FINDINGS,
+    MAX_REVIEW_BYTES,
+    REVIEWED_BLOBS,
     Artifact,
     cached_archive,
     executable,
     git,
+    history_fingerprints,
     log_options,
+    scan,
     scan_command,
     scan_range,
 )
@@ -41,6 +45,69 @@ def test_secret_scan_separates_findings_from_tool_errors(tmp_path: Path) -> None
 
 def pull_event(base: str, head: str) -> dict[str, object]:
     return {"pull_request": {"base": {"sha": base}, "head": {"sha": head}}}
+
+
+def test_history_exceptions_pin_only_the_review_and_its_merge() -> None:
+    path = "knowledge/reviews/architecture-critique-2026-10-16.md"
+
+    pins = dict(REVIEWED_BLOBS)
+
+    assert pins == {
+        f"b07400b47a5f5213269ba9115554160c559d1034:{path}": (
+            "bb078dbec5388ce1f6957afd6bfd3f2cbe8ae7d081c69639e3d15ac30d7f16c6"
+        ),
+        f"6e772e3cc04c8aa5c8fdcaa95657ad051ec2f4a6:{path}": (
+            "759274e20dd203a977129be09501c75f6283c6efe3cf57239d3accce955b41cf"
+        ),
+    }
+
+
+def test_history_fingerprints_require_the_exact_historical_bytes(
+    tmp_path: Path,
+) -> None:
+    root = repository(tmp_path / "repository")
+    original = commit(root, "fixture\n")
+    changed = commit(root, "fixture")
+    digest = hashlib.sha256(b"fixture\n").hexdigest()
+
+    fingerprints = history_fingerprints(root, f"{original}:value.txt", digest)
+
+    assert fingerprints == tuple(
+        f"{original}:value.txt:sourcegraph-access-token:{line}"
+        for line in (3, 319, 327, 337, 501)
+    )
+    with pytest.raises(ValueError, match="digest"):
+        history_fingerprints(root, f"{changed}:value.txt", digest)
+
+
+def test_full_scan_fails_closed_without_the_reviewed_history(tmp_path: Path) -> None:
+    root = repository(tmp_path / "repository")
+    commit(root, "unrelated")
+
+    status = scan(tmp_path / "must-not-run", root, "--all")
+
+    assert status == 1
+    assert not (root / ".gitleaksignore").exists()
+
+
+def test_oversized_historical_review_refuses_fingerprints(tmp_path: Path) -> None:
+    root = repository(tmp_path / "repository")
+    content = "x" * (MAX_REVIEW_BYTES + 1)
+    head = commit(root, content)
+    digest = hashlib.sha256(content.encode()).hexdigest()
+
+    with pytest.raises(ValueError, match="bound"):
+        history_fingerprints(root, f"{head}:value.txt", digest)
+
+
+def test_secret_scan_refuses_an_additional_ignore_file(tmp_path: Path) -> None:
+    root = repository(tmp_path / "repository")
+    head = commit(root, "fixture")
+    (root / ".gitleaksignore").write_text("value.txt:sourcegraph-access-token:3\n")
+
+    status = scan(tmp_path / "must-not-run", root, head)
+
+    assert status == 1
 
 
 def test_scan_covers_long_history_and_deleted_side_branch_content(

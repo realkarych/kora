@@ -263,12 +263,12 @@ def test_lane_shell_admits_only_planned_lane_names(
         *(
             (system, python, f"general-{number}", number <= limit)
             for system, python, limit in (
-                ("ubuntu-24.04", "3.11.18", 26),
-                ("ubuntu-24.04", "3.15.3", 27),
+                ("ubuntu-24.04", "3.11.18", 30),
+                ("ubuntu-24.04", "3.15.3", 31),
                 ("ubuntu-24.04", "3.14.0", 23),
                 ("macos-15", "3.11.18", 23),
             )
-            for number in range(24, 29)
+            for number in range(24, 33)
         ),
         ("macos-15", "3.11.18", "storage-source", True),
         ("macos-15", "3.15.3", "storage-source", False),
@@ -665,6 +665,7 @@ def test_interrupted_cohort_preserves_only_regular_evidence(tmp_path: Path) -> N
         job_context({**environment, "KORA_SCAFFOLD_RUN": "1\n::error::private"}) == ""
     )
     assert summary.count(b"no exit status recorded") == 3
+    assert summary.count(b"missing test report") == 3
     assert summary.count(b"postgres-drop") == 1
     assert b"fixture-payload" not in summary
     assert b"private" not in summary
@@ -690,10 +691,46 @@ def test_progress_retains_only_recent_bounded_phases_on_interrupt(
 
     lines = last_phases(output)
     assert len(lines) == 6
+    assert lines[0].endswith(" test")
+    assert all(line.endswith(" evaluation-step") for line in lines[1:-1])
     assert lines[-1].endswith(" postgres-drop")
     assert len({line.split()[1] for line in lines}) == 1
     assert "sensitive" not in output.read_text()
     assert output.stat().st_size <= 512
+
+
+def test_progress_replaces_test_start_and_resets_between_processes(
+    tmp_path: Path,
+) -> None:
+    first = tmp_path / "child-1.progress"
+    second = tmp_path / "child-2.progress"
+    tracker = Progress()
+
+    with tracker.track(first):
+        tracker.mark("test", "previous")
+        tracker.mark("cleanup")
+        tracker.mark("test", "current")
+        start = last_phases(first)[-1]
+        tracker.mark("postgres-create")
+        tracker.mark("database-ready")
+        tracker.mark("claim")
+        tracker.mark("execute")
+        tracker.mark("report")
+        tracker.mark("database-close")
+        observed = last_phases(first)
+    with tracker.track(second):
+        pass
+
+    assert observed[0] == start
+    assert start.endswith(" test")
+    assert [line.split()[-1] for line in observed[1:]] == [
+        "database-ready",
+        "claim",
+        "execute",
+        "report",
+        "database-close",
+    ]
+    assert [line.split()[-1] for line in last_phases(second)] == ["startup", "finished"]
 
 
 def test_progress_is_diagnostic_only_and_reports_missing_xml(tmp_path: Path) -> None:
@@ -705,15 +742,34 @@ def test_progress_is_diagnostic_only_and_reports_missing_xml(tmp_path: Path) -> 
     passed = failure_summary(tmp_path)
     (tmp_path / "child-1.exit").write_text("1\n")
     (tmp_path / "child-2.exit").write_text("130\n")
+    (tmp_path / "child-2.xml").write_bytes(b"")
     (tmp_path / "child-3.xml").unlink()
     failed = failure_summary(tmp_path)
 
     assert passed == ""
-    assert "pytest failure" in failed
-    assert "interrupted" in failed
-    assert "missing test report" in failed
+    assert "- child-1 — pytest failure, report file present" in failed
+    assert "- child-2 — interrupted, missing test report" in failed
+    assert "- child-3 — exit status 0, missing test report" in failed
     assert "xxx" not in failed
     assert "private" not in failed
+
+
+def test_missing_exit_status_distinguishes_finished_siblings(tmp_path: Path) -> None:
+    (tmp_path / "child-1.progress").write_text("1799ms 0123456789abcdef test\n")
+    for child in ("child-2", "child-3"):
+        (tmp_path / f"{child}.xml").write_text("private report content")
+        (tmp_path / f"{child}.progress").write_text(
+            "222284ms 0123456789abcdef finished\n"
+        )
+
+    summary = failure_summary(tmp_path)
+
+    assert "- child-1 — no exit status recorded, missing test report" in summary
+    for child in ("child-2", "child-3"):
+        assert f"- {child} — no exit status recorded, report file present" in summary
+    assert summary.count("finished") == 2
+    assert "passed" not in summary
+    assert "private" not in summary
 
 
 @pytest.mark.parametrize("invalid", [None, "missing", "empty", "symlink"])

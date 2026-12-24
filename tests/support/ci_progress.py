@@ -38,6 +38,7 @@ class Progress:
         self.stream: TextIO | None = None
         self.started = 0
         self.test = "0" * 16
+        self.test_start = ""
         self.recent: deque[str] = deque(maxlen=6)
 
     @contextmanager
@@ -46,6 +47,7 @@ class Progress:
             self.stream = stream
             self.started = time.monotonic_ns()
             self.test = "0" * 16
+            self.test_start = ""
             self.recent.clear()
             try:
                 self.mark("startup")
@@ -60,7 +62,12 @@ class Progress:
         if node is not None:
             self.test = hashlib.sha256(node.encode()).hexdigest()[:16]
         elapsed = (time.monotonic_ns() - self.started) // 1_000_000
-        self.recent.append(f"{elapsed}ms {self.test} {phase}\n")
+        entry = f"{elapsed}ms {self.test} {phase}\n"
+        if phase == "test":
+            self.test_start = entry
+        self.recent.append(entry)
+        if self.test_start and self.test_start not in self.recent:
+            self.recent[0] = self.test_start
         self.stream.seek(0)
         self.stream.write("".join(self.recent))
         self.stream.truncate()
@@ -95,12 +102,12 @@ def last_phases(path: Path) -> list[str]:
     return result
 
 
-def child_result(path: Path) -> str:
+def exit_problem(path: Path) -> str | None:
     data = read_regular(path, 5)
     if not data:
         return "no exit status recorded"
     if data == b"0\n":
-        return "passed"
+        return None
     if data == b"1\n":
         return "pytest failure"
     if data in (b"2\n", b"130\n", b"143\n"):
@@ -134,16 +141,15 @@ def failure_summary(directory: Path) -> str:
     lines: list[str] = []
     for number in (1, 2, 3):
         child = f"child-{number}"
-        outcome = child_result(directory / f"{child}.exit")
+        problem = exit_problem(directory / f"{child}.exit")
         xml = directory / f"{child}.xml"
-        if outcome == "passed" and (
-            xml.is_symlink() or not xml.is_file() or not xml.stat().st_size
-        ):
-            outcome = "missing test report"
-        if outcome != "passed":
-            lines.append(f"- {child} — {outcome}")
-            for phase in last_phases(directory / f"{child}.progress"):
-                lines.append(f"  - `{phase}`")
+        present = not xml.is_symlink() and xml.is_file() and xml.stat().st_size > 0
+        if problem is None and present:
+            continue
+        report = "report file present" if present else "missing test report"
+        lines.append(f"- {child} — {problem or 'exit status 0'}, {report}")
+        for phase in last_phases(directory / f"{child}.progress"):
+            lines.append(f"  - `{phase}`")
     if not lines:
         return ""
     return (

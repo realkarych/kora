@@ -383,6 +383,8 @@ Use real components and conformance-tested fakes for internal behavior. At an ex
 
 The [scanner wrapper](../scripts/ci/secret_scan.py) reserves exit code 41 for a rule match. Inspect matches privately. Other nonzero codes indicate an incomplete scan. Both outcomes fail the check. The wrapper also rejects error output even when the scanner returns zero. Keep finding contents out of logs and reports.
 
+Only weekly and manual full scans exempt ten reviewed Git citations. The `sourcegraph-access-token` rule matched five commit IDs on lines 3, 319, 327, 337 and 501 of `knowledge/reviews/architecture-critique-2026-10-16.md` in the original revision `b07400b4` and merge `6e772e3c`. The wrapper verifies both historical files by SHA-256 before writing temporary fingerprints scoped to the full revision, path, rule and line. Missing or changed content and a repository `.gitleaksignore` fail the scan. Incoming ranges use no exceptions. A new revision containing the same match still fails.
+
 The three `serde_json` exceptions tracked in [#2238](https://github.com/realkarych/kora/issues/2238) expire on 2027-01-19. Recheck them when a new CEL binding ships and remove them once the verified binding and its matching Rust lock resolve the findings.
 
 To run the full dependency and history checks locally with the scanners installed, use these commands.
@@ -392,7 +394,14 @@ osv-scanner --lockfile=uv.lock --lockfile=web/pnpm-lock.yaml \
   --lockfile=.github/osv/common-expression-language/Cargo.lock \
   --lockfile=src/kora/plugins/harness/pi/bridge/pnpm-lock.yaml \
   --lockfile=.github/mermaid/package-lock.json
-gitleaks git --redact
+uv run --no-sync python - <<'PY'
+from pathlib import Path
+from scripts.ci.secret_scan import command, scan, scan_range
+
+root = Path.cwd()
+scope = scan_range(root, "workflow_dispatch", {})
+raise SystemExit(scan(Path(command("gitleaks")), root, scope))
+PY
 ```
 
 ### Documentation inputs
@@ -413,11 +422,11 @@ The three required Scaffold status names keep the Python patch numbers registere
 
 The planner sorts the estimated test groups once per environment and tries increasing lane counts until the first fit. Each job reconstructs its assignment from its own collection. The evidence check compares each collection with the first one in that environment, including every test ID regardless of order. Timing reports reuse one assignment per matching environment and verification independently reconstructs it.
 
-The [lane limits](../scripts/ci/lane_limits.py) allow up to 26 general lanes on `ubuntu-24.04` with Python `3.11.18` and 27 with Python `3.15.3`. The limit on `macos-15` with Python `3.11.18` is 23. Each general job runs three children with a planning target of 210 seconds per child and a job timeout of 600 seconds. A test longer than the target must occupy its own child. The planner skips counts that cannot fit even if every such test used exactly one target.
+The [lane limits](../scripts/ci/lane_limits.py) allow up to 30 general lanes on `ubuntu-24.04` with Python `3.11.18` and 31 with Python `3.15.3`. The limit on `macos-15` with Python `3.11.18` is 23. Each general job runs three children with a planning target of 210 seconds per child and a job timeout of 600 seconds. A test longer than the target must occupy its own child. The planner skips counts that cannot fit even if every such test used exactly one target.
 
 After verified daily or manual Scaffold runs on master, the evidence job publishes a candidate `lane_durations.json` in `scaffold-durations-attempt-<attempt>` for 14 days. Compare both profiles on the same collection in the candidate preparation log. The four independent projections add 181 or 500 tests in a new module, increase all weights by 10%, or add one 420-second test. These projections cannot extend the matrix. An actual collection that exceeds the approved limits fails planning without emitting a partial matrix. Check the run, attempt, revision and successful completion of the entire CI workflow before proposing the table in a reviewed PR. CI reads only the checked-in table.
 
-List the specialized jobs for both Linux interpreters before the general jobs. The macOS matrices run in sequence with up to four concurrent jobs per matrix. List static checks and launcher jobs first and the short source storage job last. When assessing this limit, compare runner acquisition failures, queue time and completion time across concurrent workflows.
+List the specialized jobs for both Linux interpreters before the general jobs. The macOS matrices run in sequence with up to four concurrent jobs per matrix. List static checks and launcher jobs 1–3 first. Put the two local runtime jobs before launcher jobs 4 and 5 so the shorter jobs can free slots for installed storage checks. List source storage last. When assessing the order or the concurrency limit, compare runner acquisition failures, queue time and completion time across concurrent workflows.
 
 The Linux static jobs check the lockfile and run Ruff before the frontend installation and package builds. Keep the final sync and the comparison of dependency files. The static frontend build includes type checking. The browser job type checks and lints first. Its [runner](../web/tests/browser/run.ts) builds the production assets once and verifies their hashes after the checks. The installed console still exercises a separate distribution.
 
@@ -435,9 +444,11 @@ Aim for feedback in 3–5 minutes. Keep the job and cleanup deadlines. Every pus
 
 ### Investigating CI failures
 
-Start with the failed prerequisites in the Scaffold summary. Before parsing the first JUnit report, the timing step lists every general child whose report is missing, empty or unavailable. Missing reports can also fail downstream checks. For eligible failed runs, the [recovery workflow](../scripts/ci/ci_recovery.py) lists the first unsuccessful step in each affected job and links to the first 20 jobs by reported completion time. A deadline needs explicit evidence. The [rerun rules](contributing.md#ci-reruns) still apply.
+Start with the failed prerequisites in the Scaffold summary. Before parsing the first JUnit report, the timing step lists missing, empty or unavailable reports and receipts for every expected lane. A failed lane can upload its JUnit results without a success receipt. The evidence check still rejects that lane. For eligible failed runs, the [recovery workflow](../scripts/ci/ci_recovery.py) lists the first unsuccessful step in each affected job and links to the first 20 jobs by reported completion time. A deadline needs explicit evidence. The [rerun rules](contributing.md#ci-reruns) still apply.
 
-When cleanup runs, each incomplete general job reports the last six observed phases per affected child, in milliseconds since the process started. Match a test using the first 16 hexadecimal digits of the SHA-256 of its UTF-8 pytest node ID. The zero identifier denotes startup. A hard stop can prevent this report. Only the required exit records, JUnit reports and verified collection can establish success.
+When cleanup runs, each incomplete general job reports each affected child's exit status, whether its JUnit file is present and up to six observed phases in milliseconds since process start. If the current test's start would fall outside the last six phases, the report keeps that start and the five most recent phases. Match a test using the first 16 hexadecimal digits of the SHA-256 of its UTF-8 pytest node ID. The zero identifier denotes startup.
+
+The parent waits for children in launch order. If an earlier child stalls, later children can finish and write JUnit files before the parent records their exit statuses. A hard stop can prevent the progress report. Only the required exit records, JUnit reports and verified collection can establish success.
 
 For browser failures, check the last started phase and any reported test module and line. The installed console reports its own stage and failure category. Keep exception text, paths, page data and request contents out of diagnostics.
 
