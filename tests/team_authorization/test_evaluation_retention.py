@@ -7,7 +7,7 @@ from sqlalchemy import event, select, update
 
 from kora.api.console_routes import CSRF, SESSION
 from kora.api.graph_deployment_worker import DeploymentPreparer
-from kora.db.tables import artifact_version, namespace, run
+from kora.db.tables import artifact_version, eval_plan, namespace, run
 from kora.db.team_authentication import TeamDirectory
 from kora.ir.cost import timestamp_wire
 from kora.plugins.authentication.oidc_identity import OidcClient
@@ -16,6 +16,7 @@ from tests.api.support import storage_dir
 from tests.api.test_console_sessions import SAME_ORIGIN
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.test_oidc import client, signer
+from tests.support.ci_progress import progress
 from tests.team_authorization.evaluation_stand import (
     EVAL,
     FIXED,
@@ -50,16 +51,61 @@ async def test_output_expires_from_run_finish_independently_of_plan(
             .values(policy=policy | {"retention": {"artifact_payloads": "1d"}})
         )
     async with open_pilot(case, directory, client, preparer, tmp_path, ONE) as pilot:
-        proposal = await pilot.propose(FIXED)
-        clock.moment += timedelta(minutes=2)
-        await pilot.start(proposal)
         runner = service.evaluations
         assert runner is not None
-        for _ in range(2 * pilot.rules.repeats):
+        scheduler = service.scheduler
+        assert scheduler is not None
+        trigger = scheduler.triggers
+        assert trigger is not None
+        idle = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def controlled_tick() -> bool:
+            idle.set()
+            await resume.wait()
+            resume.clear()
+            if scheduler.triggers is not controlled_tick:
+                return False
+            fired = await trigger()
+            assert fired
+            return fired
+
+        async def advance() -> None:
+            progress.mark("evaluation-step")
+            idle.clear()
+            resume.set()
+            await idle.wait()
+
+        scheduler.triggers = controlled_tick
+        try:
+            proposal = await pilot.propose(FIXED)
             async with asyncio.timeout(15):
-                await runner.step()
-                await pilot.worker.run_once()
-        report = await pilot.finish(proposal)
+                progress.mark("await-progress")
+                await idle.wait()
+            clock.moment += timedelta(minutes=2)
+            await pilot.start(proposal)
+            for _ in range(2 * pilot.rules.repeats):
+                async with asyncio.timeout(15):
+                    await advance()
+                    progress.mark("claim")
+                    claim = await pilot.worker.claim()
+                    assert claim is not None
+                    progress.mark("execute")
+                    await pilot.worker.execute(claim)
+            async with asyncio.timeout(15):
+                await advance()
+                progress.mark("read-snapshot")
+                async with service.database.read_snapshot() as reader:
+                    state = await reader.scalar(
+                        select(eval_plan.c.state).where(
+                            eval_plan.c.id == proposal.plan_id[3:]
+                        )
+                    )
+                report = await pilot.report(proposal)
+            assert state == report.state == "finished"
+        finally:
+            scheduler.triggers = trigger
+            resume.set()
         answer = report.pairs[0].candidate
         assert answer.run_id is not None
         assert answer.summary_id is not None
