@@ -5,6 +5,7 @@ import { csrf, journey, origin, root, session } from './run-list.ts'
 import { events, saved } from './run-result.ts'
 
 async function sessionReadChecks() {
+  const fontsReady = async () => { await document.fonts.ready }
   await journey('disabled', async (page, diagnostics) => {
     const header = '01JCE8H63M86YBS2P0NN4R3JDH'
     const body = '01JCE8H63M86YBS2P0NN4R3JDK'
@@ -18,6 +19,7 @@ async function sessionReadChecks() {
 
       await page.goto(session)
       await page.getByText('API003', { exact: true }).waitFor()
+      await page.evaluate(fontsReady)
 
       const text = await page.locator('main').innerText()
       assert.equal(text.includes(requestId), valid)
@@ -49,6 +51,8 @@ async function sessionReadChecks() {
 
       await page.goto(url)
       await page.getByText('API003', { exact: true }).waitFor()
+      if (url === history) await account.waitFor()
+      await page.evaluate(fontsReady)
 
       assert(!(await page.locator('main').innerText()).includes(csrf))
       await page.unroute(endpoint)
@@ -59,6 +63,7 @@ async function sessionReadChecks() {
 
       await page.reload()
       await signIn.waitFor()
+      await page.evaluate(fontsReady)
 
       assert.equal(await page.locator('.history-list, .run-summary, .account-summary').count(), 0)
       assert(!(await page.locator('main').innerText()).includes(csrf))
@@ -73,6 +78,7 @@ async function sessionReadChecks() {
       await page.clock.runFor(10)
       await account.waitFor()
       await reload.waitFor()
+      await page.evaluate(fontsReady)
       await page.evaluate(mode => {
         const fetch = window.fetch.bind(window)
         window.fetch = (input, init) => {
@@ -106,11 +112,13 @@ async function sessionReadChecks() {
       if (mode === 'superseded') {
         await page.clock.runFor(10)
         await page.getByRole('button', { name: 'default', exact: true }).waitFor()
+        await page.evaluate(fontsReady)
 
         assert.equal(await signIn.count(), 0)
         continue
       }
       await signIn.waitFor()
+      await page.evaluate(fontsReady)
 
       assert.equal(await page.locator('.history-list, .run-summary').count(), 0)
     }

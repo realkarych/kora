@@ -5,6 +5,7 @@ from pydantic import MISSING
 from sqlalchemy import select, update
 
 from kora.cel_eval.binding import BindingUnavailable
+from kora.cel_eval.bounds import combined_limit
 from kora.cel_eval.errors import (
     ErrorContext,
     ErrorKind,
@@ -14,6 +15,7 @@ from kora.cel_eval.errors import (
 from kora.cel_eval.evaluate import ResultType
 from kora.cel_eval.thread import Evaluator
 from kora.db.cost_reads import bounded_text, required_text
+from kora.db.identifiers import is_identifier
 from kora.db.tables import artifact_version, event, node_instance
 from kora.db.types import normalise_timestamp
 from kora.engine.attempt_publication import published_input
@@ -313,6 +315,7 @@ async def evaluate_branch(
     resolved: JsonObject | None = None,
 ) -> bool | str | BranchFailure:
     checked = site.checked
+    limit = None
     try:
         if resolved is None:
             resolved = {input_name: parse_structured_output_json(inputs.summary).value}
@@ -348,9 +351,10 @@ async def evaluate_branch(
         finally:
             await evaluator.close()
     except ProjectionRejected as error:
+        limit = error.limit
         failure = (
             ErrorKind.BOUND_EXCEEDED
-            if error.bound_exceeded
+            if limit is not None
             else ErrorKind.PROJECTION_UNAVAILABLE
         )
     except (
@@ -370,9 +374,17 @@ async def evaluate_branch(
             if isinstance(result, EvaluationError)
             else ErrorKind.WRONG_RESULT_TYPE
         )
+        if failure is ErrorKind.BOUND_EXCEEDED:
+            limit = combined_limit(values.values())
     diagnostics = current_diagnostics()
     if diagnostics is not None:
-        diagnostics.logger(COMPONENT).emit(FAILED, field=field, reason=failure.value)
+        log = diagnostics.logger(COMPONENT)
+        if is_identifier(context.run_id):
+            log = log.bind(run_id="run_" + context.run_id)
+        if failure is ErrorKind.BOUND_EXCEEDED:
+            log.emit(FAILED, reason=limit.value if limit else failure.value)
+        else:
+            log.emit(FAILED, field=field, reason=failure.value)
     return BranchFailure(
         ExecutionFailureReason.CEL_BOUND_EXCEEDED
         if failure is ErrorKind.BOUND_EXCEEDED

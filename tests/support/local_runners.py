@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Awaitable, Callable, Generator, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,22 +20,34 @@ from kora.executor.digests import object_digest
 from kora.ir.json import JsonObject
 from kora.plugins.runtime.local.runtime import LocalRuntime, LocalRuntimeConfiguration
 from kora.plugins.runtime.local.spawn import runner_command, runner_environment
+from kora.plugins.runtime.local.supervisor import RunnerRefused, parsed_arguments
 from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.identity import ProcessIdentity
 from kora.protocols.runtime import Workload
-from kora.runner.filesystem import RELEASE_ENTRIES
+from kora.runner.filesystem import RELEASE_ENTRIES, DirectoryAnchor, FilesystemError
 from kora.runner.gate import READINESS_DESCRIPTOR
-from kora.runner.identity import IdentityReader, IdentityState, NativeIdentityReader
+from kora.runner.identity import (
+    ArgumentMatch,
+    IdentityReader,
+    IdentityState,
+    NativeIdentityReader,
+    complete_identity,
+)
 from kora.runner.peers import PeerSource
 from kora.runner.registry import (
+    FIRST_GRANT_ARGUMENT,
+    AttemptKey,
     Entry,
     Fence,
+    Registry,
     Starting,
     Submitter,
     Transition,
+    Unsubmitted,
 )
 from kora.runner.registry import runner_argv as registry_argv
+from kora.testing.local import testing_runner_command
 from tests.plugins.runtime.local.frames_support import StepClock
 from tests.protocols.runtime_documents import workload
 from tests.support.local_runtime import Identifiers
@@ -95,34 +107,154 @@ def submitted(runtime: LocalRuntime, attempt_id: str, **changes: object) -> Work
     return Workload.model_validate_json(json.dumps({**document, **changes}))
 
 
-def runner_pids(marker: Path) -> tuple[int, ...]:
+@dataclass(frozen=True, repr=False)
+class RunnerTarget:
+    identity: ProcessIdentity
+    starting_argv: tuple[str, ...] | None
+
+    def current(self, reader: NativeIdentityReader) -> bool:
+        pid = self.identity.pid
+        if self.starting_argv is not None:
+            match = reader.carries(pid, self.starting_argv)
+            if match is ArgumentMatch.UNKNOWN:
+                raise AssertionError("cannot verify the starting runner command")
+            if match is not ArgumentMatch.EQUAL:
+                return False
+        observation = reader.read(pid)
+        process = observation.process
+        return (
+            observation.state is IdentityState.PRESENT
+            and process is not None
+            and not process.dead
+            and process.identity == self.identity
+        )
+
+
+def _runner_target(
+    reader: NativeIdentityReader, marker: Path, pid: int, arguments: str
+) -> RunnerTarget | None:
+    prefix, separator, remainder = arguments.rpartition(f" {marker}")
+    if not separator or (remainder and not remainder.startswith(("/", " "))):
+        return None
+    observation = reader.read(pid)
+    process = observation.process
+    if (
+        observation.state is not IdentityState.PRESENT
+        or process is None
+        or process.dead
+        or not complete_identity(process.identity)
+        or process.session_id == os.getsid(0)
+        or process.process_group_id != process.session_id
+        or process.identity.leads_group
+    ):
+        return None
+    suffix = f"{marker}{remainder}"
+    if reader.carries(pid, (*NEVER_READY, suffix)) is ArgumentMatch.EQUAL:
+        raise AssertionError("detached readiness probe survived its launcher")
+    try:
+        parsed = parsed_arguments(suffix.rsplit(" ", 3))
+    except RunnerRefused:
+        return None
+    root = parsed.state_root
+    if ".." in root.parts or not root.is_relative_to(marker):
+        return None
+    key = AttemptKey(parsed.execution_domain_id, parsed.attempt_id)
+    first_grant = prefix.endswith(f" {FIRST_GRANT_ARGUMENT}")
+    try:
+        with closing(DirectoryAnchor.open_path(root / "registry")) as directory:
+            registry = Registry(
+                directory,
+                key.execution_domain_id,
+                Identifiers(),
+                first_grant=first_grant,
+            )
+            entry = registry.entry(key)
+    except (OSError, FilesystemError, KoraProtocolError):
+        entry = None
+    if isinstance(entry, Starting):
+        if entry.runner_prefix[-1] != str(root) or entry.nonce != parsed.nonce:
+            return None
+        argv = registry_argv(entry.runner_prefix, key, entry.nonce)
+        return RunnerTarget(process.identity, argv)
+    if entry is not None and not isinstance(entry, Unsubmitted):
+        if entry.runner == process.identity:
+            return RunnerTarget(process.identity, None)
+    for command in (
+        runner_command(),
+        (*runner_command(), FIRST_GRANT_ARGUMENT),
+        testing_runner_command(),
+        NEVER_READY,
+        LINGERING,
+    ):
+        argv = registry_argv((*command, str(root)), key, parsed.nonce)
+        if reader.carries(pid, argv) is ArgumentMatch.EQUAL:
+            raise AssertionError("detached runner has no verifiable registry entry")
+    return None
+
+
+def _runner_targets(
+    marker: Path, reader: NativeIdentityReader
+) -> tuple[RunnerTarget, ...]:
     listing = subprocess.run(
         [PS, "-A", "-ww", "-o", "pid=", "-o", "args="],
         capture_output=True,
         text=True,
+        errors="surrogateescape",
         check=True,
         timeout=LISTING_TIMEOUT_SECONDS,
     )
-    found: list[int] = []
+    found: list[RunnerTarget] = []
     for line in listing.stdout.splitlines():
-        pid, _, arguments = line.strip().partition(" ")
-        if str(marker) in arguments:
-            found.append(int(pid))
-    return tuple(pid for pid in found if pid != os.getpid())
+        value, _, arguments = line.strip().partition(" ")
+        if not value.isdecimal() or str(marker) not in arguments:
+            continue
+        pid = int(value)
+        if pid <= 1 or pid in (os.getpid(), os.getppid()):
+            continue
+        target = _runner_target(reader, marker, pid, arguments)
+        if target is not None and target.current(reader):
+            found.append(target)
+    return tuple(found)
 
 
-def kill_runners(marker: Path) -> tuple[int, ...]:
-    reader = NativeIdentityReader()
-    killed: list[int] = []
-    for pid in runner_pids(marker):
-        observation = reader.read(pid)
-        if observation.state is IdentityState.PRESENT:
+def runner_pids(marker: Path) -> tuple[int, ...]:
+    return tuple(
+        target.identity.pid
+        for target in _runner_targets(marker, NativeIdentityReader())
+    )
+
+
+def stop_runner(target: RunnerTarget, reader: NativeIdentityReader) -> bool:
+    pid = target.identity.pid
+    try:
+        if sys.platform == "linux":
+            descriptor = os.pidfd_open(pid)
             try:
+                if not target.current(reader):
+                    return False
+                signal.pidfd_send_signal(descriptor, signal.SIGKILL)
+                readable, _, _ = select.select(
+                    [descriptor], [], [], LISTING_TIMEOUT_SECONDS
+                )
+                assert readable
+            finally:
+                os.close(descriptor)
+        else:
+            with closing(select.kqueue()) as queue:
+                event = select.kevent(
+                    pid,
+                    filter=select.KQ_FILTER_PROC,
+                    flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                    fflags=select.KQ_NOTE_EXIT,
+                )
+                queue.control([event], 0, 0)
+                if not target.current(reader) or queue.control(None, 1, 0):
+                    return False
                 os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                continue
-            killed.append(pid)
-    return tuple(killed)
+                assert queue.control(None, 1, LISTING_TIMEOUT_SECONDS)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def exited_within(pid: int, seconds: float) -> bool:
@@ -150,9 +282,12 @@ def exited_within(pid: int, seconds: float) -> bool:
 
 
 def reap_runners(marker: Path) -> tuple[int, ...]:
-    killed = kill_runners(marker)
-    assert all(exited_within(pid, LISTING_TIMEOUT_SECONDS) for pid in killed)
-    return killed
+    reader = NativeIdentityReader()
+    return tuple(
+        target.identity.pid
+        for target in _runner_targets(marker, reader)
+        if stop_runner(target, reader)
+    )
 
 
 NEVER_READY: Final[tuple[str, ...]] = (

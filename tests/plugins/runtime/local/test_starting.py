@@ -43,6 +43,7 @@ from kora.runner.identity import (
     IdentityState,
     NativeIdentityReader,
 )
+from kora.runner.peers import live_identity
 from kora.runner.processes import ExitAnchor
 from kora.runner.registry import Fence, Retired, Running, Starting
 from tests.plugins.runtime.local.frames_support import StepClock
@@ -50,6 +51,7 @@ from tests.support.local_peers import until
 from tests.support.local_runners import (
     EXITING,
     NEVER_READY,
+    RunnerTarget,
     carriers,
     clock_awaited,
     driven,
@@ -60,6 +62,7 @@ from tests.support.local_runners import (
     runner_pids,
     short_directory,
     starting_entry,
+    stop_runner,
     submitted,
     supervised,
     written,
@@ -675,13 +678,15 @@ async def assert_not_signalled(
     ctx = runtime_context(capture)
     reader = SteeredIdentityReader()
     matches = SteeredMatchReader()
-    runtime, entry, _, spawned = await lingering_start(
+    runtime, entry, argv, spawned = await lingering_start(
         root,
         sockets,
         ctx,
         identities=reader,
         scanner=NativeIdentityReader(clock=ctx.clock, match_reader=matches),
     )
+    native = NativeIdentityReader()
+    target = RunnerTarget(live_identity(native, spawned), argv)
     try:
         if identity is not None:
             reader.steered[spawned] = identity
@@ -691,8 +696,10 @@ async def assert_not_signalled(
         alive = not exited_within(spawned, 0)
     finally:
         await runtime.close()
+        stopped = stop_runner(target, native)
     assert receipt.scope is EvidenceScope.NO_RUNNER_STARTED
     assert alive
+    assert stopped
     if match is not None:
         assert matches.reads[spawned] == 3
     assert sweep_records(capture, entry.nonce, str(root)) == [("tombstoned", 1, 0)]

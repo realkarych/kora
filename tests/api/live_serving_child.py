@@ -1,12 +1,16 @@
 import asyncio
 import fcntl
 import os
+import selectors
+import signal
 import socket
 import sys
 import termios
+import threading
 import traceback
 from asyncio.trsock import TransportSocket
 from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import chain
@@ -42,7 +46,9 @@ DEADLINE_SECONDS: float = 15.0
 IDLE_DEADLINE_SECONDS: float = 60.0
 DARWIN_SO_NWRITE: int = 0x1024
 Phase = Literal["userspace", "native"]
-Interruption = Literal["expired", "draining", "disconnected", "cancelled", "forced"]
+Interruption = Literal[
+    "expired", "draining", "disconnected", "cancelled", "forced", "forced-thread"
+]
 IdleInterruption = Literal["idle-draining", "idle-disconnected"]
 Case = (
     Phase | Interruption | IdleInterruption | Literal["final-draining", "unavailable"]
@@ -57,6 +63,11 @@ def record_of_size(size: int) -> bytes:
 
 def receipt(line: str) -> None:
     os.write(1, line.encode("ascii") + b"\n")
+
+
+def interrupt_from_thread(waiting: threading.Event) -> None:
+    assert waiting.wait(DEADLINE_SECONDS)
+    signal.pthread_kill(threading.get_ident(), signal.SIGINT)
 
 
 def lower_transport(transport: asyncio.Transport) -> asyncio.Transport:
@@ -155,6 +166,9 @@ class FixtureApplication:
         self.records_constructed: int = 0
         self.marker_submissions: int = 0
         self.next_occupied = asyncio.Event()
+        self.drain_wait = threading.Event()
+        self.interrupt_pool = ThreadPoolExecutor(max_workers=1)
+        self.interrupt: Future[None] | None = None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope.get("type") == "http" and scope.get("path") in {"/live", "/next"}:
@@ -360,7 +374,8 @@ class FixtureApplication:
         original = self.original
         assert original is not None
         live = self.saved = current_exchange().open_live_response()
-        before_write = case in {"expired", "draining", "forced"}
+        forced = case in {"forced", "forced-thread"}
+        before_write = forced or case in {"expired", "draining"}
         await send(
             {
                 "type": "http.response.start",
@@ -392,7 +407,7 @@ class FixtureApplication:
                 raise
             else:
                 raise AssertionError("the held live write completed")
-            expected = "draining" if case == "forced" else case
+            expected = "draining" if forced else case
             assert reason.value == expected
             receipt(f"interrupted-{reason.value}")
 
@@ -410,6 +425,21 @@ class FixtureApplication:
         finally:
             if before_write:
                 sys.setprofile(None)
+        if case == "forced-thread":
+            self.interrupt = self.interrupt_pool.submit(
+                interrupt_from_thread, self.drain_wait
+            )
+            sys.setprofile(self.observe_drain_wait)
+
+    def observe_drain_wait(self, frame: FrameType, event: str, _arg: object) -> None:
+        if (
+            event == "call"
+            and frame.f_code is selectors.DefaultSelector.select.__code__
+        ):
+            timeout: object = frame.f_locals.get("timeout")
+            if isinstance(timeout, (float, int)) and timeout > 0:
+                sys.setprofile(None)
+                self.drain_wait.set()
 
     def observe_submission(self, frame: FrameType, event: str, _arg: object) -> None:
         if event == "call" and frame.f_code is h11.Connection.send.__code__:
@@ -459,6 +489,7 @@ class FixtureApplication:
             "disconnected",
             "cancelled",
             "forced",
+            "forced-thread",
         }:
             expected = 1
         else:
@@ -503,6 +534,7 @@ def main() -> int:
             | "disconnected"
             | "cancelled"
             | "forced"
+            | "forced-thread"
             | "idle-draining"
             | "idle-disconnected"
             | "final-draining"
@@ -527,13 +559,17 @@ def main() -> int:
         return fixture
 
     try:
-        result = serve_sqlite(
-            settings,
-            port,
-            diagnostics.logger(COMPONENT),
-            make_application,
-            tls_context=tls,
-        )
+        with fixture.interrupt_pool:
+            result = serve_sqlite(
+                settings,
+                port,
+                diagnostics.logger(COMPONENT),
+                make_application,
+                tls_context=tls,
+            )
+        if selected == "forced-thread":
+            assert fixture.interrupt is not None
+            fixture.interrupt.result()
         fixture.check_settled()
         receipt("original-settled")
         [database] = databases

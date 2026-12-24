@@ -1,6 +1,7 @@
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 from kora.observability import ProcessDiagnostics
 from kora.plugins.harness.pi.installation import InstallationRefused
@@ -14,16 +15,23 @@ from kora.plugins.runtime.local.installation import (
 )
 from kora.plugins.runtime.local.production import (
     ClaudeResolver,
+    InstallationCredentials,
     pi_binding,
     production_harnesses,
     production_sources,
 )
+from kora.plugins.runtime.local.workspace import CONTEXT_NAMESPACE
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.harness_versions import tested_version_refusal
 from kora.protocols.time import SystemClock
 from kora.runner.filesystem import DirectoryAnchor
 
 ABSENT: str = "absent"
+
+
+@runtime_checkable
+class _ReferenceProbe(Protocol):
+    def allows_reference(self, reference: str, namespace: str) -> bool: ...
 
 
 @dataclass(frozen=True)
@@ -57,11 +65,27 @@ def probe_installation(
 ) -> InstallationProbe | str:
     try:
         installation = read_installation(anchor, diagnostics, path)
-        production_sources(diagnostics, installation)
+        sources = production_sources(diagnostics, installation)
     except RunnerRefused as refused:
         return str(refused)
     except KoraProtocolError as refused:
         return refused.code
+    credentials: list[tuple[object, str]] = []
+    if isinstance(sources.credentials, InstallationCredentials):
+        credentials.append(
+            (sources.credentials.provider, sources.credentials.reference)
+        )
+    if sources.pi is not None:
+        credentials.append(
+            (sources.pi.provider, sources.pi.deployment.credentials.ANTHROPIC_API_KEY)
+        )
+    if credentials and len(installation.policy) != 1:
+        return "policy_selection_required"
+    for provider, reference in credentials:
+        if not isinstance(provider, _ReferenceProbe):
+            return "installation_invalid"
+        if not provider.allows_reference(reference, CONTEXT_NAMESPACE):
+            return "secret_reference_not_allowed"
     return InstallationProbe(installation, installation_detail(anchor))
 
 

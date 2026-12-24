@@ -54,8 +54,39 @@ from tests.mcp.session import start as start_mcp
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.harness.codex.test_personal import server
 from tests.plugins.harness.pi.personal_peer import pi_peer
+from tests.support.ci_progress import progress
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
+
+
+class RecordedPairStopped(AssertionError):
+    pass
+
+
+class RecordedPair:
+    def __init__(self) -> None:
+        self.claimed = asyncio.Barrier(2)
+        self.first_claim = asyncio.Event()
+        self.first_turn = asyncio.Event()
+
+    async def join(self, stop: asyncio.Event) -> None:
+        async def rendezvous() -> None:
+            if self.claimed.n_waiting:
+                self.first_turn.clear()
+            self.first_claim.set()
+            if await self.claimed.wait() == 1:
+                await self.first_turn.wait()
+
+        async with asyncio.TaskGroup() as tasks:
+            ready = tasks.create_task(rendezvous())
+            stopping = tasks.create_task(stop.wait())
+            _, pending = await asyncio.wait(
+                (ready, stopping), return_when=asyncio.FIRST_COMPLETED
+            )
+            for task in pending:
+                task.cancel()
+        if stop.is_set():
+            raise RecordedPairStopped("Recorded agent pairing interrupted by shutdown")
 
 
 def recorded_service(
@@ -71,14 +102,14 @@ def recorded_service(
     harness: Literal["codex", "pi"] = "codex",
     slots: int = 1,
     interrupt: bool = False,
+    pair: RecordedPair | None = None,
 ) -> PersonalService:
-    claimed = asyncio.Barrier(2)
-    first_turn = asyncio.Event()
+    agents = RecordedPair() if pair is None else pair
 
     def next_turn(prompt: str) -> tuple[Path, str, tuple[str, int] | None]:
         index = len(turns)
         turns.append(prompt)
-        first_turn.set()
+        agents.first_turn.set()
         root = storage_dir / f"turn-{index}"
         root.mkdir(mode=0o700)
         answer, barrier = (
@@ -155,8 +186,9 @@ def recorded_service(
 
         async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
             if slots == 2 and claim.execution_context.kind == "agent":
-                if await claimed.wait() == 1:
-                    await first_turn.wait()
+                progress.mark("claim")
+                await agents.join(self.stop)
+                progress.mark("execute")
             await super().execute(client, claim)
             if after is not None:
                 await after(claim)

@@ -71,7 +71,15 @@ The [receipt key](../src/kora/engine/webhook_start.py) contains the prefix `webh
 
 ### Artifact handling
 
-Graphs inherit namespace retention defaults (ADR-0007). By default, transcripts and artifact payloads expire 30 days after the run finishes. Keep run metadata, provenance, usage and reference-only artifacts such as `VcsRef` indefinitely. Cleanup deletes expired payloads while retaining their records.
+Graphs inherit namespace retention defaults (ADR-0007). By default, transcripts and artifact payloads expire 30 days after the run finishes. Keep run metadata, provenance, usage and reference-only artifacts such as `VcsRef` indefinitely. Cleanup must delete expired payloads while retaining their records.
+
+Personal and team reads use the [version 1 snapshot](../src/kora/db/retention_reads.py) saved on the producing run. A period ends at `finished_at` plus the specified number of 24-hour days, including the exact cutoff. A zero-day period ends at completion. `forever` has no cutoff. An unfinished run has no age-based expiry. Historical runs with a null `retention_version` retain their previous availability checks. New namespace or graph settings never supply a missing snapshot.
+
+Apply `transcripts` to `AgentSession` and `artifact_payloads` to structured outputs, command results and their previews. Artifact lists, details and lineage show an otherwise present payload as `expired` according to its own run. A caller with result access sees no preview source after expiry. Without that access the preview stays redacted.
+
+A verified result needs the answer and its evidence. When verification uses an agent session, the earlier cutoff applies. A run with only commands uses the artifact period. A successful run whose required payload expired or is explicitly marked missing returns 404 (`API001`) and compares as `missing`. A missing file or integrity failure for a payload marked present still returns 503 (`API011`). Check expiry again after reading the evidence. The separate evaluation plan deadline can close a report while its run is still readable.
+
+These read checks leave stored rows, inline copies and shared objects untouched. Physical cleanup remains unimplemented. It must account for every owner, in-progress publication and recovery hold at the same storage address before deleting shared bytes.
 
 When [publishing agent and command outputs](../src/kora/engine/agent_records.py), verify the size and SHA-256 digest of each payload against its storage reference. For a `StructuredOutput` summary or report, store the complete JSON value in `artifact_version.inline` if it fits the [preview limits](interfaces.md#inspect-artifacts-and-lineage) and the database can represent it. Leave the column empty for other outputs. Treat the copy as payload content and clear it with the payload during cleanup. The [detail reader](../src/kora/db/artifact_reads.py) only selects preview content while the payload state is `present` and the caller has result access.
 

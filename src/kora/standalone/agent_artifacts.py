@@ -26,6 +26,7 @@ from kora.ir.graph_json import (
     render_object,
 )
 from kora.ir.json import JsonObject
+from kora.ir.parameter_issue import ParameterRule
 from kora.ir.standard_output_preparation import StandardOutputInput
 from kora.ir.structured_json import MAX_JSON_BYTES
 from kora.ir.structured_output import (
@@ -54,6 +55,7 @@ from kora.protocols.artifact_type import BuiltinArtifactTypeBinding
 from kora.protocols.common import ProtocolContext
 from kora.protocols.effective_artifact_type import (
     EffectiveArtifactType,
+    EffectiveInvalid,
     EffectiveValid,
     prepare_effective_artifact_type,
 )
@@ -83,7 +85,8 @@ from kora.protocols.worker_claim_wire import MAX_IMMUTABLE_BYTES
 
 
 class AgentArtifactError(ValueError):
-    def __init__(self) -> None:
+    def __init__(self, *, schema_rule: ParameterRule | None = None) -> None:
+        self.schema_rule = schema_rule
         super().__init__("agent artifact verification failed")
 
 
@@ -188,6 +191,8 @@ def _summary_bytes(
     if not isinstance(prepared, EffectiveArtifactType):
         raise AgentArtifactError()
     decision = prepared.validate(value, ctx)
+    if isinstance(decision, EffectiveInvalid):
+        raise AgentArtifactError(schema_rule=decision.schema_rule)
     if not isinstance(decision, EffectiveValid) or decision.digest_fields(ctx) != [""]:
         raise AgentArtifactError()
     return decision.value.canonical_bytes()

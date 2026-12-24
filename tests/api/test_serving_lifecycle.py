@@ -6,14 +6,18 @@ import sys
 from pathlib import Path
 
 import pytest
-from starlette.types import Receive, Scope, Send
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from kora.api.exchange import COMPONENT
-from kora.api.serving import LOOPBACK, ApiServer
+from kora.api.serving import LOOPBACK, ApiServer, serve_sqlite
 from kora.conformance.capture import Capture
 from kora.db.connection import Database, Lifecycle, parse_database_url
 from kora.db.migrations import upgrade_database
-from tests.api.serving_lifecycle_child import PRIVATE_LIFESPAN_REASON, serving_event
+from tests.api.serving_lifecycle_child import (
+    PRIVATE_LIFESPAN_REASON,
+    refused_lifespan,
+    serving_event,
+)
 from tests.api.support import api_capture
 from tests.client.support import tls_pair, write_tls_material
 from tests.support.databases import copy_sqlite_template
@@ -21,6 +25,47 @@ from tests.support.databases import copy_sqlite_template
 __all__ = ["api_capture"]
 
 SERVER_WAIT: float = 20.0
+
+
+@pytest.mark.parametrize("worker_startup", [False, True])
+def test_sqlite_serving_restores_signal_wakeup_after_startup_refusal(
+    api_capture: Capture,
+    tmp_path: Path,
+    sqlite_template: Path,
+    worker_startup: bool,
+) -> None:
+    settings = copy_sqlite_template(sqlite_template, tmp_path / "metadata.sqlite")
+    observed: list[tuple[int, bool]] = []
+
+    def application(database: Database) -> ASGIApp:
+        active = signal.set_wakeup_fd(-1)
+        signal.set_wakeup_fd(active, warn_on_full_buffer=False)
+        observed.append((active, os.get_blocking(active)))
+        return refused_lifespan(database)
+
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        writer.setblocking(False)
+        before = set(os.listdir("/dev/fd"))
+        previous = signal.set_wakeup_fd(writer.fileno())
+
+        try:
+            result = serve_sqlite(
+                settings,
+                0,
+                api_capture.diagnostics.logger(COMPONENT),
+                application,
+                worker_startup=worker_startup,
+            )
+        finally:
+            restored = signal.set_wakeup_fd(previous)
+
+        assert result == 70
+        [(active, blocking)] = observed
+        assert active != writer.fileno()
+        assert not blocking
+        assert restored == writer.fileno()
+        assert set(os.listdir("/dev/fd")) == before
 
 
 @pytest.mark.asyncio

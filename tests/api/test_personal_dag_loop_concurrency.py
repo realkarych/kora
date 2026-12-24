@@ -7,11 +7,14 @@ from sqlalchemy import select
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.conformance.capture import Capture
-from kora.db.connection import Database
+from kora.db.connection import Database, Lifecycle
 from kora.db.tables import attempt, attempt_dispatcher, node_instance
 from kora.ir.json import JsonObject
 from tests.api.personal_dag_support import api_capture, preparer, storage_dir
-from tests.api.personal_wave2_support import LOOP, Workflow
+from tests.api.personal_wave2_support import LOOP, SINGLE_RETRY, Workflow
+from tests.api.test_report_scenario import RecordedPair, RecordedPairStopped
+from tests.support.ci_progress import progress
+from tests.support.databases import sqlite_settings
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
 
@@ -48,6 +51,7 @@ def workflow():
 
 class Parallel(Workflow):
     def answer(self, prompt: str) -> tuple[str, tuple[str, int] | None]:
+        progress.mark("worker-turn")
         name = prompt.splitlines()[0]
         answer: JsonObject = self.answers[name].pop(0)
         directory = self.root / name
@@ -55,21 +59,29 @@ class Parallel(Workflow):
         return json.dumps(answer), barrier
 
     async def reject(self, database: Database, path: str, status: str) -> None:
-        while not all(any((self.root / name).iterdir()) for name in ("side", "check")):
-            await asyncio.sleep(0.01)
-        (self.root / "check" / "release").touch()
-        while True:
-            async with database.read_transaction() as reader:
-                state = await reader.scalar(
-                    select(node_instance.c.status).where(
-                        node_instance.c.run_id == self.run_id[4:],
-                        node_instance.c.node_path == path,
+        check = self.root / "check" / "release"
+        side = self.root / "side" / "release"
+        try:
+            try:
+                progress.mark("await-progress")
+                while not (any(side.parent.iterdir()) and any(check.parent.iterdir())):
+                    await asyncio.sleep(0.01)
+            finally:
+                check.touch()
+            progress.mark("read-snapshot")
+            while True:
+                async with database.read_transaction() as reader:
+                    state = await reader.scalar(
+                        select(node_instance.c.status).where(
+                            node_instance.c.run_id == self.run_id[4:],
+                            node_instance.c.node_path == path,
+                        )
                     )
-                )
-            if state == status:
-                break
-            await asyncio.sleep(0.05)
-        (self.root / "side" / "release").touch()
+                if state == status:
+                    break
+                await asyncio.sleep(0.05)
+        finally:
+            side.touch()
 
 
 @pytest.mark.asyncio
@@ -93,8 +105,11 @@ async def test_dispatched_sibling_releases_capacity_before_next_iteration(
 
     async with flow.serve(source) as (client, database):
         await flow.reject(database, sibling, "cancelled")
+        progress.mark("report")
         await flow.until(sibling)
+        progress.mark("await-progress")
         states = await flow.finished(database)
+        progress.mark("read-snapshot")
         result = (await client.get_run_result("default", flow.run_id)).response
         async with database.read_transaction() as reader:
             closed = (
@@ -151,8 +166,11 @@ async def test_exhausted_loop_allows_independent_agent_to_publish(
 
     async with flow.serve(source) as (client, database):
         await flow.reject(database, "refine", "failed")
+        progress.mark("report")
         await flow.until("side")
+        progress.mark("await-progress")
         states = await flow.finished(database)
+        progress.mark("read-snapshot")
         versions = (
             await client.list_run_artifacts("default", flow.run_id)
         ).response.items
@@ -165,3 +183,74 @@ async def test_exhausted_loop_allows_independent_agent_to_publish(
         "side",
     ]
     assert details["failure_reason"] == "attempt_failed"
+
+
+@pytest.mark.asyncio
+async def test_stopping_a_lone_claim_refuses_the_incomplete_pair_and_joins(
+    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
+) -> None:
+    flow = Workflow(storage_dir, api_capture, preparer, {"b": [{"text": "B"}]}, slots=2)
+    pair = RecordedPair()
+    database = None
+    before = asyncio.all_tasks()
+
+    with pytest.RaisesGroup(RecordedPairStopped, flatten_subgroups=True):
+        async with flow.serve(SINGLE_RETRY, pair=pair) as (_, database):
+            await pair.first_claim.wait()
+            assert pair.claimed.n_waiting == 1
+
+    assert asyncio.all_tasks() <= before
+    assert pair.claimed.n_waiting == 0
+    assert not pair.first_turn.is_set()
+    assert not flow.turns
+    assert not flow.claims
+    assert database is not None
+    assert database.units_in_flight() == 0
+    assert database.lifecycle is Lifecycle.CLOSED
+
+
+@pytest.mark.asyncio
+async def test_stop_interrupts_a_pair_waiting_for_a_fresh_first_turn() -> None:
+    pair = RecordedPair()
+    pair.first_turn.set()
+    stop = asyncio.Event()
+    before = asyncio.all_tasks()
+
+    async def first_agent() -> None:
+        await pair.join(stop)
+        stop.set()
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        first = tasks.create_task(first_agent())
+        await pair.first_claim.wait()
+        with pytest.raises(RecordedPairStopped):
+            await pair.join(stop)
+
+    assert first.done()
+    assert stop.is_set()
+    assert not pair.first_turn.is_set()
+    assert pair.claimed.n_waiting == 0
+    assert asyncio.all_tasks() <= before
+
+
+@pytest.mark.asyncio
+async def test_cancelling_rejection_releases_both_markers(
+    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
+) -> None:
+    check = storage_dir / "check"
+    side = storage_dir / "side"
+    check.mkdir()
+    side.mkdir()
+    flow = Parallel(storage_dir, api_capture, preparer, {}, slots=2)
+    database = Database(sqlite_settings(storage_dir / "kora.db"))
+
+    try:
+        task = asyncio.create_task(flow.reject(database, "refine@1.side", "cancelled"))
+        asyncio.get_running_loop().call_soon(task.cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        await database.close()
+
+    assert (check / "release").is_file()
+    assert (side / "release").is_file()

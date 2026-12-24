@@ -1,7 +1,8 @@
 import asyncio
 import base64
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from functools import partial
 from typing import Literal
 from urllib.parse import parse_qsl
@@ -27,6 +28,7 @@ from kora.db.artifact_reads import (
     ArtifactSummaryRecord,
     LineageEdgeRecord,
     artifact_run_scope,
+    artifact_scope,
     read_artifact_detail,
     read_artifact_lineage_page,
     read_artifact_page,
@@ -38,6 +40,8 @@ from kora.db.connection import (
     DatabaseSnapshotRejected,
 )
 from kora.db.namespace_reads import granted_namespace_id
+from kora.db.retention import RetentionSnapshotError
+from kora.db.retention_reads import PayloadRetention, read_payload_retentions
 from kora.engine.authorization import (
     NamespaceOperation,
     authorized_namespace_ids,
@@ -69,7 +73,7 @@ from kora.models.errors import (
 )
 from kora.models.run_events import CURSOR_BYTES, ULID_PATTERN
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
-from kora.protocols.time import Clock
+from kora.protocols.time import Clock, SystemClock
 
 NO_STORE_HEADERS: dict[str, str] = {"Cache-Control": "no-store"}
 RAW_ARTIFACT_QUERY_BYTES: int = 3 * (
@@ -272,7 +276,12 @@ def _public_id(prefix: str, value: str | None) -> str | None:
     return None if value is None else prefix + value
 
 
-def _summary_model(record: ArtifactSummaryRecord) -> ArtifactSummary:
+def _summary_model(
+    record: ArtifactSummaryRecord, policy: PayloadRetention | None, now: datetime
+) -> ArtifactSummary:
+    state = record.payload_state
+    if state == "present" and policy and policy.artifact_expired(record.type_name, now):
+        state = "expired"
     try:
         path = (
             NODE_PATH.validate_python(record.node_path)
@@ -295,7 +304,7 @@ def _summary_model(record: ArtifactSummaryRecord) -> ArtifactSummary:
             "payload_digest": record.payload_digest,
             "size": record.size,
             "status": record.status,
-            "payload_state": record.payload_state,
+            "payload_state": state,
             "worker_id": record.worker_id,
             "image_digest": record.image_digest,
             "created_at": record.created_at,
@@ -304,22 +313,30 @@ def _summary_model(record: ArtifactSummaryRecord) -> ArtifactSummary:
     )
 
 
-def _detail_model(record: ArtifactDetailRecord) -> ArtifactDetail:
-    summary = _summary_model(record.summary)
+def _detail_model(
+    record: ArtifactDetailRecord,
+    policy: PayloadRetention | None,
+    now: datetime,
+    permitted: bool,
+) -> ArtifactDetail:
+    summary = _summary_model(record.summary, policy, now)
+    visible = permitted and summary.payload_state == "present"
     return ArtifactDetail.model_validate(
         {
             **summary.model_dump(),
             "validation_result": record.validation_result,
             "digest_selection": record.digest_selection,
-            "preview_source": record.preview_source,
-            "preview": record.preview,
-            "preview_truncated": record.preview_truncated,
-            "preview_redacted": record.preview_redacted,
+            "preview_source": record.preview_source if visible else None,
+            "preview": record.preview if visible else None,
+            "preview_truncated": visible and record.preview_truncated,
+            "preview_redacted": not permitted,
         }
     )
 
 
-def _edge_model(record: LineageEdgeRecord) -> LineageEdge:
+def _edge_model(
+    record: LineageEdgeRecord, policy: PayloadRetention | None, now: datetime
+) -> LineageEdge:
     return LineageEdge.model_validate(
         {
             "artifact_version_id": "art_" + record.artifact_version_id,
@@ -327,7 +344,7 @@ def _edge_model(record: LineageEdgeRecord) -> LineageEdge:
             "consumed_artifact_version_id": "art_"
             + record.consumed_artifact_version_id,
             "relation": record.relation,
-            "artifact": _summary_model(record.artifact).model_dump(),
+            "artifact": _summary_model(record.artifact, policy, now).model_dump(),
             "created_at": record.created_at,
         }
     )
@@ -403,7 +420,9 @@ class RunArtifactsRoute:
                     position = decode_artifact_list_position(query, namespace, run_id)
                 except (ValueError, ValidationError):
                     return _refusal(ApiErrorCode.VALIDATION), 0
-                observed_at = self.clock.now()
+                policies = await read_payload_retentions(
+                    connection, namespace, {run_id}
+                )
                 records = await read_artifact_page(
                     connection,
                     namespace,
@@ -411,7 +430,11 @@ class RunArtifactsRoute:
                     after_id=None if position is None else position.after,
                     limit=query.limit,
                 )
-            items = tuple(_summary_model(record) for record in records)
+            observed_at = self.clock.now()
+            items = tuple(
+                _summary_model(record, policies.get(run_id), observed_at)
+                for record in records
+            )
             continuation = None
             if len(items) > query.limit:
                 continuation = ArtifactListPosition(
@@ -430,6 +453,8 @@ class RunArtifactsRoute:
                 return _projection_too_large(run), 0
         except ArtifactReadTooLarge:
             return _projection_too_large(run), 0
+        except RetentionSnapshotError:
+            return _refusal(ApiErrorCode.UNAVAILABLE), 0
         except (ArtifactReadRefused, ValidationError):
             return _refusal(ApiErrorCode.INTERNAL), 0
         except DatabaseSnapshotRejected as error:
@@ -442,6 +467,7 @@ class ArtifactDetailRoute:
     """HTTP handler for GET /api/v1/namespaces/{ns}/artifacts/{art}."""
 
     database: Database
+    clock: Clock = field(default_factory=SystemClock)
 
     async def __call__(self, ns: str, art: str, request: Request) -> Response:
         return await bounded_run_read(
@@ -469,36 +495,48 @@ class ArtifactDetailRoute:
                 if _ARTIFACT_PATTERN.fullmatch(art) is None:
                     return _refusal(ApiErrorCode.VALIDATION), 0
                 artifact_id = art[4:]
-                raw_run_id = await artifact_run_scope(
-                    connection, namespace, artifact_id
-                )
-                if raw_run_id is None:
+                scope = await artifact_scope(connection, namespace, artifact_id)
+                if scope is None:
                     return _refusal(ApiErrorCode.NOT_FOUND), 0
+                raw_run_id, type_name = scope
                 run_public_id = "run_" + raw_run_id
                 scoped.set()
                 if request.scope.get("query_string") or (
                     body.done() and not body.result()
                 ):
                     return _refusal(ApiErrorCode.VALIDATION), 0
-                include_preview = permits(
-                    principal, namespace, NamespaceOperation.RESULT
+                permitted = permits(principal, namespace, NamespaceOperation.RESULT)
+                policies = await read_payload_retentions(
+                    connection, namespace, {raw_run_id}
                 )
+                policy = policies.get(raw_run_id)
                 record = await read_artifact_detail(
                     connection,
                     namespace,
                     artifact_id,
-                    include_preview=include_preview,
+                    include_preview=permitted
+                    and (
+                        policy is None
+                        or not policy.artifact_expired(type_name, self.clock.now())
+                    ),
                 )
             if record is None:
                 return _refusal(ApiErrorCode.NOT_FOUND), 0
-            detail = _detail_model(record)
+            async with asyncio.timeout_at(deadline):
+                if not await body:
+                    return _refusal(ApiErrorCode.VALIDATION), 0
+            detail = _detail_model(record, policy, self.clock.now(), permitted)
             content = detail.model_dump_json().encode()
             if len(content) > ARTIFACT_DETAIL_BYTES:
                 return _projection_too_large(detail.run_id), 0
+        except TimeoutError:
+            return _refusal(ApiErrorCode.CONFLICT, READ_BUDGET), 0
         except ArtifactReadTooLarge:
             if run_public_id is None:
                 return _refusal(ApiErrorCode.INTERNAL), 0
             return _projection_too_large(run_public_id), 0
+        except RetentionSnapshotError:
+            return _refusal(ApiErrorCode.UNAVAILABLE), 0
         except (ArtifactReadRefused, ValidationError):
             return _refusal(ApiErrorCode.INTERNAL), 0
         except DatabaseSnapshotRejected as error:
@@ -550,7 +588,6 @@ class ArtifactLineageRoute:
                     position = decode_lineage_position(query, namespace, artifact_id)
                 except (ValueError, ValidationError):
                     return _refusal(ApiErrorCode.VALIDATION), 0
-                observed_at = self.clock.now()
                 records = await read_artifact_lineage_page(
                     connection,
                     namespace,
@@ -562,9 +599,16 @@ class ArtifactLineageRoute:
                     after_peer_id=None if position is None else position.after_peer_id,
                     limit=query.limit,
                 )
-            if records is None:
-                return _refusal(ApiErrorCode.NOT_FOUND), 0
-            items = tuple(_edge_model(record) for record in records)
+                if records is None:
+                    return _refusal(ApiErrorCode.NOT_FOUND), 0
+                policies = await read_payload_retentions(
+                    connection, namespace, {edge.artifact.run_id for edge in records}
+                )
+            observed_at = self.clock.now()
+            items = tuple(
+                _edge_model(record, policies.get(record.artifact.run_id), observed_at)
+                for record in records
+            )
             continuation = None
             if len(items) > query.limit:
                 last = records[query.limit - 1]
@@ -595,6 +639,8 @@ class ArtifactLineageRoute:
             if run_public_id is None:
                 return _refusal(ApiErrorCode.INTERNAL), 0
             return _projection_too_large(run_public_id), 0
+        except RetentionSnapshotError:
+            return _refusal(ApiErrorCode.UNAVAILABLE), 0
         except (ArtifactReadRefused, ValidationError):
             return _refusal(ApiErrorCode.INTERNAL), 0
         except DatabaseSnapshotRejected as error:

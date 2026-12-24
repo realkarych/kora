@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import type { Page, Route } from 'playwright'
+import type { Page, Request, Route } from 'playwright'
 import { checkKeyboardFocus, type Diagnostics } from './page.ts'
 import type { events } from './run-result.ts'
 
@@ -393,8 +393,8 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
   assert(await page.getByRole('button', { name: 'Reject' }).isEnabled())
   await page.unroute(result)
   const timeline = page.getByRole('button', { name: /Inspect step for/u }).first()
-  const releaseReview = await hold(page, question, review)
-  const rechecking = page.waitForRequest(question)
+  const accountHeight = await page.getByRole('button', { name: 'Account and access, operator' })
+    .evaluate(element => element.getBoundingClientRect().height)
   await timeline.focus()
   const offset = await page.evaluate(() => {
     window.scrollTo(0, 72)
@@ -406,15 +406,31 @@ export async function inboxFocusChecks(page: Page, diagnostics: Diagnostics, ori
     assert.equal(await page.evaluate(() => window.scrollY), offset)
   }
 
-  await focus()
+  const releaseReview = await hold(page, question, review)
+  try {
+    const releaseSession = await hold(page, session, account, { 'X-Kora-Inbox': 'default' })
+    let rechecking: Promise<Request>
+    try {
+      const [request] = await Promise.all([page.waitForRequest(session), focus()])
+      const checking = page.getByRole('button', { name: 'Account and access', exact: true })
+      await checking.waitFor()
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => { resolve() }))))
 
-  await retained()
-  await rechecking
-  await page.getByText('Checking Inbox…').waitFor()
+      await retained()
+      assert.equal(await request.headerValue('authorization'), null)
+      assert.equal(await checking.evaluate(element => element.getBoundingClientRect().height), accountHeight)
+      rechecking = page.waitForRequest(question)
+    } finally {
+      releaseSession()
+    }
+    await rechecking
+    await page.getByText('Checking Inbox…').waitFor()
 
-  assert(offset > 0)
-  await retained()
-  releaseReview()
+    assert(offset > 0)
+    await retained()
+  } finally {
+    releaseReview()
+  }
   await feedback.waitFor()
 
   await retained()

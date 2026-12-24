@@ -13,12 +13,11 @@ from kora.api.evaluation_plan import (
     independent,
     named,
 )
-from kora.api.evaluation_report import EvidenceReader, inspect_run
+from kora.api.evaluation_report import CostLedger, EvidenceReader, inspect_run
 from kora.api.experiment_stats import Counts, summarize
 from kora.api.run_inputs_route import INPUT_LIMITS
 from kora.db import evaluations
 from kora.db.experiments import Saved, SeriesRow, Store, Ticket
-from kora.db.run_cost import SavedAttemptCost
 from kora.db.run_input_reads import RunInputBinding, read_params_preview
 from kora.db.team_authentication import TeamDirectory
 from kora.engine.graph_accounts import GraphAccounts
@@ -308,7 +307,7 @@ async def observation(
     series: Series,
     ticket: Ticket,
     now: datetime,
-    ledger: list[SavedAttemptCost],
+    ledger: CostLedger,
 ) -> Observation:
     source = await source_for(store.connection, plan, series, ticket)
     result = await inspect_run(
@@ -358,11 +357,14 @@ async def compute(
         label = data.labels.get(ticket.id)
         group = left if ticket.arm == "A" else right
         group.labeled += int(label is not None)
+        previous_costs = len(group.ledger)
         try:
             result = await observation(
                 store, read, plan, series, ticket, series.cutoff, group.ledger
             )
         except (Conflict, ValueError):
+            if len(group.ledger) == previous_costs:
+                group.ledger.append(None)
             result = Observation(run_id="run_" + ticket.run_id, outcome="changed")
         parent = await evaluations.parent(
             store.connection, plan.namespace_id, ticket.run_id

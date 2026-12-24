@@ -12,6 +12,8 @@ from kora.ir.diagnostics import Diagnostic
 from kora.ir.document import GraphDocument
 from kora.ir.feedback import (
     FEEDBACK_COMMAND,
+    FEEDBACK_RETRY_HINT,
+    FEEDBACK_RETRY_REFUSAL,
     ReportBranchIssue,
     check_report_branch,
     report_join,
@@ -21,7 +23,7 @@ from kora.ir.feedback import (
 from kora.ir.graph_links import COMPONENT, outputs, safe_source
 from kora.ir.inbox import inbox_graph
 from kora.ir.link_cycles import cyclic_vertices
-from kora.ir.personal_dag import dag_issue, general_graph
+from kora.ir.personal_dag import BUILTIN, dag_issue, general_graph, personal_retry
 from kora.ir.topology import CommandNode, Graph, Node
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 
@@ -64,10 +66,17 @@ class FirstSliceConfigurationResult:
         return self.diagnostics.valid and self.ordering_unresolved == 0
 
 
+def fixed_report_retry(node: Node) -> bool:
+    return (
+        isinstance(node, CommandNode)
+        and node.config.cmd == FEEDBACK_COMMAND
+        and node.retry is not MISSING
+    )
+
+
 class ConfigurationChecks:
     def __init__(self) -> None:
         self.general = False
-        self.bounded_retries = False
         self.branch: str | None = None
         self.candidate_selection: bool = False
         self.collector = DiagnosticCollector()
@@ -140,7 +149,25 @@ class ConfigurationChecks:
                 name,
             )
         self.limits(node.limits, path + ("limits",), node.source, name)
-        if not self.bounded_retries:
+        if fixed_report_retry(node):
+            self.refuse(
+                FEEDBACK_RETRY_REFUSAL,
+                path + ("retry",),
+                node.source,
+                name,
+                hint=FEEDBACK_RETRY_HINT,
+            )
+        elif not (
+            self.general
+            and node.retry is not MISSING
+            and personal_retry(node.retry)
+            and (
+                isinstance(node.config, AgentConfig)
+                and node.config.harness in ("codex", "pi")
+                or isinstance(node, CommandNode)
+                and node.config.cmd[0] == BUILTIN
+            )
+        ):
             self.retry(node.retry, path + ("retry",), node.source, name)
         config = node.config
         if not isinstance(config, AgentConfig):
@@ -180,8 +207,7 @@ class ConfigurationChecks:
         if general_graph(graph):
             self.general = True
             issue = dag_issue(graph)
-            if issue is None:
-                self.bounded_retries = True
+            if issue is None or fixed_report_retry(graph.nodes[issue.name]):
                 self.ordering_checked = len(graph.nodes)
                 return
             if not isinstance(route, ReportBranchIssue) or any(
@@ -356,7 +382,9 @@ def validate_first_slice_configuration(
     for body_name, body in definitions.items():
         path = ("graph", "subgraphs", body_name)
         checks.limits(body.limits, path + ("limits",), body.source)
-        if not checks.bounded_retries:
+        if not (
+            checks.general and body.retry is not MISSING and personal_retry(body.retry)
+        ):
             checks.retry(body.retry, path + ("retry",), body.source)
         for name, node in body.nodes.items():
             nodes += 1

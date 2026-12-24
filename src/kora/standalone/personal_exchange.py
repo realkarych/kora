@@ -46,6 +46,7 @@ from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.standalone.agent_artifacts import AgentArtifactError
 from kora.standalone.agent_records import AgentRecords
 from kora.standalone.feedback_report import FeedbackInvalid
+from kora.standalone.personal_diagnostics import log_artifact_issue, schema_issue
 from kora.standalone.report_result import ReportRequest, ReportResult, UnavailableReport
 
 
@@ -268,6 +269,7 @@ class PersonalClaims(WorkerClaimsRoute):
                 ):
                     return self.refuse()
                 outcome = delivery.outcome
+                issue = None
                 artifacts = None
                 source = None
                 error = None
@@ -307,7 +309,9 @@ class PersonalClaims(WorkerClaimsRoute):
                         JsonShapeError,
                         CommandResultValidationError,
                         StructuredOutputValidationError,
-                    ):
+                    ) as failure:
+                        if isinstance(failure, AgentArtifactError):
+                            issue = schema_issue(failure.schema_rule)
                         artifacts = None
                         error = ErrorClass.ARTIFACT_INVALID
                     except KoraProtocolError:
@@ -333,7 +337,9 @@ class PersonalClaims(WorkerClaimsRoute):
                                 artifacts[1],
                             )
                         source = outcome.source_binding_digest
-                    except (AgentArtifactError, RunResultUnavailable):
+                    except (AgentArtifactError, RunResultUnavailable) as failure:
+                        if isinstance(failure, AgentArtifactError):
+                            issue = schema_issue(failure.schema_rule)
                         artifacts = None
                         error = ErrorClass.ARTIFACT_INVALID
                     except KoraProtocolError:
@@ -366,6 +372,8 @@ class PersonalClaims(WorkerClaimsRoute):
                         cancelled_grant_error(request_id=current_exchange().request_id),
                         method="POST",
                     )
+                if self.execution.team is None and issue is not None:
+                    log_artifact_issue(claim, issue)
                 self.channel.retire(claim)
         except (
             AgentArtifactError,

@@ -26,7 +26,8 @@ from kora.protocols.time import SystemClock
 from kora.standalone._startup import prepare_database, prepare_directory
 from tests.api.personal_mcp import running_worker
 from tests.api.support import lifespan
-from tests.api.test_report_scenario import recorded_service
+from tests.api.test_report_scenario import RecordedPair, recorded_service
+from tests.support.ci_progress import progress
 from tests.support.observability import run_python
 
 LOOP = """from kora import graph, node, branch, subgraph
@@ -216,6 +217,7 @@ class Workflow:
         until_polled: str = "",
         pause_at: str = "",
         until_swept: bool = False,
+        pair: RecordedPair | None = None,
     ) -> AsyncGenerator[tuple[KoraClient, Database], None]:
         if not source:
             restarted = await asyncio.to_thread(
@@ -242,6 +244,7 @@ class Workflow:
         if issued.cli_credential:
             self.credential = issued.cli_credential
         database = Database(settings, observe_sqlite_serving=True)
+        progress.mark("database-ready")
 
         async def completed(claim: WorkerClaim) -> None:
             self.claims.append(claim)
@@ -265,6 +268,7 @@ class Workflow:
             completed,
             harness=self.harness,
             slots=self.slots,
+            pair=pair,
         )
         app = service.application(self.preparer)
         try:
@@ -300,9 +304,13 @@ class Workflow:
                 if not source:
                     yield client, database
                     return
-                async with running_worker(service), asyncio.timeout(90):
-                    yield client, database
+                async with asyncio.timeout(90), running_worker(service):
+                    try:
+                        yield client, database
+                    finally:
+                        progress.mark("worker-stop")
         finally:
+            progress.mark("database-close")
             await database.close_sqlite_serving()
 
     async def until(self, path: str) -> None:

@@ -7,6 +7,10 @@ from kora.ir.json import JsonObject, JsonValue
 from kora.ir.topology import AgentNode, BranchNode, CommandNode, Graph, Node
 
 FEEDBACK_COMMAND = ("python", "-m", "kora.standalone.feedback_report")
+FEEDBACK_RETRY_REFUSAL = "The fixed feedback_report command does not support retry."
+FEEDBACK_RETRY_HINT = (
+    "Remove retry from feedback_report. Built-in commands with op= support retry."
+)
 REPORT_FILE = "report.json"
 FEEDBACK_TOPICS = ("billing", "delivery")
 

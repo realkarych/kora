@@ -8,7 +8,7 @@ from kora.ir.checked_review import digest, quote_report
 from kora.ir.json import JsonObject, JsonObjectField
 from kora.ir.node import ErrorClass
 from kora.ir.scalars import NodeId
-from kora.ir.vcs_ref import VcsRef
+from kora.ir.vcs_ref import VcsRef, checked_projection
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.identity import Instant, Sha256
@@ -146,6 +146,8 @@ class BoundApprovalItem(BoundaryModel):
                 "cost_digest": self.cost_digest,
             },
         )
+        if self.target_ref is not None:
+            preimage["target_ref"] = checked_projection(self.target_ref)
         return sha256(canonical_bytes(preimage)).hexdigest()
 
 

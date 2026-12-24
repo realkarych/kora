@@ -359,7 +359,11 @@ class BoundInboxRoutes:
                     return refusal(Code.FORBIDDEN)
             if item is None:
                 records, next_cursor = await list_bound_approvals(
-                    reader, namespace_id, cursor=cursor, status=status_filter
+                    reader,
+                    namespace_id,
+                    cursor=cursor,
+                    status=status_filter,
+                    team=bool(principal.team_grants),
                 )
                 if principal.team_grants:
                     accounts = GraphAccounts()

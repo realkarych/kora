@@ -472,3 +472,24 @@ def test_cel_binding_checks_json_kinds_before_declared_bounds() -> None:
     result = bind(bounded, {"v": {"a": "x", "b": "y"}}, {"v": variable.type})
 
     assert result is ErrorKind.INVALID_VALUE
+
+
+@pytest.mark.parametrize(
+    ("first", "expected"),
+    [
+        ([0] * 254, None),
+        ([0] * 255, "values_limit_256"),
+        ("x" * 4092, None),
+        ("x" * 4093, "bytes_limit_4096"),
+    ],
+)
+def test_combined_limit_includes_all_projection_roots(
+    first: JsonValue, expected: str | None
+) -> None:
+    from kora.cel_eval.bounds import combined_limit
+
+    roots: list[JsonValue] = [first, {}]
+
+    limit = combined_limit(roots)
+
+    assert (limit.value if limit is not None else None) == expected

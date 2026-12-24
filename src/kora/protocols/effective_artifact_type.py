@@ -5,6 +5,7 @@ from typing import Literal, cast
 
 from kora.ir import ContractViolation
 from kora.ir.json import JsonValue
+from kora.ir.parameter_issue import ParameterRule
 from kora.ir.standard_output_preparation import (
     StandardOutputInput,
     prepare_standard_output,
@@ -83,6 +84,7 @@ class EffectiveInvalid:
     outcome: Literal["invalid"] = field(default="invalid", init=False)
     reason: Literal["schema_mismatch", "behavior_mismatch", "model_mismatch"]
     violation: ContractViolation | None = None
+    schema_rule: ParameterRule | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,7 +117,7 @@ def report(operation: str, outcome: str, reason: str) -> None:
         )
 
 
-def mismatch() -> EffectiveInvalid:
+def mismatch(rule: ParameterRule) -> EffectiveInvalid:
     return EffectiveInvalid(
         "schema_mismatch",
         ContractViolation(
@@ -123,6 +125,7 @@ def mismatch() -> EffectiveInvalid:
             message="StructuredOutput value does not satisfy its effective schemas.",
             path=(),
         ),
+        schema_rule=rule,
     )
 
 
@@ -151,7 +154,7 @@ class EffectiveArtifactType:
         if result.outcome == "refused":
             return EffectiveRefusal(cast("Reason", result.reason))
         if result.outcome == "invalid":
-            return mismatch()
+            return mismatch(result.issue.rule if result.issue else ParameterRule.SCHEMA)
         return EffectiveValid(model, self.selection, self.summarize)
 
     def _validate(

@@ -90,11 +90,23 @@ For [checked review](../examples/checked-review/README.md), create a fresh compa
 
 A separate person confirms the unserved plan before an Operator can start. The scheduler alternates A then B and B then A across adjacent pairs. One or two rounds give at most 16 new runs. The same validated input goes to both sides. Each fresh turn receives only its own input. The expected topic, case rule, other cases and responses stay outside the turn. The recorded profile serves a bounded local response map and has no model or tool transport. A missing recording produces a technical failure.
 
+If a confirmed plan has no `start` hint in `kora eval reports support_topic`, check your Operator grant, worker availability and whether another evaluation is running. Ask the graph owner to check the graph account and the confirmed plan if the hint stays absent. Disabling and re-enabling the account changes its revision. An older confirmation cannot start under the replacement account. Ask an Editor for a new plan and obtain independent confirmation. A candidate can have only one plan per selection revision, so use a fresh candidate if that revision is unchanged. The listing omits run details and still works for a Viewer without transcript access.
+
 The report shows each side of each round, including the first answer, repeat stability, complete-pair and all-planned denominators, fixes, regressions, missing evidence and attempt costs. Price and token completeness are independent of correctness. Set `require_price` to block eligibility without complete pricing. The checked-in rules accept partial recorded usage with explicit execution limits.
 
 The latest result of an active evaluation is provisional until the worker closes and the scheduler saves its evidence fingerprint. It cannot authorize a release. A cancelled turn can report usage after the run ends. Its settled cost includes that usage and uses the latest of the run finish, usage and coverage timestamps. Future observations block release.
 
+When Kora cannot verify a run’s usage, its cost stays null and the aggregate for that side records a missing report. Coverage is unavailable, with no total USD estimate or observation time. Readable attempts still contribute their model counts and any known USD subtotal. An unstarted slot contributes no usage. Missing output evidence alone does not erase verified usage.
+
 A finished, unexpired report is eligible only if every pair has two verified responses, B passes the pinned checker on every repeat, no stop occurred and all checks remain current. A shared mistake blocks release. Re-read the original inputs, sealed requests, attempt IDs, session and summary artifacts and cost evidence when deciding. Missing or altered evidence blocks release even if a previous read passed. Eligibility remains separate from selection. The only decisions are manual, apply to recorded staging only and never allocate traffic.
+
+#### Investigate an incomplete pair
+
+With Viewer and transcript access, run `kora eval reports support_topic --plan ev_ID` to find the run and attempt IDs for A and B. Use the same namespace for the following checks.
+
+- For `failed`, inspect `kora events run_ID --json`. If you see `harness_error`, ask the worker owner to check that the pinned recorded profile contains a reply for the exact rendered prompt and input. The error alone does not establish that a recording is missing.
+- For `unavailable`, `missing` or `changed`, check `kora result run_ID` and `kora artifacts run_ID`. A successful execution or listed summary cannot prove that the original bytes are readable. Ask the storage owner to verify retention, availability and integrity of the original summary and session. If the row has no verified cost, check `kora cost run_ID` and ask the owner to compare usage timestamps with the service clock.
+- Reopen the report after recovery. Keep release blocked until the original evidence verifies or a new confirmed evaluation passes.
 
 ### Optional synthetic experiment
 

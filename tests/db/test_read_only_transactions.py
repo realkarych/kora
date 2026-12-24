@@ -1,6 +1,7 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from pathlib import Path
 from sqlite3 import SQLITE_READONLY
 from typing import cast
 
@@ -38,6 +39,8 @@ from tests.db.test_read_snapshot import (
     seed,
     settings,
 )
+from tests.support.databases import copy_sqlite_template
+from tests.support.observability import run_python
 
 PRIVATE_VALUE: str = "private-reader-write-canary"
 READ_LOGGING: LoggingSettings = LoggingSettings(level=Level.DEBUG)
@@ -283,6 +286,21 @@ async def test_ordinary_read_cancellation_keeps_original_native_ownership(
     assert not any(record["event"] == TRANSACTION_FAILED.name for record in records)
     assert ledger.closed_while_checked_out == 0
     assert ledger.outstanding == database.units_in_flight() == 0
+
+
+@pytest.mark.parametrize("next_step", ["read", "shutdown"])
+def test_repeated_cancellation_retires_the_active_sqlite_reader(
+    tmp_path: Path, sqlite_template: Path, next_step: str
+) -> None:
+    path = tmp_path / "cancel-reader.db"
+    copy_sqlite_template(sqlite_template, path)
+
+    result = run_python(
+        ["-m", "tests.db.sqlite_reader_cancellation", str(path), next_step], {}
+    )
+
+    assert result.code == 0, result.stderr.decode()
+    assert result.stderr == b""
 
 
 @pytest.mark.asyncio

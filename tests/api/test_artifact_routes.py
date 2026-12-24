@@ -2,12 +2,13 @@ import asyncio
 import base64
 import json
 from dataclasses import dataclass
+from datetime import timedelta
 
 import httpx
 import pytest
 from fastapi import FastAPI
 from pydantic import ValidationError
-from sqlalchemy import insert, update
+from sqlalchemy import event, insert, select, update
 from starlette.requests import Request
 from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -28,7 +29,7 @@ from kora.cli.artifacts import (
 from kora.conformance.capture import Capture
 from kora.db.artifact_reads import METADATA_JSON_MAX_BYTES, PREVIEW_MAX_BYTES
 from kora.db.connection import Database
-from kora.db.tables import artifact_lineage, artifact_version, node_instance
+from kora.db.tables import artifact_lineage, artifact_version, node_instance, run
 from kora.db.types import JsonValue
 from kora.models.artifacts import (
     ArtifactDetail,
@@ -119,10 +120,15 @@ def _team_principal(namespace_id: str, *, viewer: bool, transcripts: bool) -> Pr
     )
 
 
-def _build_app(database: Database, principal: Principal, capture: Capture) -> ASGIApp:
-    clock = AuthorityClock(START)
+def _build_app(
+    database: Database,
+    principal: Principal,
+    capture: Capture,
+    clock: AuthorityClock | None = None,
+) -> ASGIApp:
+    clock = clock or AuthorityClock(START)
     list_route = RunArtifactsRoute(database=database, clock=clock)
-    detail_route = ArtifactDetailRoute(database=database)
+    detail_route = ArtifactDetailRoute(database=database, clock=clock)
     lineage_route = ArtifactLineageRoute(database=database, clock=clock)
     app = FastAPI()
 
@@ -790,3 +796,103 @@ def test_artifact_models_and_cli_formatters() -> None:
     assert "Preview (inline)" in detail_text
     assert "redacted (transcripts access required)" in redacted_text
     assert f"art_{ulid} <- art_{peer_ulid} [input] (direct)" in lineage_text
+
+
+@pytest.mark.asyncio
+async def test_retention_follows_each_producer_even_with_identical_content(
+    database: Database, api_capture: Capture
+) -> None:
+    old = await _seed_run(database, "default")
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        graph, version = (
+            await writer.execute(select(run.c.graph_id, run.c.graph_version_id))
+        ).one()
+        fresh_id = await seed.run(old.namespace_id, graph, version)
+        node = await seed.node(fresh_id, "fresh")
+        fresh = SeededRun(old.namespace_id, fresh_id, node, await seed.attempt(node))
+        await writer.execute(
+            update(run).values(
+                retention_version=1,
+                retention={"transcripts": "forever", "artifact_payloads": "0d"},
+            )
+        )
+        await writer.execute(
+            update(run)
+            .where(run.c.id == old.run_id)
+            .values(status="failed", finished_at=START)
+        )
+    value: JsonValue = {"answer": "same-data"}
+    source = await _insert_artifact(database, old, derived_payload=value)
+    reference = await _insert_artifact(
+        database, old, type_name="VcsRef", inline={"revision": "abc"}
+    )
+    current = await _insert_artifact(database, fresh, derived_payload=value)
+    await _insert_lineage(database, current, "input", source)
+    app = _build_app(
+        database, _principal(old.namespace_id, transcripts=True), api_capture
+    )
+    base = "/api/v1/namespaces/default/artifacts/art_"
+
+    async with _client(app) as client:
+        expired = await client.get(base + source)
+        preserved = await client.get(base + reference)
+        live = await client.get(base + current)
+        upstream = await client.get(base + current + "/lineage?direction=upstream")
+        downstream = await client.get(base + source + "/lineage?direction=downstream")
+
+    assert expired.json()["payload_state"] == "expired"
+    assert expired.json()["preview"] is expired.json()["preview_source"] is None
+    assert preserved.json()["payload_state"] == "present"
+    assert preserved.json()["preview"] == {"revision": "abc"}
+    assert live.json()["preview_source"] == "derived_payload"
+    assert live.json()["preview"] == value
+    assert upstream.json()["items"][0]["artifact"]["payload_state"] == "expired"
+    assert downstream.json()["items"][0]["artifact"]["payload_state"] == "present"
+
+
+@pytest.mark.asyncio
+async def test_expiry_during_preview_read_discards_the_value_and_skips_later_fetches(
+    database: Database, api_capture: Capture
+) -> None:
+    owner = await _seed_run(database, "default")
+    clock = AuthorityClock(START)
+    cutoff = START + timedelta(days=1)
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(run).values(
+                status="cancelled",
+                finished_at=START,
+                retention_version=1,
+                retention={"transcripts": "2d", "artifact_payloads": "1d"},
+            )
+        )
+    identity = await _insert_artifact(database, owner, inline={"answer": "private"})
+    app = _build_app(
+        database, _principal(owner.namespace_id, transcripts=True), api_capture, clock
+    )
+    path = f"/api/v1/namespaces/default/artifacts/art_{identity}"
+    reads: list[str] = []
+
+    def finish_read(
+        conn: object, cursor: object, statement: str, *args: object
+    ) -> None:
+        if "WITH artifact_preview_sizes AS MATERIALIZED" in statement:
+            reads.append(statement)
+            clock.moment = cutoff
+
+    engine = database.reader_engine.sync_engine
+    event.listen(engine, "after_cursor_execute", finish_read)
+    try:
+        async with _client(app) as client:
+            crossing = await client.get(path)
+            late = await client.get(path)
+    finally:
+        event.remove(engine, "after_cursor_execute", finish_read)
+
+    assert len(reads) == 1
+    assert crossing.status_code == late.status_code == 200
+    assert crossing.json() == late.json()
+    assert late.json()["payload_state"] == "expired"
+    assert late.json()["preview"] is late.json()["preview_source"] is None
+    assert late.json()["preview_redacted"] is late.json()["preview_truncated"] is False

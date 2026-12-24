@@ -70,7 +70,7 @@ from kora.db import (
 from kora.db.completion import complete as complete
 from kora.db.completion import finish_releasing as finish_releasing
 from kora.db.completion import nothing as nothing
-from kora.db.completion import wait_releasing
+from kora.db.completion import wait_releasing, wait_through_cancellations
 from kora.db.first_claim_catalog import (
     SqliteCatalogAcquisition,
     SqliteCatalogMain,
@@ -455,6 +455,21 @@ def set_sqlite_writer_busy_timeout(
 def keep_connection_on_cancellation(context: ExceptionContext) -> None:
     if isinstance(context.original_exception, asyncio.CancelledError):
         context.is_disconnect = False
+
+
+def retire_cancelled_sqlite_reader(context: ExceptionContext) -> None:
+    connection = context.connection
+    error = context.original_exception
+    if (
+        context.is_disconnect
+        and isinstance(error, asyncio.CancelledError)
+        and connection is not None
+        and not connection.closed
+        and not connection.invalidated
+    ):
+        retirement = asyncio.create_task(greenlet_spawn(connection.invalidate, error))
+        await_(wait_through_cancellations(retirement))
+        retirement.result()
 
 
 if TYPE_CHECKING:
@@ -1111,6 +1126,10 @@ def sqlite_engine(
         )
     else:
         event.listen(engine.sync_engine, "handle_error", handle_native_read_error)
+        if guarded_reader is None:
+            event.listen(
+                engine.sync_engine, "handle_error", retire_cancelled_sqlite_reader
+            )
     if guarded_reader is not None:
         event.listen(engine.pool, "connect", guarded_reader.before_setup, insert=True)
         event.listen(engine.pool, "checkin", retire_guarded_sqlite_reader)

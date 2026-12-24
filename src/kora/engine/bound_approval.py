@@ -38,6 +38,7 @@ from kora.db.types import (
 )
 from kora.engine.approval_cost import calculate_approval_cost
 from kora.engine.expiry_context import ExpiryContext
+from kora.engine.graph_accounts import GraphAccountRejected, GraphAccounts
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.locks import LockError, TransitionLocks
 from kora.engine.writer_mode import writable_postgres_transaction
@@ -57,7 +58,14 @@ from kora.protocols.draft_action import (
     safe_draft_url,
 )
 from kora.protocols.errors import KoraProtocolError
-from kora.protocols.identity import Identifier, Instant, Sha256
+from kora.protocols.identity import (
+    INSTANT_SIZE,
+    NULL_SIZE,
+    Identifier,
+    Instant,
+    Sha256,
+    text_size,
+)
 from kora.protocols.inbox import (
     BoundApprovalError as WireBoundApprovalError,
 )
@@ -80,6 +88,7 @@ MAX_BOUND_DIGESTS_BYTES: Final[int] = 4_096
 MAX_FORM_BYTES: Final[int] = 16_384
 MAX_EVALUATION_ERROR_BYTES: Final[int] = 4_096
 MAX_OBSERVATION_BYTES: Final[int] = 65_536
+DRAFT_ACTION_RESERVE_BYTES: Final[int] = 1_024
 MAX_BACKOFF_FAILURES: Final[int] = 1_000_000
 BASE_BACKOFF_SECONDS: Final[int] = 5
 MAX_BACKOFF_SECONDS: Final[int] = 300
@@ -340,9 +349,22 @@ def _canonical_json_size(value: JsonObject) -> int:
     return len(canonical_json(value).encode("utf-8"))
 
 
-def bounded_observation_document(observation: PendingHeadObservation) -> JsonObject:
+def bounded_observation_document(
+    observation: PendingHeadObservation,
+    *,
+    transition: Literal["open", "resolve"] | None = None,
+) -> JsonObject:
     document = cast(JsonObject, observation.model_dump(mode="json"))
-    if _canonical_json_size(document) > MAX_OBSERVATION_BYTES:
+    size = _canonical_json_size(document)
+    if transition == "open":
+        size += INSTANT_SIZE - NULL_SIZE
+        size += text_size(observation.bound_commit_sha) - NULL_SIZE
+        size += DRAFT_ACTION_RESERVE_BYTES
+    elif transition == "resolve" and size > MAX_OBSERVATION_BYTES:
+        document["last_observed_at"] = None
+        document["last_observed_head_sha"] = None
+        size = _canonical_json_size(document)
+    if size > MAX_OBSERVATION_BYTES:
         raise BoundApprovalInvalid("pending_head observation exceeds maximum byte size")
     return document
 
@@ -469,7 +491,7 @@ async def open_bound_approval(
     connection = context.connection
     form = _bounded_form_document(spec.form)
     observation = _build_initial_observation(spec)
-    observation_doc = bounded_observation_document(observation)
+    observation_doc = bounded_observation_document(observation, transition="open")
     sorted_digests = cast(JsonObject, _sorted_gate_digests(spec.gate_digests))
     wake_at = None if spec.wake_at is None else normalise_timestamp(spec.wake_at)
     node_row = (
@@ -1493,6 +1515,7 @@ async def list_bound_approvals(
     cursor: str | None = None,
     status: BoundApprovalFilter = "pending",
     limit: int = MAX_BOUND_LIST_LIMIT,
+    team: bool = False,
 ) -> tuple[list[BoundApprovalRecord], str | None]:
     """List a bounded keyset-paginated page of commit-bound approvals."""
     if not is_identifier(namespace_id):
@@ -1508,32 +1531,30 @@ async def list_bound_approvals(
         "all",
     ):
         raise BoundApprovalInvalid("bound approval status filter is invalid")
-    statement = _bound_record_statement(connection, namespace_id)
-    if status != "all":
-        statement = statement.where(approval_request.c.status == status)
+    base = _bound_record_statement(connection, namespace_id)
+    visible = base.where(GraphAccounts().current_run_binding()) if team else base
     if cursor is not None:
         if not is_identifier(cursor):
             raise BoundApprovalInvalid("cursor must be a valid identifier")
-        exists = await connection.scalar(
-            select(approval_request.c.id)
-            .select_from(
-                approval_request.join(
-                    node_instance,
-                    approval_request.c.node_instance_id == node_instance.c.id,
-                ).join(run, node_instance.c.run_id == run.c.id)
-            )
-            .where(
-                run.c.namespace_id == namespace_id,
-                approval_request.c.id == cursor,
-                approval_request.c.bound_commit_sha.is_not(None),
-            )
-            .limit(1)
-        )
-        if exists is None:
+        boundary = visible.where(approval_request.c.id == cursor)
+        if not await connection.scalar(select(boundary.exists())):
             raise BoundApprovalConflict("bound approval cursor was not found")
-        statement = statement.where(approval_request.c.id > cursor)
-    statement = statement.order_by(approval_request.c.id).limit(limit + 1)
-    rows = (await connection.execute(statement)).all()
+        visible = visible.where(approval_request.c.id > cursor)
+    if status != "all":
+        base = base.where(approval_request.c.status == status)
+        visible = visible.where(approval_request.c.status == status)
+    rows = (
+        await connection.execute(
+            visible.order_by(approval_request.c.id).limit(limit + 1)
+        )
+    ).all()
+    if (
+        team
+        and cursor is None
+        and not rows
+        and await connection.scalar(select(base.exists()))
+    ):
+        raise GraphAccountRejected()
     page = [_build_bound_record(namespace_id, tuple(row)) for row in rows[:limit]]
     next_cursor = page[-1].item.id if len(rows) > limit and page else None
     return page, next_cursor
@@ -1875,7 +1896,7 @@ async def resolve_bound_approval(
     new_status: Literal["approved", "rejected"] = "approved" if approved else "rejected"
     new_node_status = "succeeded" if approved else "failed"
     closed_observation = PendingHeadObservation(
-        current=None,
+        current=observation.current,
         bound_commit_sha=observation.bound_commit_sha,
         gate_digests=observation.gate_digests,
         last_observed_at=now,
@@ -1905,7 +1926,9 @@ async def resolve_bound_approval(
         .where(wait.c.id == record.wait_id)
         .values(
             status=WAIT_STATUS_RESOLVED,
-            observation=bounded_observation_document(closed_observation),
+            observation=bounded_observation_document(
+                closed_observation, transition="resolve"
+            ),
             updated_at=now,
         )
     )

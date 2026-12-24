@@ -182,6 +182,10 @@ class FileSecretsProvider:
     def capabilities(self) -> SecretsCapabilities:
         return SecretsCapabilities()
 
+    def allows_reference(self, reference: str, namespace: str) -> bool:
+        match = REFERENCE.fullmatch(reference)
+        return match is not None and readable(self._prefixes, namespace, match[1])
+
     async def resolve(self, reference: str, ctx: ProtocolContext) -> SecretValue:
         return await self.resolve_guarded(reference, ctx, lambda: True)
 

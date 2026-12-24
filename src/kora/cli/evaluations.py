@@ -6,7 +6,7 @@ from pydantic import TypeAdapter
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.filters import check_namespace
 from kora.cli.graphs import report
-from kora.cli.output import invalid_argument
+from kora.cli.output import invalid_argument, namespace_option
 from kora.client.documents import NAMESPACE
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
@@ -15,7 +15,12 @@ from kora.client.settings import (
 )
 from kora.client.transport import EvaluationAction, EvaluationListing
 from kora.ir.vcs_ref_json import decode_strict_json
-from kora.models.evaluations import COMMAND_BYTES, EvaluationCommand, PlanId
+from kora.models.evaluations import (
+    COMMAND_BYTES,
+    EvaluationCommand,
+    Observation,
+    PlanId,
+)
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 
 FINISHED = CATALOG.register(
@@ -27,6 +32,33 @@ FINISHED = CATALOG.register(
         {"outcome": FieldKind.STRING, "code": FieldKind.STRING},
     )
 )
+
+
+PLAN_RECOVERY = (
+    "Ask the graph owner to check the worker and graph account. "
+    "If the account changed, request a new plan and confirmation."
+)
+
+
+def run_checks(side: str, row: Observation, namespace: str) -> list[str]:
+    if row.run_id is None:
+        return []
+    target = row.run_id + namespace_option(namespace)
+    lines = ["  " + "  ".join((side, row.run_id, *row.attempts))]
+    if row.outcome == "failed":
+        lines.append(
+            f"    Check kora events {target} --json. For harness_error, ask the "
+            "worker owner to verify the recorded reply for this prompt and input."
+        )
+    elif row.outcome in ("unavailable", "missing", "changed"):
+        if row.cost is None:
+            lines.append(f"    Usage could not be verified. Check kora cost {target}.")
+        lines.append(
+            f"    Check kora result {target} and kora artifacts {target}. "
+            "Ask the storage owner to verify summary and session integrity "
+            "and retention."
+        )
+    return lines
 
 
 def summary(result: EvaluationListing) -> str:
@@ -52,6 +84,10 @@ def summary(result: EvaluationListing) -> str:
                 f"{pair.case_id}  repeat {pair.repeat}  "
                 f"{pair.baseline.outcome} -> {pair.candidate.outcome}  {pair.change}"
             )
+            lines.extend(run_checks("A", pair.baseline, detail.plan.namespace))
+            lines.extend(run_checks("B", pair.candidate, detail.plan.namespace))
+        if "stale" in detail.blockers:
+            lines.append(PLAN_RECOVERY)
         if detail.actions:
             lines.append("Available actions  " + ", ".join(detail.actions))
     else:
@@ -60,6 +96,14 @@ def summary(result: EvaluationListing) -> str:
             + (f"  {item.operator_action}" if item.operator_action else "")
             for item in status.items
         )
+        if any(
+            item.state == "confirmed" and item.operator_action is None
+            for item in status.items
+        ):
+            lines.append(
+                "If you are an Operator and start is unavailable, refresh the listing. "
+                + PLAN_RECOVERY
+            )
     return "\n".join(lines)
 
 

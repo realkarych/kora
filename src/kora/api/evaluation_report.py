@@ -18,6 +18,7 @@ from kora.db.run_input_reads import RunInputBinding, read_params_preview
 from kora.engine.agent_records import AgentArtifact
 from kora.engine.approval_cost_totals import ApprovalCostOverflow
 from kora.engine.start_records import prepare_manual_start_request
+from kora.ir.cost import RunCost
 from kora.ir.json import JsonObject
 from kora.ir.structured_output import same_descriptor
 from kora.models.eval_compare import case_change
@@ -40,6 +41,27 @@ EvidenceReader = Callable[
     [AsyncConnection, str, str, JsonObject, str, bool],
     Awaitable[tuple[RunResult, AgentArtifact, AgentArtifact] | None],
 ]
+CostLedger = list[SavedAttemptCost | None]
+
+
+def total_cost(identity: str, now: datetime, ledger: CostLedger) -> RunCost:
+    attempts = tuple(item for item in ledger if item is not None)
+    cost = cost_tree("run_" + identity, now, attempts).cost
+    missing = len(ledger) - len(attempts)
+    if not missing:
+        return cost
+    known = cost.known_usd_estimate if cost.models else None
+    return RunCost.model_validate(
+        cost.model_dump()
+        | {
+            "completeness": "unavailable",
+            "missing_report_attempts": cost.missing_report_attempts + missing,
+            "observed_at": None,
+            "usd_estimate": None,
+            "known_usd_estimate": known,
+            "pricing_status": "partially_priced" if known is not None else "unpriced",
+        }
+    )
 
 
 def cell(plan: EvaluationPlan, slot: int) -> tuple[TopicCase, Target, bool]:
@@ -92,7 +114,7 @@ async def observe(
     plan: EvaluationPlan,
     row: storage.Slot,
     now: datetime,
-    ledger: list[SavedAttemptCost],
+    ledger: CostLedger,
 ) -> Observation:
     slot = row.slot
     case, target, _ = cell(plan, slot)
@@ -119,13 +141,14 @@ async def inspect_run(
     target: Target,
     occurrence: str,
     now: datetime,
-    ledger: list[SavedAttemptCost],
+    ledger: CostLedger,
     expected_topic: Classification | None = None,
 ) -> Observation:
     namespace = plan.namespace_id
     run_id = "run_" + identity
     parent = await storage.parent(connection, namespace, identity)
     if parent is None:
+        ledger.append(None)
         return Observation(run_id=run_id, outcome="missing")
     if (
         parent.graph_id != plan.graph_id
@@ -134,6 +157,7 @@ async def inspect_run(
         or parent.revision != plan.account_revision
         or parent.account_graph != plan.graph_id
     ):
+        ledger.append(None)
         return Observation(run_id=run_id, outcome="changed")
     unavailable = Observation(run_id=run_id, outcome="unavailable")
     try:
@@ -150,7 +174,7 @@ async def inspect_run(
                 as_of = max(as_of, coverage.observed_at)
             for model in saved.models.values():
                 as_of = max(as_of, model.usage.observed_at)
-        if as_of > now:
+        if as_of > now or (parent.status == "succeeded" and not costs):
             raise CostReadRefused()
         cost = cost_tree(run_id, as_of, costs).cost
 
@@ -277,6 +301,8 @@ async def inspect_run(
         ApprovalCostOverflow,
         ValueError,
     ):
+        if unavailable.cost is None:
+            ledger.append(None)
         return unavailable
 
 
@@ -290,7 +316,7 @@ async def compare(
     active: bool,
 ) -> tuple[list[TopicPair], Scores, list[str], str]:
     rows = await observations(connection, plan)
-    totals: dict[bool, list[SavedAttemptCost]] = {True: [], False: []}
+    totals: dict[bool, CostLedger] = {True: [], False: []}
     blockers: list[str] = []
     if job.state != "finished":
         blockers.append(job.state)
@@ -365,8 +391,8 @@ async def compare(
         candidate_paired=sum(item.candidate.outcome == "pass" for item in complete),
         regressions=sum(item.change == "regressed" for item in complete),
         fixed=sum(item.change == "fixed" for item in complete),
-        baseline_cost=cost_tree("run_" + plan.id[3:], now, tuple(totals[True])).cost,
-        candidate_cost=cost_tree("run_" + plan.id[3:], now, tuple(totals[False])).cost,
+        baseline_cost=total_cost(plan.id[3:], now, totals[True]),
+        candidate_cost=total_cost(plan.id[3:], now, totals[False]),
     )
     if plan.rules.require_price and any(
         cost.usd_estimate is None or cost.completeness != "complete"

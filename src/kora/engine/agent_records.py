@@ -115,6 +115,10 @@ class AgentRecordsRefused(ValueError):
     pass
 
 
+class AgentPayloadMissing(AgentRecordsRefused):
+    pass
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class AgentArtifact:
     run_id: str
@@ -708,7 +712,7 @@ async def _pair(
         return None
     if len(rows) != 2 or any(
         row["status"] != "published"
-        or row["payload_state"] != "present"
+        or row["payload_state"] not in ("present", "missing", "expired")
         or row["worker_id"] != target["worker_id"]
         for row in rows
     ):
@@ -742,6 +746,8 @@ async def _pair(
     expected = _validation(target, artifacts, rules)
     if any(item.validation_result != expected for item in artifacts):
         raise AgentRecordsRefused()
+    if any(row["payload_state"] != "present" for row in rows):
+        raise AgentPayloadMissing()
     if checked is not None:
         if rules.team_namespace != namespace_id:
             raise AgentRecordsRefused()
@@ -1392,6 +1398,7 @@ class DagPlan:
     graph: Graph
     version: CheckedGraphVersionIdentity
     nodes: tuple[ReadinessNode, ...]
+    owners: dict[str, RowMapping]
     legacy_parameter: str | None
 
 
@@ -1402,6 +1409,36 @@ class DagRecords:
     sinks: tuple[str, ...]
     legacy_parameter: str | None
     branch_sources: frozenset[str]
+
+
+async def _dag_owners(
+    connection: AsyncConnection, run_id: str
+) -> dict[str, RowMapping]:
+    node = node_instance.c
+    states = (
+        (
+            await connection.execute(
+                select(
+                    node.id,
+                    node.top_level,
+                    node.subgraph_attempt,
+                    bounded_text(connection, node.node_path, 132),
+                    bounded_text(connection, node.status, 32),
+                    bounded_text(connection, node.kind, 32),
+                    node.attempt_count,
+                    node.current_attempt_id,
+                )
+                .where(node.run_id == run_id)
+                .limit(MAX_NODES + 1)
+            )
+        )
+        .mappings()
+        .all()
+    )
+    owners = {required_text(row["node_path"]): row for row in states}
+    if len(owners) != len(states) or len(states) > MAX_NODES:
+        raise AgentRecordsRefused()
+    return owners
 
 
 async def _dag_plan(
@@ -1432,12 +1469,22 @@ async def _dag_plan(
             return None
     elif not general_graph(graph) or agent_chain(graph) is not None:
         return None
-    elif dag_issue(graph) is not None:
+    owners = await _dag_owners(connection, required_text(target["run_id"]))
+    skipped = frozenset(
+        name
+        for name, row in owners.items()
+        if replay
+        and row["top_level"]
+        and row["status"] == "skipped"
+        and row["attempt_count"] == 0
+        and row["current_attempt_id"] is None
+    )
+    if parameter is None and dag_issue(graph, replay_skipped=skipped) is not None:
         raise AgentRecordsRefused()
     pin = version.pin
     scope = GraphResourceScope(namespace_id, pin.graph_id, pin.version_id)
-    readiness = graph_readiness(scope, pin, graph)
-    return DagPlan(graph, version, readiness.nodes, parameter)
+    readiness = graph_readiness(scope, pin, graph, replay_skipped=skipped)
+    return DagPlan(graph, version, readiness.nodes, owners, parameter)
 
 
 async def read_dag(
@@ -1502,7 +1549,7 @@ def _relation(consumer: str, producer: str) -> str:
 
 
 def _occurrences(
-    plan: DagPlan, namespace_id: str, owners: dict[str, RowMapping]
+    plan: DagPlan, namespace_id: str
 ) -> tuple[tuple[ReadinessNode, ...], dict[str, tuple[str, str]]]:
     ordered: list[ReadinessNode] = []
     aliases: dict[str, tuple[str, str]] = {}
@@ -1510,7 +1557,7 @@ def _occurrences(
     scope = GraphResourceScope(namespace_id, pin.graph_id, pin.version_id)
     for root in plan.nodes:
         if root.kind == "subgraph":
-            owner = owners.get(root.path)
+            owner = plan.owners.get(root.path)
             wrapper = plan.graph.nodes[root.path]
             if (
                 owner is None
@@ -1593,32 +1640,12 @@ async def _dag_records(
         binding, RunInputField.PARAMS, decode_run_input_value(params, max_bytes=65536)
     )
     node = node_instance.c
-    states = (
-        (
-            await connection.execute(
-                select(
-                    node.id,
-                    node.top_level,
-                    node.subgraph_attempt,
-                    bounded_text(connection, node.node_path, 132),
-                    bounded_text(connection, node.status, 32),
-                    bounded_text(connection, node.kind, 32),
-                    node.attempt_count,
-                    node.current_attempt_id,
-                )
-                .where(node.run_id == run_id)
-                .limit(MAX_NODES + 1)
-            )
-        )
-        .mappings()
-        .all()
-    )
-    owners = {required_text(row["node_path"]): row for row in states}
-    ordered, aliases = _occurrences(plan, namespace_id, owners)
+    owners = plan.owners
+    ordered, aliases = _occurrences(plan, namespace_id)
     status = {key: row["status"] for key, row in owners.items()}
     nodes = {item.path: item for item in ordered}
     if (
-        len(states) != len(nodes)
+        len(owners) != len(ordered)
         or status.keys() != nodes.keys()
         or any(
             row["kind"] != nodes[key].kind

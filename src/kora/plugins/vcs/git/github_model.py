@@ -19,6 +19,7 @@ from kora.protocols.vcs import (
     BindingRevision,
     ChangeRequestCall,
     ChangeRequestFact,
+    ChangeRequestGrantRejected,
     ChangeRequestIdentity,
     ChangeRequestIntent,
     RepoText,
@@ -261,5 +262,6 @@ def admit_call(
         and isinstance(context.secret_admission, ScopeAdmission)
         and context.secret_admission.owns(token)
     ):
-        raise local.refusal("vcs_binding_mismatch")
+        code = "vcs_binding_mismatch"
+        raise ChangeRequestGrantRejected(code, *local.REFUSALS[code], {})
     return token.reveal()

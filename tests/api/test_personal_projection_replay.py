@@ -1,0 +1,257 @@
+import pytest
+from sqlalchemy import select, update
+
+from kora.api.graph_deployment_limits import IDENTITY
+from kora.db.tables import graph_version, node_instance
+from kora.dsl import CompileFindings, compile_graph
+from kora.engine.graph_version_identity import prepare_graph_version_identity
+from kora.ir.agent_secrets import UNENFORCED
+from kora.ir.deployment_checks import DeploymentSelection, check_deployment_document
+from kora.ir.document import GraphDocument
+from kora.ir.graph_json import ObjectReader
+from kora.ir.json import JsonObject, JsonValue
+from kora.ir.personal_dag import builtin_config, dag_issue
+from tests.api.deployment_cases import DEFAULT_POLICY
+from tests.api.personal_dag_support import (
+    HEADER,
+    Scenario,
+    api_capture,
+    preparer,
+    scenario,
+    storage_dir,
+)
+from tests.api.test_compare_matches import no_result
+from tests.engine.graph_output_cases import child
+
+__all__ = ["api_capture", "preparer", "scenario", "storage_dir"]
+
+PERSONAL = DeploymentSelection("codex", UNENFORCED, personal=True)
+SCORE_PATH = ("score", "inputs", "v", "path")
+
+WORKFLOW = """
+    seed = node.transform(
+        "seed", op="project", inputs={"p":"$params"},
+        spec={"value":"p.value", "text":"p.text", "count":{"literal":7}},
+        output_schema={
+            "type":"object", "required":["text","value"],
+            "properties":{
+                "text":{"type":"string"}, "count":{"type":"integer"},
+                "value":{"anyOf":[{"type":"number"},{"type":"null"}]},
+            },
+        },
+    )
+    branch("route", inputs={"s":seed.output}, when="inputs.s.text == 'score'",
+        then=score, otherwise=note)
+    score = node.transform(
+        "score", op="project", inputs={"v":select(seed.output, "value")},
+        spec={"score":"v"}, output_schema=Score,
+    )
+    note = node.transform(
+        "note", op="project", inputs={"s":seed.output},
+        spec={"text":"s.text"}, output_schema=Note,
+    )
+"""
+
+
+@pytest.mark.asyncio
+async def test_nullable_number_to_integer_validates_the_published_value(
+    scenario: Scenario,
+) -> None:
+    whole: JsonObject = {"text": "score", "value": 7}
+    fraction: JsonObject = {"text": "score", "value": 7.5}
+
+    output = await scenario.execute(WORKFLOW, whole, {})
+    await scenario.execute(WORKFLOW, fraction, {}, fails=True)
+
+    assert output == {"score": 7}
+    assert scenario.states["score"] == "failed"
+
+
+async def historical_projection(
+    scenario: Scenario, path: tuple[str, ...], value: JsonValue
+) -> GraphDocument:
+    version = graph_version.c
+    async with scenario.database.transaction() as writer:
+        row = (
+            await writer.execute(
+                select(version.ir, version.execution_contract).where(
+                    version.id == scenario.version[3:]
+                )
+            )
+        ).one()
+        ir = ObjectReader(row.ir).object()
+        contract = ObjectReader(row.execution_contract).object()
+        child(ir, "graph", "nodes", *path[:-1])[path[-1]] = value
+        historical = prepare_graph_version_identity(ir, contract, limits=IDENTITY)
+        assert historical.values.execution_contract == row.execution_contract
+        await writer.execute(
+            update(graph_version)
+            .where(version.id == scenario.version[3:])
+            .values(
+                ir=historical.values.ir,
+                ir_digest=historical.digests.ir_digest,
+                deployment_digest=historical.digests.deployment_digest,
+            )
+        )
+    return GraphDocument.model_validate(ir)
+
+
+@pytest.mark.asyncio
+async def test_prior_skipped_disjoint_projection_replays_only_with_verified_route(
+    scenario: Scenario,
+) -> None:
+    body = WORKFLOW.replace('"type":"number"', '"type":"string"')
+    params: JsonObject = {"text": "note", "value": "seven"}
+    original = await scenario.execute(
+        body.replace('select(seed.output, "value")', 'select(seed.output, "count")'),
+        params,
+        {},
+    )
+    document = await historical_projection(scenario, SCORE_PATH, "value")
+    scenario.path.write_text(HEADER + body)
+    client = scenario.client
+
+    refused = compile_graph(scenario.path)
+    checked = check_deployment_document(document, PERSONAL, DEFAULT_POLICY)
+    replay = (await client.get_run_result("default", scenario.run_id)).response
+    async with scenario.database.transaction() as writer:
+        await writer.execute(
+            update(node_instance)
+            .where(
+                node_instance.c.run_id == scenario.run_id[4:],
+                node_instance.c.node_path == "route",
+            )
+            .values(branch_selection=["score"])
+        )
+
+    assert scenario.states["score"] == "skipped"
+    assert original == replay.output == {"text": "note"}
+    assert isinstance(refused, CompileFindings)
+    assert not checked.deployable
+    assert any(
+        error.node == "score" and error.code == "IR028"
+        for error in checked.diagnostics.errors
+    )
+    await no_result(client, scenario.run_id, 503)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("route", "path", "state"),
+    [("note", "text", "skipped"), ("score", "value", "succeeded")],
+)
+async def test_replay_rejects_direct_mismatch_or_executed_disjoint_projection(
+    scenario: Scenario, route: str, path: str, state: str
+) -> None:
+    body = WORKFLOW.replace('"type":"number"', '"type":"string"')
+    params: JsonObject = {"text": route, "value": "seven"}
+    await scenario.execute(
+        body.replace('select(seed.output, "value")', 'select(seed.output, "count")'),
+        params,
+        {},
+    )
+
+    await historical_projection(scenario, SCORE_PATH, path)
+
+    assert scenario.states["score"] == state
+    await no_result(scenario.client, scenario.run_id, 503)
+
+
+COALESCE = """
+    search = node.agent(
+        "search", harness="codex", prompt="search",
+        inputs={"data":"$params"}, output_schema=Ids,
+    )
+    link = node.agent(
+        "link", harness="codex", prompt="link",
+        inputs={"match":search.summary}, output_schema=Note,
+    )
+    review = node.agent(
+        "review", harness="codex", prompt="review",
+        inputs={"match":search.summary},
+        output_schema={"type":"object","properties":{
+            "text":{"anyOf":[{"type":"integer"},{"type":"null"}]}
+        }},
+    )
+    fallback = node.agent(
+        "fallback", harness="codex", prompt="fallback",
+        inputs={"match":search.summary}, output_schema=Note,
+    )
+    branch("route", inputs={"choice":search.summary},
+        when="size(inputs.choice.ids) == 1", then=link, otherwise=(review, fallback))
+    audit = node.transform(
+        "audit", op="project", trigger_rule="none_failed_min_one_success",
+        inputs={"a":optional(link.summary), "b":optional(review.summary)},
+        spec={"text":{"coalesce":["a.text","b.text"]}}, output_schema=Note,
+    )
+"""
+
+
+@pytest.mark.asyncio
+async def test_replay_checks_only_the_present_nullable_coalesce_alternative(
+    scenario: Scenario,
+) -> None:
+    answers: dict[str, JsonObject] = {
+        "search": {"ids": ["A"]},
+        "link": {"text": "linked"},
+    }
+    original = await scenario.execute(
+        COALESCE.replace("optional(review.summary)", "optional(fallback.summary)"),
+        {},
+        answers,
+    )
+    document = await historical_projection(
+        scenario, ("audit", "inputs", "b", "from"), "review"
+    )
+    scenario.path.write_text(HEADER + COALESCE)
+
+    compiled = compile_graph(scenario.path)
+    checked = check_deployment_document(document, PERSONAL, DEFAULT_POLICY)
+    active = dag_issue(document.graph, replay_skipped=frozenset({"link"}))
+    replay = (await scenario.client.get_run_result("default", scenario.run_id)).response
+
+    assert scenario.states["review"] == "skipped"
+    assert scenario.states["audit"] == "succeeded"
+    assert original == replay.output == answers["link"]
+    assert isinstance(compiled, CompileFindings)
+    assert compiled.diagnostics.errors[0].code == "IR028"
+    assert not checked.deployable
+    assert active is not None
+    assert active.name == "audit"
+    assert "Projected field type" in active.message
+
+
+@pytest.mark.asyncio
+async def test_replay_accepts_unused_literal_for_a_nullable_output(
+    scenario: Scenario,
+) -> None:
+    body = WORKFLOW.replace(
+        'spec={"score":"v"}, output_schema=Score,',
+        """
+        spec={"score":{"literal":"seven"}},
+        output_schema={"type":"object","properties":{
+            "score":{"anyOf":[{"type":"integer"},{"type":"null"}]}
+        }},
+    """,
+    )
+    params: JsonObject = {"text": "note", "value": 7}
+    original = await scenario.execute(
+        body.replace('"literal":"seven"', '"literal":7'), params, {}
+    )
+    config = builtin_config("project", ["v"], {"score": {"literal": "seven"}})
+    document = await historical_projection(scenario, ("score", "config"), config)
+    scenario.path.write_text(HEADER + body)
+
+    compiled = compile_graph(scenario.path)
+    checked = check_deployment_document(document, PERSONAL, DEFAULT_POLICY)
+    active = dag_issue(document.graph, replay_skipped=frozenset({"note"}))
+    replay = (await scenario.client.get_run_result("default", scenario.run_id)).response
+
+    assert scenario.states["score"] == "skipped"
+    assert original == replay.output == {"text": "note"}
+    assert isinstance(compiled, CompileFindings)
+    assert compiled.diagnostics.errors[0].code == "IR028"
+    assert not checked.deployable
+    assert active is not None
+    assert active.name == "score"
+    assert "Projected field type" in active.message

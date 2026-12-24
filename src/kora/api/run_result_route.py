@@ -137,6 +137,8 @@ class RunResultRoute:
             ):
                 return refusal(ApiErrorCode.FORBIDDEN), 0
             async with asyncio.timeout_at(deadline):
+                if not await body:
+                    return refusal(ApiErrorCode.VALIDATION), 0
                 result = await self.verified(*target)
             if result is None:
                 return refusal(ApiErrorCode.NOT_FOUND), 0

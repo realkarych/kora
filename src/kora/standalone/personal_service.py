@@ -199,7 +199,7 @@ class PersonalService:
             run_events=RunEventRoute(database, self.clock),
             run_result=RunResultRoute(database, self.records.read),
             run_artifacts=RunArtifactsRoute(database, self.clock),
-            artifact_detail=ArtifactDetailRoute(database),
+            artifact_detail=ArtifactDetailRoute(database, self.clock),
             artifact_lineage=ArtifactLineageRoute(database, self.clock),
             console=console.routes(database, self.clock, authentication)
             if console

@@ -163,6 +163,7 @@ async def test_run_events_show_one_settled_outcome_across_real_clients(
         "JsonObject", cast("JsonObject", runs["inputSchema"])["properties"]
     )
     assert remote.status_code == 200
+    assert remote.headers.get_list("cache-control") == ["no-store"]
     assert cli.code == 0
     assert (
         parse_json_object(json.loads(remote.content))
@@ -277,6 +278,8 @@ async def test_run_event_cursor_requires_current_scope_before_interpretation(
     assert authentication.current == [True] * 5
     assert absent.json()["error"]["code"] == "API001"
     assert first.status_code == continuation.status_code == finite.status_code == 200
+    for response in (finite, first, continuation, absent, denied):
+        assert response.headers.get_list("cache-control") == ["no-store"]
     assert continuation.json()["items"][0]["id"] < first.json()["items"][0]["id"]
     assert OWNERSHIP_CANARY not in finite.text
     [historical] = [

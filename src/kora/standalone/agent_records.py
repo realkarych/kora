@@ -10,8 +10,11 @@ from kora.api.run_result_route import RunResultUnavailable
 from kora.db.connection import Database, DatabaseClosedError, DatabaseSnapshotRejected
 from kora.db.cost_reads import CostReadRefused, required_text
 from kora.db.identifiers import IdentifierGenerator
+from kora.db.retention import RetentionSnapshotError
+from kora.db.retention_reads import read_payload_retentions
 from kora.engine.agent_records import (
     AgentArtifact,
+    AgentPayloadMissing,
     AgentPublication,
     AgentRecordRules,
     AgentRecordsRefused,
@@ -27,6 +30,7 @@ from kora.engine.agent_records import (
 )
 from kora.engine.approval_cost_totals import weakest
 from kora.engine.attempt_inputs import AttemptInputsRejected
+from kora.engine.quote_evidence import QuotePayloadMissing
 from kora.engine.report_inputs import BranchValue, SummarySource
 from kora.engine.run_input_values import RunInputValueRejected
 from kora.ir.agent_chain import AgentChain
@@ -59,6 +63,7 @@ from kora.protocols.time import Clock
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.standalone.agent_artifacts import AgentArtifactError, AgentArtifacts
 from kora.standalone.feedback_report import FeedbackInvalid
+from kora.standalone.personal_diagnostics import ArtifactIssue, log_artifact_issue
 from kora.standalone.report_result import ReportRequest, command_receipt
 
 
@@ -445,7 +450,12 @@ class AgentRecords:
                     source,
                     {item.name: outputs[item.node_path] for item in source.inputs},
                 )
-                request.document()
+                try:
+                    request.document()
+                except InvalidTransform as error:
+                    if error.args == ("missing_field",):
+                        log_artifact_issue(claim, ArtifactIssue.MISSING_FIELD)
+                    raise
                 return request
             async with self.database.read_snapshot() as connection:
                 saved = await read_agent_records(
@@ -477,6 +487,12 @@ class AgentRecords:
         if self.team_namespace != namespace_id:
             raise RunResultUnavailable()
         try:
+            policies = await read_payload_retentions(
+                connection, namespace_id, {run_id}, for_result=True
+            )
+            policy = policies.get(run_id)
+            if policy and policy.result_expired(self.clock.now()):
+                return None
             records = await read_agent_records(
                 connection,
                 namespace_id,
@@ -505,7 +521,11 @@ class AgentRecords:
                 usage=usage,
                 usage_coverage=saved.coverage,
             )
+            if policy and policy.result_expired(self.clock.now()):
+                return None
             return result, summary, session
+        except (AgentPayloadMissing, QuotePayloadMissing):
+            return None
         except _READ_FAILURES:
             raise_safe(RunResultUnavailable())
 
@@ -548,6 +568,12 @@ class AgentRecords:
     ) -> RunResult | None:
         try:
             async with self.database.read_snapshot() as connection:
+                policies = await read_payload_retentions(
+                    connection, namespace_id, {run_id}, for_result=True
+                )
+                policy = policies.get(run_id)
+                if policy and policy.result_expired(self.clock.now()):
+                    return None
                 snapshot = await read_dag(connection, namespace_id, run_id, self.rules)
                 records = (
                     ()
@@ -575,8 +601,13 @@ class AgentRecords:
                     if isinstance(successor, ReportTarget)
                     else None
                 )
+            if policy and policy.result_expired(self.clock.now()):
+                return None
             if snapshot is not None:
-                return await self._dag_result(namespace_id, run_id, snapshot)
+                result = await self._dag_result(namespace_id, run_id, snapshot)
+                if policy and policy.result_expired(self.clock.now()):
+                    return None
+                return result
             if not records:
                 return None
             saved = records[0]
@@ -638,7 +669,7 @@ class AgentRecords:
                     raise RunResultUnavailable()
                 node_path = report.source.node_path
                 attempt_id = report.report.attempt_id
-            return RunResult(
+            result = RunResult(
                 run_id="run_" + run_id,
                 graph_version_id="gv_"
                 + required_text(saved.target["graph_version_id"]),
@@ -649,6 +680,11 @@ class AgentRecords:
                 usage=usage,
                 usage_coverage=_coverage(records, attempt_id),
             )
+            if policy and policy.result_expired(self.clock.now()):
+                return None
+            return result
+        except (AgentPayloadMissing, QuotePayloadMissing):
+            return None
         except _READ_FAILURES:
             raise_safe(RunResultUnavailable())
 
@@ -677,6 +713,7 @@ def _coverage(records: tuple[SavedAgentRecords, ...], attempt_id: str) -> UsageC
 
 
 _READ_FAILURES = (
+    RetentionSnapshotError,
     InvalidTransform,
     AgentArtifactError,
     AgentRecordsRefused,

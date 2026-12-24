@@ -494,6 +494,8 @@ async def test_console_events_reject_authorization_with_a_live_session(
 
         assert accepted.status_code == 200
         assert mixed.status_code == empty.status_code == 403
+        for response in (accepted, mixed, empty):
+            assert response.headers.get_list("cache-control") == ["no-store"]
 
 
 @pytest.mark.asyncio

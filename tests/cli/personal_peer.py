@@ -122,6 +122,7 @@ async def serve(directory: Path, status: ControlStatus) -> None:
     from kora.db.bootstrap import publish
     from kora.db.connection import Database
     from kora.observability import LoggingSettings
+    from kora.observability.signals import own_signal_wakeup
     from kora.standalone._startup import (
         personal_state_lock,
         prepare_database,
@@ -150,8 +151,9 @@ async def serve(directory: Path, status: ControlStatus) -> None:
             assert issued.cli_credential is not None
             assert issued.mcp_credential is not None
             assert os.fstat(1).st_size == 0
-            os.kill(parent, int(sys.argv[4]))
-            assert await asyncio.to_thread(status.stopping.wait, 10)
+            with own_signal_wakeup(asyncio.get_running_loop()):
+                os.kill(parent, int(sys.argv[4]))
+                assert await asyncio.to_thread(status.stopping.wait, 10)
         publish(issued, sys.stdout)
         sys.stdout.flush()
         if len(sys.argv) == 4:

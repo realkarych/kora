@@ -4,7 +4,7 @@ import logging
 import signal
 import socket
 from collections.abc import Awaitable, Callable, Generator, Mapping
-from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext
+from contextlib import AsyncExitStack, ExitStack, contextmanager
 from csv import Error as CsvError
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -1162,7 +1162,7 @@ def serve_sqlite(
         own_server_logs(),
         signals.own(),
         asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner,
-        own_signal_wakeup(runner.get_loop()) if worker_startup else nullcontext(),
+        own_signal_wakeup(runner.get_loop()),
     ):
         return runner.run(
             serve_on_loop(

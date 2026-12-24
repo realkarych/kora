@@ -1167,11 +1167,17 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
     registrations: list[JsonObject] = []
     claims: list[JsonObject] = []
     heartbeats: list[WorkerHeartbeat] = []
+    grant_engine_counts: list[int] = []
+    poll_saw_running: list[bool] = []
+    closures: list[WorkerHeartbeat] = []
+    running = threading.Event()
+    polled_twice = threading.Event()
     reported: list[JsonObject] = []
     state = FakeEngineState(images={IMAGE_REF: {"Id": IMAGE_DIGEST, "Config": {}}})
     before = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
     initial_refusal = mode in ("history", "initial_recovery", "initial_publication")
     busy = mode in ("busy_closure", "busy_unverified")
+    require_polls = mode in ("closing_recovery", "busy_closure")
     closing_refusal = mode in (
         "unverified",
         "closing_recovery",
@@ -1197,7 +1203,11 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
         if not events.exists():
             group.mkdir(parents=True)
             events.write_text("populated 1\n")
+            running.set()
             return
+        if require_polls and not polled_twice.is_set():
+            return
+        running.clear()
         status.update(
             Status="exited", Pid=0, ExitCode=1, FinishedAt="2026-12-19T21:00:03Z"
         )
@@ -1221,22 +1231,31 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
                     "registered_at": clock.now().isoformat(),
                 }
             )
-        if path.endswith("/claims"):
+        if path == "/api/v1/workers/team-worker/claims":
             claims.append(body)
             return JSONResponse(
                 {"claim": None if mode == "idle" else claim.model_dump(mode="json")}
             )
-        if path.endswith("/heartbeat"):
+        if path == heartbeat_path:
             heartbeat = WorkerHeartbeat.model_validate(body)
             heartbeats.append(heartbeat)
             closing = heartbeat.evidence is not None
+            if closing:
+                closures.append(heartbeat)
+                actions = ["report_result"]
+            else:
+                actions = (
+                    ["observe", "retire"] if seal_path in calls else ["seal_request"]
+                )
+                if len(heartbeats) <= 2:
+                    grant_engine_counts.append(len(state.requests))
+                elif not closures:
+                    poll_saw_running.append(running.is_set())
+                    if poll_saw_running.count(True) == 2:
+                        polled_twice.set()
             stage = "closing" if closing else "initial"
             history = claim.grant_history.model_dump(mode="json")
-            if (
-                closing
-                and len(heartbeats) == 3
-                and (busy or mode == "closure_conflict")
-            ):
+            if closing and len(closures) == 1 and (busy or mode == "closure_conflict"):
                 error = (
                     lock_timeout_error(request_id="req_busy")
                     if busy
@@ -1257,14 +1276,12 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
                     "publication": publication.model_dump(mode="json")
                     if mode == f"{stage}_publication"
                     else None,
-                    "permitted_actions": [
-                        "report_result" if closing else "seal_request"
-                    ],
+                    "permitted_actions": actions,
                     "grant_history": None if closing else history,
                     "grant_history_verified": history if closing else None,
                 }
             )
-        if path.endswith("/seal"):
+        if path == seal_path:
             return JSONResponse(
                 {
                     "accepted": "seal",
@@ -1285,6 +1302,12 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
     app = Starlette(routes=[Route("/{path:path}", reply, methods=["POST"])])
     with run_fake_engine(state) as engine:
         config, host, claim = docker_profile(tmp_path, engine.socket_path, harness)
+        heartbeat_path = f"/api/v1/attempts/{claim.attempt_id}/heartbeat"
+        agent_path = f"/api/v1/worker-agent/attempts/{claim.attempt_id}"
+        seal_path = f"{agent_path}/seal"
+        grant_check = WorkerHeartbeat(
+            lease_epoch=claim.lease_epoch, dispatcher_id=claim.dispatcher_id
+        )
         state.on_inspect = inspect_candidate
         path = tmp_path / "worker.json"
         path.write_text(config.model_dump_json())
@@ -1336,40 +1359,50 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
         assert registrations[0]["process"] == host.process.model_dump(mode="json")
         assert claims[0]["runtime"] == "docker"
         assert calls[:2] == ["/api/v1/workers", "/api/v1/workers/team-worker/claims"]
-        if busy:
-            assert heartbeats[2] == heartbeats[3]
-            assert len(claims) == 1
         if mode == "idle":
             assert len(calls) == 2
         elif initial_refusal:
-            assert len(calls) == 3
-            assert calls[-1].endswith("/heartbeat")
-            assert not reported
-        elif closing_refusal or mode == "closure_conflict":
-            assert len(heartbeats) == (4 if busy else 3)
-            assert heartbeats[0].evidence is None
-            assert heartbeats[1].evidence is None
-            assert heartbeats[-1].evidence is not None
-            assert not reported
-        elif mode == "lingering":
-            assert state.containers
-            assert state.volumes
-            assert len(heartbeats) == 2
-            assert heartbeats[0].evidence is None
-            assert heartbeats[1].evidence is None
+            assert calls[2:] == [heartbeat_path]
+            assert heartbeats == [grant_check]
             assert not reported
         else:
+            assert grant_engine_counts == [2, 2]
+            assert heartbeats[:2] == [grant_check, grant_check]
+            assert heartbeats[2:] == [grant_check] * len(poll_saw_running) + closures
+            if require_polls:
+                assert poll_saw_running.count(True) >= 2
+            expected = [heartbeat_path, seal_path, heartbeat_path]
+            expected.extend([heartbeat_path] * (len(poll_saw_running) + len(closures)))
+            if mode in ("claim", "busy_closure"):
+                expected.append(f"{agent_path}/complete")
+            assert calls[2:] == expected
+            if mode == "lingering":
+                assert state.containers
+                assert state.volumes
+                assert not closures
+                assert not reported
+                return
             assert not state.containers
             assert not state.volumes
-            assert len(heartbeats) == (4 if busy else 3)
-            assert heartbeats[0].evidence is None
-            assert heartbeats[1].evidence is None
-            closure = heartbeats[2].evidence
+            assert len(closures) == (2 if busy else 1)
+            if busy:
+                assert closures[0] == closures[1]
+                assert len(claims) == 1
+            closure = closures[0].evidence
             assert closure is not None
+            assert closures[0] == WorkerHeartbeat(
+                lease_epoch=claim.lease_epoch,
+                dispatcher_id=claim.dispatcher_id,
+                evidence=closure,
+                grant_history_complete=claim.grant_history,
+            )
             assert closure.runtime is not None
+            assert closure.runtime.kind == "normal_completion"
             assert closure.runtime.scope == EvidenceScope.CONTAINER_CGROUP_V2
             assert closure.runtime.container is not None
-            assert calls[-1].endswith("/complete")
+            if closing_refusal or mode == "closure_conflict":
+                assert not reported
+                return
             assert len(reported) == 1
             assert reported[0]["error_class"] == "harness_error"
             assert "result" not in reported[0]

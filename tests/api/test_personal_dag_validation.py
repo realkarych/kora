@@ -226,6 +226,13 @@ def test_operation_type_checks_apply_to_source_and_direct_ir(tmp_path: Path) -> 
             {"score": {"literal": 1}},
             {"score": {"literal": True}},
         ),
+        (
+            "project",
+            rows,
+            "Score",
+            {"score": {"literal": 7}},
+            {"score": {"literal": 7.5}},
+        ),
         ("merge", rows, "Batch", {"mode": "concat"}, {"field": "unknown"}),
         ("merge", rows, "Batch", {"mode": "union"}, {"dedup_by": "typo_id"}),
         ("merge", rows, "Batch", {"mode": "union", "coverage": "b"}, {"id": "missing"}),

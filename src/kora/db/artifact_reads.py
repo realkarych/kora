@@ -305,14 +305,18 @@ def _preview_projection(
     ]
 
 
-async def artifact_run_scope(
+async def artifact_scope(
     connection: AsyncConnection, namespace_id: str, artifact_id: str
-) -> str | None:
-    """Return owning run_id if artifact_id is published within namespace_id."""
+) -> tuple[str, str] | None:
+    """Return the owning run and type of a published artifact in this namespace."""
     if "\x00" in artifact_id:
         raise ValueError("invalid artifact identifier")
-    found = await connection.scalar(
-        select(artifact_version.c.run_id)
+    found = await first_mapping(
+        connection,
+        select(
+            artifact_version.c.run_id,
+            bounded_text(connection, artifact_version.c.type_name, 1024),
+        )
         .select_from(artifact_version.join(run, artifact_version.c.run_id == run.c.id))
         .where(
             run.c.namespace_id == namespace_id,
@@ -323,9 +327,19 @@ async def artifact_run_scope(
             artifact_version.c.id == artifact_id,
             artifact_version.c.status == PUBLISHED_STATUS,
         )
-        .limit(1)
+        .limit(1),
     )
-    return None if found is None else _required_text(found)
+    if found is None:
+        return None
+    return _required_text(found["run_id"]), _required_text(found["type_name"])
+
+
+async def artifact_run_scope(
+    connection: AsyncConnection, namespace_id: str, artifact_id: str
+) -> str | None:
+    """Return owning run_id if artifact_id is published within namespace_id."""
+    scope = await artifact_scope(connection, namespace_id, artifact_id)
+    return None if scope is None else scope[0]
 
 
 async def run_artifact_scope(

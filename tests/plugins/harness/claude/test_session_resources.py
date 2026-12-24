@@ -4,8 +4,10 @@ import gc
 import os
 import signal
 import threading
+import time
 from pathlib import Path
 from tempfile import mkdtemp
+from types import FrameType
 from typing import Literal
 
 import pytest
@@ -226,18 +228,57 @@ async def host_escalation(
     adapter.kill()
 
 
+def join_child_watchers(watchers: list[threading.Thread], timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    for watcher in watchers:
+        watcher.join(timeout=max(0.0, deadline - time.monotonic()))
+        assert not watcher.is_alive(), "asyncio child watcher did not exit"
+
+
+def test_stuck_child_watcher_fails_resource_check() -> None:
+    release = threading.Event()
+    watcher = threading.Thread(target=release.wait, args=(5,))
+    watcher.start()
+
+    try:
+        with pytest.raises(AssertionError, match="asyncio child watcher did not exit"):
+            join_child_watchers([watcher], timeout=0)
+    finally:
+        release.set()
+        watcher.join(timeout=1)
+
+    assert not watcher.is_alive()
+
+
 @pytest.mark.asyncio
 async def test_claude_session_releases_resources(
     claude_capture: Capture, tmp_path: Path
 ) -> None:
+    loop = asyncio.get_running_loop()
     tasks = asyncio.all_tasks()
     threads = set(threading.enumerate())
     descriptors = open_fds()
     pids: list[int] = []
+    watchers: list[threading.Thread] = []
 
-    for _ in range(2):
-        for ending in ENDINGS:
-            pids.append(await release_cycle(claude_capture, tmp_path, ending))
+    def observe(frame: FrameType, event: str, _: object) -> None:
+        if (
+            event == "call"
+            and frame.f_code.co_name == "_do_waitpid"
+            and frame.f_globals.get("__name__") == "asyncio.unix_events"
+            and frame.f_locals.get("loop") is loop
+        ):
+            watchers.append(threading.current_thread())
+
+    previous = threading.getprofile()
+    threading.setprofile(observe)
+    try:
+        for _ in range(2):
+            for ending in ENDINGS:
+                pids.append(await release_cycle(claude_capture, tmp_path, ending))
+    finally:
+        threading.setprofile(previous)
+    join_child_watchers(watchers, timeout=1)
     gc.collect()
 
     assert asyncio.all_tasks() == tasks
