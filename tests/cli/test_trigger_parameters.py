@@ -246,3 +246,35 @@ async def test_trigger_and_schedule_report_safe_json_usage_errors() -> None:
             "expected": "valid IANA timezone",
         }
     assert json.loads(version.stdout)["error"]["details"]["rule"] == "invalid_version"
+
+
+@pytest.mark.asyncio
+async def test_nested_duplicate_names_identify_the_parameter_without_its_contents() -> (
+    None
+):
+    command = [
+        "trigger",
+        "report",
+        "--param",
+        'items=[{"a":1},{"a":2}]',
+        "--param",
+        r'private={"list":[{"secret":"canary","secr\u0065t":2}]}',
+    ]
+
+    human = await kora(command, {})
+    machine = await kora([*command, "--json"], {})
+
+    assert human.code == machine.code == 2
+    assert human.stdout == machine.stderr == b""
+    assert b"--param #2" in human.stderr
+    assert b"duplicate key" in human.stderr
+    assert b"once per JSON object" in human.stderr
+    error = json.loads(machine.stdout)["error"]
+    assert error["code"] == "API003"
+    assert error["details"] == {
+        "field_path": "param[2]",
+        "rule": "duplicate_key",
+        "expected": "unique keys within each JSON object",
+    }
+    for marker in (b"private", b"secret", b"canary"):
+        assert marker not in human.stderr + machine.stdout

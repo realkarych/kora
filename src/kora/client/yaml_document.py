@@ -22,6 +22,29 @@ from ruamel.yaml.resolver import VersionedResolver
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.vcs_ref_json import finite_float
 
+YamlPath = tuple[str | int, ...]
+YamlLines = dict[YamlPath, int]
+MAX_SOURCE_LINES = 16_384
+
+
+def _remember(
+    lines: YamlLines, parent: YamlPath | None, key: str | int, event: Event
+) -> YamlPath | None:
+    if (
+        parent is None
+        or len(parent) >= 8
+        or len(lines) >= MAX_SOURCE_LINES
+        or (not parent and key != "graph")
+        or (len(parent) == 1 and key not in ("nodes", "subgraphs"))
+    ):
+        return None
+    path = (*parent, key)
+    mark: object = getattr(event, "start_mark", None)
+    line: object = getattr(mark, "line", None)
+    if type(line) is int and line >= 0:
+        lines[path] = line + 1
+    return path
+
 
 class YamlDocumentError(ValueError):
     def __init__(self, mark: object) -> None:
@@ -85,7 +108,13 @@ def _scalar(event: _Scalar, resolver: _Resolver) -> JsonValue:
             raise ValueError
 
 
-def _value(event: Event, events: Iterator[Event], resolver: _Resolver) -> JsonValue:
+def _value(
+    event: Event,
+    events: Iterator[Event],
+    resolver: _Resolver,
+    lines: YamlLines,
+    path: YamlPath | None,
+) -> JsonValue:
     if not isinstance(event, (ScalarEvent, MappingStartEvent, SequenceStartEvent)):
         raise ValueError
     node = cast("_Node", event)
@@ -96,20 +125,22 @@ def _value(event: Event, events: Iterator[Event], resolver: _Resolver) -> JsonVa
     if isinstance(event, SequenceStartEvent):
         items: list[JsonValue] = []
         while not isinstance(item := next(events), SequenceEndEvent):
-            items.append(_value(item, events, resolver))
+            child = _remember(lines, path, len(items), item)
+            items.append(_value(item, events, resolver, lines, child))
         return items
     fields: JsonObject = {}
     while not isinstance(key := next(events), MappingEndEvent):
         if not isinstance(key, ScalarEvent):
             raise ValueError
-        name = _value(key, events, resolver)
+        name = _value(key, events, resolver, lines, path)
         if not isinstance(name, str) or name in fields:
             raise YamlDocumentError(getattr(key, "start_mark", None))
-        fields[name] = _value(next(events), events, resolver)
+        child = _remember(lines, path, name, key)
+        fields[name] = _value(next(events), events, resolver, lines, child)
     return fields
 
 
-def read_yaml_document(text: str) -> JsonValue:
+def read_yaml_document(text: str, lines: YamlLines | None = None) -> JsonValue:
     parser = cast("_Parser", YAML(typ="safe", pure=True))
     try:
         with closing(parser.parse(text)) as events:
@@ -122,7 +153,9 @@ def read_yaml_document(text: str) -> JsonValue:
             if header.version not in (None, (1, 2)) or header.tags:
                 raise ValueError
             resolver = cast("_Resolver", VersionedResolver(version=(1, 2)))
-            document = _value(next(events), events, resolver)
+            document = _value(
+                next(events), events, resolver, lines if lines is not None else {}, ()
+            )
             if not isinstance(next(events), DocumentEndEvent) or not isinstance(
                 next(events), StreamEndEvent
             ):

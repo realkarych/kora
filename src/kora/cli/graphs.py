@@ -45,6 +45,7 @@ from kora.client.documents import (
     read_graph_deployment,
 )
 from kora.client.errors import Outcome
+from kora.client.graph_diagnostics import graph_diagnostics
 from kora.client.personal import STATE_VARIABLE
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
@@ -170,6 +171,7 @@ def report(
     document: Callable[[Result], JsonObject],
     *,
     unknown_hint: str | None = None,
+    configuration_hint: str | None = None,
     api_hints: Mapping[str, ApiHint] | None = None,
     api_overrides: Mapping[str, str] | None = None,
 ) -> None:
@@ -177,13 +179,17 @@ def report(
     try:
         result = _run_with_signal_wakeup(call)
     except ClientConfigurationError as error:
-        if error.variable == STATE_VARIABLE:
+        if error.variable == STATE_VARIABLE and configuration_hint:
+            _stderr(f"{CONFIGURATION_PREFIX}: {configuration_hint}")
+        elif error.variable == STATE_VARIABLE:
             _stderr(
                 "kora: unavailable or unsafe personal profile. "
                 "Run 'kora up' first, or set KORA_URL and KORA_TOKEN."
             )
         else:
             _stderr(f"{CONFIGURATION_PREFIX}: {error.variable}: {error.problem.value}")
+            if configuration_hint:
+                _stderr(configuration_hint)
         raise typer.Exit(EXIT_CONFIGURATION) from None
     except GraphDocumentError as error:
         problem = error.problem.value
@@ -245,14 +251,15 @@ def report(
 async def deploy_with_retry(
     client: KoraClient, deployment: GraphDeployment
 ) -> DeployedGraphVersion:
-    for delay in (0.1, 0.25, 0.5):
-        try:
-            return await client.deploy(deployment.namespace, deployment.request)
-        except ApiError as error:
-            if error.status != 503 or error.code != "API011":
-                raise
-        await asyncio.sleep(delay)
-    return await client.deploy(deployment.namespace, deployment.request)
+    with graph_diagnostics(deployment):
+        for delay in (0.1, 0.25, 0.5):
+            try:
+                return await client.deploy(deployment.namespace, deployment.request)
+            except ApiError as error:
+                if error.status != 503 or error.code != "API011":
+                    raise
+            await asyncio.sleep(delay)
+        return await client.deploy(deployment.namespace, deployment.request)
 
 
 def _preflight(
@@ -290,10 +297,15 @@ def _deployment_notice(graph: str, deployed: DeployedGraphVersion, options: str)
     label = f"graph version {version} (number {response.number})"
     if response.reused:
         return f"Reused {label}. Deployment left the default unchanged."
-    return (
+    notice = (
         f"Published {label} and made it the default.\n"
-        f"Check the current default with kora launchable-graphs {graph}{options}.\n"
-        "To roll back, replace gv_PREVIOUS with the ID from the previous receipt.\n"
+        f"Check the current default with kora launchable-graphs {graph}{options}"
+    )
+    if response.number == 1:
+        return notice + "\nThis is the first publication. There is no previous version."
+    return (
+        notice
+        + "\nTo roll back, replace gv_PREVIOUS with the ID from the previous receipt.\n"
         f"  kora set-default {graph} --graph-version gv_PREVIOUS "
         f"--expected-graph-version {version}{options}"
     )
@@ -333,11 +345,12 @@ def stage_candidate_command(
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         deployment = _deployment(path, diagnostics, as_json)
         async with settings.client(diagnostics) as client:
-            return await client.stage_candidate(
-                deployment.namespace,
-                deployment.request,
-                expected_revision=expected_revision,
-            )
+            with graph_diagnostics(deployment):
+                return await client.stage_candidate(
+                    deployment.namespace,
+                    deployment.request,
+                    expected_revision=expected_revision,
+                )
 
     report(
         diagnostics,
@@ -404,6 +417,8 @@ def set_default_command(
     expected_graph_version: str,
     as_json: bool,
 ) -> None:
+    hints: dict[str, ApiHint] = {}
+
     async def call() -> GraphDefault:
         try:
             command = SetDefaultCommand(
@@ -415,6 +430,11 @@ def set_default_command(
         except ValidationError:
             invalid_argument("invalid graph or version identifier", as_json)
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
+        hints["API002"] = (
+            "Check the current default with "
+            f"kora launchable-graphs {command.graph}{namespace_option(namespace)}"
+            f"{state_option(settings.state_dir)} before retrying."
+        )
         async with settings.client(diagnostics) as client:
             return await client.set_default(command)
 
@@ -428,14 +448,7 @@ def set_default_command(
             f"(number {result.response.number})"
         ),
         lambda result: result.document,
-        api_hints={
-            "API002": (
-                "Check the current default with "
-                f"kora launchable-graphs {safe_text(graph)}"
-                f"{namespace_option(namespace)} "
-                "before retrying."
-            )
-        },
+        api_hints=hints,
     )
 
 
@@ -579,6 +592,10 @@ def trigger_command(
                     graph_version=receipt.graph_version_id,
                     state_dir=settings.state_dir,
                 )
+            except (KeyboardInterrupt, asyncio.CancelledError):
+                if as_json:
+                    typer.echo(receipt.model_dump_json())
+                raise
             except (ApiError, ClientError) as error:
                 run = RunTarget(receipt.run_id, namespace, settings.state_dir)
                 raise AcceptedRunError(run, error) from None

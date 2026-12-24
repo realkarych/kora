@@ -1,12 +1,9 @@
 import asyncio
-import errno
 import os
-import stat
 import sys
 from collections.abc import Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
-from enum import StrEnum
 from hashlib import sha256
 from pathlib import Path
 from ssl import SSLContext
@@ -49,6 +46,11 @@ from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
 from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.api.worker_usage_route import WorkerUsageRoute
 from kora.cli.app import kora_version, write_stderr
+from kora.client.personal import (
+    PersonalStartupRefusal,
+    classify_executable_error,
+    executable_refusal,
+)
 from kora.db.connection import Database
 from kora.db.identifiers import IdentifierGenerator
 from kora.engine.admission_initialization import AdmissionInitialization
@@ -81,6 +83,7 @@ from kora.scheduler.loop import bounded_claim_scheduler
 from kora.standalone._embedded_worker import EmbeddedWorkerBinding
 from kora.standalone._startup import (
     CredentialOutputRequired,
+    DatabaseUpgradeRequired,
     GroupLeaderRequired,
     StartupRefused,
     StateLocked,
@@ -411,23 +414,6 @@ def personal_console(
     return PersonalConsole(environment[TLS_ORIGIN_VARIABLE], tls)
 
 
-class PersonalStartupRefusal(StrEnum):
-    UNSUPPORTED_PLATFORM = "unsupported_platform"
-    EXECUTABLE_RELATIVE = "executable_relative"
-    EXECUTABLE_SYMLINK = "executable_symlink"
-    EXECUTABLE_MISSING = "executable_missing"
-    EXECUTABLE_NOT_FILE = "executable_not_file"
-    EXECUTABLE_PERMISSION_DENIED = "executable_permission_denied"
-    BINARY_MISMATCH = "binary_mismatch"
-    INSTALLATION_REFUSED = "installation_refused"
-    STATE_PREPARATION_FAILED = "state_preparation_failed"
-    STATE_FILESYSTEM_ERROR = "state_filesystem_error"
-    STATE_LOCKED = "state_locked"
-    CREDENTIAL_OUTPUT_REQUIRED = "credential_output_required"
-    GROUP_LEADER_REQUIRED = "group_leader_required"
-    OS_ERROR = "os_error"
-
-
 PERSONAL_STARTUP_REFUSED: EventSpec = CATALOG.register(
     EventSpec(
         "standalone.personal_startup_refused",
@@ -458,34 +444,6 @@ def _refuse_personal(
         fields["hint"] = "Start kora api as the process group leader (PID = PGID)."
     diagnostics.logger(COMPONENT).emit(PERSONAL_STARTUP_REFUSED, **fields)
     return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)
-
-
-def classify_executable_error(error: OSError) -> PersonalStartupRefusal:
-    """Map an executable inspection OS error to a bounded startup refusal code."""
-    if error.errno == errno.ELOOP:
-        return PersonalStartupRefusal.EXECUTABLE_SYMLINK
-    if error.errno in {errno.ENOENT, errno.ENOTDIR}:
-        return PersonalStartupRefusal.EXECUTABLE_MISSING
-    if error.errno in {errno.EACCES, errno.EPERM}:
-        return PersonalStartupRefusal.EXECUTABLE_PERMISSION_DENIED
-    return PersonalStartupRefusal.OS_ERROR
-
-
-def executable_refusal(executable: Path) -> PersonalStartupRefusal | None:
-    """Return a bounded refusal code when the personal executable path is unsuitable."""
-    if not executable.is_absolute():
-        return PersonalStartupRefusal.EXECUTABLE_RELATIVE
-    try:
-        info = executable.lstat()
-    except OSError as error:
-        return classify_executable_error(error)
-    if stat.S_ISLNK(info.st_mode):
-        return PersonalStartupRefusal.EXECUTABLE_SYMLINK
-    if not stat.S_ISREG(info.st_mode):
-        return PersonalStartupRefusal.EXECUTABLE_NOT_FILE
-    if not os.access(executable, os.X_OK):
-        return PersonalStartupRefusal.EXECUTABLE_PERMISSION_DENIED
-    return None
 
 
 def _verify_binary(executable: Path, harness: Literal["codex", "pi"]) -> None:
@@ -572,6 +530,10 @@ def serve_personal(
         )
     except StateLocked:
         return _refuse_personal(diagnostics, log, PersonalStartupRefusal.STATE_LOCKED)
+    except DatabaseUpgradeRequired:
+        return _refuse_personal(
+            diagnostics, log, PersonalStartupRefusal.DATABASE_UPGRADE_REQUIRED
+        )
     except StartupRefused:
         return _refuse_personal(
             diagnostics, log, PersonalStartupRefusal.STATE_PREPARATION_FAILED

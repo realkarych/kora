@@ -2,11 +2,15 @@ import fcntl
 import io
 import os
 import stat
-from typing import TextIO
+from typing import TYPE_CHECKING, TextIO
 
 import typer
+from typer.core import TyperCommand, TyperOption
 
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
+
+if TYPE_CHECKING:
+    from typer._click import Context
 
 PROGRAM_NAME: str = "kora"
 STDERR_DESCRIPTOR: int = 2
@@ -94,6 +98,34 @@ def show_version(value: bool) -> None:
     if value:
         typer.echo(f"{PROGRAM_NAME} {kora_version()}")
         raise typer.Exit()
+
+
+class SingleValueCommand(TyperCommand):
+    def parse_args(self, ctx: "Context", args: list[str]) -> list[str]:
+        options, _, order = self.make_parser(ctx).parse_args(args.copy())
+        seen: set[str] = set()
+        for option in order:
+            if (
+                not isinstance(option, TyperOption)
+                or option.multiple
+                or option.is_eager
+            ):
+                continue
+            flag = option.opts[0]
+            if flag in seen:
+                from kora.cli.output import invalid_argument
+
+                invalid_argument(
+                    f"Duplicate {flag}. Supply it only once.",
+                    options.get("as_json") is True,
+                    details={
+                        "field_path": flag.removeprefix("--").replace("-", "_"),
+                        "rule": "unsupported_option",
+                        "expected": "supply only once",
+                    },
+                )
+            seen.add(flag)
+        return super().parse_args(ctx, args)
 
 
 def build_app() -> typer.Typer:

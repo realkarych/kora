@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.filters import check_namespace, invalid_version, reject_filter
 from kora.cli.graphs import EXIT_USAGE, report
+from kora.cli.wait import state_option
 from kora.client.documents import NAMESPACE
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
@@ -59,8 +60,12 @@ def launchable_command(
         except ValidationError:
             invalid_version(as_json)
 
+    state = ""
+
     async def call() -> GraphListing | GraphDetails | GraphMap:
+        nonlocal state
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
+        state = state_option(settings.state_dir)
         ns = read_namespace(environment, namespace)
         async with settings.client(diagnostics) as client:
             if topology and graph is not None and graph_version is not None:
@@ -108,7 +113,7 @@ def launchable_command(
             return (
                 f"{details.graph} v{details.number} {details.graph_version_id}\n"
                 f"Input schema\n{json.dumps(details.params_schema, indent=2)}\n"
-                f"kora trigger {details.graph} --namespace {ns} "
+                f"kora trigger {details.graph} --namespace {ns}{state} "
                 f"--graph-version {details.graph_version_id}{params}\n"
                 f"{guidance}\n"
                 r"In single-quoted JSON, write apostrophes as \u0027. "
@@ -121,12 +126,13 @@ def launchable_command(
         ]
         if result.response.next_cursor is not None:
             lines.append(
-                f"Continue with kora launchable-graphs --namespace {ns} "
+                f"Continue with kora launchable-graphs --namespace {ns}{state} "
                 f"--limit {limit or '100'} --cursor {result.response.next_cursor}"
             )
         if result.response.items:
             lines.append(
-                f"Inspect inputs with kora launchable-graphs GRAPH --namespace {ns}"
+                "Inspect inputs with kora launchable-graphs GRAPH "
+                f"--namespace {ns}{state}"
             )
         return "\n".join(lines) or "No active graphs on this page."
 

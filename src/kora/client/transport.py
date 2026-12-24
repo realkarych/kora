@@ -32,6 +32,7 @@ from kora.client.asgi import (
 )
 from kora.client.documents import MAX_DOCUMENT_BYTES, NAMESPACE
 from kora.client.errors import (
+    NO_CORRELATION,
     ApiError,
     ApiErrorFields,
     CertificateVerificationError,
@@ -47,6 +48,7 @@ from kora.client.request_uploads import (
     RequestUploadBody,
     RequestUploadStreamIncomplete,
 )
+from kora.client.validation import ArgumentIssue, PathField, invalid_path_id
 from kora.ir.cost import UsageCoverage
 from kora.ir.graph_json import ObjectReader, TextBudget, render_object
 from kora.ir.json import (
@@ -466,18 +468,27 @@ def _check_bound_target(item: BoundApprovalItem) -> None:
         raise ValueError("The target does not match the reviewed commit.")
 
 
-def validate_run_target(namespace: str, run_id: str) -> None:
-    if not NAMESPACE.fullmatch(namespace) or not re.fullmatch(
-        r"[a-zA-Z0-9_-]{1,255}", run_id
-    ):
-        raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+class _InvalidTarget(ApiError):
+    def __init__(self, issue: ArgumentIssue) -> None:
+        body = issue.envelope()
+        code = ApiErrorCode.VALIDATION
+        super().__init__(
+            HTTP_STATUSES[code], code, body, json.dumps(body).encode(), NO_CORRELATION
+        )
+        self.message = issue.message
+
+    def __str__(self) -> str:
+        return self.message
 
 
-def validate_artifact_target(namespace: str, artifact_id: str) -> None:
-    if not NAMESPACE.fullmatch(namespace) or not re.fullmatch(
-        r"[a-zA-Z0-9_-]{1,255}", artifact_id
+def validate_target(namespace: str, field: PathField, value: object) -> None:
+    if not NAMESPACE.fullmatch(namespace) or (
+        isinstance(value, str) and re.search(r"(?:^|/)\.\.(?:/|$)", value)
     ):
         raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+    issue = invalid_path_id(field, value)
+    if issue is not None:
+        raise _InvalidTarget(issue)
 
 
 START_OUTCOME: TypeAdapter[AcceptedRun | SkippedRun] = TypeAdapter(StartOutcome)
@@ -1444,7 +1455,7 @@ class KoraClient:
     async def preview_run_cancellation(
         self, namespace: str, run_id: str, *, cursor: str | None = None
     ) -> RunCancellationPreview:
-        validate_run_target(namespace, run_id)
+        validate_target(namespace, "run_id", run_id)
         if cursor is not None:
             try:
                 CANCEL_CURSOR.validate_python(cursor)
@@ -1473,7 +1484,7 @@ class KoraClient:
     async def cancel_run(
         self, namespace: str, run_id: str, request: CancelRunRequest
     ) -> CancelledRun:
-        validate_run_target(namespace, run_id)
+        validate_target(namespace, "run_id", run_id)
 
         def decode(value: JsonObject) -> CancelledRun:
             response = CancellationReceipt.model_validate(value)
@@ -1490,7 +1501,7 @@ class KoraClient:
         )
 
     async def get_run_cost(self, namespace: str, run_id: str) -> SavedRunCost:
-        validate_run_target(namespace, run_id)
+        validate_target(namespace, "run_id", run_id)
 
         def decode(value: JsonObject) -> SavedRunCost:
             response = RunCostTree.model_validate(value)
@@ -1508,7 +1519,7 @@ class KoraClient:
         )
 
     async def get_run_inputs(self, namespace: str, run_id: str) -> SavedRunInputs:
-        validate_run_target(namespace, run_id)
+        validate_target(namespace, "run_id", run_id)
 
         def decode(value: JsonObject) -> SavedRunInputs:
             response = RunInputs.model_validate(value)
@@ -1559,7 +1570,7 @@ class KoraClient:
         )
 
     async def get_run_result(self, namespace: str, run_id: str) -> SavedRunResult:
-        validate_run_target(namespace, run_id)
+        validate_target(namespace, "run_id", run_id)
 
         def decode(value: JsonObject) -> SavedRunResult:
             response = RunResult.model_validate(value)
@@ -1585,7 +1596,7 @@ class KoraClient:
         cursor: str | None = None,
     ) -> ListedActions:
         """Read one keyset-paginated page of external action status for a run."""
-        validate_run_target(namespace, run_id)
+        validate_target(namespace, "run_id", run_id)
         values = (("limit", limit), ("cursor", cursor))
 
         def decode(value: JsonObject) -> ListedActions:
@@ -1622,7 +1633,7 @@ class KoraClient:
         cursor: str | None = None,
     ) -> ListedArtifacts:
         """Read one keyset-paginated page of published artifact metadata for a run."""
-        validate_run_target(namespace, run_id)
+        validate_target(namespace, "run_id", run_id)
         values = (("limit", limit), ("cursor", cursor))
 
         def decode(value: JsonObject) -> ListedArtifacts:
@@ -1645,7 +1656,7 @@ class KoraClient:
         self, namespace: str, artifact_id: str
     ) -> SavedArtifactDetail:
         """Read metadata and an optional bounded preview for one published artifact."""
-        validate_artifact_target(namespace, artifact_id)
+        validate_target(namespace, "artifact_id", artifact_id)
 
         def decode(value: JsonObject) -> SavedArtifactDetail:
             response = ArtifactDetail.model_validate(value)
@@ -1672,7 +1683,7 @@ class KoraClient:
         cursor: str | None = None,
     ) -> ListedArtifactLineage:
         """Read one keyset-paginated page of upstream or downstream lineage edges."""
-        validate_artifact_target(namespace, artifact_id)
+        validate_target(namespace, "artifact_id", artifact_id)
         values = (("direction", direction), ("limit", limit), ("cursor", cursor))
 
         def decode(value: JsonObject) -> ListedArtifactLineage:
@@ -1718,7 +1729,7 @@ class KoraClient:
         cursor: str | None = None,
         follow: bool = False,
     ) -> ListedRunEvents:
-        validate_run_target(namespace, run_id)
+        validate_target(namespace, "run_id", run_id)
 
         def decode(value: JsonObject) -> ListedRunEvents:
             page = RunEventPage.model_validate(value)

@@ -53,6 +53,10 @@ class StartupRefused(Exception):
     pass
 
 
+class DatabaseUpgradeRequired(StartupRefused):
+    pass
+
+
 class CredentialOutputRequired(StartupRefused):
     pass
 
@@ -129,7 +133,7 @@ async def require_current_installation(
             return
         else:
             await complete(connection.close())
-            raise StartupRefused
+            raise DatabaseUpgradeRequired
         finally:
             await complete(settled())
 

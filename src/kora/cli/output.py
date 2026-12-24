@@ -7,6 +7,7 @@ import typer
 
 from kora.cel.cost import DATA_BYTES, DATA_VALUES
 from kora.client import ApiError
+from kora.client.graph_diagnostics import GraphValidationError
 from kora.ir.node import EventReason, ExecutionFailureReason
 from kora.observability.policy import truncate
 
@@ -52,7 +53,14 @@ def api_message(error: ApiError, hints: Mapping[str, ApiHint] | None) -> str:
     lines = [f"kora: {error.code}: {text}"]
     details = record.get("details")
     hint_key = error.code
-    if isinstance(details, dict):
+    if isinstance(error, GraphValidationError):
+        from kora.cli.graph_findings import graph_context
+
+        for issue in error.findings[:10]:
+            lines.append(f"  {safe_text(issue.code)}: {safe_text(issue.message)}")
+            context = graph_context(error.deployment, issue)
+            lines.extend(f"    {safe_text(item)}" for item in context)
+    elif isinstance(details, dict):
         for key in ("field_path", "rule", "expected", "reason", "next_action"):
             value = details.get(key)
             if isinstance(value, str):

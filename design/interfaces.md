@@ -26,7 +26,7 @@ The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover comp
 
 Use the [route declarations](../src/kora/api/routes.py) and the registered application as the inventory for a given build. A route in the source can still be unavailable in a particular installation.
 
-The authenticated `/api/v1/openapi.json` describes bearer-protected operations with `BearerAuth`. The health probe and signed webhook delivery use no bearer credential. When enabled, the current-session operation also accepts the console session cookie. HTTP 422 responses use `ApiErrorEnvelope` with a top-level `error` object.
+The authenticated `/api/v1/openapi.json` describes bearer-protected operations with `BearerAuth`. Operating MCP lists optional tools without contacting the service. If a tool returns `API001`, check whether the installation exposes the corresponding route before looking for the requested resource. The health probe and signed webhook delivery use no bearer credential. When enabled, the current-session operation also accepts the console session cookie. HTTP 422 responses use `ApiErrorEnvelope` with a top-level `error` object.
 
 | Intent | Boundary | Behavior to preserve |
 | --- | --- | --- |
@@ -246,7 +246,7 @@ Use `--json` on either discovery command for the API response. The operating MCP
 
 Supply a fresh `idempotency_key` (`--idempotency-key` in the CLI) for each intended start. If the response is lost, check the run state before retrying. Replaying an accepted start with the same key and arguments returns the original receipt with `status: pending`, even after the run finishes. Check `kora runs` or `kora events run_ID` for the current state. Without a key, a retry can create another run. The CLI warns about uncertain delivery in human-readable output.
 
-Add `--wait` to `kora trigger` to wait for the accepted run or use `kora result run_ID --wait` to resume waiting. Like `kora run`, both commands poll run events for up to 120 seconds by default and fetch the result when the run finishes. Set `--timeout` to 1–600 seconds to change the wait. A timeout or Ctrl-C stops waiting without cancelling the run.
+Add `--wait` to `kora trigger` to wait for the accepted run or use `kora result run_ID --wait` to resume waiting. Like `kora run`, both commands poll run events for up to 120 seconds by default and fetch the result when the run finishes. Set `--timeout` to 1–600 seconds to change the wait. A timeout or Ctrl-C stops waiting without cancelling the run. After `run` or `trigger --wait` receives an accepted start, Ctrl-C with `--json` prints that receipt to stdout, sends recovery guidance to stderr and exits with status 130. This receipt describes acceptance. Use `kora result` to retrieve the final output.
 
 A validation refusal (HTTP 422, `API003`) does not consume the idempotency key. For personal and team runs with Codex or Pi, the canonical JSON encoding of `params` may use at most 65,536 bytes. Exceeding this limit returns `field_path="params"`, `rule="byte_limit"` and `expected="at most 65536 bytes"` in `error.details`. Correct the inputs and resubmit with the same key.
 
@@ -393,7 +393,11 @@ When a graph rejects parameters, a caller with namespace read access receives HT
 
 Run and event pages report `invalid_cursor` for an invalid or mismatched cursor, `invalid_limit` for a page size outside 1–100 and `unsupported_option` for a follow request. Weekly schedules report `invalid_timezone` for an unknown IANA time zone. These 422 responses identify the option by name and omit the supplied value.
 
+The Python client and operating MCP check run and artifact IDs locally. A client-side `API003` reports `origin=client` and a null `request_id`. The CLI and MCP also identify invalid label fields and suggest corrections without printing the supplied values.
+
 Before reading client settings, the CLI validates run and artifact IDs used in API paths. A run ID must be `run_` followed by a 26-character uppercase ULID. An artifact ID must contain 1–255 ASCII letters, digits, underscores or hyphens. For an invalid ID, the CLI exits with status 2 and explains the field requirements without printing the supplied value. With `--json`, it returns `API003` with `field_path`, `rule` and `expected` in `details`.
+
+Repeating a single-value run filter or `--idempotency-key` is ambiguous. The CLI rejects it before sending a request (`API003`, `unsupported_option`). Use a separate `--param` for each input.
 
 The CLI exits with status 2 for malformed `kora runs` filters and for malformed cursors on `cancel --preview`, `inbox` and `bound-inbox`. It checks these before connecting. For `launchable-graphs`, `session`, `events`, `actions`, `artifacts` and `lineage`, the API validates pagination. When the API rejects a page request with HTTP 422, the CLI exits with status 1 and preserves the `API003` response with `--json`.
 

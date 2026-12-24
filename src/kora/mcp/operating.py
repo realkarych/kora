@@ -38,7 +38,9 @@ from kora.client.transport import (
     TriggeredRun,
     WebhookResult,
 )
+from kora.client.validation import ArgumentIssue, invalid_label, invalid_path_id
 from kora.ir.json import JsonObject
+from kora.ir.parameter_issue import ParameterRule
 from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_error
 from kora.models.action_status import ActionsQuery
 from kora.models.artifacts import LineageDirection
@@ -97,6 +99,13 @@ EVALUATIONS_TOOL = "kora_evaluations"
 EVALUATION_ACTION_TOOL = "kora_evaluation_action"
 CANDIDATES_TOOL = "kora_candidates"
 LAUNCHABLE_TOOL = "kora_launchable_graphs"
+RUN_TARGET_TOOLS = frozenset(
+    {CANCEL_TOOL, COST_TOOL, INPUTS_TOOL, RESULT_TOOL, ACTIONS_TOOL, ARTIFACTS_TOOL}
+)
+OPTIONAL_ROUTE = (
+    " Optional route. Check authenticated GET /api/v1/openapi.json "
+    "for availability. API001 can also mean the route is inactive."
+)
 TRIGGER_SCHEMA: dict[str, object] = {
     "type": "object",
     "properties": {
@@ -288,6 +297,7 @@ class OperatingTools:
                         'Use mode="events" with run_id to read saved events. '
                         "Graph, target, status and time filters apply only to list. "
                         "With only run_id, call kora_session to discover namespace. "
+                        "Events are finite pages. Omit follow and poll for updates. "
                         "Check kora_cost for unsettled attempts to verify closure."
                     ),
                     input_schema=runs_schema(),
@@ -351,7 +361,8 @@ class OperatingTools:
                     name=ARTIFACT_TOOL,
                     description=(
                         "Read metadata and an optional bounded preview for one "
-                        "published artifact."
+                        "published artifact. Use 1-255 ASCII letters, digits, "
+                        "underscores or hyphens for artifact_id."
                     ),
                     input_schema=ArtifactArguments.model_json_schema(),
                 ),
@@ -359,7 +370,8 @@ class OperatingTools:
                     name=LINEAGE_TOOL,
                     description=(
                         "Read one finite page of upstream or downstream lineage edges "
-                        "for a published artifact."
+                        "for a published artifact. Use 1-255 ASCII letters, digits, "
+                        "underscores or hyphens for artifact_id."
                     ),
                     input_schema=LineageArguments.model_json_schema(),
                 ),
@@ -368,7 +380,8 @@ class OperatingTools:
                     description=(
                         "List recorded staging evaluations or inspect "
                         "one plan with transcript access."
-                    ),
+                    )
+                    + OPTIONAL_ROUTE,
                     input_schema=EvaluationsArguments.model_json_schema(),
                 ),
                 types.Tool(
@@ -378,25 +391,31 @@ class OperatingTools:
                         "reviewed revision and a stable retry key. Confirmation, "
                         "rejection, release and rollback require an explicit "
                         "human decision."
-                    ),
+                    )
+                    + OPTIONAL_ROUTE,
                     input_schema=EvaluationActionArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name=EXPERIMENTS_TOOL,
-                    description="Read synthetic intake or your blind queue.",
+                    description="Read synthetic intake or your blind queue."
+                    + OPTIONAL_ROUTE,
                     input_schema=ExperimentsArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name=EXPERIMENT_ACTION_TOOL,
                     description=(
                         "Submit a staging action. Authorization and labels require "
-                        "explicit human decisions. Reuse the same key on retry."
-                    ),
+                        "explicit human decisions. For label, pass key, item, the "
+                        "current revision and label with topic billing, delivery or "
+                        "other. Reuse the same key on retry."
+                    )
+                    + OPTIONAL_ROUTE,
                     input_schema=ExperimentActionArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name=CANDIDATES_TOOL,
-                    description="Read team protection and trial history.",
+                    description="Read team protection and trial history. "
+                    "Requires a team installation." + OPTIONAL_ROUTE,
                     input_schema=CandidateArguments.model_json_schema(),
                 ),
                 types.Tool(
@@ -422,21 +441,23 @@ class OperatingTools:
                 ),
                 types.Tool(
                     name=WEBHOOK_TOOL,
-                    description="Set, show, pause or resume a named webhook binding.",
+                    description="Set, show, pause or resume a named webhook binding. "
+                    "Requires local HTTPS and configured webhook keys."
+                    + OPTIONAL_ROUTE,
                     input_schema=WebhookCommand.model_json_schema(),
                 ),
                 types.Tool(
                     name="kora_inbox",
                     description="List questions. Pass item to inspect evidence and "
                     "revision, or cursor for the next page. "
-                    "Requires a team installation (kora serve-team).",
+                    "Requires a team installation (kora serve-team)." + OPTIONAL_ROUTE,
                     input_schema=InboxArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name="kora_respond",
                     description="Submit the user's explicit approval or rejection "
                     "using the exact reviewed revision. "
-                    "Requires a team installation (kora serve-team).",
+                    "Requires a team installation (kora serve-team)." + OPTIONAL_ROUTE,
                     input_schema=AnswerArguments.model_json_schema(),
                 ),
                 types.Tool(
@@ -444,7 +465,7 @@ class OperatingTools:
                     description="List commit-bound approvals or inspect one approval "
                     "by item ID, including invalidation reason and observed head. "
                     "Requires commit-bound review routes, unavailable in personal "
-                    "mode even when the session shows approve=true.",
+                    "mode even when the session shows approve=true." + OPTIONAL_ROUTE,
                     input_schema=BoundInboxArguments.model_json_schema(),
                 ),
                 types.Tool(
@@ -452,27 +473,30 @@ class OperatingTools:
                     description="Submit the user's explicit approval or rejection "
                     "for an exact commit-bound approval revision. "
                     "Requires commit-bound review routes, unavailable in personal "
-                    "mode even when the session shows approve=true.",
+                    "mode even when the session shows approve=true." + OPTIONAL_ROUTE,
                     input_schema=BoundAnswerArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name=ADMIN_MEMBERS_TOOL,
-                    description="List, set, or remove namespace memberships.",
+                    description="List, set, or remove namespace memberships."
+                    + OPTIONAL_ROUTE,
                     input_schema=AdminMembersCommand.model_json_schema(),
                 ),
                 types.Tool(
                     name=ADMIN_ACCOUNT_TOOL,
-                    description="Inspect or toggle a graph account.",
+                    description="Inspect or toggle a graph account." + OPTIONAL_ROUTE,
                     input_schema=AdminAccountCommand.model_json_schema(),
                 ),
                 types.Tool(
                     name=ADMIN_IDENTITIES_TOOL,
-                    description="Create or enable/disable a team identity.",
+                    description="Create or enable/disable a team identity."
+                    + OPTIONAL_ROUTE,
                     input_schema=AdminIdentitiesCommand.model_json_schema(),
                 ),
                 types.Tool(
                     name=ADMIN_TOKENS_TOOL,
-                    description="Revoke a team token as an instance admin.",
+                    description="Revoke a team token as an instance admin."
+                    + OPTIONAL_ROUTE,
                     input_schema=AdminTokensCommand.model_json_schema(),
                 ),
             ]
@@ -484,6 +508,14 @@ class OperatingTools:
         params: types.CallToolRequestParams,
     ) -> types.CallToolResult:
         arguments = params.arguments or {}
+        if params.name in RUN_TARGET_TOOLS:
+            issue = invalid_path_id("run_id", arguments.get("run_id"))
+            if issue is not None:
+                return tool_result(issue.envelope(), is_error=True)
+        if params.name in (ARTIFACT_TOOL, LINEAGE_TOOL):
+            issue = invalid_path_id("artifact_id", arguments.get("artifact_id"))
+            if issue is not None:
+                return tool_result(issue.envelope(), is_error=True)
         if params.name == EVAL_COMPARE_TOOL:
             try:
                 evaluation = EvalArguments.model_validate(arguments)
@@ -652,7 +684,10 @@ class OperatingTools:
         if params.name == EXPERIMENT_ACTION_TOOL:
             try:
                 submit = ExperimentActionArguments.model_validate(arguments)
-            except ValidationError:
+            except ValidationError as error:
+                issue = invalid_label(error, arguments.get("command"), nested=True)
+                if issue is not None:
+                    return tool_result(issue.envelope(), is_error=True)
                 return usage_error(
                     "Pass namespace, graph and a valid experiment action."
                 )
@@ -835,6 +870,11 @@ class OperatingTools:
                 return usage_error(
                     "Call kora_runs with mode='events' or mode='list' and a namespace."
                 )
+            if "follow" in arguments:
+                issue = ArgumentIssue(
+                    "follow", ParameterRule.UNSUPPORTED_OPTION, "omit follow"
+                )
+                return tool_result(issue.envelope(), is_error=True)
             if mode == "events":
                 if not LIST_FILTERS.isdisjoint(arguments):
                     return usage_error(
@@ -843,6 +883,9 @@ class OperatingTools:
                         'and keep your existing mode="events", namespace and run_id. '
                         "You may also pass limit or cursor."
                     )
+                issue = invalid_path_id("run_id", arguments.get("run_id"))
+                if issue is not None:
+                    return tool_result(issue.envelope(), is_error=True)
                 try:
                     events = EventArguments.model_validate(arguments)
                 except ValidationError:

@@ -1,12 +1,11 @@
-import re
-from typing import Literal, NoReturn
+from typing import NoReturn
 
 from pydantic import TypeAdapter, ValidationError
 
 from kora.cli.output import invalid_argument
 from kora.client.documents import NAMESPACE
 from kora.client.run_filters import EXPECTED
-from kora.models.run_events import ULID_PATTERN
+from kora.client.validation import PathField, invalid_path_id
 
 
 def reject_filter(field: str, as_json: bool) -> NoReturn:
@@ -19,26 +18,10 @@ def reject_filter(field: str, as_json: bool) -> NoReturn:
     )
 
 
-def check_path_id(
-    field: Literal["run_id", "artifact_id"], value: str, as_json: bool
-) -> None:
-    if field == "run_id":
-        if re.fullmatch(f"run_{ULID_PATTERN}", value):
-            return
-        expected = "run_ followed by a 26-character ULID"
-    elif not re.fullmatch(r"[a-zA-Z0-9_-]{1,255}", value):
-        expected = "1-255 ASCII letters, digits, underscores or hyphens"
-    else:
-        return
-    invalid_argument(
-        f"invalid {field} (expected {expected})",
-        as_json,
-        details={
-            "field_path": field,
-            "rule": f"invalid_{field}",
-            "expected": expected,
-        },
-    )
+def check_path_id(field: PathField, value: str, as_json: bool) -> None:
+    issue = invalid_path_id(field, value)
+    if issue is not None:
+        invalid_argument(issue.message, as_json, details=issue.details)
 
 
 def check_namespace(namespace: str | None, as_json: bool) -> None:

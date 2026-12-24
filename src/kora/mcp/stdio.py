@@ -26,6 +26,7 @@ from kora.client.errors import (
     local_validation_error,
     validation_findings,
 )
+from kora.client.graph_diagnostics import graph_diagnostics
 from kora.client.parameters import invalid_numeric_path, numeric_message
 from kora.client.settings import ClientSettings
 from kora.dsl import CompiledGraph, CompileFindings, CompileIncomplete, compile_graph
@@ -183,16 +184,17 @@ class AuthoringTools:
             return usage_error("The path argument must be a nonempty string.")
         try:
             deployment = await asyncio.to_thread(read_graph_deployment, Path(path))
-            if stage is not None:
-                deployed = await self.client.stage_candidate(
-                    deployment.namespace,
-                    deployment.request,
-                    expected_revision=stage.expected_revision,
-                )
-            else:
-                deployed = await self.client.deploy(
-                    deployment.namespace, deployment.request
-                )
+            with graph_diagnostics(deployment):
+                if stage is not None:
+                    deployed = await self.client.stage_candidate(
+                        deployment.namespace,
+                        deployment.request,
+                        expected_revision=stage.expected_revision,
+                    )
+                else:
+                    deployed = await self.client.deploy(
+                        deployment.namespace, deployment.request
+                    )
         except GraphDocumentError as error:
             self.finished(params.name, "document_error", error.problem.value)
             return usage_error(f"The graph document is invalid: {error.problem.value}.")

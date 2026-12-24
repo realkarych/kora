@@ -62,6 +62,10 @@ class ExperimentCommand(WireRecord):
             expected.update(("ticket", "source"))
         if self.action == "label":
             expected = {"action", "key", "item", "revision", "label"}
+            if self.item is None or self.revision is None or self.label is None:
+                raise ValueError(
+                    "A label action requires item, revision and label with a topic."
+                )
         if (
             set(self.model_dump(exclude_none=True)) != expected
             or self.ticket == self.key

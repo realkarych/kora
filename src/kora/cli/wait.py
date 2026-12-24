@@ -45,7 +45,14 @@ def wait_seconds(wait: bool, timeout: str | None, as_json: bool) -> float | None
 def state_option(directory: Path | None) -> str:
     if directory is None:
         return ""
-    return f" --state-dir {safe_text(shlex.quote(str(directory)))}"
+    path = str(directory)
+    displayed = safe_text(path)
+    if displayed != path:
+        return (
+            ' --state-dir "${ORIGINAL_STATE_DIR:?Set ORIGINAL_STATE_DIR '
+            'to the original state directory}"'
+        )
+    return f" --state-dir {shlex.quote(displayed)}"
 
 
 @dataclass(frozen=True, slots=True)

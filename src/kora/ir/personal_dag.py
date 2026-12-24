@@ -1,5 +1,7 @@
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, replace
 from graphlib import TopologicalSorter
+from typing import Literal
 
 from pydantic import MISSING
 
@@ -50,10 +52,55 @@ MAX_NODES = 32
 MAX_PORTS = 32
 RULES = ("all_success", "none_failed_min_one_success", "one_success")
 BUILTIN = "kora-builtin"
+PROJECT_PATH = ("config", "cmd", 2)
+INPUT_HINT = "Check the input's producer and declared StructuredOutput port."
+SELECTION_HINT = "Check the selected path against the input schema."
+JOIN_HINT = (
+    'For branch alternatives, set trigger_rule="none_failed_min_one_success" '
+    'or trigger_rule="one_success" on the join. Use required inputs otherwise.'
+)
+CYCLE_HINT = "Check the input bindings and branch targets for a reverse dependency."
+
+
+class InvalidProjectField(InvalidTransform):
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(message)
+        self.field = field
+
+
+def _invalid_project_field(ports: list[str], spec: JsonObject) -> str | None:
+    if not ports or len(ports) != len(set(ports)) or len(spec) > 128:
+        return None
+    for field, expression in spec.items():
+        try:
+            validate_spec("project", {field: expression}, ports)
+        except InvalidTransform:
+            return field
+    return None
+
+
+def project_hint(field: str, schema: JsonObject) -> str:
+    properties = schema.get("properties")
+    target = "the project mapping"
+    if (
+        isinstance(properties, dict)
+        and isinstance(properties.get(field), dict)
+        and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", field)
+    ):
+        target = f"spec.{field}"
+    return f"Check {target} against the declared inputs and output schema."
 
 
 def builtin_config(op: str, ports: list[str], spec: JsonObject) -> JsonObject:
-    validate_spec(op, spec, ports)
+    try:
+        validate_spec(op, spec, ports)
+    except InvalidTransform as error:
+        if (
+            op == "project"
+            and (field := _invalid_project_field(ports, spec)) is not None
+        ):
+            raise InvalidProjectField(field, str(error)) from None
+        raise
     payload = canonical_bytes({"ports": list(ports), "spec": spec})
     if len(payload) > 65536:
         raise InvalidTransform("Keep the transform specification within 64 KiB.")
@@ -158,6 +205,12 @@ def projected_schema(schema: JsonObject, path: str) -> JsonObject:
     return schema
 
 
+class InvalidInputField(InvalidTransform):
+    def __init__(self, field: Literal["from", "output", "path"], message: str) -> None:
+        super().__init__(message)
+        self.field = field
+
+
 def input_schema(
     graph: Graph | Subgraph, ref: InputRef, params: JsonObject | MISSING
 ) -> JsonObject:
@@ -172,15 +225,13 @@ def input_schema(
         schema = {} if params is MISSING else params
     else:
         producer = graph.nodes.get(ref.from_)
-        if (
-            not isinstance(producer, AgentNode | CommandNode | SubgraphNode)
-            or ref.output is MISSING
-            or producer.outputs is MISSING
-        ):
-            raise InvalidTransform("Bind an agent or command output.")
+        if not isinstance(producer, AgentNode | CommandNode | SubgraphNode):
+            raise InvalidInputField("from", "Bind an agent or command output.")
+        if ref.output is MISSING or producer.outputs is MISSING:
+            raise InvalidInputField("output", "Bind an agent or command output.")
         output = producer.outputs.get(ref.output)
         if output is None or output.type != "StructuredOutput":
-            raise InvalidTransform("Bind a declared StructuredOutput port.")
+            raise InvalidInputField("output", "Bind a declared StructuredOutput port.")
         schema = (
             producer.config.output_schema
             if isinstance(producer, AgentNode)
@@ -194,7 +245,12 @@ def input_schema(
                 schema = {"type": "object"}
             else:
                 raise InvalidTransform("Declare an output schema.")
-    return schema if ref.path is MISSING else projected_schema(schema, ref.path)
+    if ref.path is MISSING:
+        return schema
+    try:
+        return projected_schema(schema, ref.path)
+    except InvalidTransform as error:
+        raise InvalidInputField("path", str(error)) from None
 
 
 def _field(schema: JsonObject, name: str) -> JsonObject:
@@ -294,20 +350,25 @@ def check_operation_types(
 ) -> None:
     if op == "project":
         for field, expression in spec.items():
-            target = _field(schema, field)
-            if isinstance(expression, dict) and "literal" in expression:
-                _check_literal(target, expression["literal"], unused=skipped)
-            for path in references(expression):
-                port, _, suffix = path.partition(".")
-                value = (
-                    projected_schema(schemas[port], suffix) if suffix else schemas[port]
-                )
-                unused = skipped or (
-                    isinstance(expression, dict)
-                    and "coalesce" in expression
-                    and port in absent_ports
-                )
-                _check_type(target, value, unused=unused)
+            try:
+                target = _field(schema, field)
+                if isinstance(expression, dict) and "literal" in expression:
+                    _check_literal(target, expression["literal"], unused=skipped)
+                for path in references(expression):
+                    port, _, suffix = path.partition(".")
+                    value = (
+                        projected_schema(schemas[port], suffix)
+                        if suffix
+                        else schemas[port]
+                    )
+                    unused = skipped or (
+                        isinstance(expression, dict)
+                        and "coalesce" in expression
+                        and port in absent_ports
+                    )
+                    _check_type(target, value, unused=unused)
+            except InvalidTransform as error:
+                raise InvalidProjectField(field, str(error)) from None
         return
     if spec.get("mode") == "winner":
         for value in schemas.values():
@@ -388,6 +449,15 @@ def personal_retry(retry: Retry) -> bool:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class DagIssue:
+    name: str
+    message: str
+    path: tuple[str | int, ...] = ()
+    hint: str | None = None
+    body_node: tuple[str, str] | None = None
+
+
 def _validate_node(
     graph: Graph | Subgraph,
     name: str,
@@ -396,7 +466,7 @@ def _validate_node(
     params: JsonObject | MISSING,
     *,
     replay_skipped: frozenset[str],
-) -> None:
+) -> DagIssue | None:
     if isinstance(node, SubgraphNode):
         if not isinstance(graph, Graph) or not node.model_dump().keys() <= {
             "source",
@@ -406,7 +476,7 @@ def _validate_node(
             "config",
         }:
             raise InvalidTransform("Use a top-level subgraph without overrides.")
-        return
+        return None
     if not isinstance(node, AgentNode | CommandNode | BranchNode):
         raise InvalidTransform("Use agents, built-in transforms and branches.")
     if node.inputs is MISSING or not 1 <= len(node.inputs) <= MAX_PORTS:
@@ -455,10 +525,19 @@ def _validate_node(
     schemas: dict[str, JsonObject] = {}
     for port, ref in node.inputs.items():
         if ref.optional is True and node.trigger_rule not in RULES[1:]:
-            raise InvalidTransform(
-                "Use optional only for branch alternatives at a join."
+            return DagIssue(
+                name,
+                "Optional branch alternatives require a join trigger rule.",
+                ("trigger_rule",),
+                JOIN_HINT,
             )
-        schemas[port] = input_schema(graph, ref, params)
+        try:
+            schemas[port] = input_schema(graph, ref, params)
+        except InvalidInputField as error:
+            hint = SELECTION_HINT if error.field == "path" else INPUT_HINT
+            return DagIssue(name, str(error), ("inputs", port, error.field), hint)
+        except InvalidTransform as error:
+            return DagIssue(name, str(error), ("inputs", port), INPUT_HINT)
     if isinstance(node, AgentNode):
         if not literal_agent_config(node, named=True):
             raise InvalidTransform(
@@ -504,34 +583,39 @@ def _validate_node(
             raise InvalidTransform(
                 "Declare one structured output with an object schema within 64 KiB."
             )
-        op, ports, spec = builtin_operation(
-            node.config.model_dump(mode="json", by_alias=True)
-        )
-        if set(ports) != schemas.keys():
-            raise InvalidTransform("The ordered ports must match the declared inputs.")
-        if op != "project" and any(
-            ref.optional is True for ref in node.inputs.values()
-        ):
-            raise InvalidTransform("Merge and compare require every input.")
-        absent = frozenset(
-            port
-            for port, ref in node.inputs.items()
-            if ref.optional is True and ref.from_ in replay_skipped
-        )
-        check_operation_types(
-            op,
-            spec,
-            schemas,
-            structured[0].schema_,
-            skipped=name in replay_skipped,
-            absent_ports=absent,
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class DagIssue:
-    name: str
-    message: str
+        try:
+            op, ports, spec = builtin_operation(
+                node.config.model_dump(mode="json", by_alias=True)
+            )
+            if set(ports) != schemas.keys():
+                raise InvalidTransform(
+                    "The ordered ports must match the declared inputs."
+                )
+            if op != "project" and any(
+                ref.optional is True for ref in node.inputs.values()
+            ):
+                raise InvalidTransform("Merge and compare require every input.")
+            absent = frozenset(
+                port
+                for port, ref in node.inputs.items()
+                if ref.optional is True and ref.from_ in replay_skipped
+            )
+            check_operation_types(
+                op,
+                spec,
+                schemas,
+                structured[0].schema_,
+                skipped=name in replay_skipped,
+                absent_ports=absent,
+            )
+        except InvalidProjectField as error:
+            return DagIssue(
+                name,
+                str(error),
+                PROJECT_PATH,
+                project_hint(error.field, structured[0].schema_),
+            )
+    return None
 
 
 def dag_issue(
@@ -589,7 +673,7 @@ def dag_issue(
             )
         issue = _scope_issue(body, graph.params)
         if issue is not None:
-            return DagIssue(name, issue.message)
+            return replace(issue, name=name, body_node=(node.config.body, issue.name))
     if used != definitions.keys() or (graph.subgraphs is not MISSING and not used):
         return DagIssue(min(graph.nodes), "Use each declared subgraph.")
     return _scope_issue(graph, graph.params, replay_skipped=replay_skipped)
@@ -641,9 +725,11 @@ def _scope_issue(
         edges: dict[str, set[str]] = {}
         for name in sorted(graph.nodes):
             node = graph.nodes[name]
-            _validate_node(
+            issue = _validate_node(
                 graph, name, node, controlled, params, replay_skipped=replay_skipped
             )
+            if issue is not None:
+                return issue
             edges[name] = {controlled[name]} if name in controlled else set()
             if node.inputs is not MISSING:
                 edges[name].update(
@@ -652,7 +738,15 @@ def _scope_issue(
                     if ref.from_ is not MISSING and ref.from_ != "$params"
                 )
         if cycle := cyclic_vertices(edges):
-            return DagIssue(min(cycle), "Remove the cyclic dependency.")
+            name = min(cycle)
+            inputs = graph.nodes[name].inputs
+            path: tuple[str, ...] = ()
+            if inputs is not MISSING and len(edges[name] & cycle) == 1:
+                for port, ref in inputs.items():
+                    if ref.from_ in cycle:
+                        path = ("inputs", port, "from")
+                        break
+            return DagIssue(name, "Remove the cyclic dependency.", path, CYCLE_HINT)
         return _route_issue(graph, edges, controlled)
     except InvalidTransform as error:
         return DagIssue(name, str(error))

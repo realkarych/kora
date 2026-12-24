@@ -17,6 +17,7 @@ from kora.client.transport import (
 from kora.models.artifacts import (
     ArtifactDetail,
     ArtifactPage,
+    ArtifactSummary,
     LineageDirection,
     LineagePage,
 )
@@ -52,15 +53,19 @@ LINEAGE_FINISHED = CATALOG.register(
 )
 
 
+def _producer(item: ArtifactSummary) -> str:
+    step = f"node={safe_text(item.node_path)} " if item.node_path else ""
+    return step + item.node_instance_id
+
+
 def format_artifact_page(page: ArtifactPage) -> str:
     """Format a page of artifact summaries for human-readable CLI output."""
     lines: list[str] = []
     for item in page.items:
-        step = f"node={item.node_path} " if item.node_path else ""
         lines.append(
             f"{instant_wire(item.created_at)} {item.id} {safe_text(item.output_name)} "
             f"{safe_text(item.type_name)} {item.size}B {safe_text(item.payload_state)} "
-            f"{item.digest[:12]} {step}{item.node_instance_id}"
+            f"{item.digest[:12]} {_producer(item)}"
         )
     if page.next_cursor is not None:
         lines.append(f"Next cursor {page.next_cursor}")
@@ -110,7 +115,7 @@ def format_lineage_page(page: LineagePage) -> str:
             f"{page.artifact_id} {arrow} {edge.artifact.id} "
             f"[{safe_text(edge.input_name)}] ({safe_text(edge.relation)}) "
             f"{safe_text(edge.artifact.output_name)} "
-            f"{safe_text(edge.artifact.type_name)}"
+            f"{safe_text(edge.artifact.type_name)} {_producer(edge.artifact)}"
         )
         for edge in page.items
     ]

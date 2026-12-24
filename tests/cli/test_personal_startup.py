@@ -1,0 +1,299 @@
+import asyncio
+import json
+import os
+import shlex
+import stat
+import subprocess
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+
+import pytest
+import typer
+
+from kora.__main__ import main, personal_access
+from kora.cli.personal import ServiceProcess, personal_command, spawn_service
+from kora.cli.wait import state_option
+from kora.client.personal import personal_security
+from kora.db.evaluations_v1 import EVALUATIONS_REVISION
+from kora.db.experiments_v1 import EXPERIMENTS_REVISION
+from kora.observability.catalog import SCHEMA_VERSION
+from kora.observability.settings import MAX_STRING_BYTES
+from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
+from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
+from kora.protocols.time import SystemClock
+from kora.standalone._startup import (
+    DatabaseUpgradeRequired,
+    prepare_database,
+    prepare_directory,
+    require_current_installation,
+)
+from tests.db.test_ordinary_sqlite_upgrade import prepare_revision, sqlite_files
+
+
+@pytest.mark.parametrize("harness", ["PI", "CODEX"])
+def test_up_distinguishes_symlink_from_missing_executable(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], harness: str
+) -> None:
+    directory = tmp_path / "private-state"
+    link = tmp_path / "private-link"
+    link.symlink_to(sys.executable)
+    variable = f"KORA_PERSONAL_{harness}"
+    env = {"KORA_STATE_DIR": str(directory), variable: str(link)}
+    args = ["up", "--port", "0"]
+    if harness == "PI":
+        args.append("--pi")
+
+    linked = main(args, env)
+    symlink = capfd.readouterr()
+    link.unlink()
+    absent = main([*args, "--json"], env)
+    missing = capfd.readouterr()
+
+    assert linked == absent == 78
+    assert symlink.out == missing.out == ""
+    assert "symlink" in symlink.err
+    assert "realpath" in symlink.err
+    assert "missing" in missing.err
+    assert "symlink" not in missing.err
+    for result in (symlink, missing):
+        assert variable in result.err
+        assert str(tmp_path) not in result.err
+        assert "private-" not in result.err
+    assert not (directory / "runtime.json").exists()
+    assert not (directory / "credentials").exists()
+
+
+def refusal(reason: str) -> bytes:
+    common = {
+        "schema_version": SCHEMA_VERSION,
+        "level": "ERROR",
+        "instance_id": "a" * 32,
+        "message": "private-path /private/codex 0.180.0",
+    }
+    record = {
+        **common,
+        "component": "standalone",
+        "event": "standalone.personal_startup_refused",
+        "reason": reason,
+        "hint": "private-hint",
+    }
+    final = {
+        **common,
+        "component": "api",
+        "event": "api.serving_refused",
+        "reason": "worker_configuration",
+    }
+    return (json.dumps(record) + "\n" + json.dumps(final) + "\n").encode()
+
+
+def failed_start(directory: Path, payload: bytes, *, pi: bool, code: int = 78) -> int:
+    def launch(
+        environment: Mapping[str, str], port: int, output: int | None, log: int
+    ) -> ServiceProcess:
+        assert os.fstat(log).st_size == 0
+        source = directory / "fixture"
+        source.write_bytes(payload)
+        return spawn_service(
+            [
+                "-I",
+                "-c",
+                "import pathlib, sys\n"
+                "sys.stderr.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())\n"
+                "sys.exit(int(sys.argv[2]))",
+                str(source),
+                str(code),
+            ],
+            environment,
+            output,
+            log,
+        )
+
+    executable = os.path.realpath(sys.executable)
+    variable = "KORA_PERSONAL_PI" if pi else "KORA_PERSONAL_CODEX"
+    env = {"KORA_STATE_DIR": str(directory), variable: executable}
+
+    with personal_security(personal_access()), pytest.raises(typer.Exit) as error:
+        personal_command(env, True, port=0, launch=launch)
+    return error.value.exit_code
+
+
+@pytest.mark.parametrize("pi", [True, False])
+def test_failed_up_reports_the_selected_pin_and_private_log(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], pi: bool
+) -> None:
+    directory = tmp_path / "private-state"
+    log = directory / "service.log"
+    version = PI_SUITE_VERSION if pi else CODEX_VERSION
+    variable = "KORA_PERSONAL_PI" if pi else "--codex"
+    payload = refusal("binary_mismatch")
+
+    code = failed_start(directory, payload, pi=pi)
+    output = capfd.readouterr()
+
+    assert code == 78
+    assert output.out == ""
+    assert "mismatch" in output.err
+    assert version in output.err
+    assert variable in output.err
+    assert "private service.log" in output.err
+    assert "before retry" in output.err
+    assert "0.180.0" not in output.err
+    assert "private-" not in output.err
+    assert str(tmp_path) not in output.err
+    assert log.read_bytes() == payload
+    assert stat.S_IMODE(log.stat().st_mode) == 0o600
+    assert not (directory / "credentials").exists()
+    assert not (directory / "runtime.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("payload", "code"),
+    [
+        (b"", 78),
+        (b"private-path\n\xff\n", 78),
+        (refusal("private-reason"), 78),
+        (refusal("state_preparation_failed"), 78),
+        (refusal("binary_mismatch"), 1),
+        (refusal("binary_mismatch")[:-1], 78),
+        (refusal("binary_mismatch").replace(b"a" * 32, b"b" * 32, 1), 78),
+        (refusal("binary_mismatch").replace(b"schema_version", b"private-format"), 78),
+        (refusal("binary_mismatch").replace(b'"reason":', b'"reason":1,"reason":'), 78),
+        (refusal("binary_mismatch") + refusal("database_upgrade_required"), 78),
+        (b"x" * 65536 + b"\n" + refusal("binary_mismatch"), 78),
+    ],
+    ids=[
+        "empty",
+        "invalid-utf8",
+        "unknown",
+        "state-failure",
+        "other-exit",
+        "partial",
+        "mixed-instances",
+        "unknown-format",
+        "duplicate-key",
+        "conflicting",
+        "oversized",
+    ],
+)
+def test_failed_up_does_not_use_stale_or_ambiguous_diagnostics(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], payload: bytes, code: int
+) -> None:
+    log = tmp_path / "service.log"
+    log.touch(mode=0o600)
+    log.write_bytes(refusal("binary_mismatch"))
+
+    status = failed_start(tmp_path, payload, pi=False, code=code)
+    output = capfd.readouterr()
+
+    assert status == 78
+    assert output.out == ""
+    assert "private service.log" in output.err
+    assert "before retry" in output.err
+    assert "mismatch" not in output.err
+    assert "upgrade" not in output.err
+    assert "private-" not in output.err
+    assert "0.180.0" not in output.err
+    assert str(tmp_path) not in output.err
+    assert len(output.err) < 512
+    assert log.read_bytes() == payload
+
+
+def test_old_personal_database_needs_an_explicit_upgrade(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    settings, _ = prepare_directory(tmp_path)
+    asyncio.run(prepare_revision(settings, EVALUATIONS_REVISION))
+    before = sqlite_files(settings.sqlite_path)
+
+    with pytest.raises(DatabaseUpgradeRequired):
+        asyncio.run(prepare_database(settings, True, SystemClock()))
+    status = failed_start(tmp_path, refusal("database_upgrade_required"), pi=True)
+    output = capfd.readouterr()
+
+    assert status == 78
+    assert output.out == ""
+    assert "back up" in output.err
+    assert "artifact" in output.err
+    assert "kora db upgrade" in output.err
+    assert "KORA_DATABASE_URL" in output.err
+    assert "private service.log" in output.err
+    assert "private-" not in output.err
+    assert str(tmp_path) not in output.err
+    assert sqlite_files(settings.sqlite_path) == before
+
+
+def test_upgrade_hint_keeps_percent_escapes_in_the_state_directory(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    original = tmp_path / "state%20A"
+    neighbor = tmp_path / "state A"
+    original.mkdir(mode=0o700)
+    neighbor.mkdir(mode=0o700)
+    selected, _ = prepare_directory(original)
+    other, _ = prepare_directory(neighbor)
+    asyncio.run(prepare_revision(selected, EVALUATIONS_REVISION))
+    asyncio.run(prepare_revision(other, EVALUATIONS_REVISION))
+    before = sqlite_files(other.sqlite_path)
+    shell = "/bin/zsh" if sys.platform == "darwin" else "/bin/sh"
+
+    status = failed_start(original, refusal("database_upgrade_required"), pi=True)
+    output = capfd.readouterr()
+    (command,) = [
+        line
+        for line in output.err.splitlines()
+        if line.startswith("test -f .kora-data/kora.db && ")
+    ]
+    result = subprocess.run(
+        [shell, "-f", "-c", command],
+        cwd=original,
+        env={"PATH": str(Path(sys.executable).parent)},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=30,
+    )
+
+    assert status == 78
+    assert output.out == ""
+    assert result.returncode == 0
+    assert result.stdout == f"{EXPERIMENTS_REVISION}\n".encode()
+    assert sqlite_files(other.sqlite_path) == before
+    asyncio.run(require_current_installation(selected.sqlite_path))
+
+
+def test_state_option_quotes_the_complete_path_at_the_display_limit() -> None:
+    prefix = "/private state/"
+    directory = Path(prefix + "x" * (MAX_STRING_BYTES - len(prefix)))
+
+    option = state_option(directory)
+
+    assert shlex.split(option) == ["--state-dir", str(directory)]
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    ["\nother", "\u202eother", "é" * (MAX_STRING_BYTES // 2)],
+    ids=["newline", "bidi", "byte-limit"],
+)
+def test_changed_state_path_requires_the_original_directory(suffix: str) -> None:
+    directory = Path("/private-state/" + suffix)
+    option = state_option(directory)
+    shell = "/bin/zsh" if sys.platform == "darwin" else "/bin/sh"
+    command = [shell, "-f", "-c", r"printf '%s\0'" + option]
+    env = {"KORA_STATE_DIR": "/wrong-profile"}
+
+    unset = subprocess.run(command, env=env, capture_output=True, timeout=10)
+    supplied = subprocess.run(
+        command,
+        env={**env, "ORIGINAL_STATE_DIR": str(directory)},
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
+
+    assert "private-state" not in option
+    assert unset.returncode != 0
+    assert unset.stdout == b""
+    assert b"original state directory" in unset.stderr
+    assert supplied.stderr == b""
+    assert supplied.stdout == b"--state-dir\0" + str(directory).encode() + b"\0"
