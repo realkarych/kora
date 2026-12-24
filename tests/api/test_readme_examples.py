@@ -335,6 +335,7 @@ async def test_feedback_retries_after_losing_the_answer(
 @pytest.mark.asyncio
 async def test_feedback_retry_counts_both_attempts_in_cost(
     tmp_path: Path,
+    storage_dir: Path,
     api_capture: Capture,
     preparer: DeploymentPreparer,
     caplog: pytest.LogCaptureFixture,
@@ -354,7 +355,9 @@ async def test_feedback_retry_counts_both_attempts_in_cost(
     answers = [json.dumps({**LABELS, "M1": "invalid-topic"}), json.dumps(LABELS)]
 
     async with (
-        personal(tmp_path, api_capture, preparer, answers, clock=SystemClock()) as app,
+        personal(
+            storage_dir, api_capture, preparer, answers, clock=SystemClock()
+        ) as app,
         running_worker(app.service),
     ):
         answer = await app.cli(*args)
