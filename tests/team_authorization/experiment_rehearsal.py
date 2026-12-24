@@ -51,7 +51,7 @@ async def full_recorded_rehearsal(
         runner = case.service.evaluations
         assert runner
         proposal = await pilot.propose(FIXED)
-        await turns.idle.wait()
+        await turns.wait_until_idle()
         await pilot.start(proposal)
         for _ in range(2 * len(SUITE.cases)):
             async with asyncio.timeout(15):

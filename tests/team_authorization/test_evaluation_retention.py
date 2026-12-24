@@ -55,9 +55,7 @@ async def test_output_expires_from_run_finish_independently_of_plan(
         assert runner is not None
         async with pilot.scheduler_turns(run_triggers=True) as turns:
             proposal = await pilot.propose(FIXED)
-            async with asyncio.timeout(15):
-                progress.mark("await-progress")
-                await turns.idle.wait()
+            await turns.wait_until_idle()
             clock.moment += timedelta(minutes=2)
             await pilot.start(proposal)
             for _ in range(2 * pilot.rules.repeats):

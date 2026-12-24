@@ -194,6 +194,11 @@ class SchedulerTurns:
     idle: asyncio.Event
     resume: asyncio.Event
 
+    async def wait_until_idle(self) -> None:
+        async with asyncio.timeout(15):
+            progress.mark("await-progress")
+            await self.idle.wait()
+
     async def advance(self) -> None:
         assert self.idle.is_set()
         progress.mark("evaluation-step")
