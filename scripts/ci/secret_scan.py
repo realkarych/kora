@@ -15,9 +15,19 @@ from typing import cast
 
 MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
 MAX_BINARY_BYTES = 64 * 1024 * 1024
+MAX_REVIEW_BYTES = 128 * 1024
 FINDINGS = 41
 REVISION = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
+REVIEW_PATH = "knowledge/reviews/architecture-critique-2026-10-16.md"
+REVIEWED_BLOBS = {
+    f"b07400b47a5f5213269ba9115554160c559d1034:{REVIEW_PATH}": (
+        "bb078dbec5388ce1f6957afd6bfd3f2cbe8ae7d081c69639e3d15ac30d7f16c6"
+    ),
+    f"6e772e3cc04c8aa5c8fdcaa95657ad051ec2f4a6:{REVIEW_PATH}": (
+        "759274e20dd203a977129be09501c75f6283c6efe3cf57239d3accce955b41cf"
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -49,14 +59,17 @@ def command(name: str) -> str:
     return found
 
 
-def git(repository: Path, *arguments: str) -> str:
+def git_bytes(repository: Path, *arguments: str) -> bytes:
     return subprocess.run(
         [command("git"), "-C", str(repository), *arguments],
         check=True,
         capture_output=True,
-        text=True,
         timeout=30,
-    ).stdout.strip()
+    ).stdout
+
+
+def git(repository: Path, *arguments: str) -> str:
+    return git_bytes(repository, *arguments).decode().strip()
 
 
 def revision(repository: Path, value: object) -> str:
@@ -200,10 +213,48 @@ def scan_command(scanner: Path, repository: Path, scope: str) -> list[str]:
     ]
 
 
+def history_fingerprints(
+    repository: Path, document: str, digest: str
+) -> tuple[str, ...]:
+    read = ("--no-replace-objects", "cat-file")
+    if int(git(repository, *read, "-s", document)) > MAX_REVIEW_BYTES:
+        raise ValueError("historical review exceeds its bound")
+    content = git_bytes(repository, *read, "blob", document)
+    if hashlib.sha256(content).hexdigest() != digest:
+        raise ValueError("historical review digest mismatch")
+    return tuple(
+        f"{document}:sourcegraph-access-token:{line}"
+        for line in (3, 319, 327, 337, 501)
+    )
+
+
+def write_history_ignore(repository: Path, target: Path) -> None:
+    fingerprints = [
+        fingerprint
+        for document, digest in REVIEWED_BLOBS.items()
+        for fingerprint in history_fingerprints(repository, document, digest)
+    ]
+    target.write_text("\n".join(fingerprints) + "\n")
+
+
 def scan(scanner: Path, repository: Path, scope: str) -> int:
-    with TemporaryFile() as errors:
+    if os.path.lexists(repository / ".gitleaksignore"):
+        return 1
+    arguments = scan_command(scanner, repository, scope)
+    with (
+        TemporaryDirectory(prefix="kora-secret-scan-") as directory,
+        TemporaryFile() as errors,
+    ):
+        if scope == "--all":
+            ignore = Path(directory) / ".gitleaksignore"
+            try:
+                write_history_ignore(repository, ignore)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return 1
+            arguments.append(f"--gitleaks-ignore-path={ignore}")
         result = subprocess.run(
-            scan_command(scanner, repository, scope),
+            arguments,
+            env={**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"},
             check=False,
             stdout=subprocess.DEVNULL,
             stderr=errors,

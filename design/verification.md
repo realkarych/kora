@@ -383,6 +383,8 @@ Use real components and conformance-tested fakes for internal behavior. At an ex
 
 The [scanner wrapper](../scripts/ci/secret_scan.py) reserves exit code 41 for a rule match. Inspect matches privately. Other nonzero codes indicate an incomplete scan. Both outcomes fail the check. The wrapper also rejects error output even when the scanner returns zero. Keep finding contents out of logs and reports.
 
+Only weekly and manual full scans exempt ten reviewed Git citations. The `sourcegraph-access-token` rule matched five commit IDs on lines 3, 319, 327, 337 and 501 of `knowledge/reviews/architecture-critique-2026-10-16.md` in the original revision `b07400b4` and merge `6e772e3c`. The wrapper verifies both historical files by SHA-256 before writing temporary fingerprints scoped to the full revision, path, rule and line. Missing or changed content and a repository `.gitleaksignore` fail the scan. Incoming ranges use no exceptions. A new revision containing the same match still fails.
+
 The three `serde_json` exceptions tracked in [#2238](https://github.com/realkarych/kora/issues/2238) expire on 2027-01-19. Recheck them when a new CEL binding ships and remove them once the verified binding and its matching Rust lock resolve the findings.
 
 To run the full dependency and history checks locally with the scanners installed, use these commands.
@@ -392,7 +394,14 @@ osv-scanner --lockfile=uv.lock --lockfile=web/pnpm-lock.yaml \
   --lockfile=.github/osv/common-expression-language/Cargo.lock \
   --lockfile=src/kora/plugins/harness/pi/bridge/pnpm-lock.yaml \
   --lockfile=.github/mermaid/package-lock.json
-gitleaks git --redact
+uv run --no-sync python - <<'PY'
+from pathlib import Path
+from scripts.ci.secret_scan import command, scan, scan_range
+
+root = Path.cwd()
+scope = scan_range(root, "workflow_dispatch", {})
+raise SystemExit(scan(Path(command("gitleaks")), root, scope))
+PY
 ```
 
 ### Documentation inputs
