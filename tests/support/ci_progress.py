@@ -38,6 +38,7 @@ class Progress:
         self.stream: TextIO | None = None
         self.started = 0
         self.test = "0" * 16
+        self.test_start = ""
         self.recent: deque[str] = deque(maxlen=6)
 
     @contextmanager
@@ -46,6 +47,7 @@ class Progress:
             self.stream = stream
             self.started = time.monotonic_ns()
             self.test = "0" * 16
+            self.test_start = ""
             self.recent.clear()
             try:
                 self.mark("startup")
@@ -60,7 +62,12 @@ class Progress:
         if node is not None:
             self.test = hashlib.sha256(node.encode()).hexdigest()[:16]
         elapsed = (time.monotonic_ns() - self.started) // 1_000_000
-        self.recent.append(f"{elapsed}ms {self.test} {phase}\n")
+        entry = f"{elapsed}ms {self.test} {phase}\n"
+        if phase == "test":
+            self.test_start = entry
+        self.recent.append(entry)
+        if self.test_start and self.test_start not in self.recent:
+            self.recent[0] = self.test_start
         self.stream.seek(0)
         self.stream.write("".join(self.recent))
         self.stream.truncate()

@@ -691,10 +691,46 @@ def test_progress_retains_only_recent_bounded_phases_on_interrupt(
 
     lines = last_phases(output)
     assert len(lines) == 6
+    assert lines[0].endswith(" test")
+    assert all(line.endswith(" evaluation-step") for line in lines[1:-1])
     assert lines[-1].endswith(" postgres-drop")
     assert len({line.split()[1] for line in lines}) == 1
     assert "sensitive" not in output.read_text()
     assert output.stat().st_size <= 512
+
+
+def test_progress_replaces_test_start_and_resets_between_processes(
+    tmp_path: Path,
+) -> None:
+    first = tmp_path / "child-1.progress"
+    second = tmp_path / "child-2.progress"
+    tracker = Progress()
+
+    with tracker.track(first):
+        tracker.mark("test", "previous")
+        tracker.mark("cleanup")
+        tracker.mark("test", "current")
+        start = last_phases(first)[-1]
+        tracker.mark("postgres-create")
+        tracker.mark("database-ready")
+        tracker.mark("claim")
+        tracker.mark("execute")
+        tracker.mark("report")
+        tracker.mark("database-close")
+        observed = last_phases(first)
+    with tracker.track(second):
+        pass
+
+    assert observed[0] == start
+    assert start.endswith(" test")
+    assert [line.split()[-1] for line in observed[1:]] == [
+        "database-ready",
+        "claim",
+        "execute",
+        "report",
+        "database-close",
+    ]
+    assert [line.split()[-1] for line in last_phases(second)] == ["startup", "finished"]
 
 
 def test_progress_is_diagnostic_only_and_reports_missing_xml(tmp_path: Path) -> None:
