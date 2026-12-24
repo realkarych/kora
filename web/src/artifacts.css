@@ -41,7 +41,11 @@ body:has(.inspection[open]) { overflow: hidden; }
   .input-comparison section > pre, .input-comparison .json-evidence { grid-row: 3; }
   .input-comparison section > pre { align-self: start; }
   .inspection-body .input-comparison pre { max-height: 54dvh; }
+  .input-comparison:has(.quote-comparison) section { display: block; grid-row: auto; }
 }
+.quote-comparison { min-width: 0; overflow-wrap: anywhere; }
+.quote-comparison code { display: inline; }
+.quote-comparison .quote-source { white-space: break-spaces; font: 13px/20px var(--font-mono); }
 .inspection::backdrop { background: rgb(8 13 20 / 48%); }
 .inspection-body .inspection-switch { gap: 4px; margin-bottom: 12px; }
 .inspection-body .inspection-switch > button { border-color: transparent; padding-inline: 5px; color: var(--accent); font-weight: 600; }

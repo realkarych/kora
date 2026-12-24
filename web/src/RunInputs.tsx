@@ -3,6 +3,7 @@ import type { Detail, RunScope } from './api/artifacts'
 import { readInputs, readPinnedSchema, type PinnedGraph } from './api/runInputs'
 import { exactMatch, isRecord } from './api/runEvents'
 import { JsonEvidence } from './Inbox'
+import { QuoteComparison } from './QuoteComparison'
 import { RunPanel } from './RunArtifacts'
 
 type Props = { scope: RunScope; page: PinnedGraph }
@@ -48,6 +49,7 @@ function UniqueIds({ label, ids }: { label: string; ids: string[] }) {
 export function RunInputs({ scope, page, compare, deny }: Props & { compare?: Detail; deny: () => void }) {
   return <RunPanel scope={scope} shortcut={compare ? undefined : 'Inputs'} title="Run inputs" identity={scope.run}
     label={compare ? 'Compare with run inputs' : 'Show run inputs'} returnLabel={compare ? 'Back to artifact' : undefined}
+    key={compare && JSON.stringify([scope.namespace, scope.run, page.graph, page.graph_version_id, page.graph_version_number, compare.id])}
     initial={readInputs(scope, page)} deniedOnClose={deny}
     retryLabel="Retry inputs" explain={failure => failure.status === 403
       ? 'You need transcript access in this namespace to read run inputs.' : undefined}>
@@ -71,7 +73,11 @@ export function RunInputs({ scope, page, compare, deny }: Props & { compare?: De
           <h3><ArtifactName value={compare.output_name} /> · <ArtifactName value={compare.type_name} /></h3>
           <ArtifactPreview item={compare} />
         </section>
-        <section><h3>Input parameters</h3>{inputs}</section>
+        <section>
+          <h3>Input parameters</h3>
+          {compare.run_id === scope.run && <QuoteComparison item={compare} json={json} />}
+          {inputs}
+        </section>
       </div>
     }}
   </RunPanel>

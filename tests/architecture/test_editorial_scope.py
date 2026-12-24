@@ -36,6 +36,16 @@ def document(root: Path, text: str) -> tuple[Path, str]:
         ),
         ("Plain prose.\n", "Plain prose.\n\n", True),
         ("The operation must stop.\n", "The operation may stop.\n", False),
+        (
+            "```sh\nkora compile graph.py --format json >graph.json\n```\n",
+            "```sh\nkora compile graph.py --format json '>' graph.json\n```\n",
+            False,
+        ),
+        (
+            "Inspect a\nrun.\n\n```sh\nkora runs --graph feedback\n```\n",
+            "Inspect a run.\n\n```sh\nkora runs --graph feedback\n```\n",
+            False,
+        ),
         ("```python\nvalue = 1\n```\n", "```python\nvalue = 2\n```\n", False),
         ("[guide](one.md)\n", "[guide](two.md)\n", False),
         ("A paragraph.\n", "A paragraph.  \n", False),

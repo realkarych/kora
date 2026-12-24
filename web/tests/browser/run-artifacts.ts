@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { Browser, Page, Route } from 'playwright'
 import { webRoot } from './build.ts'
 import { checkKeyboardFocus, checkNativeSelect, contextFor, Diagnostics } from './page.ts'
+import { checkQuoteComparison } from './quote-comparison.ts'
 
 const origin = 'https://127.0.0.1:44443'
 const assets = join(webRoot, '../src/kora/api/static')
@@ -936,6 +937,19 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await page.locator('.history-list, dialog').count(), 0)
   assert.deepEqual(diagnostics.events.slice(1 + statuses.length * 2).map(event => event.kind),
     ['requestfailed', 'requestfailed', 'http', 'console'])
+  const beforeQuotes = diagnostics.events.length
+  const second = { ...source, id: 'art_' + key(5), output_name: 'decision' }
+  list = [source, second]
+  event.kind = 'node.failed'
+  tooLarge = false
+  const failed = { ...event, id: 'event_' + key(2), kind: 'run.failed', node_path: null, node_instance_id: null, attempt_id: null }
+  await page.route(origin + path + 'events?**', route => route.fulfill({ json: { ...pin, ...envelope, items: [failed, event] } }))
+
+  await page.reload()
+  await checkQuoteComparison(page, directory, origin + base, pin, detail, second)
+
+  assert.deepEqual(diagnostics.events.slice(beforeQuotes).map(event => event.kind), ['http', 'console'])
+  assert.equal(diagnostics.events[beforeQuotes]?.detail, '403')
   const priorEvents = diagnostics.events.length
 
   await checkActiveArtifacts(page)

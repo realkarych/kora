@@ -151,6 +151,41 @@ function Steps({ mapped, events, result, inspectStep, inspecting }: StepProps & 
   </div>
 }
 
+function ReviewResponse({ events }: Pick<Props, 'events'>) {
+  const response = events.find(event => event.kind === 'approval.responded')
+  if (!response) return null
+  const rejected = response.node_instance_id !== null && response.attempt_id === null && events.some(event =>
+    event.id > response.id && event.node_instance_id === response.node_instance_id && event.attempt_id === null
+    && event.kind === 'node.failed' && event.reason === 'approval_rejected')
+  return <p className="review-response">
+    Review response recorded (<code>approval.responded</code>).{' '}
+    {rejected ? 'The review step reports rejection.' : 'This event omits the decision.'}
+  </p>
+}
+
+function GraphOutput({ output }: Pick<RunResult, 'output'>) {
+  const fields = ['approved', 'supported'].filter(key => Object.hasOwn(output, key) && typeof output[key] === 'boolean')
+  if (!fields.length) return null
+  const negative = fields.some(key => output[key] === false)
+  const detail = ['reason', 'next_step'].find(key => {
+    const value = output[key]
+    return Object.hasOwn(output, key) && typeof value === 'string' && value.trim() !== ''
+  })
+  return <div className="graph-output">
+    <p className="graph-fields">
+      <strong>Graph output</strong>
+      {fields.map(key => <code key={key}>{key} = {String(output[key])}</code>)}
+    </p>
+    {(negative || detail) && <p>
+      {negative && 'Execution can succeed when the graph returns false. '}
+      {detail && <>See <code>{detail}</code> in the JSON below.</>}
+    </p>}
+    <p className="output-limits">
+      These values alone do not establish independent verification, human approval or permission to publish.
+    </p>
+  </div>
+}
+
 function Output({ saved, usage }: { saved: Saved } & Pick<Props, 'usage'>) {
   const topics = report(saved.result.output)
   const title = saved.full ? 'Result JSON' : 'Output JSON'
@@ -160,6 +195,7 @@ function Output({ saved, usage }: { saved: Saved } & Pick<Props, 'usage'>) {
       <h2 id="run-result" tabIndex={-1}>{topics ? 'Feedback report' : title}</h2>
       <span>Final step <code>{saved.result.node_path}</code></span>
     </div>
+    <GraphOutput output={saved.result.output} />
     {topics ? <>
       <Report topics={topics} />
       <details><summary>{title}</summary>{json}</details>
@@ -212,6 +248,7 @@ function Summary({ mapped, events, inspectStep, inspecting, saved, usage, childr
         {state === 'cancelled' && outstanding(events) && <span>Cleanup may still be pending. Check attempts in Run cost.</span>}
         {children}
       </div>
+      <ReviewResponse events={events} />
       {saved && <Output saved={saved} usage={usage} />}
     </div>
     <Steps mapped={mapped} events={events} result={saved?.result} inspectStep={inspectStep} inspecting={inspecting} />

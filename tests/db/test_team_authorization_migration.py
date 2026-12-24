@@ -42,6 +42,7 @@ from tests.db.test_ordinary_sqlite_upgrade import (
     retain_upgrade_wal,
     sqlite_files,
 )
+from tests.support.database_cases import database_cases
 from tests.support.databases import encoded_sqlite_settings, sqlite_settings
 
 PERMISSIONS: JsonObject = {"version": 1, "tools": [], "secrets": []}
@@ -410,6 +411,74 @@ async def test_team_grants_tokens_and_revision_bindings_survive_refused_downgrad
                 ).order_by(graph_account_revision.c.revision)
             )
         ).all() == [(True, PERMISSIONS), (False, PERMISSIONS)]
+
+
+async def reparse_token_purpose(database: Database, change: str) -> None:
+    definition = text(
+        "SELECT pg_catalog.pg_get_constraintdef(oid, true) "
+        "FROM pg_catalog.pg_constraint WHERE conrelid = 'team_token'::regclass "
+        "AND conname = 'ck_team_token_purpose'"
+    )
+    async with database.migration_connection() as writer:
+        original: object = (await writer.execute(definition)).scalar_one()
+        assert isinstance(original, str)
+        assert original == (
+            "CHECK (purpose::text = ANY (ARRAY['cli'::character varying, "
+            "'mcp'::character varying]::text[]))"
+        )
+        replacement = {
+            "reparsed": original,
+            "wrong-purpose": original.replace("'mcp'", "'mcq'"),
+            "weakened": "CHECK (purpose IN ('cli', 'mcp', 'web'))",
+            "text-only": "CHECK (purpose::text = ANY (ARRAY['cli', 'mcp']::text[]))",
+            "unvalidated": original + " NOT VALID",
+        }[change]
+
+        await writer.exec_driver_sql(
+            "ALTER TABLE team_token DROP CONSTRAINT ck_team_token_purpose, "
+            f"ADD CONSTRAINT ck_team_token_purpose {replacement}"
+        )
+        current: object = (await writer.execute(definition)).scalar_one()
+        await writer.commit()
+
+        if change == "reparsed":
+            assert current == (
+                "CHECK (purpose::text = ANY (ARRAY['cli'::character varying::text, "
+                "'mcp'::character varying::text]))"
+            )
+        else:
+            assert current != original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("database_kind", "change"),
+    database_cases(
+        sqlite=("installed",),
+        postgresql=(
+            "installed",
+            "reparsed",
+            "wrong-purpose",
+            "weakened",
+            "text-only",
+            "unvalidated",
+        ),
+    ),
+)
+async def test_team_token_purpose_catalog(database: Database, change: str) -> None:
+    expected = change in ("installed", "reparsed")
+    if change != "installed":
+        await reparse_token_purpose(database, change)
+
+    ready = await database_is_at_head(database)
+
+    assert ready is expected
+    async with database.read_snapshot() as reader:
+        if expected:
+            assert await team_authorization_available(reader)
+        else:
+            with pytest.raises(ClaimSourcesRejected):
+                await team_authorization_available(reader)
 
 
 @pytest.mark.asyncio
