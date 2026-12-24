@@ -8,7 +8,7 @@ from sqlalchemy import select
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.conformance.capture import Capture
 from kora.db.connection import Database, Lifecycle
-from kora.db.tables import attempt, attempt_dispatcher, node_instance
+from kora.db.tables import attempt, attempt_dispatcher, event, node_instance
 from kora.ir.json import JsonObject
 from tests.api.personal_dag_support import api_capture, preparer, storage_dir
 from tests.api.personal_wave2_support import LOOP, SINGLE_RETRY, Workflow
@@ -110,6 +110,28 @@ async def test_dispatched_sibling_releases_capacity_before_next_iteration(
         progress.mark("await-progress")
         states = await flow.finished(database)
         progress.mark("read-snapshot")
+        if states.get("refine") != ("succeeded", 0):
+            async with database.read_transaction() as reader:
+                failures = await reader.execute(
+                    select(
+                        node_instance.c.node_path,
+                        attempt.c.error_class,
+                        event.c.payload["reason"].as_string(),
+                    )
+                    .select_from(event)
+                    .join(node_instance)
+                    .outerjoin(attempt, attempt.c.id == event.c.attempt_id)
+                    .where(
+                        event.c.run_id == flow.run_id[4:],
+                        event.c.kind == "node.failed",
+                    )
+                    .order_by(node_instance.c.node_path)
+                )
+            statuses = {path: state for path, (state, _) in states.items()}
+            raise AssertionError(
+                f"{statuses=}, failed nodes (path, error class, reason) "
+                f"{failures.all()}"
+            )
         result = (await client.get_run_result("default", flow.run_id)).response
         async with database.read_transaction() as reader:
             closed = (
