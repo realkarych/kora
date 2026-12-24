@@ -72,7 +72,13 @@
   text-overflow: ellipsis;
 }
 .run-brand .theme-toggle { margin-left: auto; padding: 7px; }
-.account bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account bdi {
+  min-height: 31px;
+  align-content: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .account .avatar {
   display: grid;
   place-items: center;
