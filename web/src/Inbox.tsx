@@ -105,7 +105,11 @@ function Evidence({ namespace, review, now, send, comments, write }: {
       <div className="review-decision">
         <h3>Evidence</h3>
         {review.checked ? <p>Kora found the exact quote in the saved input. Check whether the full message supports the topic.</p>
-          : <p>Kora verified the output schema and saved result and session digests. No independent quality check was supplied.</p>}
+          : <>
+            <p>Kora verified the output schema and saved result and session digests. No independent quality check was supplied.</p>
+            <a className="inbox-run" target="_blank" rel="noreferrer" href={`/console/runs/${namespace}/${item.run_id}`}>Open run (new tab)</a>
+            <p>Choose <strong>Show run inputs</strong> to check the original messages when available.</p>
+          </>}
         <p>Estimated cost <strong>{cost.usd_estimate === null ? cost.pricing_status.replaceAll('_', ' ')
           : '$' + cost.usd_estimate}</strong> · {cost.completeness} coverage</p>
         <Usage result={result} />

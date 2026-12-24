@@ -549,6 +549,76 @@ async function inspectCost(page: Page, directory: string, account: Locator) {
   assert(await page.getByRole('heading', { name: 'Events', exact: true }).evaluate(element => element === document.activeElement))
 }
 
+async function checkReturnDenial(page: Page, opener: Locator, dialog: Locator) {
+  const notice = page.locator('.history-notice')
+  await opener.press('Enter')
+  await dialog.getByRole('button', { name: /Inspect attempt/u }).filter({ hasText: retry }).press('Enter')
+  await dialog.getByRole('button', { name: 'Follow this attempt' }).press('Enter')
+  await dialog.getByRole('button', { name: 'Earlier events' }).press('Enter')
+  await dialog.getByText('Earlier page').waitFor()
+  await page.evaluate(() => {
+    const fetch = window.fetch.bind(window)
+    window.fetch = async (input, init) => {
+      const request = new Request(input, init)
+      if (!request.url.includes('/events?')) return fetch(input, init)
+      window.fetch = fetch
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          window.addEventListener('finish-denial', () => {
+            controller.enqueue(new TextEncoder().encode(JSON.stringify({ error: {
+              code: 'API005', message: 'private', location: null, details: {}, request_id: 'req_body', retryable: false,
+            } })))
+            controller.close()
+          }, { once: true })
+          request.signal.addEventListener('abort', () => { controller.error(new TypeError('Aborted')) }, { once: true })
+        },
+      })
+      return new Response(body, { status: 403, headers: { 'Content-Type': 'application/json', 'X-Request-ID': 'req_held' } })
+    }
+  })
+
+  await dialog.getByRole('button', { name: /Return to inspected event/u }).press('Enter')
+  await notice.getByText('req_held').waitFor()
+  await page.keyboard.press('Escape')
+
+  assert.match(await notice.innerText(), /HTTP 403/u)
+  assert.equal(await page.locator('dialog, .run-steps, .history-list, .run-summary, .run-destination').count(), 0)
+  assert.equal(await page.getByRole('button', { name: 'Reload latest' }).count(), 0)
+
+  await page.evaluate(() => { window.dispatchEvent(new Event('finish-denial')) })
+  await notice.getByText('API005').waitFor()
+  await page.getByRole('button', { name: 'Account and access, operator' }).waitFor()
+
+  assert.match(await notice.innerText(), /req_body/u)
+  assert.doesNotMatch(await notice.innerText(), /private/u)
+
+  await page.evaluate(() => {
+    const fetch = window.fetch.bind(window)
+    window.fetch = async (input, init) => {
+      if (!new Request(input, init).url.includes('/events?')) return fetch(input, init)
+      window.fetch = fetch
+      await new Promise<void>(resolve => {
+        window.addEventListener('late-denial', () => { resolve() }, { once: true })
+        document.body.dataset.read = 'held'
+      })
+      const body = new ReadableStream<Uint8Array>({
+        cancel() { document.body.dataset.read = 'cancelled' },
+      })
+      return new Response(body, { status: 403, headers: { 'Content-Type': 'application/json' } })
+    }
+    window.dispatchEvent(new Event('focus'))
+  })
+  await page.locator('body[data-read="held"]').waitFor()
+
+  await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+  await opener.waitFor()
+  await page.evaluate(() => { window.dispatchEvent(new Event('late-denial')) })
+  await page.locator('body[data-read="cancelled"]').waitFor()
+
+  assert.equal(await notice.textContent(), '')
+  assert(await page.locator('.history-list').getByText(queued.id).isVisible())
+}
+
 export async function runStepChecks(directory: string) {
   const owner = new Ownership()
   owner.origin = origin
@@ -724,6 +794,7 @@ export async function runStepChecks(directory: string) {
 
     assert(await opener.evaluate(button => button === document.activeElement))
 
+    await checkReturnDenial(page, opener, dialog)
     await page.getByRole('button', { name: 'Earlier events' }).press('Enter')
     await page.locator('.history-list').getByText(earlier.id).waitFor()
     await opener.press('Enter')

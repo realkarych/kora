@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { checkedInbox, quoteFacts } from './checked-review.ts'
 import { appearance, csrf, journey, origin, root, session } from './run-list.ts'
+import { checkKeyboardFocus } from './page.ts'
 
 const graph = 'support_topic'
 const version = { graph, number: 1, graph_version_id: 'gv_' + '0'.repeat(26) }
@@ -120,6 +121,23 @@ export async function evaluationChecks(output: string) {
     const reject = page.getByRole('button', { name: 'Reject candidate', exact: true })
     const field = page.getByLabel('Decision reason')
     const submit = page.getByRole('button', { name: 'Confirm · Reject candidate' })
+    async function cancelDraft(action: string) {
+      const opener = page.getByRole('button', { name: action, exact: true })
+      const sent = posts.length
+      await opener.press('Enter')
+      await field.fill('Unsent decision')
+
+      await field.press('Escape')
+
+      await checkKeyboardFocus(opener)
+      assert.equal(await field.count(), 0)
+      await opener.press('Enter')
+      assert.equal(await field.inputValue(), '')
+      await page.getByRole('button', { name: 'Cancel', exact: true }).press('Enter')
+      await checkKeyboardFocus(opener)
+      assert.equal(posts.length, sent)
+    }
+    await cancelDraft('Reject candidate')
     await reject.press('Enter')
     assert(await field.evaluate(input => document.activeElement === input))
     await field.fill('Checked the courier case')
@@ -195,6 +213,7 @@ export async function evaluationChecks(output: string) {
     passing = true
     await page.getByRole('button', { name: 'Refresh evaluations' }).press('Enter')
     await page.getByRole('button', { name: 'Release candidate', exact: true }).waitFor()
+    await cancelDraft('Release candidate')
     if (!await page.locator('.quote-source').first().isVisible()) await selection.press('Enter')
 
     assert.deepEqual(await page.locator('.quote-source mark').allTextContents(), ['courier', 'three days late'])

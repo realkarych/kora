@@ -148,7 +148,7 @@
   text-align: left;
 }
 .map-node[data-status="skipped"] { border-style: dashed; background: var(--surface); color: var(--muted); box-shadow: none; }
-.map-node[data-status="failed"] { border-color: color-mix(in srgb, var(--danger) 55%, var(--canvas)); }
+.map-node:is([data-status="failed"], [data-status="upstream_failed"]) { border-color: color-mix(in srgb, var(--danger) 55%, var(--canvas)); }
 .map-canvas .map-node:hover { border-color: var(--accent); background: var(--canvas); box-shadow: 0 0 0 2px var(--selected); }
 .map-canvas .map-node[aria-pressed="true"] {
   border-color: var(--focus);

@@ -5,6 +5,7 @@ import { checked, receipt, type Action, type Evaluations, type Observation, type
 import { valid, type Status } from './api/candidates'
 import { allowedBrowserOrigin, exactMatch, isRecord, namespacePattern, readResponse, runBudget } from './api/runEvents'
 import { boundedJsonStructure } from './api/runEventsBody'
+import { restoreFocus } from './runNavigation'
 import Experiments from './Experiments'
 import './evaluations.css'
 
@@ -99,7 +100,7 @@ function Evidence({ report }: { report: Report }) {
             <span className="eval-badge" data-result={pair.change}>{title(pair.change)}</span>
           </summary>
           <div className="eval-example">
-            <p><bdi>{example.params.message}</bdi></p>
+            <p className="eval-message"><bdi>{example.params.message}</bdi></p>
             <p><strong>Expected · {example.expected.topic}</strong> · <bdi>{example.rule}</bdi></p>
             <div className="eval-columns">
               <Answer side="A" namespace={plan.namespace} expected={example.expected.topic} result={pair.baseline} />
@@ -161,6 +162,7 @@ export default function EvaluationPanel({ experiments, namespace, version, marke
   const submitting = useRef(false)
   const focus = useRef<HTMLDivElement>(null)
   const reason = useRef<HTMLTextAreaElement>(null)
+  const opener = useRef<HTMLButtonElement>(null)
   const suite = useRef<HTMLTextAreaElement>(null)
   const rules = useRef<HTMLTextAreaElement>(null)
   const trial = useRef<HTMLSelectElement>(null)
@@ -169,9 +171,15 @@ export default function EvaluationPanel({ experiments, namespace, version, marke
   const rollback = data?.rollback
   const digest = data?.items.find(item => item.plan_id === plan)?.plan_digest
 
-  function choose(action: Action) {
+  function choose(action: Action, button: HTMLButtonElement) {
+    opener.current = button
     setInvalidReason(false)
     setChoice(action)
+  }
+
+  function cancelDecision() {
+    setChoice(undefined)
+    restoreFocus(opener.current)
   }
 
   useLayoutEffect(() => () => {
@@ -335,14 +343,14 @@ export default function EvaluationPanel({ experiments, namespace, version, marke
       <div className="eval-buttons">
         {actions(data, plan).map(action => <button key={action} type="button" disabled={busy}
           className={action === 'reject' || action === 'stop' ? '' : 'primary'}
-          onClick={() => { if (action === 'start') void load(plan, action); else choose(action) }}>{labels[action]}</button>)}
+          onClick={event => { if (action === 'start') void load(plan, action); else choose(action, event.currentTarget) }}>{labels[action]}</button>)}
         {experiments && digest && data.report?.plan.rules.check === 'support_topic.exact.v1'
           && data.report.eligible && data.report.actions.includes('release') && !data.report.experiment_decision &&
           <Experiments namespace={namespace} marker={marker} expire={expire} unconfirmed={unconfirmed} proposal={{
             plan_id: data.report.plan.id, digest, report_digest: data.report.report_digest,
             baseline: data.report.plan.baseline.number, trial: data.report.plan.trial.number, reload: () => { void load(plan) },
           }} />}
-        {rollback?.can_rollback && <button type="button" disabled={busy} onClick={() => { choose('rollback') }}>Roll back to v{rollback.previous_number}</button>}
+        {rollback?.can_rollback && <button type="button" disabled={busy} onClick={event => { choose('rollback', event.currentTarget) }}>Roll back to v{rollback.previous_number}</button>}
       </div>
       {choice && <form key={choice} className="eval-decision" onSubmit={event => {
         event.preventDefault()
@@ -353,7 +361,12 @@ export default function EvaluationPanel({ experiments, namespace, version, marke
           return
         }
         void load(plan, choice)
-      }} onKeyDown={event => { if (event.key === 'Escape') setChoice(undefined) }}>
+      }} onKeyDown={event => {
+        if (event.key === 'Escape' && !busy && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+          event.preventDefault()
+          cancelDecision()
+        }
+      }}>
         <strong>{labels[choice]}</strong>
         {(choice === 'release' || choice === 'rollback') && <p>Change the default for future unpinned starts only. Accepted runs, pinned forms and schedules keep their versions.</p>}
         {choice === 'release' && data.report?.experiment_decision === 'descriptive_uncertainty' &&
@@ -370,7 +383,7 @@ export default function EvaluationPanel({ experiments, namespace, version, marke
           }} /></label>
         {invalidReason && <p role="alert" id={reasonError} className="eval-reasons">Use a single line of text without tabs or control characters.</p>}
         <div className="eval-buttons"><button type="submit" className="primary" disabled={busy}>Confirm · {labels[choice]}</button>
-          <button type="button" disabled={busy} onClick={() => { setChoice(undefined) }}>Cancel</button></div>
+          <button type="button" disabled={busy} onClick={cancelDecision}>Cancel</button></div>
       </form>}
       {data.can_propose && !!view.candidates?.candidates.length && <details key={String(data.revision) + ':' + (plan ?? '')}>
         <summary>Plan a new evaluation</summary>

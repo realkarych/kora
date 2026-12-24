@@ -20,8 +20,12 @@ function refusal(code: string): string {
   }
 }
 
-export function historyFailure(failure: LocalFailure | ApiFailure, cursor: string | null = null) {
+export function historyFailure(failure: LocalFailure | ApiFailure | { kind: 'denied'; requestId: string | null }, cursor: string | null = null) {
   const { requestId } = failure
+  if (failure.kind === 'denied') {
+    return { kind: 'failed' as const, code: 'HTTP 403', message: refusal('API005'), outcome: null,
+      requestId, errorRequestId: null, retry: false, reload: false }
+  }
   if (failure.kind === 'client-error') {
     const retry = failure.reason === 'connection' || failure.reason === 'deadline' || failure.reason === 'stream'
     return {

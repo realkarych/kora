@@ -79,7 +79,7 @@ type RowProps = {
 }
 
 function eventSymbol(kind: string) {
-  if (['run.failed', 'node.failed', 'attempt.failed', 'attempt.lost'].includes(kind)) return 'error'
+  if (['run.failed', 'node.failed', 'node.upstream_failed', 'attempt.failed', 'attempt.lost'].includes(kind)) return 'error'
   if (['run.cancelled', 'node.cancelled', 'attempt.cancelled'].includes(kind)) return 'cancelled'
   if (['run.succeeded', 'node.succeeded', 'attempt.succeeded', 'branch.selected'].includes(kind)) return 'ok'
   if (kind === 'node.skipped') return 'skip'
@@ -268,23 +268,56 @@ export default function RunTimeline({
         ? { ...view, label: 'Loading events…' } : view)
     }, 1000)
     request.signal.addEventListener('abort', () => { window.clearTimeout(timer) }, { once: true })
-    const result = await readBrowserRunEvents({ namespace, run, cursor: requested.current, limit: eventLimit, signal: request.signal },
-      { marker, expire })
-    window.clearTimeout(timer)
-    if (request.signal.aborted || owned.current !== request) return
-    owned.current = null
-    if (poll.current === request) {
+    const finishPoll = () => {
+      if (poll.current !== request) return
       poll.current = null
       setPolling(false)
     }
+    const fail = (failure: Failure) => {
+      restoring.current = null
+      if (!failure.retry) {
+        setObservedEnd(undefined)
+        requested.current = null
+        returning.current = null
+        follow(null)
+      }
+      const active = document.activeElement
+      if (active && (active === earlier.current || active === latest.current || active === retryButton.current
+        || active.closest('.history-layout, .open-run, .run-destination, .run-cost'))) {
+        restore.current = 'history'
+      }
+      setView(failure)
+    }
+    const onDenied = (requestId: string | null) => {
+      if (owned.current !== request || request.signal.aborted) return
+      if (admitted !== csrfToken()) { expire(); return }
+      moving.current = null
+      navigation.clear()
+      flushSync(() => {
+        finishPoll()
+        select(null)
+        fail(historyFailure({ kind: 'denied', requestId }))
+        refreshed()
+      })
+    }
+    const result = await readBrowserRunEvents({ namespace, run, cursor: requested.current, limit: eventLimit, signal: request.signal },
+      { marker, expire, onDenied })
+    window.clearTimeout(timer)
+    if (request.signal.aborted || owned.current !== request) return
+    owned.current = null
+    finishPoll()
     moving.current = null
     const authorized = admitted === csrfToken()
     if (result.kind !== 'page' || !authorized) select(null)
     if (!authorized) { expire(); return }
 
-    const active = document.activeElement
-    restore.current = active && active === retryButton.current ? 'history' : null
+    if (result.kind === 'denied' || (result.kind === 'api-error' && result.status === 403)) {
+      setView(historyFailure(result))
+      return
+    }
     if (result.kind === 'page') {
+      const active = document.activeElement
+      restore.current = active && active === retryButton.current ? 'history' : null
       const finished = terminal(result.page.items)
       if (finished && active?.id === 'preview-cancellation' && inView(active)) restore.current = 'cancellation'
       if (finished) setObservedEnd(finished)
@@ -315,22 +348,11 @@ export default function RunTimeline({
         setView({ kind: 'ready', displayed: { page: result.page, cursor }, checkingAccess: revalidate })
       }
     } else if (result.kind !== 'cancelled') {
-      restoring.current = null
       const failure = historyFailure(result, cursor)
-      if (failure.code === 'API005') navigation.clear()
       if (failure.code === 'API009') { expire(); return }
-      if (!failure.retry) {
-        setObservedEnd(undefined)
-        requested.current = null
-        returning.current = null
-        follow(null)
-      }
-      if (active && (active === earlier.current || active === latest.current || active.closest('.history-layout, .open-run, .run-destination, .run-cost'))) {
-        restore.current = 'history'
-      }
-      setView(failure)
+      fail(failure)
     }
-    if (revalidate || (result.kind === 'api-error' && result.error.error.code === 'API005')) refreshed()
+    if (revalidate) refreshed()
     return result.kind === 'page' ? result.page.items : undefined
   }, [namespace, run, marker, expire, refreshed, navigation, stopPoll])
 
@@ -441,6 +463,8 @@ export default function RunTimeline({
   const filtered = topology.definition && !origin && nodeFilter && page?.items.some(item => item.node_instance_id === nodeFilter)
     ? nodeFilter : null
   if (nodeFilter && !filtered) filter(null)
+  const visibleEvents = filtered ? page?.items.filter(event => event.node_instance_id === filtered) : page?.items
+  const missingGraph = topology.failure?.status === 404 && topology.failure.code === 'API001'
   const artifacts = inspectable && document.querySelector('meta[name="kora-artifacts"]')?.getAttribute('content') === 'enabled'
   const completion = artifacts && page && !historical && (live || finished)
     ? page.items.find(event => (event.kind.startsWith('node.') && settlement(event))
@@ -532,11 +556,13 @@ export default function RunTimeline({
     {topology.loading && <p className="graph-notice" role="status">Loading graph…</p>}
     {topology.failure && <div className="graph-notice" role="status">
       {topology.failure.status === 503 && topology.failure.code === 'API011'
-        ? 'The graph service is temporarily busy' : 'Graph unavailable'} ({topology.failure.code}). Recorded events are still available.
+        ? 'The graph service is temporarily busy' : 'Graph unavailable'} ({topology.failure.code}).
+      {missingGraph && ' The catalog has no map for this version. It may be an unpublished candidate.'}
+      {' '}Recorded events are still available.
       {topology.failure.requestId && <span>Request <code>{topology.failure.requestId}</code></span>}
       {topology.failure.errorRequestId && topology.failure.errorRequestId !== topology.failure.requestId
         && <span>Error request <code>{topology.failure.errorRequestId}</code></span>}
-      <button type="button" onClick={topology.retry}>Retry graph</button>
+      {!missingGraph && <button type="button" onClick={topology.retry}>Retry graph</button>}
     </div>}
     <div className="run-workspace" data-mapped={!!topology.definition}>
       {page && topology.definition && <RunGraph key={page.graph_version_id} definition={topology.definition}
@@ -574,7 +600,7 @@ export default function RunTimeline({
           {!initial && <div className={page ? 'timeline-observed' : undefined}>
             <h2 ref={heading} tabIndex={-1}>Events</h2>
             {page && <>
-              <span>{historical ? 'Earlier page' : 'Latest page'} · Newest first · {page.items.length} on this page</span>
+              <span>{historical ? 'Earlier page' : 'Latest page'} · Newest first · {filtered && <>{visibleEvents?.length} of </>}{page.items.length} on this page</span>
               <span>Observed <HistoryTime timestamp={page.observed_at} /> · {localZone}</span>
             </>}
           </div>}
@@ -591,13 +617,14 @@ export default function RunTimeline({
           <div className="history-list">
             {filtered && <div className="event-filter">
               <span>Filtered by instance</span><code>{filtered}</code>
+              <span>Only recorded events on this page. Inspect a step to follow an attempt.</span>
               <button type="button" onClick={() => { filter(null); heading.current?.focus() }}>Clear filter</button>
             </div>}
             {topology.definition && <div className="event-labels" aria-hidden="true">
               <span>Time</span><span>Event</span><span>Step</span><span>Details</span>
             </div>}
             <ol aria-busy={busy} role="list" aria-label="Run events">
-              {page.items.filter(event => !filtered || event.node_instance_id === filtered).map(event => <EventRow key={event.id} event={event}
+              {visibleEvents?.map(event => <EventRow key={event.id} event={event}
                 compact={!!topology.definition}
                 selected={event.id === source?.id} busy={busy} inspect={next => {
                   follow(null)

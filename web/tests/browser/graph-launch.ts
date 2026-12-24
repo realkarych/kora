@@ -373,6 +373,7 @@ async function rejectionAfterRefresh() {
       await page.goto(origin + session)
       await button('default').press('Enter')
       await button('weekly_report Version 7').press('Enter')
+      await page.getByText('Published input schema').press('Enter')
       await field.fill('[]')
       await page.evaluate(async () => { await document.fonts.ready })
       await page.route(origin + details, async route => {
@@ -387,7 +388,11 @@ async function rejectionAfterRefresh() {
       const reading = page.waitForRequest(origin + details)
       submission.abort()
       await reading
-      if (scenario === 'moved during refresh') await button('Back to graphs').focus()
+      if (scenario === 'moved during refresh') {
+        await button('Back to graphs').press('Enter')
+        await checkKeyboardFocus(button('Keep editing'))
+        await page.keyboard.press('Escape')
+      }
       refresh.abort()
       await alert.waitFor()
 
@@ -400,6 +405,7 @@ async function rejectionAfterRefresh() {
       }
       assert.equal(await field.inputValue(), '[]')
       assert.equal(await field.getAttribute('aria-invalid'), String(scenario !== 'unavailable'))
+      assert(await page.getByRole('region', { name: 'Published input schema' }).isVisible())
 
       await other.focus()
       await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
@@ -409,6 +415,82 @@ async function rejectionAfterRefresh() {
       assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console'])
     })
   }
+}
+
+async function catalogBack() {
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const field = page.getByRole('textbox', { name: /messages/u })
+    const empty = page.getByText(/No runs in this namespace/u)
+    const retry = button('Retry same request')
+    const invalid = refusal(422, 'API003')
+    invalid.json.error.details = { field_path: 'params.messages', rule: 'minItems', expected: '1' }
+    const submissions: { key: string | null; body: string | null }[] = []
+    const stay = async () => {
+      const prompt = page.waitForEvent('dialog')
+      await page.evaluate(() => { history.back() })
+      const dialog = await prompt
+      await dialog.dismiss()
+      return dialog.message()
+    }
+    await page.route(origin + root + 'runs?**', route => route.fulfill({
+      json: { items: [], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z' },
+    }))
+    await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
+    await page.route(origin + details, route => route.fulfill({ headers: { 'X-Kora-Start': 'request' }, json: card }))
+    await page.route(origin + start, async (route, request) => {
+      submissions.push({ key: await request.headerValue('idempotency-key'), body: request.postData() })
+      await route.fulfill(submissions.length === 1 ? invalid : submissions.length === 2 ? { status: 201, json: {} } : { json: receipt })
+    })
+    await page.goto(origin + session)
+    await button('Runs').press('Enter')
+    await empty.waitFor()
+    await button('Graphs').press('Enter')
+    await button('weekly_report Version 7').press('Enter')
+    await field.fill('[]')
+    await button('Start run').press('Enter')
+    await page.getByText('API003').waitFor()
+
+    const draft = await stay()
+
+    assert.equal(draft, 'Discard unsaved parameter values?')
+    assert.equal(await field.inputValue(), '[]')
+    assert(await page.getByText('API003').isVisible())
+    assert.equal(submissions.length, 1)
+
+    page.once('dialog', dialog => dialog.accept())
+    await page.goBack()
+    await empty.waitFor()
+    await page.goForward()
+    await button('default').press('Enter')
+    await button('weekly_report Version 7').press('Enter')
+
+    assert.equal(await field.inputValue(), '')
+    assert.equal(await retry.count(), 0)
+    const messages = '[{"id":"private-draft"}]'
+    await field.fill(messages)
+    await button('Start run').press('Enter')
+    await retry.waitFor()
+
+    const uncertain = await stay()
+
+    assert.match(uncertain, /lose the option to retry this request/u)
+    assert.equal(await field.inputValue(), messages)
+    assert(!await field.isEditable())
+    assert.equal(submissions.length, 2)
+    const key = submissions[1]?.key
+    assert(key)
+    assert(await page.evaluate(key => !localStorage.length && !sessionStorage.length
+      && !JSON.stringify(history.state).includes('private-draft') && !JSON.stringify(history.state).includes(key), key))
+
+    await retry.press('Enter')
+    await page.getByRole('heading', { name: 'Run history', level: 1 }).waitFor()
+
+    assert.equal(page.url(), origin + run)
+    assert.equal(submissions.length, 3)
+    assert.deepEqual(submissions[2], submissions[1])
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console'])
+  }, true)
 }
 
 async function changedDefault() {
@@ -639,6 +721,7 @@ export async function graphLaunchChecks(output: string) {
   await evaluationChecks(output)
   await experimentChecks(output)
   await rejectionAfterRefresh()
+  await catalogBack()
   await checkLocalValidation(output)
   await checkParameterSources()
   await checkPhase('launch-refresh', refreshDuringStart)
@@ -877,12 +960,28 @@ export async function graphLaunchChecks(output: string) {
     await raw.waitFor()
 
     assert(await back.evaluate(element => element === document.activeElement))
+    assert(await page.getByRole('region', { name: 'Published input schema' }).isVisible())
 
     read = route => respond(route, 'denied')
     await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
     await page.getByText(/need Operator access/u).waitFor()
 
     assert.equal(await page.locator('textarea').count(), 0)
+    assert.equal(await page.locator('details[data-disclosure="schema"][open]').count(), 0)
+
+    const schema = page.getByText('Published input schema', { exact: true })
+    await schema.press('Enter')
+    await schema.evaluate(element => { element.scrollIntoView({ block: 'center' }) })
+    const viewerRefresh = page.waitForResponse(origin + details)
+
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await viewerRefresh
+    await page.getByRole('region', { name: 'Published input schema' }).waitFor()
+
+    await checkKeyboardFocus(schema)
+    assert.equal(await send.count(), 0)
+    assert.equal(await page.locator('textarea').count(), 0)
+
     for (const grant of ['cli-session', 'denied', 'unavailable', 'unrecognized']) {
       read = route => respond(route, grant)
 

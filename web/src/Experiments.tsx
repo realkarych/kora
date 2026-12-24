@@ -102,7 +102,8 @@ function IntakePanel({ view, submit }: { view: Intake; submit: Submit }) {
         <label>Persistent ticket code · 32 lowercase hex digits<input required name="ticket" pattern="[a-f0-9]{32}" maxLength={32} /></label>
         <label>Idempotency key<input required name="key" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}" maxLength={64} /></label>
       </div>
-      <label>First message<textarea required name="message" rows={3} maxLength={512} /></label>
+      <label>First message<textarea required name="message" rows={3} maxLength={512}
+        onFocus={event => { event.currentTarget.scrollIntoView({ block: 'nearest' }) }} /></label>
       <button className="primary" type="submit">Deliver ticket</button>
     </form>}
     {report && <Summary report={report} />}
@@ -111,20 +112,23 @@ function IntakePanel({ view, submit }: { view: Intake; submit: Submit }) {
 }
 
 function Labels({ view, submit }: { view: Queue; submit: Submit }) {
+  const prefix = useId()
   return <>
     <p>{view.instructions}</p>
+    <p className="eval-reasons">Earlier evaluations may bias your judgment. Choose a topic from the first message alone before reading evaluation results.</p>
     {!view.items.length && <p>No tickets awaiting a label or correction.</p>}
-    {view.items.map(item => <form key={item.item + String(item.revision)} className="eval-example" onSubmit={event => {
+    {view.items.map(item => <form key={item.item + String(item.revision)} className="eval-example" aria-labelledby={prefix + item.item} onSubmit={event => {
       event.preventDefault()
       const topic = new FormData(event.currentTarget).get('topic')
       submit({ action: 'label', item: item.item, revision: item.revision, label: { topic } })
     }}>
-      <p><bdi>{item.source.message}</bdi></p>
-      <label>Topic<select required name="topic" defaultValue="">
+      <strong id={prefix + item.item}>Item <code>{item.item}</code></strong>
+      <p className="eval-message"><bdi>{item.source.message}</bdi></p>
+      <label>Topic<select required name="topic" defaultValue="" aria-describedby={prefix + item.item}>
         <option value="">Choose a topic</option>
         {['billing', 'delivery', 'other'].map(value => <option key={value} value={value}>{value}</option>)}
       </select></label>
-      <div className="eval-line"><button type="submit" className="primary">{item.revision ? 'Correct label' : 'Save label'}</button>
+      <div className="eval-line"><button type="submit" className="primary" aria-describedby={prefix + item.item}>{item.revision ? 'Correct label' : 'Save label'}</button>
         <span>Due {time(item.deadline)}</span></div>
     </form>)}
   </>

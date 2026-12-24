@@ -374,11 +374,15 @@ function chain(names: string[]) {
   }
 }
 
-async function checkMobileBack(output: string) {
+async function checkMobileBack(output: string, short = false) {
   await journey('disabled', async (page, diagnostics) => {
-    const steps = ['normalize', 'group', 'summarize', 'daily_report']
-    const body = chain([...Array.from({ length: 11 }, (_, i) => 'step_' + String(i)), 'social_daily_metrics', ...steps])
-    const items = [row(18, 'run.succeeded'), { ...row(17, 'node.succeeded', 'daily_report', 16), attempt_id: saved.attempt_id }]
+    const steps = short ? ['group', 'summarize', 'daily_report'] : ['normalize', 'group', 'summarize', 'daily_report']
+    const before = short ? 'task_60' : 'social_daily_metrics'
+    const prefix = short ? Array.from({ length: 60 }, (_, i) => 'task_' + String(i))
+      : Array.from({ length: 11 }, (_, i) => 'step_' + String(i))
+    const body = chain([...prefix, before, ...steps])
+    const count = body.nodes.length
+    const items = [row(count + 2, 'run.succeeded'), { ...row(count + 1, 'node.succeeded', 'daily_report', count), attempt_id: saved.attempt_id }]
     const button = (name: string) => page.getByRole('button', { name, exact: true })
     await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
     await page.route(version, route => route.fulfill({ json: { ...topology, root: body } }))
@@ -387,7 +391,7 @@ async function checkMobileBack(output: string) {
       headers: { 'X-Kora-Start': 'request' },
       json: { graph: pin.graph, number: 2, graph_version_id: pin.graph_version_id, params_schema: {} },
     }))
-    await page.setViewportSize({ width: 360, height: 800 })
+    await page.setViewportSize(short ? { width: 320, height: 568 } : { width: 360, height: 800 })
     await page.goto(url)
     const report = page.locator('#map-daily_report[aria-pressed="true"]')
     await report.waitFor()
@@ -396,7 +400,7 @@ async function checkMobileBack(output: string) {
 
     for (const [mode, selection] of [['Steps', 'suggested'], ['Graph', 'manual'], ['Steps', 'manual']] as const) {
       if (mode === 'Graph') {
-        await page.locator('#map-social_daily_metrics').press('Enter')
+        await page.locator('#map-' + before).press('Enter')
         for (const view of ['Graph', 'Steps', 'Graph']) await button(view).press('Enter')
         for (const step of steps) await button(step).press('Enter')
       } else await button(mode).press('Enter')
@@ -406,16 +410,56 @@ async function checkMobileBack(output: string) {
 
       await page.goBack()
       await report.waitFor()
-      await page.waitForFunction(() => {
-        const card = document.getElementById('map-daily_report')?.getBoundingClientRect()
+      await page.waitForFunction(short => {
+        const report = document.getElementById('map-daily_report')
+        const card = report?.getBoundingClientRect()
         const plot = document.querySelector('.map-steps, .map-plot')?.getBoundingClientRect()
-        return card && plot && card.top >= Math.max(0, plot.top) && card.bottom <= Math.min(innerHeight, plot.bottom)
+        return (!short || report === document.activeElement) && card && plot
+          && card.top >= Math.max(0, plot.top) && card.bottom <= Math.min(innerHeight, plot.bottom)
           && card.left >= plot.left && card.right <= plot.right
-      })
+      }, short)
 
       assert.equal(await button(mode).getAttribute('aria-pressed'), 'true')
       assert.equal(await page.locator('#step-title').innerText(), 'daily_report')
-      await page.screenshot({ path: join(output, 'back-' + mode + '-' + selection + '.png') })
+      await page.screenshot({ path: join(output, (short ? 'back-short-' : 'back-') + mode + '-' + selection + '.png') })
+      if (short) {
+        await checkKeyboardFocus(report)
+        assert(await report.evaluate(element => {
+          const style = getComputedStyle(element)
+          const margin = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)
+          const rect = element.getBoundingClientRect()
+          return rect.top >= margin && rect.bottom <= innerHeight - margin
+        }))
+
+        await page.keyboard.press('Tab')
+
+        await checkKeyboardFocus(button(mode === 'Graph' ? 'Zoom out' : 'Inspect step and attempts'))
+        assert(await report.evaluate(element => {
+          const rect = element.getBoundingClientRect()
+          return rect.top >= 0 && rect.bottom <= innerHeight
+        }))
+      }
+    }
+
+    if (short) {
+      const offset = () => page.locator('.map-steps').evaluate(element => element.scrollTop)
+      await button('Find step').press('Enter')
+      const search = page.getByRole('searchbox', { name: 'Step name' })
+      await search.fill('task_60')
+      await search.press('Enter')
+      await button('Close step details').press('Enter')
+      await checkKeyboardFocus(page.locator('#map-task_60'))
+      const previous = await offset()
+      await button('New run on default').press('Enter')
+      await button('Start run').waitFor()
+
+      await page.goBack()
+      await page.locator('#map-task_60').waitFor()
+
+      assert(previous > 0)
+      assert.equal(await offset(), previous)
+      assert.equal(await button('Steps').getAttribute('aria-pressed'), 'true')
+      assert.equal(await page.locator('#step-title').count(), 0)
     }
 
     await button('Graph').press('Enter')
@@ -426,6 +470,7 @@ async function checkMobileBack(output: string) {
     await page.locator('.map-steps').waitFor()
 
     assert.equal(await button('Steps').getAttribute('aria-pressed'), 'true')
+    assert.equal(await page.locator('.map-steps').evaluate(element => element.scrollTop), 0)
     diagnostics.check()
   }, false, true)
 }
@@ -585,9 +630,140 @@ async function checkBindings(output: string) {
   }
 }
 
+async function checkEventDenial() {
+  await journey('disabled', async (page, diagnostics) => {
+    const notice = page.locator('.history-notice')
+    const reload = page.getByRole('button', { name: 'Reload latest' })
+    await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, route => route.fulfill({ json: topology }))
+    for (const trigger of ['focus', 'reload']) {
+      await page.goto(url)
+      await page.locator('#map-manual').waitFor()
+      await page.route(pagePath, route => route.fulfill({ status: 403, contentType: 'application/json',
+        headers: { 'X-Request-ID': 'req_denied' }, body: '{"private":' }), { times: 1 })
+
+      if (trigger === 'focus') await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+      else await reload.press('Enter')
+      await notice.getByText('HTTP 403').waitFor()
+      await page.getByRole('button', { name: 'Account and access, reviewer' }).waitFor()
+      await page.evaluate(async () => { await document.fonts.ready })
+
+      assert.match(await notice.innerText(), /don’t have access.*events/u)
+      assert.match(await notice.innerText(), /req_denied/u)
+      assert.doesNotMatch(await notice.innerText(), /private|CLT003/u)
+      assert.equal(await page.locator('.graph-stage, .history-list, .run-inspections, .step-overview').count(), 0)
+      assert.equal(await reload.count(), 0)
+      assert.equal(await page.getByRole('button', { name: 'Retry page' }).count(), 0)
+    }
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console', 'http', 'console'])
+  }, false, true)
+}
+
+async function checkMissingGraph() {
+  await journey('disabled', async (page, diagnostics) => {
+    const notice = page.locator('.graph-notice')
+    const retry = page.getByRole('button', { name: 'Retry graph' })
+    await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, route => route.fulfill({ json: topology }))
+    for (const code of ['API001', 'malformed']) {
+      await page.route(version, route => route.fulfill({ status: 404, json: code === 'API001' ? { error: {
+        code, message: 'private', location: null, details: {}, request_id: 'req_missing', retryable: false,
+      } } : {} }), { times: 1 })
+
+      await page.goto(url)
+      await notice.getByText(/Recorded events are still available/u).waitFor()
+      await page.evaluate(async () => { await document.fonts.ready })
+
+      assert.equal((await notice.innerText()).includes('may be an unpublished candidate'), code === 'API001')
+      assert.doesNotMatch(await notice.innerText(), /private/u)
+      assert.equal(await retry.count(), code === 'API001' ? 0 : 1)
+      assert.equal(await page.locator('.history-list li').count(), history.items.length)
+      if (code === 'API001') continue
+      assert.match(await notice.innerText(), /CLT003/u)
+
+      await retry.press('Enter')
+      await page.locator('#map-manual').waitFor()
+
+      assert.equal(await notice.count(), 0)
+      assert.equal(await page.locator('.history-list li').count(), history.items.length)
+    }
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console', 'http', 'console'])
+  }, false, true)
+}
+
+async function checkLongJoin(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const captions = page.locator('.edge-label')
+    const checkCaptions = async (expected: string[]) => {
+      assert.deepEqual(await captions.allTextContents(), expected)
+      assert(await captions.evaluateAll(elements => {
+        const plot = document.querySelector('.map-plot')?.getBoundingClientRect()
+        const boxes = elements.map(element => element.getBoundingClientRect())
+        return plot && boxes.every((box, index) => box.width && box.height && box.top >= plot.top && box.bottom <= plot.bottom
+          && box.left >= plot.left && box.right <= plot.right && boxes.slice(index + 1).every(other =>
+            box.right <= other.left || other.right <= box.left || box.bottom <= other.top || other.bottom <= box.top))
+      }))
+    }
+    const nodes = ['alpha', 'beta', 'gamma', 'middle', 'report'].map(id => ({ id, kind: 'agent', body: null }))
+    const labels = ['first', 'second', 'third', 'fourth']
+    const edges = labels.map((input, index) => ({ source: nodes[index]?.id, target: 'report', kinds: ['input'], input }))
+    edges.push({ source: 'beta', target: 'middle', kinds: ['input'], input: 'data' })
+    const items = [row(4, 'run.failed'), row(3, 'node.upstream_failed', 'report', 3),
+      row(2, 'node.failed', 'alpha', 1), row(1, 'run.started')]
+    await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
+    await page.route(version, route => route.fulfill({ json: { ...topology, root: { nodes, edges } } }))
+    await page.setViewportSize({ width: 1440, height: 1320 })
+    await page.goto(url)
+    await page.locator('#map-report').press('Enter')
+    await page.evaluate(async () => { await document.fonts.ready })
+
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      for (const name of ['Fit graph', 'Actual size']) {
+        await page.getByRole('button', { name }).press('Enter')
+
+        await checkCaptions(labels)
+        await page.locator('.graph-stage').screenshot({ path: join(output, 'join-' + colorScheme + '-' + name.replace(' ', '-') + '.png') })
+      }
+    }
+    assert.match(await page.locator('#map-report').innerText(), /Upstream step failed/u)
+    assert.match(await page.locator('.step-overview').innerText(), /Upstream step failed/u)
+    assert.equal(await page.locator('#map-report [data-shape="failure"]').count(), 1)
+    assert.equal(await page.locator('.edge-label[data-wire="skipped"], .edge-label[data-wire="chosen"]').count(), 0)
+    await page.getByRole('button', { name: 'Steps', exact: true }).press('Enter')
+    assert.match(await page.locator('#map-report').innerText(), /Upstream step failed/u)
+
+    const producers = Array.from({ length: 14 }, (_, i) => 'p' + String(i))
+    const inputs = [...producers, 'middle'].map(source => ({ source, target: 'report', kinds: ['input'], input: 'in_' + source }))
+    const parallel = {
+      nodes: [...producers, 'middle', 'report'].map(id => ({ id, kind: 'agent', body: null })),
+      edges: [{ source: 'p13', target: 'middle', kinds: ['input'], input: 'data' }, ...inputs],
+    }
+    await page.route(pagePath, route => route.fulfill({ json: { ...history, items: [
+      row(4, 'run.failed'), row(3, 'node.upstream_failed', 'report', 3), row(2, 'node.failed', 'p0', 1), row(1, 'run.started'),
+    ] } }))
+    await page.route(version, route => route.fulfill({ json: { ...topology, root: parallel } }))
+    await page.goto(url)
+    await page.locator('#map-report').waitFor()
+    await page.evaluate(async () => { await document.fonts.ready })
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      await page.getByRole('button', { name: 'Fit graph' }).press('Enter')
+
+      await checkCaptions(inputs.map(edge => edge.input))
+      await page.locator('.graph-stage').screenshot({ path: join(output, 'join-parallel-' + colorScheme + '.png') })
+    }
+    diagnostics.check()
+  }, false, true)
+}
+
 export async function runTopologyChecks(output: string) {
+  await checkEventDenial()
+  await checkMissingGraph()
+  await checkLongJoin(output)
   await checkBindings(output)
   await checkMobileBack(output)
+  await checkMobileBack(output, true)
   await checkLargeMap(output)
   await checkMapViewport(output)
   await checkUnchangedPlot()
@@ -722,6 +898,8 @@ export async function runTopologyChecks(output: string) {
     await button('Only this step’s events').click()
 
     assert.equal(await rows.count(), 2)
+    assert.match(await page.locator('.timeline-observed').innerText(), /2 of 8 on this page/u)
+    assert.match(await page.locator('.event-filter').innerText(), /Inspect a step to follow an attempt/u)
     assert.equal(await canvas.locator('.map-node').count(), 4)
     await rows.first().getByRole('button', { name: /Event IDs/u }).click()
     assert.match(await rows.first().innerText(), new RegExp(saved.attempt_id, 'u'))
@@ -735,6 +913,7 @@ export async function runTopologyChecks(output: string) {
     await checkKeyboardFocus(inspect)
     await button('Clear filter').click()
     assert.equal(await rows.count(), history.items.length)
+    assert.doesNotMatch(await page.locator('.timeline-observed').innerText(), /of 8 on this page/u)
 
     await page.getByRole('combobox', { name: 'Graph links' }).selectOption('main')
 
@@ -966,12 +1145,13 @@ export async function runTopologyChecks(output: string) {
     assert.equal(await graph.count(), 0)
     assert.equal(await page.locator('.step-overview').count(), 0)
     proceed.abort()
-    await retry.waitFor()
+    await page.locator('.graph-notice').getByText(/Recorded events are still available/u).waitFor()
+    assert.equal(await retry.count(), 0)
     assert.equal(await graph.count(), 0)
     assert.deepEqual(await page.locator('.graph-notice code').allTextContents(), ['req_topology', 'req_source'])
     assert.equal(await page.getByText('Private detail').count(), 0)
     assert.equal(await page.locator('.history-list li').count(), history.items.length)
-    await retry.click()
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
     await graph.waitFor()
     assert.equal(checks, 3)
     assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console'])

@@ -90,7 +90,6 @@ from tests.api.test_console_sessions import ORIGIN
 from tests.api.test_graph_default import pause_default_change
 from tests.api.worker_cancellation import CancelAtHeartbeat
 from tests.api.worker_support import registration
-from tests.cli.test_compile_command import compile_json
 from tests.db.closing import ConnectionLedger, until
 from tests.db.seed import START, Seeder
 from tests.db.test_graph_physical_lifetime import wait_for_postgres_lock
@@ -348,6 +347,7 @@ class TeamCase:
 @pytest_asyncio.fixture
 async def case(
     team_harness: Literal["codex", "pi"],
+    compiled_feedback_graph: bytes,
     database: Database,
     directory: TeamDirectory,
     storage_dir: Path,
@@ -398,8 +398,7 @@ async def case(
     runner = RecordedSupervisor(
         registered, installation, ANSWER, registry=storage_dir / "registry"
     )
-    compiled = await compile_json(Path("examples/feedback/graph.py").resolve())
-    ir = ObjectReader(compiled.stdout.decode(), allow_whitespace=True).object()
+    ir = ObjectReader(compiled_feedback_graph.decode(), allow_whitespace=True).object()
     child(ir, "graph", "nodes", "triage", "config")["harness"] = team_harness
     transport = create_autospec(AsyncClient, instance=True)
 
