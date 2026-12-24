@@ -42,19 +42,21 @@ async def full_recorded_rehearsal(
     draw = Draws(*(int(arm == "B") for arm in arms))
     clock = case.service.clock
     assert isinstance(clock, AuthorityClock)
-    async with open_pilot(
-        case, directory, client, preparer, tmp_path, randomness=draw
-    ) as pilot:
-        scheduler = case.service.scheduler
+    async with (
+        open_pilot(
+            case, directory, client, preparer, tmp_path, randomness=draw
+        ) as pilot,
+        pilot.scheduler_turns(run_triggers=False) as turns,
+    ):
         runner = case.service.evaluations
-        assert scheduler
         assert runner
-        scheduler.triggers = None
         proposal = await pilot.propose(FIXED)
+        await turns.idle.wait()
         await pilot.start(proposal)
         for _ in range(2 * len(SUITE.cases)):
             async with asyncio.timeout(15):
                 await runner.step()
+                await turns.advance()
                 await pilot.worker.run_once()
         report = await pilot.finish(proposal)
         assert report.eligible
@@ -73,6 +75,7 @@ async def full_recorded_rehearsal(
             assert receipt.item
             assert receipt.arm == arm
             async with asyncio.timeout(20):
+                await turns.advance()
                 await pilot.worker.run_once()
             if index == 1:
                 replay = await post(pilot, request, operator=True)

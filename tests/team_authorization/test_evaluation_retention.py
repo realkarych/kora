@@ -53,47 +53,23 @@ async def test_output_expires_from_run_finish_independently_of_plan(
     async with open_pilot(case, directory, client, preparer, tmp_path, ONE) as pilot:
         runner = service.evaluations
         assert runner is not None
-        scheduler = service.scheduler
-        assert scheduler is not None
-        trigger = scheduler.triggers
-        assert trigger is not None
-        idle = asyncio.Event()
-        resume = asyncio.Event()
-
-        async def controlled_tick() -> bool:
-            idle.set()
-            await resume.wait()
-            resume.clear()
-            if scheduler.triggers is not controlled_tick:
-                return False
-            fired = await trigger()
-            assert fired
-            return fired
-
-        async def advance() -> None:
-            progress.mark("evaluation-step")
-            idle.clear()
-            resume.set()
-            await idle.wait()
-
-        scheduler.triggers = controlled_tick
-        try:
+        async with pilot.scheduler_turns(run_triggers=True) as turns:
             proposal = await pilot.propose(FIXED)
             async with asyncio.timeout(15):
                 progress.mark("await-progress")
-                await idle.wait()
+                await turns.idle.wait()
             clock.moment += timedelta(minutes=2)
             await pilot.start(proposal)
             for _ in range(2 * pilot.rules.repeats):
                 async with asyncio.timeout(15):
-                    await advance()
+                    await turns.advance()
                     progress.mark("claim")
                     claim = await pilot.worker.claim()
                     assert claim is not None
                     progress.mark("execute")
                     await pilot.worker.execute(claim)
             async with asyncio.timeout(15):
-                await advance()
+                await turns.advance()
                 progress.mark("read-snapshot")
                 async with service.database.read_snapshot() as reader:
                     state = await reader.scalar(
@@ -103,9 +79,6 @@ async def test_output_expires_from_run_finish_independently_of_plan(
                     )
                 report = await pilot.report(proposal)
             assert state == report.state == "finished"
-        finally:
-            scheduler.triggers = trigger
-            resume.set()
         answer = report.pairs[0].candidate
         assert answer.run_id is not None
         assert answer.summary_id is not None

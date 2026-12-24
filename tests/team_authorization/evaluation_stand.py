@@ -190,6 +190,19 @@ async def stand_worker(
 
 
 @dataclass
+class SchedulerTurns:
+    idle: asyncio.Event
+    resume: asyncio.Event
+
+    async def advance(self) -> None:
+        assert self.idle.is_set()
+        progress.mark("evaluation-step")
+        self.idle.clear()
+        self.resume.set()
+        await self.idle.wait()
+
+
+@dataclass
 class Pilot:
     case: TeamCase
     worker: TeamWorker
@@ -203,6 +216,40 @@ class Pilot:
     mcp: str
     suite: TopicSuite
     rules: EvaluationRules
+
+    @asynccontextmanager
+    async def scheduler_turns(
+        self, *, run_triggers: bool
+    ) -> AsyncGenerator[SchedulerTurns]:
+        scheduler = self.case.service.scheduler
+        assert scheduler is not None
+        trigger = scheduler.triggers
+        assert trigger is not None
+        turns = SchedulerTurns(asyncio.Event(), asyncio.Event())
+        released = asyncio.Event()
+        released.set()
+
+        async def controlled_tick() -> bool:
+            released.clear()
+            try:
+                turns.idle.set()
+                await turns.resume.wait()
+                turns.resume.clear()
+                if not run_triggers or scheduler.triggers is not controlled_tick:
+                    return False
+                fired = await trigger()
+                assert fired
+                return fired
+            finally:
+                released.set()
+
+        scheduler.triggers = controlled_tick
+        try:
+            yield turns
+        finally:
+            scheduler.triggers = trigger
+            turns.resume.set()
+            await released.wait()
 
     async def submit(
         self, actor: dict[str, str], action: JsonObject
