@@ -73,6 +73,14 @@ def _columns(tables: tuple[Table, ...]) -> tuple[str, ...]:
     )
 
 
+_POSTGRES_PURPOSE_CHECK = (
+    "CHECK (purpose::text = ANY (ARRAY['cli'::character varying, "
+    "'mcp'::character varying]::text[]))"
+)
+_POSTGRES_RESTORED_PURPOSE_CHECK = (
+    "CHECK (purpose::text = ANY (ARRAY['cli'::character varying::text, "
+    "'mcp'::character varying::text]))"
+)
 _POSTGRES_CONSTRAINTS = (
     "ck_graph_account_revision_revision_domain:CHECK (revision >= 1 AND revision "
     "<= 2147483647)",
@@ -90,8 +98,7 @@ _POSTGRES_CONSTRAINTS = (
     "ck_team_token_id_domain:CHECK (octet_length(id::text) = 26 AND id::text !~ "
     "'[^0123456789ABCDEFGHJKMNPQRSTVWXYZ]'::text AND substr(id::text, 1, 1) ~ "
     "'[0-7]'::text)",
-    "ck_team_token_purpose:CHECK (purpose::text = ANY (ARRAY['cli'::character "
-    "varying, 'mcp'::character varying]::text[]))",
+    f"ck_team_token_purpose:{_POSTGRES_PURPOSE_CHECK}",
     "fk_graph_account_revision_graph_id_graph:FOREIGN KEY (graph_id) REFERENCES "
     "graph(id)",
     "fk_run_account_graph_id_graph:FOREIGN KEY (graph_id) REFERENCES graph(id)",
@@ -161,8 +168,14 @@ _POSTGRES_SHAPE = text("""
                        AND (c.contype <> 'f' OR c.confrelid IN (
                            SELECT oid FROM pg_catalog.pg_class
                            WHERE relnamespace = t.relnamespace))
-                    THEN c.conname || ':' ||
-                         pg_catalog.pg_get_constraintdef(c.oid, true)
+                    THEN c.conname || ':' || CASE
+                        WHEN c.conname <> 'ck_team_token_purpose'
+                            THEN pg_catalog.pg_get_constraintdef(c.oid, true)
+                        WHEN t.relname = 'team_token'
+                             AND pg_catalog.pg_get_constraintdef(c.oid, true)
+                                 IN (:purpose_check, :restored_purpose_check)
+                            THEN :purpose_check
+                        END
                     END
             FROM pg_catalog.pg_constraint c JOIN teams t ON t.oid = c.conrelid
             WHERE c.contype <> 'n' ORDER BY c.conname COLLATE "C"
@@ -187,6 +200,8 @@ _POSTGRES_SHAPE = text("""
     special=1,
     columns=_columns(_TABLES),
     constraints=_POSTGRES_CONSTRAINTS,
+    purpose_check=_POSTGRES_PURPOSE_CHECK,
+    restored_purpose_check=_POSTGRES_RESTORED_PURPOSE_CHECK,
 )
 
 

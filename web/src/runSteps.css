@@ -69,6 +69,11 @@
   color: var(--attention);
 }
 .review-prompt button { border-color: currentColor; min-height: 44px; margin-left: auto; }
+.review-response { margin-top: 4px; }
+.graph-output { display: grid; gap: 4px; max-width: 76ch; margin-bottom: 12px; }
+.graph-fields { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+.graph-output code, .review-response code { display: inline; color: var(--text); font-size: 13px; }
+.output-limits { color: var(--muted); }
 .copy-json { display: flex; gap: 12px; align-items: center; margin-block: 8px; }
 .run-timeline .step-path { max-width: 100%; min-width: 0; overflow-wrap: break-word; color: var(--text); font-weight: 600; font-size: 14px; }
 .event-reason, .event-targets { display: block; color: var(--muted); line-height: 20px; }

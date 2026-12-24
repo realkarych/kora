@@ -10,6 +10,29 @@ ADR-0006 separates graph authoring from execution. The [example](../examples/wal
 
 A `DSL016` size diagnostic gives the measured byte or token count and the limit. If you already use `BaseModel`, trim unused fields and move long descriptions out of the schema. Assign even a single `node.agent(...)` call to a local variable. For `DSL003` on a parameter binding, use a named port such as `inputs={"tickets": "$params"}` or select a field as shown in [personal graphs](#compose-personal-graphs). For `DSL011`, compare your keyword spelling with the supported names in the diagnostic hint.
 
+### Rehearse a review offline
+
+After [installing Kora from a trusted checkout](../README.md#install-from-a-trusted-checkout), run this from the repository root. Use your installation path if you chose a different one.
+
+```sh
+"$HOME/.local/share/kora/app/bin/python" -I -B examples/checked-review/rehearse.py
+```
+
+The [exercise](../examples/checked-review/rehearse.py) compiles both graphs locally. It uses synthetic recordings and needs no service, database, sign-in or network connection. It starts no runs, spends no model credits and saves no decisions.
+
+1. Read each support message. Kora checks the quote against `message`. Type `accept` or `reject` to judge the proposed topic before seeing the expected `topic`. The word “paid” appears in a delivery complaint. Does it justify “billing”? An invented quote stops the review before the question.
+2. Try the [CI decision template](../examples/ci-decision/graph.py). Choose `1`, `2` or `3` for each log. Then compare the recorded answers A and B. The first change fixes a wrong action. The second introduces a plausible but invented quote. Both versions miss the third original case, `package`.
+
+Type `q` to quit. Only the team's recorded Codex test setup can run the [checked review graph](../examples/checked-review/graph.py) and request an Inbox decision.
+
+#### Turn a miss into a regression case
+
+In your local [cases.json](../examples/ci-decision/cases.json), keep the first three examples in order and append a copy of one of them. Invent a short job and log that preserve the clue you missed. Keep real logs, names, identifiers and secrets out of every field. Set `expected.next_action` from the decision rule and pick one example quote from the log before writing either answer. Write the mistake as A and a proposed correction as B for those same `params`. Repeat the command above.
+
+Before the first question, the exercise validates each case's input, reference and both answers against the compiled schemas. Cases with the same `job` and `log` must agree on `expected.next_action`. Their reference quotes can differ.
+
+Each recording passes if `next_action` matches the reference in type and value and the nonblank quote occurs literally in `log`. You judge whether the quote supports the action. [`kora eval compare`](evals.md#compare-saved-runs) checks saved runs against the entire expected JSON, including any quote. The exercise grants no approval and changes no release.
+
 ### Try the compiler
 
 From the repository root on macOS or Linux with `uv` installed, compile [examples/walking-skeleton/graph.py](../examples/walking-skeleton/graph.py) (`--no-install-project` skips the native SQLite build):

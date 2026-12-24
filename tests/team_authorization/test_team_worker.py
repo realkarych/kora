@@ -4,6 +4,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
 from typing import Literal
@@ -21,6 +22,7 @@ from kora.api.console_assets import ConsoleAssets
 from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.client.errors import ApiError
+from kora.conformance.authentication import authentication_context
 from kora.conformance.capture import Capture
 from kora.conformance.harness import ConformanceSink, Trace
 from kora.db.connection import Database, Dialect
@@ -39,17 +41,21 @@ from kora.engine.graph_accounts import GraphAccounts
 from kora.engine.locks import Scope, ScopeKind, TransitionLocks
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
+from kora.models.artifacts import ArtifactDetail, ArtifactPage
 from kora.models.first_agent import (
     FirstAgentInstallation,
     FirstAgentProvider,
     prepare_personal_request,
 )
 from kora.models.graphs import DeployResponse
+from kora.models.run_cost import RunCostTree
 from kora.models.run_events import RunEventPage
+from kora.models.run_list import RunListPage
 from kora.models.run_result import RunResult
 from kora.models.runs import AcceptedRun
 from kora.models.workers import WorkerRegistration
 from kora.plugins.authentication.oidc_identity import OidcClient
+from kora.plugins.authentication.team_credentials import TeamCredentials
 from kora.plugins.harness.codex.app_server_session import AppServerTurnSession
 from kora.plugins.harness.codex.app_server_usage import ConfirmedUsage, TokenCounts
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
@@ -84,6 +90,7 @@ from kora.standalone.team_worker import (
 )
 from tests.api.claim_support import BEARER
 from tests.api.deployment_cases import preparer
+from tests.api.run_read_support import authorization
 from tests.api.scheduler_claim_support import service_identity
 from tests.api.support import api_capture, lifespan, storage_dir
 from tests.api.test_console_sessions import ORIGIN
@@ -433,15 +440,18 @@ async def test_team_worker_runs_and_reopens_saved_result(
     case: TeamCase,
     directory: TeamDirectory,
     storage_dir: Path,
+    api_capture: Capture,
 ) -> None:
     service = case.service
+    base = "/api/v1/namespaces/default"
     async with case.open() as (worker, browser):
         operator = await case.login(browser, SUBJECT)
         viewer = await case.login(browser, "colleague")
         other = await case.login(browser, "stranger")
         _, version = await case.publish(browser, operator)
         run = await case.start(browser, operator, version)
-        path = f"/api/v1/namespaces/default/runs/{run}/result"
+        run_path = f"{base}/runs/{run}"
+        path = run_path + "/result"
 
         async with asyncio.timeout(30):
             await worker.run_once()
@@ -460,6 +470,17 @@ async def test_team_worker_runs_and_reopens_saved_result(
         assert denied.status_code == 404
         assert denied.json()["error"]["code"] == "API001"
         assert limited.status_code == 403
+
+    roles = directory.membership
+    colleague = update(roles).where(
+        roles.c.owner_id == case.colleague,
+        roles.c.namespace_id == service.namespace_id,
+    )
+
+    async def set_transcripts(enabled: bool) -> None:
+        async with database.transaction() as writer:
+            await writer.execute(colleague.values(transcripts=enabled))
+
     database = Database(service.database.settings)
     try:
         restarted = TeamService(
@@ -483,19 +504,76 @@ async def test_team_worker_runs_and_reopens_saved_result(
                 json={"params": PARAMS, "graph_version": version},
                 headers=operator | {"idempotency-key": "restart"},
             )
-            async with database.transaction() as writer:
-                await writer.execute(
-                    update(directory.membership)
-                    .where(directory.membership.c.owner_id == case.colleague)
-                    .values(transcripts=False)
-                )
+            await set_transcripts(False)
             revoked = await browser.get(path, headers=viewer)
+            await set_transcripts(True)
+
+            history = await browser.get(base + "/runs", headers=viewer)
+            (original,) = RunListPage.model_validate_json(history.content).items
+            assert original.run_id == run
+            assert original.graph_version_id == version
+            assert original.finished_at is not None
+            cutoff = original.finished_at + timedelta(days=30)
+            clock = service.clock
+            assert isinstance(clock, AuthorityClock)
+            clock.moment = cutoff - timedelta(microseconds=1)
+            credentials = TeamCredentials(database, directory)
+            ctx = replace(authentication_context(api_capture), clock=clock)
+            token = await credentials.issue(case.colleague, "cli", ctx)
+            fresh = authorization(token.value)
+            page = await browser.get(run_path + "/artifacts", headers=fresh)
+            artifacts = ArtifactPage.model_validate_json(page.content).items
+            (summary,) = (item for item in artifacts if item.output_name == "summary")
+            artifact = f"{base}/artifacts/{summary.id}"
+
+            early = await browser.get(path, headers=fresh)
+            preview = await browser.get(artifact, headers=fresh)
+            cost = await browser.get(run_path + "/cost", headers=fresh)
+            clock.moment = cutoff
+            await set_transcripts(False)
+            forbidden = await browser.get(path, headers=fresh)
+            await set_transcripts(True)
+            expired = await browser.get(path, headers=fresh)
+            detail = await browser.get(artifact, headers=fresh)
+            retained = await browser.get(run_path + "/cost", headers=fresh)
+            current = await browser.get(base + "/runs", headers=fresh)
     finally:
         await database.close()
 
     assert reopened.content == saved.content
     assert unavailable.status_code == revoked.status_code == 403
     assert case.runner.turns == 1
+    assert early.status_code == preview.status_code == 200
+    assert early.content == saved.content
+    visible = ArtifactDetail.model_validate_json(preview.content)
+    assert visible.run_id == run
+    assert visible.attempt_id == result.attempt_id
+    assert visible.type_name == "StructuredOutput"
+    assert visible.payload_state == "present"
+    assert visible.preview_source == "inline"
+    assert visible.preview == ANSWER
+    assert forbidden.status_code == 403
+    assert forbidden.json()["error"]["code"] == "API005"
+    assert expired.status_code == 404
+    assert expired.json()["error"]["code"] == "API001"
+    assert detail.status_code == 200
+    assert detail.json() == visible.model_dump(mode="json") | {
+        "payload_state": "expired",
+        "preview": None,
+        "preview_source": None,
+    }
+    assert cost.status_code == retained.status_code == 200
+    before = RunCostTree.model_validate_json(cost.content)
+    after = RunCostTree.model_validate_json(retained.content)
+    assert before.run_id == after.run_id == run
+    assert before.token_totals.output_tokens == result.usage[0].output_tokens
+    assert after.token_totals == before.token_totals
+    assert after.cost == before.cost.model_copy(update={"as_of": cutoff})
+    (node,) = after.nodes
+    (charge,) = node.attempts
+    assert charge.attempt_id == result.attempt_id
+    assert current.status_code == 200
+    assert RunListPage.model_validate_json(current.content).items == (original,)
 
 
 @pytest.mark.asyncio

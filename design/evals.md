@@ -80,6 +80,17 @@ A verified match is `pass` and a verified difference is `fail`. Two differences 
 
 The [read-only operation](interfaces.md#compare-saved-outputs) checks full saved parameters and verified final results. It makes no model calls, creates no runs, and stores no suite or report. It never changes the default release. The comparison covers the submitted examples only. It cannot establish that two runs used identical external data or model behavior.
 
+Suppose `report.json` contains one valid comparison with just the Friday case. Both versions classify the invoice (`M5`) as delivery, so the case is `still_failing`.
+
+- **Are all pairs complete and free of regressions?** Yes. The [README filter](../README.md#gate-a-release-on-saved-runs) exits 0.
+- **Did the candidate pass every submitted case?** No. The filter below exits 1. It also requires a nonempty comparison with complete pairs.
+
+```sh
+jq -e '.counts | .total > 0 and .incomplete == 0 and .candidate_passed == .total' report.json
+```
+
+Check the request separately against independently chosen case IDs and expected answers. Neither filter detects omitted cases or incorrect expectations.
+
 ### Paired staging evaluations
 
 [Run the support-topic example](../examples/support-topic/evals/README.md) with synthetic messages and recorded responses. The existing saved-run comparison above stays read-only. The [team operation](interfaces.md#evaluate-a-recorded-team-candidate) creates new ordinary runs for the current protected release A and a staged prompt B. Both must have the same checked `message` input and single `classify.summary` structured output contract. Only the prompt may differ.

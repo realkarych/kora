@@ -1,0 +1,56 @@
+[
+  {
+    "params": {
+      "job": "unit-tests",
+      "log": "test_cart_total FAILED. AssertionError: expected 12, got 10."
+    },
+    "expected": {
+      "next_action": "inspect_test",
+      "quote": "AssertionError: expected 12, got 10"
+    },
+    "A": {
+      "next_action": "inspect_runner",
+      "quote": "test_cart_total FAILED"
+    },
+    "B": {
+      "next_action": "inspect_test",
+      "quote": "expected 12, got 10"
+    }
+  },
+  {
+    "params": {
+      "job": "integration-tests",
+      "log": "Setup failed. Runner lost connection before tests started."
+    },
+    "expected": {
+      "next_action": "inspect_runner",
+      "quote": "Runner lost connection before tests started"
+    },
+    "A": {
+      "next_action": "inspect_runner",
+      "quote": "Runner lost connection"
+    },
+    "B": {
+      "next_action": "inspect_runner",
+      "quote": "Runner lost connection during tests"
+    }
+  },
+  {
+    "params": {
+      "job": "package",
+      "log": "No artifact to package. Upstream build failed."
+    },
+    "expected": {
+      "next_action": "get_upstream_log",
+      "quote": "Upstream build failed"
+    },
+    "A": {
+      "next_action": "inspect_test",
+      "quote": "No artifact to package"
+    },
+    "B": {
+      "next_action": "inspect_runner",
+      "quote": "Runner lost connection"
+    }
+  }
+]
