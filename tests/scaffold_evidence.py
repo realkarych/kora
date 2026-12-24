@@ -813,6 +813,7 @@ def matrix_rows(counts: Mapping[str, int]) -> dict[str, list[MatrixRow]]:
         key=lambda row: (
             row["lane"] == STORAGE_SOURCE_LANE,
             row["lane"] in INSTALLED_STORAGE_LANES,
+            row["lane"] in (MACOS_PI_TOOLS_LANE, MACOS_PI_SEQUENCE_LANE),
             row["lane"] in ("local-runtime", EXTRA_RUNTIME_LANE),
         )
     )
