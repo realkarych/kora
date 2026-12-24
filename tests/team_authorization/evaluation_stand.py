@@ -231,22 +231,16 @@ class Pilot:
         trigger = scheduler.triggers
         assert trigger is not None
         turns = SchedulerTurns(asyncio.Event(), asyncio.Event())
-        released = asyncio.Event()
-        released.set()
 
         async def controlled_tick() -> bool:
-            released.clear()
-            try:
-                turns.idle.set()
-                await turns.resume.wait()
-                turns.resume.clear()
-                if not run_triggers or scheduler.triggers is not controlled_tick:
-                    return False
-                fired = await trigger()
-                assert fired
-                return fired
-            finally:
-                released.set()
+            turns.idle.set()
+            await turns.resume.wait()
+            turns.resume.clear()
+            if not run_triggers or scheduler.triggers is not controlled_tick:
+                return False
+            fired = await trigger()
+            assert fired
+            return fired
 
         scheduler.triggers = controlled_tick
         try:
@@ -254,7 +248,6 @@ class Pilot:
         finally:
             scheduler.triggers = trigger
             turns.resume.set()
-            await released.wait()
 
     async def submit(
         self, actor: dict[str, str], action: JsonObject
