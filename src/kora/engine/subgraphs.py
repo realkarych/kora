@@ -457,7 +457,7 @@ async def route(
     if selected:
         await context.event(
             "branch.selected",
-            {"node_path": target.instance_path, "selected_targets": chosen},
+            {"node_path": target.instance_path, "selected_targets": [selected]},
             now,
             identity,
         )
@@ -638,19 +638,21 @@ async def advance_body(
         if (
             retry is not MISSING
             and retry.max_attempts is not MISSING
-            and body.number < retry.max_attempts
             and retry.retry_on is not MISSING
             and "attempt_failed" in retry.retry_on
             and (
                 retry.non_retryable is MISSING
                 or "attempt_failed" not in retry.non_retryable
             )
-            and not any(row.status == "failed" for _, row in children)
-            and all(
-                not node.invariant or row.status == "succeeded"
-                for node, row in children
-            )
         ):
+            limit = retry.max_attempts
+        else:
+            limit = None
+        sibling_failure = any(
+            row.status == "failed" or (node.invariant and row.status != "succeeded")
+            for node, row in children
+        )
+        if not sibling_failure and limit is not None and body.number < limit:
             if cleanup:
                 return Work()
             successor = replace(body, number=body.number + 1)
@@ -661,6 +663,14 @@ async def advance_body(
                 now,
             )
         else:
+            cause = (
+                "subgraph.sibling_failed"
+                if sibling_failure
+                else "subgraph.retry_denied"
+                if limit is None
+                else "subgraph.exhausted"
+            )
+            await context.event(cause, {"node_path": wrapper.path}, now, saved.identity)
             await transition(
                 context, wrapper.path, saved.identity, "failed", "attempt_failed", now
             )

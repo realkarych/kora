@@ -1,5 +1,7 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
+
+from kora.ir.validation_diagnosis import ValidationDiagnosis
 
 MAX_EXPECTED_LENGTH = 128
 
@@ -45,6 +47,7 @@ class ParameterIssue:
     field_path: str
     rule: ParameterRule
     expected: str | None = None
+    diagnosis: ValidationDiagnosis | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if self.expected is not None and (

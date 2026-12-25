@@ -6,6 +6,7 @@ from typing import Never, cast
 
 from kora.ir.diagnostics import ContractViolation
 from kora.ir.json import JsonObject, JsonValue
+from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.ir.vcs_ref_json import lexical_depth_valid, refuse_constant, unique_object
 
 MAX_JSON_BYTES: int = 1_048_576
@@ -30,7 +31,8 @@ _MESSAGES: dict[str, str] = {
 class StructuredOutputValidationError(Exception):
     violation: ContractViolation
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, diagnosis: ValidationDiagnosis | None = None) -> None:
+        self.diagnosis = diagnosis
         message = _MESSAGES[code]
         super().__init__(message)
         self.violation = ContractViolation(code=code, message=message, path=())
@@ -180,10 +182,19 @@ def decode_json(payload: object, *, max_bytes: int = MAX_JSON_BYTES) -> JsonValu
     if type(payload) is not bytes:
         refuse("SO002")
     if len(payload) > max_bytes:
-        refuse("SO001")
+        raise StructuredOutputValidationError(
+            "SO001", ValidationDiagnosis(stage="parse", rule="size_limit")
+        )
     if not lexical_depth_valid(payload):
-        refuse("SO002")
+        depth = lexical_depth_valid(payload, len(payload))
+        raise StructuredOutputValidationError(
+            "SO002",
+            ValidationDiagnosis(
+                stage="parse", rule="depth_limit" if depth else "invalid_json"
+            ),
+        )
     valid = False
+    line = column = None
     decoded: JsonValue = None
     try:
         decoded = cast(
@@ -197,8 +208,16 @@ def decode_json(payload: object, *, max_bytes: int = MAX_JSON_BYTES) -> JsonValu
             ),
         )
         valid = valid_unicode(decoded)
+    except json.JSONDecodeError as error:
+        if max(error.lineno, error.colno) <= MAX_JSON_BYTES + 1:
+            line, column = error.lineno, error.colno
     except (ValueError, RecursionError, OverflowError):
         valid = False
     if not valid:
-        refuse("SO002")
+        raise StructuredOutputValidationError(
+            "SO002",
+            ValidationDiagnosis(
+                stage="parse", rule="invalid_json", line=line, column=column
+            ),
+        )
     return decoded

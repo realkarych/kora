@@ -101,6 +101,7 @@ from kora.ir.personal_dag import (
 from kora.ir.structured_json import MAX_JSON_BYTES
 from kora.ir.structured_output import same_descriptor
 from kora.ir.topology import AgentNode, CommandNode, Graph, SubgraphNode
+from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.ir.vcs_ref_json import JsonRefusal, decode_strict_json
 from kora.observability.errors import raise_safe
 from kora.protocols.first_agent import SummaryReference
@@ -109,6 +110,12 @@ from kora.protocols.storage_models import ContentRef
 from kora.protocols.time import Clock
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor, ClaimSystem
 from kora.protocols.worker_claim_wire import MAX_REQUEST_DESCRIPTOR_BYTES
+
+
+class ArtifactValidationError(ValueError):
+    def __init__(self, diagnosis: ValidationDiagnosis | None) -> None:
+        self.diagnosis = diagnosis
+        super().__init__("agent artifact verification failed")
 
 
 class AgentRecordsRefused(ValueError):
@@ -309,7 +316,7 @@ async def _targets(
     return tuple(matches)
 
 
-async def _version(
+async def read_agent_version(
     connection: AsyncConnection,
     namespace_id: str,
     target: RowMapping,
@@ -351,7 +358,7 @@ async def _contracts(
     checked = (
         plan.version
         if plan is not None
-        else await _version(connection, namespace_id, target, limits)
+        else await read_agent_version(connection, namespace_id, target, limits)
     )
     if _object(checked.values.ir.get("runtime")).get("runtime") != target["runtime"]:
         raise AgentRecordsRefused()
@@ -1451,7 +1458,7 @@ async def _dag_plan(
 ) -> DagPlan | None:
     if rules.team_namespace is not None:
         return None
-    version = await _version(connection, namespace_id, target, rules.limits)
+    version = await read_agent_version(connection, namespace_id, target, rules.limits)
     graph = read_document(
         version.canonical_ir, TextBudget(rules.limits.max_encoded_bytes)
     ).graph

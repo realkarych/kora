@@ -11,6 +11,7 @@ from kora.ir.json import JsonObject
 from kora.ir.node import ErrorClass
 from kora.ir.scalars import Digest
 from kora.ir.structured_output import StructuredOutputValidationError
+from kora.ir.validation_diagnosis import ValidationDiagnosis, json_type
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.observability.errors import raise_safe
 from kora.plugins.harness.codex.chatgpt import ChatGPTTurn
@@ -40,7 +41,13 @@ from kora.runner.usage import UsageLedger
 
 
 class PersonalResultError(Exception):
-    def __init__(self, error_class: ErrorClass = ErrorClass.ARTIFACT_INVALID) -> None:
+    def __init__(
+        self,
+        error_class: ErrorClass = ErrorClass.ARTIFACT_INVALID,
+        *,
+        diagnosis: ValidationDiagnosis | None = None,
+    ) -> None:
+        self.diagnosis = diagnosis
         super().__init__()
         self.error_class = error_class
 
@@ -183,7 +190,7 @@ def prepare_personal_result(
         or terminal.data.is_error
         or terminal.output is None
     ):
-        raise PersonalResultError()
+        raise PersonalResultError(diagnosis=terminal.diagnosis)
     if turn.usage_gap:
         ledger.note_observation_gap()
     try:
@@ -242,7 +249,15 @@ def prepare_agent_artifacts(
         output = checked_structured_output(result)
         summary = output.value
         if not isinstance(summary, dict):
-            raise PersonalResultError()
+            raise PersonalResultError(
+                diagnosis=ValidationDiagnosis(
+                    stage="schema",
+                    rule="type",
+                    instance_path="",
+                    expected="object",
+                    actual=json_type(summary),
+                )
+            )
         session = prepare_logical_session(
             result,
             price,

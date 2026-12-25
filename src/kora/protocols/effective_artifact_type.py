@@ -25,6 +25,7 @@ from kora.ir.structured_output import (
     parse_structured_output,
     parse_structured_output_json,
 )
+from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.protocols.common import ProtocolContext
 
@@ -84,6 +85,7 @@ class EffectiveInvalid:
     outcome: Literal["invalid"] = field(default="invalid", init=False)
     reason: Literal["schema_mismatch", "behavior_mismatch", "model_mismatch"]
     violation: ContractViolation | None = None
+    diagnosis: ValidationDiagnosis | None = field(default=None, repr=False)
     schema_rule: ParameterRule | None = field(default=None, repr=False)
 
 
@@ -117,7 +119,9 @@ def report(operation: str, outcome: str, reason: str) -> None:
         )
 
 
-def mismatch(rule: ParameterRule) -> EffectiveInvalid:
+def mismatch(
+    rule: ParameterRule, diagnosis: ValidationDiagnosis | None = None
+) -> EffectiveInvalid:
     return EffectiveInvalid(
         "schema_mismatch",
         ContractViolation(
@@ -126,6 +130,7 @@ def mismatch(rule: ParameterRule) -> EffectiveInvalid:
             path=(),
         ),
         schema_rule=rule,
+        diagnosis=diagnosis,
     )
 
 
@@ -154,7 +159,10 @@ class EffectiveArtifactType:
         if result.outcome == "refused":
             return EffectiveRefusal(cast("Reason", result.reason))
         if result.outcome == "invalid":
-            return mismatch(result.issue.rule if result.issue else ParameterRule.SCHEMA)
+            return mismatch(
+                result.issue.rule if result.issue else ParameterRule.SCHEMA,
+                result.issue.diagnosis if result.issue else None,
+            )
         return EffectiveValid(model, self.selection, self.summarize)
 
     def _validate(

@@ -17,6 +17,7 @@ from kora.api.artifact_routes import (
     ArtifactLineageRoute,
     RunArtifactsRoute,
 )
+from kora.api.attempt_trace import AttemptTraceRoute
 from kora.api.candidates import CandidateRoutes
 from kora.api.evaluation_plan import Environment
 from kora.api.evaluation_runner import EvaluationRunner
@@ -213,6 +214,7 @@ class TeamService:
             ),
             run_cost=RunCostRoute(self.database, self.clock),
             run_inputs=RunInputsRoute(self.database),
+            attempt_trace=AttemptTraceRoute(self.database, self.records.trace_request),
             run_actions=RunActionsRoute(self.database, self.clock),
             run_events=RunEventRoute(self.database, self.clock),
             run_result=RunResultRoute(self.database, self.records.read),

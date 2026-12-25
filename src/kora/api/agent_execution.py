@@ -56,6 +56,7 @@ from kora.ir import ErrorClass
 from kora.ir.json import JsonObject
 from kora.ir.node import ExecutionFailureReason
 from kora.ir.personal_dag import MAX_ATTEMPTS
+from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.models.team_http_worker import WorkerAgentBinding
 from kora.models.worker_claims import WorkerClaim
 from kora.observability.errors import raise_safe
@@ -421,6 +422,7 @@ class AgentExecution:
         error: ErrorClass | None,
         *,
         reason: ExecutionFailureReason | None = None,
+        diagnosis: ValidationDiagnosis | None = None,
     ) -> None:
         source = artifacts[0].draft_source if artifacts is not None else None
         pending: frozenset[str] = (
@@ -436,6 +438,7 @@ class AgentExecution:
                     source_binding_digest,
                     error,
                     reason=reason,
+                    diagnosis=diagnosis,
                 )
                 return
             except BranchSourcesPublished as changed:
@@ -476,6 +479,7 @@ class AgentExecution:
         error: ErrorClass | None,
         *,
         reason: ExecutionFailureReason | None = None,
+        diagnosis: ValidationDiagnosis | None = None,
     ) -> None:
         inputs = None
         if (
@@ -503,6 +507,7 @@ class AgentExecution:
                 artifacts = None
                 source_binding_digest = None
                 error = ErrorClass.INFRASTRUCTURE
+                diagnosis = None
                 if reason is not ExecutionFailureReason.WORKER_SHUTDOWN:
                     reason = None
             if error is None:
@@ -523,6 +528,7 @@ class AgentExecution:
                 source_binding_digest=source_binding_digest,
                 error=error,
                 reason=reason,
+                diagnosis=diagnosis,
                 kind=claim.execution_context.kind,
                 personal_codex=self.team is None,
                 checked_reviews=self.team is not None and self.team.checked_reviews,
@@ -542,5 +548,5 @@ class AgentExecution:
                 else None,
                 inputs=inputs if artifacts is not None else None,
             )
-            if self.team is not None and error is None:
+            if self.team is not None and (error is None or diagnosis is not None):
                 writer_transaction(authority.connection).before_commit(self._confirm)

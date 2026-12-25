@@ -4,8 +4,28 @@ from hashlib import sha256
 from kora.engine.attempt_inputs import BoundAttemptInput
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.transforms import InvalidTransform, project
+from kora.ir.validation_diagnosis import ValidationDiagnosis, pointer_child
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.protocols.first_agent import SummaryReference
+
+
+class MissingSelection(InvalidTransform):
+    def __init__(self, port: str) -> None:
+        self.diagnosis = ValidationDiagnosis(
+            stage="input_selection",
+            rule="missing_input",
+            instance_path=pointer_child("", port),
+        )
+        super().__init__("missing_field")
+
+
+def _select(value: JsonValue, path: str, port: str) -> JsonValue:
+    try:
+        return project(value, path)
+    except InvalidTransform as error:
+        if error.args == ("missing_field",):
+            raise MissingSelection(port) from None
+        raise
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -45,13 +65,13 @@ class SummarySource:
                 for key in path:
                     if not isinstance(key, str):
                         raise InvalidTransform("invalid_path")
-                    value = project(value, key)
+                    value = _select(value, key, name)
                 result[name] = value
             elif source == {"kind": "absent"}:
                 continue
             elif name in summaries:
                 result[name] = (
-                    project(summaries[name], path)
+                    _select(summaries[name], path, name)
                     if isinstance(path, str)
                     else summaries[name]
                 )

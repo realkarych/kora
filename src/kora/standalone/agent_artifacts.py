@@ -8,6 +8,7 @@ from typing import Self, cast
 
 from kora.db.completion import complete, finish_releasing
 from kora.engine.agent_records import AgentArtifact as AgentArtifact
+from kora.engine.agent_records import ArtifactValidationError
 from kora.ir.agent_session import (
     AgentSession,
     AgentSessionValidationError,
@@ -35,6 +36,7 @@ from kora.ir.structured_output import (
     parse_structured_output_json,
     same_descriptor,
 )
+from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.worker_claims import WorkerClaim
 from kora.plugins.artifact_type.agent_session import AgentSessionArtifactType
@@ -84,10 +86,15 @@ from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.protocols.worker_claim_wire import MAX_IMMUTABLE_BYTES
 
 
-class AgentArtifactError(ValueError):
-    def __init__(self, *, schema_rule: ParameterRule | None = None) -> None:
+class AgentArtifactError(ArtifactValidationError):
+    def __init__(
+        self,
+        *,
+        schema_rule: ParameterRule | None = None,
+        diagnosis: ValidationDiagnosis | None = None,
+    ) -> None:
         self.schema_rule = schema_rule
-        super().__init__("agent artifact verification failed")
+        super().__init__(diagnosis)
 
 
 def _object(value: object) -> JsonObject:
@@ -192,7 +199,9 @@ def _summary_bytes(
         raise AgentArtifactError()
     decision = prepared.validate(value, ctx)
     if isinstance(decision, EffectiveInvalid):
-        raise AgentArtifactError(schema_rule=decision.schema_rule)
+        raise AgentArtifactError(
+            schema_rule=decision.schema_rule, diagnosis=decision.diagnosis
+        )
     if not isinstance(decision, EffectiveValid) or decision.digest_fields(ctx) != [""]:
         raise AgentArtifactError()
     return decision.value.canonical_bytes()

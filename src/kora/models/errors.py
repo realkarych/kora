@@ -84,6 +84,10 @@ class EmptyDetails(WireRecord):
     pass
 
 
+class TraceUnavailableDetails(WireRecord):
+    reason: Literal["trace_expired", "trace_unavailable"]
+
+
 class ConflictDetails(WireRecord):
     reason: Literal[
         "lock_timeout",
@@ -239,6 +243,7 @@ class ApiError(WireRecord):
     retryable: StrictBool
     details: (
         EmptyDetails
+        | TraceUnavailableDetails
         | ConflictDetails
         | ResultConflictDetails
         | BacklogDetails
@@ -260,6 +265,11 @@ class ApiError(WireRecord):
                 else ApiErrorCode.CONFLICT
             )
             if self.code != expected:
+                raise PydanticCustomError(
+                    "api_details", "API error details are invalid."
+                )
+        elif isinstance(self.details, TraceUnavailableDetails):
+            if self.code != ApiErrorCode.NOT_FOUND:
                 raise PydanticCustomError(
                     "api_details", "API error details are invalid."
                 )

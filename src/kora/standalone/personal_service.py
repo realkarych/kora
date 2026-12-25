@@ -18,6 +18,7 @@ from kora.api.artifact_routes import (
     ArtifactLineageRoute,
     RunArtifactsRoute,
 )
+from kora.api.attempt_trace import AttemptTraceRoute
 from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_limits import READ
 from kora.api.graph_deployment_worker import DeploymentPreparer
@@ -198,6 +199,7 @@ class PersonalService:
             ),
             run_cost=RunCostRoute(database, self.clock),
             run_inputs=RunInputsRoute(database),
+            attempt_trace=AttemptTraceRoute(database, self.records.trace_request),
             run_actions=RunActionsRoute(database, self.clock),
             run_events=RunEventRoute(database, self.clock),
             run_result=RunResultRoute(database, self.records.read),

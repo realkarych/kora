@@ -10,6 +10,7 @@ from typing import Literal
 import pytest
 from sqlalchemy import select
 
+from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.client import KoraClient
 from kora.client.errors import ApiError
@@ -196,6 +197,7 @@ class Workflow:
     claims: list[WorkerClaim] = field(default_factory=list[WorkerClaim])
     delivered: asyncio.Queue[str] = field(default_factory=asyncio.Queue[str])
     credential: str = field(default="", repr=False)
+    application: ApiExchange = field(init=False, repr=False)
     run_id: str = ""
     barrier: tuple[str, int] | None = None
     blocked: str = ""
@@ -271,6 +273,7 @@ class Workflow:
             pair=pair,
         )
         app = service.application(self.preparer)
+        self.application = app
         try:
             async with (
                 lifespan(app),

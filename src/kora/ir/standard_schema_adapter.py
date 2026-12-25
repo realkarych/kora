@@ -1,7 +1,7 @@
 import re
 from collections.abc import Callable, Generator, Iterator, Mapping
 from fractions import Fraction
-from typing import Never, Protocol, cast
+from typing import Never, Protocol, cast, get_args
 
 from jsonschema import (
     Draft202012Validator,
@@ -18,6 +18,12 @@ from kora.ir.parameter_issue import MAX_EXPECTED_LENGTH, ParameterIssue, Paramet
 from kora.ir.schema_keywords import SIMPLE_TYPES
 from kora.ir.standard_schema_source import Sources
 from kora.ir.standard_schema_values import View
+from kora.ir.validation_diagnosis import (
+    ValidationDiagnosis,
+    ValidationRule,
+    json_type,
+    pointer_child,
+)
 
 ORDINALS: tuple[str, ...] = tuple(f"urn:kora:schema:{i}" for i in range(2048))
 SPECIFICATION = cast("Specification[View]", DRAFT202012)
@@ -87,6 +93,82 @@ def _expectation(rule: ParameterRule, argument: object) -> str | None:
     return _EXPECTATIONS.get(rule)
 
 
+def _output_path(error: ValidationError, rule: ParameterRule) -> str:
+    path = ""
+    schema = iter(error.schema_path)
+    positions = iter(error.path)
+    for key in schema:
+        if key == "properties":
+            field = next(schema, None)
+            if not isinstance(field, str) or field != next(positions, None):
+                return path
+        elif key in ("items", "prefixItems"):
+            index = next(positions, None)
+            if type(index) is not int or not 0 <= index <= 999999:
+                return path
+            if key == "prefixItems" and next(schema, None) != index:
+                return path
+            field = str(index)
+        elif key in (
+            "additionalProperties",
+            "propertyNames",
+            "patternProperties",
+            "unevaluatedProperties",
+            "contains",
+            "unevaluatedItems",
+        ):
+            return path
+        elif key == "dependentSchemas":
+            next(schema, None)
+            continue
+        else:
+            continue
+        child = pointer_child(path, field)
+        if child is None:
+            return path
+        path = child
+    if rule is ParameterRule.REQUIRED and next(positions, None) is None:
+        required = cast("list[str]", error.validator_value)
+        record = cast("dict[str, View]", error.instance)
+        missing = next((key for key in required if key not in record), None)
+        if missing is not None:
+            return pointer_child(path, missing) or path
+    return path
+
+
+def _output_issue(error: ValidationError, rule: ParameterRule) -> ParameterIssue:
+    name = rule.value
+    code = (
+        cast(ValidationRule, name)
+        if name in get_args(ValidationRule)
+        else "schema_mismatch"
+    )
+    argument: object = error.validator_value
+    actual = None if rule is ParameterRule.REQUIRED else json_type(error.instance)
+    expected = None
+    if (
+        rule is ParameterRule.TYPE
+        and isinstance(argument, str)
+        and argument in SIMPLE_TYPES
+    ):
+        expected = argument
+    elif rule in _BOUNDS and actual and type(argument) in (int, Fraction):
+        number = (
+            repr(float(argument)) if isinstance(argument, Fraction) else str(argument)
+        )
+        description = f"{actual} ({name} {number})"
+        if len(description) <= MAX_EXPECTED_LENGTH:
+            expected = description
+    diagnosis = ValidationDiagnosis(
+        stage="schema",
+        rule=code,
+        instance_path=_output_path(error, rule),
+        expected=expected,
+        actual=actual,
+    )
+    return ParameterIssue("output", rule, diagnosis=diagnosis)
+
+
 def _schema_issue(error: ValidationError, *, output: bool) -> ParameterIssue:
     keyword: object = error.validator
     try:
@@ -94,7 +176,7 @@ def _schema_issue(error: ValidationError, *, output: bool) -> ParameterIssue:
     except ValueError:
         rule = ParameterRule.SCHEMA
     if output:
-        return ParameterIssue("output", rule)
+        return _output_issue(error, rule)
     path = "params"
     schema = iter(error.schema_path)
     positions = iter(error.path)

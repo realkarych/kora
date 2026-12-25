@@ -20,6 +20,7 @@ from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonShapeError
 from kora.ir.node import ExecutionFailureReason
 from kora.ir.structured_output import StructuredOutputValidationError
+from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.errors import ApiErrorCode
 from kora.models.first_agent import (
@@ -44,7 +45,7 @@ from kora.protocols.first_agent import FirstAgentMismatch
 from kora.protocols.time import Clock
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.standalone.agent_artifacts import AgentArtifactError
-from kora.standalone.agent_records import AgentRecords
+from kora.standalone.agent_records import AgentRecords, SelectionUnavailable
 from kora.standalone.feedback_report import FeedbackInvalid
 from kora.standalone.personal_diagnostics import log_artifact_issue, schema_issue
 from kora.standalone.report_result import ReportRequest, ReportResult, UnavailableReport
@@ -56,11 +57,13 @@ class TurnDelivery:
     request_digest: str
     outcome: PersonalResult | ReportResult | ErrorClass
     reason: ExecutionFailureReason | None = None
+    diagnosis: ValidationDiagnosis | None = None
 
 
 @dataclass(slots=True, repr=False)
 class PersonalChannel:
     delivery: TurnDelivery | None = None
+    selection_failure: ValidationDiagnosis | None = None
     report: ReportRequest | UnavailableReport | None = None
     draft: PersonalDraft | NamedInputs | UnavailableDraft | None = None
     claim: WorkerClaim | None = None
@@ -79,6 +82,7 @@ class PersonalChannel:
             or self.claim.grant_history != claim.grant_history
         ):
             raise AgentExecutionRefused()
+        self.selection_failure = None
         self.report = None
         self.draft = None
         self.delivery = None
@@ -159,7 +163,9 @@ class PersonalClaims(WorkerClaimsRoute):
                     self.channel.report = await self.records.prepare_report(
                         self.channel.claim
                     )
-                except RunResultUnavailable:
+                except RunResultUnavailable as failure:
+                    if isinstance(failure, SelectionUnavailable):
+                        self.channel.selection_failure = failure.diagnosis
                     self.channel.report = UnavailableReport(
                         self.channel.claim.attempt_id
                     )
@@ -172,7 +178,9 @@ class PersonalClaims(WorkerClaimsRoute):
                     self.channel.draft, _ = await self.records.prepare_draft(
                         self.channel.claim
                     )
-                except RunResultUnavailable:
+                except RunResultUnavailable as failure:
+                    if isinstance(failure, SelectionUnavailable):
+                        self.channel.selection_failure = failure.diagnosis
                     self.channel.draft = UnavailableDraft(self.channel.claim.attempt_id)
         return response
 
@@ -270,6 +278,7 @@ class PersonalClaims(WorkerClaimsRoute):
                     return self.refuse()
                 outcome = delivery.outcome
                 issue = None
+                diagnosis = self.channel.selection_failure or delivery.diagnosis
                 artifacts = None
                 source = None
                 error = None
@@ -312,6 +321,9 @@ class PersonalClaims(WorkerClaimsRoute):
                     ) as failure:
                         if isinstance(failure, AgentArtifactError):
                             issue = schema_issue(failure.schema_rule)
+                            diagnosis = failure.diagnosis
+                        elif isinstance(failure, StructuredOutputValidationError):
+                            diagnosis = failure.diagnosis
                         artifacts = None
                         error = ErrorClass.ARTIFACT_INVALID
                     except KoraProtocolError:
@@ -340,6 +352,7 @@ class PersonalClaims(WorkerClaimsRoute):
                     except (AgentArtifactError, RunResultUnavailable) as failure:
                         if isinstance(failure, AgentArtifactError):
                             issue = schema_issue(failure.schema_rule)
+                            diagnosis = failure.diagnosis
                         artifacts = None
                         error = ErrorClass.ARTIFACT_INVALID
                     except KoraProtocolError:
@@ -353,6 +366,7 @@ class PersonalClaims(WorkerClaimsRoute):
                         source,
                         error,
                         reason=delivery.reason,
+                        diagnosis=diagnosis,
                     )
                 except AgentExecutionRefused:
                     grant = claim.current_grant
