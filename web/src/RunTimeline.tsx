@@ -8,8 +8,10 @@ import RunIdentity from './RunIdentity'
 import RunGraph from './RunGraph'
 import { topologyEnabled, useTopology } from './useTopology'
 import RunCost from './RunCost'
+import AttemptTrace from './AttemptTrace'
+import type { Detail } from './api/artifacts'
 import RunArtifacts from './RunArtifacts'
-import { RunInputs, RunVersion } from './RunInputs'
+import { InputPreview, RunInputs, RunVersion } from './RunInputs'
 import RunCancellation, { RunCleanup } from './RunCancellation'
 import ActionStatus from './ActionStatus'
 import './artifacts.css'
@@ -143,11 +145,12 @@ type TimelineProps = Scope & {
   expire: () => void
   refreshed: () => void
   revokeReview: () => void
+  denyTranscripts: () => void
 }
 
 export default function RunTimeline({
   namespace, run, access, unlisted, marker, suspended, submitting, queues, signOut, expire, refreshed,
-  revokeReview, navigation, visit, graphRuns, newRun,
+  revokeReview, denyTranscripts, navigation, visit, graphRuns, newRun,
 }: TimelineProps) {
   const [view, setView] = useState<View>({ kind: 'loading' })
   const [polling, setPolling] = useState(false)
@@ -156,6 +159,7 @@ export default function RunTimeline({
   const [revision, revise] = useState(0)
   const [usage, setUsage] = useState(false)
   const [inputsDenied, setInputsDenied] = useState(false)
+  const [traceDenied, denyTrace] = useState(false)
   const [uncertainCancellation, setUncertainCancellation] = useState(false)
   const [inspection, select] = useState<Inspection | 'step-changed' | 'event-missing' | null>(null)
   const graph = useRef<() => GraphPosition>(null)
@@ -239,6 +243,7 @@ export default function RunTimeline({
     const revalidate = action === 'focus'
     if (revalidate) {
       setInputsDenied(false)
+      denyTrace(false)
       setInitialGraph(undefined)
     }
     if (action === 'traverse') moving.current = { previous: requested.current, revalidating: false }
@@ -452,7 +457,17 @@ export default function RunTimeline({
       return visit(target, offset)
     }} />
 
-  const scope = { namespace, run, marker, expire }
+  const onAccessLost = useCallback((status: 401 | 403) => {
+    flushSync(() => {
+      if (status === 401 || marker !== csrfToken()) expire()
+      else denyTrace(true)
+    })
+  }, [marker, expire])
+  const resultDenied = useCallback(() => {
+    denyTrace(true)
+    revokeReview()
+  }, [revokeReview])
+  const scope = { namespace, run, marker, expire, onAccessLost }
   const permitted = !suspended && access !== 'checking' && access !== 'unavailable'
   const inspectable = permitted && (view.kind === 'ready' || quiet) && !stale
   const paging = busy && !!page && !view.revalidating && !quiet
@@ -471,15 +486,30 @@ export default function RunTimeline({
       || (event.kind === observedEnd && !event.node_instance_id && !event.attempt_id))?.id : undefined
   const canReadInputs = access !== 'denied' && !inputsDenied
   const denyInputs = () => { setInputsDenied(true) }
-  const artifactScope = { ...scope, denyInputs: canReadInputs ? denyInputs : undefined }
-  const compare = artifacts && canReadInputs && page?.items.some(event => event.kind === 'node.failed')
+  const compare = artifacts && canReadInputs && !!page
+  const artifactScope = { ...scope, denyInputs: canReadInputs ? denyInputs : undefined,
+    compareInputs: (item: Detail) => compare && <RunInputs scope={scope} page={page} compare={item} deny={denyInputs} /> }
+  function attemptTools(attempt: string, node: string | null) {
+    if (!inspectable) return null
+    return <>
+      {artifacts && <RunArtifacts key={attempt} {...artifactScope} attempt={attempt} node={node} />}
+      {compare && <RunArtifacts key={JSON.stringify([attempt, page.graph, page.graph_version_id, page.graph_version_number])}
+        {...scope} attempt={attempt} node={node}
+        denyInputs={denyInputs} comparison={{ page, render: (item, json) => <InputPreview run={run} compare={item} json={json} /> }} />}
+      {canReadInputs && !traceDenied
+        ? <AttemptTrace key={'trace-' + attempt} scope={scope} attempt={attempt} denied={denyTranscripts} />
+        : <p className="attempt-context" id="trace-denied" tabIndex={-1} aria-live="polite">
+          Transcripts access required to inspect attempt trace.
+        </p>}
+    </>
+  }
   const showCost = (view.kind === 'ready' && !stale) || quiet
   const cost = showCost && !suspended && !origin && <RunCost
     syncing={busy}
     syncHistory={!source && !historical ? () => { void load(null, 'cost') } : undefined}
     key={selection?.attempt}
     target={selection?.attempt ? { attempt: selection.attempt, node: selection.node } : undefined}
-    namespace={namespace} run={run} marker={marker} expire={expire}
+    {...scope}
     denied={failure => {
       stopPoll()
       owned.current?.abort()
@@ -497,7 +527,9 @@ export default function RunTimeline({
   function jump(target: 'Result' | 'Inputs' | 'Artifacts') {
     if (source) flushSync(close)
     if (target === 'Result') {
-      restoreFocus(document.getElementById('run-result'))
+      const result = document.getElementById('run-result')
+      result?.focus({ preventScroll: true })
+      result?.scrollIntoView({ block: 'start' })
       return
     }
     const button = tools.current?.querySelector<HTMLButtonElement>(`[data-inspect="${target}"]`)
@@ -574,7 +606,7 @@ export default function RunTimeline({
         {page && keepSummary && <RunSummary mapped={!!topology.definition} key={page.graph_version_id} graphVersion={page.graph_version_id}
           historical={historical} namespace={namespace} run={run} observedEnd={observedEnd}
           revision={revision} busy={busy} syncResult={syncResult} usage={usage}
-          events={page.items} revokeReview={revokeReview}
+          events={page.items} revokeReview={resultDenied}
           inspectStep={inspectNode} setFinalAttempt={setFinalAttempt}
           access={(busy && !quiet) || interrupted ? 'refreshing' : access} marker={marker} expire={expire}
           inspecting={!inspectingStep && (!!source || !!origin)} />}
@@ -584,8 +616,7 @@ export default function RunTimeline({
         {!source && !origin && page && inspectable && <div className="run-inspections" role="group" aria-label="Run inspection">
           <RunVersion scope={scope} page={page} />
           {canReadInputs && <RunInputs scope={scope} page={page} deny={denyInputs} />}
-          {artifacts && <RunArtifacts {...artifactScope} completion={completion}
-            compareInputs={item => compare && <RunInputs scope={scope} page={page} compare={item} deny={denyInputs} />} />}
+          {artifacts && <RunArtifacts {...artifactScope} completion={completion} />}
           <ActionStatus {...scope} />
           <RunCancellation {...scope} events={page.items} finished={finished} refresh={reloadLatest} uncertain={setUncertainCancellation} />
           {cancelled && <RunCleanup {...scope} uncertain={setUncertainCancellation} />}
@@ -636,13 +667,13 @@ export default function RunTimeline({
           </div>
           {!suspended && source && selection && <EventInspector key={selection.stepId ?? source.id} source={source} events={page.items}
             stepActions={stepActions(source, selection.attempt)} stepId={selection.stepId} freshness={freshness()} cost={cost}
-            artifacts={artifacts && selection.attempt && <RunArtifacts key={selection.attempt}
-              {...artifactScope} attempt={selection.attempt} node={selection.node} />}
+            attemptTools={selection.attempt && attemptTools(selection.attempt, selection.node)}
             finished={finished} attempt={selection.attempt} busy={busy} close={close} follow={startFollowing}
             choose={attempt => { select({ ...selection, attempt }) }}>
             {destination}
           </EventInspector>}
           {!suspended && origin && displayed && <AttemptHistory key={displayed.cursor} run={run}
+            attemptTools={attemptTools(origin.selection.attempt, origin.selection.node)}
             stepId={origin.selection.stepId} freshness={freshness(true)}
             attempt={origin.selection.attempt} openerId={origin.selection.event} events={page.items}
             latest={displayed.cursor === null} more={cursor != null} busy={busy}
@@ -651,7 +682,6 @@ export default function RunTimeline({
               returning.current = origin
               void load(origin.cursor, 'traverse')
             }}>
-            {artifacts && <RunArtifacts {...artifactScope} attempt={origin.selection.attempt} node={origin.selection.node} />}
             {destination}
           </AttemptHistory>}
         </div>}

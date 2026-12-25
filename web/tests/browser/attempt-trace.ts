@@ -1,0 +1,197 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { join } from 'node:path'
+import { checkKeyboardFocus } from './page.ts'
+import { journey, origin, root } from './run-list.ts'
+import { eventGraph, saved } from './run-result.ts'
+
+export async function checkAttemptTrace(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const run = saved.run_id
+    const path = origin + root + 'runs/' + run
+    const at = '2026-12-16T09:00:00.123456Z'
+    const key = (id: number) => String(id).padStart(26, '0')
+    const step = 'desk@2.writer'
+    const prior = 'att_' + key(1)
+    const row = (id: number, kind: string, node: number, node_path: string | null, attempt_id: string | null = null) => ({
+      id: 'event_' + key(id), kind, run_id: run, at, node_path, attempt_id,
+      actor: { kind: 'system', component: 'scheduler' }, node_instance_id: node ? 'node_' + key(node) : null,
+    })
+    const items = [
+      row(6, 'run.failed', 0, null),
+      { ...row(5, 'node.failed', 1, 'desk'), reason: 'attempt_failed' },
+      { ...row(4, 'branch.selected', 2, 'desk@2.gate'), selected_targets: ['$fail_attempt'] },
+      row(3, 'node.succeeded', 3, step, saved.attempt_id),
+      { ...row(2, 'attempt.failed', 3, step, prior), reason: 'artifact_invalid' },
+      { ...row(1, 'branch.selected', 4, 'desk@1.gate'), selected_targets: [] },
+    ]
+    const header = { namespace: 'default', run_id: run, attempt_id: prior, node_path: step, node_kind: 'agent',
+      attempt_number: 1, subgraph_attempt: 2, status: 'failed', error_class: 'artifact_invalid' }
+    const info = { request_state: 'prepared', instruction_digest: 'a'.repeat(64), schema_digest: 'b'.repeat(64),
+      harness_wrapper_note: 'The harness adds wrapper instructions.' }
+    const present = { availability: 'present', source_bytes: null, retained_bytes: null, digest: null }
+    const absent = { ...present, availability: 'unavailable' }
+    const diagnosis = { stage: 'schema', rule: 'type', instance_path: '/items/2/count', expected: 'integer',
+      actual: 'number', line: null, column: null }
+    const outline = { ...header, ...info, view: 'outline', harness: 'recorded', model: 'test-model',
+      sections: { prompt: present, validation: present, raw_output: absent, turns: absent },
+      validation_diagnosis: diagnosis, spans: [], turn_count: null, tool_call_count: null, next_recommended_view: 'prompt' }
+    const text = '<img>🧪\u202e' + 'word'.repeat(200)
+    const offset = new TextEncoder().encode(text).length
+    const first = { ...header, ...info, view: 'prompt', render_profile: 'literal', prompt_chunk: text,
+      truncated: true, next_cursor: 'more.2', offset_bytes: 0, total_bytes: offset + 3, resolved_inputs: { id: 'private-input' },
+      resolved_inputs_truncated: false }
+    const next = { ...first, prompt_chunk: 'end', next_cursor: null, offset_bytes: offset, truncated: false, resolved_inputs: null }
+    const endpoint = path + '/attempts/' + prior + '/trace'
+    const calls: string[] = []
+    const press = (name: string) => page.getByRole('button', { name, exact: true }).press('Enter')
+    const panel = page.locator('#event-inspector')
+    const choose = (id: string) => panel.locator('.relation').filter({ hasText: id }).press('Enter')
+    const trace = panel.locator('.attempt-trace')
+    const prompt = trace.getByRole('region', { name: 'Rendered Kora prompt' })
+    const inputs = trace.getByRole('region', { name: 'Resolved inputs' })
+    const open = async () => {
+      await press('Show attempt trace')
+      await press('Show prompt & inputs')
+      await inputs.waitFor()
+    }
+    await page.route(path + '/events?**', route => route.fulfill({ json: { ...eventGraph, items, observed_at: at, next_cursor: null } }))
+    await page.route(endpoint + '?**', async (route, request) => {
+      assert.equal(request.method(), 'GET')
+      assert.equal(await request.headerValue('authorization'), null)
+      const query = new URL(request.url()).search
+      calls.push(query)
+      await route.fulfill({ json: query === '?view=outline' ? outline : query === '?view=prompt' ? first : next })
+    })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto(origin + '/console/runs/default/' + run)
+    await press('Inspect step node_' + key(3))
+    await choose(prior)
+
+    assert.equal(calls.length, 0)
+    assert.match(await panel.locator('.round-history').innerText(), /Round 2 .*Rejected by desk@2.gate/u)
+    assert.doesNotMatch(await panel.locator('.round-history').innerText(), /Rejected by desk@1/u)
+    assert.match(await panel.locator('.round-history').innerText(), /Subgraph stopped/u)
+
+    await press('Show attempt trace')
+    await trace.getByText(diagnosis.instance_path).waitFor()
+
+    assert.deepEqual(calls, ['?view=outline'])
+    assert.equal(await trace.getByText('unavailable', { exact: true }).count(), 2)
+    assert.equal(await prompt.count(), 0)
+
+    await press('Show prompt & inputs')
+    await inputs.waitFor()
+
+    assert.equal(await prompt.textContent(), text.replace('\u202e', '\\u202e'))
+    assert.equal(await trace.locator('img').count(), 0)
+    await checkKeyboardFocus(prompt)
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+
+      assert(await panel.evaluate(element => [element, ...element.querySelectorAll('pre, .attempt-trace')]
+        .every(node => node.scrollWidth <= node.clientWidth)))
+      await page.screenshot({ path: join(output, 'attempt-trace-' + colorScheme + '.png') })
+    }
+
+    await press('Load more')
+    await trace.getByRole('button', { name: 'Load more' }).waitFor({ state: 'detached' })
+
+    assert.equal(calls.at(-1), '?view=prompt&cursor=more.2')
+    assert(await prompt.evaluate(node => node.textContent.endsWith('end')))
+    assert.match(await inputs.innerText(), /private-input/u)
+
+    await panel.locator('.relation').press('Enter')
+    await choose(saved.attempt_id)
+
+    assert.equal(await prompt.count(), 0)
+    assert.doesNotMatch(await panel.innerText(), /private-input|test-model|items\/2/u)
+
+    await panel.locator('.relation').press('Enter')
+    await choose(prior)
+    const summary = endpoint + '?view=outline'
+    await page.route(summary, route => route.fulfill({ json: { ...outline, validation_diagnosis: null } }), { times: 1 })
+    await page.route(endpoint + '?view=validation', route => route.fulfill({ json: {
+      ...header, view: 'validation', schema_digest: info.schema_digest, candidate_index: null, diagnosis: {
+        stage: 'parse', rule: 'invalid_json', instance_path: null, expected: null, actual: null, line: 3, column: 7,
+      },
+    } }), { times: 1 })
+    await page.route(endpoint + '?view=prompt', route => route.fulfill({ json: {
+      ...first, resolved_inputs: null, resolved_inputs_truncated: true,
+    } }), { times: 1 })
+
+    await press('Show attempt trace')
+    await press('Show validation diagnosis')
+    await trace.getByText('invalid_json').waitFor()
+    await press('Show prompt & inputs')
+    await trace.getByText(/Resolved inputs were truncated/u).waitFor()
+
+    assert.deepEqual(await trace.locator('.trace-validation dd').allTextContents(), ['parse', 'invalid_json', '3', '7'])
+    assert.equal(await inputs.count(), 0)
+    await press('Hide attempt trace')
+
+    for (const [status, reason, message] of [
+      [404, 'trace_expired', 'This trace has expired.'],
+      [404, 'trace_unavailable', 'No trace data is available for this request.'],
+      [404, undefined, 'Attempt trace not found.'],
+      [503, undefined, 'The trace service is unavailable.'],
+    ] as const) {
+      await page.route(summary, route => route.fulfill({ status, json: { error: {
+        code: status === 404 ? 'API001' : 'API011', details: { reason }, location: null, request_id: 'req_test',
+        message: status === 404 ? 'private' : 'Required service is unavailable.', retryable: status === 503,
+      } } }), { times: 1 })
+
+      await press('Show attempt trace')
+      await trace.getByText(message).waitFor()
+
+      assert.doesNotMatch(await trace.innerText(), /private|test-model|items\/2/u)
+      assert.equal(await trace.getByRole('button', { name: 'Retry trace' }).count(), status === 503 ? 1 : 0)
+      await press('Hide attempt trace')
+    }
+
+    await open()
+    const release = new AbortController()
+    const more = endpoint + '?view=prompt&cursor=more.2'
+    await page.route(more, async route => {
+      await once(release.signal, 'abort')
+      await route.fulfill({ json: next })
+    }, { times: 1 })
+    const pending = page.waitForRequest(more)
+    await press('Load more')
+    const held = await pending
+    const stopped = page.waitForEvent('requestfailed', { predicate: request => request === held })
+
+    await panel.locator('.relation').press('Enter')
+    await choose(saved.attempt_id)
+    release.abort()
+
+    assert.equal((await stopped).failure()?.errorText, 'net::ERR_ABORTED')
+    assert.equal(await inputs.count(), 0)
+    assert.equal(await prompt.count(), 0)
+
+    await panel.locator('.relation').press('Enter')
+    await choose(prior)
+    await open()
+    await page.route(more, route => route.fulfill({ status: 403, contentType: 'application/json', body: 'private' }), { times: 1 })
+
+    await press('Load more')
+    await panel.getByText(/Transcripts access required/u).waitFor()
+
+    assert.equal(await trace.count(), 0)
+    assert(await panel.getByRole('button', { name: 'Show attempt cost' }).isVisible())
+    assert(await panel.getByRole('list', { name: 'Related events' }).isVisible())
+    assert.doesNotMatch(await panel.innerText(), /private|test-model|items\/2/u)
+
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await open()
+    await page.route(more, route => route.fulfill({ status: 401, body: 'private' }), { times: 1 })
+
+    await press('Load more')
+    await page.getByText(/Sign in to view/u).waitFor()
+
+    assert.equal(await panel.count(), 0)
+    assert.deepEqual(diagnostics.events.map(event => event.kind), [
+      ...Array.from({ length: 4 }, () => ['http', 'console']).flat(), 'requestfailed', 'http', 'console', 'http', 'console',
+    ])
+  })
+}

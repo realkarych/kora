@@ -250,7 +250,8 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
           else navigate(() => navigation.openList(scope.namespace, graph, scope.run))
         }}
         navigation={navigation} visit={(run, offset) => navigate(() => navigation.open(scope.namespace, run, offset))}
-        refreshed={refresh} revokeReview={revokeReview} signOut={() => { void signOut() }} />}
+        refreshed={refresh} revokeReview={revokeReview} denyTranscripts={() => { denyTranscripts(true) }}
+        signOut={() => { void signOut() }} />}
       {browser?.view === 'Inbox' && <Inbox namespace={browser.namespace} marker={marker} expire={expire} close={exitBrowser} />}
       {browser?.view === 'Commit reviews' && <BoundInbox namespace={browser.namespace} marker={marker} expire={expire} close={exitBrowser} />}
       {browser?.view === 'Runs' && <RunList key={generation} namespace={browser.namespace} marker={marker}

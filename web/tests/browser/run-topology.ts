@@ -405,6 +405,8 @@ async function checkMobileBack(output: string, short = false) {
         for (const step of steps) await button(step).press('Enter')
       } else await button(mode).press('Enter')
       await button('View run result').press('Enter')
+      await checkKeyboardFocus(page.locator('#run-result'))
+      assert(await page.locator('.topic-report tbody tr').first().evaluate(row => row.getBoundingClientRect().bottom <= innerHeight))
       await button('New run on default').press('Enter')
       await button('Start run').waitFor()
 
@@ -887,6 +889,16 @@ export async function runTopologyChecks(output: string) {
     assert(await dialog.locator('.event-targets').getByText('manual').isVisible())
     await page.keyboard.press('Escape')
     await checkKeyboardFocus(button('View branch decision'))
+
+    await page.locator('#map-route').press('Enter')
+    await button('View branch decision').press('Enter')
+    await dialog.waitFor()
+
+    assert(await dialog.locator('.event-targets').getByText('manual').isVisible())
+    await page.keyboard.press('Escape')
+    await checkKeyboardFocus(button('View branch decision'))
+    assert.equal(await details.locator('.map-relation > b').evaluate(badge => getComputedStyle(badge).whiteSpace), 'nowrap')
+    await page.locator('#map-manual').press('Enter')
 
     await button('Inspect step and attempts').press('Enter')
     await dialog.getByRole('button', { name: /Inspect attempt/u }).press('Enter')

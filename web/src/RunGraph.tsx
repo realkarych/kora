@@ -60,6 +60,7 @@ function Overview({ item, layout, evidence, choose, historical, paging, inspect,
   const attempts = new Set(data?.events.flatMap(event => event.attempt_id ? [event.attempt_id] : []))
   const route = incoming.find(edge => edge.kinds.includes('branch'))
   const choice = route && evidence(route.source)?.branch
+  const decision = data?.branch
   const decided = choice?.selected_targets?.includes(node.id)
   const others = incoming.filter(edge => edge !== route)
   const reason = latest && (eventReason(latest) ?? (latest.kind === 'node.failed' && latest.attempt_id
@@ -98,13 +99,17 @@ function Overview({ item, layout, evidence, choose, historical, paging, inspect,
       </>}
       {data?.branch?.selected_targets && <p>Selected targets<br /><code>{data.branch.selected_targets.join(', ') || 'None'}</code></p>}
     </div>
+    {decision && <button id="map-own-decision" type="button" className="graph-link" aria-haspopup="dialog"
+      onClick={() => { inspect(decision, 'map-own-decision') }}>
+      View branch decision <Icon name="arrow" size={15} />
+    </button>}
     {latest && stepActions(latest)}
     {route && <section>
       <h3>{decided ? 'Chosen by' : data?.state === 'skipped' && decided === false ? 'Skipped by' : 'Branch'}</h3>
       {relation(route)}
       {choice && <button id="map-branch-action" type="button" className="graph-link" aria-haspopup="dialog"
         onClick={() => { inspect(choice, 'map-branch-action') }}>
-        View branch decision <Icon name="arrow" size={15} />
+        {decision ? 'View preceding branch decision' : 'View branch decision'} <Icon name="arrow" size={15} />
       </button>}
     </section>}
     {instance && <section>

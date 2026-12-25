@@ -82,3 +82,41 @@
 @media (max-width: 360px) {
   .run-shortcuts button span[aria-hidden] { display: none; }
 }
+
+.attempt-trace, #trace-denied { margin-top: 8px; }
+.attempt-trace > button { width: 100%; }
+.attempt-trace > div { padding-block: 12px; }
+.attempt-trace .trace-step { display: grid; gap: 4px; }
+.trace-step strong { font: 14px/20px var(--font-mono); }
+.inspector-content .trace-step + h3, .inspector-content .trace-validation h3 { margin-top: 0; }
+.trace-validation, .round-history {
+  margin-top: 12px;
+  padding: 12px;
+  border-left: 3px solid var(--attention);
+  background: var(--attention-bg);
+}
+.inspector-content .round-history h3 { margin-top: 0; }
+.inspector-content .round-history code, .inspector-content .attempt-trace code { display: inline; margin: 0; }
+.round-history p + p { margin-top: 6px; }
+.attempt-trace [role="alert"] { color: var(--danger); }
+.attempt-trace dl { display: grid; grid-template-columns: 6rem minmax(0, 1fr); gap: 6px 8px; margin: 8px 0; }
+.attempt-trace dt, .attempt-trace p { color: var(--muted); }
+.trace-validation dt { color: var(--attention); }
+.attempt-trace dd { margin: 0; font-weight: 700; }
+.attempt-trace summary { cursor: pointer; padding-block: 12px; }
+.attempt-trace .trace-sections { grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); margin-bottom: 12px; }
+.trace-sections div { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.trace-sections dd { background: var(--fill-gray); padding: 2px 6px; border-radius: 5px; font-size: 12px; }
+.attempt-trace pre {
+  margin: 8px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font: 13px/20px var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  max-height: min(36dvh, 24rem);
+}
+.attempt-trace :is(p, .trace-step) + button { margin-top: 8px; }

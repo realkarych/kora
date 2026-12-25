@@ -17,6 +17,7 @@ body:has(.inspection[open]) { overflow: hidden; }
 
 .run-timeline dialog.inspection[open] {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   position: fixed;
   inset: 0;
@@ -51,6 +52,7 @@ body:has(.inspection[open]) { overflow: hidden; }
 .inspection-body .inspection-switch > button { border-color: transparent; padding-inline: 5px; color: var(--accent); font-weight: 600; }
 .inspection-body .inspection-switch > button:hover { text-decoration: underline; }
 .inspection-head > div { min-width: 0; }
+.inspection-head h2 + code { margin-top: 8px; }
 .inspection-head .inspection-close { flex-shrink: 0; }
 .inspection-caption > span { white-space: nowrap; }
 .inspection-head {
@@ -65,6 +67,7 @@ body:has(.inspection[open]) { overflow: hidden; }
 .inspection-head .inspection-return { flex: none; max-width: 50%; color: var(--accent); }
 .inspection-head .inspection-close { font-size: 22px; width: 44px; border-color: transparent; }
 .inspection-body {
+  min-width: 0;
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;

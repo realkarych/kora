@@ -53,34 +53,36 @@ export function RunInputs({ scope, page, compare, deny }: Props & { compare?: De
     initial={readInputs(scope, page)} deniedOnClose={deny}
     retryLabel="Retry inputs" explain={failure => failure.status === 403
       ? 'You need transcript access in this namespace to read run inputs.' : undefined}>
-    {({ json }) => {
-      const inputs = json === null
-        ? <p role="status">Run inputs truncated. The preview omits parameters over 16 KiB or 32 levels deep.
-          Keep a local copy of large inputs to compare individual records later.</p>
-        : <JsonEvidence title="Run inputs JSON" json={json} />
-      if (!compare) return inputs
-      const diff = differences(compare, json)
-      return <div className="input-comparison">
-        <div className="comparison-guide">
-          {diff ? <>
-            <strong>Unique message IDs · {diff.artifact.length || diff.inputs.length ? 'Differences' : 'Same IDs'}</strong>
-            <UniqueIds label="Only in artifact" ids={diff.artifact} />
-            <UniqueIds label="Only in run inputs" ids={diff.inputs} />
-            <p>Check the JSON for order, duplicates and other values.</p>
-          </> : <p>Compare the previews manually. ID differences require complete message lists in both previews.</p>}
-        </div>
-        <section>
-          <h3><ArtifactName value={compare.output_name} /> · <ArtifactName value={compare.type_name} /></h3>
-          <ArtifactPreview item={compare} />
-        </section>
-        <section>
-          <h3>Input parameters</h3>
-          {compare.run_id === scope.run && <QuoteComparison item={compare} json={json} />}
-          {inputs}
-        </section>
-      </div>
-    }}
+    {({ json }) => <InputPreview run={scope.run} compare={compare} json={json} />}
   </RunPanel>
+}
+
+export function InputPreview({ run, compare, json }: { run: string; compare?: Detail; json: string | null }) {
+  const inputs = json === null
+    ? <p role="status">Run inputs truncated. The preview omits parameters over 16 KiB or 32 levels deep.
+      Keep a local copy of large inputs to compare individual records later.</p>
+    : <JsonEvidence title="Run inputs JSON" json={json} />
+  if (!compare) return inputs
+  const diff = differences(compare, json)
+  return <div className="input-comparison">
+    <div className="comparison-guide">
+      {diff ? <>
+        <strong>Unique message IDs · {diff.artifact.length || diff.inputs.length ? 'Differences' : 'Same IDs'}</strong>
+        <UniqueIds label="Only in artifact" ids={diff.artifact} />
+        <UniqueIds label="Only in run inputs" ids={diff.inputs} />
+        <p>Check the JSON for order, duplicates and other values.</p>
+      </> : <p>Compare the previews manually. ID differences require complete message lists in both previews.</p>}
+    </div>
+    <section>
+      <h3><ArtifactName value={compare.output_name} /> · <ArtifactName value={compare.type_name} /></h3>
+      <ArtifactPreview item={compare} />
+    </section>
+    <section>
+      <h3>Input parameters</h3>
+      {compare.run_id === run && <QuoteComparison item={compare} json={json} />}
+      {inputs}
+    </section>
+  </div>
 }
 
 export function RunVersion({ scope, page }: Props) {

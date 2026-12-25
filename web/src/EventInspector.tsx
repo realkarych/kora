@@ -61,6 +61,7 @@ export function EventDetails({ event }: { event: RunEvent }) {
     {event.node_path && <code className="step-path">{event.node_path}</code>}
     {event.kind === 'branch.selected' && event.selected_targets && <span className="event-targets">
       Selected targets <code>{event.selected_targets.join(', ') || 'None'}</code>
+      {event.selected_targets.includes('$fail_attempt') && ' · Branch rejected this round.'}
     </span>}
     {reason === 'manual_source_verification' && <span className="event-reason">
       The quote was absent from the original message. Verify the source manually. No approval was requested.
@@ -167,6 +168,33 @@ function AttemptReference({ id }: { id: string }) {
   return <div className="event-attempt">Attempt <code>{id}</code></div>
 }
 
+function Rounds({ events, path }: { events: RunEvent[]; path?: string | null }) {
+  if (!path) return null
+  const wrapper = path.split('@')[0]
+  if (!wrapper) return null
+  const rounds = new Map<number, string[]>()
+  for (const event of events) {
+    if (!event.node_path?.startsWith(wrapper + '@')) continue
+    const round = Number(event.node_path.slice(wrapper.length + 1, event.node_path.indexOf('.')))
+    const rejected = rounds.get(round) ?? []
+    if (event.kind === 'branch.selected' && event.selected_targets?.includes('$fail_attempt')) {
+      if (!rejected.includes(event.node_path)) rejected.push(event.node_path)
+    }
+    rounds.set(round, rejected)
+  }
+  if (!rounds.size) return null
+  const failed = events.find(event => event.node_path === wrapper && event.kind === 'node.failed')
+  return <section className="round-history">
+    <h3>{wrapper} · Rounds on this page</h3>
+    {[...rounds].sort(([a], [b]) => a - b).map(([round, rejected]) => <p key={round}>
+      Round {round}{round > 1 && ' (subgraph retry)'}
+      {rejected.map(step => <span key={step}> · Rejected by <code>{step}</code> ($fail_attempt)</span>)}
+    </p>)}
+    {failed && <p>Subgraph stopped · {failed.reason ?? 'failed'}.
+      {failed.reason === 'attempt_failed' && ' No further round ran. This history cannot tell whether the retry limit was exhausted.'}</p>}
+  </section>
+}
+
 function RelatedEvents({ related, selected, showAttempts }: { related: RunEvent[]; selected?: string; showAttempts?: boolean }) {
   return <ol aria-label="Related events" role="list">
     {related.map(event => <li key={event.id}>
@@ -194,12 +222,13 @@ type HistoryProps = {
   earlier: () => void
   restart: () => void
   returnToEvent: () => void
+  attemptTools: ReactNode
   freshness: ReactNode
   children: ReactNode
 }
 
 export function AttemptHistory({
-  run, attempt, openerId, stepId, events, latest, more, busy, freshness, close, earlier, restart, returnToEvent, children,
+  run, attempt, openerId, stepId, events, latest, more, busy, freshness, close, earlier, restart, returnToEvent, attemptTools, children,
 }: HistoryProps) {
   const matches = events.filter(event => event.run_id === run && event.attempt_id === attempt)
   return <InspectorPanel title="Attempt history" description="attempt-status" identity={attempt}
@@ -220,6 +249,8 @@ export function AttemptHistory({
       <button type="button" aria-disabled={busy}
         onClick={() => { if (!busy) restart() }}>Latest events</button>
     </div>
+    {attemptTools}
+    <Rounds events={events} path={matches.find(item => item.node_path)?.node_path} />
     {matches.length > 0 && <RelatedEvents related={matches} />}
     {children}
   </InspectorPanel>
@@ -231,7 +262,7 @@ type InspectorProps = {
   finished: boolean
   cost: ReactNode
   stepActions: ReactNode
-  artifacts: ReactNode
+  attemptTools: ReactNode
   source: RunEvent
   stepId?: string
   events: RunEvent[]
@@ -242,7 +273,7 @@ type InspectorProps = {
   close: () => void
 }
 
-export default function EventInspector({ source, stepId, events, attempt, finished, busy, choose, follow, close, cost, artifacts, stepActions, freshness, children }: InspectorProps) {
+export default function EventInspector({ source, stepId, events, attempt, finished, busy, choose, follow, close, cost, attemptTools, stepActions, freshness, children }: InspectorProps) {
   const node = source.node_instance_id
   const related = events.filter(event => attempt !== null
     ? event.attempt_id === attempt
@@ -261,10 +292,11 @@ export default function EventInspector({ source, stepId, events, attempt, finish
       onClick={() => { if (!busy) follow() }}>Follow this attempt</button>}
     {attempt !== null && <Elapsed events={related} end={related.find(settlement)} />}
     {attempt !== null && cost}
-    {artifacts}
+    {attemptTools}
+    <Rounds events={events} path={related.find(item => item.node_path)?.node_path ?? source.node_path} />
     {attempt === null && attempts.size > 0 && <>
       <h3>Attempts on this page</h3>
-      {attempts.size > 1 && <p className="attempt-context">Latest visible event per attempt</p>}
+      {attempts.size > 1 && <p className="attempt-context">Step retries · Latest visible event per attempt</p>}
       {Array.from(attempts, ([id, event]) => <button key={id} type="button" className="relation"
         aria-disabled={busy} onClick={() => { if (!busy) choose(id) }}>
         <span className="attempt-choice">

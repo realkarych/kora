@@ -296,13 +296,10 @@ export async function readResponse(
   const response = await fetchPage().catch(() => { throw new RunEventsFailure('connection') })
   const { session } = exchange
   exchange.requestId = safeCorrelation(response.headers.get('x-request-id'), token ?? session?.marker)
-  try {
-    const detached = await detachRunEventsBody(response, check, allowCreated, bodyLimit)
-    exchange.errorText = detached.errorText
-    return detached.response
-  } finally {
-    if (response.status === 401 && session && !session.signal?.aborted) session.expire()
-  }
+  if (response.status === 401 && session && !session.signal?.aborted) session.expire()
+  const detached = await detachRunEventsBody(response, check, allowCreated, bodyLimit)
+  exchange.errorText = detached.errorText
+  return detached.response
 }
 
 function runBudget(caller: AbortSignal | undefined, duration = deadlineMs) {
