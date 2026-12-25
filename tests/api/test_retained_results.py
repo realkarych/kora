@@ -13,9 +13,9 @@ from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.conformance.capture import Capture
+from kora.db.attempt_traces_v1 import ATTEMPT_TRACES_REVISION
 from kora.db.connection import Database, DatabaseSettings
 from kora.db.evaluations_v1 import EVALUATIONS_REVISION
-from kora.db.experiments_v1 import EXPERIMENTS_REVISION
 from kora.db.migrations import upgrade_database
 from kora.db.tables import artifact_version, run
 from kora.ir.cost import timestamp_wire
@@ -229,8 +229,8 @@ async def test_migrated_saved_result_expires_after_restart_without_rewriting_evi
 
     assert (upgrade.from_revision, upgrade.to_revision, upgrade.steps) == (
         EVALUATIONS_REVISION,
-        EXPERIMENTS_REVISION,
-        1,
+        ATTEMPT_TRACES_REVISION,
+        2,
     )
     assert original.status_code == preview.status_code == 200
     assert original.json()["output"] == preview.json()["preview"] == case.result.summary

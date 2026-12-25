@@ -17,8 +17,8 @@ from kora.cel_eval.thread import Evaluator
 from kora.client import ClientError, KoraClient
 from kora.client.errors import ApiError, Failure, Outcome
 from kora.conformance.capture import captured
+from kora.db.attempt_traces_v1 import ATTEMPT_TRACES_REVISION
 from kora.db.connection import Database, DatabaseSettings, Dialect
-from kora.db.experiments_v1 import EXPERIMENTS_REVISION
 from kora.db.first_claim_catalog import postgres_catalog_absent
 from kora.db.first_claim_catalog_v1 import FIRST_CLAIM_CATALOG_REVISION
 from kora.db.migrations.environment import alembic_config, current_revision
@@ -394,7 +394,7 @@ async def test_lost_http_claim_recovers_original_grant_after_api_process_restart
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("revision", "steps"), [(RUN_EVENT_REVISION, 9), (FIRST_CLAIM_CATALOG_REVISION, 8)]
+    ("revision", "steps"), [(RUN_EVENT_REVISION, 10), (FIRST_CLAIM_CATALOG_REVISION, 9)]
 )
 async def test_lost_http_claim_survives_direct_catalog_upgrade(
     empty_database_settings: DatabaseSettings,
@@ -441,7 +441,7 @@ async def test_lost_http_claim_survives_direct_catalog_upgrade(
                 assert await client.claim_worker(worker, original_request) == original
         assert await state(reopened) == committed
         async with reopened.read_snapshot() as reader:
-            assert await reader.run_sync(current_revision) == EXPERIMENTS_REVISION
+            assert await reader.run_sync(current_revision) == ATTEMPT_TRACES_REVISION
             if reopened.dialect is Dialect.SQLITE:
                 for table in first_claim_catalog_tables:
                     assert (

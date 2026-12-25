@@ -112,7 +112,7 @@ The [two-commit test](../tests/team_authorization/test_git_release.py) uses sepa
 
 ### Stage a team release candidate
 
-Use a local OIDC team stand with synthetic data and no worker binding. For Pi set `KORA_TEAM_WORKER_HARNESS=pi` and use `harness="pi"` in the graph. [Upgrade the database](data.md) to `team_experiments_0043`. Publish A first, for example [support_topic](../examples/support-topic/graph.py), and enable its graph account. A must be the active default with one team Codex or Pi step matching the installation, a literal prompt, no tools or secrets and a structured result. Protection is optional. Other graphs keep the usual publication and default selection behavior.
+Use a local OIDC team stand with synthetic data and no worker binding. For Pi set `KORA_TEAM_WORKER_HARNESS=pi` and use `harness="pi"` in the graph. [Upgrade the database](data.md) to `attempt_traces_0044`. Publish A first, for example [support_topic](../examples/support-topic/graph.py), and enable its graph account. A must be the active default with one team Codex or Pi step matching the installation, a literal prompt, no tools or secrets and a structured result. Protection is optional. Other graphs keep the usual publication and default selection behavior.
 
 Run `kora candidates support_topic --namespace default --json` with Editor or Viewer access. Give the installation owner the returned `namespace_id`, `graph_id`, `default_version` and `revision`. A graph without protection history starts at revision zero.
 

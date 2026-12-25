@@ -17,9 +17,11 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.claim_source_values import ClaimSourcesRejected
-from kora.db.evaluations_v1 import EVALUATIONS_REVISION
-from kora.db.experiments_v1 import EXPERIMENTS_REVISION
-from kora.db.first_claim_basis import claim_basis_revision
+from kora.db.first_claim_basis import (
+    EVALUATION_REVISIONS,
+    EXPERIMENT_REVISIONS,
+    claim_basis_revision,
+)
 from kora.db.identifiers import is_identifier
 from kora.db.tables import (
     eval_observation,
@@ -316,13 +318,13 @@ class GraphAccounts:
         if not await team_authorization_available(connection):
             return not team
         revision = await claim_basis_revision(connection)
-        if revision in (EVALUATIONS_REVISION, EXPERIMENTS_REVISION):
+        if revision in EVALUATION_REVISIONS:
             pilot = (
                 select(eval_observation.c.run_id)
                 .where(eval_observation.c.run_id == run.c.id)
                 .exists()
             )
-            if revision == EXPERIMENTS_REVISION:
+            if revision in EXPERIMENT_REVISIONS:
                 pilot = (
                     pilot
                     | select(experiment_ticket.c.run_id)

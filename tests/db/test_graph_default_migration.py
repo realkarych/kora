@@ -3,8 +3,8 @@ from alembic import command
 from sqlalchemy import insert, select
 from sqlalchemy.exc import IntegrityError
 
+from kora.db.attempt_traces_v1 import ATTEMPT_TRACES_REVISION
 from kora.db.connection import Database, DatabaseSettings
-from kora.db.experiments_v1 import EXPERIMENTS_REVISION
 from kora.db.graph_catalog import read_graph_entries
 from kora.db.graph_deployment_reads import StoredGraphVersion
 from kora.db.migrations import database_is_at_head, upgrade_database
@@ -59,8 +59,8 @@ async def test_old_graph_keeps_its_latest_version_and_accepted_run(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         TEAM_AUTHORIZATION_REVISION,
-        EXPERIMENTS_REVISION,
-        7,
+        ATTEMPT_TRACES_REVISION,
+        8,
     )
     assert ready
     assert current == history
