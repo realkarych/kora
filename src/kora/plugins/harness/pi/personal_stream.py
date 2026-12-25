@@ -142,6 +142,10 @@ def _assistant(message: JsonObject, profile: _Profile) -> None:
     )
 
 
+def require_assistant_identity(message: JsonObject, *, team: bool) -> None:
+    _assistant(message, _TEAM if team else _PERSONAL)
+
+
 def _update(event: JsonObject) -> None:
     update = _object(event.get("assistantMessageEvent"))
     _require(isinstance(event.get("usage"), dict))

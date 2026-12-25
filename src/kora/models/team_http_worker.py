@@ -1,6 +1,8 @@
+from base64 import b64decode, b64encode
+from binascii import Error as Base64Error
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, StrictInt, StrictStr, model_validator
+from pydantic import Field, StrictInt, StrictStr, ValidationError, model_validator
 from pydantic_core import PydanticCustomError
 
 from kora.ir.agent_session_validation import MAX_LOGICAL_BYTES
@@ -10,6 +12,14 @@ from kora.ir.structured_json import MAX_JSON_DEPTH
 from kora.models.errors import WireRecord
 from kora.models.graphs import OpaqueObject, Sha256Hex
 from kora.models.workers import WorkerName
+from kora.protocols.attempt_trace import (
+    DEFAULT_MAX_TRACE_BYTES,
+    TRACE_VERSION,
+    AttemptTrace,
+    TraceRefused,
+    TraceVersion,
+    decode_trace,
+)
 from kora.protocols.identity import Identifier
 
 WORKER_AGENT_SEAL_PATH: str = "/api/v1/worker-agent/attempts/{attempt_id}/seal"
@@ -20,6 +30,7 @@ MAX_COMPLETE_REQUEST_BYTES: int = (
     MAX_SUMMARY_JSON_BYTES + MAX_SESSION_JSON_BYTES + 65_536
 )
 MAX_WORKER_AGENT_RESPONSE_BYTES: int = 4096
+MAX_TRACE_BASE64_BYTES = 4 * ((DEFAULT_MAX_TRACE_BYTES + 2) // 3)
 MODEL_NAME_PATTERN: str = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
 
 WorkerErrorValue = Literal[
@@ -50,7 +61,47 @@ class WorkerAgentBinding(WireRecord):
 
 
 class WorkerAgentSealRequest(WorkerAgentBinding):
-    pass
+    attempt_trace_version: TraceVersion | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class WorkerAgentSealResponse(WireRecord):
+    accepted: Literal["seal"]
+    attempt_id: Identifier
+    request_digest: Sha256Hex
+    attempt_trace_version: TraceVersion | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class WorkerAttemptTrace(WireRecord):
+    format_version: TraceVersion
+    digest: Sha256Hex
+    payload_base64: Annotated[
+        StrictStr, Field(min_length=4, max_length=MAX_TRACE_BASE64_BYTES, repr=False)
+    ]
+
+    def decode(self) -> AttemptTrace:
+        try:
+            data = b64decode(self.payload_base64, validate=True)
+        except (Base64Error, ValueError):
+            raise TraceRefused() from None
+        if b64encode(data).decode("ascii") != self.payload_base64:
+            raise TraceRefused()
+        return decode_trace(data, digest=self.digest)
+
+    @model_validator(mode="after")
+    def require_valid_trace(self) -> Self:
+        try:
+            trace = self.decode()
+        except TraceRefused:
+            raise PydanticCustomError(
+                "worker_trace_invalid", "Invalid attempt trace."
+            ) from None
+        if not trace.turns:
+            raise PydanticCustomError("worker_trace_empty", "Empty attempt trace.")
+        return self
 
 
 class WorkerAgentResultPayload(WireRecord):
@@ -83,6 +134,12 @@ class WorkerAgentResultPayload(WireRecord):
 class WorkerAgentCompleteRequest(WorkerAgentBinding):
     result: WorkerAgentResultPayload | None = None
     error_class: WorkerErrorValue | None = None
+    attempt_trace_version: TraceVersion | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    attempt_trace: WorkerAttemptTrace | None = Field(
+        default=None, exclude_if=lambda value: value is None, repr=False
+    )
 
     @model_validator(mode="after")
     def require_single_outcome(self) -> Self:
@@ -91,13 +148,40 @@ class WorkerAgentCompleteRequest(WorkerAgentBinding):
                 "worker_outcome_invalid",
                 "Exactly one of result or error_class must be provided.",
             )
+        if self.attempt_trace is not None and (
+            self.attempt_trace_version != self.attempt_trace.format_version
+            or len(self.model_dump_json().encode()) > MAX_COMPLETE_REQUEST_BYTES
+        ):
+            raise PydanticCustomError(
+                "worker_trace_envelope", "Invalid attempt trace envelope."
+            )
         return self
 
-
-class WorkerAgentSealResponse(WireRecord):
-    accepted: Literal["seal"]
-    attempt_id: Identifier
-    request_digest: Sha256Hex
+    def with_attempt_trace(
+        self, seal: WorkerAgentSealResponse, trace: AttemptTrace
+    ) -> Self:
+        """Omit optional evidence when negotiation or encoded space is absent."""
+        if (
+            seal.attempt_trace_version != TRACE_VERSION
+            or seal.request_digest != self.request_digest
+            or not trace.turns
+            or len(trace.payload) > DEFAULT_MAX_TRACE_BYTES
+        ):
+            return self
+        try:
+            return type(self).model_validate(
+                {
+                    **self.model_dump(),
+                    "attempt_trace_version": TRACE_VERSION,
+                    "attempt_trace": {
+                        "format_version": TRACE_VERSION,
+                        "digest": trace.digest,
+                        "payload_base64": b64encode(trace.payload).decode("ascii"),
+                    },
+                }
+            )
+        except ValidationError:
+            return self
 
 
 class WorkerAgentCompleteResponse(WireRecord):

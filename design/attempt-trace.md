@@ -1,0 +1,35 @@
+# Attempt trace capture
+
+The [capture protocol](../src/kora/protocols/attempt_trace.py) describes optional evidence from one physical attempt. Capture and delivery are separate from the [result and session pair](execution.md#attempts). A trace cannot satisfy result validation, prove provider activity, change usage or release a grant. The builders and wire types alone do not enable capture or publication.
+
+## Selected events
+
+Feed [HarnessTrace](../src/kora/plugins/harness/attempt_trace.py) the selected events before parsing a candidate or checking its output schema. Bind Codex to the confirmed thread and turn. Match Pi's assistant provider, API and model to the selected personal or team profile. Preserve the exact visible candidate text, including whitespace and malformed JSON. Candidate indices and retained turn sequences start at zero. Pair tool exchanges by call ID and record an incomplete exchange as a gap.
+
+Use completed items, including Codex terminal summaries and Pi message ends. A repeated Codex summary with the same ID and text contributes one candidate. A changed summary preserves the final parse input and marks a gap. Deltas alone cannot establish a candidate. Exclude private reasoning, instructions from profiles, tool arguments, process streams, error details and authentication records. The [attached Docker observer](../src/kora/plugins/runtime/docker/attempt_trace.py) takes demultiplexed frames from the existing attachment, ignores stderr and reconstructs stdout lines across arbitrary frame boundaries. Claude capture is unavailable.
+
+The [masker](../src/kora/protocols/attempt_trace_masking.py) checks each field through its end, with overlap for registered spellings and the [shared credential patterns](../src/kora/protocols/secret_patterns.py). A match replaces the entire field with the redaction marker before its retained prefix can leave the writer. Reject unsafe metadata, malformed UTF-8 and any detected unmasked content on ingest. Detection cannot identify every possible secret. Keep all evidence out of diagnostics and public events.
+
+## Immutable bytes and page reads
+
+The default 262,144-byte limit includes framing and both offset tables. The writer reserves space for candidates ahead of other turns. Source bytes count observed UTF-8 text once, including omitted records. Retained bytes count stored text once, including mask replacements. The index size counts the complete blob. Masking and truncation are independent. For a nonempty section, masked takes precedence over truncated, then present. An empty section is unavailable.
+
+All integers use unsigned big-endian encoding. The payload begins with ASCII `attempt-trace/1` and LF.
+
+| Part | Layout |
+| --- | --- |
+| Header | One flag byte, eight bytes for source size, four each for turn and candidate counts |
+| Flags | Bit 0 records a gap, bit 1 an omitted record, bit 2 an omitted candidate. Missing tool pairs also imply gaps. |
+| Turn table | One four-byte absolute frame offset per turn |
+| Candidate table | One four-byte absolute offset per candidate pointing at the same frame as its turn |
+| Frame | Two bytes for metadata length, four for retained text length, compact closed JSON metadata, then UTF-8 text |
+
+Verify the SHA-256 digest, frame bounds, canonical metadata, contiguous indices, counters and secret scan before staging. Keep the resulting trusted `TraceIndex` with the exact accepted storage version and digest. It contains the summary and one SHA-256 hash per 8 KiB block. A bounded cache can rebuild a missing index from a full verified read. Never trust block hashes supplied by a worker. A page takes an asynchronous byte-range reader for that version, verifies only touched blocks and returns a continuation. A short or changed read fails verification.
+
+The continuation encodes a row and a byte position inside its text. Resume oversized turns with the same sequence and raw chunks with the same candidate index. Page splits alone do not mark capture as truncated. The reader requires room for at least one four-byte scalar and reserves space for JSON escaping. The HTTP boundary applies its own tighter minimum and response budget. Sign the continuation with a server key and the reader, namespace, run, attempt, view and evidence digest. A cursor grants no authority.
+
+## Worker handoff
+
+The [worker models](../src/kora/models/team_http_worker.py) omit optional fields on legacy traffic. An offering worker and accepting server exchange `attempt_trace_version` on seal. Only a matching response allows the worker to add the version and a canonical Base64 attachment with its format and digest to completion. The worker attachment is capped at 256 KiB decoded. Omit it if validation fails or the full encoded completion exceeds 5 MiB plus 64 KiB. Completion still requires exactly one outcome.
+
+Integration must exclude both blind experiment arms, verify the negotiation and live execution authority, and bind any accepted evidence atomically to the outcome. Observe the [Docker closure requirements](execution.md#docker-worker-closure-contract). Require same-namespace result access and the earlier of the producing run's transcript and artifact cutoffs before and after every read, including failed attempts. Check the live credential again after storage I/O.
