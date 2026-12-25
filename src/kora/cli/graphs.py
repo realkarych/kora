@@ -30,7 +30,6 @@ from kora.cli.parameters import (
 )
 from kora.cli.wait import (
     AcceptedRunError,
-    RunTarget,
     state_option,
     wait_for_result,
     wait_seconds,
@@ -596,9 +595,6 @@ def trigger_command(
                 if as_json:
                     typer.echo(receipt.model_dump_json())
                 raise
-            except (ApiError, ClientError) as error:
-                run = RunTarget(receipt.run_id, namespace, settings.state_dir)
-                raise AcceptedRunError(run, error) from None
 
     report(
         diagnostics,

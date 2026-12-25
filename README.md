@@ -170,7 +170,7 @@ If startup fails, inspect the private `service.log` in the selected state direct
 
 - If a required input is missing, correct it and reuse the same idempotency key. An `API003` refusal leaves the key available. If you lose the response after acceptance, retry with the same key, graph and inputs. Choose a new key for new work.
 - `run`, `trigger --wait` and `result --wait` wait up to 120 seconds by default. Set `--timeout` to 1–600 seconds. A timeout or Ctrl-C stops waiting and leaves the run active. Follow the printed `kora events` or `kora result --wait` command with its namespace and state directory. After acceptance, interrupting `run` or `trigger --wait` with `--json` prints the original receipt on stdout and exits with status 130. Use its run ID and the namespace from stderr. Select the same service with `KORA_STATE_DIR` or `--state-dir`.
-- Explicit `KORA_URL` and `KORA_TOKEN` take precedence together. For personal use, leave both unset. Set `KORA_STATE_DIR` to select another private directory or use `--state-dir` on `up`, `run`, `down`, `deploy`, `set-default`, `trigger`, `events`, `result`, `launchable-graphs` and `open`. Only `up`, `run` and `down` use the default directory automatically.
+- Explicit `KORA_URL` and `KORA_TOKEN` take precedence together. For personal use, leave both unset. Set `KORA_STATE_DIR` to select another private directory or use `--state-dir` on `up`, `run`, `down`, `deploy`, `set-default`, `trigger`, `events`, `trace`, `result`, `launchable-graphs` and `open`. Only `up`, `run` and `down` use the default directory automatically.
 
 #### Install from a trusted checkout
 
@@ -190,6 +190,8 @@ cd examples/feedback
 With `KORA_STATE_DIR` set as above, use `kora open` to browse runs in the console.
 
 The Runs view and `kora runs --target` filter on target keys recorded by team workflows. Personal runs have no target key. Use the graph or status filter instead. Even after failure or cancellation, check `kora events run_ID` for the cause and `kora cost run_ID` for recorded usage. Keep a local copy of inputs over 16 KiB for later comparison. The [input preview](design/interfaces.md#inspect-run-inputs) omits oversized inputs.
+
+Use `kora trace run_ID` to see which step failed, which evidence is available and any validation diagnosis. To check the rendered prompt for a particular attempt, copy its `att_` ID from `kora events run_ID` and run `kora trace run_ID --attempt att_ID --view prompt`. Treat prompts and resolved inputs as private. See [attempt traces](design/interfaces.md#inspect-an-attempt-trace) for permissions and pagination.
 
 For a writing workflow, give the writer and reviewer the same explicit acceptance criteria. Suppose the brief requires “CSV is the only export format. You have 7 days to download your export.” Check the final text in `kora result run_ID --json` against **both** requirements. “Download your CSV within 7 days” leaves the format restriction implicit. If your graph returns `approved: false`, hold publication even when the run succeeded.
 
@@ -237,6 +239,35 @@ kora trigger support_topics --wait --idempotency-key support-topics-001 \
 ```
 
 Omit `--wait` to get the start receipt immediately. Stop a foreground `kora api` with Ctrl-C.
+
+### Python SDK quickstart
+
+With the [manual service](#manual-service-and-deployment) running, use the second terminal where you exported `KORA_URL`, `KORA_TOKEN` and `KORA_NAMESPACE`. Run `kora runs` and `kora events run_ID` to find a run and a physical attempt. Replace `run_ID` and `att_ID` below with those full IDs. The installed Python environment includes the async client.
+
+```sh
+"$base/app/bin/python" - run_ID att_ID <<'PYTHON'
+import asyncio
+import os
+import sys
+
+from kora.client import KoraClient
+
+
+async def main() -> None:
+    namespace = os.environ["KORA_NAMESPACE"]
+    async with KoraClient(os.environ["KORA_URL"], os.environ["KORA_TOKEN"]) as client:
+        trace = await client.attempt_trace(namespace, sys.argv[1], sys.argv[2])
+        print(trace.response.node_path, trace.response.status)
+        if trace.response.view == "outline":
+            for name, section in trace.response.sections.items():
+                print(name, section.availability)
+
+
+asyncio.run(main())
+PYTHON
+```
+
+The client closes its connections on exit. Use `.response` for typed fields or `.document` for the returned JSON object. Reading even the outline requires transcript access. The [interface guide](design/interfaces.md#inspect-an-attempt-trace) describes each view.
 
 ### Gate a release on saved runs
 

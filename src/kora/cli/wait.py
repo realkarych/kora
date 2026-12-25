@@ -60,6 +60,7 @@ class RunTarget:
     run_id: str
     namespace: str
     directory: Path | None
+    unsuccessful: bool = False
 
     def arguments(self) -> str:
         return (
@@ -70,6 +71,8 @@ class RunTarget:
 
     def recovery(self) -> str:
         run = self.arguments()
+        if self.unsuccessful:
+            return f"Inspect kora events {run} or kora trace {run}."
         return f"Check kora events {run} or kora result {run} --wait."
 
 
@@ -115,8 +118,8 @@ def result_hints(
             f"kora result {run} once complete."
         ),
         "API002.run_failed": (
-            f"Run failed. Inspect kora events {run}, kora artifacts {run}, "
-            f"and kora inputs {run}."
+            f"Run failed. Inspect kora events {run}, kora trace {run}, "
+            f"kora artifacts {run}, and kora inputs {run}."
         ),
         "API002.run_cancelled": f"Run was cancelled. Inspect kora events {run}.",
         "API001": (
@@ -127,7 +130,9 @@ def result_hints(
     if waiting:
         hints["API002"] = f"Inspect kora events {run}."
     if state_dir is not None:
-        hints["API002.run_failed"] = f"Run failed. Inspect kora events {run}."
+        hints["API002.run_failed"] = (
+            f"Run failed. Inspect kora events {run} or kora trace {run}."
+        )
     return hints
 
 
@@ -181,6 +186,10 @@ async def wait_for_result(
                     (event for event in page.items if event.kind in TERMINAL), None
                 )
                 if terminal is not None:
+                    if terminal.kind != "run.succeeded":
+                        target = RunTarget(
+                            run_id, namespace, state_dir, unsuccessful=True
+                        )
                     try:
                         result = await client.get_run_result(namespace, run_id)
                     except (
@@ -206,8 +215,12 @@ async def wait_for_result(
                     return result
                 await asyncio.sleep(delay)
                 delay = min(1.0, 2 * delay)
-    except (TimeoutError, ClientError) as error:
-        if isinstance(error, ClientError) and error.reason is not Failure.DEADLINE:
+    except (TimeoutError, ClientError, ApiError) as error:
+        if isinstance(error, ApiError) or (
+            isinstance(error, ClientError) and error.reason is not Failure.DEADLINE
+        ):
+            if graph_version is not None:
+                raise AcceptedRunError(target, error) from None
             raise
         invalid_argument(
             f"Timed out waiting for {run_id}. {target.recovery()}",

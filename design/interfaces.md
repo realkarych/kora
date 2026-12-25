@@ -20,7 +20,7 @@ Send MCP tool calls as UTF-8 JSON with unique keys in every object. The authorin
 
 The API checks the user's authorized agent session on each request. Inside a graph, agent nodes receive typed inputs and their configured tools. They have no access to Kora's management API, MCP server or operator credentials. The [graph service account](trust.md#graph-service-accounts) governs the work inside each run. A step that requires a person's decision still waits for that person.
 
-The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), [run discovery](#find-runs), run events, [run inputs](#inspect-run-inputs), [run cancellation](#cancel-a-run), costs, saved results, [saved output comparisons](#compare-saved-outputs), [external action status](#inspect-external-actions), [artifact metadata and lineage](#inspect-artifacts-and-lineage) and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
+The current [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/) cover compilation, version registration and selection, graph discovery, manual starts, [weekly schedules](#schedule-a-weekly-report), [webhook bindings](#receive-a-local-webhook), [run discovery](#find-runs), run events, [attempt traces](#inspect-an-attempt-trace), [run inputs](#inspect-run-inputs), [run cancellation](#cancel-a-run), costs, saved results, [saved output comparisons](#compare-saved-outputs), [external action status](#inspect-external-actions), [artifact metadata and lineage](#inspect-artifacts-and-lineage) and [team Inbox decisions](#review-a-team-result). Full administration remains an MVP target.
 
 ## Trace a request
 
@@ -42,6 +42,7 @@ The authenticated `/api/v1/openapi.json` describes bearer-protected operations w
 | Follow history | `/api/v1/namespaces/{ns}/runs/{run}/events` | Return only authorized, ordered and bounded events |
 | Preview cancellation | `GET /api/v1/namespaces/{ns}/runs/{run}/cancel-preview` | Return exact impact counts, a page of IDs and the revision to confirm |
 | Cancel a run | `POST /api/v1/namespaces/{ns}/runs/{run}/cancel` | Recheck authority and revision under the run lock and report outstanding work |
+| Inspect an attempt | `GET /api/v1/namespaces/{ns}/runs/{run}/attempts/{attempt}/trace` | Require result access for the outline and every section |
 | Inspect run inputs | `GET /api/v1/namespaces/{ns}/runs/{run}/inputs` | Require current read and transcript access before previewing saved parameters |
 | Read a saved result | `GET /api/v1/namespaces/{ns}/runs/{run}/result` | Require a personal token with the namespace's current `transcripts` grant |
 | Compare saved outputs | `POST /api/v1/namespaces/{ns}/graphs/{graph}/evals/compare` | Check explicit run pairs against expected JSON with current read and transcript access |
@@ -407,6 +408,8 @@ Event pages and refusals send `Cache-Control: no-store`. Read history with `kora
 
 Each page includes `graph`, `graph_version_id` and `graph_version_number` from the run's pinned version. Public [run events](../src/kora/models/run_events.py) include the event ID, kind, time, actor, run ID and any node instance and attempt IDs. An event may also include the graph step's `node_path`, a `branch.selected` list of `selected_targets`, or an allowlisted `reason` such as `nonzero_exit`, `unknown_message_id` or `worker_shutdown`. A report that selects an unknown or repeated candidate records `unknown_candidate_id` or `duplicate_candidate_id` on the failed attempt, node and run. A service shutdown that interrupts a worker records `worker_shutdown` on those events. The projection excludes raw payloads, prompts, stderr and operator cancellation text. Cancellation reports `cancelled`.
 
+For a subgraph branch, an explicit `$fail_attempt` selection identifies a rejected round. An empty list alone cannot establish that choice in older history. Check later wrapper and run events for another round or exhaustion.
+
 A branch that exceeds a CEL data limit during projection or evaluation records `cel_bound_exceeded` on the failed node. The evaluation allows at most 256 values and 4,096 bytes across projected variables. Containers count as values. For example, `inputs.choice.ids` in the [request matcher](../examples/match-request/graph.py) can hold 253 short IDs when the three enclosing containers fit within the byte limit.
 
 If a subgraph branch reads output bytes that differ from the published size or digest, the scheduler records `branch.output_rejected` with reason `integrity_error` once per branch instance. The branch stays pending until the scheduler can verify the output or execution stops. The event omits the output and its digest.
@@ -419,13 +422,40 @@ For `GET /api/v1/namespaces/{ns}/runs/{run}/result`, an absent run, an inaccessi
 
 For a failed or cancelled run, `details.failure_reason` carries the allowlisted terminal event reason when available, such as `duplicate_candidate_id`, `artifact_invalid`, `cel_bound_exceeded` or `cancelled`. Kora omits this field for runs in progress and when no safe reason is available. The CLI and operating MCP preserve the detail. In human output, `kora run`, `kora trigger --wait` and `kora result --wait` also show the failing `node_path` when the polled events identify it.
 
-To diagnose a failed run, find the failing step with `kora events run_ID`, list any published outputs with `kora artifacts run_ID` and check the submitted parameters with `kora inputs run_ID` if you have transcript access.
+After a terminal failure, waiting again cannot produce a result. The CLI recovery hint for an accepted failed or cancelled run points to events and [attempt traces](#inspect-an-attempt-trace). To diagnose a failed run, find the failing step with `kora events run_ID`, list any published outputs with `kora artifacts run_ID` and check the submitted parameters with `kora inputs run_ID` if you have transcript access.
 
 For a [personal comparison](execution.md#personal-comparison), the result identifies the command attempt. It includes the observed usage rows of the left agent followed by those of the right agent. Coverage takes the weaker completeness and retains both kinds of gap. The report observation uses the command attempt ID with a `report-` prefix and sequence zero when at least one observation exists. Its time is the older of the two observation times or unknown if either is missing. Use `cost` to inspect each attempt, including failed work.
 
 When the console and the result reader are both enabled, the browser uses `GET /console/api/v1/namespaces/{ns}/runs/{run}/result` with no query parameters. This same-origin route shares the HTTP result handler, limits and `RunResult` response. It stays outside OpenAPI. Each read requires a live [console session](trust.md#namespace-roles) and enforces the same status and output permissions. The public API still requires a bearer token.
 
 The [API](../src/kora/models/run_result.py) and [console](../web/src/api/runResult.ts) reject saved results whose `output` exceeds [16 levels](../src/kora/ir/json.py). The console checks both the run page and the result in an Inbox review. The `output` object counts as level one. Each nested object or array adds one level.
+
+### Inspect an attempt trace
+
+Start with `kora trace run_ID`. The CLI follows event pages newest first and selects the latest failed attempt. For a successful run or a history without a failed attempt it uses the latest recorded attempt. If no attempt exists yet, check `kora events run_ID`. Use an explicit `att_` ID to inspect a particular retry or subgraph round. The SDK and MCP always require this ID.
+
+| Interface | Request |
+| --- | --- |
+| HTTP | `GET /api/v1/namespaces/{ns}/runs/{run}/attempts/{attempt}/trace` with a user bearer token |
+| CLI | `kora trace run_ID [--attempt att_ID] [--view VIEW] [--cursor CURSOR] [--limit N] [--max-bytes N] [--namespace NS] [--json]` |
+| [Python](../README.md#python-sdk-quickstart) | `await client.attempt_trace(namespace, run_id, attempt_id, view="outline", cursor=None, limit=None, max_bytes=None)` |
+| Operating MCP | `kora_attempt_trace(namespace, run_id, attempt_id, view="outline", cursor=None, limit=None, max_bytes=None)` |
+
+Use `kora_runs` with `mode="events"` in MCP to find the attempt. The CLI with `--json`, the SDK's `.document` and MCP structured content preserve the HTTP document. All views identify the namespace, run, attempt, node path and kind, step attempt number, subgraph round, status and error class. Clients reject mismatched identities or views with `CLT003`.
+
+| HTTP query `view` | Evidence |
+| --- | --- |
+| `outline` (default) | Request state, harness and model when known, instruction and schema digests, section availability, optional `validation_diagnosis`, observed spans and counts. Missing observations stay unknown. |
+| `prompt` | A UTF-8 `prompt_chunk` of the verified rendered Kora request with byte offset, total size and render profile. Check `resolved_inputs_truncated` when separate resolved inputs cannot fit on the first page. A harness may add instructions. |
+| `validation` | A bounded [diagnosis](trust.md#attempt-trace-access) with stage, rule, JSON Pointer and safe type or syntax details when known. The schema digest and candidate index can be null. |
+| `raw_output` | Reserved for captured candidate text, with candidate index, byte range, masking and truncation flags. |
+| `turns` | Reserved for captured messages, tool calls, tool results and candidates in sequence order. |
+
+A sealed request can be `prepared` before dispatch. Only explicit evidence establishes `dispatched`. Other cases can be `unknown` or, in the outline, `unavailable`. The outline distinguishes `present`, `truncated`, `masked`, `unavailable`, `expired` and `missing` sections. The initial reader reports `raw_output` and `turns` as unavailable until capture is installed. Direct reads of uncaptured or missing sections return 404 (`API001`, `trace_unavailable`). Expired sections return 404 with `trace_expired`. Corrupt evidence recorded as present fails with 503 (`API011`).
+
+For `prompt`, `raw_output` and `turns`, pass a non-null `next_cursor` back as `cursor` with the same reader, namespace, run, attempt and view. The opaque cursor also binds the evidence digest and position. Stop at null. Keep the attempt ID fixed when paging during retries. `max_bytes` accepts 1,024–262,144 bytes (default 65,536). `limit` controls turns per page, 1–50 (default 20). Invalid or unknown parameters return 422 (`API003`). The SDK and MCP reject malformed identifiers and selectors locally with `API003`.
+
+Every page requires [result access](trust.md#attempt-trace-access), follows [both retention periods](data.md#attempt-evidence) and sends `Cache-Control: no-store`. The read deadline is five seconds and the response limit is 1 MiB. The hidden mirror under `/console/api/v1` uses the same handler with a live same-origin Console session and the Console's CSRF protections. It rejects `Authorization` headers and stays outside public OpenAPI.
 
 ### Inspect run inputs
 

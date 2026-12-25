@@ -1,0 +1,240 @@
+import json
+import shlex
+
+import pytest
+
+from kora.ir.json import JsonObject, JsonValue
+from tests.cli.process import kora
+from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
+from tests.client.test_trace_sdk import (
+    ATTEMPT,
+    OUTLINE,
+    PATH,
+    PROMPT,
+    RAW,
+    RUN,
+    TURNS,
+    UNAVAILABLE,
+    VALIDATION,
+    trace_peer,
+)
+
+OTHER = "att_" + "3" * 26
+VERSION = "gv_" + "4" * 26
+EVENTS = f"/api/v1/namespaces/team/runs/{RUN}/events"
+COMMAND = ["trace", RUN, "--namespace", "team"]
+
+
+def environment(url: str) -> dict[str, str]:
+    return {"KORA_URL": url, "KORA_TOKEN": CREDENTIAL}
+
+
+def events(*items: tuple[str, str | None], cursor: str | None = None) -> JsonObject:
+    instant = "2026-12-18T09:00:00.000000Z"
+    rows: list[JsonValue] = [
+        {
+            "id": "event_" + str(7 - index) * 26,
+            "kind": kind,
+            "actor": {"kind": "system", "component": "scheduler"},
+            "at": instant,
+            "run_id": RUN,
+            "node_instance_id": None,
+            "attempt_id": attempt,
+        }
+        for index, (kind, attempt) in enumerate(items)
+    ]
+    return {
+        "graph": "test",
+        "graph_version_id": VERSION,
+        "graph_version_number": 1,
+        "items": rows,
+        "observed_at": instant,
+        "next_cursor": cursor,
+    }
+
+
+@pytest.mark.asyncio
+async def test_failure_discovery_follows_older_pages_and_explains_the_field() -> None:
+    head = events(("run.failed", None), ("attempt.cancelled", OTHER), cursor="older")
+    tail = events(("attempt.failed", ATTEMPT), ("attempt.failed", OTHER))
+
+    async with trace_peer(head, tail, OUTLINE) as (url, paths):
+        result = await kora(COMMAND, environment(url))
+
+    assert result.code == 0
+    assert paths == [
+        f"GET {EVENTS} HTTP/1.1",
+        f"GET {EVENTS}?cursor=older HTTP/1.1",
+        f"GET {PATH}?view=outline HTTP/1.1",
+    ]
+    for phrase in (
+        ATTEMPT,
+        "loop@2.check",
+        "request_state: prepared",
+        "turns: unavailable",
+        "stage=schema rule=type",
+        "instance_path: /items/2/count",
+        "expected: integer",
+        "actual: number",
+    ):
+        assert phrase in result.stdout.decode()
+
+
+@pytest.mark.asyncio
+async def test_success_uses_latest_attempt_instead_of_earlier_failure() -> None:
+    history = events(
+        ("run.succeeded", None),
+        ("attempt.succeeded", ATTEMPT),
+        ("attempt.failed", OTHER),
+    )
+    body: JsonObject = {
+        **OUTLINE,
+        "status": "succeeded",
+        "error_class": None,
+        "validation_diagnosis": None,
+    }
+
+    async with trace_peer(history, body) as (url, paths):
+        result = await kora([*COMMAND, "--json"], environment(url))
+
+    assert result.code == 0
+    assert result.stderr == b""
+    assert json.loads(result.stdout) == body
+    assert paths[-1] == f"GET {PATH}?view=outline HTTP/1.1"
+
+
+@pytest.mark.asyncio
+async def test_no_attempt_explains_how_to_find_one() -> None:
+    history = events(("run.started", None))
+
+    async with trace_peer(history) as (url, paths):
+        result = await kora([*COMMAND, "--json"], environment(url))
+
+    assert result.code == 1
+    assert paths == [f"GET {EVENTS} HTTP/1.1"]
+    error = json.loads(result.stdout)["error"]
+    assert error["details"]["reason"] == "no_attempt"
+    assert f"kora events {RUN} --namespace team" in error["message"]
+
+
+@pytest.mark.asyncio
+async def test_prompt_hint_pins_scope_and_quotes_untrusted_text() -> None:
+    args = [*COMMAND, "--attempt", ATTEMPT, "--view", "prompt", "--max-bytes", "1024"]
+    body: JsonObject = {**PROMPT, "next_cursor": "page;2"}
+
+    async with trace_peer(body, UNAVAILABLE) as (url, paths):
+        result = await kora(args, environment(url))
+        text = result.stdout.decode()
+        hint = text.partition("Continue with ")[2]
+        following = await kora([*shlex.split(hint)[1:], "--json"], environment(url))
+
+    assert result.code == 0
+    assert "private prompt π" in text
+    assert "\x1b" not in text
+    assert "Resolved inputs" in text
+    assert "--cursor 'page;2'" in hint
+    assert paths == [
+        f"GET {PATH}?view=prompt&max_bytes=1024 HTTP/1.1",
+        f"GET {PATH}?view=prompt&cursor=page%3B2&max_bytes=1024 HTTP/1.1",
+    ]
+    assert following.code == 1
+    assert json.loads(following.stdout) == UNAVAILABLE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (VALIDATION, ("invalid_json", "line: 3", "column: 5")),
+        (RAW, ("candidate 0", "masked=True", "answer")),
+        (TURNS, ("tool_result", "call-1", "private turn", "error=True")),
+    ],
+)
+async def test_explicit_attempt_renders_sections(
+    body: JsonObject, expected: tuple[str, ...]
+) -> None:
+    args = [*COMMAND, "--attempt", ATTEMPT, "--view", str(body["view"])]
+
+    async with trace_peer(body) as (url, paths):
+        result = await kora(args, environment(url))
+
+    assert result.code == 0
+    assert len(paths) == 1
+    assert all(item in result.stdout.decode() for item in expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [
+        ("--attempt", "../private"),
+        ("--limit", "0"),
+        ("--view", "private"),
+        ("--max-bytes", "private"),
+        ("--cursor", "private"),
+    ],
+)
+async def test_invalid_trace_options_precede_settings(flag: str, value: str) -> None:
+    args = [*COMMAND, flag, value, "--json"]
+
+    result = await kora(args, {})
+
+    assert result.code == 2
+    assert json.loads(result.stdout)["error"]["code"] == "API003"
+    assert b"private" not in result.stdout + result.stderr
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["failed", "cancelled"])
+async def test_accepted_terminal_run_never_suggests_waiting_again(status: str) -> None:
+    args = ["trigger", "test", "--namespace", "team", "--wait"]
+    accepted = {
+        "outcome": "accepted",
+        "status": "pending",
+        "run_id": RUN,
+        "graph_version_id": VERSION,
+    }
+    conflict = {
+        "error": {
+            "code": "API002",
+            "message": "No successful result.",
+            "location": None,
+            "retryable": False,
+            "request_id": "req_trace",
+            "details": {
+                "reason": f"run_{status}",
+                "next_action": "check_runs_or_events",
+            },
+        }
+    }
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        request = await read_request(reader)
+        if request.startswith(b"POST "):
+            reply(writer, json.dumps(accepted).encode())
+        elif b"/events " in request:
+            reply(writer, json.dumps(events((f"run.{status}", None))).encode())
+        else:
+            reply(writer, json.dumps(conflict).encode(), b"HTTP/1.1 409 Conflict")
+
+    async with peer(handle) as api:
+        human = await kora(args, environment(api.url))
+        machine = await kora([*args, "--json"], environment(api.url))
+
+    assert human.code == machine.code == 1
+    hint = json.loads(machine.stdout)["error"]["details"]["recovery_hint"]
+    assert f"kora trace {RUN} --namespace team" in hint
+    assert hint in human.stderr.decode()
+    assert "--wait" not in hint
+
+
+@pytest.mark.asyncio
+async def test_attempt_discovery_rejects_a_repeated_cursor() -> None:
+    page = events(("run.started", None), cursor="stuck")
+
+    async with trace_peer(page, page) as (url, paths):
+        result = await kora([*COMMAND, "--json"], environment(url))
+
+    assert result.code == 1
+    assert json.loads(result.stdout)["error"]["code"] == "CLT003"
+    assert len(paths) == 2
