@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, TextIO
 import typer
 from typer.core import TyperCommand, TyperOption
 
-from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability import CATALOG, EventSpec, FieldKind, Level
 
 if TYPE_CHECKING:
     from typer._click import Context
@@ -152,57 +152,5 @@ def build_app() -> typer.Typer:
         ),
     ) -> None:
         return None
-
-    @app.command(
-        name="trace",
-        cls=SingleValueCommand,
-        help=(
-            "Inspect an attempt with transcript access. Defaults to the latest "
-            "failed attempt, or the latest attempt on a successful run."
-        ),
-    )
-    def trace(
-        run_id: str,
-        attempt: str | None = typer.Option(
-            None, "--attempt", help="Attempt ID from events."
-        ),
-        view: str = typer.Option(
-            "outline",
-            "--view",
-            help="outline, prompt, validation, raw_output or turns.",
-        ),
-        cursor: str | None = typer.Option(None, "--cursor"),
-        limit: str | None = typer.Option(
-            None, "--limit", help="Turns per page (1-50)."
-        ),
-        max_bytes: str | None = typer.Option(
-            None, "--max-bytes", help="1024-262144 bytes."
-        ),
-        namespace: str | None = typer.Option(None, "--namespace"),
-        state_dir: str | None = typer.Option(None, "--state-dir"),
-        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
-    ) -> None:
-        from kora.cli.trace import trace_command
-
-        diagnostics = current_diagnostics()
-        if diagnostics is None:
-            raise RuntimeError("CLI diagnostics are unavailable.")
-        environment = (
-            os.environ
-            if state_dir is None
-            else {**os.environ, "KORA_STATE_DIR": state_dir}
-        )
-        trace_command(
-            environment,
-            diagnostics,
-            run_id,
-            attempt,
-            view,
-            cursor,
-            limit,
-            max_bytes,
-            namespace,
-            as_json,
-        )
 
     return app

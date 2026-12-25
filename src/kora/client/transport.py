@@ -31,9 +31,7 @@ from kora.client.asgi import (
     InProcessTransport,
 )
 from kora.client.attempt_trace import (
-    AttemptTraceResponse,
     TraceArguments,
-    TraceView,
     decode_trace,
     trace_issue,
 )
@@ -78,6 +76,7 @@ from kora.models.artifacts import (
     LineageDirection,
     LineagePage,
 )
+from kora.models.attempt_trace import AttemptTraceResponse, TraceView
 from kora.models.candidates import Candidate, CandidateStatus, StageCandidate
 from kora.models.console import (
     CODE_PATTERN,

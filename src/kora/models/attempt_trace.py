@@ -1,16 +1,29 @@
+from datetime import datetime
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, JsonValue, StrictInt, model_validator
+from pydantic import AfterValidator, Field, JsonValue, StrictInt, model_validator
 
 from kora.ir.validation_diagnosis import ValidationDiagnosis as ValidationDiagnosis
 from kora.models.errors import WireRecord
+from kora.models.launchable_graphs import GraphName
 from kora.models.run_events import AttemptIdentity, EventNodePath, RunIdentity
+from kora.models.run_list import UtcFilter
+from kora.protocols.identity import Sha256
 
 TraceSection = Literal["prompt", "validation", "raw_output", "turns"]
 TraceView = Literal["outline", "prompt", "validation", "raw_output", "turns"]
 RequestState = Literal["prepared", "dispatched", "unknown"]
 Retained = Literal["present", "truncated", "masked"]
-TraceDigest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+Count = Annotated[int, Field(ge=0)]
+TraceCursor = Annotated[str, Field(pattern=r"^[!-~]{1,256}$")]
+
+
+def _timestamp(value: str) -> str:
+    datetime.fromisoformat(value)
+    return value
+
+
+TraceTimestamp = Annotated[UtcFilter, AfterValidator(_timestamp)]
 
 
 class AttemptTraceQuery(WireRecord):
@@ -33,13 +46,13 @@ class AttemptTraceQuery(WireRecord):
 
 
 class _AttemptIdentity(WireRecord):
-    namespace: str
+    namespace: GraphName
     run_id: RunIdentity
     attempt_id: AttemptIdentity
     node_path: EventNodePath
     node_kind: str
-    attempt_number: int
-    subgraph_attempt: int
+    attempt_number: Annotated[int, Field(ge=1)]
+    subgraph_attempt: Count
     status: Literal["queued", "running", "succeeded", "failed", "cancelled"]
     error_class: str | None
 
@@ -52,9 +65,9 @@ class SectionStatus(WireRecord):
     availability: Literal[
         "present", "truncated", "masked", "unavailable", "expired", "missing"
     ]
-    source_bytes: int | None = None
-    retained_bytes: int | None = None
-    digest: TraceDigest | None = None
+    source_bytes: Count | None = None
+    retained_bytes: Count | None = None
+    digest: Sha256 | None = None
 
 
 class TraceSpanSummary(WireRecord):
@@ -63,9 +76,9 @@ class TraceSpanSummary(WireRecord):
     kind: Literal["attempt", "request_prepare", "model_turn", "tool_call", "validation"]
     name: Annotated[str, Field(min_length=1, max_length=256)]
     status: Literal["ok", "error", "cancelled", "unknown"]
-    started_at: str | None
-    ended_at: str | None
-    duration_ms: int | None
+    started_at: TraceTimestamp | None
+    ended_at: TraceTimestamp | None
+    duration_ms: Count | None
 
 
 class AttemptTraceOutlineResponse(_AttemptIdentity):
@@ -73,29 +86,32 @@ class AttemptTraceOutlineResponse(_AttemptIdentity):
     request_state: Literal["prepared", "dispatched", "unknown", "unavailable"]
     harness: str | None
     model: str | None
-    instruction_digest: TraceDigest | None
-    schema_digest: TraceDigest | None
+    instruction_digest: Sha256 | None
+    schema_digest: Sha256 | None
     harness_wrapper_note: str | None
-    sections: dict[TraceSection, SectionStatus]
+    sections: dict[TraceSection, SectionStatus] = Field(min_length=4, max_length=4)
     validation_diagnosis: ValidationDiagnosis | None
     spans: list[TraceSpanSummary]
-    turn_count: int | None
-    tool_call_count: int | None
+    turn_count: Count | None
+    tool_call_count: Count | None
     next_recommended_view: TraceSection | None
 
 
-class AttemptTracePromptResponse(_AttemptIdentity):
+class TracePage(_AttemptIdentity):
+    truncated: bool
+    next_cursor: TraceCursor | None = Field(repr=False)
+
+
+class AttemptTracePromptResponse(TracePage):
     view: Literal["prompt"] = "prompt"
     request_state: RequestState
     render_profile: str
-    instruction_digest: TraceDigest | None
-    schema_digest: TraceDigest | None
+    instruction_digest: Sha256 | None
+    schema_digest: Sha256 | None
     harness_wrapper_note: str | None
     prompt_chunk: str = Field(repr=False)
-    offset_bytes: int
-    total_bytes: int
-    truncated: bool
-    next_cursor: str | None
+    offset_bytes: Count
+    total_bytes: Count
     resolved_inputs: JsonValue | None = Field(repr=False)
     resolved_inputs_truncated: bool
 
@@ -103,24 +119,22 @@ class AttemptTracePromptResponse(_AttemptIdentity):
 class AttemptTraceValidationResponse(_AttemptIdentity):
     view: Literal["validation"] = "validation"
     diagnosis: ValidationDiagnosis | None
-    candidate_index: int | None
-    schema_digest: TraceDigest | None
+    candidate_index: Count | None
+    schema_digest: Sha256 | None
 
 
-class AttemptTraceRawOutputResponse(_AttemptIdentity):
+class AttemptTraceRawOutputResponse(TracePage):
     view: Literal["raw_output"] = "raw_output"
     availability: Retained
-    candidate_index: int
+    candidate_index: Count
     content_chunk: str = Field(repr=False)
-    offset_bytes: int
-    total_bytes: int
-    truncated: bool
+    offset_bytes: Count
+    total_bytes: Count
     masked: bool
-    next_cursor: str | None
 
 
 class TraceTurnItem(WireRecord):
-    seq: int
+    seq: Count
     role: Literal["user", "assistant", "tool"]
     kind: Literal["message", "tool_call", "tool_result", "candidate"]
     call_id: str | None
@@ -129,15 +143,13 @@ class TraceTurnItem(WireRecord):
     text: str = Field(repr=False)
     truncated: bool
     masked: bool
-    timestamp: str | None
+    timestamp: TraceTimestamp | None
 
 
-class AttemptTraceTurnsResponse(_AttemptIdentity):
+class AttemptTraceTurnsResponse(TracePage):
     view: Literal["turns"] = "turns"
     availability: Retained
     turns: list[TraceTurnItem]
-    next_cursor: str | None
-    truncated: bool
 
 
 AttemptTraceResponse = Annotated[

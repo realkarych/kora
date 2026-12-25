@@ -130,6 +130,23 @@ export async function checkAttemptTrace(output: string) {
     assert.equal(await inputs.count(), 0)
     await press('Hide attempt trace')
 
+    for (const change of [
+      { validation_diagnosis: { ...diagnosis, rule: 'private' } },
+      { validation_diagnosis: { ...diagnosis, instance_path: '/invalid~escape' } },
+      { validation_diagnosis: { ...diagnosis, expected: 'private' } },
+      { validation_diagnosis: { ...diagnosis, line: 1048578 } },
+      { spans: [{ span_id: prior, parent_span_id: null, kind: 'attempt', name: step, status: 'error',
+        started_at: '2026-02-30T12:00:00Z', ended_at: null, duration_ms: null }] },
+    ]) {
+      await page.route(summary, route => route.fulfill({ json: { ...outline, ...change } }), { times: 1 })
+
+      await press('Show attempt trace')
+      await trace.getByText(/The trace response was invalid/u).waitFor()
+
+      assert.doesNotMatch(await trace.innerText(), /private|test-model|items\/2/u)
+      await press('Hide attempt trace')
+    }
+
     for (const [status, reason, message] of [
       [404, 'trace_expired', 'This trace has expired.'],
       [404, 'trace_unavailable', 'No trace data is available for this request.'],
@@ -172,23 +189,47 @@ export async function checkAttemptTrace(output: string) {
     await panel.locator('.relation').press('Enter')
     await choose(prior)
     await open()
+    await page.clock.install({ time: 1000 })
+    await page.clock.pauseAt(5000)
+    await page.evaluate(url => {
+      const fetch = window.fetch.bind(window)
+      window.fetch = async (input, init) => {
+        const request = new Request(input, init)
+        const response = await fetch(input, init)
+        if (request.url !== url || (response.status !== 401 && response.status !== 403)) return response
+        const bytes = await response.bytes()
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(bytes)
+            request.signal.addEventListener('abort', () => {
+              document.body.dataset.traceAborted = String(response.status)
+              controller.error(new TypeError('Aborted'))
+            }, { once: true })
+          },
+        })
+        return new Response(body, { status: response.status, headers: response.headers })
+      }
+    }, more)
     await page.route(more, route => route.fulfill({ status: 403, contentType: 'application/json', body: 'private' }), { times: 1 })
 
     await press('Load more')
     await panel.getByText(/Transcripts access required/u).waitFor()
 
+    assert.equal(await page.locator('body').getAttribute('data-trace-aborted'), '403')
     assert.equal(await trace.count(), 0)
     assert(await panel.getByRole('button', { name: 'Show attempt cost' }).isVisible())
     assert(await panel.getByRole('list', { name: 'Related events' }).isVisible())
     assert.doesNotMatch(await panel.innerText(), /private|test-model|items\/2/u)
 
     await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await page.clock.runFor(10)
     await open()
     await page.route(more, route => route.fulfill({ status: 401, body: 'private' }), { times: 1 })
 
     await press('Load more')
     await page.getByText(/Sign in to view/u).waitFor()
 
+    assert.equal(await page.locator('body').getAttribute('data-trace-aborted'), '401')
     assert.equal(await panel.count(), 0)
     assert.deepEqual(diagnostics.events.map(event => event.kind), [
       ...Array.from({ length: 4 }, () => ['http', 'console']).flat(), 'requestfailed', 'http', 'console', 'http', 'console',

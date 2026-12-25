@@ -82,6 +82,7 @@ async def test_trace_tool_refuses_invalid_arguments_locally_and_safely() -> None
         {"view": "private"},
         {"view": "validation", "cursor": "private"},
         {"limit": True},
+        {"view": "prompt", "limit": 1},
         {"limit": 51},
         {"max_bytes": "1024"},
         {"max_bytes": 262145},

@@ -275,7 +275,7 @@ function localFailure(error: unknown, requestId: string | null): ReadFailure {
   return { kind: 'client-error', code, reason, requestId }
 }
 
-export type BrowserSession = { marker: string; expire: () => void }
+export type BrowserSession = { marker: string; expire: () => void; onAccessLost?: () => void }
 export type Exchange = { requestId: string | null; errorText: string | null; session?: BrowserSession & { signal?: AbortSignal } }
 
 export function apiFailure(
@@ -296,10 +296,14 @@ export async function readResponse(
   const response = await fetchPage().catch(() => { throw new RunEventsFailure('connection') })
   const { session } = exchange
   exchange.requestId = safeCorrelation(response.headers.get('x-request-id'), token ?? session?.marker)
-  if (response.status === 401 && session && !session.signal?.aborted) session.expire()
-  const detached = await detachRunEventsBody(response, check, allowCreated, bodyLimit)
-  exchange.errorText = detached.errorText
-  return detached.response
+  try {
+    if (response.status === 401 && session && !session.signal?.aborted) session.onAccessLost?.()
+    const detached = await detachRunEventsBody(response, check, allowCreated, bodyLimit)
+    exchange.errorText = detached.errorText
+    return detached.response
+  } finally {
+    if (response.status === 401 && session && !session.signal?.aborted) session.expire()
+  }
 }
 
 function runBudget(caller: AbortSignal | undefined, duration = deadlineMs) {

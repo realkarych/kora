@@ -10,12 +10,7 @@ from kora.cli.graphs import report
 from kora.cli.output import human_json, invalid_argument, safe_text
 from kora.cli.wait import RunTarget, state_option
 from kora.client import ClientError, KoraClient
-from kora.client.attempt_trace import (
-    TraceOptions,
-    TracePage,
-    ValidationDiagnosis,
-    trace_issue,
-)
+from kora.client.attempt_trace import TraceOptions, trace_issue
 from kora.client.errors import Failure
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
@@ -24,6 +19,7 @@ from kora.client.settings import (
     read_namespace,
 )
 from kora.client.transport import SavedAttemptTrace
+from kora.models.attempt_trace import TracePage, ValidationDiagnosis
 from kora.models.run_events import AttemptIdentity
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 

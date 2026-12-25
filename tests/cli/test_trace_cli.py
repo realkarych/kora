@@ -1,8 +1,10 @@
+import asyncio
 import json
 import shlex
 
 import pytest
 
+from kora.__main__ import main
 from kora.ir.json import JsonObject, JsonValue
 from tests.cli.process import kora
 from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
@@ -169,6 +171,7 @@ async def test_explicit_attempt_renders_sections(
     [
         ("--attempt", "../private"),
         ("--limit", "0"),
+        ("--limit", "1"),
         ("--view", "private"),
         ("--max-bytes", "private"),
         ("--cursor", "private"),
@@ -238,3 +241,20 @@ async def test_attempt_discovery_rejects_a_repeated_cursor() -> None:
     assert result.code == 1
     assert json.loads(result.stdout)["error"]["code"] == "CLT003"
     assert len(paths) == 2
+
+
+@pytest.mark.asyncio
+async def test_embedded_trace_uses_the_supplied_environment(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    args = ["trace", RUN, "--attempt", ATTEMPT, "--json"]
+    async with trace_peer(OUTLINE) as (url, paths):
+        env = {**environment(url), "KORA_NAMESPACE": "team"}
+
+        code = await asyncio.to_thread(main, args, env)
+        output = capsys.readouterr()
+
+    assert code == 0
+    assert paths == [f"GET {PATH}?view=outline HTTP/1.1"]
+    assert output.err == ""
+    assert json.loads(output.out) == OUTLINE

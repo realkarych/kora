@@ -7,9 +7,9 @@ from typing import cast
 import pytest
 
 from kora.client import ApiError, ClientError, KoraClient
-from kora.client.attempt_trace import TraceView
 from kora.client.errors import Failure
 from kora.ir.json import JsonObject
+from kora.models.attempt_trace import TraceView
 from tests.client.support import (
     BOUND,
     CREDENTIAL,
@@ -217,6 +217,7 @@ async def test_typed_trace_preserves_wire_document_and_encodes_query() -> None:
         ("view", "private"),
         ("cursor", "private"),
         ("limit", 0),
+        ("limit", 1),
         ("limit", 51),
         ("limit", True),
         ("max_bytes", 1023),
@@ -256,13 +257,23 @@ async def test_bad_selectors_never_reach_transport(field: str, value: object) ->
         {"unexpected": True},
         {"prompt_chunk": ""},
         {"next_cursor": "previous"},
+        {"next_cursor": "x" * 257},
+        {"resolved_inputs": {"private": "repeated"}},
+        {"total_bytes": 1024 + len(str(PROMPT["prompt_chunk"]).encode())},
+        {"next_cursor": None, "truncated": False},
         {"prompt_chunk": "π" * 513},
         {"offset_bytes": True},
         {"view": "validation"},
     ],
 )
 async def test_invalid_page_is_withheld(change: JsonObject) -> None:
-    document: JsonObject = {**PROMPT, **change}
+    document: JsonObject = {
+        **PROMPT,
+        "offset_bytes": 1024,
+        "resolved_inputs": None,
+        "resolved_inputs_truncated": True,
+        **change,
+    }
 
     async with trace_peer(document) as (url, _), KoraClient(url, CREDENTIAL) as client:
         with pytest.raises(ClientError) as caught:
@@ -317,3 +328,42 @@ async def test_cancelled_trace_read_releases_single_connection() -> None:
         recovered = await client.attempt_trace("team", RUN, ATTEMPT)
 
     assert recovered.document == OUTLINE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"node_path": "bad path"},
+        {"attempt_number": 0},
+        {"schema_digest": "invalid"},
+        {"sections": {}},
+        {
+            "spans": [
+                {
+                    "span_id": ATTEMPT,
+                    "parent_span_id": None,
+                    "kind": "attempt",
+                    "name": "check",
+                    "status": "error",
+                    "started_at": "2026-02-30T12:00:00Z",
+                    "ended_at": None,
+                    "duration_ms": None,
+                }
+            ]
+        },
+        {"validation_diagnosis": {"stage": "schema", "rule": "type"}},
+        {"validation_diagnosis": {**DIAGNOSIS, "rule": "unexpected"}},
+        {"validation_diagnosis": {**DIAGNOSIS, "expected": "private"}},
+        {"validation_diagnosis": {**DIAGNOSIS, "instance_path": "not-a-pointer"}},
+    ],
+)
+async def test_invalid_outline_is_withheld(change: JsonObject) -> None:
+    document: JsonObject = {**OUTLINE, **change}
+
+    async with trace_peer(document) as (url, _), KoraClient(url, CREDENTIAL) as client:
+        with pytest.raises(ClientError) as caught:
+            await client.attempt_trace("team", RUN, ATTEMPT)
+
+    assert caught.value.reason is Failure.SCHEMA
+    assert "private" not in str(caught.value)

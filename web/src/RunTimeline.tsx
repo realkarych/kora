@@ -231,6 +231,13 @@ export default function RunTimeline({
     setPolling(false)
   }, [])
 
+  const onAccessLost = useCallback(() => {
+    flushSync(() => {
+      if (marker !== csrfToken()) expire()
+      else denyTrace(true)
+    })
+  }, [marker, expire])
+
   const load = useCallback(async (cursor: string | null, action: 'read' | 'initial' | 'focus' | 'traverse' | 'cost' | 'poll' | 'result' = 'read') => {
     if (action !== 'poll') stopPoll()
     if (action === 'result' && owned.current) {
@@ -306,7 +313,7 @@ export default function RunTimeline({
       })
     }
     const result = await readBrowserRunEvents({ namespace, run, cursor: requested.current, limit: eventLimit, signal: request.signal },
-      { marker, expire, onDenied })
+      { marker, expire, onDenied, onAccessLost })
     window.clearTimeout(timer)
     if (request.signal.aborted || owned.current !== request) return
     owned.current = null
@@ -359,7 +366,7 @@ export default function RunTimeline({
     }
     if (revalidate) refreshed()
     return result.kind === 'page' ? result.page.items : undefined
-  }, [namespace, run, marker, expire, refreshed, navigation, stopPoll])
+  }, [namespace, run, marker, expire, refreshed, navigation, stopPoll, onAccessLost])
 
   useLayoutEffect(() => {
     let current = true
@@ -457,12 +464,6 @@ export default function RunTimeline({
       return visit(target, offset)
     }} />
 
-  const onAccessLost = useCallback((status: 401 | 403) => {
-    flushSync(() => {
-      if (status === 401 || marker !== csrfToken()) expire()
-      else denyTrace(true)
-    })
-  }, [marker, expire])
   const resultDenied = useCallback(() => {
     denyTrace(true)
     revokeReview()
@@ -606,7 +607,7 @@ export default function RunTimeline({
         {page && keepSummary && <RunSummary mapped={!!topology.definition} key={page.graph_version_id} graphVersion={page.graph_version_id}
           historical={historical} namespace={namespace} run={run} observedEnd={observedEnd}
           revision={revision} busy={busy} syncResult={syncResult} usage={usage}
-          events={page.items} revokeReview={resultDenied}
+          events={page.items} revokeReview={resultDenied} onAccessLost={onAccessLost}
           inspectStep={inspectNode} setFinalAttempt={setFinalAttempt}
           access={(busy && !quiet) || interrupted ? 'refreshing' : access} marker={marker} expire={expire}
           inspecting={!inspectingStep && (!!source || !!origin)} />}

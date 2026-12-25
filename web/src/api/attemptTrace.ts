@@ -1,5 +1,5 @@
 import { count, digest, identity, jsonText, requestInspection, type RunScope, type Task } from './artifacts'
-import { exactMatch, hasExactKeys, isRecord, nodePath } from './runEvents'
+import { exactMatch, hasExactKeys, instant, isRecord, nodePath } from './runEvents'
 
 export const sections = ['prompt', 'validation', 'raw_output', 'turns'] as const
 type Section = typeof sections[number]
@@ -12,12 +12,19 @@ type SectionStatus = {
   retained_bytes: number | null
   digest: string | null
 }
+const jsonTypes = ['string', 'number', 'integer', 'boolean', 'null', 'array', 'object'] as const
+const rules = [
+  'invalid_json', 'type', 'required', 'enum', 'const', 'maxLength', 'minLength', 'minimum', 'maximum',
+  'exclusiveMaximum', 'exclusiveMinimum', 'multipleOf', 'minItems', 'maxItems', 'uniqueItems', 'minProperties',
+  'maxProperties', 'anyOf', 'oneOf', 'additionalProperties', 'missing_input', 'size_limit', 'depth_limit',
+  'schema_mismatch', 'missing_output', 'expected_one_active_input',
+] as const
 export type Diagnosis = {
   stage: 'input_selection' | 'parse' | 'schema' | 'projection' | 'policy' | 'harness'
-  rule: string
+  rule: typeof rules[number]
   instance_path: string | null
   expected: string | null
-  actual: string | null
+  actual: typeof jsonTypes[number] | null
   line: number | null
   column: number | null
 }
@@ -126,27 +133,37 @@ function status(value: unknown) {
     && optionalCount(value.source_bytes) && optionalCount(value.retained_bytes) && optionalDigest(value.digest)
 }
 
+const expectedPattern = /^(?:string|number|integer|boolean|null|array|object)(?: \((?:maxLength|minLength|minimum|maximum|exclusiveMinimum|exclusiveMaximum|multipleOf|minItems|maxItems|minProperties|maxProperties) -?[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?\))?$/u
+
+function position(value: unknown) {
+  return value === null || (count(value) && value >= 1 && value <= 1048577)
+}
+
 function diagnosis(value: unknown) {
   return value === null || (isRecord(value)
     && hasExactKeys(value, ['stage', 'rule', 'instance_path', 'expected', 'actual', 'line', 'column'])
     && oneOf(value.stage, ['input_selection', 'parse', 'schema', 'projection', 'policy', 'harness'])
-    && typeof value.rule === 'string' && exactMatch(/^[a-zA-Z0-9_]{1,128}$/u, value.rule)
-    && (value.instance_path === null || (typeof value.instance_path === 'string'
-      && (value.instance_path === '' || value.instance_path.startsWith('/'))))
-    && optionalText(value.expected)
-    && (value.actual === null || oneOf(value.actual, ['string', 'number', 'integer', 'boolean', 'null', 'array', 'object']))
-    && (value.line === null || positive(value.line)) && (value.column === null || positive(value.column)))
+    && oneOf(value.rule, rules)
+    && (value.instance_path === null || (typeof value.instance_path === 'string' && value.instance_path.length <= 256
+      && exactMatch(/^(?:\/(?:[ -.0-}]|~[01])*)*$/u, value.instance_path)))
+    && (value.expected === null || (typeof value.expected === 'string' && value.expected.length <= 128
+      && exactMatch(expectedPattern, value.expected)))
+    && (value.actual === null || oneOf(value.actual, jsonTypes))
+    && position(value.line) && position(value.column))
 }
 
 function timestamp(value: unknown) {
-  return value === null || (typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|\+00:00)$/u.test(value)
-    && Number.isFinite(Date.parse(value)))
+  if (value === null) return true
+  if (typeof value !== 'string') return false
+  const parts = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,6}))?(?:Z|\+00:00)$/u.exec(value)
+  return parts?.[1] !== undefined && instant(parts[1] + '.' + (parts[2] ?? '').padEnd(6, '0') + 'Z')
 }
 
 function span(value: unknown) {
   return isRecord(value) && hasExactKeys(value, ['span_id', 'parent_span_id', 'kind', 'name', 'status',
     'started_at', 'ended_at', 'duration_ms'])
     && typeof value.span_id === 'string' && optionalText(value.parent_span_id) && typeof value.name === 'string'
+    && value.name.length > 0 && Array.from(value.name).length <= 256
     && oneOf(value.kind, ['attempt', 'request_prepare', 'model_turn', 'tool_call', 'validation'])
     && oneOf(value.status, ['ok', 'error', 'cancelled', 'unknown'])
     && timestamp(value.started_at) && timestamp(value.ended_at) && optionalCount(value.duration_ms)
@@ -162,7 +179,7 @@ function turn(value: unknown) {
 }
 
 function validCursor(value: unknown): value is string {
-  return typeof value === 'string' && exactMatch(/^[!-~]{1,8192}$/u, value)
+  return typeof value === 'string' && exactMatch(/^[!-~]{1,256}$/u, value)
 }
 
 type Wire = Exclude<Trace, Prompt> | Omit<Prompt, 'resolved_inputs'> & { resolved_inputs: unknown }
@@ -210,7 +227,7 @@ export function readAttemptTrace(scope: RunScope, attempt: string, query: Query)
     || (cursor !== undefined && (!validCursor(cursor) || view === 'outline' || view === 'validation'))
     || (limit !== undefined && (view !== 'turns' || !positive(limit) || limit > 50))
     || (max_bytes !== undefined && (!count(max_bytes) || max_bytes < 1024 || max_bytes > 262144))) {
-    return () => Promise.resolve({ kind: 'failed', code: 'CLT001', requestId: null, errorRequestId: null })
+    return () => Promise.resolve({ kind: 'failed', code: 'API003', requestId: null, errorRequestId: null })
   }
   const params = new URLSearchParams({ view })
   if (cursor !== undefined) params.set('cursor', cursor)
