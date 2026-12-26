@@ -35,6 +35,7 @@ from kora.plugins.harness.codex.personal_result import (
 )
 from kora.plugins.harness.pi.personal import PiUsageSink, run_pi_turn
 from kora.plugins.harness.pi.personal_stream import MODEL as PI_MODEL
+from kora.plugins.harness.trace_capture import observing
 from kora.protocols.deadline_records import parsed_instant
 from kora.protocols.harness import SessionResult
 from kora.protocols.time import Clock
@@ -52,6 +53,7 @@ from kora.standalone.personal_exchange import (
 )
 from kora.standalone.report_process import ReportInvalid, ReportProcessError, run_report
 from kora.standalone.report_result import ReportResult, UnavailableReport
+from kora.standalone.trace_capture import capture_for
 from kora.standalone.worker_cancellation import (
     cancelled_completion,
     cancelled_grant,
@@ -144,6 +146,7 @@ class PersonalWorker:
         ):
             raise AgentExecutionRefused()
         request = None
+        capture = None
         report = self.channel.report
         if claim.execution_context.kind == "command":
             if report is None:
@@ -254,6 +257,12 @@ class PersonalWorker:
                     else failure.execution_reason
                 )
         elif request is not None:
+            descriptor = self.channel.descriptor
+            capture = capture_for(
+                descriptor.attempt_trace_version if descriptor else None,
+                self.channel.harness,
+                team=False,
+            )
             pi = self.channel.harness == "pi"
             sink = PiUsageSink() if pi else PersonalUsageSink()
             try:
@@ -261,15 +270,16 @@ class PersonalWorker:
                     client, attempt, heartbeat
                 ) as attempt_stop:
                     operation = self.pi_turn if pi else self.turn
-                    turn = await operation(
-                        executable=self.executable,
-                        prompt=request.prompt,
-                        output_schema=request.schema,
-                        sink=sink,
-                        deadline=asyncio.get_running_loop().time() + budget,
-                        stop=attempt_stop,
-                        closure=closure,
-                    )
+                    with observing(capture):
+                        turn = await operation(
+                            executable=self.executable,
+                            prompt=request.prompt,
+                            output_schema=request.schema,
+                            sink=sink,
+                            deadline=asyncio.get_running_loop().time() + budget,
+                            stop=attempt_stop,
+                            closure=closure,
+                        )
                 if isinstance(turn, SessionResult):
                     if (
                         not pi
@@ -327,7 +337,14 @@ class PersonalWorker:
                 diagnosis = failure.diagnosis
         else:
             raise AgentExecutionRefused()
-        delivery = TurnDelivery(attempt, digest, outcome, reason, diagnosis)
+        delivery = TurnDelivery(
+            attempt,
+            digest,
+            outcome,
+            reason,
+            diagnosis,
+            capture.finish() if capture else None,
+        )
         await self._finish(client, claim, payload, closure, delivery, sink)
 
     async def _close_unstarted(

@@ -1,6 +1,5 @@
 import asyncio
 import hashlib
-import re
 import threading
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
@@ -25,21 +24,12 @@ from kora.ir.scalars import Digest
 from kora.observability import ComponentLogger
 from kora.protocols.common import BoundaryModel
 from kora.protocols.identity import Count
+from kora.protocols.secret_patterns import SecretMatcher
 from kora.protocols.vcs import InspectionContent, InspectionManifest
 
 MIB: Final[int] = 1_048_576
 GIB: Final[int] = 1024 * MIB
 NANOSECONDS_PER_MINUTE: Final[int] = 60 * 10**9
-KEY_PATTERNS: Final[tuple[bytes, ...]] = (
-    rb"AKIA[0-9A-Z]{16}",
-    rb"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----",
-    rb"gh[pousr]_[A-Za-z0-9]{36}",
-    rb"github_pat_[A-Za-z0-9_]{82}",
-    rb"glpat-[A-Za-z0-9_-]{20}",
-    rb"xox[abprs]-[A-Za-z0-9-]{10,48}",
-    rb"sk-ant-[A-Za-z0-9_-]{32,128}",
-)
-PATTERN_SPAN: Final[int] = 160
 OFF_LOOP_BYTES: Final[int] = 65_536
 ResultT = TypeVar("ResultT")
 
@@ -101,19 +91,7 @@ class ScanVerdict(BoundaryModel):
     scanned_bytes: Count
 
 
-class Matcher:
-    def __init__(self, values: Sequence[str]) -> None:
-        self._literals = tuple(
-            sorted({value.encode("utf-8") for value in values if value}, key=len)
-        )
-        self._patterns = re.compile(b"|".join(KEY_PATTERNS))
-        self.overlap = max([PATTERN_SPAN, *map(len, self._literals)]) - 1
-
-    def hits(self, data: bytes) -> bool:
-        if any(literal in data for literal in self._literals):
-            return True
-        return self._patterns.search(data) is not None
-
+class Matcher(SecretMatcher):
     async def hits_off_loop(self, data: bytes) -> bool:
         if len(data) < OFF_LOOP_BYTES:
             return self.hits(data)

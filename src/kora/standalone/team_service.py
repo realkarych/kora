@@ -214,7 +214,9 @@ class TeamService:
             ),
             run_cost=RunCostRoute(self.database, self.clock),
             run_inputs=RunInputsRoute(self.database),
-            attempt_trace=AttemptTraceRoute(self.database, self.records.trace_request),
+            attempt_trace=AttemptTraceRoute(
+                self.database, self.records.trace_request, self.records.trace_range
+            ),
             run_actions=RunActionsRoute(self.database, self.clock),
             run_events=RunEventRoute(self.database, self.clock),
             run_result=RunResultRoute(self.database, self.records.read),

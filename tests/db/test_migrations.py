@@ -15,8 +15,8 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import Column, Connection, MetaData, Table, inspect, select, text
 from sqlalchemy.exc import DBAPIError
 
+from kora.db.attempt_traces_v1 import ATTEMPT_TRACES_REVISION
 from kora.db.connection import Database, DatabaseSettings, Dialect
-from kora.db.experiments_v1 import EXPERIMENTS_REVISION
 from kora.db.first_claim_catalog_v1 import CATALOG_TABLE_NAMES
 from kora.db.migrations import (
     current_revision,
@@ -30,7 +30,7 @@ from kora.db.types import OutcomePayloadText
 from kora.db.usage_source import UsageSourceText
 from tests.support.warning_filters import expression_index_warnings_ignored
 
-HEAD_REVISION: str = EXPERIMENTS_REVISION
+HEAD_REVISION: str = ATTEMPT_TRACES_REVISION
 
 
 def differences_ignoring_expression_indexes(connection: Connection) -> list[str]:
@@ -71,7 +71,7 @@ async def test_migration_reaches_head_and_matches_the_tables(
     assert (report.from_revision, report.to_revision, report.steps) == (
         None,
         HEAD_REVISION,
-        43,
+        44,
     )
     assert (rerun.from_revision, rerun.to_revision, rerun.steps) == (
         HEAD_REVISION,

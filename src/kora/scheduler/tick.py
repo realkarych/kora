@@ -8,6 +8,7 @@ from kora.db.identifiers import Clock
 from kora.db.pending_runs import RunStatusSweep
 from kora.db.reads import MarkedRunSweep
 from kora.engine.admission_processing import AdmissionProcessor
+from kora.engine.admission_snapshot import AdmissionDependencies
 from kora.engine.attempt_admission import AttemptAdmissionState
 from kora.engine.pending_promotion import PendingPromotion
 from kora.engine.run_promotion import PromotionOutcome
@@ -142,6 +143,7 @@ class Tick:
         if page is None:
             return False
         changed = False
+        dependencies = AdmissionDependencies() if self.subgraphs is not None else None
         for node_id in page.node_ids:
             if stopped():
                 break
@@ -149,6 +151,7 @@ class Tick:
                 node_id,
                 periodic_recheck=True,
                 discovery=self.subgraphs is not None,
+                dependencies=dependencies,
                 deadline=self.deadline(),
                 stopped=stopped,
             )

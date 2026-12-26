@@ -438,6 +438,7 @@ def close_device(holder: subprocess.Popen[bytes]) -> None:
         if holder.poll() is None:
             holder.kill()
         holder.wait(timeout=10)
+    assert holder.returncode == 0
 
 
 def refused_release(
@@ -938,15 +939,22 @@ def test_late_eject_refusal_is_not_published(
                 remaining = discover(controller.directory, stamp)
             finally:
                 close_device(holder)
-        finally:
-            controller.cleanup()
-            controller.finish_report()
 
-        assert failure == "native_completion_unknown"
-        assert outcome is None
-        assert call.late
-        assert not call.refused
-        assert call.dissenter_pid is None
+            assert failure == "native_completion_unknown"
+            assert outcome is None
+            assert call.submitted
+            assert call.late
+            assert call.cf_closed
+            assert not call.invalid
+            assert not call.refused
+            assert call.dissenter_pid is None
+            assert remaining == released
+        finally:
+            try:
+                controller.cleanup()
+            finally:
+                controller.finish_report()
+
         assert published_record(published) is None
-        assert remaining is not None
+        assert controller.manifest.detached
         assert controller.manifest.resources_closed

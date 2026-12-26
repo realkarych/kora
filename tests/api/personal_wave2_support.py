@@ -197,6 +197,7 @@ class Workflow:
     claims: list[WorkerClaim] = field(default_factory=list[WorkerClaim])
     delivered: asyncio.Queue[str] = field(default_factory=asyncio.Queue[str])
     credential: str = field(default="", repr=False)
+    mcp_credential: str = field(default="", repr=False)
     application: ApiExchange = field(init=False, repr=False)
     run_id: str = ""
     barrier: tuple[str, int] | None = None
@@ -245,6 +246,8 @@ class Workflow:
         issued = await prepare_database(settings, exists, clock)
         if issued.cli_credential:
             self.credential = issued.cli_credential
+            assert issued.mcp_credential is not None
+            self.mcp_credential = issued.mcp_credential
         database = Database(settings, observe_sqlite_serving=True)
         progress.mark("database-ready")
 

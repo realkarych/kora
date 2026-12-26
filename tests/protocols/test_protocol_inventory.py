@@ -1,20 +1,62 @@
 import inspect
+from types import ModuleType
 
-import kora.protocols.common
-import kora.protocols.deadlines
-import kora.protocols.evidence
-import kora.protocols.harness
-import kora.protocols.history
-import kora.protocols.identity
-import kora.protocols.policy
-import kora.protocols.report
-import kora.protocols.runtime
-import kora.protocols.secret_value
-import kora.protocols.secrets
-import kora.protocols.vcs
+from kora.protocols import (
+    attempt_trace,
+    attempt_trace_masking,
+    common,
+    deadlines,
+    evidence,
+    harness,
+    history,
+    identity,
+    policy,
+    report,
+    runtime,
+    secret_patterns,
+    secret_value,
+    secrets,
+    vcs,
+)
 
-INVENTORY: dict[object, tuple[str, ...]] = {
-    kora.protocols.secret_value: (
+INVENTORY: dict[ModuleType, tuple[str, ...]] = {
+    attempt_trace: (
+        "TRACE_VERSION",
+        "DEFAULT_MAX_TRACE_BYTES",
+        "MAX_TRACE_BYTES",
+        "TraceVersion",
+        "TraceRole",
+        "TraceKind",
+        "TraceView",
+        "Availability",
+        "ReadRange",
+        "TraceRefused",
+        "TraceTurn",
+        "TraceCandidate",
+        "TraceSummary",
+        "TraceIndex",
+        "AttemptTrace.summary",
+        "AttemptTrace.digest",
+        "TraceWriter.append",
+        "TraceWriter.gap",
+        "TraceWriter.finish",
+        "decode_trace",
+        "TracePage",
+        "read_trace_page",
+        "TraceCursorScope.encode",
+        "TraceCursorScope.decode",
+    ),
+    attempt_trace_masking: (
+        "TraceRefused",
+        "TraceSecrets.for_field",
+        "TraceSecrets.check_current",
+        "TraceSecrets.hits",
+        "MaskedText",
+        "mask_chunks",
+        "utf8_prefix",
+    ),
+    secret_patterns: ("KEY_PATTERNS", "PATTERN_SPAN", "SecretMatcher.hits"),
+    secret_value: (
         "SecretValue.reveal",
         "SecretScope.admit",
         "SecretScope.admission",
@@ -22,15 +64,15 @@ INVENTORY: dict[object, tuple[str, ...]] = {
         "SecretAdmission.admit",
         "SecretTransfer",
     ),
-    kora.protocols.common: (
+    common: (
         "ProtocolContext",
         "SecretResolver.resolve",
         "ProviderProtocol.capabilities",
         "BoundaryModel",
         "Pending",
     ),
-    kora.protocols.deadlines: ("ExecutionDeadline", "ScopeKind", "DEADLINE_GRACE"),
-    kora.protocols.identity: (
+    deadlines: ("ExecutionDeadline", "ScopeKind", "DEADLINE_GRACE"),
+    identity: (
         "ProcessIdentity.identity_key",
         "ProcessIdentitySource.current",
         "GrantBinding",
@@ -38,7 +80,7 @@ INVENTORY: dict[object, tuple[str, ...]] = {
         "Sha256",
         "Instant",
     ),
-    kora.protocols.evidence: (
+    evidence: (
         "EvidenceScope",
         "ContainerLabels",
         "ContainerTerminationEvidence",
@@ -49,8 +91,8 @@ INVENTORY: dict[object, tuple[str, ...]] = {
         "PublicationOutcome",
         "ClosureEvidence",
     ),
-    kora.protocols.report: ("AttemptError", "TerminalReport"),
-    kora.protocols.history: (
+    report: ("AttemptError", "TerminalReport"),
+    history: (
         "GrantHistorySnapshot",
         "GrantHistoryPosition",
         "GrantHistoryPage",
@@ -68,7 +110,7 @@ INVENTORY: dict[object, tuple[str, ...]] = {
         "read_grant_history_page",
         "read_recovery_read",
     ),
-    kora.protocols.runtime: (
+    runtime: (
         "RuntimeCapabilities",
         "Workload",
         "TransferItem",
@@ -116,13 +158,13 @@ INVENTORY: dict[object, tuple[str, ...]] = {
             )
         ),
     ),
-    kora.protocols.secrets: (
+    secrets: (
         "SecretsProvider.resolve",
         "SecretsProvider.list_names",
         "SecretsProvider.capabilities",
         "SecretsCapabilities",
     ),
-    kora.protocols.vcs: (
+    vcs: (
         "WorkspaceRef",
         "WorkspaceTarget",
         "VcsCapabilities",
@@ -148,7 +190,7 @@ INVENTORY: dict[object, tuple[str, ...]] = {
         "Vcs.publish_plan",
         "Vcs.head_sha",
     ),
-    kora.protocols.policy: (
+    policy: (
         "PolicyReason",
         "ToolCallRequest",
         "PolicyLayers",
@@ -159,7 +201,7 @@ INVENTORY: dict[object, tuple[str, ...]] = {
         "Policy.decide",
         "PolicyClient.decide",
     ),
-    kora.protocols.harness: (
+    harness: (
         "HarnessCapabilities",
         "SessionFile",
         "Placement",
@@ -193,18 +235,18 @@ INVENTORY: dict[object, tuple[str, ...]] = {
     ),
 }
 ANNOTATED: dict[object, tuple[str, ...]] = {
-    kora.protocols.harness.HarnessAdapter: (
+    harness.HarnessAdapter: (
         "name",
         "config_schema",
         "egress_hosts",
         "tested_versions",
         "reserved_env",
     ),
-    kora.protocols.policy.Policy: ("name", "config_schema"),
-    kora.protocols.runtime.Runtime: ("name", "config_schema", "execution_domain_id"),
-    kora.protocols.vcs.Vcs: ("name", "config_schema"),
-    kora.protocols.harness.Launch: ("cli_path",),
-    kora.protocols.harness.LaunchContext: ("placements",),
+    policy.Policy: ("name", "config_schema"),
+    runtime.Runtime: ("name", "config_schema", "execution_domain_id"),
+    vcs.Vcs: ("name", "config_schema"),
+    harness.Launch: ("cli_path",),
+    harness.LaunchContext: ("placements",),
 }
 
 
@@ -241,19 +283,17 @@ def test_protocol_attributes_are_declared() -> None:
 def test_runtime_methods_take_context_last() -> None:
     methods = [
         name
-        for name, member in vars(kora.protocols.runtime.Runtime).items()
+        for name, member in vars(runtime.Runtime).items()
         if inspect.isfunction(member) and not name.startswith("_")
     ]
     without_context = [
         name
         for name in methods
         if name != "capabilities"
-        and list(
-            inspect.signature(
-                getattr(kora.protocols.runtime.Runtime, name)
-            ).parameters.values()
-        )[-1].annotation
-        is not kora.protocols.common.ProtocolContext
+        and list(inspect.signature(getattr(runtime.Runtime, name)).parameters.values())[
+            -1
+        ].annotation
+        is not common.ProtocolContext
     ]
 
     assert len(methods) == 24

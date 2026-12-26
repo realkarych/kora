@@ -3,9 +3,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
-from typing import Protocol
+from typing import Protocol, cast
 
 from fastapi import FastAPI
+from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -13,13 +14,19 @@ from starlette.responses import JSONResponse, Response
 from kora.api.agent_execution import AgentExecution, AgentExecutionRefused
 from kora.api.authentication import authenticate_route
 from kora.api.errors import (
+    RequestRejection,
     cancelled_grant_error,
     definitive_error,
     internal_error,
     request_rejection,
 )
 from kora.api.exchange import ApiExchange, current_exchange
-from kora.api.graph_deployment_route import BodyRejected, read_json_body
+from kora.api.graph_deployment_route import (
+    BodyRejected,
+    decode_json_body,
+    read_bytes,
+    read_json_body,
+)
 from kora.api.responses import error_response
 from kora.db.claim_snapshot_reads import AcquiredClaimPolicy
 from kora.db.claim_source_values import ClaimSourcesRejected
@@ -87,11 +94,13 @@ from kora.models.team_http_worker import (
     WorkerAgentCompleteResponse,
     WorkerAgentSealRequest,
     WorkerAgentSealResponse,
+    WorkerAttemptTrace,
     WorkerOutcome,
 )
 from kora.models.worker_claims import WorkerClaim, decoded_claim
 from kora.observability import ProcessDiagnostics
 from kora.protocols.activity import NoActivity
+from kora.protocols.attempt_trace import TRACE_VERSION, AttemptTrace, TraceRefused
 from kora.protocols.authentication import Authenticator, Principal
 from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
@@ -240,6 +249,22 @@ def _protocol_context(
         clock,
         NoActivity(),
     )
+
+
+async def _completion_body(
+    request: Request,
+) -> tuple[WorkerAgentCompleteRequest, object | None]:
+    raw = decode_json_body(await read_bytes(request, MAX_COMPLETE_REQUEST_BYTES))
+    if not isinstance(raw, dict):
+        raise BodyRejected(RequestRejection.FRAMEWORK_SHAPE)
+    values = cast("dict[str, object]", raw)
+    version = values.pop("attempt_trace_version", None)
+    attachment = values.pop("attempt_trace", None)
+    try:
+        body = WorkerAgentCompleteRequest.model_validate(values)
+    except ValidationError:
+        raise BodyRejected(RequestRejection.FRAMEWORK_SHAPE) from None
+    return body, attachment if version == TRACE_VERSION else None
 
 
 class WorkerAgentHttpRoute:
@@ -591,7 +616,12 @@ class WorkerAgentHttpRoute:
             descriptor = await self.store.save_request(context, loaded.claim, payload)
             if descriptor.digest != digest:
                 return self._conflict(request.method)
-            await self.execution.seal(loaded.claim, principal, descriptor)
+            descriptor = await self.execution.seal(
+                loaded.claim,
+                principal,
+                descriptor,
+                trace_version=body.attempt_trace_version,
+            )
         except HistoryAccessRejected as error:
             return self._refuse_access(error, request.method)
         except (
@@ -611,6 +641,7 @@ class WorkerAgentHttpRoute:
             )
         response = WorkerAgentSealResponse(
             accepted="seal",
+            attempt_trace_version=descriptor.attempt_trace_version,
             attempt_id=attempt_id,
             request_digest=body.request_digest,
         )
@@ -634,9 +665,7 @@ class WorkerAgentHttpRoute:
                 method=request.method,
             )
         try:
-            body = await read_json_body(
-                request, WorkerAgentCompleteRequest, MAX_COMPLETE_REQUEST_BYTES
-            )
+            body, attachment = await _completion_body(request)
         except BodyRejected as rejected:
             return error_response(
                 request_rejection(rejected.reason, request_id=exchange.request_id),
@@ -708,6 +737,21 @@ class WorkerAgentHttpRoute:
                     error = ErrorClass.INFRASTRUCTURE
             else:
                 return self._conflict(request.method)
+            trace: AttemptTrace | None = None
+            if (
+                loaded.permitted
+                and descriptor.attempt_trace_version == TRACE_VERSION
+                and attachment is not None
+            ):
+                try:
+                    payload = self.prepare_request(loaded.claim)
+                    if (
+                        sha256(payload).hexdigest() == body.request_digest
+                        and len(payload) == descriptor.storage_ref.total_size
+                    ):
+                        trace = WorkerAttemptTrace.model_validate(attachment).decode()
+                except (FirstAgentMismatch, ValidationError, TraceRefused):
+                    trace = None
             await self.execution.complete(
                 loaded.claim,
                 principal,
@@ -716,6 +760,7 @@ class WorkerAgentHttpRoute:
                 source,
                 error,
                 diagnosis=diagnosis,
+                trace=trace,
             )
             deadline = asyncio.get_running_loop().time() + self.limits.read_seconds
             async with self.database.read_snapshot(deadline=deadline) as reader:

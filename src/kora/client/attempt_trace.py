@@ -144,7 +144,12 @@ def decode_trace(args: TraceArguments, value: object) -> AttemptTraceResponse:
             or end > response.total_bytes
             or (
                 response.next_cursor is not None
-                and (not size or end == response.total_bytes)
+                and (
+                    not size
+                    and end < response.total_bytes
+                    or response.view == "prompt"
+                    and end == response.total_bytes
+                )
             )
             or (
                 end < response.total_bytes

@@ -589,7 +589,9 @@ async def _request_digest(
     return await sealed_request_digest(authority.connection, saved.id)
 
 
-async def sealed_request_digest(connection: AsyncConnection, attempt_id: str) -> str:
+async def sealed_descriptor(
+    connection: AsyncConnection, attempt_id: str
+) -> ClaimRequestDescriptor:
     request = ClaimRequestDescriptor.model_validate(
         await connection.scalar(
             select(
@@ -602,7 +604,52 @@ async def sealed_request_digest(connection: AsyncConnection, attempt_id: str) ->
         or request.payload_state != "present"
     ):
         raise AgentCompletionRefused()
-    return request.digest
+    return request
+
+
+async def sealed_request_digest(connection: AsyncConnection, attempt_id: str) -> str:
+    return (await sealed_descriptor(connection, attempt_id)).digest
+
+
+async def verify_trace_authority(
+    connection: AsyncConnection,
+    current: HeartbeatContext,
+    descriptor: ClaimRequestDescriptor,
+    grant: GrantBinding,
+    error: ErrorClass | None,
+    now: datetime,
+    *,
+    personal: bool,
+    image: str | None,
+) -> None:
+    body = (
+        None if current.node.top_level else await claim_body(connection, current.node)
+    )
+    if (
+        current.sealed is not True
+        or _checked_grant(current, now, body, personal=personal) != grant
+        or descriptor.retention_class != "combined"
+        or descriptor != await sealed_descriptor(connection, current.attempt.id)
+        or current.grant.evidence is None
+        or current.grant.evidence.provenance != "registry_acknowledgement"
+    ):
+        raise AgentCompletionRefused()
+    proof = _verified_evidence(
+        current,
+        error,
+        "agent",
+        request_digest=descriptor.digest,
+        personal_codex=personal,
+    ).runtime
+    if proof is None or proof.scope == EvidenceScope.NO_RUNNER_STARTED:
+        raise AgentCompletionRefused()
+    if current.attempt.runtime == "docker" and (
+        proof.container is None
+        or proof.container.image_digest != image
+        or proof.container.oom_killed
+        or not isinstance(proof, NormalCompletionQuiescence)
+    ):
+        raise AgentCompletionRefused()
 
 
 async def _closed_attempt(

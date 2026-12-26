@@ -117,6 +117,7 @@ def server(
     prompt: str = "first run",
     schema: JsonObject | None = None,
     answer: str = '{"id":1}',
+    answer_frames: bytes | None = None,
     barrier: tuple[str, int] | None = None,
     error_code: str | None = None,
 ) -> GatedProcess:
@@ -189,6 +190,8 @@ def server(
         "interrupt": reply(7, {})
         + completed(thread=THREAD_ID, status="interrupted").decode(),
     }
+    if answer_frames is not None:
+        responses["answer"] = answer_frames.decode()
     encoded = json.dumps(responses)
     chunks = (encoded[index : index + 65536] for index in range(0, len(encoded), 65536))
     argv = (sys.executable, "-I", "-c", SERVER, *chunks, mode)

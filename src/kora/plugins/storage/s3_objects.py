@@ -112,6 +112,7 @@ def _verify_reference(
     expected: ContentRef | None = None,
     creator: str | None = None,
     version: str | None = None,
+    extent: tuple[int, int] | None = None,
 ) -> ContentRef:
     meta = result.meta
     observed = _version(meta.get("version"))
@@ -121,7 +122,7 @@ def _verify_reference(
         type(size) is not int
         or size != target.size
         or meta.get("path") != target.key
-        or result.range != (0, target.size)
+        or result.range != (extent or (0, target.size))
         or result.attributes.get("kora-address") != target.address.metadata_digest()
         or origin is None
         or _DIGEST_PATTERN.fullmatch(origin) is None
@@ -222,6 +223,34 @@ class S3Objects:
         except (BaseError, OSError, ValueError):
             error_code = "storage_io"
         refuse(error_code)
+
+    async def read_range(
+        self, ctx: ProtocolContext, ref: ContentRef, offset: int, length: int
+    ) -> bytes:
+        target = self._target(ctx, ref)
+        if (
+            ref.address != target.address
+            or offset < 0
+            or length <= 0
+            or offset + length > target.size
+        ):
+            refuse("storage_range")
+        extent = offset, offset + length
+        try:
+            result = await self.store.get_async(target.key, options={"range": extent})
+            _verify_reference(target, result, expected=ref, extent=extent)
+            body = bytearray()
+            async for chunk in result.stream(min_chunk_size=MAX_CHUNK_BYTES):
+                if not 0 < len(chunk) <= length - len(body):
+                    refuse("storage_integrity")
+                body.extend(chunk)
+            if len(body) != length:
+                refuse("storage_integrity")
+            return bytes(body)
+        except (NotSupportedError, FileNotFoundError):
+            refuse("storage_unavailable")
+        except (BaseError, OSError, ValueError):
+            refuse("storage_io")
 
     async def _head(self, key: str) -> "GetResult | None":
         error_code: str | None = None
