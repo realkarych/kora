@@ -195,28 +195,7 @@ def accounting_payload(child: AccountingChild) -> Report:
     return report
 
 
-def rendered_report(inventory: Evidence) -> str:
-    report = Report(
-        "2026-10-23T00:00:00Z", sys.platform, sys.version.split()[0], REVISION
-    )
-    report.environment.update(
-        {
-            "selected_test_nodes": json.dumps(sorted(inventory.nodes)),
-            "uv_lock_sha256": hashlib.sha256(
-                (ROOT / "uv.lock").read_bytes()
-            ).hexdigest(),
-            "remaining_fixture_manifest": "remaining",
-            "declaration_fixture_manifest": "declaration",
-            "document_fixture_manifest": "document",
-            "schema_fixture_manifest": expected_schema_manifest(),
-        }
-    )
-    report.gates.update(dict.fromkeys(inventory.gates, True))
-    for gate in inventory.gates:
-        if gate.endswith("_memory_observed"):
-            field = f"{gate.removesuffix('_memory_observed')}_retained_bytes"
-            report.environment[field] = 0
-            report.diagnostic(field, 0, 65536, allow_equal=False)
+def _add_accounting_evidence(report: Report, inventory: Evidence) -> None:
     cases: dict[str, list[str]] = {"ordinary": [], "large": []}
     for case in expected_cost_cases():
         cases[case.group].append(case.name)
@@ -248,6 +227,109 @@ def rendered_report(inventory: Evidence) -> str:
         report.samples.extend(payload.samples)
         name, repeat, count = child.parent_sample()
         report.samples.append(Sample(name, repeat, count, 0.1))
+
+
+def _add_lifetime_evidence(report: Report, inventory: Evidence, run: int) -> None:
+    for family, test, last, interval in (
+        ("diagnostic", "test_shared_diagnostic_resource_lifetime", 1000, 100),
+        ("vcs_ref", "test_vcs_ref_validation_lifetime", 500, 25),
+        ("command_result", "test_command_result_validation_lifetime", 500, 25),
+        ("agent_session", "test_agent_session_validation_lifetime", 500, 25),
+        (
+            "structured_output",
+            "test_structured_output_validation_lifetime",
+            500,
+            25,
+        ),
+    ):
+        for traced in (True, False):
+            if not any(
+                node.endswith(f"::{test}[{run}-{traced}]") for node in inventory.nodes
+            ):
+                continue
+            mode = "traced" if traced else "untraced"
+            prefix = f"{family}_{mode}_{run}"
+            lifecycle: dict[str, object] = {
+                "traced": traced,
+                "seconds": 0.1,
+                "successes": 1,
+                "refusals": 1,
+                "retaining_paths": [],
+                "fixtures": {},
+                "python": sys.version.split()[0],
+                "pydantic": "fixture",
+                "pydantic_core": "fixture",
+                "platform": sys.platform,
+                "page_size": 4096,
+                "pid": 1234,
+                "revision": REVISION,
+                "run": prefix,
+                "points": [
+                    {
+                        "cycle": cycle,
+                        "heap": 100 if traced else None,
+                        "peak": 200 if traced else None,
+                        "tracer": 300 if traced else None,
+                        "rss": 1000,
+                        "high_water": 2000,
+                        "descriptors": 4,
+                        "threads": 1,
+                        "os_threads": 1,
+                    }
+                    for cycle in range(0, last + 1, interval)
+                ],
+            }
+            if family != "diagnostic":
+                artifact = next(
+                    item for item in ARTIFACT_WORKLOADS if item.family == family
+                )
+                successes, refusals = (284, 216) if family == "vcs_ref" else (248, 252)
+                lifecycle.update(
+                    successes=successes,
+                    refusals=refusals,
+                    retaining_paths=["", ""],
+                    fixtures=artifact.lifetime_manifest,
+                )
+            report.environment.update(
+                {
+                    f"{prefix}_stdout": json.dumps(lifecycle),
+                    f"{prefix}_stderr": "",
+                    f"{prefix}_exit": 0,
+                }
+            )
+            if traced:
+                for cycle in range(0, last + 1, interval):
+                    report.diagnostic(
+                        f"{prefix}_{cycle}_retained_bytes",
+                        0,
+                        65536,
+                        allow_equal=False,
+                    )
+
+
+def rendered_report(inventory: Evidence) -> str:
+    report = Report(
+        "2026-10-23T00:00:00Z", sys.platform, sys.version.split()[0], REVISION
+    )
+    report.environment.update(
+        {
+            "selected_test_nodes": json.dumps(sorted(inventory.nodes)),
+            "uv_lock_sha256": hashlib.sha256(
+                (ROOT / "uv.lock").read_bytes()
+            ).hexdigest(),
+            "remaining_fixture_manifest": "remaining",
+            "declaration_fixture_manifest": "declaration",
+            "document_fixture_manifest": "document",
+            "schema_fixture_manifest": expected_schema_manifest(),
+        }
+    )
+    report.gates.update(dict.fromkeys(inventory.gates, True))
+    for gate in inventory.gates:
+        if gate.endswith("_memory_observed"):
+            field = f"{gate.removesuffix('_memory_observed')}_retained_bytes"
+            report.environment[field] = 0
+            report.diagnostic(field, 0, 65536, allow_equal=False)
+    _add_accounting_evidence(report, inventory)
     for artifact in ARTIFACT_WORKLOADS:
         if any(
             node.endswith(f"::test_{artifact.family}_action_cost")
@@ -276,84 +358,7 @@ def rendered_report(inventory: Evidence) -> str:
                     f"{prefix}_parent_threads_after": 1,
                 }
             )
-        for family, test, last, interval in (
-            ("diagnostic", "test_shared_diagnostic_resource_lifetime", 1000, 100),
-            ("vcs_ref", "test_vcs_ref_validation_lifetime", 500, 25),
-            ("command_result", "test_command_result_validation_lifetime", 500, 25),
-            ("agent_session", "test_agent_session_validation_lifetime", 500, 25),
-            (
-                "structured_output",
-                "test_structured_output_validation_lifetime",
-                500,
-                25,
-            ),
-        ):
-            for traced in (True, False):
-                if not any(
-                    node.endswith(f"::{test}[{run}-{traced}]")
-                    for node in inventory.nodes
-                ):
-                    continue
-                mode = "traced" if traced else "untraced"
-                prefix = f"{family}_{mode}_{run}"
-                lifecycle: dict[str, object] = {
-                    "traced": traced,
-                    "seconds": 0.1,
-                    "successes": 1,
-                    "refusals": 1,
-                    "retaining_paths": [],
-                    "fixtures": {},
-                    "python": sys.version.split()[0],
-                    "pydantic": "fixture",
-                    "pydantic_core": "fixture",
-                    "platform": sys.platform,
-                    "page_size": 4096,
-                    "pid": 1234,
-                    "revision": REVISION,
-                    "run": prefix,
-                    "points": [
-                        {
-                            "cycle": cycle,
-                            "heap": 100 if traced else None,
-                            "peak": 200 if traced else None,
-                            "tracer": 300 if traced else None,
-                            "rss": 1000,
-                            "high_water": 2000,
-                            "descriptors": 4,
-                            "threads": 1,
-                            "os_threads": 1,
-                        }
-                        for cycle in range(0, last + 1, interval)
-                    ],
-                }
-                if family != "diagnostic":
-                    artifact = next(
-                        item for item in ARTIFACT_WORKLOADS if item.family == family
-                    )
-                    successes, refusals = (
-                        (284, 216) if family == "vcs_ref" else (248, 252)
-                    )
-                    lifecycle.update(
-                        successes=successes,
-                        refusals=refusals,
-                        retaining_paths=["", ""],
-                        fixtures=artifact.lifetime_manifest,
-                    )
-                report.environment.update(
-                    {
-                        f"{prefix}_stdout": json.dumps(lifecycle),
-                        f"{prefix}_stderr": "",
-                        f"{prefix}_exit": 0,
-                    }
-                )
-                if traced:
-                    for cycle in range(0, last + 1, interval):
-                        report.diagnostic(
-                            f"{prefix}_{cycle}_retained_bytes",
-                            0,
-                            65536,
-                            allow_equal=False,
-                        )
+        _add_lifetime_evidence(report, inventory, run)
         if any(
             node.endswith(f"::test_vcs_ref_cold_public_import[{run}]")
             for node in inventory.nodes
