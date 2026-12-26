@@ -1,0 +1,588 @@
+import asyncio
+import traceback
+from dataclasses import replace
+from datetime import UTC, datetime
+from functools import partial
+from itertools import count
+from pathlib import Path
+
+import pytest
+
+from kora.plugins.harness.codex.app_server_rpc import RpcError, RpcFailure
+from kora.plugins.harness.codex.app_server_turn import TurnError, TurnFailure
+from kora.plugins.harness.codex.chatgpt import (
+    ChatGPTFailure,
+    ChatGPTRefused,
+    ChatGPTTurn,
+    run_chatgpt_turn,
+)
+from kora.plugins.harness.codex.coding import (
+    coding_launch,
+    run_coding_turn,
+    start_coding_thread,
+)
+from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
+from kora.plugins.harness.codex.personal import PersonalTurnError
+from kora.plugins.harness.codex.personal_result import PersonalUsageSink
+from kora.plugins.harness.codex.usage_events import UsageStamp
+from kora.plugins.harness.coding import CodingWorkspace
+from kora.protocols.evidence import EvidenceScope
+from tests.plugins.harness.codex.test_app_server_output import (
+    SCHEMA,
+    item,
+    terminal_frame,
+    terminal_params,
+)
+from tests.plugins.harness.codex.test_app_server_session import Clock
+from tests.plugins.harness.codex.test_app_server_turn import (
+    PROMPT,
+    STARTED,
+    TURN,
+    completed,
+    frame,
+)
+from tests.plugins.harness.codex.test_app_server_turn_stop import owned_tasks
+from tests.plugins.harness.codex.test_app_server_usage import FIRST, SECOND, notice
+from tests.plugins.harness.codex.test_chatgpt import HOME, WORK, reply, request
+from tests.plugins.harness.codex.test_personal import local_closure
+from tests.plugins.harness.codex.test_personal_result import prepare
+from tests.plugins.harness.codex.test_selected_startup import (
+    PRIVATE_CANARY,
+    THREAD_ID,
+    remaining_bytes,
+)
+from tests.plugins.harness.codex.wire_fixture import Wire, future_deadline, wire
+
+SCRATCH = Path("/private/scratch")
+PATH = "/opt/developer/bin:/usr/bin:/bin"
+CODING = CodingWorkspace(WORK, (), (), PATH, False)
+ENABLED = {"shell_tool", "unified_exec", "view_image"}
+DISABLED = {
+    "apps",
+    "plugins",
+    "hooks",
+    "memories",
+    "multi_agent",
+    "shell_snapshot",
+    "shell_snapshot_v2",
+    "code_mode",
+    "code_mode_host",
+    "plugin_discovery_prefetch",
+    "skill_mcp_dependency_install",
+    "mcp_connection_sharing",
+    "guardian_approval",
+    "request_permissions_tool",
+    "enable_mcp_apps",
+}
+LOCAL = {
+    "environmentId": "local",
+    "cwd": str(WORK),
+    "runtimeWorkspaceRoots": [str(WORK)],
+}
+ANSWER = terminal_frame(terminal_params([item()], thread=THREAD_ID, turn=TURN))
+
+
+def test_launch_gives_codex_only_the_profile_and_shell_a_private_home(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path.resolve()
+    scratch = root / "scratch"
+    executable = root / "codex"
+    coding = replace(CODING, root=WORK / 'dev "tree"')
+
+    launch = coding_launch(executable, HOME, root, coding=coding, scratch=scratch)
+    pairs = tuple(zip(launch.argv, launch.argv[1:], strict=False))
+    options = {value for flag, value in pairs if flag == "-c"}
+
+    assert scratch.stat().st_mode & 0o777 == 0o700
+    assert launch.argv[:3] == (str(executable), "--no-daemon", "app-server")
+    assert {v.name: v.value for v in launch.environment} == {
+        "HOME": str(scratch),
+        "TMPDIR": str(scratch),
+        "PATH": PATH,
+        "SHELL": "/bin/bash",
+        "CODEX_HOME": str(HOME),
+        "CODEX_SQLITE_HOME": str(root),
+    }
+    assert {value for flag, value in pairs if flag == "--disable"} == DISABLED
+    assert {value for flag, value in pairs if flag == "--enable"} == ENABLED
+    assert {
+        r'projects={"/fixture/work/dev \"tree\""={trust_level="trusted"}}',
+        'model_provider="openai"',
+        'sandbox_mode="workspace-write"',
+        "sandbox_workspace_write.network_access=true",
+        "sandbox_workspace_write.writable_roots=[]",
+        "sandbox_workspace_write.exclude_slash_tmp=true",
+        "sandbox_workspace_write.exclude_tmpdir_env_var=false",
+        'approval_policy="never"',
+        'approvals_reviewer="user"',
+        'web_search="live"',
+        'shell_environment_policy.inherit="none"',
+        f'shell_environment_policy.set.PATH="{PATH}"',
+        f'shell_environment_policy.set.HOME="{scratch}"',
+        "allow_login_shell=false",
+        "notify=[]",
+        "project_doc_max_bytes=32768",
+        "skills.include_instructions=true",
+    } <= options
+    assert str(HOME) not in str(launch.argv)
+
+
+def start(
+    connection: Wire,
+    sink: PersonalUsageSink,
+    *,
+    coding: CodingWorkspace = CODING,
+    stop: asyncio.Event | None = None,
+) -> asyncio.Task[ChatGPTTurn]:
+    stamps = count(1)
+
+    def stamp() -> UsageStamp:
+        n = next(stamps)
+        return UsageStamp(f"subscription-{n}", n)
+
+    return connection.start(
+        run_chatgpt_turn(
+            connection.rpc,
+            home=HOME,
+            workspace=coding.root,
+            prompt=PROMPT,
+            output_schema=SCHEMA,
+            deadline=future_deadline(),
+            sink=sink,
+            source_time=lambda: datetime(2026, 12, 26, tzinfo=UTC),
+            next_usage_stamp=stamp,
+            stop=stop if stop is not None else asyncio.Event(),
+            start_thread=partial(start_coding_thread, coding=coding, scratch=SCRATCH),
+        )
+    )
+
+
+def configuration(fault: str) -> dict[str, object]:
+    features = dict.fromkeys(DISABLED, False) | dict.fromkeys(ENABLED, True)
+    features["hooks"] = fault == "hooks"
+    return {
+        "config": {
+            "model_provider": "openai",
+            "approval_policy": "never",
+            "approvals_reviewer": "user",
+            "sandbox_mode": "workspace-write",
+            "sandbox_workspace_write": {
+                "network_access": True,
+                "writable_roots": ["/"] if fault == "roots" else [],
+                "exclude_slash_tmp": True,
+                "exclude_tmpdir_env_var": False,
+            },
+            "web_search": "live",
+            "notify": [PRIVATE_CANARY] if fault == "notify" else [],
+            "allow_login_shell": False,
+            "shell_environment_policy": {
+                "inherit": "all" if fault == "env" else "none",
+                "experimental_use_profile": False,
+                "set": {
+                    "HOME": str(SCRATCH),
+                    "TMPDIR": str(SCRATCH),
+                    "SHELL": "/bin/bash",
+                    "PATH": PATH,
+                },
+            },
+            "features": features,
+            "mcp_servers": {
+                "owner": {"command": PRIVATE_CANARY, "enabled": True},
+                "project": {"command": PRIVATE_CANARY, "enabled": True},
+                "mixed": {"command": PRIVATE_CANARY, "args": ["run"], "enabled": True},
+            },
+        },
+        "origins": {
+            "mcp_servers.owner.command": {"name": {"type": "user"}},
+            "mcp_servers.project.command": {"name": {"type": "project"}},
+            "mcp_servers.mixed.command": {"name": {"type": "user"}},
+            "mcp_servers.mixed.args": {"name": {"type": "project"}},
+        },
+    }
+
+
+def thread(fault: str) -> dict[str, object]:
+    shared = {"cwd": str(WORK), "modelProvider": "openai", "model": "fixture"}
+    return {
+        **shared,
+        "approvalPolicy": "never",
+        "approvalsReviewer": "user",
+        "runtimeWorkspaceRoots": [str(WORK)],
+        "sandbox": {
+            "type": "dangerFullAccess" if fault == "raw" else "workspaceWrite",
+            "networkAccess": True,
+            "writableRoots": ["/"] if fault == "extra" else [],
+            "excludeTmpdirEnvVar": False,
+            "excludeSlashTmp": True,
+        },
+        "thread": {
+            **shared,
+            "id": THREAD_ID,
+            "ephemeral": True,
+            "environments": [] if fault == "environment" else [LOCAL],
+            "cliVersion": CODEX_VERSION,
+            "path": None,
+            "turns": [],
+            "forkedFromId": None,
+            "parentThreadId": None,
+        },
+    }
+
+
+async def startup(
+    connection: Wire, coding: CodingWorkspace = CODING, *, fault: str = ""
+) -> None:
+    ids = count(1)
+
+    async def respond(value: object) -> None:
+        await connection.send(reply(next(ids), value))
+
+    init = await request(connection, "initialize")
+    assert init["capabilities"] == {"experimentalApi": True}
+    await respond(
+        {
+            "userAgent": f"kora/{CODEX_VERSION} (test)",
+            "platformFamily": "unix",
+            "platformOs": "macos",
+            "codexHome": str(HOME),
+        }
+    )
+    await request(connection, "initialized")
+    assert await request(connection, "account/read") == {"refreshToken": False}
+    account = {"type": "apiKey" if fault == "auth" else "chatgpt"}
+    await respond({"requiresOpenaiAuth": True, "account": account})
+    if fault == "auth":
+        return
+    assert await request(connection, "config/read") == {
+        "cwd": str(WORK),
+        "includeLayers": False,
+    }
+    await respond(configuration(fault))
+    if fault in ("env", "hooks", "notify", "roots"):
+        return
+    if coding.skills:
+        assert await request(connection, "skills/extraRoots/set") == {
+            "extraRoots": [str(path.parent) for path in coding.skills]
+        }
+        await respond({})
+        assert await request(connection, "skills/list") == {
+            "cwds": [str(WORK)],
+            "forceReload": True,
+        }
+        skills = [
+            {"name": "review", "path": str(path), "enabled": fault != "skill"}
+            for path in coding.skills
+        ]
+        await respond({"data": [{"cwd": str(WORK), "skills": skills, "errors": []}]})
+        if fault == "skill":
+            return
+    disabled = {"project", "mixed"}
+    if not coding.mcp:
+        disabled.add("owner")
+    assert await request(connection, "thread/start") == {
+        "cwd": str(WORK),
+        "ephemeral": True,
+        "modelProvider": "openai",
+        "approvalPolicy": "never",
+        "approvalsReviewer": "user",
+        "sandbox": "workspace-write",
+        "runtimeWorkspaceRoots": [str(WORK)],
+        "environments": [LOCAL],
+        "config": {f"mcp_servers.{name}.enabled": False for name in disabled},
+        "dynamicTools": [],
+        "selectedCapabilityRoots": [],
+        "useSearchMcp": False,
+    }
+    await respond(thread(fault))
+    if fault in ("environment", "extra", "raw"):
+        return
+    assert await request(connection, "mcpServerStatus/list") == {
+        "threadId": THREAD_ID,
+        "limit": 128,
+    }
+    data: list[dict[str, object]] = [
+        {
+            "name": name,
+            "pluginId": "extra" if name == "owner" and fault == "plugin" else None,
+            "runtimeStatus": "disabled"
+            if name in disabled and name != fault
+            else "connected",
+            "tools": {},
+        }
+        for name in ("owner", "project", "mixed")
+    ]
+    await respond({"data": data, "nextCursor": None})
+    if fault:
+        return
+    assert await request(connection, "turn/start") == {
+        "threadId": THREAD_ID,
+        "outputSchema": SCHEMA,
+        "input": [
+            {"type": "text", "text": PROMPT},
+            *({"type": "localImage", "path": str(path)} for path in coding.images),
+            *(
+                {"type": "skill", "name": "review", "path": str(path)}
+                for path in coding.skills
+            ),
+        ],
+    }
+    await respond(STARTED)
+
+
+def observed(value: dict[str, object], *, started: bool = False) -> bytes:
+    return frame(
+        {
+            "method": "item/started" if started else "item/completed",
+            "params": {"threadId": THREAD_ID, "turnId": TURN, "item": value},
+        }
+    )
+
+
+def tokens(counts: dict[str, object]) -> bytes:
+    usage = notice(counts, thread_id=THREAD_ID, turn_id=TURN)
+    return frame({"method": usage.method, "params": usage.params})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mcp", [True, False])
+async def test_native_coding_uses_local_inputs_and_only_the_terminal_answer(
+    mcp: bool,
+) -> None:
+    sink = PersonalUsageSink()
+    coding = replace(
+        CODING,
+        images=(Path("/uploads/one.png"), Path("/uploads/two.jpg")),
+        skills=(WORK / "skills" / "reviewer" / "SKILL.md",),
+        mcp=mcp,
+    )
+    frames = [tokens(FIRST)]
+    for i in range(70):
+        tool = {"id": f"cmd-{i}", "type": "commandExecution", "command": PRIVATE_CANARY}
+        frames.extend(
+            (
+                observed({**tool, "status": "inProgress"}, started=True),
+                observed({**tool, "status": "completed", "exitCode": 0}),
+                observed(
+                    {**item(PRIVATE_CANARY), "id": f"note-{i}", "phase": "commentary"}
+                ),
+            )
+        )
+    frames.extend(
+        [
+            observed({"id": "patch", "type": "fileChange", "status": "completed"}),
+            observed({"id": "search", "type": "webSearch"}),
+            observed({"id": "image", "type": "imageView"}),
+        ]
+    )
+    if mcp:
+        frames.append(
+            observed({"id": "call", "type": "mcpToolCall", "server": "owner"})
+        )
+    async with wire() as connection:
+        task = start(connection, sink, coding=coding)
+        await startup(connection, coding)
+
+        await connection.send(*frames, tokens(SECOND), tokens(SECOND), ANSWER)
+        turn = await task
+        result = prepare(turn, sink.ledger)
+
+    assert result.summary == {"ok": True}
+    assert PRIVATE_CANARY not in str(result.session)
+    (row,) = result.usage
+    assert row.model == "fixture"
+    assert row.billing_class == "subscription"
+    assert row.input_tokens == 95
+    assert row.output_tokens == 30
+    assert not owned_tasks()
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        ("auth", ChatGPTFailure.AUTH),
+        ("hooks", ChatGPTFailure.CONFIG),
+        ("roots", ChatGPTFailure.CONFIG),
+        ("notify", ChatGPTFailure.CONFIG),
+        ("env", ChatGPTFailure.CONFIG),
+        ("skill", ChatGPTFailure.TOOLS),
+        ("raw", ChatGPTFailure.THREAD),
+        ("extra", ChatGPTFailure.THREAD),
+        ("environment", ChatGPTFailure.THREAD),
+        ("owner", ChatGPTFailure.TOOLS),
+        ("project", ChatGPTFailure.TOOLS),
+        ("mixed", ChatGPTFailure.TOOLS),
+        ("plugin", ChatGPTFailure.TOOLS),
+    ],
+)
+@pytest.mark.asyncio
+async def test_coding_fails_closed_before_sending_the_prompt(
+    fault: str, reason: ChatGPTFailure
+) -> None:
+    coding = replace(
+        CODING,
+        skills=(WORK / "skills" / "reviewer" / "SKILL.md",),
+        mcp=fault != "owner",
+    )
+    async with wire() as connection:
+        task = start(connection, PersonalUsageSink(), coding=coding)
+
+        await startup(connection, coding, fault=fault)
+        with pytest.raises(ChatGPTRefused) as refused:
+            await task
+
+        assert refused.value.reason is reason
+        assert PRIVATE_CANARY not in "".join(traceback.format_exception(refused.value))
+        assert await remaining_bytes(connection) == b""
+
+
+@pytest.mark.parametrize(
+    ("message", "failure"),
+    [
+        (observed({"type": "mcpToolCall", "server": "owner"}), ChatGPTFailure.TOOLS),
+        (observed({"type": "dynamicToolCall"}), ChatGPTFailure.TOOLS),
+        (
+            observed(
+                {
+                    "type": "commandExecution",
+                    "id": "cmd",
+                    "status": "completed",
+                    "scriptPath": PRIVATE_CANARY,
+                }
+            ),
+            ChatGPTFailure.TOOLS,
+        ),
+        (frame({"method": "model/rerouted", "params": {}}), ChatGPTFailure.THREAD),
+        (frame({"method": "account/updated", "params": {}}), ChatGPTFailure.AUTH),
+        (
+            frame({"id": 0, "method": "item/tool/call", "params": {}}),
+            RpcFailure.SERVER_REQUEST,
+        ),
+        (
+            frame(
+                {
+                    "id": 0,
+                    "method": "item/commandExecution/requestApproval",
+                    "params": {},
+                }
+            ),
+            RpcFailure.SERVER_REQUEST,
+        ),
+        (
+            terminal_frame(
+                terminal_params([item(), item()], thread=THREAD_ID, turn=TURN)
+            ),
+            TurnFailure.INVALID_COMPLETION,
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_native_turn_refuses_unexpected_activity_without_a_reply(
+    message: bytes, failure: ChatGPTFailure | RpcFailure | TurnFailure
+) -> None:
+    async with wire() as connection:
+        task = start(connection, PersonalUsageSink())
+        await startup(connection)
+
+        await connection.send(message)
+        with pytest.raises((ChatGPTRefused, RpcError, TurnError)) as refused:
+            await task
+
+        assert refused.value.reason is failure
+        assert PRIVATE_CANARY not in "".join(traceback.format_exception(refused.value))
+        assert await remaining_bytes(connection) == b""
+        assert not owned_tasks()
+
+
+@pytest.mark.asyncio
+async def test_stop_interrupts_the_original_turn_and_keeps_observed_usage() -> None:
+    sink, stop = PersonalUsageSink(), asyncio.Event()
+    command: dict[str, object] = {
+        "id": "cmd",
+        "type": "commandExecution",
+        "status": "inProgress",
+    }
+    async with wire() as connection:
+        task = start(connection, sink, stop=stop)
+        await startup(connection)
+        await connection.send(tokens(FIRST), observed(command, started=True))
+
+        stop.set()
+        interrupt = await request(connection, "turn/interrupt")
+        await connection.send(
+            reply(7, {}), completed(thread=THREAD_ID, status="interrupted")
+        )
+        turn = await task
+
+    assert interrupt == {"threadId": THREAD_ID, "turnId": TURN}
+    assert turn.result.data.subtype == "codex_interrupted"
+    assert turn.result.output is None
+    assert turn.tokens is not None
+    assert turn.tokens.input_tokens == 50
+    assert len(sink.ledger.rows()) == 1
+    assert not owned_tasks()
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_interrupt_releases_the_reader() -> None:
+    stop = asyncio.Event()
+    async with wire() as connection:
+        task = start(connection, PersonalUsageSink(), stop=stop)
+        await startup(connection)
+        stop.set()
+        await request(connection, "turn/interrupt")
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert not owned_tasks()
+        assert await remaining_bytes(connection) == b""
+
+
+@pytest.mark.asyncio
+async def test_expiry_does_not_accept_an_answer_or_leak_tasks() -> None:
+    clock = Clock()
+    async with wire(clock=clock.now) as connection:
+        task = start(connection, PersonalUsageSink())
+        await startup(connection)
+
+        clock.value = float("inf")
+        await connection.send(ANSWER)
+        with pytest.raises(RpcError) as refused:
+            await task
+
+    assert refused.value.reason is RpcFailure.DEADLINE
+    assert not owned_tasks()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stopped", [False, True])
+async def test_coding_preflight_closes_without_launch(
+    tmp_path: Path, stopped: bool
+) -> None:
+    stop = asyncio.Event()
+    if stopped:
+        stop.set()
+    sink = PersonalUsageSink()
+    closure = local_closure(tmp_path.resolve())
+
+    with pytest.raises(PersonalTurnError) as refused:
+        await run_coding_turn(
+            executable=tmp_path / "absent",
+            prompt=PRIVATE_CANARY,
+            output_schema={"type": "object"},
+            sink=sink,
+            deadline=asyncio.get_running_loop().time(),
+            stop=stop,
+            coding=CODING,
+            closure=closure,
+        )
+
+    assert str(refused.value) == (
+        "turn_stop_before_start" if stopped else "rpc_deadline"
+    )
+    assert closure.evidence is not None
+    assert closure.evidence.runtime is not None
+    assert closure.evidence.runtime.scope == EvidenceScope.NO_RUNNER_STARTED
+    assert not sink.ledger.rows()

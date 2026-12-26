@@ -30,7 +30,9 @@ from kora.plugins.harness.codex.chatgpt import (
     DISABLED_FEATURES,
     ChatGPTRefused,
     ChatGPTTurn,
+    StartThread,
     run_chatgpt_turn,
+    start_text_thread,
 )
 from kora.plugins.harness.codex.personal_closure import CodexClosure, PersonalClosure
 from kora.plugins.harness.codex.usage_events import UsageEventRefused, UsageStamp
@@ -48,6 +50,19 @@ from kora.runner.processes import GatedProcess, ProcessError, start_gated
 
 DARWIN_ARM64 = "dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf"
 FRAME_BYTES = 2**21
+TURN_FAILURES = (
+    ChatGPTRefused,
+    NativeErrorRefused,
+    MessageRefused,
+    OutputRefused,
+    RpcError,
+    SessionRefused,
+    StartupError,
+    ToolRefused,
+    TurnError,
+    UsageError,
+    UsageEventRefused,
+)
 T = TypeVar("T")
 
 
@@ -126,17 +141,42 @@ def _command(executable: Path, root: Path) -> list[str]:
 
 
 def personal_launch(executable: Path, home: Path, root: Path) -> ProcessLaunch:
-    environment = {
-        "PATH": "/usr/bin:/bin",
-        "HOME": str(root),
+    return app_server_launch(
+        executable,
+        home,
+        root,
+        argv=tuple(_command(executable, root)),
+        search_path="/usr/bin:/bin",
+        scratch=root,
+    )
+
+
+def shell_environment(search_path: str, scratch: Path) -> dict[str, str]:
+    return {
+        "PATH": search_path,
+        "HOME": str(scratch),
         "SHELL": "/bin/bash",
-        "TMPDIR": str(root),
+        "TMPDIR": str(scratch),
+    }
+
+
+def app_server_launch(
+    executable: Path,
+    home: Path,
+    root: Path,
+    *,
+    argv: tuple[str, ...],
+    search_path: str,
+    scratch: Path,
+) -> ProcessLaunch:
+    environment = {
+        **shell_environment(search_path, scratch),
         "CODEX_HOME": str(home),
         "CODEX_SQLITE_HOME": str(root),
     }
     return ProcessLaunch(
         executable=str(executable),
-        argv=tuple(_command(executable, root)),
+        argv=argv,
         environment=tuple(
             EnvironmentVariable(name=name, value=value)
             for name, value in environment.items()
@@ -216,6 +256,8 @@ async def run_gated_chatgpt_turn(
     deadline: float,
     stop: asyncio.Event,
     closure: PersonalClosure | None = None,
+    start_thread: StartThread = start_text_thread,
+    max_messages: int = 2048,
 ) -> ChatGPTTurn:
     loop = asyncio.get_running_loop()
     clock = SystemClock()
@@ -238,7 +280,7 @@ async def run_gated_chatgpt_turn(
             clock=loop.time,
             next_request_id=count(1).__next__,
             max_frame_bytes=FRAME_BYTES,
-            max_messages=2048,
+            max_messages=max_messages,
         )
         stamps = count(1)
 
@@ -257,6 +299,7 @@ async def run_gated_chatgpt_turn(
             source_time=clock.now,
             next_usage_stamp=stamp,
             stop=stop,
+            start_thread=start_thread,
         )
     finally:
         await joined(finish_gate(gate, clock, registered))
@@ -380,17 +423,5 @@ async def run_personal_turn(
                 stop=stop,
                 closure=closure,
             )
-    except (
-        ChatGPTRefused,
-        NativeErrorRefused,
-        MessageRefused,
-        OutputRefused,
-        RpcError,
-        SessionRefused,
-        StartupError,
-        ToolRefused,
-        TurnError,
-        UsageError,
-        UsageEventRefused,
-    ) as error:
+    except TURN_FAILURES as error:
         raise PersonalTurnError(error.reason.value) from None

@@ -3,6 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from pathlib import Path
 
 from kora.plugins.harness.codex.app_server_errors import (
     ErrorObservation,
@@ -120,6 +121,8 @@ class AppServerTurnSession:
         prompt: str,
         deadline: float,
         output_schema: dict[str, object] | None = None,
+        images: tuple[Path, ...] = (),
+        skills: tuple[tuple[str, Path], ...] = (),
         stop: asyncio.Event | None = None,
         observe: Callable[[Notification], bool | None] | None = None,
         on_started: Callable[[str], None] | None = None,
@@ -240,6 +243,8 @@ class AppServerTurnSession:
                 prompt=prompt,
                 deadline=deadline,
                 output_schema=output_schema,
+                images=images,
+                skills=skills,
                 stop=stop,
                 observe=accept,
                 observe_before_send=reject_premature,

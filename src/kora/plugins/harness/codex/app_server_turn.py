@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 from typing import Literal, cast
 
 from kora.plugins.harness.codex.app_server_messages import (
@@ -142,13 +143,22 @@ async def observe_app_server_turn(
     on_started: Callable[[str], None] | None = None,
     stop: asyncio.Event | None = None,
     output_schema: dict[str, object] | None = None,
+    images: tuple[Path, ...] = (),
+    skills: tuple[tuple[str, Path], ...] = (),
     before_start_write: BeforeWrite | None = None,
     decline_turn: DeclineTurn | None = None,
 ) -> TurnCompletion:
     identifier(thread_id, TurnFailure.INVALID_START)
     params: dict[str, object] = {
         "threadId": thread_id,
-        "input": [{"type": "text", "text": prompt}],
+        "input": [
+            {"type": "text", "text": prompt},
+            *({"type": "localImage", "path": str(path)} for path in images),
+            *(
+                {"type": "skill", "name": name, "path": str(path)}
+                for name, path in skills
+            ),
+        ],
     }
     if output_schema is not None:
         params["outputSchema"] = rpc.snapshot_object(output_schema)
