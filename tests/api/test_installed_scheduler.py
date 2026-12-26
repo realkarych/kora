@@ -650,8 +650,10 @@ async def test_installed_scheduler_refuses_startup_when_recovery_source_is_unrea
     database = Database(damaged)
     try:
         async with database.transaction() as writer:
+            await writer.exec_driver_sql("DROP TABLE attempt")
             await writer.exec_driver_sql(
-                "ALTER TABLE attempt RENAME TO private_scheduler_recovery_attempt"
+                "CREATE VIEW attempt AS SELECT id "
+                "FROM private_scheduler_recovery_attempt"
             )
     finally:
         await database.close()
