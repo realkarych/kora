@@ -17,6 +17,8 @@ On an Apple silicon Mac you can give a single `node.agent` a working copy of you
 
 Run the following from the root of your trusted Git checkout with a working `/usr/bin/git` and Python 3. Leave `KORA_URL` and `KORA_TOKEN` unset. This example uses a separate personal state directory. If a service already uses that directory, stop it with `kora down` with the same `KORA_STATE_DIR` before changing settings. For Pi, replace `kora up --port 0` with `kora up --pi --port 0`.
 
+Use real directories for the checkout and `~/src/worktrees/<checkout-name>`. Symlinks in either path and worktree locations inside the source checkout prevent startup. Kora creates missing worktree directories when the step starts.
+
 ```sh
 project=$(git rev-parse --show-toplevel)
 rev=$(git rev-parse --verify 'HEAD^{commit}')

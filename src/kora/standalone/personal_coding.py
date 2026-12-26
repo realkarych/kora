@@ -8,7 +8,12 @@ from kora.ir.coding import CodingProject, CodingRequest, commit_id, project_name
 from kora.ir.vcs_ref_json import decode_strict_json
 from kora.plugins.harness.coding import CodingWorkspace
 from kora.plugins.harness.coding_media import MAX_IMAGE_BYTES, InvalidImage, check_image
-from kora.plugins.vcs.git.personal import PersonalRepository, WorktreeError
+from kora.plugins.vcs.git.personal import (
+    PersonalRepository,
+    WorktreeError,
+    canonical_path,
+    valid_worktree_parent,
+)
 
 SKILL_BYTES = 262144
 
@@ -18,7 +23,7 @@ class CodingConfigurationError(Exception):
 
 
 def _verify_file(path: Path, blob: bytes) -> None:
-    if not blob or path.resolve(strict=True) != path:
+    if not blob or not canonical_path(path):
         raise WorktreeError()
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as reader:
@@ -68,14 +73,12 @@ class PersonalCoding:
             ):
                 raise CodingConfigurationError()
             source = Path(path)
-            try:
-                canonical = source.resolve(strict=True)
-            except (OSError, RuntimeError):
-                raise CodingConfigurationError() from None
-            if source != canonical or not (source / ".git").exists():
-                raise CodingConfigurationError()
             parent = home / "src" / "worktrees" / source.name
-            if parent.is_relative_to(source):
+            if (
+                not canonical_path(source)
+                or not (source / ".git").exists()
+                or not valid_worktree_parent(parent, source)
+            ):
                 raise CodingConfigurationError()
             repositories.append(
                 PersonalRepository(CodingProject(repo, rev, mcp), source, parent)

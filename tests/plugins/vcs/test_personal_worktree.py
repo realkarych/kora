@@ -207,6 +207,50 @@ def test_missing_checkout_in_registration_has_a_bounded_error(tmp_path: Path) ->
     assert str(caught.value) == ""
 
 
+@pytest.mark.parametrize("invalid", ["symlink", "file", "cycle", "overlap"])
+def test_registration_refuses_unusable_worktree_directories(
+    tmp_path: Path, invalid: str
+) -> None:
+    home = tmp_path.resolve()
+    _, request = checkout(home)
+    source, parent = home / "demo", home / "src"
+    if invalid == "overlap":
+        target = parent / "worktrees" / source.name
+        target.parent.mkdir(parents=True)
+        source = source.rename(target)
+    elif invalid == "file":
+        parent.touch()
+    elif invalid == "cycle":
+        parent.symlink_to(parent)
+    else:
+        real = home / "external"
+        real.mkdir()
+        parent.symlink_to(real)
+    value = json.dumps({"site": {"path": str(source), "rev": request.rev}})
+
+    with pytest.raises(CodingConfigurationError) as caught:
+        PersonalCoding.configured(value, "/bin", home)
+
+    assert str(caught.value) == ""
+    assert (source / "data").read_text() == "personal change\n"
+
+
+@pytest.mark.asyncio
+async def test_checkout_rechecks_the_parent_after_registration(tmp_path: Path) -> None:
+    home = tmp_path.resolve()
+    profile, request = checkout(home)
+    destination = home / "external"
+    destination.mkdir()
+    (home / "src").symlink_to(destination)
+    deadline = asyncio.get_running_loop().time() + 30
+
+    with pytest.raises(WorktreeError):
+        await profile.prepare(request, ATTEMPT, stop=asyncio.Event(), deadline=deadline)
+
+    assert not list(destination.iterdir())
+    assert (home / "demo" / "data").read_text() == "personal change\n"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["images", "skills", "nul", "empty", "encoding"])
 async def test_shared_input_budgets_and_skill_text_are_checked_before_checkout(

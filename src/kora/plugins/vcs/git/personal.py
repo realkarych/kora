@@ -1,6 +1,7 @@
 import asyncio
 import os
 import re
+import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,32 @@ ATTEMPT = re.compile(r"[0-7][0-9A-HJKMNP-TV-Z]{25}")
 
 class WorktreeError(Exception):
     pass
+
+
+def canonical_path(path: Path) -> bool:
+    try:
+        return path.resolve(strict=True) == path
+    except (OSError, RuntimeError):
+        return False
+
+
+def valid_worktree_parent(parent: Path, source: Path) -> bool:
+    if (
+        not parent.is_absolute()
+        or ".." in parent.parts
+        or parent.is_relative_to(source)
+    ):
+        return False
+    for directory in (parent, *parent.parents):
+        try:
+            mode = directory.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return False
+        if not stat.S_ISDIR(mode):
+            return False
+    return True
 
 
 async def _git(
@@ -89,7 +116,7 @@ class PersonalRepository:
             or commit != revision.encode() + b"\n"
         ):
             raise WorktreeError()
-        if self.parent.resolve() != self.parent:
+        if not valid_worktree_parent(self.parent, self.source):
             raise WorktreeError()
         self.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         worktree = self.parent / ("kora-" + attempt)
@@ -132,7 +159,7 @@ class PersonalRepository:
         if (
             ATTEMPT.fullmatch(attempt) is None
             or worktree != self.parent / ("kora-" + attempt)
-            or worktree.resolve(strict=True) != worktree
+            or not canonical_path(worktree)
             or (worktree / ".git").is_symlink()
             or not (worktree / ".git").is_file()
         ):

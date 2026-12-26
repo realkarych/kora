@@ -53,7 +53,8 @@ class PersonalStartupRefusal(StrEnum):
 CODING_HINTS = {
     PersonalStartupRefusal.CODING_CONFIGURATION: (
         "Check KORA_PERSONAL_CODING. Map each trusted project name to its "
-        "absolute Git path, full rev and optional mcp boolean."
+        "absolute Git path, full rev and optional mcp boolean. Use real directories "
+        "without symlinks for the checkout and ~/src/worktrees/<project>."
     ),
     PersonalStartupRefusal.CODEX_HOST: (
         "Coding requires the matching codex-code-mode-host next to Codex. "
