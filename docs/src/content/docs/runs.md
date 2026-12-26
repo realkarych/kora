@@ -108,7 +108,7 @@ Cancellation permanently stops unfinished nodes and open waits. Completed steps,
 
 `--idempotency-key` deduplicates start requests. Replaying a key with the same inputs returns the original run even if it failed, and reusing that key with different inputs returns `API004`. Pick a new key when re-running after fixing inputs or prompts (pre-effect refusals such as `API003` validation errors and `API002` `run_backlog_full` leave the key free).
 
-To retry a failed step automatically inside the same run with a fresh `att_` ID, configure `retry` on the node as described in [Retries](./retries.md).
+To retry an eligible step once in the same personal run, include `Retry` in your `kora.dsl` import and set `retry=Retry(max_attempts=2)` on the step. Each attempt gets a new `att_` ID. See [Retries](./retries.md) for the list of errors.
 
 ## Access limits in team installations
 

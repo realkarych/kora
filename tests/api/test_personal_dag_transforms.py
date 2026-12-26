@@ -19,13 +19,12 @@ async def test_projection_distinguishes_null_missing_and_invalid_schema(
     body = """
     copy = node.command(
         "copy",
-        op="project",
-        inputs={"source":select("$params", "entry.value")},
-        spec={"text":"source"},
-        output_schema={"type":"object"},
+        inputs=[Input("source", select(PARAMS, "entry.value"))],
+        op=Project([Copy("text", "source")]),
+        output_schema=Schema(type=JsonType.OBJECT),
     )
     """
-    strict = body.replace('{"type":"object"}', "Note")
+    strict = body.replace("Schema(type=JsonType.OBJECT)", "Note")
     explicit: JsonObject = {"entry": {"value": None}}
     version = await scenario.deploy(body)
 
@@ -44,14 +43,17 @@ async def test_literal_projection_respects_tuple_prefix_and_tail(
 ) -> None:
     body = """
     pair = node.transform(
-        "pair", op="project", inputs={"source":"$params"},
-        spec={"values":{"literal":["good", 3]}},
-        output_schema={
-            "type":"object","required":["values"],"additionalProperties":False,
-            "properties":{"values":{
-                "type":"array","prefixItems":[{"type":"string"}],"items":{"type":"integer"}
-            }}
-        },
+        "pair", inputs=[Input("source", PARAMS)],
+        op=Project([Constant("values", ["good", 3])]),
+        output_schema=Schema(
+            type=JsonType.OBJECT, required=["values"], additional_properties=False,
+            properties=[
+                Property("values", Schema(
+                    type=JsonType.ARRAY, prefix_items=[Schema(type=JsonType.STRING)],
+                    items=Schema(type=JsonType.INTEGER),
+                )),
+            ],
+        ),
     )
     """
 
@@ -68,28 +70,31 @@ async def test_transform_branch_preserves_cel_limit_reason_and_topology_ports(
 ) -> None:
     body = """
     seed = node.transform(
-        "seed", op="project", inputs={"p":"$params"},
-        spec={"ids":"p.ids"}, output_schema=Ids,
-    )
-    branch(
-        "route", inputs={"source":seed.output, "values":select(seed.output, "ids")},
-        cases=[
-            ("size(inputs.values) == 1", single),
-            ("size(inputs.source.ids) == 0", empty),
-        ],
-        default=many,
+        "seed", inputs=[Input("p", PARAMS)],
+        op=Project([Copy("ids", "p.ids")]), output_schema=Ids,
     )
     single = node.transform(
-        "single", op="project", inputs={"x":seed.output},
-        spec={"ids":"x.ids"}, output_schema=Ids,
+        "single", inputs=[Input("x", seed.output)],
+        op=Project([Copy("ids", "x.ids")]), output_schema=Ids,
     )
     empty = node.transform(
-        "empty", op="project", inputs={"x":seed.output},
-        spec={"ids":"x.ids"}, output_schema=Ids,
+        "empty", inputs=[Input("x", seed.output)],
+        op=Project([Copy("ids", "x.ids")]), output_schema=Ids,
     )
     many = node.transform(
-        "many", op="project", inputs={"x":seed.output},
-        spec={"ids":"x.ids"}, output_schema=Ids,
+        "many", inputs=[Input("x", seed.output)],
+        op=Project([Copy("ids", "x.ids")]), output_schema=Ids,
+    )
+    branch(
+        "route", inputs=[
+            Input("source", seed.output),
+            Input("values", select(seed.output, "ids")),
+        ],
+        cases=[
+            Case(when="size(inputs.values) == 1", then=single),
+            Case(when="size(inputs.source.ids) == 0", then=empty),
+        ],
+        default=many,
     )
     """
     expected = {
@@ -102,8 +107,8 @@ async def test_transform_branch_preserves_cel_limit_reason_and_topology_ports(
     if sibling:
         body += """
     archive = node.transform(
-        "archive", op="project", inputs={"x":seed.output},
-        spec={"ids":"x.ids"}, output_schema=Ids,
+        "archive", inputs=[Input("x", seed.output)],
+        op=Project([Copy("ids", "x.ids")]), output_schema=Ids,
     )
     """
         expected["archive"] = "succeeded"

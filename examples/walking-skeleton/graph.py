@@ -1,16 +1,31 @@
-from kora.artifacts import StructuredOutput
+from kora.dsl import (
+    ApprovalChannel,
+    Harness,
+    Input,
+    OnExpiry,
+    Runtime,
+    StructuredOutput,
+    Vcs,
+    approval,
+    graph,
+    node,
+)
 
-from kora import approval, graph, node
 
-
-@graph(namespace="example", repo="", rev="main", runtime="local", vcs="git")
+@graph(namespace="example", repo="", rev="main", runtime=Runtime.LOCAL, vcs=Vcs.GIT)
 def skeleton() -> None:
     prepare = node.agent(
         "agent",
-        harness="claude",
+        harness=Harness.CLAUDE,
         prompt="Summarize the repository.",
-        output={"summary": StructuredOutput},
+        outputs=[StructuredOutput("summary")],
     )
     check = node.command("gate", cmd=["printf", "checked"])
-    prepare >> check
-    approval("approve", channel="cli", timeout="1h", on_expiry="fail")(gate=check)
+    check.after(prepare)
+    approval(
+        "approve",
+        channel=ApprovalChannel.CLI,
+        timeout="1h",
+        on_expiry=OnExpiry.FAIL,
+        inputs=[Input("gate", check)],
+    )

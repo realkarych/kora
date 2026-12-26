@@ -12,7 +12,7 @@ from hashlib import sha256
 from itertools import pairwise
 from pathlib import Path
 from types import TracebackType
-from typing import Self, TypeVar, cast
+from typing import ClassVar, Literal, Self, TypeVar, cast
 from urllib.parse import quote, urlsplit
 
 import certifi
@@ -62,6 +62,7 @@ from kora.ir.json import (
     JsonShapeError,
     parse_json_object,
 )
+from kora.ir.json import JsonValue as JsonValue
 from kora.ir.structured_output import (
     StructuredOutputValidationError,
     parse_structured_output,
@@ -71,19 +72,21 @@ from kora.models.action_status import ActionsQuery, ExternalActionPage
 from kora.models.artifacts import (
     ARTIFACT_DETAIL_BYTES,
     ARTIFACT_PAGE_BYTES,
+    ArtifactCursor,
     ArtifactDetail,
     ArtifactPage,
     LineageDirection,
     LineagePage,
 )
-from kora.models.attempt_trace import AttemptTraceResponse, TraceView
-from kora.models.candidates import Candidate, CandidateStatus, StageCandidate
+from kora.models.attempt_trace import AttemptTraceResponse, TraceCursor, TraceView
+from kora.models.candidates import Candidate, CandidateStatus, Revision, StageCandidate
 from kora.models.console import (
     CODE_PATTERN,
     LOGIN_LINK_PATH,
     REDEEM_PATH,
     CurrentSessionPage,
     LoginTarget,
+    NamespaceName,
     is_loopback_http_origin,
 )
 from kora.models.errors import HTTP_STATUSES, ApiErrorCode, require_api_error_fields
@@ -115,10 +118,12 @@ from kora.models.inbox import (
 )
 from kora.models.launchable_graphs import (
     GRAPH_RESPONSE_BYTES,
+    GraphName,
     LaunchableGraph,
     LaunchableGraphDetails,
     LaunchableGraphs,
     SetDefaultCommand,
+    VersionId,
 )
 from kora.models.request_uploads import RequestUploadRequest
 from kora.models.run_cancellation import (
@@ -128,12 +133,23 @@ from kora.models.run_cancellation import (
     CancelRunRequest,
 )
 from kora.models.run_cost import COST_BYTES, RunCostTree
-from kora.models.run_events import DEFAULT_LIMIT, PAGE_BYTES, EventReason, RunEventPage
+from kora.models.run_events import (
+    DEFAULT_LIMIT,
+    PAGE_BYTES,
+    AttemptIdentity,
+    EventCursor,
+    EventReason,
+    RunEventPage,
+    RunIdentity,
+)
 from kora.models.run_inputs import INPUTS_BYTES, RunInputs
 from kora.models.run_list import (
     RUN_LIST_BYTES,
     RunListPage,
     RunListQuery,
+    RunStatus,
+    TargetKey,
+    UtcFilter,
 )
 from kora.models.run_result import RESULT_BYTES, RunResult
 from kora.models.runs import AcceptedRun, SkippedRun, StartOutcome, TriggerRequest
@@ -162,7 +178,7 @@ from kora.models.worker_claims import (
 )
 from kora.models.worker_history import WorkerHistoryQuery
 from kora.models.worker_usage import AcceptedUsageReport, AcceptedUsageRow, UsageReport
-from kora.models.workers import RegisteredWorker, WorkerRegistration
+from kora.models.workers import RegisteredWorker, WorkerName, WorkerRegistration
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 from kora.protocols.history import (
     MAX_ENVELOPE_BYTES,
@@ -175,6 +191,7 @@ from kora.protocols.inbox import (
     BoundInboxAnswer,
     InboxAnswer,
 )
+from kora.protocols.inbox import Key as InboxKey
 from kora.protocols.worker_claim_wire import MAX_CLAIM_BYTES
 from kora.protocols.worker_heartbeats import (
     HeartbeatResponse,
@@ -269,14 +286,18 @@ COMPLETED: EventSpec = CATALOG.register(
 
 
 class OpenAPIInfo(BaseModel):
-    model_config = ConfigDict(strict=True, hide_input_in_errors=True)
+    model_config: ClassVar[ConfigDict] = ConfigDict(
+        strict=True, hide_input_in_errors=True
+    )
 
     title: str = Field(min_length=1)
     version: str = Field(min_length=1)
 
 
 class OpenAPIFields(BaseModel):
-    model_config = ConfigDict(strict=True, hide_input_in_errors=True)
+    model_config: ClassVar[ConfigDict] = ConfigDict(
+        strict=True, hide_input_in_errors=True
+    )
 
     openapi: str = Field(pattern=r"^3\.[0-9]+\.[0-9]+$")
     info: OpenAPIInfo
@@ -290,12 +311,20 @@ def openapi_document(value: JsonObject) -> JsonObject:
 
 @dataclass(frozen=True, slots=True)
 class DeployedGraphVersion:
+    """Publication receipt with version ID, digests, reuse flag and warnings."""
+
     response: DeployResponse
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class TriggeredRun:
+    """Start receipt for an accepted run or a skipped overlap.
+
+    `replayed` marks a previously accepted start. Its original pending status
+    can differ from the current run status.
+    """
+
     response: AcceptedRun | SkippedRun
     document: JsonObject
     replayed: bool = False
@@ -303,179 +332,239 @@ class TriggeredRun:
 
 @dataclass(frozen=True, slots=True)
 class ScheduleResult:
+    """Weekly schedule with its next fire time and last outcome, if visible."""
+
     response: ScheduleResponse
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class WebhookResult:
+    """Named webhook binding and pause state, if visible to the caller."""
+
     response: WebhookResponse
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class StagedCandidate:
+    """Registration receipt for a prompt candidate outside the release catalog."""
+
     response: Candidate
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class ExperimentResult:
+    """Experiment state, blind label queue or receipt for a submitted action."""
+
     response: ExperimentView | BlindQueue | ExperimentReceipt | LabelReceipt
     document: JsonObject = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
 class EvaluationListing:
+    """Recent evaluation plans and the requested report, if selected."""
+
     response: Evaluations
     document: JsonObject = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
 class EvaluationAction:
+    """Receipt for a staging evaluation action or release decision."""
+
     response: EvaluationReceipt
     document: JsonObject = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
 class CandidateListing:
+    """Graph protection mode, current revision and recent candidate receipts."""
+
     response: CandidateStatus
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class GraphDefault:
+    """Default version selected for future unpinned starts."""
+
     response: LaunchableGraph
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class InboxResult:
+    """Unbound approval page, review evidence or recorded decision."""
+
     response: InboxPage | InboxReview | InboxReceipt
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class BoundInboxPageResult:
+    """Page of commit-bound approvals matching the requested status."""
+
     response: BoundInboxPage
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class BoundInboxReviewResult:
+    """Commit and gate evidence with the revision needed to respond."""
+
     response: BoundInboxReview
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class BoundInboxReceiptResult:
+    """Recorded decision and resulting node status for the reviewed commit."""
+
     response: BoundInboxReceipt
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class GraphListing:
+    """Page of launchable graphs and their current default versions."""
+
     response: LaunchableGraphs
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class GraphDetails:
+    """Selected release and its parameter schema for preparing a start."""
+
     response: LaunchableGraphDetails
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class GraphMap:
+    """Nodes and edges of one release, grouped by root graph and subgraph."""
+
     response: GraphTopology
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class ListedRuns:
+    """Page of run summaries with observation time and continuation cursor."""
+
     response: RunListPage
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class CurrentSession:
+    """Caller identity, session permissions and a page of readable namespaces."""
+
     response: CurrentSessionPage
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class ListedRunEvents:
+    """Page of run history with the pinned release and public event details."""
+
     response: RunEventPage
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class RunCancellationPreview:
+    """Revision, impact counts and one page of affected node and attempt IDs."""
+
     response: CancellationPreview
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class CancelledRun:
+    """Cancellation receipt with the number of attempts still holding capacity."""
+
     response: CancellationReceipt
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class SavedRunCost:
+    """Recorded token totals and cost by node and attempt, including retries."""
+
     response: RunCostTree
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True, repr=False)
 class SavedAttemptTrace:
+    """One trace view. Narrow `response` by its `view` before reading fields."""
+
     response: AttemptTraceResponse
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True, repr=False)
 class SavedRunInputs:
+    """Pinned release and submitted parameters, omitted when truncated."""
+
     response: RunInputs
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class ComparedEvals:
+    """Ordered case outcomes and counts for two versions using saved runs."""
+
     response: EvalReport
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class SavedRunResult:
+    """Successful run output, producing attempt and reported usage coverage."""
+
     response: RunResult
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class AdminResult:
+    """Validated administrative result or confirmation as a JSON `document`."""
+
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class ListedActions:
+    """Page of draft change requests and their recorded dispatch status."""
+
     response: ExternalActionPage
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class ListedArtifacts:
+    """Page of published artifact metadata for one run, excluding previews."""
+
     response: ArtifactPage
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class SavedArtifactDetail:
+    """Published artifact metadata with a preview when access and limits allow."""
+
     response: ArtifactDetail
     document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
 class ListedArtifactLineage:
+    """Page of directed links between an artifact and its published peers."""
+
     response: LineagePage
     document: JsonObject
 
@@ -668,6 +757,26 @@ class Exchange:
 
 
 class KoraClient:
+    """Async client for one Kora API origin and bearer token.
+
+    Use `async with KoraClient(origin, token) as client` to close connections
+    on exit. Await each operation. For results with both fields, `response`
+    is the validated model and `document` is the JSON object.
+
+    Pass an HTTPS origin without a path or HTTP on 127.0.0.1. Supply the token
+    without the Bearer prefix. A custom `ca_bundle` replaces the default trust
+    roots. Leave `proxy` unset. For an in-process `asgi_app`, use exactly
+    `http://127.0.0.1` and omit `ca_bundle`.
+
+    `request_timeout` is the positive finite deadline in seconds per request.
+    `max_connections` caps concurrent connections and must be positive. Pass
+    `diagnostics` to record request outcomes.
+
+    An `ApiError` describes a structured rejection. A `ClientError` can mean
+    a write succeeded but its response was lost. No request is retried
+    automatically.
+    """
+
     def __init__(
         self,
         origin: str,
@@ -742,6 +851,11 @@ class KoraClient:
         await self.aclose()
 
     async def aclose(self) -> None:
+        """Cancel active requests, wait for cleanup and close the connection pool.
+
+        Repeated calls await the same shutdown. Closing the client does not
+        cancel runs already accepted by Kora.
+        """
         if self._closing is None:
             self._closing = asyncio.create_task(self._close())
         await settle(self._closing)
@@ -754,13 +868,20 @@ class KoraClient:
         await self._transport.aclose()
 
     async def openapi(self) -> JsonObject:
+        """Fetch this installation's authenticated OpenAPI document (up to 4 MiB)."""
         return await self._request_json(
             "GET", OPENAPI_PATH, openapi_document, response_limit=OPENAPI_RESPONSE_BYTES
         )
 
     async def deploy(
-        self, namespace: str, request: DeployRequest
+        self, namespace: NamespaceName, request: DeployRequest
     ) -> DeployedGraphVersion:
+        """Publish a compiled graph in the namespace or reuse an existing release.
+
+        Supply the graph name, compiled IR and empty resources in `request`.
+        A new release becomes the default for unpinned starts. Reuse leaves
+        the current default unchanged. The request limit is 4 MiB.
+        """
         body = request.model_dump(mode="json")
 
         def decode(value: JsonObject) -> DeployedGraphVersion:
@@ -782,8 +903,17 @@ class KoraClient:
         )
 
     async def stage_candidate(
-        self, namespace: str, request: DeployRequest, *, expected_revision: int
+        self,
+        namespace: NamespaceName,
+        request: DeployRequest,
+        *,
+        expected_revision: Revision,
     ) -> StagedCandidate:
+        """Register a prompt-only change for a protected graph without publishing it.
+
+        Pass the revision returned by `candidates` as `expected_revision`.
+        The request and canonical graph must each fit within 128 KiB.
+        """
         if not NAMESPACE.fullmatch(namespace):
             raise ValueError("invalid namespace")
         body = StageCandidate.model_validate(
@@ -810,8 +940,13 @@ class KoraClient:
         )
 
     async def experiments(
-        self, namespace: str, graph: str, *, labels: bool = False
+        self, namespace: NamespaceName, graph: GraphName, *, labels: bool = False
     ) -> ExperimentResult:
+        """Read the graph's recorded staging experiment.
+
+        Set `labels=True` to fetch the blind labeling queue instead of the
+        experiment view.
+        """
         if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
 
@@ -835,8 +970,13 @@ class KoraClient:
         )
 
     async def experiment_action(
-        self, namespace: str, graph: str, command: ExperimentCommand
+        self, namespace: NamespaceName, graph: GraphName, command: ExperimentCommand
     ) -> ExperimentResult:
+        """Apply a staging experiment command and return its receipt.
+
+        Use a fresh key per action. Repeat the identical command to recover
+        a lost receipt. A label requires the blind item's current revision.
+        """
         if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
 
@@ -871,8 +1011,12 @@ class KoraClient:
         )
 
     async def evaluations(
-        self, namespace: str, graph: str, *, plan: str | None = None
+        self, namespace: NamespaceName, graph: GraphName, *, plan: PlanId | None = None
     ) -> EvaluationListing:
+        """List recent paired evaluations for this graph.
+
+        Pass an `ev_` plan ID as `plan` to include its report.
+        """
         if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
         if plan is not None:
@@ -910,8 +1054,14 @@ class KoraClient:
         )
 
     async def evaluation_action(
-        self, namespace: str, graph: str, command: EvaluationCommand
+        self, namespace: NamespaceName, graph: GraphName, command: EvaluationCommand
     ) -> EvaluationAction:
+        """Apply a paired evaluation or release command and return its receipt.
+
+        A release or rollback can change the graph default. Use the current
+        plan and report digests when required. Reuse the identical command
+        and key to recover a lost receipt.
+        """
         if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
 
@@ -935,7 +1085,13 @@ class KoraClient:
             response_limit=COMPACT_RESPONSE_BYTES,
         )
 
-    async def candidates(self, namespace: str, graph: str) -> CandidateListing:
+    async def candidates(
+        self, namespace: NamespaceName, graph: GraphName
+    ) -> CandidateListing:
+        """Read graph protection, staging rights and up to 32 recent candidates.
+
+        Use `response.revision` for the next `stage_candidate` call.
+        """
         if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
             raise ValueError("invalid namespace or graph")
 
@@ -962,6 +1118,13 @@ class KoraClient:
         )
 
     async def set_default(self, command: SetDefaultCommand) -> GraphDefault:
+        """Select an active release for future unpinned starts.
+
+        Set `command.expected_graph_version` to the current default ID and
+        `command.graph_version` to the desired ID. After a conflict or lost
+        response, check the default again before resubmitting.
+        """
+
         def decode(value: JsonObject) -> GraphDefault:
             response = LaunchableGraph.model_validate(value)
             if (
@@ -981,12 +1144,19 @@ class KoraClient:
 
     async def inbox(
         self,
-        namespace: str,
-        item: str | None = None,
+        namespace: NamespaceName,
+        item: InboxKey | None = None,
         *,
-        cursor: str | None = None,
+        cursor: InboxKey | None = None,
         answer: InboxAnswer | None = None,
     ) -> InboxResult:
+        """List, inspect or answer unbound approval requests in a namespace.
+
+        Omit `item` to list up to 25 requests, continuing with `cursor`.
+        Pass an item ID alone to review its result and cost. Add `answer`
+        with that review's revision to record a decision and finish the run.
+        A repeated answer conflicts.
+        """
         if not NAMESPACE.fullmatch(namespace) or (
             (item is not None and cursor is not None)
             or (item is None and answer is not None)
@@ -1055,11 +1225,16 @@ class KoraClient:
 
     async def list_bound_inbox(
         self,
-        namespace: str,
+        namespace: NamespaceName,
         *,
-        cursor: str | None = None,
+        cursor: InboxKey | None = None,
         status: BoundApprovalFilter | None = None,
     ) -> BoundInboxPageResult:
+        """List up to 25 commit-bound approvals, pending by default.
+
+        Choose `status=BoundApprovalFilters.ALL` for every state. Pass
+        `response.next_cursor` as `cursor` with the same filter to continue.
+        """
         if not NAMESPACE.fullmatch(namespace):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
         if cursor is not None and not re.fullmatch(
@@ -1107,8 +1282,13 @@ class KoraClient:
         )
 
     async def get_bound_inbox_item(
-        self, namespace: str, item: str
+        self, namespace: NamespaceName, item: InboxKey
     ) -> BoundInboxReviewResult:
+        """Read a commit-bound review by item ID.
+
+        Check the target, commit and gate digests before using the returned
+        revision to answer.
+        """
         if not NAMESPACE.fullmatch(namespace) or not re.fullmatch(
             r"[0-7][0-9A-HJKMNP-TV-Z]{25}", item
         ):
@@ -1138,8 +1318,13 @@ class KoraClient:
         )
 
     async def respond_bound_inbox(
-        self, namespace: str, item: str, answer: BoundInboxAnswer
+        self, namespace: NamespaceName, item: InboxKey, answer: BoundInboxAnswer
     ) -> BoundInboxReceiptResult:
+        """Record a decision against the exact reviewed revision of a commit.
+
+        A moved or missing target can invalidate the approval and return 409.
+        Approval alone does not publish the change.
+        """
         if not NAMESPACE.fullmatch(namespace) or not re.fullmatch(
             r"[0-7][0-9A-HJKMNP-TV-Z]{25}", item
         ):
@@ -1168,11 +1353,16 @@ class KoraClient:
 
     async def list_launchable_graphs(
         self,
-        namespace: str,
+        namespace: NamespaceName,
         *,
         limit: str | None = None,
-        cursor: str | None = None,
+        cursor: EventCursor | None = None,
     ) -> GraphListing:
+        """List default releases by graph name in the namespace.
+
+        Pass `limit` as a decimal string from 1 to 100 (default 100) and
+        `response.next_cursor` as `cursor` for the next page.
+        """
         if not NAMESPACE.fullmatch(namespace):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
 
@@ -1202,8 +1392,17 @@ class KoraClient:
         )
 
     async def get_launchable_graph(
-        self, namespace: str, graph: str, *, graph_version: str | None = None
+        self,
+        namespace: NamespaceName,
+        graph: GraphName,
+        *,
+        graph_version: VersionId | None = None,
     ) -> GraphDetails:
+        """Read a graph's default release and input schema.
+
+        Pass a `gv_` ID as `graph_version` to inspect that specific release,
+        including a retired one. Only active releases can start new runs.
+        """
         if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
 
@@ -1224,8 +1423,12 @@ class KoraClient:
         )
 
     async def get_graph_topology(
-        self, namespace: str, graph: str, *, graph_version: str
+        self, namespace: NamespaceName, graph: GraphName, *, graph_version: VersionId
     ) -> GraphMap:
+        """Read the nodes and edges of a specific graph release.
+
+        Use the `gv_` ID pinned by the run to inspect its original topology.
+        """
         if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
 
@@ -1244,6 +1447,12 @@ class KoraClient:
         )
 
     async def webhook(self, command: WebhookCommand) -> WebhookResult:
+        """Show, set, pause or resume a named webhook binding.
+
+        Setting it updates the initiating identity while preserving existing
+        receipts and pause state. Provision the signing key separately.
+        Pausing blocks deliveries and retries while accepted runs continue.
+        """
         if not all(
             NAMESPACE.fullmatch(name)
             for name in (command.namespace, command.graph, command.trigger_name)
@@ -1280,6 +1489,12 @@ class KoraClient:
         )
 
     async def schedule(self, command: ScheduleCommand) -> ScheduleResult:
+        """Show, set, pause or resume the graph's weekly schedule.
+
+        For `set`, supply a version ID, weekday, local HH:MM time, IANA zone
+        and optional fixed parameters. Updating a paused schedule keeps it
+        paused. Later deployments leave the pinned version unchanged.
+        """
         if not all(
             NAMESPACE.fullmatch(name) for name in (command.namespace, command.graph)
         ):
@@ -1339,11 +1554,18 @@ class KoraClient:
 
     async def trigger(
         self,
-        namespace: str,
-        graph: str,
+        namespace: NamespaceName,
+        graph: GraphName,
         request: TriggerRequest,
         idempotency_key: str | None = None,
     ) -> TriggeredRun:
+        """Request a run and return its start receipt without waiting for completion.
+
+        Set `request.graph_version` to pin a release or omit it to use the
+        default. Choose a fresh `idempotency_key` of 1–255 visible ASCII
+        characters per start. Replay the same key and arguments to recover
+        a receipt. Without a key, retrying can create another run.
+        """
         if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
 
@@ -1374,6 +1596,10 @@ class KoraClient:
     async def register_worker(
         self, registration: WorkerRegistration
     ) -> RegisteredWorker:
+        """Register a worker process, execution domain and available capacity.
+
+        Use the returned worker ID and incarnation for subsequent claims.
+        """
         body = parse_json_object(registration.model_dump(mode="json"))
         return await self._request_json(
             "POST",
@@ -1384,6 +1610,11 @@ class KoraClient:
         )
 
     async def issue_console_login_link(self, selection: LoginTarget) -> str:
+        """Create a single-use console URL for the selected run or session.
+
+        Requires a 127.0.0.1 origin with an explicit port for HTTP. Treat
+        the returned URL as a secret until redeemed.
+        """
         path = REDEEM_PATH.format(code="")
         if self._http_console_origin is not None:
             prefix = self._http_console_origin + path
@@ -1413,17 +1644,24 @@ class KoraClient:
 
     async def list_runs(
         self,
-        namespace: str,
+        namespace: NamespaceName,
         *,
-        graph: str | None = None,
-        target: str | None = None,
-        status: str | None = None,
-        since: str | None = None,
-        until: str | None = None,
+        graph: GraphName | None = None,
+        target: TargetKey | None = None,
+        status: RunStatus | None = None,
+        since: UtcFilter | None = None,
+        until: UtcFilter | None = None,
         limit: str | int | None = None,
-        cursor: str | None = None,
+        cursor: EventCursor | None = None,
     ) -> ListedRuns:
-        """Read one namespace page in descending creation time and run ID order."""
+        """List runs newest first, breaking ties by descending run ID.
+
+        Filter by graph name, exact target key or status. For example,
+        `status=RunStatuses.RUNNING` selects running jobs. Use UTC timestamps
+        such as `2026-01-01T00:00:00Z` for inclusive `since` and exclusive
+        `until`. Pass `limit` as an integer or decimal string from 1 to 100
+        (default 50). Continue with `response.next_cursor` and the same filters.
+        """
         if not NAMESPACE.fullmatch(namespace):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
         filters = {
@@ -1475,8 +1713,17 @@ class KoraClient:
         )
 
     async def preview_run_cancellation(
-        self, namespace: str, run_id: str, *, cursor: str | None = None
+        self,
+        namespace: NamespaceName,
+        run_id: RunIdentity,
+        *,
+        cursor: CancellationCursor | None = None,
     ) -> RunCancellationPreview:
+        """Inspect cancellation impact without changing the run.
+
+        Each page lists up to 50 affected IDs. Pass `response.next_cursor`
+        as `cursor` to continue. Use the reviewed revision in `cancel_run`.
+        """
         validate_target(namespace, "run_id", run_id)
         if cursor is not None:
             try:
@@ -1504,8 +1751,15 @@ class KoraClient:
         )
 
     async def cancel_run(
-        self, namespace: str, run_id: str, request: CancelRunRequest
+        self, namespace: NamespaceName, run_id: RunIdentity, request: CancelRunRequest
     ) -> CancelledRun:
+        """Stop scheduling the run and request cancellation of outstanding work.
+
+        Supply the preview revision and an optional reason of 1–2,048
+        characters. The reason is recorded. A `cancellation_requested`
+        receipt means attempts still hold capacity. Preview again after
+        a stale revision or uncertain delivery.
+        """
         validate_target(namespace, "run_id", run_id)
 
         def decode(value: JsonObject) -> CancelledRun:
@@ -1522,7 +1776,13 @@ class KoraClient:
             response_limit=COMPACT_RESPONSE_BYTES,
         )
 
-    async def get_run_cost(self, namespace: str, run_id: str) -> SavedRunCost:
+    async def get_run_cost(
+        self, namespace: NamespaceName, run_id: RunIdentity
+    ) -> SavedRunCost:
+        """Read cost and token usage recorded so far, including failed attempts.
+
+        Check coverage and unsettled attempts before treating totals as final.
+        """
         validate_target(namespace, "run_id", run_id)
 
         def decode(value: JsonObject) -> SavedRunCost:
@@ -1542,15 +1802,23 @@ class KoraClient:
 
     async def attempt_trace(
         self,
-        namespace: str,
-        run_id: str,
-        attempt_id: str,
+        namespace: NamespaceName,
+        run_id: RunIdentity,
+        attempt_id: AttemptIdentity,
         *,
         view: TraceView = "outline",
-        cursor: str | None = None,
+        cursor: TraceCursor | None = None,
         limit: int | None = None,
         max_bytes: int | None = None,
     ) -> SavedAttemptTrace:
+        """Read one trace view with transcript access, starting with the outline.
+
+        Pass full `run_` and `att_` IDs. Choose a view such as
+        `view=TraceViews.TURNS`. For `prompt`, `raw_output` and `turns`,
+        continue with `response.next_cursor` as `cursor` for the same attempt
+        and view. Only `turns` accepts `limit` (1–50, default 20). The
+        `max_bytes` range is 1,024–262,144 (default 65,536).
+        """
         try:
             target = TraceArguments(
                 namespace=namespace,
@@ -1583,7 +1851,14 @@ class KoraClient:
             query=tuple((name, str(item)) for name, item in values if item is not None),
         )
 
-    async def get_run_inputs(self, namespace: str, run_id: str) -> SavedRunInputs:
+    async def get_run_inputs(
+        self, namespace: NamespaceName, run_id: RunIdentity
+    ) -> SavedRunInputs:
+        """Read submitted parameters for any run status with transcript access.
+
+        Above 16 KiB or 32 levels, `response.truncated` is true and
+        `response.params` is None.
+        """
         validate_target(namespace, "run_id", run_id)
 
         def decode(value: JsonObject) -> SavedRunInputs:
@@ -1602,8 +1877,14 @@ class KoraClient:
         )
 
     async def compare_evals(
-        self, namespace: str, graph: str, request: EvalCompareRequest
+        self, namespace: NamespaceName, graph: GraphName, request: EvalCompareRequest
     ) -> ComparedEvals:
+        """Compare saved outputs across two versions without starting runs.
+
+        Supply 1–8 distinct run pairs with matching inputs and an expected
+        object per pair. Requires transcript access. Check the returned
+        counts for regressions and incomplete cases.
+        """
         if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
 
@@ -1634,7 +1915,14 @@ class KoraClient:
             response_limit=REPORT_BYTES,
         )
 
-    async def get_run_result(self, namespace: str, run_id: str) -> SavedRunResult:
+    async def get_run_result(
+        self, namespace: NamespaceName, run_id: RunIdentity
+    ) -> SavedRunResult:
+        """Read a successful run's saved output and usage with transcript access.
+
+        This call does not wait. An unfinished, failed or cancelled run raises
+        `ApiError` with status 409. Inspect run events for the current state.
+        """
         validate_target(namespace, "run_id", run_id)
 
         def decode(value: JsonObject) -> SavedRunResult:
@@ -1654,13 +1942,17 @@ class KoraClient:
 
     async def list_run_actions(
         self,
-        namespace: str,
-        run_id: str,
+        namespace: NamespaceName,
+        run_id: RunIdentity,
         *,
         limit: str | None = None,
-        cursor: str | None = None,
+        cursor: EventCursor | None = None,
     ) -> ListedActions:
-        """Read one keyset-paginated page of external action status for a run."""
+        """Read recorded draft change request status for a run.
+
+        Pass `limit` as a decimal string from 1 to 100 (default 100) and
+        `response.next_cursor` as `cursor` to continue.
+        """
         validate_target(namespace, "run_id", run_id)
         values = (("limit", limit), ("cursor", cursor))
 
@@ -1691,13 +1983,18 @@ class KoraClient:
 
     async def list_run_artifacts(
         self,
-        namespace: str,
-        run_id: str,
+        namespace: NamespaceName,
+        run_id: RunIdentity,
         *,
         limit: str | None = None,
-        cursor: str | None = None,
+        cursor: ArtifactCursor | None = None,
     ) -> ListedArtifacts:
-        """Read one keyset-paginated page of published artifact metadata for a run."""
+        """List published artifact metadata by ascending artifact ID.
+
+        Pass `limit` as a decimal string from 1 to 100 (default 100) and
+        `response.next_cursor` as `cursor` to continue. Use `get_artifact`
+        to inspect a preview.
+        """
         validate_target(namespace, "run_id", run_id)
         values = (("limit", limit), ("cursor", cursor))
 
@@ -1718,9 +2015,13 @@ class KoraClient:
         )
 
     async def get_artifact(
-        self, namespace: str, artifact_id: str
+        self, namespace: NamespaceName, artifact_id: str
     ) -> SavedArtifactDetail:
-        """Read metadata and an optional bounded preview for one published artifact."""
+        """Read published artifact metadata by ID and any available preview.
+
+        A preview requires transcript access and retained content within
+        16 KiB and 32 levels.
+        """
         validate_target(namespace, "artifact_id", artifact_id)
 
         def decode(value: JsonObject) -> SavedArtifactDetail:
@@ -1740,14 +2041,19 @@ class KoraClient:
 
     async def get_artifact_lineage(
         self,
-        namespace: str,
+        namespace: NamespaceName,
         artifact_id: str,
         *,
         direction: LineageDirection,
         limit: str | None = None,
-        cursor: str | None = None,
+        cursor: ArtifactCursor | None = None,
     ) -> ListedArtifactLineage:
-        """Read one keyset-paginated page of upstream or downstream lineage edges."""
+        """Read published inputs upstream or consumers downstream of an artifact.
+
+        Choose `LineageDirections.UPSTREAM` or `LineageDirections.DOWNSTREAM`.
+        Pass `limit` as a decimal string from 1 to 100 (default 100). Continue
+        with `response.next_cursor` as `cursor` for the same direction.
+        """
         validate_target(namespace, "artifact_id", artifact_id)
         values = (("direction", direction), ("limit", limit), ("cursor", cursor))
 
@@ -1767,7 +2073,15 @@ class KoraClient:
             query=tuple((name, value) for name, value in values if value is not None),
         )
 
-    async def get_current_session(self, *, cursor: str | None = None) -> CurrentSession:
+    async def get_current_session(
+        self, *, cursor: EventCursor | None = None
+    ) -> CurrentSession:
+        """Read the user identity and up to 100 readable namespaces.
+
+        Pass `response.next_cursor` as `cursor` with the same credential to
+        continue. Each namespace indicates transcript access.
+        """
+
         def decode(value: JsonObject) -> CurrentSession:
             page = CurrentSessionPage.model_validate(value)
             if len({item.name for item in page.items}) != len(page.items) or (
@@ -1787,13 +2101,19 @@ class KoraClient:
 
     async def list_run_events(
         self,
-        namespace: str,
-        run_id: str,
+        namespace: NamespaceName,
+        run_id: RunIdentity,
         *,
         limit: str | None = None,
-        cursor: str | None = None,
-        follow: bool = False,
+        cursor: EventCursor | None = None,
+        follow: Literal[False] = False,
     ) -> ListedRunEvents:
+        """Read run events newest first, including public node and attempt IDs.
+
+        Pass `limit` as a decimal string from 1 to 100 (default 100) and
+        `response.next_cursor` as `cursor` for older events. Leave `follow`
+        false. The API rejects streaming requests with HTTP 422.
+        """
         validate_target(namespace, "run_id", run_id)
 
         def decode(value: JsonObject) -> ListedRunEvents:
@@ -1818,8 +2138,13 @@ class KoraClient:
         )
 
     async def claim_worker(
-        self, worker_id: str, request: WorkerClaimRequest
+        self, worker_id: WorkerName, request: WorkerClaimRequest
     ) -> WorkerClaimResponse:
+        """Claim at most one attempt for a registered worker.
+
+        Use the registered runtime, incarnation and execution domain with
+        `request.max=1`. A response with `claim=None` grants no work.
+        """
         if re.fullmatch(r"[!-~]{1,255}", worker_id) is None:
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
         segment = quote(worker_id, safe="").replace(".", "%2E")
@@ -1839,6 +2164,11 @@ class KoraClient:
     async def grant_history(
         self, attempt_id: str, query: WorkerHistoryQuery
     ) -> GrantHistoryPage:
+        """Read a page of grant history for a worker's attempt.
+
+        Supply the lease, dispatcher, snapshot and verified prefix position
+        in `query`. Use the worker's attempt ID from the claim.
+        """
         if re.fullmatch(r"[!-~]{1,256}", attempt_id) is None:
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
         return await self._request_json(
@@ -1858,6 +2188,10 @@ class KoraClient:
     async def report_usage(
         self, attempt_id: str, report: UsageReport
     ) -> AcceptedUsageReport:
+        """Record usage for the attempt's lease and return accepted rows and costs.
+
+        Include coverage and up to 64 rows, one per model, in `report`.
+        """
         body = parse_json_object(
             report.model_dump(mode="json"),
             max_depth=DEFAULT_MAX_DEPTH + 3,
@@ -1874,6 +2208,11 @@ class KoraClient:
     async def heartbeat_attempt(
         self, attempt_id: str, heartbeat: WorkerHeartbeat
     ) -> HeartbeatResponse:
+        """Report attempt liveness for the current lease epoch and dispatcher.
+
+        Check the returned lease expiry, desired state and permitted actions
+        before continuing work.
+        """
         if re.fullmatch(r"[!-~]{1,256}", attempt_id) is None:
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
         return await self._request_json(
@@ -1887,6 +2226,12 @@ class KoraClient:
         )
 
     async def admin_members(self, command: AdminMembersCommand) -> AdminResult:
+        """List, set or remove namespace memberships.
+
+        For `set`, supply the owner ID and all six permission flags. This
+        replaces the member's permissions. Removal takes only the namespace
+        and owner ID.
+        """
         if not NAMESPACE.fullmatch(command.namespace):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
         permissions = {
@@ -1941,6 +2286,10 @@ class KoraClient:
         )
 
     async def admin_account(self, command: AdminAccountCommand) -> AdminResult:
+        """Read or change the graph service account for a namespace.
+
+        Supply `enabled` only for `set` to enable or disable the account.
+        """
         if not NAMESPACE.fullmatch(command.namespace) or not NAMESPACE.fullmatch(
             command.graph
         ):
@@ -1973,6 +2322,11 @@ class KoraClient:
         )
 
     async def admin_identities(self, command: AdminIdentitiesCommand) -> AdminResult:
+        """Create a team identity or change its enabled state.
+
+        Create by issuer and subject, enabled by default. For `set`, provide
+        the owner ID and desired enabled state.
+        """
         if command.action == "create":
             if (
                 command.owner_id is not None
@@ -2015,6 +2369,10 @@ class KoraClient:
         )
 
     async def admin_tokens(self, command: AdminTokensCommand) -> AdminResult:
+        """Revoke a team credential by token ID and return confirmation.
+
+        Use the token ID in `command`, keeping the bearer value private.
+        """
         if not ULID_KEY.fullmatch(command.token_id):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
         revoked = TokenRevoked(revoked=True)

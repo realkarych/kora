@@ -100,7 +100,7 @@ install -m 500 pi/pi "$target/pi"
 "$target/pi" auth check --provider openai-codex --no-refresh --json
 ```
 
-Expect `ready` and `authType` equal to `oauth`. Pi owns the sign-in and refresh. The [personal worker](trust.md#installed-execution) uses the default Pi sign-in with `openai-codex/gpt-6-sol`. Use `kora up --pi` with the path above or set `KORA_PERSONAL_PI` to the absolute native executable. Use `harness="pi"` for every agent. Keep personal subscription runs separate from the [SDK bridge](#pi-in-the-installed-local-runner) and team API keys.
+Expect `ready` and `authType` equal to `oauth`. Pi owns the sign-in and refresh. The [personal worker](trust.md#installed-execution) uses the default Pi sign-in with `openai-codex/gpt-6-sol`. Use `kora up --pi` with the path above or set `KORA_PERSONAL_PI` to the absolute native executable. Use `harness=Harness.PI` for every agent. Keep personal subscription runs separate from the [SDK bridge](#pi-in-the-installed-local-runner) and team API keys.
 
 From the checkout, run the same installed checks as for Codex with a fresh state directory for each. They consume subscription usage. The feedback check classifies two batches. The weekly check runs the installed report twice. Both compare saved results and usage across a service restart.
 

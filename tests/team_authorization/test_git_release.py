@@ -246,13 +246,13 @@ async def test_publish_reviewed_commits_and_keep_the_selected_version(
     (repo / SOURCE).parent.mkdir(parents=True)
     git(repo, "init", cwd=repo)
     original = (EXAMPLES / "support-topic/graph.py").read_bytes()
-    updated = original.replace(b'"message"', b'"ticket"').replace(
+    updated = original.replace(b"message: str", b"ticket: str").replace(
         b"A customer", "A café customer".encode()
     )
     first = commit(repo, original)
     second = commit(repo, updated)
     git(repo, "replace", first, second, cwd=repo)
-    dirty = updated.replace(b'"ticket"', b'"draft"')
+    dirty = updated.replace(b"ticket: str", b"draft: str")
     (repo / SOURCE).write_bytes(dirty)
     old, new = tmp_path / "first.py", tmp_path / "second.py"
 
@@ -377,6 +377,7 @@ async def test_publish_reviewed_commits_and_keep_the_selected_version(
         rows = await connection.execute(select(run.c.id, run.c.graph_version_id))
         runs = {key: value for key, value in rows}
 
+    assert dirty != updated
     assert (old.read_bytes(), new.read_bytes(), (repo / SOURCE).read_bytes()) == (
         original,
         updated,

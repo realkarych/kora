@@ -281,7 +281,8 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
         graph = source.read_text(encoding="utf-8")
         source = tmp_path / "graph.py"
         source.write_text(
-            graph.replace('harness="codex"', 'harness="pi"'), encoding="utf-8"
+            graph.replace("harness=Harness.CODEX", "harness=Harness.PI"),
+            encoding="utf-8",
         )
     compiled = await compile_json(source)
     assert compiled.code == 0

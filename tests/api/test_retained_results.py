@@ -140,8 +140,8 @@ async def test_command_only_result_does_not_require_a_transcript(
 ) -> None:
     body = """
     seed = node.transform(
-        "seed", op="project", inputs={"p":"$params"},
-        spec={"ids":"p.ids"}, output_schema=Ids,
+        "seed", inputs=[Input("p", PARAMS)],
+        op=Project([Copy("ids", "p.ids")]), output_schema=Ids,
     )
     """
     async with running_scenario(storage_dir, api_capture, preparer) as scenario:

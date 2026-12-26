@@ -38,7 +38,7 @@ def require_array(value: object) -> object:
 
 
 class IrRecord(BaseModel):
-    model_config = ConfigDict(
+    model_config: ClassVar[ConfigDict] = ConfigDict(
         frozen=True,
         extra="forbid",
         hide_input_in_errors=True,

@@ -18,8 +18,22 @@ mkdir -p route-ticket && cd route-ticket
 ```
 
 ```python title="graph.py"
-from kora import branch, graph, node, optional, select
-from kora.artifacts import StructuredOutput
+from kora.dsl import (
+    PARAMS,
+    Coalesce,
+    Constant,
+    Harness,
+    Input,
+    Project,
+    Runtime,
+    StructuredOutput,
+    TriggerRule,
+    branch,
+    graph,
+    node,
+    optional,
+    select,
+)
 from pydantic import BaseModel
 
 
@@ -31,55 +45,52 @@ class Decision(BaseModel):
     action: str
 
 
-@graph(namespace="default", runtime="local")
-def route_ticket():
+@graph(namespace="default", runtime=Runtime.LOCAL)
+def route_ticket() -> None:
     search = node.agent(
         "search",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="Find all matching ticket IDs.",
-        inputs={"tickets": select("$params", "tickets")},
-        output={"matches": StructuredOutput},
+        inputs=[Input("tickets", select(PARAMS, "tickets"))],
+        outputs=[StructuredOutput("matches")],
         output_schema=Matches,
     )
     link = node.transform(
         "link",
-        op="project",
-        inputs={"matches": search.matches},
-        spec={"action": {"literal": "link"}},
+        op=Project([Constant("action", "link")]),
+        inputs=[Input("matches", search.port)],
         output_schema=Decision,
     )
     review = node.transform(
         "review",
-        op="project",
-        inputs={"matches": search.matches},
-        spec={"action": {"literal": "review"}},
+        op=Project([Constant("action", "review")]),
+        inputs=[Input("matches", search.port)],
         output_schema=Decision,
     )
     branch(
         "choose",
-        inputs={"candidate": search.matches},
+        inputs=[Input("candidate", search.port)],
         when="size(inputs.candidate.ids) == 1",
         then=link,
         otherwise=review,
     )
-    audit = node.transform(
+    _audit = node.transform(
         "audit",
-        op="project",
-        trigger_rule="none_failed_min_one_success",
-        inputs={"a": optional(link.output), "b": optional(review.output)},
-        spec={"action": {"coalesce": ["a.action", "b.action"]}},
+        op=Project([Coalesce("action", ["a.action", "b.action"])]),
+        trigger_rule=TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS,
+        inputs=[Input("a", optional(link.output)), Input("b", optional(review.output))],
         output_schema=Decision,
     )
 ```
 
-If your personal service runs Pi (`kora setup --pi`), change `harness="codex"` to `harness="pi"`. Every agent in the graph must match the harness configured on the service.
+If your personal service runs Pi (`kora setup --pi`), change `harness=Harness.CODEX` to `harness=Harness.PI`. Every agent in the graph must match the harness configured on the service.
 
 ### How the five steps fit together
 
-- `search` is the only agent step. It reads `select("$params", "tickets")` and writes `Matches` (`{"ids": [...]}`) to its custom `matches` port.
-- `choose` is a CEL `branch` that checks `size(inputs.candidate.ids) == 1` against `search.matches` with no model call.
-- `link` and `review` are built-in `project` transforms. Kora runs the selected one and marks the unselected one `skipped` with zero attempts and zero usage.
-- `audit` joins both paths using `trigger_rule="none_failed_min_one_success"` and `optional(...)` inputs. Its `coalesce` expression picks `action` from the single path that ran and fails if zero or both paths are present.
+- `search` is the only agent. `Input("tickets", select(PARAMS, "tickets"))` passes it just the `tickets` field. `StructuredOutput("matches")` names the output, so later steps can read `search.port` (`{"ids": [...]}`).
+- `choose` is a CEL `branch` that checks `size(inputs.candidate.ids) == 1` against `search.port` with no model call.
+- `link` and `review` each use `Project` with a `Constant` to set `action`. Kora runs the selected step and marks the other `skipped` with zero attempts and zero usage.
+- `audit` joins the paths using `trigger_rule=TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS` and `optional(...)` inputs. `Coalesce` reads `action` from the one path that ran. It fails if neither or both inputs arrive.
 
 For full reference on transforms and branching rules, see [Nodes](./nodes.md) and [Data flow](./data-flow.md).
 

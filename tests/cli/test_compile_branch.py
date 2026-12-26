@@ -22,7 +22,8 @@ def test_reordered_report_branch_keeps_the_declared_targets_and_data_edges(
     path.write_text(
         EXAMPLE.read_text()
         .replace('"link"', '"publish"')
-        .replace("then=link, else_=review", "then=review, else_=link")
+        .replace("then=link", "then=review")
+        .replace("otherwise=review", "otherwise=link")
         .replace('"find"', '"producer"')
     )
 
@@ -59,8 +60,9 @@ def test_reordered_report_branch_keeps_the_declared_targets_and_data_edges(
     ("old", "new"),
     [
         ("then=link", "then=missing"),
-        ("else_=review", "else_=link"),
-        ("choice=match.summary", "choice=match.session"),
+        ("otherwise=review", "otherwise=link"),
+        ("otherwise=review", "else_=review"),
+        ('Input("choice", match.summary)', 'Input("choice", match.session)'),
         ("size(inputs.choice.ids) == 1", "inputs.choice.ids"),
         ("size(inputs.choice.ids) == 1", "inputs.choice.missing == 1"),
         (
@@ -68,19 +70,38 @@ def test_reordered_report_branch_keeps_the_declared_targets_and_data_edges(
             '"kora.standalone.feedback_report","--extra"',
         ),
         ('"decide"', '"link"'),
-        ('"items": {"type": "string"}', '"items": {"type": "integer"}'),
+        ("ids: list[str]", "ids: list[int]"),
     ],
 )
 def test_branch_requires_checked_boolean_and_bound_targets(
     tmp_path: Path, old: str, new: str
 ) -> None:
     path = tmp_path / "graph.py"
-    path.write_text(EXAMPLE.read_text().replace(old, new))
+    source = EXAMPLE.read_text()
+    assert old in source
+    path.write_text(source.replace(old, new))
 
     compiled = compile_graph(path)
 
     assert isinstance(compiled, CompileFindings)
     assert compiled.diagnostics.errors
+
+
+def test_report_branch_refuses_a_second_call_for_inputs(tmp_path: Path) -> None:
+    path = tmp_path / "graph.py"
+    prefix, _ = EXAMPLE.read_text().split("    branch(", 1)
+    path.write_text(
+        prefix + '    branch("decide", "size(inputs.choice.ids) == 1", '
+        "then=link, else_=review)(choice=match.summary)\n"
+    )
+
+    compiled = compile_graph(path)
+
+    assert isinstance(compiled, CompileFindings)
+    (finding,) = compiled.diagnostics.errors
+    assert finding.code == "DSL016"
+    assert finding.location is not None
+    assert finding.location.line == len(prefix.splitlines()) + 1
 
 
 @pytest.mark.parametrize(

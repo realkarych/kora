@@ -180,7 +180,7 @@ async def stand(
             )
     clock = AuthorityClock()
     ctx = replace(authentication_context(api_capture), clock=clock)
-    source = SOURCE.replace('harness="codex"', f'harness="{team_harness}"')
+    source = SOURCE.replace("Harness.CODEX", f"Harness.{team_harness.upper()}")
     original = deployment_services(database, preparer, team_harness)
     services = replace(
         original,
@@ -602,8 +602,12 @@ async def test_incompatible_candidates_and_untrusted_settings_never_write(
     config = stand.settings
     alternatives = [
         stand.source,
-        stand.source.replace('"message"', '"ticket"').replace("Return", "Now return"),
-        stand.source.replace('"topic"', '"label"').replace("Return", "Now return"),
+        stand.source.replace("message: str", "ticket: str").replace(
+            "Return", "Now return"
+        ),
+        stand.source.replace("topic: Literal", "label: Literal").replace(
+            "Return", "Now return"
+        ),
         stand.source.replace('"classify"', '"choose"').replace("Return", "Now return"),
     ]
     editor = headers(stand.editor)

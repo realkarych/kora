@@ -19,73 +19,71 @@ async def test_g42_language_checks_coverage_and_customer_totals(
     body = """
     en = node.agent(
         "en",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="en",
-        inputs={"messages": "$params"},
+        inputs=[Input("messages", PARAMS)],
         output_schema=Batch,
     )
     es = node.agent(
         "es",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="es",
-        inputs={"messages": "$params"},
+        inputs=[Input("messages", PARAMS)],
         output_schema=Batch,
     )
     ru = node.agent(
         "ru",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="ru",
-        inputs={"messages": "$params"},
+        inputs=[Input("messages", PARAMS)],
         output_schema=Batch,
     )
     english = node.agent(
         "english",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="english",
-        inputs={"draft": en.summary},
+        inputs=[Input("draft", en.summary)],
         output_schema=Batch,
     )
     spanish = node.agent(
         "spanish",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="spanish",
-        inputs={"draft": es.summary},
+        inputs=[Input("draft", es.summary)],
         output_schema=Batch,
     )
     russian = node.agent(
         "russian",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="russian",
-        inputs={"draft": ru.summary},
+        inputs=[Input("draft", ru.summary)],
         output_schema=Batch,
     )
     combine = node.transform(
         "combine",
-        op="merge",
-        inputs={
-            "reference": select("$params", "messages"),
-            "en": select(english.summary, "items"),
-            "es": select(spanish.summary, "items"),
-            "ru": select(russian.summary, "items"),
-        },
-        spec={
-            "mode": "concat",
-            "coverage": "reference",
-            "group_count": "language",
-            "distinct_count": "customer_id",
-        },
-        output_schema={"type": "object"},
+        inputs=[
+            Input("reference", select(PARAMS, "messages")),
+            Input("en", select(english.summary, "items")),
+            Input("es", select(spanish.summary, "items")),
+            Input("ru", select(russian.summary, "items")),
+        ],
+        op=Merge(
+            mode=MergeMode.CONCAT,
+            coverage="reference",
+            group_count="language",
+            distinct_count="customer_id",
+        ),
+        output_schema=Schema(type=JsonType.OBJECT),
     )
     totals = node.transform(
         "totals",
-        op="project",
-        inputs={"result": combine.output},
-        spec={
-            "customers": "result.distinct_count",
-            "counts": "result.group_count",
-            "messages": "result.items",
-        },
-        output_schema={"type": "object"},
+        inputs=[Input("result", combine.output)],
+        op=Project([
+            Copy("customers", "result.distinct_count"),
+            Copy("counts", "result.group_count"),
+            Copy("messages", "result.items"),
+        ]),
+        output_schema=Schema(type=JsonType.OBJECT),
     )
     """
     rows: list[JsonValue] = [

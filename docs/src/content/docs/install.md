@@ -119,7 +119,7 @@ kora install-agent pi
 kora setup --pi
 ```
 
-Expect `ready` and `authType` equal to `oauth` from `auth check`. Verify the service with `kora doctor --personal --pi`, and set `harness="pi"` on every agent in your own graphs. `kora demo --run` adapts to whichever personal harness is running.
+Expect `ready` and `authType` equal to `oauth` from `auth check`. Verify the service with `kora doctor --personal --pi`, and set `harness=Harness.PI` on every agent in your own graphs. `kora demo --run` adapts to whichever personal harness is running.
 
 ## Offline compiler on macOS or Linux
 
@@ -138,4 +138,19 @@ PYTHONPATH=src uv run --no-sync python -m kora compile \
   examples/walking-skeleton/graph.py --format json
 ```
 
-Compilation reads Python statically without executing it and prints JSON IR for `agent`, `gate`, and `approve`. Continue to [Your first graph](./first-graph.md) to write and compile your own graph.
+Compilation reads Python statically without executing it and prints JSON IR for `agent`, `gate`, and `approve`.
+
+In VS Code with Pylance, open the folder containing your graph and run **Python: Select Interpreter**.
+
+- If you installed the Kora wheel, select that environment’s interpreter. For the personal source install, use `$HOME/.local/share/kora/app/bin/python`. No extra path is needed.
+- For the offline compiler setup above, select `$HOME/src/kora/.venv/bin/python`. With `--no-install-project`, uv installs only the dependencies. `PYTHONPATH=src` applies only to the compile command.
+
+In the second case, if your graph is outside the checkout, add the absolute path to the checkout’s `src` directory in the graph workspace’s `.vscode/settings.json`. Replace `/Users/alex` with your home directory.
+
+```json
+{
+  "python.analysis.extraPaths": ["/Users/alex/src/kora/src"]
+}
+```
+
+Continue to [Your first graph](./first-graph.md) to write and compile your own graph.

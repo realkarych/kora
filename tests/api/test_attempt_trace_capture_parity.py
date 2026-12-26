@@ -60,7 +60,9 @@ async def test_native_failed_and_succeeded_candidates_across_clients(
         + "private-rejected-candidate" * 42
         + ('"}' if harness == "pi" else '"')
     )
-    source = SINGLE_RETRY.replace('harness="codex"', f'harness="{harness}"')
+    source = SINGLE_RETRY.replace(
+        "harness=Harness.CODEX", f"harness=Harness.{harness.upper()}"
+    )
     async with flow.serve(source) as (client, database):
         await flow.finished(database)
         cost = (await client.get_run_cost("default", flow.run_id)).response

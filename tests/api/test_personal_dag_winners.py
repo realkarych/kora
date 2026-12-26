@@ -19,66 +19,65 @@ async def test_g44_winner_and_tie_use_declared_candidate_order(
     body = """
     sample = node.agent(
         "sample",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="sample",
-        inputs={"question": "$params"},
+        inputs=[Input("question", PARAMS)],
         output_schema=Note,
     )
     a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="a",
-        inputs={"task": sample.summary},
+        inputs=[Input("task", sample.summary)],
         output_schema=Note,
     )
     b = node.agent(
         "b",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="b",
-        inputs={"task": sample.summary},
+        inputs=[Input("task", sample.summary)],
         output_schema=Note,
     )
     assess_b = node.agent(
         "assess_b",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="assess_b",
-        inputs={"task": sample.summary, "answer": b.summary},
+        inputs=[Input("task", sample.summary), Input("answer", b.summary)],
         output_schema=Score,
     )
     assess_a = node.agent(
         "assess_a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="assess_a",
-        inputs={"task": sample.summary, "answer": a.summary},
+        inputs=[Input("task", sample.summary), Input("answer", a.summary)],
         output_schema=Score,
     )
     best = node.transform(
         "best",
-        op="compare",
-        inputs={"fast": assess_a.summary, "exact": assess_b.summary},
-        spec={"mode": "winner"},
+        inputs=[Input("fast", assess_a.summary), Input("exact", assess_b.summary)],
+        op=PickWinner(),
         output_schema=Winner,
-    )
-    branch(
-        "route",
-        inputs={"choice": best.output},
-        when="inputs.choice.winner == 'fast'",
-        then=why_a,
-        otherwise=why_b,
     )
     why_a = node.agent(
         "why_a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="why_a",
-        inputs={"selection": best.output, "answer": a.summary},
+        inputs=[Input("selection", best.output), Input("answer", a.summary)],
         output_schema=Note,
     )
     why_b = node.agent(
         "why_b",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="why_b",
-        inputs={"selection": best.output, "answer": b.summary},
+        inputs=[Input("selection", best.output), Input("answer", b.summary)],
         output_schema=Note,
+    )
+    branch(
+        "route",
+        inputs=[Input("choice", best.output)],
+        when="inputs.choice.winner == 'fast'",
+        then=why_a,
+        otherwise=why_b,
     )
     """
     answers: dict[str, JsonObject] = {

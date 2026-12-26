@@ -58,8 +58,8 @@ PROJECT_PATH = ("config", "cmd", 2)
 INPUT_HINT = "Check the input's producer and declared StructuredOutput port."
 SELECTION_HINT = "Check the selected path against the input schema."
 JOIN_HINT = (
-    'For branch alternatives, set trigger_rule="none_failed_min_one_success" '
-    'or trigger_rule="one_success" on the join. Use required inputs otherwise.'
+    "For branch alternatives, set trigger_rule=TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS "
+    "or trigger_rule=TriggerRule.ONE_SUCCESS. Otherwise use required inputs."
 )
 CYCLE_HINT = "Check the input bindings and branch targets for a reverse dependency."
 
@@ -83,13 +83,13 @@ def _invalid_project_field(ports: list[str], spec: JsonObject) -> str | None:
 
 def project_hint(field: str, schema: JsonObject) -> str:
     properties = schema.get("properties")
-    target = "the project mapping"
+    target = "the Project fields"
     if (
         isinstance(properties, dict)
         and isinstance(properties.get(field), dict)
         and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", field)
     ):
-        target = f"spec.{field}"
+        target = f"Project field {field}"
     return f"Check {target} against the declared inputs and output schema."
 
 

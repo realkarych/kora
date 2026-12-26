@@ -43,8 +43,11 @@ __all__ = ["preparer", "storage_dir"]
 RUN_TIMEOUT_SECONDS = 180
 RECORDED_INPUT_TOKENS = 50
 
-HEADER = """from kora import graph, node, branch, select, optional
-from kora.artifacts import StructuredOutput
+HEADER = """from kora.dsl import (
+    PARAMS, Case, Coalesce, CompareSets, Constant, Copy, Harness, Input, JsonType,
+    Merge, MergeMode, PickWinner, Project, Property, Runtime, Schema,
+    StructuredOutput, TriggerRule, branch, graph, node, optional, select,
+)
 from pydantic import BaseModel
 
 class Ids(BaseModel):
@@ -81,7 +84,7 @@ class Winner(BaseModel):
 class Note(BaseModel):
     text: str
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def workflow():
 """
 

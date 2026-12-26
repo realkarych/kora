@@ -1,22 +1,27 @@
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal, TypedDict, cast
+from typing import ClassVar, Literal, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
 from kora.ir.diagnostics import Diagnostic
 from kora.ir.json import JsonObject
+from kora.ir.json import JsonValue as JsonValue
 from kora.ir.node import EventReason
 from kora.models.errors import ValidationDetails
 
 
 class Outcome(StrEnum):
+    """Whether the request was definitely unsent or may have reached the API."""
+
     NOT_SENT = "not_sent"
     UNKNOWN = "unknown"
 
 
 class Failure(StrEnum):
+    """The transport, policy or response check that caused a client failure."""
+
     CONNECTION = "connection"
     TLS = "tls"
     POOL = "pool"
@@ -31,14 +36,21 @@ class Failure(StrEnum):
 
 
 class ClientDetails(TypedDict):
+    """Cause, delivery outcome and recovery guidance for a client failure."""
+
     reason: Failure
     outcome: Outcome
     recovery_hint: str
 
 
+ClientCode = Literal["CLT001", "CLT002", "CLT003", "CLT004"]
+
+
 class ClientErrorRecord(TypedDict):
+    """Client diagnostic with a stable code and no automatic retry advice."""
+
     origin: Literal["client"]
-    code: str
+    code: ClientCode
     message: str
     location: None
     retryable: Literal[False]
@@ -47,6 +59,8 @@ class ClientErrorRecord(TypedDict):
 
 
 class ClientErrorEnvelope(TypedDict):
+    """Structured error returned by `ClientError.envelope()`."""
+
     error: ClientErrorRecord
 
 
@@ -56,7 +70,7 @@ MESSAGES: dict[str, str] = {
     "CLT003": "The API response was invalid.",
     "CLT004": "The API response stream ended unexpectedly.",
 }
-CODES: dict[Failure, str] = {
+CODES: dict[Failure, ClientCode] = {
     Failure.CONNECTION: "CLT001",
     Failure.TLS: "CLT001",
     Failure.POOL: "CLT001",
@@ -83,6 +97,8 @@ CONTRACT_HINT: str = (
 
 @dataclass(frozen=True)
 class Correlation:
+    """Request IDs from the response header and, for a replay, the original error."""
+
     request_id: str | None = None
     replayed_request_id: str | None = None
 
@@ -91,6 +107,13 @@ NO_CORRELATION = Correlation()
 
 
 class ClientError(Exception):
+    """A request could not be sent or its response could not be trusted.
+
+    The `reason` determines the client code. Check `outcome` before retrying
+    a write. With `Outcome.UNKNOWN` the API may have applied it. Inspect server
+    state first, even after a timeout.
+    """
+
     def __init__(
         self,
         reason: Failure,
@@ -100,10 +123,11 @@ class ClientError(Exception):
         self.reason = reason
         self.outcome = outcome
         self.correlation = correlation
-        self.code = CODES[reason]
+        self.code: ClientCode = CODES[reason]
         super().__init__(MESSAGES[self.code])
 
     def envelope(self) -> ClientErrorEnvelope:
+        """Return a diagnostic with recovery guidance and no request data or IDs."""
         hint = UNKNOWN_HINT
         if self.outcome is Outcome.NOT_SENT:
             hint = CONNECTION_HINT if self.code == "CLT001" else CONTRACT_HINT
@@ -125,6 +149,8 @@ class ClientError(Exception):
 
 
 class CertificateVerificationError(ClientError):
+    """The TLS peer certificate failed verification against the configured roots."""
+
     def __init__(self, outcome: Outcome, correlation: Correlation) -> None:
         super().__init__(Failure.TLS, outcome, correlation)
 
@@ -189,7 +215,9 @@ def compile_argument_findings(reason: CompileArgument) -> JsonObject:
 
 
 class ApiErrorFields(BaseModel):
-    model_config = ConfigDict(extra="ignore", strict=True, hide_input_in_errors=True)
+    model_config: ClassVar[ConfigDict] = ConfigDict(
+        extra="ignore", strict=True, hide_input_in_errors=True
+    )
 
     code: str = Field(pattern=r"^(?:API|IR|DSL|RT|POL)[0-9]{3}$")
     message: str = Field(min_length=1, max_length=1024)
@@ -200,6 +228,14 @@ class ApiErrorFields(BaseModel):
 
 
 class ApiError(Exception):
+    """A structured API error or a local rejection of invalid arguments.
+
+    Use `status` and `code` to handle the error. Inspect `body["error"]` for
+    details. `content` holds the encoded body and `correlation` the request IDs.
+    Local validation errors have origin `client` and no request ID.
+    For a failed or cancelled run, `failure_reason` may identify the cause.
+    """
+
     def __init__(
         self,
         status: int,

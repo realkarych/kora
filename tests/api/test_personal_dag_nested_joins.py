@@ -17,38 +17,39 @@ async def test_nested_optional_join_skips_only_the_inactive_subtree(
 ) -> None:
     body = """
     seed = node.transform(
-        "seed", op="project", inputs={"p":"$params"},
-        spec={"ids":"p.ids"}, output_schema=Ids,
-    )
-    branch(
-        "outer", inputs={"s":seed.output}, when="size(inputs.s.ids) == 0",
-        then=x, otherwise=inner,
-    )
-    inner = branch(
-        "inner", inputs={"s":seed.output}, when="size(inputs.s.ids) == 1",
-        then=y, otherwise=z,
+        "seed", inputs=[Input("p", PARAMS)],
+        op=Project([Copy("ids", "p.ids")]), output_schema=Ids,
     )
     x = node.transform(
-        "x", op="project", inputs={"s":seed.output},
-        spec={"text":{"literal":"x"}}, output_schema=Note,
+        "x", inputs=[Input("s", seed.output)],
+        op=Project([Constant("text", "x")]), output_schema=Note,
     )
     y = node.transform(
-        "y", op="project", inputs={"s":seed.output},
-        spec={"text":{"literal":"y"}}, output_schema=Note,
+        "y", inputs=[Input("s", seed.output)],
+        op=Project([Constant("text", "y")]), output_schema=Note,
     )
     z = node.transform(
-        "z", op="project", inputs={"s":seed.output},
-        spec={"text":{"literal":"z"}}, output_schema=Note,
+        "z", inputs=[Input("s", seed.output)],
+        op=Project([Constant("text", "z")]), output_schema=Note,
+    )
+    inner = branch(
+        "inner", inputs=[Input("s", seed.output)], when="size(inputs.s.ids) == 1",
+        then=y, otherwise=z,
+    )
+    branch(
+        "outer", inputs=[Input("s", seed.output)], when="size(inputs.s.ids) == 0",
+        then=x, otherwise=inner,
     )
     yz = node.transform(
-        "yz", op="project", inputs={"y":optional(y.output),"z":optional(z.output)},
-        spec={"text":{"coalesce":["y.text","z.text"]}},
-        trigger_rule="one_success", output_schema=Note,
+        "yz", inputs=[Input("y", optional(y.output)), Input("z", optional(z.output))],
+        op=Project([Coalesce("text", ["y.text", "z.text"])]),
+        trigger_rule=TriggerRule.ONE_SUCCESS, output_schema=Note,
     )
     final = node.transform(
-        "final", op="project", inputs={"x":optional(x.output),"yz":optional(yz.output)},
-        spec={"text":{"coalesce":["x.text","yz.text"]}},
-        trigger_rule="one_success", output_schema=Note,
+        "final",
+        inputs=[Input("x", optional(x.output)), Input("yz", optional(yz.output))],
+        op=Project([Coalesce("text", ["x.text", "yz.text"])]),
+        trigger_rule=TriggerRule.ONE_SUCCESS, output_schema=Note,
     )
     """
     version = await scenario.deploy(body)

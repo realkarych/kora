@@ -1,22 +1,22 @@
 ---
 title: "Поток данных, ветвления и слияния"
-description: "Связывание $params, select, optional, CEL-выражения ветвлений, правила слияния и выбор итогового результата."
+description: "Передавайте параметры и результаты шагов через Input, выбирайте поля, задавайте условия ветвления и объединяйте результаты."
 sidebar:
   label: "Поток данных"
 ---
 
-Персональные графы соединяют входные параметры, структурированные выходы узлов, CEL-ветвления и слияния через явные словари `inputs`. Каждая ссылка проверяется статически при компиляции и развертывании.
+Укажите в `Input(name, source)`, какие данные нужны шагу. Например, `inputs=[Input("draft", first.summary)]` передаёт выход `summary` узла `first` под именем `draft`. Kora проверяет ссылки при компиляции и публикации.
 
 ## Параметры и входные ссылки
 
-Каждый узел персонального графа объявляет непустой словарь `inputs`, сопоставляющий от 1 до 32 имен портов формата `NodeId` с одной из четырех форм привязки.
+В `inputs` перечислите от 1 до 32 объектов `Input` в том порядке, в котором шаг должен читать данные. Для каждого укажите уникальное имя по [правилам именования узлов](./dsl.md) и один из следующих источников.
 
 | Форма | Значение | Правила |
 | --- | --- | --- |
-| `"$params"` | Полный объект параметров запуска | Нельзя оборачивать в `optional(...)` и нельзя передавать напрямую в `branch` |
-| `producer.port` | Полный выход `StructuredOutput` предыдущего узла | По умолчанию `agent.summary`, `transform.output` и `feedback_report.report`, либо имя из `output=` |
-| `select(ref, "a.b")` | Вложенное поле из `"$params"` или `producer.port` | Требует импорта `select` из `kora`. Сегменты соответствуют `[A-Za-z_][A-Za-z0-9_]*`, длина до 4 096 символов. |
-| `optional(ref)` или `optional(select(ref, "a"))` | Альтернатива из ветки в точке слияния | Требует импорта `optional` из `kora` и правила `trigger_rule` для слияния |
+| `PARAMS` | Все параметры запуска | Импортируйте `PARAMS` из `kora.dsl`. Его нельзя оборачивать в `optional(...)` или передавать напрямую в `branch`. |
+| `producer.port` | Весь выход `StructuredOutput` предыдущего узла | Используйте `agent.summary`, `transform.output`, `feedback_report.report` или `search.port`, если указали своё имя выхода в `outputs=[StructuredOutput("matches")]` |
+| `select(ref, "a.b")` | Вложенное поле из `PARAMS` или `producer.port` | Импортируйте `select` из `kora.dsl`. Сегменты соответствуют `[A-Za-z_][A-Za-z0-9_]*`, длина до 4 096 символов. |
+| `optional(ref)` или `optional(select(ref, "a"))` | Вход из одной ветки при слиянии | Импортируйте `optional` из `kora.dsl` и задайте `trigger_rule` на шаге слияния |
 
 Системные порты (`session` у агента и `result` у трансформации) нельзя привязывать как структурированные входы в персональных графах.
 
@@ -24,21 +24,21 @@ sidebar:
 
 ## Зависимости и совместимость типов
 
-Порядок выполнения задается самими входными привязками. Разрешены опережающие ссылки на переменные, поэтому вызов `branch(...)` можно писать выше целевых узлов. Общий граф зависимостей по данным и ветвлениям обязан оставаться ацикличным (иначе `DSL003`). Явные ребра `>>` в персональных графах запрещены.
+Порядок выполнения зависит от входов и ветвлений. Kora допускает ссылки на узлы ниже по тексту, но лучше объявить их до `branch(...)`, чтобы редактор распознал имена. Зависимости не должны образовывать циклы (`DSL003`). В персональных графах нельзя задавать порядок шагов вручную. Вызов `check.after(prepare)` доступен только при подтверждении изменений Git через CLI.
 
-Для трансформаций `op="project"` Kora проверяет пересечение типов между каждым входным путем (или литералом) и целевым полем в `output_schema` при компиляции и развертывании.
+Для `Project` при компиляции и публикации Kora проверяет, есть ли общие допустимые значения у исходного поля или константы и целевого поля в `output_schema`.
 
 - Непересекающиеся типы отклоняются с кодом `IR028`, например проекция `Optional[str]` в `int` или дробный литерал `7.5` в `int`.
 - Пересекающиеся типы проходят компиляцию и проверяются на конкретном значении при запуске, например `Optional[str]` в `str` или `float` в `int` (значение `7` пройдет, а `7.5` вернет ошибку).
 
 ## Сигнатуры ветвлений и цели
 
-Импортируйте `branch` из `kora`, чтобы выбирать дальнейший путь по проверенным данным. В персональных DAG доступны две формы вызова.
+Импортируйте `branch` из `kora.dsl`. Для двух веток используйте `when`. Чтобы проверить несколько условий по порядку, добавьте в импорт `Case` и передайте список условий в `cases`.
 
 ```python
 branch(
     "choose",
-    inputs={"candidate": search.matches},
+    inputs=[Input("candidate", search.port)],
     when="size(inputs.candidate.ids) == 1",
     then=link,
     otherwise=review,
@@ -48,21 +48,21 @@ branch(
 ```python
 branch(
     "route",
-    inputs={"result": search.summary},
+    inputs=[Input("result", search.summary)],
     cases=[
-        ("size(inputs.result.ids) == 0", empty),
-        ("size(inputs.result.ids) == 1", link),
+        Case(when="size(inputs.result.ids) == 0", then=empty),
+        Case(when="size(inputs.result.ids) == 1", then=link),
     ],
     default=review,
 )
 ```
 
-В упорядоченном списке `cases` срабатывает первый истинный предикат, а `default` выбирается, если не подошел ни один вариант. В фиксированном примере `match_request` используется отдельная унаследованная форма с двойным вызовом (`branch("decide", "expr", then=a, else_=b)(choice=match.summary)`), предназначенная только для двух финальных команд `feedback_report`.
+В `cases` срабатывает первое истинное условие. Если ни одно не подошло, Kora выбирает `default`. В примере `match_request` узел получает ответ агента через `inputs=[Input("choice", match.summary)]`. Условие `when="size(inputs.choice.ids) == 1"` выбирает одну из двух финальных команд `feedback_report` через `then=link` или `otherwise=review`.
 
 На ветвления действуют статические ограничения.
 
-- Все входы ветвления должны быть обязательными выходами `StructuredOutput` предыдущих узлов. Ссылки `"$params"` и `optional(...)` запрещены.
-- Целью может быть переменная одного узла, список или кортеж переменных (запускаются группой), либо другой `branch(...)`, присвоенный переменной для вложенного ветвления. Внутри `@subgraph` одна из веток обязана указывать `"$fail_attempt"`, см. [повторы и подграфы](./retries.md).
+- Все входы ветвления должны быть обязательными выходами `StructuredOutput` предыдущих узлов. Ссылки `PARAMS` и `optional(...)` запрещены.
+- Целью может быть переменная одного узла, список или кортеж переменных (запускаются группой), либо другой `branch(...)`, присвоенный переменной для вложенного ветвления. Внутри `@subgraph` одна из веток обязана указывать `FAIL_ATTEMPT`, см. [повторы и подграфы](./retries.md).
 - Каждый целевой узел может входить только в одну целевую группу ветвления. Повторное использование одного узла в разных ветках или разных `branch` отклоняется.
 - Невыбранные цели пропускаются с нулем попыток.
 
@@ -92,10 +92,10 @@ branch(
 
 ## Слияния, распространение пропусков и итоговый результат
 
-По умолчанию узлы используют `trigger_rule="all_success"`. Узел слияния, сводящий взаимоисключающие ветки, должен задать `trigger_rule` равным `"none_failed_min_one_success"` или `"one_success"` и обернуть входы из веток в `optional(...)`.
+По умолчанию действует `trigger_rule=TriggerRule.ALL_SUCCESS`. Чтобы объединить ветки, из которых выполняется только одна, добавьте `TriggerRule` в импорт из `kora.dsl`. Для `trigger_rule` выберите `TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS` или `TriggerRule.ONE_SUCCESS` и оберните входы из этих веток в `optional(...)`.
 
 - Пропускаться могут только невыбранные ветки. Перед запуском слияния все его предшественники должны перейти в конечное состояние.
-- Упавший или отмененный производитель блокирует слияние даже при `trigger_rule="one_success"`, переводя узел в `upstream_failed`.
+- Упавший или отмененный производитель блокирует слияние даже при `trigger_rule=TriggerRule.ONE_SUCCESS`, переводя узел в `upstream_failed`.
 - Пропуск распространяется по обязательным зависимостям и проходит через слияние, если пропущены все его предшественники.
 - Статический анализ маршрутов отклоняет графы, где обязательные входы узла не могут одновременно выполниться ни на одном пути (`IR028`), где `optional(...)` обернут вокруг гарантированно выполняющегося узла, или где какой-то путь завершается без единого успешного узла данных.
 
@@ -106,7 +106,22 @@ branch(
 Этот персональный граф разбирает три случая по числу совпадений от агента и сводит сработавшую ветку в один итоговый объект.
 
 ```python title="graph.py"
-from kora import branch, graph, node, optional, select
+from kora.dsl import (
+    PARAMS,
+    Case,
+    Coalesce,
+    Constant,
+    Harness,
+    Input,
+    Project,
+    Runtime,
+    TriggerRule,
+    branch,
+    graph,
+    node,
+    optional,
+    select,
+)
 from pydantic import BaseModel
 
 
@@ -118,55 +133,51 @@ class Outcome(BaseModel):
     route: str
 
 
-@graph(namespace="default", runtime="local")
-def triage_matches():
+@graph(namespace="default", runtime=Runtime.LOCAL)
+def triage_matches() -> None:
     search = node.agent(
         "search",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="Return all matching ticket IDs.",
-        inputs={"tickets": select("$params", "tickets")},
+        inputs=[Input("tickets", select(PARAMS, "tickets"))],
         output_schema=Matches,
     )
     empty = node.transform(
         "empty",
-        op="project",
-        inputs={"m": search.summary},
-        spec={"route": {"literal": "new_ticket"}},
+        op=Project([Constant("route", "new_ticket")]),
+        inputs=[Input("m", search.summary)],
         output_schema=Outcome,
     )
     single = node.transform(
         "single",
-        op="project",
-        inputs={"m": search.summary},
-        spec={"route": {"literal": "link"}},
+        op=Project([Constant("route", "link")]),
+        inputs=[Input("m", search.summary)],
         output_schema=Outcome,
     )
     many = node.transform(
         "many",
-        op="project",
-        inputs={"m": search.summary},
-        spec={"route": {"literal": "review"}},
+        op=Project([Constant("route", "review")]),
+        inputs=[Input("m", search.summary)],
         output_schema=Outcome,
     )
     branch(
         "route",
-        inputs={"ids": select(search.summary, "ids")},
+        inputs=[Input("ids", select(search.summary, "ids"))],
         cases=[
-            ("size(inputs.ids) == 0", empty),
-            ("size(inputs.ids) == 1", single),
+            Case(when="size(inputs.ids) == 0", then=empty),
+            Case(when="size(inputs.ids) == 1", then=single),
         ],
         default=many,
     )
-    final = node.transform(
+    _final = node.transform(
         "final",
-        op="project",
-        trigger_rule="none_failed_min_one_success",
-        inputs={
-            "a": optional(empty.output),
-            "b": optional(single.output),
-            "c": optional(many.output),
-        },
-        spec={"route": {"coalesce": ["a.route", "b.route", "c.route"]}},
+        op=Project([Coalesce("route", ["a.route", "b.route", "c.route"])]),
+        trigger_rule=TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS,
+        inputs=[
+            Input("a", optional(empty.output)),
+            Input("b", optional(single.output)),
+            Input("c", optional(many.output)),
+        ],
         output_schema=Outcome,
     )
 ```
@@ -175,8 +186,8 @@ def triage_matches():
 
 | Этап и код | Причина | Исправление |
 | --- | --- | --- |
-| Компиляция `DSL003` | Неизвестный производитель, неверный порт (например `.session`), некорректный путь, `optional("$params")` или цикл | Проверьте имена переменных и портов `StructuredOutput`, уберите цикл |
-| Компиляция `IR028` | `optional(...)` без `trigger_rule` слияния, несовместимые обязательные входы из разных веток или путь без стока | Добавьте `trigger_rule="none_failed_min_one_success"` или согласуйте ветки и зависимости |
+| Компиляция `DSL003` | Неизвестный производитель, неверный порт (например `.session`), некорректный путь, `optional(PARAMS)` или цикл | Проверьте имена переменных и портов `StructuredOutput`, уберите цикл |
+| Компиляция `IR028` | `optional(...)` без `trigger_rule` слияния, несовместимые обязательные входы из разных веток или путь без стока | Добавьте `trigger_rule=TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS` или согласуйте ветки и зависимости |
 | Выполнение `artifact_invalid` | `missing_field` при чтении пути или `coalesce_requires_one_input` в слиянии | Проверьте ключи входного JSON и убедитесь, что активна ровно одна ветка |
 | Выполнение `cel_bound_exceeded` | Проекция входа ветвления превысила 256 значений или 4 096 байт | Сузьте вход ветвления через `select(...)` или сократите список |
 

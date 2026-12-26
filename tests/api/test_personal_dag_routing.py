@@ -17,38 +17,40 @@ async def test_g35_audit_only_the_active_branch(scenario: Scenario) -> None:
     body = """
     search = node.agent(
         "search",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="search",
-        inputs={"data": "$params"},
+        inputs=[Input("data", PARAMS)],
         output_schema=Ids,
     )
     link = node.agent(
         "link",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="link",
-        inputs={"match": search.summary},
+        inputs=[Input("match", search.summary)],
         output_schema=Note,
     )
     review = node.agent(
         "review",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="review",
-        inputs={"match": search.summary},
+        inputs=[Input("match", search.summary)],
         output_schema=Note,
     )
     branch(
         "route",
-        inputs={"choice": search.summary},
+        inputs=[Input("choice", search.summary)],
         when="size(inputs.choice.ids) == 1",
         then=link,
         otherwise=review,
     )
     audit = node.transform(
         "audit",
-        op="project",
-        inputs={"a": optional(link.summary), "b": optional(review.summary)},
-        spec={"text": {"coalesce": ["a.text", "b.text"]}},
-        trigger_rule="none_failed_min_one_success",
+        inputs=[
+            Input("a", optional(link.summary)),
+            Input("b", optional(review.summary)),
+        ],
+        op=Project([Coalesce("text", ["a.text", "b.text"])]),
+        trigger_rule=TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS,
         output_schema=Note,
     )
     """

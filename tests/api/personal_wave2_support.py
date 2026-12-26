@@ -31,7 +31,10 @@ from tests.api.test_report_scenario import RecordedPair, recorded_service
 from tests.support.ci_progress import progress
 from tests.support.observability import run_python
 
-LOOP = """from kora import graph, node, branch, subgraph
+LOOP = """from kora.dsl import (
+    FAIL_ATTEMPT, PARAMS, Copy, Export, Harness, Input, Project, Retry, Runtime,
+    branch, graph, node, subgraph,
+)
 from pydantic import BaseModel
 
 
@@ -47,56 +50,58 @@ class Check(BaseModel):
 def refine_body():
     seed = node.agent(
         "seed",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="seed",
-        inputs={"data": "$params"},
+        inputs=[Input("data", PARAMS)],
         output_schema=Note,
         attempt_invariant=True,
     )
     draft = node.agent(
         "draft",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="draft",
-        inputs={"seed": seed.summary},
+        inputs=[Input("seed", seed.summary)],
         output_schema=Note,
     )
     check = node.agent(
         "check",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="check",
-        inputs={"draft": draft.summary},
+        inputs=[Input("draft", draft.summary)],
         output_schema=Check,
-    )
-    branch(
-        "gate",
-        inputs={"check": check.summary},
-        when="inputs.check.ok",
-        then=accept,
-        otherwise="$fail_attempt",
     )
     accept = node.transform(
         "accept",
-        op="project",
-        inputs={"note": draft.summary},
-        spec={"text": "note.text"},
+        inputs=[Input("note", draft.summary)],
+        op=Project([Copy("text", "note.text")]),
         output_schema=Note,
     )
-    return {"result": accept.output}
+    branch(
+        "gate",
+        inputs=[Input("check", check.summary)],
+        when="inputs.check.ok",
+        then=accept,
+        otherwise=FAIL_ATTEMPT,
+    )
+    return Export("result", accept.output)
 
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def workflow():
     refined = node.subgraph("refine", body=refine_body, max_attempts=2)
     publish = node.agent(
         "publish",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="publish",
-        inputs={"note": refined.result},
+        inputs=[Input("note", refined.result)],
         output_schema=Note,
     )
 """
 
-RETRY = """from kora import graph, node, branch
+RETRY = """from kora.dsl import (
+    FAIL_ATTEMPT, PARAMS, Copy, Harness, Input, Project, Retry, RetryOn, Runtime,
+    branch, graph, node,
+)
 from pydantic import BaseModel
 
 
@@ -110,56 +115,60 @@ class Group(BaseModel):
     third: str
 
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def workflow():
     split = node.transform(
         "split",
-        op="project",
-        inputs={"x": "$params"},
-        spec={"text": "x.text"},
+        inputs=[Input("x", PARAMS)],
+        op=Project([Copy("text", "x.text")]),
         output_schema=Note,
     )
     a = node.agent(
-        "a", harness="codex", prompt="a", inputs={"x": split.output}, output_schema=Note
+        "a", harness=Harness.CODEX, prompt="a",
+        inputs=[Input("x", split.output)], output_schema=Note,
     )
     b = node.agent(
         "b",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="b",
-        inputs={"x": split.output},
+        inputs=[Input("x", split.output)],
         output_schema=Note,
-        retry={"max_attempts": 2},
+        retry=Retry(max_attempts=2),
     )
     c = node.agent(
-        "c", harness="codex", prompt="c", inputs={"x": split.output}, output_schema=Note
+        "c", harness=Harness.CODEX, prompt="c",
+        inputs=[Input("x", split.output)], output_schema=Note,
     )
     merge = node.transform(
         "merge",
-        op="project",
-        inputs={"a": a.summary, "b": b.summary, "c": c.summary},
-        spec={"first": "a.text", "second": "b.text", "third": "c.text"},
+        inputs=[Input("a", a.summary), Input("b", b.summary), Input("c", c.summary)],
+        op=Project([
+            Copy("first", "a.text"),
+            Copy("second", "b.text"),
+            Copy("third", "c.text"),
+        ]),
         output_schema=Group,
-    )
-    branch(
-        "gate",
-        inputs={"group": merge.output},
-        when='inputs.group.second == "B"',
-        then=publish,
-        otherwise=review,
     )
     publish = node.agent(
         "publish",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="publish",
-        inputs={"group": merge.output},
+        inputs=[Input("group", merge.output)],
         output_schema=Note,
     )
     review = node.agent(
         "review",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="review",
-        inputs={"group": merge.output},
+        inputs=[Input("group", merge.output)],
         output_schema=Note,
+    )
+    branch(
+        "gate",
+        inputs=[Input("group", merge.output)],
+        when='inputs.group.second == "B"',
+        then=publish,
+        otherwise=review,
     )
 """
 
@@ -168,8 +177,8 @@ SINGLE_RETRY = (
     RETRY.split("    split =")[0]
     + """
     b = node.agent(
-        "b", harness="codex",prompt="b",inputs={"data":"$params"},
-        output_schema=Note,retry={"max_attempts":2},
+        "b", harness=Harness.CODEX, prompt="b", inputs=[Input("data", PARAMS)],
+        output_schema=Note, retry=Retry(max_attempts=2),
     )
 """
 )
@@ -181,8 +190,8 @@ COMMAND = (
     .replace("x.text", "x.missing")
     .replace(
         "output_schema=Note,",
-        'output_schema=Note, retry={"max_attempts":3, '
-        '"retry_on":["command_failed","artifact_invalid"]},',
+        "output_schema=Note, retry=Retry(max_attempts=3, "
+        "retry_on=[RetryOn.COMMAND_FAILED, RetryOn.ARTIFACT_INVALID]),",
     )
 )
 

@@ -22,30 +22,32 @@ BODY = (
     LOOP.split("    seed =")[0]
     + """
     check = node.agent(
-        "check", harness="codex", prompt="check",
-        inputs={"data":"$params"},output_schema=Check,
+        "check", harness=Harness.CODEX, prompt="check",
+        inputs=[Input("data", PARAMS)], output_schema=Check,
     )
-    branch("gate",inputs={"check":check.summary},when="inputs.check.ok",
-        then=accept,otherwise="$fail_attempt")
 """
 )
 SIDE = """
     side = node.agent(
-        "side", harness="codex", prompt="side",
-        inputs={"data":"$params"},output_schema=Note,
+        "side", harness=Harness.CODEX, prompt="side",
+        inputs=[Input("data", PARAMS)], output_schema=Note,
     )
 """
 EXIT = """
     accept = node.transform(
-        "accept", op="project", inputs={"data":side.summary},
-        spec={"text":"data.text"},output_schema=Note,
+        "accept", inputs=[Input("data", side.summary)],
+        op=Project([Copy("text", "data.text")]), output_schema=Note,
     )
-    return {"result":accept.output}
+    branch(
+        "gate", inputs=[Input("check", check.summary)], when="inputs.check.ok",
+        then=accept, otherwise=FAIL_ATTEMPT,
+    )
+    return Export("result", accept.output)
 
 
-@graph(namespace="default",runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def workflow():
-    refined = node.subgraph("refine",body=refine_body,max_attempts=2)
+    refined = node.subgraph("refine", body=refine_body, max_attempts=2)
 """
 
 
@@ -180,7 +182,7 @@ async def test_exhausted_loop_allows_independent_agent_to_publish(
     )
     source = (
         BODY
-        + EXIT.replace("side.summary", '"$params"').replace(
+        + EXIT.replace("side.summary", "PARAMS").replace(
             "max_attempts=2", "max_attempts=1"
         )
         + SIDE

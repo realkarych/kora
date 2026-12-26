@@ -20,8 +20,10 @@ def test_comparison_uses_explicit_inputs_and_requires_personal_execution(
     path = tmp_path / "graph.py"
     path.write_text(
         EXAMPLE.read_text()
-        .replace('"left": by_cause.summary', '"right": by_cause.summary')
-        .replace('"right": by_symptom.summary', '"left": by_symptom.summary')
+        .replace('Input("left", by_cause.summary)', 'Input("right", by_cause.summary)')
+        .replace(
+            'Input("right", by_symptom.summary)', 'Input("left", by_symptom.summary)'
+        )
         .replace('"compare"', '"combine"')
     )
 
@@ -66,16 +68,24 @@ def test_comparison_uses_explicit_inputs_and_requires_personal_execution(
         ('"compare"', '"cause"'),
         ('"right"', '"left"'),
         ('"left"', '"other"'),
-        ('"codex"', '"claude"'),
+        ("Harness.CODEX", "Harness.CLAUDE"),
         ('"kora.standalone.feedback_report"', '"untrusted"'),
-        ('"items": {"type": "string"}', '"items": {"type": "integer"}'),
+        ("output_schema=Matches", "output_schema=NumericMatches"),
     ],
 )
 def test_comparison_requires_two_distinct_typed_answers(
     tmp_path: Path, old: str, new: str
 ) -> None:
     path = tmp_path / "graph.py"
-    path.write_text(EXAMPLE.read_text().replace(old, new, 1))
+    source = EXAMPLE.read_text()
+    if new == "output_schema=NumericMatches":
+        source = source.replace(
+            "class Matches(BaseModel):",
+            "class NumericMatches(BaseModel):\n    ids: list[int]\n\n\n"
+            "class Matches(BaseModel):",
+        )
+    assert old in source
+    path.write_text(source.replace(old, new, 1))
 
     compiled = compile_graph(path)
 

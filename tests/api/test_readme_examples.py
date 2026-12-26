@@ -345,13 +345,15 @@ async def test_feedback_retry_counts_both_attempts_in_cost(
     text = README.read_text(encoding="utf-8")
     documented_inspection(text)
     section = text.partition("\n#### Retries and cost\n")[2].partition("\n#### ")[0]
-    retry = 'retry={"max_attempts": 2}'
+    retry = "retry=Retry(max_attempts=2)"
     for literal in (retry, "kora events run_ID --json", "kora cost run_ID --json"):
         if f"`{literal}`" not in section:
             pytest.fail("Unexpected README retry or usage example")
     source = tmp_path / "graph.py"
     triage = '"triage",'
-    graph = FEEDBACK.read_text(encoding="utf-8")
+    graph = FEEDBACK.read_text(encoding="utf-8").replace(
+        "from kora.dsl import ", "from kora.dsl import Retry, ", 1
+    )
     source.write_text(graph.replace(triage, f"{triage} {retry},", 1), encoding="utf-8")
     args = [RUN[0], str(source), *RUN[2:]]
     answers = [json.dumps({**LABELS, "M1": "invalid-topic"}), json.dumps(LABELS)]
@@ -426,7 +428,7 @@ async def test_feedback_with_pi(
 ) -> None:
     documented(command(RUN))
     source = tmp_path / "graph.py"
-    source.write_text(FEEDBACK.read_text().replace('harness="codex"', 'harness="pi"'))
+    source.write_text(FEEDBACK.read_text().replace("Harness.CODEX", "Harness.PI"))
     args = ["run", str(source), "--idempotency-key", "feedback-pi-001", *PARAMS]
 
     async with (

@@ -1,18 +1,18 @@
 ---
 title: "Спецификация Python DSL"
-description: "Статическая грамматика графов на Python, разрешённые импорты, профили развёртывания, ограничения, структура IR и диагностика."
+description: "Найдите нужные имена в kora.dsl, воспользуйтесь подсказками VS Code и проверьте импорты, лимиты, доступные виды графов и ошибки компиляции."
 sidebar:
   label: "Python DSL"
 ---
 
-Kora компилирует ограниченное статическое подмножество Python в промежуточное представление (IR) в формате JSON, не импортируя и не выполняя авторский код. Сервер управления проверяет полученный JSON IR самостоятельно и никогда не запускает присланный Python.
+Опишите граф в `graph.py` с помощью имён из `kora.dsl`. Kora понимает ограниченный набор инструкций Python и компилирует их в JSON без импорта и запуска файла. Сервер проверяет полученный JSON — промежуточное представление графа (IR). Присланный код Python на сервере не выполняется.
 
-Эта страница описывает общие правила языка и служит оглавлением для справочных разделов.
+Начните с [первого графа](./first-graph.md) или выберите задачу.
 
-- [Схемы и модели Pydantic](./schemas.md) — объявление `params`, `output_schema` и компиляция `BaseModel`
+- [Схемы и модели Pydantic](./schemas.md) — как задать `params` и `output_schema` с помощью `BaseModel` или `Schema`
 - [Узлы и встроенные операции](./nodes.md) — `node.agent`, `node.transform`, `node.command` и фиксированный `feedback_report`
-- [Поток данных, ветвления и слияния](./data-flow.md) — `$params`, `select`, `optional`, выражения CEL и выбор итогового результата
-- [Повторы шагов и ограниченные подграфы](./retries.md) — политика `retry` и циклы `@subgraph`
+- [Поток данных и ветвления](./data-flow.md) — как передавать данные через `Input`, выбирать ветку и объединять результаты
+- [Повторы и подграфы](./retries.md) — как повторить один шаг через `Retry` или несколько через `@subgraph`
 
 ## Структура файла и статические ограничения
 
@@ -25,7 +25,7 @@ Kora компилирует ограниченное статическое по
 | Вложенность скобок | 16 уровней | Суммарная глубина `()`, `[]` и `{}` |
 | Узлы персонального графа | 32 узла | Обёртка и все узлы тела подграфа, умноженные на `max_attempts` |
 | Входные порты узла | От 1 до 32 портов | Обязательны для каждого узла в персональных графах |
-| Конфиг агента или `spec` трансформации | 64 KiB | Размер канонического JSON |
+| Настройки агента или операции | 64 KiB | Размер в каноническом JSON |
 
 Инструкции верхнего уровня идут в строгом порядке.
 
@@ -37,13 +37,28 @@ Kora компилирует ограниченное статическое по
 
 ## Разрешённые импорты
 
-Допускаются только абсолютные инструкции `from ... import ...` без `as` и повторяющихся имён.
+Используйте одну инструкцию `from kora.dsl import ...`. Явно перечислите все нужные имена, включая `graph` и `node`. Например, для [первого графа](./first-graph.md) подходит такая строка.
+
+```python
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+```
+
+Если вы используете офлайн-компилятор из исходников, [настройте Pylance](./install.md#офлайн-компилятор-на-macos-и-linux). В остальных случаях выполните в VS Code команду **Python: Select Interpreter** и выберите окружение с установленным пакетом `kora`. Наберите `from kora.dsl import`, поставьте пробел и откройте подсказки со списком доступных имён. Для выбора шага наберите `node.`. Наберите `Input(`, и редактор покажет аргументы `name` и `source`. Наведите курсор на `Input` или `node.agent`, чтобы прочитать встроенную документацию (docstring).
+
+У некоторых настроек есть фиксированный набор значений — перечисление. Наберите `Harness.`, чтобы увидеть варианты. Для персонального сервиса укажите `harness=Harness.CODEX` или `harness=Harness.PI`. Для параметров запуска используйте константу `PARAMS`. Свои имена, пути, промпты и условия пишите в кавычках. Проверьте весь граф командой `kora compile graph.py --format json`.
+
+Компилятор принимает только имена из таблицы. На каждый модуль допускается одна инструкция `from` с полным именем модуля. Длинный список можно заключить в скобки. Псевдонимы, повторяющиеся имена и импорт через `*` запрещены. Указывайте настройки прямо в вызове, которому они нужны.
 
 | Модуль | Разрешённые имена | Когда требуются |
 | --- | --- | --- |
-| `kora` | `graph`, `node`, `select`, `optional`, `branch`, `subgraph` | Персональные и командные графы (`graph` и `node` обязательны всегда) |
-| `kora` | `approval`, `graph`, `node` | Формы с CLI-подтверждением и отбором кандидатов |
-| `kora.artifacts` | `StructuredOutput`, `VcsRef` | Обязательны при использовании (`StructuredOutput` можно опустить в персональных графах со стандартными именами портов) |
+| `kora.dsl` | `graph`, `node`, `Runtime` | В каждом графе |
+| `kora.dsl` | `Harness`, `Input`, `PARAMS`, `StructuredOutput` | Для выбора агента, передачи данных и именования выходов. Если опустить `outputs`, агенты в персональных графах и в графах с Inbox используют выход `.summary`. |
+| `kora.dsl` | `select`, `optional`, `branch`, `Case`, `TriggerRule` | Для выбора полей, ветвления и слияния веток |
+| `kora.dsl` | `Project`, `Copy`, `Constant`, `Coalesce`, `Merge`, `MergeMode`, `CompareSets`, `PickWinner` | Для подготовки, объединения и сравнения результатов |
+| `kora.dsl` | `Retry`, `RetryOn`, `subgraph`, `FAIL_ATTEMPT`, `Export` | Для повтора шагов и возврата результата подграфа |
+| `kora.dsl` | `Schema`, `Property`, `Dependency`, `JsonType` | Для явного описания схемы JSON |
+| `kora.dsl` | `CheckRule` | Для проверки цитаты перед отправкой в Inbox |
+| `kora.dsl` | `Vcs`, `VcsRef`, `approval`, `ApprovalChannel`, `OnExpiry`, `ApprovalTarget`, `ApprovalBindings` | Для подтверждения изменений в Git и отбора кандидатов |
 | `pydantic` | `BaseModel`, `Field`, `ConfigDict` | По необходимости, импортируйте только используемое |
 | `typing` | `Literal`, `Optional` | По необходимости, импортируйте только используемое |
 
@@ -53,9 +68,9 @@ Kora компилирует ограниченное статическое по
 
 | Профиль или форма | Обязательные аргументы | Необязательные аргументы |
 | --- | --- | --- |
-| Персональные и командные текстовые графы | `namespace`, `runtime="local"` | `params` |
-| Цепочка с CLI-подтверждением (`walking-skeleton`, локальный Git) | `namespace`, `repo`, `rev`, `runtime="local"`, `vcs="git"` | Нет |
-| Отбор кандидатов (`sql_orders`) | `namespace`, `repo`, `rev`, `runtime="local"`, `vcs="git"` | `params` |
+| Персональные и командные текстовые графы | `namespace`, `runtime=Runtime.LOCAL` | `params` |
+| Цепочка с CLI-подтверждением (`walking-skeleton`, локальный Git) | `namespace`, `repo`, `rev`, `runtime=Runtime.LOCAL`, `vcs=Vcs.GIT` | Нет |
+| Отбор кандидатов (`sql_orders`) | `namespace`, `repo`, `rev`, `runtime=Runtime.LOCAL`, `vcs=Vcs.GIT` | `params` |
 
 Имя функции графа, `namespace`, идентификаторы узлов, имена портов и имена `@subgraph` подчиняются правилу `NodeId` `^[a-z][a-z0-9_]{0,63}$`. Идентификаторы узлов и локальные переменные должны быть уникальны в своей области видимости. Зарезервированные имена (`approval`, `graph`, `node`, `__debug__`, импортированные символы и имена объявленных моделей или подграфов) нельзя повторно использовать для переменных, классов или функции графа.
 
@@ -71,15 +86,16 @@ Kora компилирует ограниченное статическое по
 | Последовательная цепочка из двух агентов | Да | Нет | [`ci-triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) |
 | Двухшаговая проверка в Inbox (`node.human_input`) | Нет | Да | [`review`](https://github.com/realkarych/kora/blob/master/examples/review/graph.py) |
 | Проверка цитаты перед Inbox (`node.check` + `node.human_input`) | Нет | Только стенд с записанными ответами Codex | [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/graph.py) |
-| Цепочка с CLI-подтверждением (`approval(channel="cli")` + `>>`) | Нет | Нет в базовом `serve-team` | [`walking-skeleton`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py), [`live-claude-local-git`](https://github.com/realkarych/kora/blob/master/examples/live-claude-local-git/graph.py) |
+| Цепочка с CLI-подтверждением (`approval(channel=ApprovalChannel.CLI)` + `check.after(prepare)`) | Нет | Нет в базовом `serve-team` | [`walking-skeleton`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py), [`live-claude-local-git`](https://github.com/realkarych/kora/blob/master/examples/live-claude-local-git/graph.py) |
 | Отбор кандидатов с VCS-подтверждением черновика PR | Нет | Нет (только проверка авторского IR) | [`sql_orders`](https://github.com/realkarych/kora/blob/master/examples/sql_orders/graph.py) |
 
 ### Ручной ввод, подтверждение и отбор кандидатов
 
-Для участия человека предусмотрены две разные конструкции под разные профили.
+В графах с проверкой в Inbox агент использует выход по умолчанию `.summary`. В графах с подтверждением изменений Git выходы нужно объявлять явно. Если агент возвращает только сводку, как в `walking-skeleton`, укажите `outputs=[StructuredOutput("summary")]`. Если он создаёт коммит, укажите в выходах `VcsRef("change")`.
 
-- `node.human_input("review", result=agent_var, question="...")` завершает двухшаговый командный граф с очередью Inbox, принимая непустой печатный вопрос длиной до 512 символов, часовой таймаут и ошибку при истечении времени. Вариант с `node.check("quote_source", rule="quote_in_input.v1", ...)` и `evidence=proof.report` предназначен только для фиксированного графа `support_topic` на тестовом стенде с записанными ответами Codex. Подробнее в разделе [командные развёртывания](./team.md).
-- `approval(...)` требует импорта `approval` из `kora`, а также аргументов `repo`, `rev` и `vcs="git"` в `@graph`. В формах `walking-skeleton` и локального Git с `VcsRef` используется `channel="cli"`, `on_expiry="fail"` и явное ребро `>>` между агентом Claude и командой проверки. В форме отбора кандидатов (`examples/sql_orders/graph.py`) описываются параллельные агенты Claude с выходом `VcsRef`, команды бенчмарков, один селектор и `approval(..., channel="vcs", draft=True, binds=...)`. См. [примеры](./examples.md).
+- `node.human_input("review", result=agent_var, question="...")` завершает двухшаговый командный граф с очередью Inbox. Задайте непустой вопрос длиной до 512 печатных символов. Если за час никто не ответит, шаг завершится ошибкой. В графе `support_topic` на тестовом стенде с записанными ответами Codex есть дополнительный шаг `node.check` с аргументами `rule=CheckRule.QUOTE_IN_INPUT`, `source="data.message"` и `quote="answer.quote"`. Результат проверки передаётся в Inbox через `evidence=proof.report`. См. [командные развёртывания](./team.md).
+- Для подтверждения изменений Git укажите `repo`, `rev` и `vcs=Vcs.GIT` в `@graph`. В примерах с CLI агенту задают `harness=Harness.CLAUDE`. Вызов `check.after(prepare)` запускает проверку после агента. В `approval(...)` указывают `channel=ApprovalChannel.CLI` и `on_expiry=OnExpiry.FAIL`. В `live-claude-local-git` агент объявляет `outputs=[VcsRef("change")]`. Подтверждение получает `inputs=[Input("change", prepare.change), Input("gate", check)]`. Аргумент `binds=ApprovalBindings(vcs_ref=ApprovalTarget.CHANGE, gate_digests=["inputs.gate"])` связывает решение с конкретным коммитом и результатом проверки.
+- В `examples/sql_orders/graph.py` агенты Claude работают параллельно. Каждый объявляет `outputs=[VcsRef("change"), StructuredOutput("summary")]`. Отдельная команда измеряет производительность каждого варианта, затем ещё одна выбирает победителя. Для подтверждения черновика укажите `channel=ApprovalChannel.VCS`, `draft=True` и `ApprovalBindings` с `vcs_ref=ApprovalTarget.WINNER_CHANGE` для выбранного изменения и ссылками на все три проверки. См. [примеры](./examples.md).
 
 ## Команда компиляции и структура IR
 
@@ -109,9 +125,9 @@ kora compile graph.py --format json
 | Код | Причина | Как исправить |
 | --- | --- | --- |
 | `DSL002` | Повторяющийся ID узла в фиксированных формах или формах с подтверждением | Задайте каждому узлу уникальный ID в нижнем регистре |
-| `DSL003` | Некорректная привязка входа, порта, пути, политики повтора, подграфа или цикл | Используйте `inputs={"data": "$params"}` или существующий `producer.port` и устраните циклы |
+| `DSL003` | Неверный вход, порт, путь, настройка повтора, связь подграфа или цикл | Проверьте `inputs=[Input("data", PARAMS)]` или `Input("draft", first.summary)` и устраните циклы |
 | `DSL011` | Неподдерживаемый именованный аргумент в узле или декораторе | Сверьте имя с подсказкой и уберите `retry` у фиксированного `feedback_report` |
-| `DSL016` | Превышен размер файла, лимит в 1 024 токена, вложенность, синтаксис, импорт или ошибка Pydantic | Замените громоздкие словари схем на `BaseModel`, уберите экранирование и неподдерживаемые типы |
-| `IR018` | Поле `harness` агента не совпадает с настройкой сервиса | Укажите `"codex"` или `"pi"` на всех агентах в соответствии с запущенным сервисом |
+| `DSL016` | Превышен лимит размера файла, 1 024 токенов или вложенности, ошибка синтаксиса, импорта или Pydantic | Проверьте импорты, сократите схемы с помощью `BaseModel`, уберите экранирование и неподдерживаемые типы |
+| `IR018` | Поле `harness` агента не совпадает с настройкой сервиса | Укажите `Harness.CODEX` или `Harness.PI` на всех агентах в соответствии с запущенным сервисом |
 | `IR022` | Ошибка во встроенной JSON Schema или неразрешённая ссылка `$ref` | Исправьте ключевые слова схемы и оставьте только локальные ссылки |
 | `IR028` | Несовместимый профиль развёртывания, несовпадение типов или запрещённая политика | Уберите политики инструментов у персональных агентов, ограничьте темы `feedback_report` или выберите подходящий профиль |

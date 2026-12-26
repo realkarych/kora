@@ -3,12 +3,41 @@ import tokenize
 from collections import deque
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from enum import Enum
 from io import StringIO
 from itertools import chain, pairwise
 from typing import Literal, TypeGuard, cast
 
 from pydantic import TypeAdapter, ValidationError
 
+from kora.dsl.authoring import (
+    ApprovalBindings,
+    Case,
+    Export,
+    Input,
+    Retry,
+    StructuredOutput,
+    VcsRef,
+)
+from kora.dsl.choices import (
+    CHOICE_NAMES,
+    ApprovalChannel,
+    ApprovalTarget,
+    CheckRule,
+    Harness,
+    OnExpiry,
+    RetryOn,
+    Runtime,
+    TriggerRule,
+    Vcs,
+)
+from kora.dsl.constructors import (
+    CONFIG_NAMES,
+    choice,
+    config_fields,
+    operation,
+    schema_object,
+)
 from kora.dsl.pydantic_schema import (
     SUPPORTED_PYDANTIC_IMPORTS,
     SUPPORTED_TYPING_IMPORTS,
@@ -16,7 +45,7 @@ from kora.dsl.pydantic_schema import (
     lower_ast_model,
     parse_model_classes,
 )
-from kora.dsl.source import SOURCE_LABEL, SourceRefusal
+from kora.dsl.source import SOURCE_LABEL, SourceRefusal, literal
 from kora.ir.checked_review import ANSWER_SCHEMA, QUOTE, RULE, SOURCE, valid_params
 from kora.ir.contracts import SCHEMA_DIALECT, permits_parameter_object
 from kora.ir.feedback import (
@@ -30,7 +59,7 @@ from kora.ir.feedback import (
     feedback_config,
 )
 from kora.ir.inbox import InboxStep
-from kora.ir.json import JsonObject, JsonShapeError, JsonValue, parse_json_object
+from kora.ir.json import JsonObject, JsonValue
 from kora.ir.personal_dag import (
     DEFAULT_RETRY,
     MAX_ATTEMPTS,
@@ -48,14 +77,13 @@ from kora.ir.personal_dag import (
 )
 from kora.ir.scalars import Duration, Expression, HarnessName, NodeId
 from kora.ir.structured_output import same_descriptor
-from kora.ir.text import PLACEHOLDERS, utf8_length
 from kora.ir.topology import BranchNode
 from kora.ir.transforms import InvalidTransform, path_text
 
 MAX_TOKENS = 1024
 PREFLIGHT_LIMIT_HINT = (
-    f"Keep the whole file within {MAX_TOKENS:,} tokens. Replace verbose JSON Schema "
-    "dicts in params and output_schema with Pydantic "
+    f"Keep the whole file within {MAX_TOKENS:,} tokens. Replace verbose Schema "
+    "declarations in params and output_schema with Pydantic "
     "BaseModel subclasses. Punctuation and literals count as tokens. Comments "
     "and blank lines do not."
 )
@@ -63,7 +91,8 @@ MAX_NESTING = 16
 OPENERS = {"(": ")", "[": "]", "{": "}"}
 CLOSERS = frozenset(OPENERS.values())
 RESERVED_NAMES = frozenset({"approval", "graph", "node", "__debug__"})
-CHANGE_OPERAND = "{input_root}/change.json"
+PERSONAL_HELPERS = frozenset({"branch", "optional", "select", "subgraph"})
+REFERENCE_NAMES = frozenset({"PARAMS", "FAIL_ATTEMPT"})
 NODE_ID: TypeAdapter[NodeId] = TypeAdapter(NodeId)
 HARNESS_NAME: TypeAdapter[HarnessName] = TypeAdapter(HarnessName)
 EXPRESSION: TypeAdapter[Expression] = TypeAdapter(Expression)
@@ -90,6 +119,7 @@ class Approval:
     name: str
     timeout: str
     input_name: str
+    input_order: tuple[str, ...]
     line: int
 
 
@@ -119,7 +149,6 @@ class ParameterAgent:
     binding: str
     agent: Agent
     output_schema: JsonObject
-    draft: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,27 +297,6 @@ def is_name(value: ast.expr | None, spelling: str) -> bool:
     return isinstance(value, ast.Name) and value.id == spelling
 
 
-def literal(
-    value: ast.expr | None, line: int, *, allow_change_operand: bool = False
-) -> str:
-    if not isinstance(value, ast.Constant) or not isinstance(value.value, str):
-        raise SourceRefusal(
-            "Use a literal Python string for this value.",
-            value.lineno if value is not None else line,
-        )
-    text = value.value
-    if "\x00" in text or utf8_length(text) is None:
-        raise SourceRefusal("A literal contains invalid IR text.", value.lineno)
-    if allow_change_operand and text == CHANGE_OPERAND:
-        return text
-    if any(marker in text for marker in PLACEHOLDERS):
-        raise SourceRefusal(
-            "Templates and command placeholders are unavailable in this mode.",
-            value.lineno,
-        )
-    return text
-
-
 def ir_value(value: str, adapter: TypeAdapter[str], line: int) -> str:
     try:
         return adapter.validate_python(value)
@@ -407,89 +415,106 @@ def is_node_call(value: ast.expr, kind: str) -> TypeGuard[ast.Call]:
     )
 
 
-def node_call(
-    value: ast.Call, kind: str, line: int, *, require_inputs: bool = False
-) -> ast.Call:
-    if require_inputs and is_node_call(value, kind):
-        raise SourceRefusal("Bind the declared command input.", line, "DSL003")
-    constructor = value.func if require_inputs else value
-    if is_node_call(constructor, kind):
-        return constructor
+def node_call(value: ast.Call, kind: str, line: int) -> ast.Call:
+    if is_node_call(value, kind):
+        return value
     raise SourceRefusal(f"Use node.{kind}(...) with one positional node ID.", line)
 
 
-def declares_output(output: ast.expr, name: str, type_name: str) -> bool:
-    return (
-        isinstance(output, ast.Dict)
-        and len(output.keys) == 1
-        and literal(output.keys[0], output.lineno) == name
-        and is_name(output.values[0], type_name)
-    )
+_INPUT_HINT = "Pass inputs as a nonempty list of Input(name, source) objects."
+
+
+def _input_sources(inputs: ast.expr) -> dict[str, ast.expr]:
+    if not isinstance(inputs, ast.List) or not inputs.elts:
+        raise SourceRefusal(
+            "Declare named inputs.", inputs.lineno, "DSL003", hint=_INPUT_HINT
+        )
+    sources: dict[str, ast.expr] = {}
+    for item in inputs.elts:
+        config = config_fields(item, Input)
+        name = ir_literal(config["name"], NODE_ID)
+        if name in sources:
+            raise SourceRefusal(
+                "Declare each input once.", config["name"].lineno, "DSL003"
+            )
+        sources[name] = config["source"]
+    return sources
+
+
+def _input_fields(
+    call: ast.Call, required: set[str], *, missing_code: str = "DSL016"
+) -> tuple[dict[str, ast.expr], dict[str, ast.expr]]:
+    config = fields(call, required, missing_code=missing_code, optional=("inputs",))
+    if "inputs" not in config:
+        raise SourceRefusal(
+            "Declare named inputs.", call.lineno, "DSL003", hint=_INPUT_HINT
+        )
+    return config, _input_sources(config["inputs"])
+
+
+def _structured_output_name(outputs: ast.expr) -> ast.expr | None:
+    if isinstance(outputs, ast.List) and len(outputs.elts) == 1:
+        return config_fields(outputs.elts[0], StructuredOutput, "DSL016")["name"]
+    return None
+
+
+def _declares_structured_output(outputs: ast.expr, name: str) -> bool:
+    key = _structured_output_name(outputs)
+    return key is not None and literal(key, key.lineno) == name
+
+
+def _change_outputs(outputs: ast.expr, *, allow_summary: bool) -> set[str]:
+    if not isinstance(outputs, ast.List):
+        raise SourceRefusal("Declare outputs in a list.", outputs.lineno, "DSL003")
+    ports: set[str] = set()
+    for item in outputs.elts:
+        if (
+            allow_summary
+            and isinstance(item, ast.Call)
+            and is_name(item.func, "StructuredOutput")
+        ):
+            kind, expected = StructuredOutput, "summary"
+        else:
+            kind, expected = VcsRef, "change"
+        key = config_fields(item, kind)["name"]
+        if literal(key, key.lineno) != expected:
+            raise SourceRefusal(
+                f'Declare {kind.__name__}("{expected}") here.', item.lineno, "DSL003"
+            )
+        if expected in ports:
+            raise SourceRefusal("Use each output name once.", key.lineno, "DSL003")
+        ports.add(expected)
+    if "change" not in ports:
+        raise SourceRefusal(
+            'Declare the agent change with VcsRef("change").', outputs.lineno, "DSL003"
+        )
+    return ports
 
 
 def agent(
     call: ast.Call, config: dict[str, ast.expr], *, commit_reference: bool
 ) -> Agent:
-    output = config["output"]
     if commit_reference:
-        if not declares_output(output, "change", "VcsRef"):
-            raise SourceRefusal(
-                "Declare the agent change as VcsRef.", output.lineno, "DSL003"
-            )
-        fixed_value(config["harness"], "claude")
+        _change_outputs(config["outputs"], allow_summary=False)
+        _fixed_choice(config["harness"], Harness.CLAUDE)
         trust = config["trust_repo_config"]
         if not isinstance(trust, ast.Constant) or trust.value is not False:
             raise SourceRefusal("Set trust_repo_config to False.", trust.lineno)
-    elif (
-        isinstance(output, ast.Dict)
-        and any(isinstance(key, ast.Name) for key in output.keys)
-    ) or not declares_output(output, "summary", "StructuredOutput"):
+    elif "outputs" in config and not _declares_structured_output(
+        config["outputs"], "summary"
+    ):
         raise SourceRefusal(
-            'The agent output key must be named "summary". '
-            'Use output={"summary": StructuredOutput}.',
-            output.lineno,
+            'Declare the agent summary with outputs=[StructuredOutput("summary")].',
+            config["outputs"].lineno,
         )
     return Agent(
         ir_literal(call.args[0], NODE_ID),
-        ir_literal(config["harness"], HARNESS_NAME),
+        ir_value(
+            choice(config["harness"], Harness), HARNESS_NAME, config["harness"].lineno
+        ),
         literal(config["prompt"], call.lineno),
         call.lineno,
     )
-
-
-def schema_literal(value: ast.expr) -> JsonValue:
-    if isinstance(value, ast.Dict):
-        result: JsonObject = {}
-        for key, item in zip(value.keys, value.values, strict=True):
-            name = literal(key, value.lineno)
-            if name in result:
-                raise SourceRefusal("Use each schema key once.", item.lineno)
-            result[name] = schema_literal(item)
-        return result
-    if isinstance(value, ast.List):
-        return [schema_literal(item) for item in value.elts]
-    if isinstance(value, ast.Constant):
-        scalar: object = value.value
-        if scalar is None or isinstance(scalar, bool | int | float):
-            return scalar
-    if (
-        isinstance(value, ast.UnaryOp)
-        and isinstance(value.op, ast.USub)
-        and isinstance(value.operand, ast.Constant)
-    ):
-        number: object = value.operand.value
-        if type(number) is int or type(number) is float:
-            return -number
-    return literal(value, value.lineno)
-
-
-def literal_schema(schema: ast.expr) -> JsonObject:
-    try:
-        return parse_json_object(schema_literal(schema))
-    except JsonShapeError:
-        raise SourceRefusal(
-            "Declare a literal JSON schema object.", schema.lineno
-        ) from None
 
 
 def schema_argument(
@@ -500,9 +525,7 @@ def schema_argument(
             return lower_ast_model(
                 schema.id, models, line=schema.lineno, include_dialect=include_dialect
             )
-        raise SourceRefusal(
-            "Declare a literal JSON schema object or BaseModel subclass.", schema.lineno
-        )
+        raise SourceRefusal("Declare a Schema or BaseModel subclass.", schema.lineno)
     if (
         isinstance(schema, ast.Call)
         and isinstance(schema.func, ast.Name)
@@ -511,7 +534,7 @@ def schema_argument(
         raise SourceRefusal(
             "Pass a BaseModel subclass, not an instance.", schema.lineno
         )
-    result = literal_schema(schema)
+    result = schema_object(schema)
     if include_dialect:
         result.setdefault("$schema", SCHEMA_DIALECT)
     return result
@@ -534,7 +557,7 @@ def report_call(
             raise SourceRefusal(
                 FEEDBACK_RETRY_REFUSAL, keyword.lineno, "DSL011", FEEDBACK_RETRY_HINT
             )
-    config = fields(call, {"cmd", "inputs", "output", "output_file"})
+    config = fields(call, {"cmd", "inputs", "outputs", "output_file"})
     cmd = config["cmd"]
     if (
         not isinstance(cmd, ast.List)
@@ -542,9 +565,9 @@ def report_call(
     ):
         raise SourceRefusal("Use the installed feedback report command.", cmd.lineno)
     fixed_value(config["output_file"], REPORT_FILE)
-    output = config["output"]
-    if not declares_output(output, "report", "StructuredOutput"):
-        raise SourceRefusal("Declare the report as StructuredOutput.", output.lineno)
+    outputs = config["outputs"]
+    if not _declares_structured_output(outputs, "report"):
+        raise SourceRefusal("Declare the report as StructuredOutput.", outputs.lineno)
     return target, name, config["inputs"]
 
 
@@ -567,7 +590,7 @@ def _output_binding(
             f"Bind this input directly to producer.{output}.", value.lineno, "DSL003"
         )
     _require_producer(value.value, producers)
-    if value.attr != output:
+    if value.attr != output and not (output == "summary" and value.attr == "port"):
         raise SourceRefusal(
             f"Invalid producer output. Use .{output} for this input.",
             value.lineno,
@@ -582,25 +605,18 @@ def joined_report(
     producers: tuple[ParameterAgent, ...],
 ) -> ReportTarget:
     _, name, inputs = report_call(statement, reserved_names, producers)
-    if isinstance(inputs, ast.Dict) and len(inputs.keys) == 3:
-        refs = {
-            literal(key, inputs.lineno): item
-            for key, item in zip(inputs.keys, inputs.values, strict=True)
-        }
+    refs = _input_sources(inputs)
+    if refs.keys() == {"data", "left", "right"} and is_name(refs["data"], "PARAMS"):
         agents = {item.binding: item.agent.name for item in producers}
-        if (
-            refs.keys() == {"data", "left", "right"}
-            and literal(refs["data"], inputs.lineno) == "$params"
-        ):
-            paths = {
-                key: agents[_output_binding(value, agents, "summary")]
-                for key, value in refs.items()
-                if key != "data"
-            }
-            if len(set(paths.values())) == 2:
-                return ReportTarget(name, tuple(paths.items()))
+        paths = {
+            key: agents[_output_binding(value, agents, "summary")]
+            for key, value in refs.items()
+            if key != "data"
+        }
+        if len(set(paths.values())) == 2:
+            return ReportTarget(name, tuple(paths.items()))
     raise SourceRefusal(
-        "Bind data to $params and left and right to distinct agent summaries.",
+        "Bind data to PARAMS and left and right to distinct agent summaries.",
         inputs.lineno,
         "DSL003",
     )
@@ -610,57 +626,51 @@ def feedback_report(
     statement: ast.stmt, reserved_names: frozenset[str], producer: ParameterAgent
 ) -> Report:
     target, name, inputs = report_call(statement, reserved_names, (producer,))
-    if isinstance(inputs, ast.Dict) and len(inputs.keys) == 2:
-        refs = {
-            literal(key, inputs.lineno): item
-            for key, item in zip(inputs.keys, inputs.values, strict=True)
-        }
+    refs = _input_sources(inputs)
+    if len(refs) == 2:
         mode = next((mode for mode in ReportMode if mode.value in refs), None)
         if mode is None:
             raise SourceRefusal("Name the report input.", inputs.lineno, "DSL003")
-        if "data" in refs and literal(refs["data"], inputs.lineno) == "$params":
+        if "data" in refs and is_name(refs["data"], "PARAMS"):
             _output_binding(refs[mode.value], (producer.binding,), "summary")
             return Report(target, mode, name, statement.lineno)
     raise SourceRefusal(
-        "Bind data to $params and the report input to the agent summary.",
+        "Bind data to PARAMS and the report input to the agent summary.",
         inputs.lineno,
         "DSL003",
     )
 
 
-def branch_calls(statement: ast.stmt) -> tuple[ast.Call, ast.Call] | None:
+def _statement_call(statement: ast.stmt, name: str) -> ast.Call | None:
     if (
         isinstance(statement, ast.Expr)
         and isinstance(statement.value, ast.Call)
-        and isinstance(statement.value.func, ast.Call)
-        and is_name(statement.value.func.func, "branch")
-        and len(statement.value.func.args) == 2
-        and len(statement.value.keywords) == 1
+        and is_name(statement.value.func, name)
     ):
-        return statement.value.func, statement.value
+        return statement.value
     return None
 
 
 def branch_statement(
     statement: ast.stmt, reports: tuple[Report, ...], binding: str, producer: Agent
 ) -> ReportBranch:
-    calls = branch_calls(statement)
-    if calls is None:
+    call = _statement_call(statement, "branch")
+    if call is None or len(call.args) != 1:
         raise SourceRefusal(
-            "Declare a branch with one named input.", statement.lineno, "DSL003"
+            "Declare a branch with one positional node ID.", statement.lineno
         )
-    call, bound = calls
-    targets = fields(call, {"then", "else_"})
+    targets, inputs = _input_fields(call, {"when", "then", "otherwise"})
     name = ir_literal(call.args[0], NODE_ID)
     if name in {producer.name, *(report.name for report in reports)}:
         raise SourceRefusal("Node IDs must be distinct.", call.lineno, "DSL002")
-    key = bound.keywords[0].arg
-    if key is None:
-        raise SourceRefusal("Name the branch input.", bound.lineno, "DSL003")
-    value = bound_fields(bound, {key})[key]
+    if len(inputs) != 1:
+        raise SourceRefusal(
+            "Declare one named branch input.", targets["inputs"].lineno, "DSL003"
+        )
+    key, value = next(iter(inputs.items()))
     _output_binding(value, (binding,), "summary")
     paths = {report.binding: report.name for report in reports}
-    then, otherwise = targets["then"], targets["else_"]
+    then, otherwise = targets["then"], targets["otherwise"]
     if not (
         isinstance(then, ast.Name)
         and isinstance(otherwise, ast.Name)
@@ -672,65 +682,36 @@ def branch_statement(
     return ReportBranch(
         producer.name,
         name,
-        ir_value(key, NODE_ID, bound.lineno),
-        ir_literal(call.args[1], EXPRESSION),
+        key,
+        ir_literal(targets["when"], EXPRESSION),
         paths[then.id],
         paths[otherwise.id],
     )
 
 
 def local_harness(harness: ast.expr) -> str:
-    value = literal(harness, harness.lineno)
-    if value not in ("codex", "pi"):
-        raise SourceRefusal('Select harness="codex" or harness="pi".', harness.lineno)
-    return value
+    return choice(harness, Harness, allowed=(Harness.CODEX, Harness.PI))
 
 
 def parameter_agent(
     statement: ast.stmt,
     reserved_names: frozenset[str],
     models: Mapping[str, ModelSpec],
-    draft: ParameterAgent | None = None,
 ) -> ParameterAgent:
     binding, source = assignment(statement, reserved_names)
     call = node_call(source, "agent", source.lineno)
-    config = fields(call, {"harness", "prompt", "inputs", "output", "output_schema"})
+    config = fields(
+        call, {"harness", "prompt", "inputs", "output_schema"}, optional=("outputs",)
+    )
     local_harness(config["harness"])
     inputs = config["inputs"]
-    refs = (
-        {
-            literal(key, inputs.lineno): item
-            for key, item in zip(inputs.keys, inputs.values, strict=True)
-        }
-        if isinstance(inputs, ast.Dict)
-        else {}
-    )
-    if draft is None:
-        if not (
-            isinstance(inputs, ast.Dict)
-            and len(inputs.keys) == 1
-            and refs.keys() == {"data"}
-            and literal(refs["data"], inputs.lineno) == "$params"
-        ):
-            raise SourceRefusal(
-                "Bind input key 'data' to $params.",
-                inputs.lineno,
-                "DSL003",
-                hint='Use inputs={"data": "$params"}.',
-            )
-    elif not (
-        isinstance(inputs, ast.Dict)
-        and len(inputs.keys) == 2
-        and refs.keys() == {"data", "draft"}
-        and literal(refs["data"], inputs.lineno) == "$params"
-        and isinstance(summary := refs["draft"], ast.Attribute)
-        and is_name(summary.value, draft.binding)
-        and summary.attr == "summary"
-    ):
+    refs = _input_sources(inputs)
+    if not (refs.keys() == {"data"} and is_name(refs["data"], "PARAMS")):
         raise SourceRefusal(
-            "Bind data to $params and draft to the first agent's whole summary.",
+            "Bind input 'data' to PARAMS.",
             inputs.lineno,
             "DSL003",
+            hint='Use inputs=[Input("data", PARAMS)].',
         )
     output_schema = schema_argument(
         config["output_schema"], models, include_dialect=True
@@ -739,7 +720,6 @@ def parameter_agent(
         binding,
         agent(call, config, commit_reference=False),
         output_schema,
-        draft.agent.name if draft else None,
     )
 
 
@@ -771,7 +751,6 @@ def checked_step(
     args = fields(check, {"rule", "inputs", "source", "quote"})
     for value, expected in (
         (check.args[0], "quote_source"),
-        (args["rule"], RULE),
         (args["source"], SOURCE),
         (args["quote"], QUOTE),
     ):
@@ -779,23 +758,17 @@ def checked_step(
             raise SourceRefusal(
                 f"Use {expected} for this quote check.", value.lineno, "DSL003"
             )
-    inputs = args["inputs"]
-    refs = (
-        {
-            literal(key, inputs.lineno): value
-            for key, value in zip(inputs.keys, inputs.values, strict=True)
-        }
-        if isinstance(inputs, ast.Dict)
-        else {}
-    )
-    if (
-        not isinstance(inputs, ast.Dict)
-        or len(inputs.keys) != 2
-        or refs.keys() != {"data", "answer"}
-        or literal(refs["data"], inputs.lineno) != "$params"
-    ):
+    if choice(args["rule"], CheckRule, "DSL003") != RULE:
         raise SourceRefusal(
-            "Bind data to $params and answer to classify's summary.",
+            "Use CheckRule.QUOTE_IN_INPUT for this quote check.",
+            args["rule"].lineno,
+            "DSL003",
+        )
+    inputs = args["inputs"]
+    refs = _input_sources(inputs)
+    if refs.keys() != {"data", "answer"} or not is_name(refs["data"], "PARAMS"):
+        raise SourceRefusal(
+            "Bind data to PARAMS and answer to classify's summary.",
             inputs.lineno,
             "DSL003",
         )
@@ -832,21 +805,16 @@ def parameter_graph(
     *,
     branching: bool,
 ) -> ParameterGraph:
-    if branching and len(function.body) < 4:
-        raise SourceRefusal(
-            "Declare one agent, two terminal commands and a final branch(...).",
-            function.lineno,
-        )
     if branching and len(function.body) > 4:
         for statement, following in pairwise(function.body):
-            if branch_calls(statement) is not None:
+            if _statement_call(statement, "branch") is not None:
                 raise SourceRefusal(
                     "No statements are allowed after branch(...). Branch targets "
                     "must be terminal steps.",
                     following.lineno,
                 )
     graph = fields(decorator, {"namespace", "runtime"}, "DSL016", optional=("params",))
-    fixed_value(graph["runtime"], "local")
+    _fixed_choice(graph["runtime"], Runtime.LOCAL)
     params: JsonObject = (
         schema_argument(graph["params"], models, include_dialect=False)
         if "params" in graph
@@ -888,26 +856,15 @@ def parameter_graph(
                 step.lineno,
             )
         review = InboxStep(producer.name, name, question)
-    elif len(function.body) == 3 or (
-        len(function.body) == 2
-        and isinstance(last, ast.Assign)
-        and is_node_call(last.value, "agent")
-    ):
-        chained = len(function.body) == 2
-        sibling = parameter_agent(
-            function.body[1],
-            reserved_names | {binding},
-            models,
-            draft=initial if chained else None,
-        )
+    elif len(function.body) == 3:
+        sibling = parameter_agent(function.body[1], reserved_names | {binding}, models)
         if sibling.agent.name == producer.name:
             raise SourceRefusal(
                 "Node IDs must be distinct.", sibling.agent.line, "DSL002"
             )
         agents = (initial, sibling)
-        if not chained:
-            join = joined_report(last, reserved_names, agents)
-    elif len(function.body) == 2 or branching:
+        join = joined_report(last, reserved_names, agents)
+    else:
         first = feedback_report(function.body[1], reserved_names, initial)
         reports = (first,)
         if branching:
@@ -923,8 +880,6 @@ def parameter_graph(
                     function.body[3].lineno,
                 )
             branch = branch_statement(function.body[3], reports, binding, producer)
-    elif len(function.body) != 1:
-        raise SourceRefusal("Unexpected graph statement.", last.lineno)
     return ParameterGraph(
         ir_value(function.name, NODE_ID, function.lineno),
         ir_literal(graph["namespace"], NODE_ID),
@@ -940,14 +895,23 @@ def parameter_graph(
     )
 
 
-def command(call: ast.Call, binding: ast.Call | None, agent_binding: str) -> Command:
-    if binding is None:
+def _change_binding(
+    inputs: dict[str, ast.expr], agents: Collection[str], line: int
+) -> str:
+    if inputs.keys() != {"change"}:
+        raise SourceRefusal("Bind exactly one change input.", line, "DSL003")
+    return _output_binding(inputs["change"], agents, "change")
+
+
+def command(call: ast.Call, agent_binding: str | None) -> Command:
+    if agent_binding is None:
         arguments = fields(call, {"cmd"})["cmd"]
     else:
-        inputs = bound_fields(binding, {"change"})
-        require_change_reference(inputs["change"], agent_binding)
-        config = fields(call, {"cmd", "workspace"}, missing_code="DSL003")
-        require_change_reference(config["workspace"], agent_binding)
+        config, inputs = _input_fields(
+            call, {"cmd", "workspace"}, missing_code="DSL003"
+        )
+        _change_binding(inputs, (agent_binding,), config["inputs"].lineno)
+        _output_binding(config["workspace"], (agent_binding,), "change")
         arguments = config["cmd"]
     if not isinstance(arguments, ast.List) or not arguments.elts:
         raise SourceRefusal(
@@ -959,7 +923,7 @@ def command(call: ast.Call, binding: ast.Call | None, agent_binding: str) -> Com
             literal(
                 item,
                 call.lineno,
-                allow_change_operand=binding is not None and index > 0,
+                allow_change_operand=agent_binding is not None and index > 0,
             )
             for index, item in enumerate(arguments.elts)
         ),
@@ -967,119 +931,100 @@ def command(call: ast.Call, binding: ast.Call | None, agent_binding: str) -> Com
     )
 
 
-def bound_fields(call: ast.Call, required: set[str]) -> dict[str, ast.expr]:
-    if call.args:
-        raise SourceRefusal("Bind inputs by keyword.", call.lineno, "DSL003")
-    return fields(call, required, "DSL003", missing_code="DSL003")
-
-
-def require_change_reference(value: ast.expr, agent_binding: str) -> None:
-    _output_binding(value, (agent_binding,), "change")
-
-
-def control_edge(statement: ast.stmt, first: str, second: str) -> None:
-    if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.BinOp):
-        edge = statement.value
-        if isinstance(edge.op, ast.RShift):
-            if is_name(edge.left, first) and is_name(edge.right, second):
-                return
-            raise SourceRefusal(
-                "Connect the agent and command through their declared local bindings.",
-                statement.lineno,
-                "DSL003",
+def control_edge(statement: ast.stmt, agent_binding: str, command_binding: str) -> None:
+    match statement:
+        case ast.Expr(
+            value=ast.Call(
+                func=ast.Attribute(value=ast.Name(id=target), attr="after"),
+                args=[ast.Name(id=source)],
+                keywords=[],
             )
-    raise SourceRefusal(
-        "Declare one agent-to-command control edge using >>.", statement.lineno
-    )
+        ):
+            if target != command_binding or source != agent_binding:
+                raise SourceRefusal(
+                    "Connect the agent and command through their declared "
+                    "local bindings.",
+                    statement.lineno,
+                    "DSL003",
+                )
+        case _:
+            raise SourceRefusal(
+                "Declare one agent-to-command edge with command.after(agent).",
+                statement.lineno,
+            )
+
+
+def _approval_call(statement: ast.stmt) -> ast.Call:
+    call = _statement_call(statement, "approval")
+    if call is None or len(call.args) != 1:
+        raise SourceRefusal(
+            "Declare an approval with one positional node ID.", statement.lineno
+        )
+    return call
 
 
 def approval(
     statement: ast.stmt, command_binding: str, agent_binding: str | None
 ) -> Approval:
-    if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
-        raise SourceRefusal(
-            "Declare a CLI approval with a direct command input.", statement.lineno
-        )
-    bind = statement.value
-    if (
-        agent_binding is not None
-        and is_name(bind.func, "approval")
-        and len(bind.args) == 1
-    ):
-        raise SourceRefusal(
-            "Bind the approval change and gate by keyword.", bind.lineno, "DSL003"
-        )
-    call = bind.func
-    if (
-        not isinstance(call, ast.Call)
-        or not is_name(call.func, "approval")
-        or len(call.args) != 1
-    ):
-        raise SourceRefusal(
-            "Declare a CLI approval with a direct command input.", statement.lineno
-        )
+    call = _approval_call(statement)
+    required = {"channel", "timeout", "on_expiry"}
     if agent_binding is not None:
-        return bound_approval(call, bind, agent_binding, command_binding)
-    if bind.args or len(bind.keywords) != 1:
+        required.add("binds")
+    config, inputs = _input_fields(call, required)
+    _fixed_choice(config["channel"], ApprovalChannel.CLI)
+    _fixed_choice(config["on_expiry"], OnExpiry.FAIL)
+    if agent_binding is None:
+        if len(inputs) != 1:
+            raise SourceRefusal(
+                "Bind one approval input to the command.",
+                config["inputs"].lineno,
+                "DSL003",
+            )
+        input_name = next(iter(inputs))
+    else:
+        if inputs.keys() != {"change", "gate"}:
+            raise SourceRefusal(
+                "Bind the approval change and gate.", config["inputs"].lineno, "DSL003"
+            )
+        _output_binding(inputs["change"], (agent_binding,), "change")
+        input_name = "gate"
+        fixed_value(config["timeout"], "1h")
+        approval_binds(config["binds"])
+    if not is_name(inputs[input_name], command_binding):
         raise SourceRefusal(
-            "Bind one approval input to the command by keyword.", bind.lineno, "DSL003"
+            "Bind the approval input to the declared command.",
+            inputs[input_name].lineno,
+            "DSL003",
         )
-    binding = bind.keywords[0]
-    if binding.arg is None or not is_name(binding.value, command_binding):
-        raise SourceRefusal(
-            "Bind the approval input to the declared command.", binding.lineno, "DSL003"
-        )
-    config = fields(call, {"channel", "timeout", "on_expiry"})
-    fixed_value(config["channel"], "cli")
-    fixed_value(config["on_expiry"], "fail")
     return Approval(
         ir_literal(call.args[0], NODE_ID),
         ir_literal(config["timeout"], DURATION),
-        ir_value(binding.arg, NODE_ID, binding.lineno),
+        input_name,
+        tuple(inputs),
         call.lineno,
     )
 
 
-def bound_approval(
-    call: ast.Call, bind: ast.Call, agent_binding: str, command_binding: str
-) -> Approval:
-    inputs = bound_fields(bind, {"change", "gate"})
-    require_change_reference(inputs["change"], agent_binding)
-    if not is_name(inputs["gate"], command_binding):
-        raise SourceRefusal(
-            "Bind the approval gate to the declared command.",
-            inputs["gate"].lineno,
-            "DSL003",
-        )
-    config = fields(call, {"channel", "timeout", "on_expiry", "binds"})
-    fixed_value(config["channel"], "cli")
-    fixed_value(config["timeout"], "1h")
-    fixed_value(config["on_expiry"], "fail")
-    approval_binds(config["binds"])
-    return Approval(ir_literal(call.args[0], NODE_ID), "1h", "gate", call.lineno)
-
-
 def approval_binds(value: ast.expr) -> None:
-    if isinstance(value, ast.Dict) and len(value.keys) == 2:
-        bindings = {
-            literal(key, value.lineno): item
-            for key, item in zip(value.keys, value.values, strict=True)
-        }
-        vcs_ref = bindings.get("vcs_ref")
-        gates = bindings.get("gate_digests")
-        if (
-            vcs_ref is not None
-            and literal(vcs_ref, vcs_ref.lineno) == "inputs.change"
-            and isinstance(gates, ast.List)
-            and len(gates.elts) == 1
-            and literal(gates.elts[0], gates.lineno) == "inputs.gate"
-        ):
-            return
+    bindings = config_fields(value, ApprovalBindings)
+    vcs_ref = bindings["vcs_ref"]
+    gates = bindings["gate_digests"]
+    choice(vcs_ref, ApprovalTarget, "DSL003", allowed=(ApprovalTarget.CHANGE,))
+    if (
+        isinstance(gates, ast.List)
+        and len(gates.elts) == 1
+        and literal(gates.elts[0], gates.lineno) == "inputs.gate"
+    ):
+        return
     raise SourceRefusal(
         "Bind the approval to its declared change and gate inputs.",
         value.lineno,
         "DSL003",
     )
+
+
+def _fixed_choice(value: ast.expr, expected: Enum) -> None:
+    choice(value, type(expected), allowed=(expected,))
 
 
 def fixed_value(value: ast.expr, expected: str) -> None:
@@ -1134,43 +1079,16 @@ def _candidate_agent(
     call = node_call(source, "agent", statement.lineno)
     config = fields(
         call,
-        {"harness", "prompt", "output", "trust_repo_config"},
+        {"harness", "prompt", "outputs", "trust_repo_config"},
         optional=("inputs", "output_schema"),
     )
-    fixed_value(config["harness"], "claude")
+    _fixed_choice(config["harness"], Harness.CLAUDE)
     trust = config["trust_repo_config"]
     if not isinstance(trust, ast.Constant) or trust.value is not False:
         raise SourceRefusal("Set trust_repo_config to False.", trust.lineno)
-    output = config["output"]
-    if not isinstance(output, ast.Dict):
-        raise SourceRefusal(
-            "Declare candidate outputs as a dict literal.", output.lineno, "DSL003"
-        )
-    output_map = {
-        literal(key, output.lineno): item
-        for key, item in zip(output.keys, output.values, strict=True)
-    }
-    if len(output_map) != len(output.keys):
-        raise SourceRefusal("Use each output key once.", output.lineno, "DSL003")
-    has_summary = "summary" in output_map
-    if set(output_map) not in ({"change"}, {"change", "summary"}):
-        raise SourceRefusal(
-            "Declare change as VcsRef and optional summary as StructuredOutput.",
-            output.lineno,
-            "DSL003",
-        )
-    if not is_name(output_map["change"], "VcsRef"):
-        raise SourceRefusal(
-            "Declare the agent change as VcsRef.", output_map["change"].lineno, "DSL003"
-        )
-    if has_summary and not is_name(output_map["summary"], "StructuredOutput"):
-        raise SourceRefusal(
-            "Declare the agent summary as StructuredOutput.",
-            output_map["summary"].lineno,
-            "DSL003",
-        )
+    outputs = _change_outputs(config["outputs"], allow_summary=True)
     output_schema: JsonObject | None = None
-    if has_summary:
+    if "summary" in outputs:
         if "output_schema" not in config:
             raise SourceRefusal(
                 "Declare output_schema for candidate summary output.", call.lineno
@@ -1188,19 +1106,13 @@ def _candidate_agent(
             "Declare summary output when setting output_schema.",
             config["output_schema"].lineno,
         )
-    uses_params = False
-    if "inputs" in config:
+    uses_params = "inputs" in config
+    if uses_params:
         inputs = config["inputs"]
-        if (
-            isinstance(inputs, ast.Dict)
-            and len(inputs.keys) == 1
-            and literal(inputs.keys[0], inputs.lineno) == "data"
-            and literal(inputs.values[0], inputs.lineno) == "$params"
-        ):
-            uses_params = True
-        else:
+        refs = _input_sources(inputs)
+        if refs.keys() != {"data"} or not is_name(refs["data"], "PARAMS"):
             raise SourceRefusal(
-                "Bind candidate inputs data to $params.", inputs.lineno, "DSL003"
+                "Bind candidate inputs data to PARAMS.", inputs.lineno, "DSL003"
             )
     return CandidateAgent(
         binding,
@@ -1221,10 +1133,9 @@ def _candidate_benchmark(
     agents: Mapping[str, CandidateAgent],
 ) -> CandidateBenchmark:
     binding, source = assignment(statement, reserved_names)
-    call = node_call(source, "command", statement.lineno, require_inputs=True)
-    inputs = bound_fields(source, {"change"})
-    candidate_binding = _output_binding(inputs["change"], agents, "change")
-    config = fields(call, {"cmd", "workspace", "output", "output_file"})
+    call = node_call(source, "command", statement.lineno)
+    config, inputs = _input_fields(call, {"cmd", "workspace", "outputs", "output_file"})
+    candidate_binding = _change_binding(inputs, agents, config["inputs"].lineno)
     workspace = config["workspace"]
     if _output_binding(workspace, agents, "change") != candidate_binding:
         raise SourceRefusal(
@@ -1232,10 +1143,10 @@ def _candidate_benchmark(
             workspace.lineno,
             "DSL003",
         )
-    output = config["output"]
-    if not declares_output(output, "report", "StructuredOutput"):
+    outputs = config["outputs"]
+    if not _declares_structured_output(outputs, "report"):
         raise SourceRefusal(
-            "Declare the benchmark report as StructuredOutput.", output.lineno
+            "Declare the benchmark report as StructuredOutput.", outputs.lineno
         )
     output_file = literal(config["output_file"], config["output_file"].lineno)
     if not output_file.strip():
@@ -1259,14 +1170,12 @@ def _candidate_selector(
     benchmarks: Mapping[str, CandidateBenchmark],
 ) -> CandidateSelector:
     binding, source = assignment(statement, reserved_names)
-    call = node_call(source, "command", statement.lineno, require_inputs=True)
-    if source.args or not source.keywords:
-        raise SourceRefusal("Bind selector inputs by keyword.", source.lineno, "DSL003")
-    config = fields(call, {"cmd", "output", "output_file"})
-    output = config["output"]
-    if not declares_output(output, "winner", "StructuredOutput"):
+    call = node_call(source, "command", statement.lineno)
+    config, inputs = _input_fields(call, {"cmd", "outputs", "output_file"})
+    outputs = config["outputs"]
+    if not _declares_structured_output(outputs, "winner"):
         raise SourceRefusal(
-            "Declare the selector winner as StructuredOutput.", output.lineno
+            "Declare the selector winner as StructuredOutput.", outputs.lineno
         )
     output_file = literal(config["output_file"], config["output_file"].lineno)
     if not output_file.strip():
@@ -1274,34 +1183,29 @@ def _candidate_selector(
             "Declare a nonempty selector output_file.", config["output_file"].lineno
         )
     resolved: list[tuple[str, str, str, str]] = []
-    seen_keys: set[str] = set()
     seen_changes: set[str] = set()
     seen_reports: set[str] = set()
     seen_gates: set[str] = set()
-    for keyword in source.keywords:
-        if keyword.arg is None or keyword.arg in seen_keys:
-            raise SourceRefusal("Use each explicit keyword once.", keyword.lineno)
-        seen_keys.add(keyword.arg)
-        key = ir_value(keyword.arg, NODE_ID, keyword.lineno)
+    for key, value in inputs.items():
         type_name, from_node, out_name = _bound_output_ref(
-            keyword.value, agents, benchmarks, None
+            value, agents, benchmarks, None
         )
         if type_name == "VcsRef":
             if from_node in seen_changes:
                 raise SourceRefusal(
-                    "Bind each candidate change once.", keyword.lineno, "DSL003"
+                    "Bind each candidate change once.", value.lineno, "DSL003"
                 )
             seen_changes.add(from_node)
         elif type_name == "StructuredOutput":
             if from_node in seen_reports:
                 raise SourceRefusal(
-                    "Bind each benchmark report once.", keyword.lineno, "DSL003"
+                    "Bind each benchmark report once.", value.lineno, "DSL003"
                 )
             seen_reports.add(from_node)
         else:
             if from_node in seen_gates:
                 raise SourceRefusal(
-                    "Bind each benchmark result once.", keyword.lineno, "DSL003"
+                    "Bind each benchmark result once.", value.lineno, "DSL003"
                 )
             seen_gates.add(from_node)
         resolved.append((key, type_name, from_node, out_name))
@@ -1314,7 +1218,7 @@ def _candidate_selector(
     ):
         raise SourceRefusal(
             "Bind all candidate changes, benchmark reports, and benchmark results.",
-            source.lineno,
+            config["inputs"].lineno,
             "DSL003",
         )
     return CandidateSelector(
@@ -1333,56 +1237,39 @@ def _candidate_approval(
     benchmarks: Mapping[str, CandidateBenchmark],
     selector: CandidateSelector,
 ) -> CandidateApproval:
-    if (
-        not isinstance(statement, ast.Expr)
-        or not isinstance(statement.value, ast.Call)
-        or not isinstance(statement.value.func, ast.Call)
-        or not is_name(statement.value.func.func, "approval")
-        or len(statement.value.func.args) != 1
-    ):
-        raise SourceRefusal(
-            "Declare a bound VCS approval with draft=True.", statement.lineno
-        )
-    bind = statement.value
-    call = statement.value.func
-    if bind.args or not bind.keywords:
-        raise SourceRefusal("Bind approval inputs by keyword.", bind.lineno, "DSL003")
-    config = fields(call, {"channel", "timeout", "on_expiry", "binds", "draft"})
-    fixed_value(config["channel"], "vcs")
-    fixed_value(config["on_expiry"], "fail")
+    call = _approval_call(statement)
+    config, inputs = _input_fields(
+        call, {"channel", "timeout", "on_expiry", "binds", "draft"}
+    )
+    _fixed_choice(config["channel"], ApprovalChannel.VCS)
+    _fixed_choice(config["on_expiry"], OnExpiry.FAIL)
     draft = config["draft"]
     if not isinstance(draft, ast.Constant) or draft.value is not True:
         raise SourceRefusal("Set draft=True for VCS approval.", draft.lineno)
     resolved: list[tuple[str, str, str, str]] = []
-    seen_keys: set[str] = set()
     seen_changes: set[str] = set()
     seen_gates: set[str] = set()
     expected_gate_paths: set[str] = {"inputs.gate"}
     has_winner = False
     has_gate = False
-    for keyword in bind.keywords:
-        if keyword.arg is None or keyword.arg in seen_keys:
-            raise SourceRefusal("Use each explicit keyword once.", keyword.lineno)
-        seen_keys.add(keyword.arg)
-        key = ir_value(keyword.arg, NODE_ID, keyword.lineno)
+    for key, value in inputs.items():
         if key == "gate":
-            gate = keyword.value
-            if not is_name(gate, selector.binding):
-                producer = gate.value if isinstance(gate, ast.Attribute) else gate
+            if not is_name(value, selector.binding):
+                producer = value.value if isinstance(value, ast.Attribute) else value
                 if isinstance(producer, ast.Name):
                     _require_producer(
                         producer, {*agents, *benchmarks, selector.binding}
                     )
                 raise SourceRefusal(
                     "Bind gate to the selector variable without an attribute.",
-                    gate.lineno,
+                    value.lineno,
                     "DSL003",
                 )
             resolved.append((key, "CommandResult", selector.name, "result"))
             has_gate = True
             continue
         type_name, from_node, out_name = _bound_output_ref(
-            keyword.value, agents, benchmarks, selector
+            value, agents, benchmarks, selector
         )
         if key == "winner":
             if (
@@ -1392,26 +1279,26 @@ def _candidate_approval(
             ):
                 raise SourceRefusal(
                     "Bind winner to the selector winner output.",
-                    keyword.lineno,
+                    value.lineno,
                     "DSL003",
                 )
             has_winner = True
         elif type_name == "VcsRef":
             if from_node in seen_changes:
                 raise SourceRefusal(
-                    "Bind each candidate change once.", keyword.lineno, "DSL003"
+                    "Bind each candidate change once.", value.lineno, "DSL003"
                 )
             seen_changes.add(from_node)
         elif type_name == "CommandResult" and from_node != selector.name:
             if from_node in seen_gates:
                 raise SourceRefusal(
-                    "Bind each benchmark result once.", keyword.lineno, "DSL003"
+                    "Bind each benchmark result once.", value.lineno, "DSL003"
                 )
             seen_gates.add(from_node)
             expected_gate_paths.add(f"inputs.{key}")
         else:
             raise SourceRefusal(
-                "Unsupported approval input binding.", keyword.lineno, "DSL003"
+                "Unsupported approval input binding.", value.lineno, "DSL003"
             )
         resolved.append((key, type_name, from_node, out_name))
     expected_candidates = {item.agent.name for item in agents.values()}
@@ -1424,28 +1311,18 @@ def _candidate_approval(
     ):
         raise SourceRefusal(
             "Bind winner, selector gate, all candidate changes, and benchmark results.",
-            bind.lineno,
+            config["inputs"].lineno,
             "DSL003",
         )
     binds = config["binds"]
-    if not isinstance(binds, ast.Dict) or len(binds.keys) != 2:
+    bind_map = config_fields(binds, ApprovalBindings)
+    vcs_ref = bind_map["vcs_ref"]
+    gate_digests = bind_map["gate_digests"]
+    choice(vcs_ref, ApprovalTarget, "DSL003", allowed=(ApprovalTarget.WINNER_CHANGE,))
+    if not isinstance(gate_digests, ast.List):
         raise SourceRefusal(
-            "Bind vcs_ref and gate_digests on the approval.", binds.lineno, "DSL003"
-        )
-    bind_map = {
-        literal(k, binds.lineno): v
-        for k, v in zip(binds.keys, binds.values, strict=True)
-    }
-    vcs_ref = bind_map.get("vcs_ref")
-    gate_digests = bind_map.get("gate_digests")
-    if (
-        vcs_ref is None
-        or literal(vcs_ref, vcs_ref.lineno) != "inputs.winner.change"
-        or not isinstance(gate_digests, ast.List)
-    ):
-        raise SourceRefusal(
-            "Bind vcs_ref to inputs.winner.change and list all gate_digests.",
-            binds.lineno,
+            "List every gate in gate_digests.",
+            gate_digests.lineno,
             "DSL003",
         )
     digest_values = tuple(literal(item, item.lineno) for item in gate_digests.elts)
@@ -1480,8 +1357,8 @@ def candidate_graph(
         "DSL016",
         optional=("params",),
     )
-    fixed_value(config["runtime"], "local")
-    fixed_value(config["vcs"], "git")
+    _fixed_choice(config["runtime"], Runtime.LOCAL)
+    _fixed_choice(config["vcs"], Vcs.GIT)
     params: JsonObject = (
         schema_argument(config["params"], models, include_dialect=False)
         if "params" in config
@@ -1545,134 +1422,107 @@ def candidate_graph(
     )
 
 
-def _artifact_names(*, commit_reference: bool, candidate_mode: bool) -> frozenset[str]:
-    if candidate_mode:
-        return frozenset({"StructuredOutput", "VcsRef"})
-    return frozenset({"VcsRef" if commit_reference else "StructuredOutput"})
+def _model_type_uses(module: ast.Module) -> set[ast.AST]:
+    uses: set[ast.AST] = set()
+    for part in ast.walk(module):
+        if isinstance(part, ast.AnnAssign):
+            uses.update(ast.walk(part.annotation))
+        elif isinstance(part, ast.keyword) and part.arg in {"params", "output_schema"}:
+            uses.add(part.value)
+    return uses
 
 
 def graph_function(
     module: ast.Module,
-) -> tuple[ast.FunctionDef, bool, bool, bool, dict[str, ModelSpec], frozenset[str]]:
-    import_statements: list[ast.ImportFrom] = []
-    index = 0
-    while index < len(module.body) and isinstance(module.body[index], ast.ImportFrom):
-        import_statements.append(cast("ast.ImportFrom", module.body[index]))
-        index += 1
-    body_statements = module.body[index:]
-    if not import_statements:
-        raise SourceRefusal(
-            "Use only the supported unaliased Python DSL imports.",
-            module.body[0].lineno if module.body else None,
-        )
-    if not body_statements:
-        raise SourceRefusal("Declare one graph function after the imports.")
-    trailing = body_statements[-1]
-    branching = any(
-        item.module == "kora" and any(alias.name == "branch" for alias in item.names)
-        for item in import_statements
-    )
-    imports = {
-        alias.name
-        for item in import_statements
-        if item.module == "kora"
-        for alias in item.names
-    }
-    parameterized = "approval" not in imports
-    helpers: set[str] = (
-        imports & {"select", "optional", "branch", "subgraph"}
-        if parameterized
-        else set()
-    )
-    required = {
-        "kora": {"graph", "node"} | helpers
-        if parameterized
-        else {"approval", "graph", "node"},
-        "kora.artifacts": {"StructuredOutput"},
-    }
-    optional_modules: dict[str, frozenset[str]] = {
+) -> tuple[ast.FunctionDef, frozenset[str], dict[str, ModelSpec], frozenset[str]]:
+    allowed = {
+        "kora.dsl": CONFIG_NAMES
+        | CHOICE_NAMES
+        | REFERENCE_NAMES
+        | PERSONAL_HELPERS
+        | {"approval", "graph", "node"},
         "pydantic": SUPPORTED_PYDANTIC_IMPORTS,
         "typing": SUPPORTED_TYPING_IMPORTS,
     }
-    commit_reference = False
-    candidate_mode = False
-    pydantic_names: set[str] = set()
-    typing_names: set[str] = set()
-    for statement in import_statements:
-        if statement.level != 0 or any(
-            alias.asname is not None for alias in statement.names
+    import_hint = "Add the DSL names you use to 'from kora.dsl import graph, node'."
+    imported: dict[str, frozenset[str]] = {}
+    for statement in module.body:
+        if not isinstance(statement, ast.ImportFrom):
+            break
+        module_name = statement.module or ""
+        names = frozenset(alias.name for alias in statement.names)
+        if (
+            statement.level != 0
+            or any(alias.asname is not None for alias in statement.names)
+            or module_name not in allowed
+            or module_name in imported
+            or len(names) != len(statement.names)
+            or not names <= allowed[module_name]
         ):
             raise SourceRefusal(
                 "Use only the supported unaliased Python DSL imports.",
                 statement.lineno,
+                hint=import_hint,
             )
-        module_name = statement.module or ""
-        imported = {alias.name for alias in statement.names}
-        if module_name in required:
-            names = required.pop(module_name)
-            if (
-                parameterized
-                and module_name == "kora.artifacts"
-                and len(statement.names) == 2
-                and imported == {"VcsRef", "StructuredOutput"}
-            ):
-                helpers.add("VcsRef")
-                continue
-            if len(statement.names) == len(names) and (
-                imported == names
-                or (
-                    not parameterized
-                    and not branching
-                    and module_name == "kora.artifacts"
-                    and imported == {"VcsRef"}
-                )
-            ):
-                if imported == {"VcsRef"}:
-                    commit_reference = True
-                continue
-            if (
-                not candidate_mode
-                and not parameterized
-                and not branching
-                and module_name == "kora.artifacts"
-                and len(statement.names) == 2
-                and all(alias.asname is None for alias in statement.names)
-                and imported == {"StructuredOutput", "VcsRef"}
-            ):
-                candidate_mode = True
-                commit_reference = True
-                continue
-        elif module_name in optional_modules:
-            allowed_names = optional_modules.pop(module_name)
-            if (
-                imported
-                and len(statement.names) == len(imported)
-                and imported <= allowed_names
-            ):
-                if module_name == "pydantic":
-                    pydantic_names.update(imported)
-                else:
-                    typing_names.update(imported)
-                continue
-        raise SourceRefusal(
-            "Use only the supported unaliased Python DSL imports.", statement.lineno
-        )
-    if parameterized and not any(
-        isinstance(part, ast.Name) and part.id == "StructuredOutput"
+        imported[module_name] = names
+    imports = imported.get("kora.dsl", frozenset())
+    used = imports.intersection(
+        part.id
         for part in ast.walk(module)
+        if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Load)
+    )
+    if not {"graph", "node"} <= imports or (
+        "approval" in used
+        and (used & PERSONAL_HELPERS or used.isdisjoint({"StructuredOutput", "VcsRef"}))
     ):
-        required.pop("kora.artifacts", None)
-    if required:
+        raise SourceRefusal(
+            "Use only the supported unaliased Python DSL imports.",
+            module.body[0].lineno if module.body else None,
+            hint=import_hint,
+        )
+    model_names = {stmt.name for stmt in module.body if isinstance(stmt, ast.ClassDef)}
+    type_uses = _model_type_uses(module)
+    for part in ast.walk(module):
+        if (
+            isinstance(part, ast.Call)
+            and isinstance(part.func, ast.Name)
+            and part.func.id in CONFIG_NAMES
+        ):
+            symbol = part.func
+        elif (
+            isinstance(part, ast.FunctionDef)
+            and isinstance(part.returns, ast.Name)
+            and part.returns.id == "Export"
+        ):
+            symbol = part.returns
+        elif (
+            isinstance(part, ast.Name)
+            and isinstance(part.ctx, ast.Load)
+            and (part.id in CHOICE_NAMES or part.id in REFERENCE_NAMES)
+            and not (part.id in model_names and part in type_uses)
+        ):
+            symbol = part
+        else:
+            continue
+        if symbol.id not in imports:
+            raise SourceRefusal(
+                f"Import {symbol.id} from kora.dsl before using it.", symbol.lineno
+            )
+    body_statements = module.body[len(imported) :]
+    if not body_statements:
         raise SourceRefusal("Declare one graph function after the imports.")
+    trailing = body_statements[-1]
     if not isinstance(trailing, ast.FunctionDef):
         raise SourceRefusal("Declare one synchronous graph function.", trailing.lineno)
     model_statements = body_statements[:-1]
-    if "subgraph" in helpers:
+    if "subgraph" in used:
         model_statements = [
             statement
             for statement in model_statements
             if not isinstance(statement, ast.FunctionDef)
         ]
+    pydantic_names = imported.get("pydantic", frozenset())
+    typing_names = imported.get("typing", frozenset())
     if model_statements and not pydantic_names and not typing_names:
         if isinstance(model_statements[0], ast.ClassDef):
             raise SourceRefusal(
@@ -1683,28 +1533,16 @@ def graph_function(
             "Declare exactly one graph function after the imports.",
             model_statements[0].lineno,
         )
-    extra_reserved = frozenset(pydantic_names | typing_names | helpers)
-    branch_names: frozenset[str] = frozenset({"branch"}) if branching else frozenset()
-    artifact_names = _artifact_names(
-        commit_reference=commit_reference, candidate_mode=candidate_mode
-    )
-    reserved_names: frozenset[str] = (
-        RESERVED_NAMES | artifact_names | branch_names | extra_reserved
-    )
+    reserved_names = RESERVED_NAMES | imports | pydantic_names | typing_names
+    if "approval" not in used:
+        reserved_names |= {"StructuredOutput"}
     models = parse_model_classes(
         model_statements,
         reserved_names=reserved_names,
-        pydantic_names=frozenset(pydantic_names),
-        typing_names=frozenset(typing_names),
+        pydantic_names=pydantic_names,
+        typing_names=typing_names,
     )
-    return (
-        trailing,
-        commit_reference,
-        branching,
-        candidate_mode,
-        models,
-        extra_reserved,
-    )
+    return trailing, used, models, reserved_names | frozenset(models)
 
 
 def _checked_graph(body: list[ast.stmt]) -> bool:
@@ -1715,7 +1553,10 @@ def _checked_graph(body: list[ast.stmt]) -> bool:
     )
 
 
-def _legacy_graph(body: list[ast.stmt], branching: bool) -> bool:
+def _fixed_graph(
+    function: ast.FunctionDef, *, branching: bool, branch_imported: bool
+) -> bool:
+    body = function.body
     if _checked_graph(body):
         return True
     last = body[-1]
@@ -1727,8 +1568,16 @@ def _legacy_graph(body: list[ast.stmt], branching: bool) -> bool:
         for part in ast.walk(stmt)
     ):
         return False
-    if branching and any(branch_calls(statement) for statement in body):
-        return True
+    if branching and len(body) > 3:
+        tail = body[3:]
+        if any(isinstance(stmt, ast.Assign) for stmt in tail):
+            return False
+        branches = [call for stmt in tail if (call := _statement_call(stmt, "branch"))]
+        if len(branches) != 1 or any(
+            key.arg in {"cases", "default"} for key in branches[0].keywords
+        ):
+            return False
+        body = body[:3]
     if len(body) not in (2, 3):
         return False
     roles: list[str] = []
@@ -1741,39 +1590,40 @@ def _legacy_graph(body: list[ast.stmt], branching: bool) -> bool:
         config = {key.arg: key.value for key in call.keywords}
         if is_node_call(call, "command") and "cmd" in config:
             inputs = config.get("inputs")
-            if not isinstance(inputs, ast.Dict):
+            if inputs is None:
                 return False
-            keys = {literal(key, inputs.lineno) for key in inputs.keys}
+            keys = _input_sources(inputs).keys()
             if keys == {"data", "left", "right"}:
                 roles.append("comparison")
-            elif keys in (
-                {"data", "groups"},
-                {"data", "matches"},
-                {"data", "suggestions"},
-            ):
+            elif any(keys == {"data", mode.value} for mode in ReportMode):
                 roles.append("report")
             else:
                 return False
         elif is_node_call(call, "agent"):
             if (
                 "trigger_rule" in config
-                or "output" not in config
-                or not declares_output(config["output"], "summary", "StructuredOutput")
+                or "outputs" not in config
+                or "inputs" not in config
+                or not _declares_structured_output(config["outputs"], "summary")
             ):
                 return False
-            match config.get("inputs"):
-                case ast.Dict(
-                    keys=[ast.Constant(value="data")],
-                    values=[ast.Constant(value="$params")],
-                ):
-                    roles.append("agent")
-                case _:
-                    return False
+            refs = _input_sources(config["inputs"])
+            if not (refs.keys() == {"data"} and is_name(refs["data"], "PARAMS")):
+                return False
+            roles.append("agent")
         else:
             return False
-    if branching:
-        return roles == ["agent", "report", "report"]
-    return roles in (["agent", "report"], ["agent", "agent", "comparison"])
+    if roles == ["agent", "report", "report"] and branch_imported:
+        if len(function.body) == 3:
+            raise SourceRefusal(
+                "Declare one agent, two terminal commands and a final branch(...).",
+                function.lineno,
+            )
+        return branching
+    return not branching and roles in (
+        ["agent", "report"],
+        ["agent", "agent", "comparison"],
+    )
 
 
 def graph_syntax(
@@ -1788,22 +1638,8 @@ def graph_syntax(
         raise SourceRefusal(
             "Python source exceeds the parser's structural limit."
         ) from None
-    (
-        function,
-        commit_reference,
-        branching,
-        candidate_mode,
-        models,
-        extra_reserved,
-    ) = graph_function(module)
-    artifact_names = _artifact_names(
-        commit_reference=commit_reference, candidate_mode=candidate_mode
-    )
-    reserved_names = (
-        RESERVED_NAMES | artifact_names | extra_reserved | frozenset(models)
-    )
-    if branching:
-        reserved_names = reserved_names | {"branch"}
+    function, used, models, reserved_names = graph_function(module)
+    branching = "branch" in used
     args = function.args
     type_params: object = getattr(function, "type_params", ())
     if (
@@ -1837,30 +1673,27 @@ def graph_syntax(
             "Use the graph decorator with explicit keyword arguments.", decorator.lineno
         )
     check_graph_statements(function, branching=branching)
-    personal = not any(
-        isinstance(item, ast.ImportFrom)
-        and item.module == "kora"
-        and any(alias.name == "approval" for alias in item.names)
-        for item in module.body
-    )
-    if personal:
+    if "approval" not in used:
         if len(function.body) > MAX_NODES:
             raise SourceRefusal(
                 "Declare at most 32 nodes.", function.body[MAX_NODES].lineno
             )
-        if "subgraph" not in extra_reserved and _legacy_graph(function.body, branching):
-            return parameter_graph(
-                function, decorator, reserved_names, models, branching=branching
-            )
         bodies = [
             item for item in module.body[:-1] if isinstance(item, ast.FunctionDef)
         ]
-        return _dag(function, decorator, reserved_names, models, extra_reserved, bodies)
-    if candidate_mode:
+        if not bodies and _fixed_graph(
+            function, branching=branching, branch_imported="branch" in reserved_names
+        ):
+            return parameter_graph(
+                function, decorator, reserved_names, models, branching=branching
+            )
+        return _dag(function, decorator, reserved_names, models, used, bodies)
+    commit_reference = "VcsRef" in used
+    if commit_reference and "StructuredOutput" in used:
         return candidate_graph(function, decorator, reserved_names, models)
     config = fields(decorator, {"namespace", "repo", "rev", "runtime", "vcs"}, "DSL016")
-    fixed_value(config["runtime"], "local")
-    fixed_value(config["vcs"], "git")
+    _fixed_choice(config["runtime"], Runtime.LOCAL)
+    _fixed_choice(config["vcs"], Vcs.GIT)
     if len(function.body) < 4:
         raise SourceRefusal(
             "Declare exactly the agent, command, edge and approval statements.",
@@ -1870,25 +1703,21 @@ def graph_syntax(
     agent_binding, agent_source = assignment(first, reserved_names)
     agent_call = node_call(agent_source, "agent", first.lineno)
     command_binding, command_source = assignment(second, reserved_names)
-    command_input = command_source if commit_reference else None
-    command_call = node_call(
-        command_source, "command", second.lineno, require_inputs=commit_reference
-    )
+    command_call = node_call(command_source, "command", second.lineno)
     if agent_binding == command_binding:
         raise SourceRefusal(
             "Use distinct local bindings for the agent and command.", second.lineno
         )
-    required = {"harness", "prompt", "output"}
+    required = {"harness", "prompt", "outputs"}
     if commit_reference:
         required.add("trust_repo_config")
     agent_node = agent(
         agent_call, fields(agent_call, required), commit_reference=commit_reference
     )
-    command_node = command(command_call, command_input, agent_binding)
+    change_binding = agent_binding if commit_reference else None
+    command_node = command(command_call, change_binding)
     control_edge(edge, agent_binding, command_binding)
-    approval_node = approval(
-        last, command_binding, agent_binding if commit_reference else None
-    )
+    approval_node = approval(last, command_binding, change_binding)
     if len(function.body) > 4:
         raise SourceRefusal(
             "The graph body has an unsupported extra statement.",
@@ -1923,28 +1752,30 @@ class DagSyntax:
     subgraphs: JsonObject
 
 
-def _port(output: ast.expr | None, default: str, reserved: str) -> str:
-    if output is None:
+def _port(outputs: ast.expr | None, default: str, reserved: str) -> str:
+    if outputs is None:
         return default
-    if (
-        isinstance(output, ast.Dict)
-        and len(output.keys) == 1
-        and is_name(output.values[0], "StructuredOutput")
-    ):
-        key = output.keys[0]
-        if isinstance(key, ast.Constant):
-            port = ir_literal(key, NODE_ID)
-            if port != reserved:
-                return port
+    key = _structured_output_name(outputs)
+    if isinstance(key, ast.Constant):
+        port = ir_literal(key, NODE_ID)
+        if port != reserved:
+            return port
     raise SourceRefusal(
         f"Declare one literal StructuredOutput port distinct from {reserved}.",
-        output.lineno,
+        outputs.lineno,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _Binding:
+    name: str
+    output: str | None
+    default: str | None
 
 
 def _reference(
     expression: ast.expr,
-    names: dict[str, tuple[str, str | None]],
+    names: dict[str, _Binding],
     imports: frozenset[str],
 ) -> JsonObject:
     ref: JsonObject = {"type": "StructuredOutput"}
@@ -1970,7 +1801,7 @@ def _reference(
             raise SourceRefusal(
                 "Select a dotted object path.", path.lineno, "DSL003"
             ) from None
-    if isinstance(value, ast.Constant) and value.value == "$params":
+    if is_name(value, "PARAMS"):
         if ref.get("optional"):
             raise SourceRefusal(
                 "Parameters cannot be optional.", value.lineno, "DSL003"
@@ -1983,24 +1814,39 @@ def _reference(
                 value.lineno,
                 "DSL003",
             )
-        name, output = names[value.value.id]
-        if output != value.attr:
+        binding = names[value.value.id]
+        generic_port = value.attr == "port" and binding.default in {
+            "summary",
+            "output",
+            "result",
+        }
+        if binding.output is None:
+            raise SourceRefusal(
+                "A branch has no output port.",
+                value.lineno,
+                "DSL003",
+                hint="Bind a structured output from a producer step.",
+            )
+        if not (generic_port or value.attr == binding.default == binding.output):
             raise SourceRefusal(
                 "Unknown output port. Bind the producer's StructuredOutput.",
                 value.lineno,
                 "DSL003",
+                hint=f"Use step.{binding.default} for this output."
+                if binding.output == binding.default
+                else "Use step.port for a custom output name.",
             )
-        ref.update({"from": name, "output": output})
+        ref.update({"from": binding.name, "output": binding.output})
     else:
         raise SourceRefusal(
-            "Bind $params or a named producer output.", value.lineno, "DSL003"
+            "Bind PARAMS or a named producer output.", value.lineno, "DSL003"
         )
     return ref
 
 
 def _branch_config(
     config: dict[str, ast.expr],
-    names: dict[str, tuple[str, str | None]],
+    names: dict[str, _Binding],
     line: int,
     *,
     body: bool,
@@ -2011,11 +1857,7 @@ def _branch_config(
             raise SourceRefusal("Choose at least one target.", value.lineno, "DSL003")
         result: list[JsonValue] = []
         for item in items:
-            if (
-                body
-                and isinstance(item, ast.Constant)
-                and item.value == "$fail_attempt"
-            ):
+            if body and is_name(item, "FAIL_ATTEMPT"):
                 result.append("$fail_attempt")
                 continue
             if not isinstance(item, ast.Name) or item.id not in names:
@@ -2024,7 +1866,7 @@ def _branch_config(
                     item.lineno,
                     "DSL003",
                 )
-            result.append(names[item.id][0])
+            result.append(names[item.id].name)
         return result
 
     cases: list[JsonValue] = []
@@ -2038,17 +1880,16 @@ def _branch_config(
         default = config["otherwise"]
     elif config.keys() == {"inputs", "cases", "default"}:
         values = config["cases"]
-        if not isinstance(values, ast.List | ast.Tuple) or not values.elts:
-            raise SourceRefusal("Declare ordered branch cases.", values.lineno)
+        if not isinstance(values, ast.List) or not values.elts:
+            raise SourceRefusal(
+                "Supply an ordered list of Case objects.", values.lineno
+            )
         for case in values.elts:
-            if not isinstance(case, ast.Tuple) or len(case.elts) != 2:
-                raise SourceRefusal(
-                    "Each case needs a CEL expression and target.", case.lineno
-                )
+            route = config_fields(case, Case, "DSL016")
             cases.append(
                 {
-                    "when": ir_literal(case.elts[0], EXPRESSION),
-                    "to": targets(case.elts[1]),
+                    "when": ir_literal(route["when"], EXPRESSION),
+                    "to": targets(route["then"]),
                 }
             )
         default = config["default"]
@@ -2077,37 +1918,31 @@ def _attempts(value: ast.expr) -> int:
 
 
 def _retry(value: ast.expr) -> JsonObject:
-    if not isinstance(value, ast.Dict):
-        raise SourceRefusal("Declare a literal retry policy.", value.lineno, "DSL003")
-    result: JsonObject = {}
-    for key, entry in zip(value.keys, value.values, strict=True):
-        name = literal(key, value.lineno)
-        if name in result or name not in ("max_attempts", "retry_on"):
-            raise SourceRefusal(
-                "Use only max_attempts and retry_on once each.",
-                key.lineno if key else value.lineno,
-                "DSL003",
-            )
-        if name == "max_attempts":
-            result[name] = _attempts(entry)
-            continue
-        if not isinstance(entry, ast.List):
-            raise SourceRefusal(
-                "Use a list of retryable error classes.", entry.lineno, "DSL003"
-            )
-        classes: list[JsonValue] = []
+    config = config_fields(value, Retry)
+    attempts = _attempts(config["max_attempts"])
+    entry = config.get("retry_on")
+    if entry is None:
+        classes: list[JsonValue] = [item.value for item in DEFAULT_RETRY]
+    elif isinstance(entry, ast.List):
+        classes = []
         for item in entry.elts:
-            error = literal(item, item.lineno)
+            error = choice(item, RetryOn, "DSL003")
             if error not in RETRYABLE or error in classes:
                 raise SourceRefusal(
-                    "Use distinct retryable error classes.", item.lineno, "DSL003"
+                    "Use distinct retryable error classes.",
+                    item.lineno,
+                    "DSL003",
+                    hint="List each RetryOn member once in retry_on.",
                 )
             classes.append(error)
-        result[name] = classes
-    if "max_attempts" not in result:
-        raise SourceRefusal("Declare max_attempts from 1 to 3.", value.lineno, "DSL003")
-    result.setdefault("retry_on", [item.value for item in DEFAULT_RETRY])
-    return result
+    else:
+        raise SourceRefusal(
+            "Use a list of retryable error classes.",
+            entry.lineno,
+            "DSL003",
+            hint="Pass RetryOn members, for example retry_on=[RetryOn.TIMEOUT].",
+        )
+    return {"max_attempts": attempts, "retry_on": classes}
 
 
 def _dag(
@@ -2119,7 +1954,7 @@ def _dag(
     bodies: list[ast.FunctionDef],
 ) -> DagSyntax:
     graph = fields(decorator, {"namespace", "runtime"}, "DSL016", optional=("params",))
-    fixed_value(graph["runtime"], "local")
+    _fixed_choice(graph["runtime"], Runtime.LOCAL)
     params: JsonObject = (
         schema_argument(graph["params"], models, include_dialect=False)
         if "params" in graph
@@ -2143,7 +1978,7 @@ def _dag(
             or args.kwonlyargs
             or args.vararg
             or args.kwarg
-            or body.returns is not None
+            or (body.returns is not None and not is_name(body.returns, "Export"))
             or len(body.body) < 2
             or not isinstance(body.body[-1], ast.Return)
         ):
@@ -2181,27 +2016,37 @@ def _dag(
 
 
 def _transform_config(
-    config: dict[str, ast.expr],
+    source: ast.expr,
     inputs: dict[str, JsonObject],
     schema: JsonObject,
     name: str,
     prefix: tuple[str, ...],
 ) -> JsonObject:
-    op = literal(config["op"], config["op"].lineno)
-    source = config["spec"]
-    spec = literal_schema(source)
+    op, spec, lines = operation(source)
+    if op == "compare":
+        if spec["mode"] == "sets" and len(inputs) != 2:
+            raise SourceRefusal(
+                "CompareSets requires exactly two input ports.",
+                source.lineno,
+                "DSL003",
+                node=name,
+            )
+        if spec["mode"] == "winner" and len(inputs) < 2:
+            raise SourceRefusal(
+                "PickWinner requires at least two input ports.",
+                source.lineno,
+                "DSL003",
+                node=name,
+            )
     code = "DSL003"
     try:
         command = builtin_config(op, list(inputs), spec)
         code = "IR028"
         check_operation_types(op, spec, inputs, schema)
     except InvalidProjectField as error:
-        line = source.lineno
-        if isinstance(source, ast.Dict):
-            line = source.values[list(spec).index(error.field)].lineno
         raise SourceRefusal(
             str(error),
-            line,
+            lines.get(error.field, source.lineno),
             code,
             project_hint(error.field, schema),
             node=name,
@@ -2218,22 +2063,15 @@ _Predecessors = dict[str, tuple[int, str | None]]
 def _bind_inputs(
     name: str,
     inputs: ast.expr,
-    names: dict[str, tuple[str, str | None]],
+    names: dict[str, _Binding],
     imports: frozenset[str],
     schemas: Mapping[str, JsonObject],
     predecessors: _Predecessors,
     prefix: tuple[str, ...],
 ) -> tuple[JsonObject, dict[str, JsonObject]]:
-    if not isinstance(inputs, ast.Dict) or not inputs.keys:
-        raise SourceRefusal("Declare named inputs.", inputs.lineno, "DSL003")
     refs: JsonObject = {}
     input_schemas: dict[str, JsonObject] = {}
-    for key, value in zip(inputs.keys, inputs.values, strict=True):
-        if key is None:
-            raise SourceRefusal("Use literal port names.", value.lineno, "DSL003")
-        port = ir_literal(key, NODE_ID)
-        if port in refs:
-            raise SourceRefusal("Declare each input once.", key.lineno, "DSL003")
+    for port, value in _input_sources(inputs).items():
         input_path = (*prefix, name, "inputs", port)
         try:
             ref = _reference(value, names, imports)
@@ -2327,10 +2165,8 @@ def _dag_nodes(
     definitions: dict[str, ast.FunctionDef] | None,
     subgraphs: JsonObject,
     prefix: tuple[str, ...] = ("graph", "nodes"),
-) -> tuple[
-    dict[str, JsonObject], dict[str, tuple[str, str | None]], dict[str, JsonObject]
-]:
-    names: dict[str, tuple[str, str | None]] = {}
+) -> tuple[dict[str, JsonObject], dict[str, _Binding], dict[str, JsonObject]]:
+    names: dict[str, _Binding] = {}
     nodes: dict[str, JsonObject] = {}
     schemas = {"$params": params}
     pending: dict[str, dict[str, ast.expr]] = {}
@@ -2353,12 +2189,8 @@ def _dag_nodes(
                 "or a checked review.",
                 statement.lineno,
             )
-        if (
-            isinstance(statement, ast.Expr)
-            and isinstance(statement.value, ast.Call)
-            and is_name(statement.value.func, "branch")
-        ):
-            call = statement.value
+        call = _statement_call(statement, "branch")
+        if call is not None:
             binding = None
         else:
             binding, call = assignment(statement, reserved | frozenset(names))
@@ -2368,6 +2200,7 @@ def _dag_nodes(
         if name in nodes:
             raise SourceRefusal("Node IDs must be distinct.", call.lineno, "DSL003")
         port = None
+        default_port = None
         declaration: JsonObject = {
             "source": {"file": SOURCE_LABEL, "line": call.lineno}
         }
@@ -2404,17 +2237,14 @@ def _dag_nodes(
                 ("graph", "subgraphs", ref.id, "nodes"),
             )
             last = body.body[-1]
-            if (
-                not isinstance(last, ast.Return)
-                or not isinstance(last.value, ast.Dict)
-                or len(last.value.keys) != 1
-                or (key := last.value.keys[0]) is None
-            ):
+            if not isinstance(last, ast.Return) or last.value is None:
                 raise SourceRefusal(
                     "Return one named body output.", last.lineno, "DSL003"
                 )
-            port = ir_literal(key, NODE_ID)
-            export = _reference(last.value.values[0], locals_, imports)
+            result = config_fields(last.value, Export)
+            default_port = "result"
+            port = ir_literal(result["name"], NODE_ID)
+            export = _reference(result["source"], locals_, imports)
             producer = str(export["from"])
             if producer not in steps or "optional" in export or "path" in export:
                 raise SourceRefusal(
@@ -2444,7 +2274,7 @@ def _dag_nodes(
         ):
             _, _, inputs = report_call(statement, reserved, ())
             config = {"inputs": inputs}
-            port = "report"
+            default_port = port = "report"
             schemas[name] = {"type": "object"}
             declaration.update(
                 {
@@ -2465,12 +2295,12 @@ def _dag_nodes(
                     "Declare an agent, transform or imported branch.", call.lineno
                 )
             required = {"inputs", "output_schema"} | (
-                {"harness", "prompt"} if agent_step else {"op", "spec"}
+                {"harness", "prompt"} if agent_step else {"op"}
             )
             config = fields(
                 call,
                 required,
-                optional=("output", "trigger_rule", "retry", "attempt_invariant"),
+                optional=("outputs", "trigger_rule", "retry", "attempt_invariant"),
             )
             if "retry" in config:
                 declaration["retry"] = _retry(config["retry"])
@@ -2490,17 +2320,18 @@ def _dag_nodes(
             declaration["kind"] = "agent" if agent_step else "command"
             if "trigger_rule" in config:
                 rule = config["trigger_rule"]
-                trigger = literal(rule, rule.lineno)
+                trigger = choice(rule, TriggerRule)
                 if trigger not in RULES:
                     raise SourceRefusal(
-                        "Use all_success, none_failed_min_one_success or one_success.",
+                        "Use TriggerRule.ALL_SUCCESS, "
+                        "TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS or "
+                        "TriggerRule.ONE_SUCCESS.",
                         rule.lineno,
                     )
                 declaration["trigger_rule"] = trigger
             native = "session" if agent_step else "result"
-            port = _port(
-                config.get("output"), "summary" if agent_step else "output", native
-            )
+            default_port = "summary" if agent_step else "output"
+            port = _port(config.get("outputs"), default_port, native)
             schema = schema_argument(
                 config["output_schema"], models, include_dialect=True
             )
@@ -2520,7 +2351,7 @@ def _dag_nodes(
                 port: output,
             }
         if binding is not None:
-            names[binding] = name, port
+            names[binding] = _Binding(name, port, default_port)
         nodes[name] = declaration
         if declaration["kind"] != "subgraph":
             pending[name] = config
@@ -2534,7 +2365,7 @@ def _dag_nodes(
         )
         if declaration["kind"] == "command" and "op" in config:
             declaration["config"] = _transform_config(
-                config, input_schemas, schemas[name], name, prefix
+                config["op"], input_schemas, schemas[name], name, prefix
             )
         if declaration["kind"] == "branch":
             declaration["config"] = _branch_config(

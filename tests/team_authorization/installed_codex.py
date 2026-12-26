@@ -357,7 +357,7 @@ async def published(
     (root / SOURCE).parent.mkdir()
     source = (EXAMPLES / "feedback/graph.py").read_bytes()
     if case.service.harness == "pi":
-        source = source.replace(b'harness="codex"', b'harness="pi"')
+        source = source.replace(b"Harness.CODEX", b"Harness.PI")
     revision = commit(root, source)
     extracted = extract(root, revision)
     assert extracted.returncode == 0

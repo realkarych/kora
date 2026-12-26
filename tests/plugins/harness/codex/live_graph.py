@@ -160,7 +160,7 @@ def setup(example: Path) -> tuple[Path, Path, bool, JsonObject]:
     directory.mkdir(mode=0o700)
     executable = Path(args[0]).absolute()
     if pi:
-        source = example.read_text().replace('harness="codex"', 'harness="pi"')
+        source = example.read_text().replace("Harness.CODEX", "Harness.PI")
         example = directory / "graph.py"
         example.write_text(source)
     compiled = cli(

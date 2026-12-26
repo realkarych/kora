@@ -65,7 +65,7 @@ async def promoted_loop(
     app = application(database, api_capture, replace(services, selection=installation))
     path = tmp_path / "graph.py"
     source = LOOP.split("    publish =")[0].replace(
-        'harness="codex"', f'harness="{harness}"'
+        "Harness.CODEX", f"Harness.{harness.upper()}"
     )
     path.write_text(source.replace('namespace="default"', f'namespace="{NAMESPACE}"'))
     compiled = compile_graph(path)

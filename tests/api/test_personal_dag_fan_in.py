@@ -17,49 +17,47 @@ async def test_g39_three_way_intersection_and_audit(scenario: Scenario) -> None:
     body = """
     order = node.agent(
         "order",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="order",
-        inputs={"rows": "$params"},
+        inputs=[Input("rows", PARAMS)],
         output_schema=Ids,
     )
     amount = node.agent(
         "amount",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="amount",
-        inputs={"rows": "$params"},
+        inputs=[Input("rows", PARAMS)],
         output_schema=Ids,
     )
     card = node.agent(
         "card",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="card",
-        inputs={"rows": "$params"},
+        inputs=[Input("rows", PARAMS)],
         output_schema=Ids,
     )
     merge = node.transform(
         "merge",
-        op="merge",
-        inputs={
-            "order": select(order.summary, "ids"),
-            "amount": select(amount.summary, "ids"),
-            "card": select(card.summary, "ids"),
-        },
-        spec={"mode": "intersect", "field": "ids"},
-        output={"merged": StructuredOutput},
+        inputs=[
+            Input("order", select(order.summary, "ids")),
+            Input("amount", select(amount.summary, "ids")),
+            Input("card", select(card.summary, "ids")),
+        ],
+        op=Merge(mode=MergeMode.INTERSECT, field="ids"),
+        outputs=[StructuredOutput("merged")],
         output_schema=Ids,
     )
     audit = node.agent(
         "audit",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="audit",
-        inputs={"checked": merge.merged},
+        inputs=[Input("checked", merge.port)],
         output_schema=Ids,
     )
     report = node.command(
         "report",
-        op="project",
-        inputs={"audit": audit.summary},
-        spec={"ids": "audit.ids"},
+        inputs=[Input("audit", audit.summary)],
+        op=Project([Copy("ids", "audit.ids")]),
         output_schema=Ids,
     )
     """

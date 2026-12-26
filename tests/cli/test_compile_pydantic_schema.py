@@ -4,7 +4,7 @@ import json
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import UUID
 
 import pytest
@@ -232,7 +232,7 @@ def test_lower_pydantic_schema_preserves_explicit_title_and_ref_description() ->
 def test_lower_pydantic_schema_refuses_invalid_models_and_instances(
     candidate: object,
 ) -> None:
-    invalid = candidate
+    invalid = cast(type[BaseModel], candidate)
 
     with pytest.raises(PydanticSchemaError):
         lower_pydantic_schema(invalid)
@@ -278,16 +278,15 @@ def test_lower_pydantic_schema_refuses_pattern_and_aliases() -> None:
 
 
 @pytest.mark.asyncio
-async def test_compile_pydantic_graph_matches_dict_ir_digest(tmp_path: Path) -> None:
+async def test_compile_pydantic_graph_matches_schema_ir_digest(tmp_path: Path) -> None:
     model_path = tmp_path / "model_graph.py"
-    dict_path = tmp_path / "dict_graph.py"
+    schema_path = tmp_path / "schema_graph.py"
     model_path.write_text(
         """from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 
 class QueryParams(BaseModel):
@@ -303,92 +302,114 @@ class Report(BaseModel):
     groups: list[Group] = Field(min_length=1, max_length=2)
 
 
-@graph(namespace="default", runtime="local", params=QueryParams)
+@graph(namespace="default", runtime=Runtime.LOCAL, params=QueryParams)
 def feedback() -> None:
     _classify = node.agent(
         "triage",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="Classify each customer message.",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=Report,
     )
 """
     )
-    dict_path.write_text(
-        f"""from kora import graph, node
-from kora.artifacts import StructuredOutput
+    schema_path.write_text(
+        f"""from kora.dsl import (
+    PARAMS,
+    Harness,
+    Input,
+    JsonType,
+    Property,
+    Runtime,
+    Schema,
+    StructuredOutput,
+    graph,
+    node,
+)
 
 
 @graph(
     namespace="default",
-    runtime="local",
-    params={{
-        "additionalProperties": False,
-        "properties": {{
-            "query": {{
-                "description": "Search query",
-                "minLength": 1,
-                "type": "string",
-            }},
-        }},
-        "required": ["query"],
-        "type": "object",
-    }},
+    runtime=Runtime.LOCAL,
+    params=Schema(
+        additional_properties=False,
+        properties=[
+            Property(
+                "query",
+                Schema(
+                    description="Search query",
+                    min_length=1,
+                    type=JsonType.STRING,
+                ),
+            ),
+        ],
+        required=["query"],
+        type=JsonType.OBJECT,
+    ),
 )
 def feedback() -> None:
     _classify = node.agent(
         "triage",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="Classify each customer message.",
-        inputs={{"data": "$params"}},
-        output={{"summary": StructuredOutput}},
-        output_schema={{
-            "$schema": "{SCHEMA_DIALECT}",
-            "additionalProperties": False,
-            "properties": {{
-                "groups": {{
-                    "items": {{
-                        "additionalProperties": False,
-                        "properties": {{
-                            "ids": {{
-                                "items": {{"type": "string"}},
-                                "minItems": 1,
-                                "type": "array",
-                            }},
-                            "topic": {{
-                                "enum": ["delivery", "billing"],
-                                "type": "string",
-                            }},
-                        }},
-                        "required": ["ids", "topic"],
-                        "type": "object",
-                    }},
-                    "maxItems": 2,
-                    "minItems": 1,
-                    "type": "array",
-                }},
-            }},
-            "required": ["groups"],
-            "type": "object",
-        }},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
+        output_schema=Schema(
+            schema="{SCHEMA_DIALECT}",
+            additional_properties=False,
+            properties=[
+                Property(
+                    "groups",
+                    Schema(
+                        items=Schema(
+                            additional_properties=False,
+                            properties=[
+                                Property(
+                                    "ids",
+                                    Schema(
+                                        items=Schema(type=JsonType.STRING),
+                                        min_items=1,
+                                        type=JsonType.ARRAY,
+                                    ),
+                                ),
+                                Property(
+                                    "topic",
+                                    Schema(
+                                        enum=["delivery", "billing"],
+                                        type=JsonType.STRING,
+                                    ),
+                                ),
+                            ],
+                            required=["ids", "topic"],
+                            type=JsonType.OBJECT,
+                        ),
+                        max_items=2,
+                        min_items=1,
+                        type=JsonType.ARRAY,
+                    ),
+                ),
+            ],
+            required=["groups"],
+            type=JsonType.OBJECT,
+        ),
     )
 """
     )
 
     from_model = await compile_json(model_path)
-    from_dict = await compile_json(dict_path)
+    from_schema = await compile_json(schema_path)
 
     assert from_model.code == 0, from_model.stderr.decode()
-    assert from_dict.code == 0, from_dict.stderr.decode()
+    assert from_schema.code == 0, from_schema.stderr.decode()
     model_doc = GraphDocument.model_validate_json(from_model.stdout)
-    dict_doc = GraphDocument.model_validate_json(from_dict.stdout)
+    schema_doc = GraphDocument.model_validate_json(from_schema.stdout)
     model_ir = execution_ir(model_doc)
-    dict_ir = execution_ir(dict_doc)
+    schema_ir = execution_ir(schema_doc)
     model_digest = prepare_graph_version_identity(model_ir, {}, limits=LIMITS).digests
-    dict_digest = prepare_graph_version_identity(dict_ir, {}, limits=LIMITS).digests
-    assert model_ir == dict_ir
-    assert model_digest.ir_digest == dict_digest.ir_digest
+    schema_digest = prepare_graph_version_identity(schema_ir, {}, limits=LIMITS).digests
+    assert model_ir == schema_ir
+    assert model_digest.ir_digest == schema_digest.ir_digest
     output_schema = child(
         model_ir, "graph", "nodes", "triage", "config", "output_schema"
     )
@@ -417,27 +438,25 @@ def feedback() -> None:
     [
         """from typing import Optional
 from pydantic import BaseModel
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Node(BaseModel):
     child: Optional["Node"] = None
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=Node,
     )
 """,
         """from typing import Optional
 from pydantic import BaseModel
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class A(BaseModel):
     b: Optional["B"] = None
@@ -445,124 +464,118 @@ class A(BaseModel):
 class B(BaseModel):
     a: Optional["A"] = None
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=A,
     )
 """,
         """from typing import Any
 from pydantic import BaseModel
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     value: Any
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=Bad,
     )
 """,
         """from pydantic import BaseModel
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     value: dict[str, str]
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=Bad,
     )
 """,
         """from pydantic import BaseModel, Field
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     value: str = Field(pattern="^[a-z]+$")
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=Bad,
     )
 """,
         """from pydantic import BaseModel, ConfigDict
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     model_config = ConfigDict(extra="allow")
     value: str
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=Bad,
     )
 """,
         """from pydantic import BaseModel
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Out(BaseModel):
     value: str
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=Out(value="x"),
     )
 """,
         """from pydantic import BaseModel, Field
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     count: int = Field(min_length=1)
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=Bad,
     )
 """,
@@ -596,20 +609,19 @@ def test_compile_pydantic_model_class_is_never_executed(tmp_path: Path) -> None:
     path = tmp_path / "graph.py"
     path.write_text(
         f"""from pydantic import BaseModel
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class SideEffect(BaseModel):
     value: str = open("{marker}", "w")
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={{"data": "$params"}},
-        output={{"summary": StructuredOutput}},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=SideEffect,
     )
 """
@@ -626,21 +638,20 @@ def test_compile_pydantic_union_and_optional_field_constraints(tmp_path: Path) -
     path.write_text(
         """from typing import Literal, Optional
 from pydantic import BaseModel, Field
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Out(BaseModel):
     tag: Optional[Literal["a", "b"]] = Field(default=None, description="Tag")
     items: list[int | None] = Field(min_length=1, max_length=3)
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def ok() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=Out,
     )
 """
@@ -693,20 +704,19 @@ def test_compile_refuses_depth_exceedance_in_ast_mode(tmp_path: Path) -> None:
     path = tmp_path / "graph.py"
     path.write_text(
         f"""from pydantic import BaseModel
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class TooDeep(BaseModel):
     value: {nested}
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={{"data": "$params"}},
-        output={{"summary": StructuredOutput}},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=TooDeep,
     )
 """
@@ -736,8 +746,7 @@ def test_compile_refuses_diamond_dag_expansion_in_ast_mode(tmp_path: Path) -> No
     path = tmp_path / "graph.py"
     path.write_text(
         """from pydantic import BaseModel
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class L0(BaseModel):
     v: str
@@ -782,14 +791,14 @@ class Root(BaseModel):
     g: L3
     h: L3
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=Root,
     )
 """
@@ -885,99 +894,93 @@ def test_lower_pydantic_schema_refuses_nul_strings() -> None:
     "snippet",
     [
         """from pydantic import BaseModel
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     _secret: str
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=Bad,
     )
 """,
         """from pydantic import BaseModel, Field
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     value: str = Field(json_schema_extra={"x-custom": True})
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=Bad,
     )
 """,
         """from pydantic import BaseModel, Field
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     value: str = Field(examples=["a"])
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=Bad,
     )
 """,
         """from pydantic import BaseModel, Field
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     value: str = Field(exclude=True)
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=Bad,
     )
 """,
         """from pydantic import BaseModel
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     score: float = 1e309
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=Bad,
     )
 """,
         """from typing import Any
 from pydantic import BaseModel
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class BadParams(BaseModel):
     value: Any
@@ -985,20 +988,19 @@ class BadParams(BaseModel):
 class GoodOut(BaseModel):
     value: str
 
-@graph(namespace="default", runtime="local", params=BadParams)
+@graph(namespace="default", runtime=Runtime.LOCAL, params=BadParams)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=GoodOut,
     )
 """,
         """from pydantic import BaseModel
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class GoodParams(BaseModel):
     value: str
@@ -1006,20 +1008,19 @@ class GoodParams(BaseModel):
 class GoodOut(BaseModel):
     value: str
 
-@graph(namespace="default", runtime="local", params=GoodParams(value="x"))
+@graph(namespace="default", runtime=Runtime.LOCAL, params=GoodParams(value="x"))
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=GoodOut,
     )
 """,
         """from pydantic import BaseModel, ConfigDict
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Inner(BaseModel):
     model_config = ConfigDict(extra="allow")
@@ -1028,51 +1029,49 @@ class Inner(BaseModel):
 class Outer(BaseModel):
     inner: Inner
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=Outer,
     )
 """,
         """from pydantic import BaseModel, Field
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     value: str = Field(description="{{ data }}")
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=Bad,
     )
 """,
         """from typing import Literal
 from pydantic import BaseModel
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     tag: Literal["{{ data }}"]
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def bad() -> None:
     _a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="p",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=Bad,
     )
 """,
@@ -1107,15 +1106,15 @@ def field_source(tmp_path: Path, *fields: str) -> Path:
     path = tmp_path / "graph.py"
     path.write_text(
         "from pydantic import BaseModel, Field\n"
-        "from kora import graph, node\n"
-        "from kora.artifacts import StructuredOutput\n"
-        "class Input(BaseModel):\n"
+        "from kora.dsl import PARAMS, Harness, Input, Runtime, "
+        "StructuredOutput, graph, node\n\n"
+        "class Params(BaseModel):\n"
         + "".join(f"    {field}\n" for field in fields)
-        + '@graph(namespace="default", runtime="local", params=Input)\n'
+        + '@graph(namespace="default", runtime=Runtime.LOCAL, params=Params)\n'
         "def feedback() -> None:\n"
-        '    _a = node.agent("a", harness="codex", prompt="p",'
-        ' inputs={"data": "$params"},'
-        ' output={"summary": StructuredOutput}, output_schema=Input)\n'
+        '    _a = node.agent("a", harness=Harness.CODEX, prompt="p",'
+        ' inputs=[Input("data", PARAMS)],'
+        ' outputs=[StructuredOutput("summary")], output_schema=Params)\n'
     )
     return path
 
@@ -1242,15 +1241,15 @@ def test_compile_refuses_nul_string_in_ast_pydantic_field(tmp_path: Path) -> Non
     path = tmp_path / "graph.py"
     path.write_bytes(
         b"from pydantic import BaseModel, Field\n"
-        b"from kora import graph, node\n"
-        b"from kora.artifacts import StructuredOutput\n"
+        b"from kora.dsl import PARAMS, Harness, Input, Runtime, "
+        b"StructuredOutput, graph, node\n\n"
         b"class Bad(BaseModel):\n"
         b'    value: str = Field(description="a\x00b")\n'
-        b'@graph(namespace="default", runtime="local")\n'
+        b'@graph(namespace="default", runtime=Runtime.LOCAL)\n'
         b"def bad() -> None:\n"
-        b'    _a = node.agent("a", harness="codex", prompt="p",'
-        b' inputs={"data": "$params"},'
-        b' output={"summary": StructuredOutput}, output_schema=Bad)\n'
+        b'    _a = node.agent("a", harness=Harness.CODEX, prompt="p",'
+        b' inputs=[Input("data", PARAMS)],'
+        b' outputs=[StructuredOutput("summary")], output_schema=Bad)\n'
     )
 
     result = compile_graph(path)

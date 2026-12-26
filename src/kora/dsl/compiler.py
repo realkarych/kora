@@ -25,28 +25,36 @@ from kora.ir.document import GraphDocument
 from kora.ir.export import export_ir, render_ir_json
 from kora.ir.feedback import feedback_node
 from kora.ir.json import JsonObject
+from kora.ir.json import JsonValue as JsonValue
 
 BUILTIN_TYPES = ("AgentSession", "CommandResult", "StructuredOutput")
 
 
 @dataclass(frozen=True, slots=True)
 class CompiledGraph:
+    """A statically validated graph ready for inspection or deployment."""
+
     _ir: GraphDocument
 
     @property
     def document(self) -> JsonObject:
+        """Return a fresh JSON document with the graph and its source locations."""
         return export_ir(self._ir)
 
     @property
     def text(self) -> str:
+        """Render the compiled graph as JSON in the CLI output format."""
         return render_ir_json(self._ir)
 
 
 @dataclass(frozen=True, slots=True)
 class CompileFindings:
+    """Compilation errors and warnings for a rejected graph source."""
+
     diagnostics: DiagnosticCollection
 
     def local_diagnostics(self, path: Path) -> DiagnosticCollection:
+        """Show a safe local basename in findings without revealing directories."""
         label = local_source_label(path)
 
         def localize(finding: Diagnostic) -> Diagnostic:
@@ -72,6 +80,8 @@ class CompileFindings:
 
 
 class CompileIncomplete(RuntimeError):
+    """Raised if validation stops before establishing whether a graph is valid."""
+
     def __init__(self) -> None:
         super().__init__("Authored graph validation did not complete.")
 
@@ -143,7 +153,7 @@ def chain_nodes(syntax: GraphSyntax) -> JsonObject:
         approval.name: {
             "kind": "human_input",
             "source": location(approval.line),
-            "inputs": approval_inputs,
+            "inputs": {key: approval_inputs[key] for key in approval.input_order},
             "config": approval_config,
             "outputs": {"response": {"type": "StructuredOutput"}},
         },
@@ -272,7 +282,7 @@ def lower(
             nodes[agent.name] = {
                 "kind": "agent",
                 "source": location(agent.line),
-                "inputs": agent_inputs(producer.draft),
+                "inputs": agent_inputs(None),
                 "config": {
                     "harness": agent.harness,
                     "prompt": agent.prompt,
@@ -341,6 +351,11 @@ def lower(
 
 
 def compile_graph(path: Path) -> CompiledGraph | CompileFindings:
+    """Read a regular UTF-8 graph.py file without importing or executing it.
+
+    Return CompiledGraph on success or CompileFindings for authoring errors.
+    Raise CompileIncomplete if the validator could not complete its checks.
+    """
     try:
         source = read_source(path)
         typed = lower(graph_syntax(decode_source(source)), source)

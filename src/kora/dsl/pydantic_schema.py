@@ -594,18 +594,23 @@ def _inline_runtime_node(
 
 
 def lower_pydantic_schema(
-    model: object, *, include_dialect: bool = False
+    model: type[BaseModel], *, include_dialect: bool = False
 ) -> JsonObject:
-    """Lower a Pydantic BaseModel subclass into Kora's canonical JSON Schema subset."""
+    """Convert a BaseModel class into the JSON schema Kora uses for a graph.
+
+    Pass the class itself. Set include_dialect=True to include the Draft 2020-12
+    schema URI. Unsupported fields, recursive models and model instances raise
+    PydanticSchemaError. In graph.py pass the class directly to params or
+    output_schema instead of calling this helper.
+    """
     if isinstance(model, BaseModel):
         raise PydanticSchemaError("Pass a BaseModel subclass, not an instance.")
     if not _is_model_subclass(model):
         raise PydanticSchemaError("Expected a Pydantic BaseModel subclass.")
-    cls = cast("type[BaseModel]", model)
-    _validate_runtime_model(cls, frozenset({cls}), 1, {})
-    model_titles = _collect_explicit_titles(cls)
+    _validate_runtime_model(model, frozenset({model}), 1, {})
+    model_titles = _collect_explicit_titles(model)
     try:
-        raw_schema = parse_json_object(cls.model_json_schema())
+        raw_schema = parse_json_object(model.model_json_schema())
     except (
         PydanticInvalidForJsonSchema,
         PydanticSchemaGenerationError,
@@ -629,13 +634,13 @@ def lower_pydantic_schema(
     lowered = _inline_runtime_node(
         raw_schema,
         defs,
-        frozenset({cls.__name__}),
+        frozenset({model.__name__}),
         1,
         _ExpansionBudget(),
         is_root=True,
         keep_title=False,
         model_titles=model_titles,
-        def_name=cls.__name__,
+        def_name=model.__name__,
     )
     if not isinstance(lowered, dict):
         raise PydanticSchemaError("Root Pydantic schema must be an object.")

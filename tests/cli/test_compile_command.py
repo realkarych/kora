@@ -42,6 +42,8 @@ LIVE_CLAUDE_VERIFIER_SHA256 = (
     "9098f7c2d9969281290ce27e0229d34ea395ab8d87c00a97787b1adf9172670e"
 )
 CHANGE_OPERAND = b'"{input_root}/change.json"'
+COMMAND_INPUTS = b'inputs=[Input("change", prepare.change)]'
+APPROVAL_INPUTS = b'inputs=[Input("change", prepare.change), Input("gate", check)]'
 SOURCE_LIMIT = 65_536
 PRIVATE_FORMAT = "private-format-marker"
 CHECK_SOURCE_CLOSURE = """
@@ -148,7 +150,7 @@ async def test_cli_compile_deploys_and_starts_the_checked_example(
         tmp_path / "modified.py", original.replace(b'"checked"', b'"checked again"')
     )
     mismatch = write_source(
-        tmp_path / "mismatch.py", original.replace(b'"claude"', b'"fake"')
+        tmp_path / "mismatch.py", original.replace(b"Harness.CLAUDE", b"Harness.CODEX")
     )
 
     first = await compile_json(EXAMPLE)
@@ -226,7 +228,7 @@ async def test_cli_compile_deploys_and_starts_the_checked_example(
         ("graph", "nodes", "agent", "config", "harness"),
     )
     assert finding.location is not None
-    assert (finding.location.file, finding.location.line) == ("<source>", 8)
+    assert (finding.location.file, finding.location.line) == ("<source>", 17)
 
 
 def assert_skeleton(document: JsonObject, source: bytes) -> None:
@@ -430,9 +432,7 @@ async def test_compile_live_claude_example_matches_reference_ir() -> None:
         }
 
 
-def assert_live_claude_refusal(
-    result: ProcessResult, path: Path, code: str, line: int
-) -> None:
+def assert_git_refusal(result: ProcessResult, path: Path, code: str, line: int) -> None:
     details = findings_from(result)
     (finding,) = details.errors
     assert result.code != 0
@@ -465,21 +465,21 @@ def assert_live_claude_refusal(
 @pytest.mark.parametrize(
     ("fragment", "replacement", "owner"),
     [
-        (b")(change=prepare.change)", b")", b"check = node.command("),
+        (COMMAND_INPUTS + b",", b"", b"check = node.command("),
         (
-            b")(change=prepare.change)",
-            b")(change=unknown.change)",
-            b")(change=prepare.change)",
+            COMMAND_INPUTS,
+            b'inputs=[Input("change", unknown.change)]',
+            COMMAND_INPUTS,
         ),
         (
-            b")(change=prepare.change)",
-            b")(change=prepare.unknown)",
-            b")(change=prepare.change)",
+            COMMAND_INPUTS,
+            b'inputs=[Input("change", prepare.unknown)]',
+            COMMAND_INPUTS,
         ),
         (
-            b")(change=prepare.change)",
-            b")(change=prepare.session)",
-            b")(change=prepare.change)",
+            COMMAND_INPUTS,
+            b'inputs=[Input("change", prepare.session)]',
+            COMMAND_INPUTS,
         ),
         (
             b"workspace=prepare.change",
@@ -487,14 +487,14 @@ def assert_live_claude_refusal(
             b"workspace=prepare.change",
         ),
         (
-            b"change=prepare.change, gate=check",
-            b"change=prepare.session, gate=check",
-            b"change=prepare.change, gate=check",
+            APPROVAL_INPUTS,
+            b'inputs=[Input("change", prepare.session), Input("gate", check)]',
+            APPROVAL_INPUTS,
         ),
         (
-            b"change=prepare.change, gate=check",
-            b"change=prepare.change, gate=prepare",
-            b"change=prepare.change, gate=check",
+            APPROVAL_INPUTS,
+            b'inputs=[Input("change", prepare.change), Input("gate", prepare)]',
+            APPROVAL_INPUTS,
         ),
     ],
     ids=[
@@ -511,6 +511,7 @@ async def test_compile_refuses_unbound_demo_commit_reference(
     tmp_path: Path, fragment: bytes, replacement: bytes, owner: bytes
 ) -> None:
     source = LIVE_CLAUDE_EXAMPLE.read_bytes()
+    assert source.count(fragment) == 1
     line = source_line(source, owner)
     path = write_source(
         tmp_path / "reference.py", source.replace(fragment, replacement)
@@ -518,7 +519,42 @@ async def test_compile_refuses_unbound_demo_commit_reference(
 
     result = await compile_json(path)
 
-    assert_live_claude_refusal(result, path, "DSL003", line)
+    assert_git_refusal(result, path, "DSL003", line)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("example", "inputs", "binding", "owner"),
+    [
+        (EXAMPLE, b'inputs=[Input("gate", check)]', b"(gate=check)", b"    approval("),
+        (
+            LIVE_CLAUDE_EXAMPLE,
+            COMMAND_INPUTS,
+            b"(change=prepare.change)",
+            b"check = node.command(",
+        ),
+        (
+            LIVE_CLAUDE_EXAMPLE,
+            APPROVAL_INPUTS,
+            b"(change=prepare.change, gate=check)",
+            b"    approval(",
+        ),
+    ],
+    ids=["cli-approval", "git-command", "git-approval"],
+)
+async def test_compile_refuses_git_inputs_in_a_second_call(
+    tmp_path: Path, example: Path, inputs: bytes, binding: bytes, owner: bytes
+) -> None:
+    source = example.read_bytes()
+    fragment = b"        " + inputs + b",\n    )"
+    assert source.count(fragment) == 1
+    path = write_source(
+        tmp_path / "curried.py", source.replace(fragment, b"    )" + binding)
+    )
+
+    result = await compile_json(path)
+
+    assert_git_refusal(result, path, "DSL016", source_line(source, owner))
 
 
 @pytest.mark.asyncio
@@ -596,20 +632,24 @@ async def test_compile_live_claude_refuses_unsupported_placeholders(
 
     result = await compile_json(path)
 
-    assert_live_claude_refusal(result, path, code, line)
+    assert_git_refusal(result, path, code, line)
 
 
 @pytest.mark.parametrize(
     ("fragment", "replacement", "code"),
     [
-        (b'harness="claude",', b'harness="claude", harness="fake",', "DSL016"),
+        (
+            b"harness=Harness.CLAUDE,",
+            b"harness=Harness.CLAUDE, harness=Harness.CODEX,",
+            "DSL016",
+        ),
         (b'command("gate"', b'command("agent"', "DSL002"),
         (b"check = node.command", b"prepare = node.command", "DSL016"),
         (b"prepare = node.agent", b"node = node.agent", "DSL016"),
         (b"def skeleton()", b"def graph()", "DSL016"),
-        (b"prepare >> check", b"check >> prepare", "DSL003"),
-        (b"prepare >> check", b"prepare >>> check", "DSL016"),
-        (b"gate=check", b"gate=prepare", "DSL003"),
+        (b"check.after(prepare)", b"prepare.after(check)", "DSL003"),
+        (b"check.after(prepare)", b"check.before(prepare)", "DSL016"),
+        (b'Input("gate", check)', b'Input("gate", prepare)', "DSL003"),
         (b'cmd=["printf", "checked"]', b'args=["printf"]', "DSL011"),
         (b'timeout="1h"', b'timeout="not-a-duration"', "DSL016"),
         (b'"checked"', b'"{resource_" "root}"', "DSL016"),
@@ -726,8 +766,8 @@ async def test_cli_compile_enforces_source_byte_and_token_limits(
     assert byte_error.hint is None
     assert "1024-token limit" in token_error.message
     assert token_error.hint == (
-        "Keep the whole file within 1,024 tokens. Replace verbose JSON Schema "
-        "dicts in params and output_schema with Pydantic "
+        "Keep the whole file within 1,024 tokens. Replace verbose Schema "
+        "declarations in params and output_schema with Pydantic "
         "BaseModel subclasses. Punctuation and literals count as tokens. Comments "
         "and blank lines do not."
     )

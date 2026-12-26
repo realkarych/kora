@@ -33,10 +33,10 @@ kora doctor --personal
 
 | Код | Причина | Что делать |
 | --- | --- | --- |
-| `DSL003` | Неприсвоенный вызов `node.agent(...)`, вход без имени порта, неверный путь или цикл | Присвойте каждый узел локальной переменной и передавайте именованный словарь вроде `inputs={"data": "$params"}` |
+| `DSL003` | Вызов `node.agent(...)` без присваивания, вход без имени, неверный путь или цикл | Присвойте результат вызова локальной переменной и укажите имя входа, например `inputs=[Input("data", PARAMS)]` |
 | `DSL011` | Неизвестный именованный аргумент или `retry` на фиксированном `feedback_report` | Сверьте имя с подсказкой, уберите `retry` с `kora.standalone.feedback_report` и при необходимости перенесите повторы на агента |
-| `DSL016` | Превышен лимит 1 024 токена, 64 KiB или глубина 16, либо в `Field(...)` смешаны позиционный аргумент и `default=` | Замените громоздкие словари схем на классы Pydantic `BaseModel` и уберите лишние поля. См. [Схемы](./schemas.md). |
-| `IR018` в `config.harness` | Поле `harness` на агенте не совпадает с активным сервисом (`"codex"` или `"pi"`) | Задайте одинаковое поле `harness` под запущенный сервис (Codex или Pi) на всех агентах и перекомпилируйте |
+| `DSL016` | Ошибка импорта, превышение лимита в 1 024 токена, 64 KiB или 16 уровней вложенности, либо позиционный аргумент вместе с `default=` в `Field(...)` | Соберите все имена Kora в одной инструкции `from kora.dsl import ...`. Сократите [схемы](./schemas.md) с помощью `BaseModel` и уберите лишние поля. |
+| `IR018` в `config.harness` | Настройка агента не совпадает с настройкой сервиса | В зависимости от сервиса укажите на всех агентах `harness=Harness.CODEX` или `harness=Harness.PI` и перекомпилируйте граф |
 | `IR028` | Запрещённый в персональном профиле параметр (`runtime.limits.budget_usd`, `tool_policy`, `sandbox`, `network_policy`, секреты) или неверная тема `topic` в `feedback_report` | Уберите неподдерживаемые поля. В группировке `feedback_report` ограничьте `topic` значениями `billing` и `delivery` через `Literal`, `enum` или `const`, либо используйте отдельный агент. |
 
 ## Входы и старт запусков
@@ -59,7 +59,7 @@ kora run graph.py \
 | Ошибка или симптом | Причина | Что делать |
 | --- | --- | --- |
 | Запуск успешен, но метка неверна или получено `false` | `succeeded` подтверждает только валидный JSON по `output_schema`, при этом модель может ошибиться или вернуть `approved: false` | Проверьте `kora inputs run_ID` и `kora trace run_ID --view prompt`, уточните промпт в `graph.py` и запустите с новым ключом |
-| `artifact_invalid` | Ответ нарушил `output_schema`, путь `select(...)` не нашёл поле или `coalesce` получил ноль либо несколько активных входов | Выполните `kora trace run_ID` и сопоставьте `attempt_id` с `standalone.personal_artifact_invalid` в `service.log` (`output_schema_*`, `missing_field`, `coalesce_requires_one_input`) |
+| `artifact_invalid` | Ответ нарушил `output_schema`, путь `select(...)` не нашёл поле или `Coalesce` получил ноль либо несколько активных входов | Выполните `kora trace run_ID` и сопоставьте `attempt_id` с `standalone.personal_artifact_invalid` в `service.log` (`output_schema_*`, `missing_field`, `coalesce_requires_one_input`) |
 | `unknown_message_id`, `duplicate_message_id`, `missing_message_id`, `invalid_topic`, `unknown_candidate_id`, `duplicate_candidate_id` | Встроенная проверка отчёта нашла выдуманный, пропущенный или дублирующийся ID либо недопустимую тему | Сверьте `kora inputs run_ID` с `kora artifacts run_ID` и `kora artifact art_ID` или откройте **Compare with run inputs** в [веб-консоли](./console.md) |
 | `cel_bound_exceeded` | Проекция данных для ветвления превысила 256 значений (с учётом контейнеров) или 4 096 байт компактного UTF-8 JSON | Найдите `engine.branch.failed` в `service.log` (`values_limit_256` или `bytes_limit_4096`) и сузьте вход ветвления через `select(...)` |
 | `API002` при чтении результата | Запуск ещё выполняется (`run_in_progress`) или завершился со статусом `run_failed` либо `run_cancelled` без результата | Проверьте `kora events run_ID`, `kora trace run_ID` и `kora cost run_ID` или дождитесь завершения через `kora result run_ID --wait` |
@@ -77,7 +77,7 @@ kora artifact art_ID
 | Ошибка или симптом | Причина | Что делать |
 | --- | --- | --- |
 | Таймаут `CLT002` или Ctrl-C | `kora run`, `trigger --wait` и `result --wait` по умолчанию ждут 120 секунд (`--timeout` принимает от `1` до `600`). Прерывание оставляет запуск активным. | Продолжите ожидание через `kora result run_ID --wait --timeout 600`, проверьте `kora events run_ID` или отмените через `kora cancel run_ID --preview` |
-| Шаг не повторился после сбоя | По умолчанию выполняется 1 попытка. Даже при `retry={"max_attempts": 2}` ошибка `provider_limited` сразу останавливает шаг, а валидный по схеме неверный ответ не вызывает `artifact_invalid`. | Добавьте `retry={"max_attempts": 2}` на подходящий шаг агента или `op=`, проверьте `kora events run_ID` и сделайте паузу после `provider_limited` |
+| Шаг не повторился после сбоя | По умолчанию даётся одна попытка. Ошибка `provider_limited` сразу останавливает шаг. Неверная метка, которую допускает схема, не вызывает `artifact_invalid`. | Добавьте `Retry` в импорт из `kora.dsl` и укажите `retry=Retry(max_attempts=2)` на [подходящем шаге](./retries.md). Проверьте `kora events run_ID` и сделайте паузу после `provider_limited`. |
 | `worker_shutdown` | Персональный сервис остановили во время работы шага | Перезапустите `kora up`, проверьте учтённый расход через `kora cost run_ID` и создайте новый запуск с новым `--idempotency-key` |
 | HTTP 503 `API011` при публикации или чтении | Временно заняты слоты подготовки графов или чтения | `kora deploy` и `kora run` сами повторяют публикацию до 3 раз. Чтения повторите напрямую, а старт — с тем же `--idempotency-key` и входами. |
 

@@ -259,7 +259,9 @@ async def test_protection_rejects_different_selection_and_compiled_harness(
     settings = stand.settings
     selected = stand.services.selection.harness
     alternate = "pi" if selected == "codex" else "codex"
-    changed = stand.source.replace(f'harness="{selected}"', f'harness="{alternate}"')
+    changed = stand.source.replace(
+        f"Harness.{selected.upper()}", f"Harness.{alternate.upper()}"
+    )
     candidate = document(tmp_path, changed.replace("Return", "Now return")) | {
         "expected_revision": 1
     }

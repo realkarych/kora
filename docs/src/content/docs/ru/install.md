@@ -119,7 +119,7 @@ kora install-agent pi
 kora setup --pi
 ```
 
-В ответе `auth check` должны быть статус `ready` и поле `authType` со значением `oauth`. Проверьте сервис командой `kora doctor --personal --pi` и указывайте `harness="pi"` на всех агентах в своих графах. `kora demo --run` автоматически подстраивается под активный локальный сервис.
+В ответе `auth check` должны быть статус `ready` и поле `authType` со значением `oauth`. Проверьте сервис командой `kora doctor --personal --pi` и указывайте `harness=Harness.PI` на всех агентах в своих графах. `kora demo --run` автоматически подстраивается под активный локальный сервис.
 
 ## Офлайн-компилятор на macOS и Linux
 
@@ -138,4 +138,19 @@ PYTHONPATH=src uv run --no-sync python -m kora compile \
   examples/walking-skeleton/graph.py --format json
 ```
 
-Компилятор разбирает Python статически без запуска файла и выводит JSON IR с узлами `agent`, `gate` и `approve`. Переходите к [Первому графу](./first-graph.md), чтобы написать и скомпилировать свой граф.
+Компилятор разбирает Python без запуска файла и выводит JSON IR с узлами `agent`, `gate` и `approve`.
+
+В VS Code с Pylance откройте папку с графом и выполните команду **Python: Select Interpreter**.
+
+- Если вы установили Kora из wheel-пакета, выберите интерпретатор этого окружения. Для персональной установки из исходников это `$HOME/.local/share/kora/app/bin/python`. Дополнительные пути не нужны.
+- Для офлайн-компилятора из примера выше выберите `$HOME/src/kora/.venv/bin/python`. С флагом `--no-install-project` uv устанавливает только зависимости. `PYTHONPATH=src` действует лишь для команды компиляции.
+
+Во втором случае, если граф находится вне репозитория, добавьте абсолютный путь к каталогу `src` в файл `.vscode/settings.json` рабочей области графа. Замените `/Users/alex` на путь к своему домашнему каталогу.
+
+```json
+{
+  "python.analysis.extraPaths": ["/Users/alex/src/kora/src"]
+}
+```
+
+Переходите к [Первому графу](./first-graph.md), чтобы написать и скомпилировать свой граф.

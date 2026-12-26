@@ -30,26 +30,33 @@ SCORE_PATH = ("score", "inputs", "v", "path")
 
 WORKFLOW = """
     seed = node.transform(
-        "seed", op="project", inputs={"p":"$params"},
-        spec={"value":"p.value", "text":"p.text", "count":{"literal":7}},
-        output_schema={
-            "type":"object", "required":["text","value"],
-            "properties":{
-                "text":{"type":"string"}, "count":{"type":"integer"},
-                "value":{"anyOf":[{"type":"number"},{"type":"null"}]},
-            },
-        },
+        "seed", inputs=[Input("p", PARAMS)],
+        op=Project([
+            Copy("value", "p.value"),
+            Copy("text", "p.text"),
+            Constant("count", 7),
+        ]),
+        output_schema=Schema(
+            type=JsonType.OBJECT, required=["text", "value"],
+            properties=[
+                Property("text", Schema(type=JsonType.STRING)),
+                Property("count", Schema(type=JsonType.INTEGER)),
+                Property("value", Schema(
+                    any_of=[Schema(type=JsonType.NUMBER), Schema(type=JsonType.NULL)]
+                )),
+            ],
+        ),
     )
-    branch("route", inputs={"s":seed.output}, when="inputs.s.text == 'score'",
-        then=score, otherwise=note)
     score = node.transform(
-        "score", op="project", inputs={"v":select(seed.output, "value")},
-        spec={"score":"v"}, output_schema=Score,
+        "score", inputs=[Input("v", select(seed.output, "value"))],
+        op=Project([Copy("score", "v")]), output_schema=Score,
     )
     note = node.transform(
-        "note", op="project", inputs={"s":seed.output},
-        spec={"text":"s.text"}, output_schema=Note,
+        "note", inputs=[Input("s", seed.output)],
+        op=Project([Copy("text", "s.text")]), output_schema=Note,
     )
+    branch("route", inputs=[Input("s", seed.output)], when="inputs.s.text == 'score'",
+        then=score, otherwise=note)
 """
 
 
@@ -100,7 +107,9 @@ async def historical_projection(
 async def test_prior_skipped_disjoint_projection_replays_only_with_verified_route(
     scenario: Scenario,
 ) -> None:
-    body = WORKFLOW.replace('"type":"number"', '"type":"string"')
+    body = WORKFLOW.replace(
+        "Schema(type=JsonType.NUMBER)", "Schema(type=JsonType.STRING)"
+    )
     params: JsonObject = {"text": "note", "value": "seven"}
     original = await scenario.execute(
         body.replace('select(seed.output, "value")', 'select(seed.output, "count")'),
@@ -143,7 +152,9 @@ async def test_prior_skipped_disjoint_projection_replays_only_with_verified_rout
 async def test_replay_rejects_direct_mismatch_or_executed_disjoint_projection(
     scenario: Scenario, route: str, path: str, state: str
 ) -> None:
-    body = WORKFLOW.replace('"type":"number"', '"type":"string"')
+    body = WORKFLOW.replace(
+        "Schema(type=JsonType.NUMBER)", "Schema(type=JsonType.STRING)"
+    )
     params: JsonObject = {"text": route, "value": "seven"}
     await scenario.execute(
         body.replace('select(seed.output, "value")', 'select(seed.output, "count")'),
@@ -159,30 +170,38 @@ async def test_replay_rejects_direct_mismatch_or_executed_disjoint_projection(
 
 COALESCE = """
     search = node.agent(
-        "search", harness="codex", prompt="search",
-        inputs={"data":"$params"}, output_schema=Ids,
+        "search", harness=Harness.CODEX, prompt="search",
+        inputs=[Input("data", PARAMS)], output_schema=Ids,
     )
     link = node.agent(
-        "link", harness="codex", prompt="link",
-        inputs={"match":search.summary}, output_schema=Note,
+        "link", harness=Harness.CODEX, prompt="link",
+        inputs=[Input("match", search.summary)], output_schema=Note,
     )
     review = node.agent(
-        "review", harness="codex", prompt="review",
-        inputs={"match":search.summary},
-        output_schema={"type":"object","properties":{
-            "text":{"anyOf":[{"type":"integer"},{"type":"null"}]}
-        }},
+        "review", harness=Harness.CODEX, prompt="review",
+        inputs=[Input("match", search.summary)],
+        output_schema=Schema(
+            type=JsonType.OBJECT,
+            properties=[
+                Property("text", Schema(
+                    any_of=[Schema(type=JsonType.INTEGER), Schema(type=JsonType.NULL)]
+                )),
+            ],
+        ),
     )
     fallback = node.agent(
-        "fallback", harness="codex", prompt="fallback",
-        inputs={"match":search.summary}, output_schema=Note,
+        "fallback", harness=Harness.CODEX, prompt="fallback",
+        inputs=[Input("match", search.summary)], output_schema=Note,
     )
-    branch("route", inputs={"choice":search.summary},
+    branch("route", inputs=[Input("choice", search.summary)],
         when="size(inputs.choice.ids) == 1", then=link, otherwise=(review, fallback))
     audit = node.transform(
-        "audit", op="project", trigger_rule="none_failed_min_one_success",
-        inputs={"a":optional(link.summary), "b":optional(review.summary)},
-        spec={"text":{"coalesce":["a.text","b.text"]}}, output_schema=Note,
+        "audit", trigger_rule=TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS,
+        inputs=[
+            Input("a", optional(link.summary)),
+            Input("b", optional(review.summary)),
+        ],
+        op=Project([Coalesce("text", ["a.text", "b.text"])]), output_schema=Note,
     )
 """
 
@@ -226,17 +245,22 @@ async def test_replay_accepts_unused_literal_for_a_nullable_output(
     scenario: Scenario,
 ) -> None:
     body = WORKFLOW.replace(
-        'spec={"score":"v"}, output_schema=Score,',
+        'op=Project([Copy("score", "v")]), output_schema=Score,',
         """
-        spec={"score":{"literal":"seven"}},
-        output_schema={"type":"object","properties":{
-            "score":{"anyOf":[{"type":"integer"},{"type":"null"}]}
-        }},
+        op=Project([Constant("score", "seven")]),
+        output_schema=Schema(
+            type=JsonType.OBJECT,
+            properties=[
+                Property("score", Schema(
+                    any_of=[Schema(type=JsonType.INTEGER), Schema(type=JsonType.NULL)]
+                )),
+            ],
+        ),
     """,
     )
     params: JsonObject = {"text": "note", "value": 7}
     original = await scenario.execute(
-        body.replace('"literal":"seven"', '"literal":7'), params, {}
+        body.replace('Constant("score", "seven")', 'Constant("score", 7)'), params, {}
     )
     config = builtin_config("project", ["v"], {"score": {"literal": "seven"}})
     document = await historical_projection(scenario, ("score", "config"), config)

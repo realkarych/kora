@@ -1,0 +1,343 @@
+from collections.abc import Sequence
+from typing import Final, Literal, overload
+
+from pydantic import MISSING, BaseModel
+
+from kora.dsl.authoring import (
+    CompareSets,
+    Input,
+    Merge,
+    PickWinner,
+    Project,
+    Retry,
+    Schema,
+    StructuredOutput,
+    VcsRef,
+)
+from kora.dsl.choices import CheckRule, Harness, TriggerRule
+from kora.dsl.references import (
+    AgentStep,
+    CandidateStep,
+    Change,
+    CheckStep,
+    CommandStep,
+    GateStep,
+    GitStep,
+    Port,
+    ReportStep,
+    SelectorStep,
+    StructuredStep,
+    SubgraphStep,
+    TransformStep,
+    static_only,
+)
+from kora.dsl.steps import SubgraphBody
+
+
+class Nodes:
+    """Step declarations available under node in a graph or a subgraph body."""
+
+    @overload
+    @staticmethod
+    def agent(
+        node_id: str,
+        /,
+        *,
+        harness: Literal[Harness.CODEX, Harness.PI],
+        prompt: str,
+        inputs: list[Input],
+        output_schema: type[BaseModel] | Schema,
+        outputs: list[StructuredOutput[Literal["summary"]]] | MISSING = MISSING,
+        retry: Retry | MISSING = MISSING,
+        trigger_rule: TriggerRule | MISSING = MISSING,
+        attempt_invariant: Literal[True] | MISSING = MISSING,
+    ) -> AgentStep:
+        """Run one tool-free turn. Read the validated answer on .summary by default."""
+
+    @overload
+    @staticmethod
+    def agent(
+        node_id: str,
+        /,
+        *,
+        harness: Literal[Harness.CODEX, Harness.PI],
+        prompt: str,
+        inputs: list[Input],
+        output_schema: type[BaseModel] | Schema,
+        outputs: list[StructuredOutput[str]],
+        retry: Retry | MISSING = MISSING,
+        trigger_rule: TriggerRule | MISSING = MISSING,
+        attempt_invariant: Literal[True] | MISSING = MISSING,
+    ) -> StructuredStep:
+        """Read a custom output through .port, using the declared name in the graph."""
+
+    @overload
+    @staticmethod
+    def agent(
+        node_id: str,
+        /,
+        *,
+        harness: Harness,
+        prompt: str,
+        outputs: list[StructuredOutput[Literal["summary"]]],
+    ) -> AgentStep:
+        """Produce a summary for a Git approval graph without a candidate change."""
+
+    @overload
+    @staticmethod
+    def agent(
+        node_id: str,
+        /,
+        *,
+        harness: Literal[Harness.CLAUDE],
+        prompt: str,
+        outputs: list[VcsRef],
+        trust_repo_config: Literal[False],
+        inputs: list[Input] | MISSING = MISSING,
+    ) -> GitStep:
+        """Produce a Git change for a command and approval with repository trust off."""
+
+    @overload
+    @staticmethod
+    def agent(
+        node_id: str,
+        /,
+        *,
+        harness: Literal[Harness.CLAUDE],
+        prompt: str,
+        outputs: list[VcsRef | StructuredOutput[Literal["summary"]]],
+        trust_repo_config: Literal[False],
+        output_schema: type[BaseModel] | Schema,
+        inputs: list[Input] | MISSING = MISSING,
+    ) -> CandidateStep:
+        """Produce a Git change and a structured summary for candidate selection."""
+
+    @staticmethod
+    def agent(
+        node_id: str,
+        /,
+        *,
+        harness: Harness,
+        prompt: str,
+        inputs: list[Input] | MISSING = MISSING,
+        output_schema: type[BaseModel] | Schema | MISSING = MISSING,
+        outputs: Sequence[StructuredOutput[str] | VcsRef] | MISSING = MISSING,
+        retry: Retry | MISSING = MISSING,
+        trigger_rule: TriggerRule | MISSING = MISSING,
+        attempt_invariant: Literal[True] | MISSING = MISSING,
+        trust_repo_config: Literal[False] | MISSING = MISSING,
+    ) -> StructuredStep | GitStep:
+        """Ask an agent to produce a structured answer.
+
+        Bind run data with inputs=[Input("data", PARAMS)]. Pass a BaseModel
+        class or Schema as output_schema. The default output is .summary.
+        Set retry=Retry(max_attempts=2) to allow one retry on a personal service.
+        In a subgraph, attempt_invariant=True reuses the first iteration's answer.
+        """
+        static_only()
+
+    @overload
+    @staticmethod
+    def transform(
+        node_id: str,
+        /,
+        *,
+        op: Project | Merge | CompareSets | PickWinner,
+        inputs: list[Input],
+        output_schema: type[BaseModel] | Schema,
+        outputs: list[StructuredOutput[Literal["output"]]] | MISSING = MISSING,
+        retry: Retry | MISSING = MISSING,
+        trigger_rule: TriggerRule | MISSING = MISSING,
+        attempt_invariant: Literal[True] | MISSING = MISSING,
+    ) -> TransformStep:
+        """Run a built-in operation and read the validated result on .output."""
+
+    @overload
+    @staticmethod
+    def transform(
+        node_id: str,
+        /,
+        *,
+        op: Project | Merge | CompareSets | PickWinner,
+        inputs: list[Input],
+        output_schema: type[BaseModel] | Schema,
+        outputs: list[StructuredOutput[str]],
+        retry: Retry | MISSING = MISSING,
+        trigger_rule: TriggerRule | MISSING = MISSING,
+        attempt_invariant: Literal[True] | MISSING = MISSING,
+    ) -> StructuredStep:
+        """Read a custom output through .port, using the declared name in the graph."""
+
+    @staticmethod
+    def transform(
+        node_id: str,
+        /,
+        *,
+        op: Project | Merge | CompareSets | PickWinner,
+        inputs: list[Input],
+        output_schema: type[BaseModel] | Schema,
+        outputs: Sequence[StructuredOutput[str]] | MISSING = MISSING,
+        retry: Retry | MISSING = MISSING,
+        trigger_rule: TriggerRule | MISSING = MISSING,
+        attempt_invariant: Literal[True] | MISSING = MISSING,
+    ) -> StructuredStep:
+        """Run Project, Merge, CompareSets or PickWinner on named inputs.
+
+        Read the checked result on .output by default. To copy a field use
+        op=Project([Copy("title", "draft.title")]) with an input named draft.
+        Set trigger_rule for a branch join and retry for eligible failures.
+        """
+        static_only()
+
+    @overload
+    @staticmethod
+    def command(
+        node_id: str,
+        /,
+        *,
+        op: Project | Merge | CompareSets | PickWinner,
+        inputs: list[Input],
+        output_schema: type[BaseModel] | Schema,
+        outputs: list[StructuredOutput[Literal["output"]]] | MISSING = MISSING,
+        retry: Retry | MISSING = MISSING,
+        trigger_rule: TriggerRule | MISSING = MISSING,
+        attempt_invariant: Literal[True] | MISSING = MISSING,
+    ) -> TransformStep:
+        """Run a built-in operation with the same options as node.transform."""
+
+    @overload
+    @staticmethod
+    def command(
+        node_id: str,
+        /,
+        *,
+        op: Project | Merge | CompareSets | PickWinner,
+        inputs: list[Input],
+        output_schema: type[BaseModel] | Schema,
+        outputs: list[StructuredOutput[str]],
+        retry: Retry | MISSING = MISSING,
+        trigger_rule: TriggerRule | MISSING = MISSING,
+        attempt_invariant: Literal[True] | MISSING = MISSING,
+    ) -> StructuredStep:
+        """Read a custom output through .port, using the declared name in the graph."""
+
+    @overload
+    @staticmethod
+    def command(
+        node_id: str,
+        /,
+        *,
+        cmd: list[str],
+    ) -> GateStep:
+        """Run a Git check after a summary-only agent with check.after(prepare)."""
+
+    @overload
+    @staticmethod
+    def command(
+        node_id: str,
+        /,
+        *,
+        cmd: list[str],
+        workspace: Change,
+        inputs: list[Input],
+    ) -> GateStep:
+        """Check the change bound to both workspace and the change input."""
+
+    @overload
+    @staticmethod
+    def command(
+        node_id: str,
+        /,
+        *,
+        cmd: list[str],
+        inputs: list[Input],
+        outputs: list[StructuredOutput[Literal["report"]]],
+        output_file: str,
+        workspace: Change | MISSING = MISSING,
+    ) -> ReportStep:
+        """Read .report from an installed feedback command or a Git benchmark."""
+
+    @overload
+    @staticmethod
+    def command(
+        node_id: str,
+        /,
+        *,
+        cmd: list[str],
+        inputs: list[Input],
+        outputs: list[StructuredOutput[Literal["winner"]]],
+        output_file: str,
+    ) -> SelectorStep:
+        """Select .winner from the candidate changes, reports and benchmark gates."""
+
+    @staticmethod
+    def command(
+        node_id: str,
+        /,
+        *,
+        cmd: list[str] | MISSING = MISSING,
+        op: Project | Merge | CompareSets | PickWinner | MISSING = MISSING,
+        inputs: list[Input] | MISSING = MISSING,
+        output_schema: type[BaseModel] | Schema | MISSING = MISSING,
+        outputs: Sequence[StructuredOutput[str]] | MISSING = MISSING,
+        output_file: str | MISSING = MISSING,
+        workspace: Change | MISSING = MISSING,
+        retry: Retry | MISSING = MISSING,
+        trigger_rule: TriggerRule | MISSING = MISSING,
+        attempt_invariant: Literal[True] | MISSING = MISSING,
+    ) -> StructuredStep | CommandStep:
+        """Choose a built-in operation with op or a supported command with cmd.
+
+        On a personal service, cmd accepts only the installed feedback report
+        with outputs=[StructuredOutput("report")] and output_file="report.json".
+        Only op supports retries. Bind changes and gates with Input objects.
+        """
+        static_only()
+
+    @staticmethod
+    def check(
+        node_id: Literal["quote_source"],
+        /,
+        *,
+        rule: CheckRule,
+        inputs: list[Input],
+        source: Literal["data.message"],
+        quote: Literal["answer.quote"],
+    ) -> CheckStep:
+        """Check an exact quote against its source in the recorded support review.
+
+        Bind data to PARAMS and answer to the classifier's summary. Pass
+        the check's .report as evidence to node.human_input.
+        """
+        static_only()
+
+    @staticmethod
+    def human_input(
+        node_id: str,
+        /,
+        *,
+        result: AgentStep,
+        question: str,
+        evidence: Port | MISSING = MISSING,
+    ) -> None:
+        """End a team graph with an Inbox question about the agent's result.
+
+        Pass the agent variable itself as result. Keep its default .summary
+        output for Inbox review. The recorded quote review
+        additionally requires evidence from node.check. The wait expires in one hour.
+        """
+        static_only()
+
+    @staticmethod
+    def subgraph(
+        node_id: str, /, *, body: SubgraphBody, max_attempts: Literal[1, 2, 3]
+    ) -> SubgraphStep:
+        """Run a declared @subgraph body for up to three iterations.
+
+        Pass the body function by name. Read the named Export after success.
+        max_attempts includes the first iteration and is separate from step retries.
+        """
+        static_only()
+
+
+node: Final[Nodes] = Nodes()

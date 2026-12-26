@@ -1,25 +1,36 @@
-from kora.artifacts import VcsRef
-
-from kora import approval, graph, node
+from kora.dsl import (
+    ApprovalBindings,
+    ApprovalChannel,
+    ApprovalTarget,
+    Harness,
+    Input,
+    OnExpiry,
+    Runtime,
+    Vcs,
+    VcsRef,
+    approval,
+    graph,
+    node,
+)
 
 
 @graph(
     namespace="example",
     repo="/operator-owned/demo.git",
     rev="1111111111111111111111111111111111111111",
-    runtime="local",
-    vcs="git",
+    runtime=Runtime.LOCAL,
+    vcs=Vcs.GIT,
 )
 def live_claude_local_git() -> None:
     prepare = node.agent(
         "agent",
-        harness="claude",
+        harness=Harness.CLAUDE,
         prompt=(
             "Write exactly one line containing kora live demo followed by a newline "
             "to demo.txt. Leave the change in the worktree for kora to publish. "
             "Do not edit other files, commit, or push."
         ),
-        output={"change": VcsRef},
+        outputs=[VcsRef("change")],
         trust_repo_config=False,
     )
     check = node.command(
@@ -124,12 +135,17 @@ verify(sys.argv[1], sys.argv[2])
             "{input_root}/change.json",
         ],
         workspace=prepare.change,
-    )(change=prepare.change)
-    prepare >> check
+        inputs=[Input("change", prepare.change)],
+    )
+    check.after(prepare)
     approval(
         "approve",
-        channel="cli",
+        channel=ApprovalChannel.CLI,
         timeout="1h",
-        on_expiry="fail",
-        binds={"vcs_ref": "inputs.change", "gate_digests": ["inputs.gate"]},
-    )(change=prepare.change, gate=check)
+        on_expiry=OnExpiry.FAIL,
+        binds=ApprovalBindings(
+            vcs_ref=ApprovalTarget.CHANGE,
+            gate_digests=["inputs.gate"],
+        ),
+        inputs=[Input("change", prepare.change), Input("gate", check)],
+    )

@@ -81,7 +81,7 @@ def runs_command(
         if value is not None
     }
     try:
-        RunListQuery.from_parameters(values)
+        query = RunListQuery.from_parameters(values)
     except ValidationError as error:
         reject_filter(invalid_filter(error, values) or "limit", as_json)
     except ValueError:
@@ -95,7 +95,7 @@ def runs_command(
                 ns,
                 graph=graph,
                 target=target,
-                status=status,
+                status=query.status,
                 since=since,
                 until=until,
                 limit=limit,

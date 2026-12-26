@@ -24,7 +24,8 @@ from tests.api.test_personal_graph_diagnostics import AGENT, MISSING
 __all__ = ["api_capture", "preparer", "scenario", "storage_dir"]
 CANARY = "private-attempt-input"
 MISSING_AGENT = AGENT.replace(
-    '"initial":select("$params", "input")', '"scan":select("$params", "scan")'
+    'Input("initial", select(PARAMS, "input"))',
+    'Input("scan", select(PARAMS, "scan"))',
 )
 
 
@@ -242,11 +243,12 @@ async def test_dynamic_projection_preserves_integer_constraint(
 ) -> None:
     graph = f"""
     whole = node.{kind}(
-        "whole", op="project", inputs={{"source":"$params"}},
-        spec={{"count":"source.amount"}}, output_schema={{
-            "type":"object", "properties":{{"count":{{"type":"integer"}}}},
-            "required":["count"]
-        }},
+        "whole", inputs=[Input("source", PARAMS)],
+        op=Project([Copy("count", "source.amount")]),
+        output_schema=Schema(
+            type=JsonType.OBJECT, required=["count"],
+            properties=[Property("count", Schema(type=JsonType.INTEGER))],
+        ),
     )
     """
     await scenario.execute(graph, {"amount": amount}, {}, fails=True)
@@ -273,11 +275,11 @@ async def test_dynamic_projection_preserves_integer_constraint(
 async def test_trace_binds_named_upstream_summary(scenario: Scenario) -> None:
     graph = """
     first = node.transform(
-        "first", op="project", inputs={"x":"$params"},
-        spec={"text":"x.value"}, output_schema=Note,
+        "first", inputs=[Input("x", PARAMS)],
+        op=Project([Copy("text", "x.value")]), output_schema=Note,
     )
-    final = node.agent("final", harness="codex", prompt="finish",
-        inputs={"item":first.output}, output_schema=Note)
+    final = node.agent("final", harness=Harness.CODEX, prompt="finish",
+        inputs=[Input("item", first.output)], output_schema=Note)
     """
     await scenario.execute(graph, {"value": CANARY}, {"finish": {"text": "done"}})
     path = await trace_path(scenario, "final")

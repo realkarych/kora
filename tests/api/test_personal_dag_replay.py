@@ -51,24 +51,29 @@ async def test_pi_branch_consumes_named_agent_and_transform_outputs(
 ) -> None:
     body = """
     classify = node.agent(
-        "classify", harness="pi", prompt="classify", inputs={"ticket":"$params"},
-        output={"decision":StructuredOutput}, output_schema=Note,
-    )
-    branch(
-        "route", inputs={"result":classify.decision},
-        when="inputs.result.text == 'accept'", then=accepted, otherwise=declined,
+        "classify", harness=Harness.PI, prompt="classify",
+        inputs=[Input("ticket", PARAMS)],
+        outputs=[StructuredOutput("decision")], output_schema=Note,
     )
     accepted = node.transform(
-        "accepted", op="project", inputs={"p":"$params"},
-        spec={"text":"p.text"}, output_schema=Note,
+        "accepted", inputs=[Input("p", PARAMS)],
+        op=Project([Copy("text", "p.text")]), output_schema=Note,
     )
     declined = node.transform(
-        "declined", op="project", inputs={"p":"$params"},
-        spec={"text":{"literal":"declined"}}, output_schema=Note,
+        "declined", inputs=[Input("p", PARAMS)],
+        op=Project([Constant("text", "declined")]), output_schema=Note,
+    )
+    branch(
+        "route", inputs=[Input("result", classify.port)],
+        when="inputs.result.text == 'accept'", then=accepted, otherwise=declined,
     )
     audit = node.agent(
-        "audit", harness="pi", prompt="audit", trigger_rule="one_success",
-        inputs={"a":optional(accepted.output),"b":optional(declined.output)},
+        "audit", harness=Harness.PI, prompt="audit",
+        trigger_rule=TriggerRule.ONE_SUCCESS,
+        inputs=[
+            Input("a", optional(accepted.output)),
+            Input("b", optional(declined.output)),
+        ],
         output_schema=Note,
     )
     """
@@ -78,7 +83,9 @@ async def test_pi_branch_consumes_named_agent_and_transform_outputs(
         "audit": {"text": "verified"},
     }
     mixed = storage_dir / "mixed.py"
-    mixed.write_text(HEADER + body.replace('harness="pi"', 'harness="codex"', 1))
+    mixed.write_text(
+        HEADER + body.replace("harness=Harness.PI", "harness=Harness.CODEX", 1)
+    )
     compiled = compile_graph(mixed)
     assert isinstance(compiled, CompiledGraph)
     document = GraphDocument.model_validate(compiled.document)
@@ -119,14 +126,14 @@ async def test_restart_replays_named_versions_and_rejects_changed_binding(
 ) -> None:
     body = """
     tags = node.agent(
-        "tags", harness="codex", prompt="tags", inputs={"rows": "$params"},
-        output={"batch":StructuredOutput}, output_schema=Batch,
+        "tags", harness=Harness.CODEX, prompt="tags", inputs=[Input("rows", PARAMS)],
+        outputs=[StructuredOutput("batch")], output_schema=Batch,
     )
     unique = node.transform(
-        "unique", op="merge", inputs={"rows":select(tags.batch, "items")},
-        spec={"mode":"concat","dedup_by":"customer_id"},output_schema=Batch,
+        "unique", inputs=[Input("rows", select(tags.port, "items"))],
+        op=Merge(mode=MergeMode.CONCAT, dedup_by="customer_id"), output_schema=Batch,
     )
-    """.replace('harness="codex"', f'harness="{harness}"')
+    """.replace("harness=Harness.CODEX", f"harness=Harness.{harness.upper()}")
     first: JsonObject = {"id": "M1", "language": "es", "customer_id": "C1"}
     second: JsonObject = {"id": "M2", "language": "ru", "customer_id": "C1"}
     async with running_scenario(
@@ -209,11 +216,15 @@ async def test_reopen_legacy_single_parameter_requests(
         storage_dir, api_capture, preparer, records=LegacyRecords
     ) as active:
         active.answers["triage"] = answer
-        for name, trigger in (("tickets", ""), ("data", 'trigger_rule="all_success",')):
+        for name, trigger in (
+            ("tickets", ""),
+            ("data", "trigger_rule=TriggerRule.ALL_SUCCESS,"),
+        ):
             active.path.write_text(
-                HEADER
-                + '    triage = node.agent("triage", harness="codex", prompt="triage", '
-                + f'inputs={{"{name}":"$params"}}, {trigger} output_schema=Note)\n'
+                HEADER + '    triage = node.agent("triage", harness=Harness.CODEX, '
+                'prompt="triage", '
+                + f'inputs=[Input("{name}", PARAMS)], {trigger}'
+                + " output_schema=Note)\n"
             )
             compiled = compile_graph(active.path)
             assert isinstance(compiled, CompiledGraph)

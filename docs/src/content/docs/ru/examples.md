@@ -14,7 +14,7 @@ test -e "$HOME/src/kora" ||
   git clone https://github.com/realkarych/kora.git "$HOME/src/kora"
 ```
 
-Локальные примеры по умолчанию используют `harness="codex"`. Если у вас запущен `kora setup --pi`, скопируйте файл и замените `harness="codex"` на `harness="pi"`.
+Локальные примеры по умолчанию используют `harness=Harness.CODEX`. Если у вас запущен `kora setup --pi`, скопируйте файл и замените `harness=Harness.CODEX` на `harness=Harness.PI`.
 
 ## Примеры по задачам
 

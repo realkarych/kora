@@ -116,8 +116,8 @@ def test_weekly_report_group_schema(
         ("kora.standalone.feedback_report", "another.module"),
         ("classify.summary", "another.summary"),
         ("classify.summary", "classify.session"),
-        ('"groups": classify.summary', '"data": "$params"'),
-        ('"report": StructuredOutput', '"report": CommandResult'),
+        ('Input("groups", classify.summary)', 'Input("data", PARAMS)'),
+        ('StructuredOutput("report")', 'CommandResult("report")'),
         ("report.json", "../report.json"),
     ],
 )
@@ -179,8 +179,7 @@ def test_compile_single_topic_report_model(tmp_path: Path, topic: str) -> None:
 
 from pydantic import BaseModel
 
-from kora import graph, node
-from kora.artifacts import StructuredOutput
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 
 class Group(BaseModel):
@@ -192,21 +191,21 @@ class Report(BaseModel):
     groups: list[Group]
 
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def weekly_report() -> None:
     classify = node.agent(
         "triage",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="Group messages about {topic}.",
-        inputs={{"data": "$params"}},
-        output={{"summary": StructuredOutput}},
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
         output_schema=Report,
     )
     _rank = node.command(
         "rank",
         cmd=["python", "-m", "kora.standalone.feedback_report"],
-        inputs={{"data": "$params", "groups": classify.summary}},
-        output={{"report": StructuredOutput}},
+        inputs=[Input("data", PARAMS), Input("groups", classify.summary)],
+        outputs=[StructuredOutput("report")],
         output_file="report.json",
     )
 """
@@ -226,10 +225,10 @@ def weekly_report() -> None:
 @pytest.mark.parametrize(
     "constraint",
     [
-        '"enum": ["billing", "latency"],',
-        '"const": "latency",',
-        '"const": "billing", "enum": ["billing", "latency"],',
-        '"const": "billing", "enum": ["delivery"],',
+        'enum=["billing", "latency"],',
+        'const="latency",',
+        'const="billing", enum=["billing", "latency"],',
+        'const="billing", enum=["delivery"],',
         "",
     ],
 )
@@ -239,7 +238,7 @@ async def test_compile_rejects_incompatible_feedback_topics(
     source = EXAMPLE.read_text()
     (tmp_path / "graph.py").write_text(source)
     path = tmp_path / "invalid.py"
-    path.write_text(source.replace('"enum": ["delivery", "billing"],', constraint))
+    path.write_text(source.replace('enum=["delivery", "billing"],', constraint))
 
     result = await compile_json(path)
 

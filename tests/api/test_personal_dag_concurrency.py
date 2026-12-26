@@ -41,31 +41,31 @@ async def test_two_slot_branch_consumes_sibling_published_after_staging(
     count: int,
 ) -> None:
     aliases = ", ".join(
-        f'"{name}{index}": {name}.output'
+        f'Input("{name}{index}", {name}.output)'
         for name in ("a", "b")
         for index in range(count)
     )
     body = """
     a = node.transform(
-        "a", op="project", inputs={"p":"$params"},
-        spec={"text":"p.a"}, output_schema=Note,
+        "a", inputs=[Input("p", PARAMS)],
+        op=Project([Copy("text", "p.a")]), output_schema=Note,
     )
     b = node.transform(
-        "b", op="project", inputs={"p":"$params"},
-        spec={"text":"p.b"}, output_schema=Note,
-    )
-    branch(
-        "route", inputs={ALIASES},
-        when="inputs.a0.text == 'left' && inputs.b15.text == 'right'",
-        then=link, otherwise=review,
+        "b", inputs=[Input("p", PARAMS)],
+        op=Project([Copy("text", "p.b")]), output_schema=Note,
     )
     link = node.transform(
-        "link", op="project", inputs={"s":b.output},
-        spec={"text":{"literal":"ok"}}, output_schema=Note,
+        "link", inputs=[Input("s", b.output)],
+        op=Project([Constant("text", "ok")]), output_schema=Note,
     )
     review = node.transform(
-        "review", op="project", inputs={"s":b.output},
-        spec={"text":{"literal":"review"}}, output_schema=Note,
+        "review", inputs=[Input("s", b.output)],
+        op=Project([Constant("text", "review")]), output_schema=Note,
+    )
+    branch(
+        "route", inputs=[ALIASES],
+        when="inputs.a0.text == 'left' && inputs.b15.text == 'right'",
+        then=link, otherwise=review,
     )
     """.replace("ALIASES", aliases).replace("inputs.b15", f"inputs.b{count - 1}")
     claimed = asyncio.Barrier(2)

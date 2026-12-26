@@ -16,21 +16,23 @@ SIMPLE_LOOP = (
     LOOP.split("    seed =")[0]
     + """
     check = node.agent(
-        "check", harness="codex", prompt="check",
-        inputs={"data":"$params"},output_schema=Check,
+        "check", harness=Harness.CODEX, prompt="check",
+        inputs=[Input("data", PARAMS)], output_schema=Check,
     )
-    branch("gate",inputs={"check":check.summary},when="inputs.check.ok",
-        then=accept,otherwise="$fail_attempt")
     accept = node.agent(
-        "accept", harness="codex", prompt="accept",
-        inputs={"data":"$params"},output_schema=Note,
+        "accept", harness=Harness.CODEX, prompt="accept",
+        inputs=[Input("data", PARAMS)], output_schema=Note,
     )
-    return {"result":accept.summary}
+    branch(
+        "gate", inputs=[Input("check", check.summary)], when="inputs.check.ok",
+        then=accept, otherwise=FAIL_ATTEMPT,
+    )
+    return Export("result", accept.summary)
 
 
-@graph(namespace="default",runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def workflow():
-    refined = node.subgraph("refine",body=refine_body,max_attempts=2)
+    refined = node.subgraph("refine", body=refine_body, max_attempts=2)
 """
 )
 

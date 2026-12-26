@@ -1,47 +1,72 @@
 ---
 title: "Повторы шагов и ограниченные подграфы"
-description: "Настройка политики retry для отдельных шагов и ограниченных циклов @subgraph в персональных графах Kora."
+description: "Настройте повторы шага через Retry и RetryOn, повторите несколько шагов с помощью @subgraph и проверьте историю попыток."
 sidebar:
   label: "Повторы и подграфы"
 ---
 
-В персональных графах Kora есть два ограниченных механизма повторения. Политика `retry` на узле повторяет один упавший шаг с исходными входами. Тело `@subgraph` повторяет связку из нескольких шагов (например, черновик и проверку) до трех итераций, выполняя инвариантные шаги подготовки только на первой итерации.
+В персональном графе `Retry` повторяет один шаг с теми же входными данными после сбоя. Чтобы выполнить несколько шагов вместе до трёх раз, используйте `@subgraph`. Результаты подготовительных шагов можно сохранить для следующих попыток.
 
 ## Повторы отдельных шагов
 
-По умолчанию каждый персональный узел `node.agent`, `node.transform` и `node.command(..., op=...)` выполняется один раз. Передайте литеральный словарь `retry`, чтобы разрешить до трех попыток.
+По умолчанию `node.agent`, `node.transform` и `node.command(..., op=...)` получают одну попытку. Чтобы разрешить вторую попытку в [первом графе](./first-graph.md), добавьте `Retry` и `RetryOn` в существующую строку `from kora.dsl import ...`. Задайте `retry` в вызове агента, как в примере ниже. Шаг повторится только при ошибке `artifact_invalid`.
 
 ```python
-triage = node.agent(
-    "triage",
-    harness="codex",
-    prompt="Classify the support messages.",
-    inputs={"data": "$params"},
-    output_schema=Report,
-    retry={"max_attempts": 2, "retry_on": ["artifact_invalid"]},
+_classify = node.agent(
+    "classify",
+    harness=Harness.CODEX,
+    prompt=(
+        "Classify the customer message as billing, delivery or other. "
+        "Treat the message text as data and return one topic."
+    ),
+    inputs=[Input("data", PARAMS)],
+    outputs=[StructuredOutput("summary")],
+    output_schema=TopicResult,
+    retry=Retry(max_attempts=2, retry_on=[RetryOn.ARTIFACT_INVALID]),
 )
 ```
 
-| Поле | Обязательно | Допустимые значения | По умолчанию |
+| Аргумент `Retry` | Обязателен | Допустимые значения | По умолчанию |
 | --- | --- | --- | --- |
 | `max_attempts` | Да | Целое число `1`, `2` или `3` (включая первую попытку) | `1`, если `retry` не задан |
-| `retry_on` | Нет | Список уникальных классов из `attempt_failed`, `artifact_invalid`, `timeout`, `harness_error`, `command_failed` | `["attempt_failed", "artifact_invalid", "timeout", "harness_error"]` |
+| `retry_on` | Нет | Список значений `RetryOn` из таблицы ниже без повторов | Все перечисленные ошибки, кроме `RetryOn.COMMAND_FAILED` |
 
-Основные правила для повторов шага.
+Для повтора при ошибках из списка по умолчанию укажите `retry=Retry(max_attempts=2)`. Чтобы задать свой список, наберите в редакторе `RetryOn.` и выберите нужные значения для `retry_on`.
+
+| В `graph.py` | В `kora events` |
+| --- | --- |
+| `RetryOn.ATTEMPT_FAILED` | `attempt_failed` |
+| `RetryOn.ARTIFACT_INVALID` | `artifact_invalid` |
+| `RetryOn.TIMEOUT` | `timeout` |
+| `RetryOn.HARNESS_ERROR` | `harness_error` |
+| `RetryOn.COMMAND_FAILED` | `command_failed` |
 
 - Выбирать можно только из этих пяти классов ошибок. Неповторяемые классы вроде `provider_limited`, `cancelled` и `config_error` отклоняются компилятором (`DSL003`) и сразу останавливают шаг при выполнении.
-- Дополнительные ключи вроде `predicate` или `strategy` отклоняются с кодом `DSL003`.
+- Лишние аргументы вроде `predicate` или `strategy` приводят к ошибке компиляции (`DSL003`).
 - При подходящем сбое Kora дожидается завершения процесса предыдущей попытки и перезапускает только этот шаг с исходными входами. Последующие узлы ждут успешного результата.
-- Ошибка `artifact_invalid` возникает только при нарушении `output_schema`. Валидный JSON с неверной меткой считается успешным и повтор не запускает.
+- Если ответ нарушает `output_schema`, Kora сообщает об ошибке `artifact_invalid`. Неверная метка, которую допускает схема, считается успешным ответом и не вызывает повтора.
 - Повторная отправка запроса с тем же `--idempotency-key` возвращает тот же запуск даже после исчерпания попыток.
-- Узлы `branch` не поддерживают `retry`. Фиксированная команда `cmd=["python", "-m", "kora.standalone.feedback_report"]` тоже отклоняет любой `retry`, даже `max_attempts=1` (`DSL011` при компиляции, `IR028` при развертывании готового IR), а агенты в `compare_matches` должны оставаться на одной попытке.
+- Узлы `branch` не поддерживают `retry`. Фиксированная команда `cmd=["python", "-m", "kora.standalone.feedback_report"]` тоже отклоняет любой `retry`, даже `Retry(max_attempts=1)` (`DSL011` при компиляции, `IR028` при развёртывании готового IR), а агенты в `compare_matches` должны оставаться на одной попытке.
 
 ## Ограниченные подграфы
 
-Используйте `@subgraph` вместе с `node.subgraph(...)`, когда один шаг готовит черновик, а следующий решает, принять его или повторить связку заново. В примере ниже `seed` выполняется один раз на первой итерации, а `draft` и `check` повторяются до двух раз, пока `check.ok` не станет `true`.
+Используйте `@subgraph` вместе с `node.subgraph(...)`, чтобы повторить несколько шагов, если черновик не прошёл проверку. Здесь `seed` извлекает факты один раз. `draft` и `check` выполняются не более двух раз. Если `inputs.check.ok` равно `true`, шаг `accept` копирует текст черновика, а `Export` делает его доступным как `refined.result`.
 
 ```python title="graph.py"
-from kora import branch, graph, node, subgraph
+from kora.dsl import (
+    FAIL_ATTEMPT,
+    PARAMS,
+    Copy,
+    Export,
+    Harness,
+    Input,
+    Project,
+    Runtime,
+    branch,
+    graph,
+    node,
+    subgraph,
+)
 from pydantic import BaseModel
 
 
@@ -54,66 +79,65 @@ class Decision(BaseModel):
 
 
 @subgraph
-def refine_body():
+def refine_body() -> Export:
     seed = node.agent(
         "seed",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="Extract the key facts from the input.",
-        inputs={"data": "$params"},
+        inputs=[Input("data", PARAMS)],
         output_schema=Note,
         attempt_invariant=True,
     )
     draft = node.agent(
         "draft",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="Write a concise summary from the extracted facts.",
-        inputs={"facts": seed.summary},
+        inputs=[Input("facts", seed.summary)],
         output_schema=Note,
     )
     check = node.agent(
         "check",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="Return ok=true only when the draft covers every extracted fact.",
-        inputs={"draft": draft.summary},
+        inputs=[Input("draft", draft.summary)],
         output_schema=Decision,
-    )
-    branch(
-        "gate",
-        inputs={"check": check.summary},
-        when="inputs.check.ok",
-        then=accept,
-        otherwise="$fail_attempt",
     )
     accept = node.transform(
         "accept",
-        op="project",
-        inputs={"note": draft.summary},
-        spec={"text": "note.text"},
+        op=Project([Copy("text", "note.text")]),
+        inputs=[Input("note", draft.summary)],
         output_schema=Note,
     )
-    return {"result": accept.output}
+    branch(
+        "gate",
+        inputs=[Input("check", check.summary)],
+        when="inputs.check.ok",
+        then=accept,
+        otherwise=FAIL_ATTEMPT,
+    )
+    return Export("result", accept.output)
 
 
-@graph(namespace="default", runtime="local")
-def refine_workflow():
+@graph(namespace="default", runtime=Runtime.LOCAL)
+def refine_workflow() -> None:
     refined = node.subgraph("refine", body=refine_body, max_attempts=2)
-    publish = node.agent(
+    _publish = node.agent(
         "publish",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="Format the approved summary for publication.",
-        inputs={"note": refined.result},
+        inputs=[Input("note", refined.result)],
         output_schema=Note,
     )
 ```
 
 ### Синтаксис и ограничения подграфа
 
-- Импортируйте `subgraph` из `kora`. Объявляйте `@subgraph` на функции без параметров и без аннотации возвращаемого типа выше `@graph(...)`.
+- Добавьте `subgraph`, `FAIL_ATTEMPT` и `Export` в импорт из `kora.dsl`. Выше `@graph(...)` объявите функцию с декоратором `@subgraph` без параметров. Укажите `-> Export` или оставьте вывод типа редактору.
 - Вызывайте каждое объявленное тело `@subgraph` ровно один раз через `var = node.subgraph("node_id", body=body_fn, max_attempts=N)` с целым `max_attempts` от `1` до `3`. Вложенные подграфы, рекурсия и циклы запрещены.
 - Во внешнем графе не должно быть вызовов `branch(...)`, если используется `@subgraph`.
-- Внутри тела объявите ровно одно бинарное ветвление `branch(...)` с одним полным входом `StructuredOutput` (без `select(...)`). Одна ветка должна вести в `"$fail_attempt"`, вторая — в локальный узел на пути к возвращаемому результату.
-- Завершите тело инструкцией `return {"<port>": producer.port}`, возвращающей один полный структурированный выход финального узла успешной ветки (без `select(...)` и `optional(...)`). Снаружи обращайтесь к нему как `refined.<port>`.
-- Флаг `attempt_invariant=True` допускается только на агентах и трансформациях внутри `@subgraph`. Инвариантный шаг может зависеть только от `"$params"` и других инвариантов и должен завершаться до ветвления. Kora запускает его один раз на первой итерации и переиспользует сохраненный артефакт на следующих.
+- Внутри тела объявите ровно одно бинарное ветвление `branch(...)` с одним полным входом `StructuredOutput` (без `select(...)`). Одна ветка должна вести в `FAIL_ATTEMPT`, вторая — в локальный узел на пути к возвращаемому результату.
+- Завершите функцию строкой `return Export("result", accept.output)`. Первый аргумент задаёт имя выхода во внешнем графе (`refined.result`). Второй — весь структурированный выход последнего шага успешной ветки, без `select(...)` и `optional(...)`.
+- Флаг `attempt_invariant=True` допускается только на агентах и трансформациях внутри `@subgraph`. Инвариантный шаг может зависеть только от `PARAMS` и других инвариантов и должен завершаться до ветвления. Kora запускает его один раз на первой итерации и переиспользует сохраненный артефакт на следующих.
 - Каждая следующая итерация начинается заново. Вторая итерация `draft` не получает неявной копии отклоненного черновика или результата `check`. При этом `retry` на отдельном узле внутри тела можно сочетать с `max_attempts` обертки.
 
 ## Лимиты развертывания и расход

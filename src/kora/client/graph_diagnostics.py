@@ -88,7 +88,7 @@ class GraphValidationError(ApiError):
                 body, ensure_ascii=False, allow_nan=False, separators=(",", ":")
             ).encode()
         self.deployment = deployment
-        self.findings = details.errors
+        self.findings: tuple[Diagnostic, ...] = details.errors
         super().__init__(
             original.status, original.code, body, content, original.correlation
         )
