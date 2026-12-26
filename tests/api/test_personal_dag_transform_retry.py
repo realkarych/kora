@@ -21,7 +21,9 @@ async def test_builtin_honors_retry_selection(
     source = (
         COMMAND
         if selected
-        else COMMAND.replace('"command_failed","artifact_invalid"', '"timeout"')
+        else COMMAND.replace(
+            "RetryOn.COMMAND_FAILED, RetryOn.ARTIFACT_INVALID", "RetryOn.TIMEOUT"
+        )
     )
     flow = Workflow(storage_dir, api_capture, preparer, {})
     count = 3 if selected else 1

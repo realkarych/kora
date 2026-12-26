@@ -1,11 +1,11 @@
 ---
 title: "Nodes and built-in operations"
-description: "API reference for node.agent, node.transform, node.command(op=...), and the fixed feedback_report command."
+description: "Configure agent inputs and outputs, build records with Project, merge lists, compare results, and run feedback_report."
 sidebar:
   label: "Nodes"
 ---
 
-Personal graphs build workflows from `node.agent`, built-in `node.transform` (or `node.command(..., op=...)`), `branch`, `node.subgraph`, and the fixed `feedback_report` command. Assign every node call except `branch(...)` to a distinct local variable. See [data flow](./data-flow.md) for wiring inputs and [retries and subgraphs](./retries.md) for repetition controls.
+A personal graph can use `node.agent`, `node.transform`, `node.command`, `branch`, and `node.subgraph`. Assign each call except `branch(...)` to a distinct local variable. The examples below go inside your graph function. Include the names each example uses in your [single import from `kora.dsl`](./dsl.md#allowed-imports). See [data flow](./data-flow.md) for connecting steps and [retries and subgraphs](./retries.md) for repeating them.
 
 ## Agent nodes
 
@@ -13,14 +13,16 @@ Personal graphs build workflows from `node.agent`, built-in `node.transform` (or
 
 | Keyword | Required | Default | Rules |
 | --- | --- | --- | --- |
-| `harness` | Yes | None | `"codex"` or `"pi"`. Every agent in the graph must match the running service harness (`IR018` otherwise). |
+| `harness` | Yes | None | `Harness.CODEX` or `Harness.PI`. Every agent in the graph must match the running service harness (`IR018` otherwise). |
 | `prompt` | Yes | None | Plain literal string without template markers |
-| `inputs` | Yes | None | Dict of 1 to 32 named inputs (`$params`, `producer.port`, `select(...)`, or `optional(...)`) |
-| `output_schema` | Yes | None | Object JSON Schema dict or `BaseModel` subclass |
-| `output` | No | `{"summary": StructuredOutput}` | One custom `StructuredOutput` port name distinct from `"session"` |
-| `trigger_rule` | No | `"all_success"` | `"all_success"`, `"none_failed_min_one_success"`, or `"one_success"` |
-| `retry` | No | 1 attempt | Step retry policy dict (1 to 3 attempts) |
+| `inputs` | Yes | None | List of 1 to 32 `Input(name, source)` objects. Use `PARAMS`, `producer.port`, `select(...)`, or `optional(...)` as the source. |
+| `output_schema` | Yes | None | `BaseModel` subclass or `Schema` describing a JSON object |
+| `outputs` | No | `[StructuredOutput("summary")]` | One `StructuredOutput` with any valid port name except `"session"` |
+| `trigger_rule` | No | `TriggerRule.ALL_SUCCESS` | `TriggerRule.ALL_SUCCESS`, `TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS`, or `TriggerRule.ONE_SUCCESS` |
+| `retry` | No | 1 attempt | `Retry(max_attempts=2)` allows two attempts in total. The limit is three. |
 | `attempt_invariant` | No | Omitted | Only `True` inside a `@subgraph` body |
+
+For a custom output such as `outputs=[StructuredOutput("matches")]`, use `search.port`. Kora records the name `matches` in the graph. For the default output, use `search.summary`.
 
 Every agent emits two ports, the native `session` (`AgentSession`) and one `StructuredOutput` port (`summary` by default). The agent receives its resolved JSON inputs under their declared keys, up to 64 KiB combined, and its total config must stay within 64 KiB.
 
@@ -28,55 +30,57 @@ Personal agents are strictly tool-free. Omitting `tool_policy`, `permission_mode
 
 ## Built-in transforms
 
-`node.transform(node_id, ...)` and `node.command(node_id, op=..., ...)` are interchangeable aliases that emit the exact same IR. Both launch Kora's pinned built-in operation in isolation with JSON on standard input and write canonical JSON to `report.json`.
+Use `node.transform(node_id, op=..., ...)` or `node.command(node_id, op=..., ...)`. Both compile to the same instructions. Kora runs the built-in operation in isolation, passes JSON on standard input, and writes canonical JSON to `report.json`.
 
 | Keyword | Required | Default | Rules |
 | --- | --- | --- | --- |
-| `op` | Yes | None | `"project"`, `"merge"`, or `"compare"` |
-| `inputs` | Yes | None | Dict of 1 to 32 named inputs |
-| `spec` | Yes | None | Literal dict matching the chosen `op`, max 64 KiB encoded |
-| `output_schema` | Yes | None | Object JSON Schema dict or `BaseModel` subclass |
-| `output` | No | `{"output": StructuredOutput}` | One custom `StructuredOutput` port name distinct from `"result"` |
-| `trigger_rule` | No | `"all_success"` | `"all_success"`, `"none_failed_min_one_success"`, or `"one_success"` |
-| `retry` | No | 1 attempt | Step retry policy dict (1 to 3 attempts) |
+| `op` | Yes | None | One `Project`, `Merge`, `CompareSets`, or `PickWinner`. Settings must fit in 64 KiB of canonical JSON. |
+| `inputs` | Yes | None | Ordered list of 1 to 32 `Input(name, source)` objects |
+| `output_schema` | Yes | None | `BaseModel` subclass or `Schema` describing a JSON object |
+| `outputs` | No | `[StructuredOutput("output")]` | One `StructuredOutput` with any valid port name except `"result"` |
+| `trigger_rule` | No | `TriggerRule.ALL_SUCCESS` | `TriggerRule.ALL_SUCCESS`, `TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS`, or `TriggerRule.ONE_SUCCESS` |
+| `retry` | No | 1 attempt | `Retry(max_attempts=2)` allows two attempts in total. The limit is three. |
 | `attempt_invariant` | No | Omitted | Only `True` inside a `@subgraph` body |
 
 Every transform emits two ports, the native `result` (`CommandResult`) and one `StructuredOutput` port (`output` by default). Input payload size is capped at 1 MiB and output size at 256 KiB. The compiler stores the declared input port order in the command payload, so execution completion order never changes port order.
 
 ### Project operation
 
-`op="project"` builds a JSON object containing 1 to 128 output keys. Each value in `spec` uses one of three forms.
+`Project` builds a JSON object. List 1 to 128 fields, giving the output name first in each `Copy`, `Constant`, or `Coalesce`.
 
 ```python
 audit = node.transform(
     "audit",
-    op="project",
-    trigger_rule="none_failed_min_one_success",
-    inputs={
-        "a": optional(link.output),
-        "b": optional(review.output),
-        "meta": "$params",
-    },
-    spec={
-        "action": {"coalesce": ["a.action", "b.action"]},
-        "source": "meta.queue",
-        "version": {"literal": 1},
-    },
+    op=Project(
+        [
+            Coalesce("action", ["a.action", "b.action"]),
+            Copy("source", "meta.queue"),
+            Constant("version", 1),
+        ]
+    ),
+    trigger_rule=TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS,
+    inputs=[
+        Input("a", optional(link.output)),
+        Input("b", optional(review.output)),
+        Input("meta", PARAMS),
+    ],
     output_schema=AuditRecord,
 )
 ```
 
-- **Port path string** (`"meta.queue"` or `"a"`) reads a declared input or nested object field. Missing fields fail the step with `artifact_invalid` (`missing_field`). A present JSON `null` remains `null` if `output_schema` allows it.
-- **Literal** (`{"literal": value}`) emits a constant JSON value checked at compile time against `output_schema` (including array `prefixItems` and integer versus fractional numbers).
-- **Coalesce** (`{"coalesce": ["a.action", "b.action"]}`) reads from distinct declared input ports. At runtime, exactly one listed port must be present. Zero active ports or more than one active port fails the step with `artifact_invalid` (`coalesce_requires_one_input`).
+- `Copy(name, path)` reads a whole input (`"a"`) or a nested field (`"meta.queue"`). A missing field fails the step with `artifact_invalid` (`missing_field`). An explicit JSON `null` stays `null` if `output_schema` allows it.
+- `Constant(name, value)` writes a fixed JSON value, including a list or nested object. Kora checks it against `output_schema` at compile time, including array `prefixItems` and the distinction between whole and fractional numbers.
+- `Coalesce(name, paths)` reads from exactly one of several distinct input ports. If none or several are present, the step fails with `artifact_invalid` (`coalesce_requires_one_input`).
 
 ### Merge operation
 
-`op="merge"` combines array inputs. Select array fields with `select(...)` when upstream outputs are objects. All inputs are required (`optional(...)` is rejected). Empty arrays participate in the result.
+`Merge` combines arrays. Use `select(...)` to read an array from an object. All inputs are required (`optional(...)` is rejected). Empty arrays participate in the result.
 
-| Spec key | Required | Default | Behavior |
+With `dedup_by`, even `MergeMode.CONCAT` keeps only the first row for each key in input order. Both `group_count` and `distinct_count` use the rows in the final merged array.
+
+| `Merge` keyword | Required | Default | Behavior |
 | --- | --- | --- | --- |
-| `mode` | Yes | None | `"concat"` (keep all items in port order), `"union"` (distinct items, first seen wins), or `"intersect"` (items present in every non-coverage input, first seen wins) |
+| `mode` | Yes | None | `MergeMode.CONCAT` (append arrays in input order), `MergeMode.UNION` (distinct items, first seen wins), or `MergeMode.INTERSECT` (items present in every non-coverage input, first seen wins) |
 | `field` | No | `"items"` | Output key holding the merged array (cannot be `"group_count"` or `"distinct_count"`) |
 | `dedup_by` | No | Omitted | Dotted path to a non-empty string key on each record for deduplication |
 | `coverage` | No | Omitted | Input port name holding the reference list. Excluded from the merged output and checked before deduplication for duplicate (`68`), unknown (`67`), or missing (`69`) IDs. Requires at least 2 input ports. |
@@ -87,68 +91,65 @@ audit = node.transform(
 ```python
 combine = node.transform(
     "combine",
-    op="merge",
-    inputs={
-        "reference": select("$params", "messages"),
-        "en": select(english.summary, "items"),
-        "es": select(spanish.summary, "items"),
-    },
-    spec={
-        "mode": "concat",
-        "coverage": "reference",
-        "group_count": "language",
-        "distinct_count": "customer_id",
-    },
-    output_schema={"type": "object"},
+    op=Merge(
+        mode=MergeMode.CONCAT,
+        coverage="reference",
+        group_count="language",
+        distinct_count="customer_id",
+    ),
+    inputs=[
+        Input("reference", select(PARAMS, "messages")),
+        Input("en", select(english.summary, "items")),
+        Input("es", select(spanish.summary, "items")),
+    ],
+    output_schema=Schema(type=JsonType.OBJECT),
 )
 ```
 
 ### Compare operation
 
-`op="compare"` requires all inputs (`optional(...)` is rejected) and supports two modes.
+Use `CompareSets` to find differences or `PickWinner` to choose the highest score. Both require all inputs and reject `optional(...)`.
 
-- **`mode="sets"`** takes exactly 2 array inputs containing unique non-empty string IDs or objects keyed by `id` (override with `"id": "path"`). It outputs sorted `both`, `left_only`, `right_only`, and `conflicts` (`[{"id": ..., "source": "<port_name>"}]`). Only the selected key is compared, so changes to non-key fields on the same ID do not appear in `conflicts`.
-- **`mode="winner"`** takes at least 2 inputs, each a finite integer or float (booleans are rejected) or an object containing a numeric `score` field (override with `"score": "path"`). It outputs `{"winner": "<port_name>", "score": <number>}`. The highest score wins and ties go to the first declared port in `inputs`.
+- `CompareSets()` takes two arrays of unique non-empty string IDs or objects with an `id` field. Use `CompareSets(id="path")` to choose a different field. The result contains sorted `both`, `left_only`, `right_only`, and `conflicts` (`[{"id": ..., "source": "<port_name>"}]`). Only the chosen field is compared. Other differences for the same ID do not appear in `conflicts`.
+- `PickWinner()` takes at least two inputs. Each is a finite integer or float (booleans are rejected) or an object with a numeric `score`. Use `PickWinner(score="path")` to choose another field. The result is `{"winner": "<port_name>", "score": <number>}`. The highest score wins. Ties go to the first port in `inputs`.
 
 ```python
 delta = node.transform(
     "delta",
-    op="compare",
-    inputs={
-        "left": select(a.summary, "ids"),
-        "right": select(b.summary, "ids"),
-    },
-    spec={"mode": "sets"},
+    op=CompareSets(),
+    inputs=[
+        Input("left", select(a.summary, "ids")),
+        Input("right", select(b.summary, "ids")),
+    ],
     output_schema=Comparison,
 )
 best = node.transform(
     "best",
-    op="compare",
-    inputs={"fast": fast_score.summary, "exact": exact_score.summary},
-    spec={"mode": "winner"},
+    op=PickWinner(),
+    inputs=[Input("fast", fast_score.summary), Input("exact", exact_score.summary)],
     output_schema=Winner,
 )
 ```
 
 ## Fixed feedback report command
 
-The pinned command `cmd=["python", "-m", "kora.standalone.feedback_report"]` supports the legacy personal report shapes in [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), and [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py). A downstream typed `node.transform` can also read its `.report` output.
+The command `cmd=["python", "-m", "kora.standalone.feedback_report"]` runs the personal reports in [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), and [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py). A later `node.transform` can read its `.report` output.
 
 ```python
 _rank = node.command(
     "rank",
     cmd=["python", "-m", "kora.standalone.feedback_report"],
-    inputs={"data": "$params", "groups": classify.summary},
-    output={"report": StructuredOutput},
+    inputs=[Input("data", PARAMS), Input("groups", classify.summary)],
+    outputs=[StructuredOutput("report")],
     output_file="report.json",
 )
 ```
 
-It accepts only `cmd`, `inputs`, `output={"report": StructuredOutput}`, and `output_file="report.json"`. Setting `retry` on this command fails compilation with `DSL011` and raw IR deployment with `IR028`, even for `max_attempts=1`.
+It accepts only `cmd`, `inputs`, `outputs=[StructuredOutput("report")]`, and `output_file="report.json"`. Setting `retry` on this command fails compilation with `DSL011` and raw IR deployment with `IR028`, even for `Retry(max_attempts=1)`.
 
-Four input maps are valid, each bound to `$params` under `"data"` and complete agent `.summary` outputs.
+Use one of four sets of input names. Each includes `Input("data", PARAMS)` and complete `.summary` outputs from agents.
 
-| Input keys | Mode | Upstream schema requirement |
+| Input names | Mode | Upstream schema requirement |
 | --- | --- | --- |
 | `data`, `groups` | Topic ranking | Agent `output_schema` requires `groups` array whose items require `topic` restricted to `"billing"` and/or `"delivery"` via `enum` or `const` (`IR028` otherwise) |
 | `data`, `matches` | Single-match selection | Agent `output_schema` requires `ids` array of strings |

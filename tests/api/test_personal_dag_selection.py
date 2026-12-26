@@ -17,55 +17,53 @@ async def test_g41_mixed_projection_to_migration(scenario: Scenario) -> None:
     body = """
     old = node.agent(
         "old",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="old",
-        inputs={"ddl": select("$params", "schema.old")},
+        inputs=[Input("ddl", select(PARAMS, "schema.old"))],
         output_schema=Note,
     )
     new = node.agent(
         "new",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="new",
-        inputs={"ddl": select("$params", "schema.new")},
+        inputs=[Input("ddl", select(PARAMS, "schema.new"))],
         output_schema=Note,
     )
     previous = node.transform(
         "previous",
-        op="project",
-        inputs={"value": old.summary},
-        spec={"text": "value.text"},
+        inputs=[Input("value", old.summary)],
+        op=Project([Copy("text", "value.text")]),
         output_schema=Note,
     )
     current = node.transform(
         "current",
-        op="project",
-        inputs={"value": new.summary},
-        spec={"text": "value.text"},
+        inputs=[Input("value", new.summary)],
+        op=Project([Copy("text", "value.text")]),
         output_schema=Note,
     )
     delta = node.agent(
         "delta",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="delta",
-        inputs={"before": previous.output, "after": current.output},
+        inputs=[Input("before", previous.output), Input("after", current.output)],
         output_schema=Change,
-        output={"summary": StructuredOutput},
+        outputs=[StructuredOutput("summary")],
     )
     compat = node.agent(
         "compat",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="compat",
-        inputs={
-            "column": select(delta.summary, "field"),
-            "type": select(current.output, "text"),
-        },
+        inputs=[
+            Input("column", select(delta.summary, "field")),
+            Input("type", select(current.output, "text")),
+        ],
         output_schema=Note,
     )
     migration = node.agent(
         "migration",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="migration",
-        inputs={"change": delta.summary, "risk": compat.summary},
+        inputs=[Input("change", delta.summary), Input("risk", compat.summary)],
         output_schema=Note,
     )
     """

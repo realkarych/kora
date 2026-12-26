@@ -17,23 +17,21 @@ from tests.cli.test_compile_command import compile_json
 from tests.plugins.harness.codex.test_personal import server
 
 GRAPH = """
-from kora.artifacts import StructuredOutput
-from kora import graph, node
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from pydantic import BaseModel
 
-@graph(namespace="default", runtime="local")
+class Result(BaseModel):
+    checked: str
+
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def targets() -> None:
     _check = node.agent(
         "check",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="Return the supplied target as the checked field.",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
-        output_schema={
-            "type": "object",
-            "properties": {"checked": {"type": "string"}},
-            "required": ["checked"],
-            "additionalProperties": False,
-        },
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
+        output_schema=Result,
     )
 """
 

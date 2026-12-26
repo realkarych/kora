@@ -33,7 +33,10 @@ from tests.mcp.session import start
 
 __all__ = ["api_capture", "preparer"]
 
-TRIAGE = """from kora import graph, node, select
+TRIAGE = """from kora.dsl import (
+    PARAMS, Coalesce, Constant, Copy, Harness, Input, Project, Runtime,
+    graph, node, select,
+)
 from pydantic import BaseModel
 
 class Request(BaseModel):
@@ -43,43 +46,48 @@ class Decision(BaseModel):
     queue: str
     urgent: bool
 
-@graph(namespace="example", runtime="local", params=Request)
+@graph(namespace="example", runtime=Runtime.LOCAL, params=Request)
 def triage():
     first = node.agent(
-        "classify", harness="codex", prompt="private-marker",
-        inputs={"title": select("$params", "title")},
+        "classify", harness=Harness.CODEX, prompt="private-marker",
+        inputs=[Input("title", select(PARAMS, "title"))],
         output_schema=Decision,
     )
     second = node.transform(
-        "route", op="project",
-        inputs={"decision": first.summary},
-        spec={
-            "queue": "decision.queue",
-            "urgent": "decision.urgent",
-        },
+        "route",
+        inputs=[Input("decision", first.summary)],
+        op=Project([
+            Copy("queue", "decision.queue"),
+            Copy("urgent", "decision.urgent"),
+        ]),
         output_schema=Decision,
     )
 """
 
-AUDIT = """from kora import branch, graph, node, optional
+AUDIT = """from kora.dsl import (
+    PARAMS, Coalesce, Constant, Copy, Input, Project, Runtime, TriggerRule,
+    branch, graph, node, optional,
+)
 from pydantic import BaseModel
 
 class Decision(BaseModel):
     action: str
 
-@graph(namespace="example", runtime="local")
+@graph(namespace="example", runtime=Runtime.LOCAL)
 def router():
-    seed = node.transform("seed", op="project", inputs={"data":"$params"},
-        spec={"action":"data.action"}, output_schema=Decision)
-    branch("choose", inputs={"s":seed.output}, when="inputs.s.action == 'link'",
+    seed = node.transform("seed", inputs=[Input("data", PARAMS)],
+        op=Project([Copy("action", "data.action")]), output_schema=Decision)
+    link = node.transform("link", inputs=[Input("x", seed.output)],
+        op=Project([Constant("action", "link")]), output_schema=Decision)
+    review = node.transform("review", inputs=[Input("x", seed.output)],
+        op=Project([Constant("action", "review")]), output_schema=Decision)
+    branch("choose", inputs=[Input("s", seed.output)], when="inputs.s.action == 'link'",
         then=link, otherwise=review)
-    link = node.transform("link", op="project", inputs={"x":seed.output},
-        spec={"action":{"literal":"link"}}, output_schema=Decision)
-    review = node.transform("review", op="project", inputs={"x":seed.output},
-        spec={"action":{"literal":"review"}}, output_schema=Decision)
-    audit = node.transform("audit", op="project",
-        inputs={"a":optional(link.output), "b":optional(review.output)},
-        spec={"action":{"coalesce":["a.action","b.action"]}}, output_schema=Decision)
+    audit = node.transform("audit",
+        inputs=[Input("a", optional(link.output)), Input("b", optional(review.output))],
+        op=Project([Coalesce("action", ["a.action", "b.action"])]),
+        output_schema=Decision,
+    )
 """
 
 
@@ -97,18 +105,43 @@ def deployed_errors(document: JsonObject) -> tuple[Diagnostic, ...]:
 
 
 @pytest.mark.parametrize(
-    ("field", "value", "code"),
+    ("field", "value", "projection", "code"),
     [
-        ("queue", "decision.private_marker", "IR028"),
-        ("urgent", "decision.queue", "IR028"),
-        ("urgent", {"literal": "private-marker"}, "IR028"),
-        ("queue", "unknown_port.private_marker", "DSL003"),
-        ("urgent", "decision..private_marker", "DSL003"),
-        ("urgent", {"coalesce": ["decision.urgent", "decision.queue"]}, "DSL003"),
+        (
+            "queue",
+            "decision.private_marker",
+            'Copy("queue", "decision.private_marker")',
+            "IR028",
+        ),
+        ("urgent", "decision.queue", 'Copy("urgent", "decision.queue")', "IR028"),
+        (
+            "urgent",
+            {"literal": "private-marker"},
+            'Constant("urgent", "private-marker")',
+            "IR028",
+        ),
+        (
+            "queue",
+            "unknown_port.private_marker",
+            'Copy("queue", "unknown_port.private_marker")',
+            "DSL003",
+        ),
+        (
+            "urgent",
+            "decision..private_marker",
+            'Copy("urgent", "decision..private_marker")',
+            "DSL003",
+        ),
+        (
+            "urgent",
+            {"coalesce": ["decision.urgent", "decision.queue"]},
+            'Coalesce("urgent", ["decision.urgent", "decision.queue"])',
+            "DSL003",
+        ),
     ],
 )
 def test_project_refusal_locates_only_the_declared_field(
-    tmp_path: Path, field: str, value: JsonObject | str, code: str
+    tmp_path: Path, field: str, value: JsonObject | str, projection: str, code: str
 ) -> None:
     source = tmp_path / "triage.py"
     source.write_text(TRIAGE)
@@ -123,7 +156,7 @@ def test_project_refusal_locates_only_the_declared_field(
         "project",
         canonical_bytes({"ports": ["decision"], "spec": spec}).decode(),
     ]
-    invalid = TRIAGE.replace(f'"decision.{field}"', repr(value))
+    invalid = TRIAGE.replace(f'Copy("{field}", "decision.{field}")', projection)
     source.write_text(invalid)
 
     result = compile_graph(source)
@@ -134,11 +167,11 @@ def test_project_refusal_locates_only_the_declared_field(
     assert finding.code == code
     assert finding.node == "route"
     assert finding.location == SourceLocation(
-        file="triage.py", line=line_of(invalid, repr(value))
+        file="triage.py", line=line_of(invalid, projection)
     )
     assert finding.path == ("graph", "nodes", "route", "config", "cmd", 2)
     assert finding.hint
-    assert f"spec.{field}" in finding.hint
+    assert f"Project field {field}" in finding.hint
     (issue,) = (item for item in deployed if item.node == "route")
     assert issue.code == "IR028"
     assert (issue.path, issue.hint, issue.message) == (
@@ -183,14 +216,14 @@ def test_project_limits_take_precedence_over_invalid_fields(
     assert issue.code == "IR028"
     assert issue.message == message
     assert issue.path == ("graph", "nodes", "route")
-    assert "spec.urgent" not in issue.model_dump_json()
+    assert "Project field urgent" not in issue.model_dump_json()
     assert "private_marker" not in issue.model_dump_json()
 
 
 @pytest.mark.parametrize("key", ["unknown_marker", "private-marker", "x" * 257])
 def test_project_does_not_echo_unknown_keys(tmp_path: Path, key: str) -> None:
     source = tmp_path / "triage.py"
-    invalid = TRIAGE.replace('"urgent":', f"{key!r}:")
+    invalid = TRIAGE.replace('Copy("urgent",', f"Copy({key!r},")
     source.write_text(invalid)
 
     result = compile_graph(source)
@@ -206,7 +239,7 @@ def test_project_does_not_echo_unknown_keys(tmp_path: Path, key: str) -> None:
 
 def test_escaped_key_is_still_refused_before_node_resolution(tmp_path: Path) -> None:
     source = tmp_path / "triage.py"
-    invalid = TRIAGE.replace('"urgent":', r'"private\nmarker":')
+    invalid = TRIAGE.replace('Copy("urgent",', r'Copy("private\nmarker",')
     source.write_text(invalid)
 
     result = compile_graph(source)
@@ -226,7 +259,7 @@ def test_personal_control_edge_and_cycle_identify_the_dependency(
     edge = tmp_path / "edge.py"
     edge.write_text(TRIAGE + "    second >> first\n")
     cycle = tmp_path / "cycle.py"
-    cycle.write_text(TRIAGE.replace('select("$params", "title")', "second.output"))
+    cycle.write_text(TRIAGE.replace('select(PARAMS, "title")', "second.output"))
 
     order = compile_graph(edge)
     loop = compile_graph(cycle)
@@ -253,11 +286,11 @@ def test_personal_control_edge_and_cycle_identify_the_dependency(
 def test_missing_join_rule_names_both_supported_repairs(tmp_path: Path) -> None:
     source = tmp_path / "router.py"
     source.write_text(AUDIT)
-    rules = ("none_failed_min_one_success", "one_success")
+    rules = ("TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS", "TriggerRule.ONE_SUCCESS")
     fixed: list[Path] = []
     for rule in rules:
         path = tmp_path / f"{rule}.py"
-        path.write_text(AUDIT.replace('"audit",', f'"audit", trigger_rule="{rule}",'))
+        path.write_text(AUDIT.replace('"audit",', f'"audit", trigger_rule={rule},'))
         fixed.append(path)
 
     result = compile_graph(source)
@@ -442,7 +475,7 @@ async def test_cli_and_mcp_use_the_submitted_yaml_lines_for_validation(
             assert binding_issue.path == finding.path
             assert binding_issue.location == finding.location
         elif path == projection:
-            assert b"spec.urgent" in human.stderr
+            assert b"Project field urgent" in human.stderr
         elif path == selection:
             assert b"inputs.title.path" in human.stderr
         else:

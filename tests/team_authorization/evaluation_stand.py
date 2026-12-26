@@ -356,7 +356,7 @@ async def open_pilot(
             .values(editor=True, transcripts=True)
         )
     runner = recorded or (replay(case) if service.harness == "codex" else case.runner)
-    source = baseline.replace('harness="codex"', f'harness="{service.harness}"')
+    source = baseline.replace("Harness.CODEX", f"Harness.{service.harness.upper()}")
     async with stand_worker(case, runner) as (worker, owner):
         bootstrap = await case.routes(service)
         async with (

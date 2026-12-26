@@ -18,51 +18,64 @@ ISSUE = "standalone.personal_artifact_invalid"
 
 MISSING = """
     link = node.transform(
-        "link", op="project", inputs={"required":select("$params", "decision")},
-        spec={"text":"required"}, output_schema=Note,
+        "link", inputs=[Input("required", select(PARAMS, "decision"))],
+        op=Project([Copy("text", "required")]), output_schema=Note,
     )
 """
 
 AGENT = """
     triage = node.agent(
-        "triage", harness="codex", prompt="triage",
-        inputs={"initial":select("$params", "input")},
-        output_schema={
-            "type":"object", "required":["groups"],
-            "properties":{"groups":{"type":"array", "items":{
-                "type":"object", "required":["topic"],
-                "properties":{"topic":{"type":"string", "enum":["billing","delivery"]}}
-            }}}
-        },
+        "triage", harness=Harness.CODEX, prompt="triage",
+        inputs=[Input("initial", select(PARAMS, "input"))],
+        output_schema=Schema(
+            type=JsonType.OBJECT, required=["groups"],
+            properties=[
+                Property("groups", Schema(
+                    type=JsonType.ARRAY,
+                    items=Schema(
+                        type=JsonType.OBJECT, required=["topic"],
+                        properties=[
+                            Property("topic", Schema(
+                                type=JsonType.STRING, enum=["billing", "delivery"]
+                            )),
+                        ],
+                    ),
+                )),
+            ],
+        ),
     )
 """
 
 ROUTE = """
     find = node.transform(
-        "find", op="project", inputs={"p":"$params"},
-        spec={"ids":"p.ids"}, output_schema=Ids,
-    )
-    branch(
-        "choose", inputs={"choice":find.output}, when="size(inputs.choice.ids) == 1",
-        then=(link, witness), otherwise=review,
+        "find", inputs=[Input("p", PARAMS)],
+        op=Project([Copy("ids", "p.ids")]), output_schema=Ids,
     )
     link = node.transform(
-        "link", op="project", inputs={"m":find.output},
-        spec={"text":{"literal":"linked"}}, output_schema=Note,
+        "link", inputs=[Input("m", find.output)],
+        op=Project([Constant("text", "linked")]), output_schema=Note,
     )
     witness = node.transform(
-        "witness", op="project", inputs={"m":find.output},
-        spec={"text":{"literal":"observed"}}, output_schema=Note,
+        "witness", inputs=[Input("m", find.output)],
+        op=Project([Constant("text", "observed")]), output_schema=Note,
     )
     review = node.transform(
-        "review", op="project", inputs={"m":find.output},
-        spec={"text":{"literal":"reviewed"}}, output_schema=Note,
+        "review", inputs=[Input("m", find.output)],
+        op=Project([Constant("text", "reviewed")]), output_schema=Note,
+    )
+    branch(
+        "choose", inputs=[Input("choice", find.output)],
+        when="size(inputs.choice.ids) == 1",
+        then=(link, witness), otherwise=review,
     )
     audit = node.transform(
-        "audit", op="project", trigger_rule="one_success",
-        inputs={"a":optional(link.output), "b":optional(witness.output),
-            "c":optional(review.output)},
-        spec={"text":{"coalesce":["a.text","b.text"]}}, output_schema=Note,
+        "audit", trigger_rule=TriggerRule.ONE_SUCCESS,
+        inputs=[
+            Input("a", optional(link.output)),
+            Input("b", optional(witness.output)),
+            Input("c", optional(review.output)),
+        ],
+        op=Project([Coalesce("text", ["a.text", "b.text"])]), output_schema=Note,
     )
 """
 
@@ -171,8 +184,8 @@ async def test_valid_single_port_and_null_do_not_log_failure(
     storage_dir: Path, preparer: DeploymentPreparer
 ) -> None:
     body = MISSING.replace(
-        "output_schema=Note", 'output_schema={"type":"object"}'
-    ).replace('"text":"required"', '"text":{"coalesce":["required"]}')
+        "output_schema=Note", "output_schema=Schema(type=JsonType.OBJECT)"
+    ).replace('Copy("text", "required")', 'Coalesce("text", ["required"])')
     with captured("api", LoggingSettings(), "graph-test", SystemClock().now) as capture:
         async with running_scenario(storage_dir, capture, preparer) as scenario:
             output = await scenario.execute(body, {"decision": None}, {})

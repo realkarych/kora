@@ -491,12 +491,13 @@ async def test_personal_transforms_cannot_promote_on_recorded_team(
     )
     path = tmp_path / "graph.py"
     path.write_text(
-        "from kora import graph, node\n"
-        "from kora.artifacts import StructuredOutput\n"
-        f'@graph(namespace="{NAMESPACE}", runtime="local")\n'
+        "from kora.dsl import (PARAMS, Constant, Input, JsonType, Project, "
+        "Runtime, Schema, graph, node)\n\n"
+        f'@graph(namespace="{NAMESPACE}", runtime=Runtime.LOCAL)\n'
         f"def {GRAPH}():\n"
-        '    item = node.transform("copy", op="project", inputs={"data":"$params"}, '
-        'spec={"text":{"literal":"typed"}}, output_schema={"type":"object"})\n'
+        '    item = node.transform("copy", inputs=[Input("data", PARAMS)], '
+        'op=Project([Constant("text", "typed")]), '
+        "output_schema=Schema(type=JsonType.OBJECT))\n"
     )
     compiled = compile_graph(path)
     assert isinstance(compiled, CompiledGraph), compiled

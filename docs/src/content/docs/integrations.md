@@ -47,7 +47,7 @@ import asyncio
 import os
 import sys
 
-from kora.client import KoraClient
+from kora.client import KoraClient, TraceViews
 
 
 async def main() -> None:
@@ -58,7 +58,7 @@ async def main() -> None:
             namespace, saved.response.run_id, saved.response.attempt_id
         )
         print(saved.response.status, saved.response.output)
-        if trace.response.view == "outline":
+        if trace.response.view == TraceViews.OUTLINE:
             print(trace.response.node_path, trace.response.request_state)
 
 
@@ -67,6 +67,17 @@ PY
 ```
 
 Expect `succeeded` with the saved `output` dictionary on line 1, and `classify` with its `request_state` on line 2. Each method returns typed Pydantic fields on `.response` and the verified raw JSON dictionary on `.document`. Check `KoraClient` in [`src/kora/client/transport.py`](https://github.com/realkarych/kora/blob/master/src/kora/client/transport.py) for the matching methods covering runs, deploys, artifacts, schedules, and comparisons.
+
+In VS Code, type `client.` to find operations and hover over a method to see its arguments and limits. Import the choices from `kora.client` and type a dot after the name to see supported values.
+
+| Method | Example argument |
+| --- | --- |
+| `list_runs` | `status=RunStatuses.RUNNING` |
+| `attempt_trace` | `view=TraceViews.OUTLINE` |
+| `list_bound_inbox` | `status=BoundApprovalFilters.PENDING` |
+| `get_artifact_lineage` | `direction=LineageDirections.UPSTREAM` |
+
+If a write raises `ClientError` with `error.outcome == Outcome.UNKNOWN`, check the server state before retrying. The write may have succeeded. Import `ClientError` and `Outcome` from `kora.client`.
 
 When you finish these HTTP and Python calls in this terminal, run `unset KORA_URL KORA_TOKEN` (or open a fresh terminal) before returning to personal CLI commands such as `kora setup`, `kora up`, or `kora demo --run`.
 

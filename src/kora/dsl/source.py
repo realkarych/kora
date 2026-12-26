@@ -1,3 +1,4 @@
+import ast
 import os
 import re
 import stat
@@ -5,7 +6,9 @@ from codecs import BOM_UTF8
 from pathlib import Path
 
 from kora.ir.diagnostics import Diagnostic, SourceLocation
+from kora.ir.text import PLACEHOLDERS, utf8_length
 
+CHANGE_OPERAND = "{input_root}/change.json"
 MAX_SOURCE_BYTES = 64 * 1024
 SOURCE_LABEL = "<source>"
 SAFE_BASENAME = re.compile(r"[A-Za-z0-9_.-]{1,125}\.py")
@@ -15,6 +18,8 @@ BLANK_OR_COMMENT = re.compile(r"^[ \t\f]*(?:#|$)")
 
 
 class SourceRefusal(ValueError):
+    """Base for static source errors. Inspect diagnostic for the code and location."""
+
     def __init__(
         self,
         message: str,
@@ -97,4 +102,25 @@ def decode_source(source: bytes) -> str:
         raise SourceRefusal("Python source may not declare an encoding.", 1)
     if BLANK_OR_COMMENT.match(first) and ENCODING_COOKIE.match(second):
         raise SourceRefusal("Python source may not declare an encoding.", 2)
+    return text
+
+
+def literal(
+    value: ast.expr | None, line: int, *, allow_change_operand: bool = False
+) -> str:
+    if not isinstance(value, ast.Constant) or not isinstance(value.value, str):
+        raise SourceRefusal(
+            "Use a literal Python string for this value.",
+            value.lineno if value is not None else line,
+        )
+    text = value.value
+    if "\x00" in text or utf8_length(text) is None:
+        raise SourceRefusal("A literal contains invalid IR text.", value.lineno)
+    if allow_change_operand and text == CHANGE_OPERAND:
+        return text
+    if any(marker in text for marker in PLACEHOLDERS):
+        raise SourceRefusal(
+            "Templates and command placeholders are unavailable in this mode.",
+            value.lineno,
+        )
     return text

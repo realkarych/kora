@@ -47,7 +47,7 @@ import asyncio
 import os
 import sys
 
-from kora.client import KoraClient
+from kora.client import KoraClient, TraceViews
 
 
 async def main() -> None:
@@ -58,7 +58,7 @@ async def main() -> None:
             namespace, saved.response.run_id, saved.response.attempt_id
         )
         print(saved.response.status, saved.response.output)
-        if trace.response.view == "outline":
+        if trace.response.view == TraceViews.OUTLINE:
             print(trace.response.node_path, trace.response.request_state)
 
 
@@ -67,6 +67,17 @@ PY
 ```
 
 В первой строке выведутся `succeeded` и словарь `output`, во второй — `classify` и `request_state`. Методы клиента возвращают типизированную модель Pydantic в `.response` и исходный проверенный словарь JSON в `.document`. Полный список методов клиента смотрите в [`src/kora/client/transport.py`](https://github.com/realkarych/kora/blob/master/src/kora/client/transport.py).
+
+В VS Code наберите `client.`, чтобы увидеть доступные операции. Наведите курсор на метод, чтобы прочитать про его аргументы и ограничения. Импортируйте нужные имена из `kora.client` и поставьте точку после имени, чтобы выбрать значение из списка.
+
+| Метод | Пример аргумента |
+| --- | --- |
+| `list_runs` | `status=RunStatuses.RUNNING` |
+| `attempt_trace` | `view=TraceViews.OUTLINE` |
+| `list_bound_inbox` | `status=BoundApprovalFilters.PENDING` |
+| `get_artifact_lineage` | `direction=LineageDirections.UPSTREAM` |
+
+Если при записи возникла ошибка `ClientError` и `error.outcome == Outcome.UNKNOWN`, проверьте состояние на сервере перед повтором. Запись могла пройти успешно. Импортируйте `ClientError` и `Outcome` из `kora.client`.
 
 Когда закончите работу с HTTP и Python в этом терминале, выполните `unset KORA_URL KORA_TOKEN` (или откройте новый терминал), прежде чем возвращаться к локальным командам CLI вроде `kora setup`, `kora up` или `kora demo --run`.
 

@@ -27,7 +27,9 @@ __all__ = ["api_capture", "preparer", "storage_dir"]
 
 PERSONAL = DeploymentSelection("codex", UNENFORCED, personal=True)
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
-NULLABLE = """from kora import graph, node, select
+NULLABLE = """from kora.dsl import (
+    PARAMS, Copy, Input, Project, Runtime, graph, node, select,
+)
 from pydantic import BaseModel
 from typing import Optional
 
@@ -44,11 +46,11 @@ class Report(BaseModel):
     value: TYPE
 
 
-@graph(namespace="default", runtime="local", params=Params)
+@graph(namespace="default", runtime=Runtime.LOCAL, params=Params)
 def nullable():
     project = node.transform(
-        "project", op="project", inputs={"v": select("$params", "column.value")},
-        spec={"value": "v"}, output_schema=Report,
+        "project", inputs=[Input("v", select(PARAMS, "column.value"))],
+        op=Project([Copy("value", "v")]), output_schema=Report,
     )
 """
 
@@ -124,7 +126,11 @@ def test_fixed_report_retry_points_to_keyword_and_ir_field(
     policy: JsonObject = {"max_attempts": attempts}
     child(raw, "graph", "nodes", "rank")["retry"] = policy
     path = tmp_path / "graph.py"
-    source = example.read_text().replace("cmd=[", f"retry={policy!r},\n        cmd=[")
+    source = (
+        example.read_text()
+        .replace("StructuredOutput,", "Retry, StructuredOutput,", 1)
+        .replace("cmd=[", f"retry=Retry(max_attempts={attempts}),\n        cmd=[")
+    )
     path.write_text(source)
 
     compiled = compile_graph(path)
@@ -154,7 +160,7 @@ def test_invariant_error_leaves_valid_step_and_body_retries_alone(
     tmp_path: Path, attempts: int
 ) -> None:
     source = LOOP.replace("max_attempts=2", f"max_attempts={attempts}").replace(
-        'prompt="draft",', 'prompt="draft", retry={"max_attempts": 2},'
+        'prompt="draft",', 'prompt="draft", retry=Retry(max_attempts=2),'
     )
     path = tmp_path / "graph.py"
     path.write_text(source)

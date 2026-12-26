@@ -35,13 +35,14 @@ def test_static_summary_reference_is_an_order_independent_typed_edge(
         .replace('"check_evidence"', '"consume"')
         .replace("first", "author")
         .replace(
-            '"data": "$params", "draft": author.summary',
-            '"draft": author.summary, "data": "$params"',
+            'Input("data", PARAMS), Input("draft", author.summary)',
+            'Input("draft", author.summary), Input("data", PARAMS)',
         )
     )
 
     result = compile_graph(source)
 
+    assert 'Input("draft", author.summary), Input("data", PARAMS)' in source.read_text()
     assert isinstance(result, CompiledGraph)
     raw = result.document
     nodes = child(raw, "graph", "nodes")
@@ -65,25 +66,26 @@ def test_static_summary_reference_is_an_order_independent_typed_edge(
 @pytest.mark.parametrize(
     "binding",
     [
-        '"data": "$params", "data": "$params"',
-        '"draft": first.decision',
-        '"data": "$params.log", "draft": first.summary',
-        '"data": "$params", "draft": first.session',
-        '"data": "$params", "draft": first.summary.cause',
-        '"data": "$params", "draft": other.summary',
-        '"data": "$params", "draft": _review.summary',
-        '"data": "$params", "draft": "first.summary"',
-        '"data": "$params", "draft": first.summary, "draft": first.summary',
-        '"data": "$params", "draft": first.summary, "tool": first.session',
+        'Input("data", PARAMS), Input("data", PARAMS)',
+        'Input("draft", first.decision)',
+        'Input("data", PARAMS.log), Input("draft", first.summary)',
+        'Input("data", PARAMS), Input("draft", first.session)',
+        'Input("data", PARAMS), Input("draft", first.summary.cause)',
+        'Input("data", PARAMS), Input("draft", other.summary)',
+        'Input("data", PARAMS), Input("draft", _review.summary)',
+        'Input("data", PARAMS), Input("draft", "first.summary")',
+        'Input("data", PARAMS), Input("draft", first.summary), '
+        'Input("draft", first.summary)',
+        'Input("data", PARAMS), Input("draft", first.summary), '
+        'Input("tool", first.session)',
     ],
 )
 def test_compiler_rejects_other_input_bindings(tmp_path: Path, binding: str) -> None:
     source = tmp_path / "example.py"
-    source.write_text(
-        EXAMPLE.read_text().replace(
-            '"data": "$params", "draft": first.summary', binding
-        )
-    )
+    original = EXAMPLE.read_text()
+    inputs = 'Input("data", PARAMS), Input("draft", first.summary)'
+    assert inputs in original
+    source.write_text(original.replace(inputs, binding))
 
     result = compile_graph(source)
 
@@ -147,7 +149,7 @@ def test_personal_pi_uses_the_same_graph_shapes_with_an_exact_selection(
 ) -> None:
     original = EXAMPLE.parents[1] / name / "graph.py"
     source = tmp_path / "graph.py"
-    source.write_text(original.read_text().replace('harness="codex"', 'harness="pi"'))
+    source.write_text(original.read_text().replace("Harness.CODEX", "Harness.PI"))
     installation = DeploymentSelection("pi", UNENFORCED, personal=True)
 
     result = compile_graph(source)

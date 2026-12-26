@@ -33,33 +33,36 @@ async def test_group_targets_and_transitive_skip_preserve_completed_sinks(
 ) -> None:
     body = """
     find = node.transform(
-        "find", op="project", inputs={"p":"$params"},
-        spec={"ids":"p.ids"}, output_schema=Ids,
-    )
-    branch(
-        "choose", inputs={"m":find.output}, when="size(inputs.m.ids) == 1",
-        then=(link, witness), otherwise=review,
+        "find", inputs=[Input("p", PARAMS)],
+        op=Project([Copy("ids", "p.ids")]), output_schema=Ids,
     )
     link = node.transform(
-        "link", op="project", inputs={"m":find.output},
-        spec={"text":{"literal":"linked"}}, output_schema=Note,
+        "link", inputs=[Input("m", find.output)],
+        op=Project([Constant("text", "linked")]), output_schema=Note,
     )
     witness = node.transform(
-        "witness", op="project", inputs={"m":find.output},
-        spec={"text":{"literal":"observed"}}, output_schema=Note,
+        "witness", inputs=[Input("m", find.output)],
+        op=Project([Constant("text", "observed")]), output_schema=Note,
     )
     review = node.transform(
-        "review", op="project", inputs={"m":find.output},
-        spec={"text":{"literal":"reviewed"}}, output_schema=Note,
+        "review", inputs=[Input("m", find.output)],
+        op=Project([Constant("text", "reviewed")]), output_schema=Note,
+    )
+    branch(
+        "choose", inputs=[Input("m", find.output)], when="size(inputs.m.ids) == 1",
+        then=(link, witness), otherwise=review,
     )
     confirm = node.transform(
-        "confirm", op="project", inputs={"r":review.output},
-        spec={"text":"r.text"}, output_schema=Note,
+        "confirm", inputs=[Input("r", review.output)],
+        op=Project([Copy("text", "r.text")]), output_schema=Note,
     )
     audit = node.transform(
-        "audit", op="project", trigger_rule="one_success",
-        inputs={"a":optional(select(link.output,"text")), "b":optional(confirm.output)},
-        spec={"text":{"coalesce":["a","b.text"]}}, output_schema=Note,
+        "audit", trigger_rule=TriggerRule.ONE_SUCCESS,
+        inputs=[
+            Input("a", optional(select(link.output, "text"))),
+            Input("b", optional(confirm.output)),
+        ],
+        op=Project([Coalesce("text", ["a", "b.text"])]), output_schema=Note,
     )
     """
 
@@ -75,30 +78,30 @@ async def test_branch_aliases_share_one_verified_read_before_writer(
     storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
 ) -> None:
     aliases = ", ".join(
-        f'"{port}{index}": {port}.output'
+        f'Input("{port}{index}", {port}.output)'
         for port in ("first", "second")
         for index in range(16)
     )
     body = """
     first = node.transform(
-        "first", op="project", inputs={"p":"$params"},
-        spec={"text":"p.text"}, output_schema=Note,
+        "first", inputs=[Input("p", PARAMS)],
+        op=Project([Copy("text", "p.text")]), output_schema=Note,
     )
     second = node.transform(
-        "second", op="project", inputs={"f":first.output},
-        spec={"text":"f.text"}, output_schema=Note,
-    )
-    branch(
-        "test", inputs={ALIASES}, when="inputs.first0.text == inputs.second15.text",
-        then=link, otherwise=review,
+        "second", inputs=[Input("f", first.output)],
+        op=Project([Copy("text", "f.text")]), output_schema=Note,
     )
     link = node.transform(
-        "link", op="project", inputs={"s":second.output},
-        spec={"text":{"literal":"ok"}}, output_schema=Note,
+        "link", inputs=[Input("s", second.output)],
+        op=Project([Constant("text", "ok")]), output_schema=Note,
     )
     review = node.transform(
-        "review", op="project", inputs={"s":second.output},
-        spec={"text":{"literal":"review"}}, output_schema=Note,
+        "review", inputs=[Input("s", second.output)],
+        op=Project([Constant("text", "review")]), output_schema=Note,
+    )
+    branch(
+        "test", inputs=[ALIASES], when="inputs.first0.text == inputs.second15.text",
+        then=link, otherwise=review,
     )
     """.replace("ALIASES", aliases)
     reads: list[str] = []

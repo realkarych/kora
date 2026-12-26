@@ -1,18 +1,18 @@
 ---
 title: "Python DSL reference"
-description: "Static Python graph grammar, imports, profiles, limits, compilation output, and diagnostics."
+description: "Find graph tools in kora.dsl, use VS Code hints, and check imports, limits, supported graph types, and compiler errors."
 sidebar:
   label: "Python DSL"
 ---
 
-Kora compiles a restricted static subset of Python into JSON intermediate representation (IR) without importing or executing author code. The control plane validates the resulting JSON IR and never runs submitted Python.
+Write a graph in `graph.py` using the names from `kora.dsl`. Kora reads a limited set of Python statements and compiles them to JSON without importing or running the file. The server checks this JSON, called the intermediate representation (IR), and never executes submitted Python.
 
-Use this page as the language overview and index to the detailed references.
+Start with [your first graph](./first-graph.md) or look up a particular task.
 
-- [Schemas and Pydantic models](./schemas.md) for `params`, `output_schema`, and `BaseModel` lowering
+- [Schemas and Pydantic models](./schemas.md) for declaring `params` and `output_schema` with `BaseModel` or `Schema`
 - [Nodes and built-in operations](./nodes.md) for `node.agent`, `node.transform`, `node.command`, and `feedback_report`
-- [Data flow, branches, and joins](./data-flow.md) for `$params`, `select`, `optional`, CEL predicates, and result selection
-- [Retries and bounded subgraphs](./retries.md) for step `retry` policies and `@subgraph` loops
+- [Data flow, branches, and joins](./data-flow.md) for passing data with `Input`, selecting a branch, and joining results
+- [Retries and bounded subgraphs](./retries.md) for repeating one step with `Retry` or several with `@subgraph`
 
 ## File structure and static limits
 
@@ -25,7 +25,7 @@ A graph source file must be a regular `.py` file encoded in UTF-8 with no BOM, n
 | Delimiter nesting | 16 levels | Combined depth of `()`, `[]`, and `{}` |
 | Personal DAG nodes | 32 nodes | Includes wrapper plus every subgraph body node times `max_attempts` |
 | Node input ports | 1 to 32 ports | Required per node in personal graphs |
-| Agent config or transform spec | 64 KiB | Canonical JSON byte size |
+| Agent or operation settings | 64 KiB | Size in canonical JSON |
 
 Statements must appear in strict top-to-bottom order.
 
@@ -37,13 +37,28 @@ The parser rejects Python control flow (`if`, `for`, `while`, `try`), arbitrary 
 
 ## Allowed imports
 
-Every import must be an absolute `from ... import ...` statement without `as` aliases or duplicate names.
+Use one `from kora.dsl import ...` statement. List every name you use explicitly, including `graph` and `node`. For example, the [first graph](./first-graph.md) uses this line.
+
+```python
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+```
+
+If you use the offline compiler from source, follow the [Pylance setup instructions](./install.md#offline-compiler-on-macos-or-linux). Otherwise, in VS Code use **Python: Select Interpreter** to choose an environment with `kora` installed. Open suggestions after `from kora.dsl import ` to find names, or after `node.` to find steps. Type `Input(` to see the arguments `name` and `source`. Hover over `Input` or `node.agent` to read its public docstring.
+
+For a fixed set of choices, use an enum. Type `Harness.` to see the choices, then use `harness=Harness.CODEX` or `harness=Harness.PI` on a personal service. Use the constant `PARAMS` for the run parameters. Keep your own names, paths, prompts, and conditions in quotes. Run `kora compile graph.py --format json` to check the whole graph.
+
+The compiler accepts only the names below. Use one absolute `from` statement per module. You can wrap a long import in parentheses. The compiler rejects aliases, duplicate names, and wildcard imports. Write settings directly in the call that uses them.
 
 | Module | Allowed symbols | When required |
 | --- | --- | --- |
-| `kora` | `graph`, `node`, `select`, `optional`, `branch`, `subgraph` | Personal and team graphs (`graph` and `node` always required) |
-| `kora` | `approval`, `graph`, `node` | CLI approval and candidate-selection forms |
-| `kora.artifacts` | `StructuredOutput`, `VcsRef` | Required whenever referenced (`StructuredOutput` may be omitted in personal DAGs that use default output ports) |
+| `kora.dsl` | `graph`, `node`, `Runtime` | Every graph |
+| `kora.dsl` | `Harness`, `Input`, `PARAMS`, `StructuredOutput` | To choose an agent, pass inputs, and name outputs. If you omit `outputs`, personal and Inbox agents default to `.summary`. |
+| `kora.dsl` | `select`, `optional`, `branch`, `Case`, `TriggerRule` | To select fields, choose a path, or join paths |
+| `kora.dsl` | `Project`, `Copy`, `Constant`, `Coalesce`, `Merge`, `MergeMode`, `CompareSets`, `PickWinner` | To build, combine, or compare results |
+| `kora.dsl` | `Retry`, `RetryOn`, `subgraph`, `FAIL_ATTEMPT`, `Export` | To repeat steps and return a subgraph result |
+| `kora.dsl` | `Schema`, `Property`, `Dependency`, `JsonType` | To describe JSON directly |
+| `kora.dsl` | `CheckRule` | To verify a quote in a checked review |
+| `kora.dsl` | `Vcs`, `VcsRef`, `approval`, `ApprovalChannel`, `OnExpiry`, `ApprovalTarget`, `ApprovalBindings` | For Git approvals and candidate selection |
 | `pydantic` | `BaseModel`, `Field`, `ConfigDict` | Optional, import only what models use |
 | `typing` | `Literal`, `Optional` | Optional, import only what models use |
 
@@ -53,9 +68,9 @@ The `@graph(...)` decorator requires explicit keyword arguments.
 
 | Profile or form | Required keywords | Optional keywords |
 | --- | --- | --- |
-| Personal and team text-only graphs | `namespace`, `runtime="local"` | `params` |
-| CLI approval (`walking-skeleton`, local Git) | `namespace`, `repo`, `rev`, `runtime="local"`, `vcs="git"` | None |
-| Candidate selection (`sql_orders`) | `namespace`, `repo`, `rev`, `runtime="local"`, `vcs="git"` | `params` |
+| Personal and team text-only graphs | `namespace`, `runtime=Runtime.LOCAL` | `params` |
+| CLI approval (`walking-skeleton`, local Git) | `namespace`, `repo`, `rev`, `runtime=Runtime.LOCAL`, `vcs=Vcs.GIT` | None |
+| Candidate selection (`sql_orders`) | `namespace`, `repo`, `rev`, `runtime=Runtime.LOCAL`, `vcs=Vcs.GIT` | `params` |
 
 Graph function names, `namespace`, node IDs, port names, and `@subgraph` names follow the `NodeId` grammar `^[a-z][a-z0-9_]{0,63}$`. Node IDs and local variable bindings must be distinct within each scope. Reserved names (`approval`, `graph`, `node`, `__debug__`, imported symbols, and declared model or subgraph names) cannot be reused as variable, model, or graph names.
 
@@ -71,15 +86,16 @@ Graph function names, `namespace`, node IDs, port names, and `@subgraph` names f
 | Two-agent sequential chain | Yes | No | [`ci-triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) |
 | Two-step Inbox review (`node.human_input`) | No | Yes | [`review`](https://github.com/realkarych/kora/blob/master/examples/review/graph.py) |
 | Checked quote review (`node.check` + `node.human_input`) | No | Recorded Codex staging only | [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/graph.py) |
-| CLI approval chain (`approval(channel="cli")` + `>>`) | No | No on stock `serve-team` | [`walking-skeleton`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py), [`live-claude-local-git`](https://github.com/realkarych/kora/blob/master/examples/live-claude-local-git/graph.py) |
+| CLI approval chain (`approval(channel=ApprovalChannel.CLI)` + `check.after(prepare)`) | No | No on stock `serve-team` | [`walking-skeleton`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py), [`live-claude-local-git`](https://github.com/realkarych/kora/blob/master/examples/live-claude-local-git/graph.py) |
 | Candidate selection with bound VCS draft approval | No | No (authored IR check only) | [`sql_orders`](https://github.com/realkarych/kora/blob/master/examples/sql_orders/graph.py) |
 
 ### Human input versus approval and candidate selection
 
-Two separate constructs handle human review depending on the profile.
+Inbox agents use the default `.summary` output. Git approval graphs require explicit outputs. Use `outputs=[StructuredOutput("summary")]` for a summary alone, as in `walking-skeleton`, and include `VcsRef("change")` when the agent produces a commit.
 
-- `node.human_input("review", result=agent_var, question="...")` closes a two-step team Inbox workflow with a nonblank printable question up to 512 characters, a one-hour Inbox timeout, and failure on expiry. Adding `node.check("quote_source", rule="quote_in_input.v1", ...)` and `evidence=proof.report` targets the fixed `support_topic` recorded-Codex staging graph. See [team deployments](./team.md).
-- `approval(...)` requires importing `approval` from `kora` and declaring `repo`, `rev`, and `vcs="git"` on `@graph`. In the walking-skeleton and single-agent `VcsRef` forms it uses `channel="cli"`, `on_expiry="fail"`, and an explicit `>>` edge between the Claude agent and gate command. In the candidate-selection form (`examples/sql_orders/graph.py`) it takes parallel Claude `VcsRef` candidates, per-candidate benchmark commands, one selector command, and `approval(..., channel="vcs", draft=True, binds=...)`. See [examples](./examples.md).
+- `node.human_input("review", result=agent_var, question="...")` finishes a two-step team Inbox workflow. Use a nonblank question of up to 512 printable characters. The step fails if nobody answers within an hour. The `support_topic` graph on the recorded Codex staging service adds a `node.check` step with `rule=CheckRule.QUOTE_IN_INPUT`, `source="data.message"`, and `quote="answer.quote"`. The review receives `evidence=proof.report`. See [team deployments](./team.md).
+- For Git approval, declare `repo`, `rev`, and `vcs=Vcs.GIT` on `@graph`. The CLI examples set `harness=Harness.CLAUDE` on the agent and use `check.after(prepare)` to run the check after it. The `approval(...)` call sets `channel=ApprovalChannel.CLI` and `on_expiry=OnExpiry.FAIL`. In `live-claude-local-git`, the agent declares `outputs=[VcsRef("change")]`. The approval takes `inputs=[Input("change", prepare.change), Input("gate", check)]` and uses `binds=ApprovalBindings(vcs_ref=ApprovalTarget.CHANGE, gate_digests=["inputs.gate"])` to tie the decision to the commit and check result.
+- In `examples/sql_orders/graph.py`, parallel Claude agents each declare `outputs=[VcsRef("change"), StructuredOutput("summary")]`. A command benchmarks each candidate. One selector picks the winner. The draft approval uses `channel=ApprovalChannel.VCS`, `draft=True`, and `ApprovalBindings` with `vcs_ref=ApprovalTarget.WINNER_CHANGE` for the winning change and all three checks. See [examples](./examples.md).
 
 ## Compile command and IR output
 
@@ -109,9 +125,9 @@ Both `kora compile` and `kora deploy` return structured codes with line numbers 
 | Code | Meaning | Typical fix |
 | --- | --- | --- |
 | `DSL002` | Duplicate node ID in fixed or approval forms | Give every node a unique lowercase ID |
-| `DSL003` | Invalid input binding, port, path, retry policy, subgraph wiring, or cycle | Bind `inputs={"data": "$params"}` or a valid `producer.port` and check for cycles |
+| `DSL003` | Invalid input, port, path, retry policy, subgraph connection, or cycle | Check `inputs=[Input("data", PARAMS)]` or `Input("draft", first.summary)` and remove cycles |
 | `DSL011` | Unsupported keyword argument on a node or decorator | Compare spelling with the diagnostic hint and remove `retry` from fixed `feedback_report` |
-| `DSL016` | Source size, 1,024-token cap, nesting limit, syntax, import, or Pydantic error | Replace verbose dict schemas with `BaseModel`, remove escapes, or fix unsupported model types |
-| `IR018` | Agent `harness` does not match the target service | Set every agent's `harness` to `"codex"` or `"pi"` to match the running service |
+| `DSL016` | Source size, 1,024-token cap, nesting limit, syntax, import, or Pydantic error | Check imports, use `BaseModel` for compact schemas, remove escapes, or fix unsupported model types |
+| `IR018` | Agent `harness` does not match the target service | Set every agent's `harness` to `Harness.CODEX` or `Harness.PI` to match the running service |
 | `IR022` | Invalid inline JSON Schema or unresolved `$ref` | Fix schema keywords and keep references local |
 | `IR028` | Deployment profile mismatch, type incompatibility, or policy refusal | Remove tool policies on personal agents, restrict `feedback_report` topics, or match the service profile |

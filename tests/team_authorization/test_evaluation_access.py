@@ -484,7 +484,7 @@ async def test_pi_candidate_stages_without_evaluation_routes(
     tmp_path: Path,
 ) -> None:
     async with open_pilot(case, directory, client, preparer, tmp_path) as pilot:
-        source = FIRST.replace('harness="codex"', 'harness="pi"')
+        source = FIRST.replace("Harness.CODEX", "Harness.PI")
         staged = await pilot.browser.post(
             STAGE,
             headers=pilot.author,

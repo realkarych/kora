@@ -33,10 +33,10 @@ kora doctor --personal
 
 | Code | Cause | Fix |
 | --- | --- | --- |
-| `DSL003` | Unassigned `node.agent(...)`, missing named port in `inputs`, invalid path, or cycle | Assign every node call to a local variable and bind named inputs such as `inputs={"data": "$params"}` |
+| `DSL003` | Unassigned `node.agent(...)`, missing input name, invalid path, or cycle | Assign the agent to a local variable and name each input, for example `inputs=[Input("data", PARAMS)]` |
 | `DSL011` | Unknown keyword argument or `retry` set on fixed `feedback_report` | Match the keyword spelling from the hint, remove `retry` from `kora.standalone.feedback_report`, and place retries on the upstream agent |
-| `DSL016` | Source exceeded 1,024 tokens, 64 KiB, or 16 nesting levels, or `Field(...)` mixed a positional arg with `default=` | Replace verbose dict schemas with Pydantic `BaseModel` classes and trim unused fields. See [Schemas](./schemas.md). |
-| `IR018` on `config.harness` | Agent `harness` disagrees with the running service (`"codex"` vs `"pi"`) | Set every agent to match the active service harness and recompile |
+| `DSL016` | Invalid import, more than 1,024 tokens, 64 KiB or 16 nesting levels, or a positional argument with `default=` in `Field(...)` | Group all Kora names in one `from kora.dsl import ...` statement. Use `BaseModel` for compact [schemas](./schemas.md) and trim unused fields. |
+| `IR018` on `config.harness` | An agent uses a different harness from the running service | Set `harness=Harness.CODEX` or `harness=Harness.PI` on every agent to match the service and recompile |
 | `IR028` | Disallowed personal option (`runtime.limits.budget_usd`, `tool_policy`, `sandbox`, `network_policy`, secrets) or invalid `feedback_report` `topic` | Remove unsupported personal fields. For `feedback_report` grouping, restrict `topic` to `billing` and `delivery` via `Literal`, `enum`, or `const`, or use a standalone agent. |
 
 ## Inputs and starts
@@ -59,7 +59,7 @@ kora run graph.py \
 | Error or symptom | Cause | Fix |
 | --- | --- | --- |
 | Run succeeded with wrong label or `false` | `succeeded` proves valid JSON against `output_schema`, even when model judgment is wrong or `approved` is `false` | Check `kora inputs run_ID` and `kora trace run_ID --view prompt`, tighten the prompt in `graph.py`, and rerun with a new key |
-| `artifact_invalid` | Model output broke `output_schema`, `select(...)` hit a missing field, or `coalesce` got zero or multiple active inputs | Run `kora trace run_ID` and match `attempt_id` to `standalone.personal_artifact_invalid` in `service.log` (`output_schema_*`, `missing_field`, `coalesce_requires_one_input`) |
+| `artifact_invalid` | Model output broke `output_schema`, `select(...)` hit a missing field, or `Coalesce` got zero or multiple active inputs | Run `kora trace run_ID` and match `attempt_id` to `standalone.personal_artifact_invalid` in `service.log` (`output_schema_*`, `missing_field`, `coalesce_requires_one_input`) |
 | `unknown_message_id`, `duplicate_message_id`, `missing_message_id`, `invalid_topic`, `unknown_candidate_id`, `duplicate_candidate_id` | Built-in report check caught invented, omitted, or repeated IDs or a bad topic | Compare `kora inputs run_ID` with `kora artifacts run_ID` and `kora artifact art_ID`, or use **Compare with run inputs** in [Use the web console](./console.md) |
 | `cel_bound_exceeded` | Projected branch input exceeded 256 values (including containers) or 4,096 UTF-8 bytes of compact JSON | Check `engine.branch.failed` in `service.log` (`values_limit_256` or `bytes_limit_4096`) and narrow the branch input with `select(...)` |
 | `API002` reading result | Run is still `run_in_progress`, or finished as `run_failed` or `run_cancelled` without a result | Run `kora events run_ID`, `kora trace run_ID`, and `kora cost run_ID`, or wait with `kora result run_ID --wait` |
@@ -77,7 +77,7 @@ kora artifact art_ID
 | Error or symptom | Cause | Fix |
 | --- | --- | --- |
 | `CLT002` timeout or Ctrl-C | `kora run`, `trigger --wait`, and `result --wait` default to 120 seconds (`--timeout` allows `1` to `600`). Stopping the wait leaves the run active. | Resume with `kora result run_ID --wait --timeout 600`, inspect `kora events run_ID`, or cancel with `kora cancel run_ID --preview` |
-| Step did not retry | Default is 1 attempt. Even with `retry={"max_attempts": 2}`, `provider_limited` stops immediately and schema-valid wrong labels never trigger `artifact_invalid`. | Add `retry={"max_attempts": 2}` on eligible agent or `op=` steps, inspect `kora events run_ID`, and pause before retrying after `provider_limited` |
+| Step did not retry | The default is one attempt. `provider_limited` stops immediately. A wrong label that fits the schema never triggers `artifact_invalid`. | Add `Retry` to the `kora.dsl` import and set `retry=Retry(max_attempts=2)` on an [eligible step](./retries.md). Inspect `kora events run_ID` and wait before trying again after `provider_limited`. |
 | `worker_shutdown` | Personal service stopped mid-step | Restart with `kora up`, check `kora cost run_ID` for recorded usage, and start a fresh run with a new `--idempotency-key` |
 | HTTP 503 `API011` on deploy or read | Graph preparation or read wait slots were temporarily busy | `kora deploy` and `kora run` auto-retry deploy up to 3 times. Retry reads directly, and retry starts with the same `--idempotency-key` and inputs. |
 

@@ -15,27 +15,30 @@ from tests.api.support import client_for
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
 
-LENGTH_RETRY = """from kora import graph, node
+LENGTH_RETRY = """from kora.dsl import (
+    PARAMS, Constant, Copy, Input, JsonType, Project, Property, Retry, RetryOn,
+    Runtime, Schema, graph, node,
+)
 
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def workflow():
     long_note = node.transform(
-        "long_note", op="project", inputs={"x":"$params"},
-        spec={"text":{"literal":"123456789012345678901234567890123456"}},
-        output_schema={
-            "type":"object", "required":["text"],
-            "properties":{"text":{"type":"string","maxLength":48}}
-        },
+        "long_note", inputs=[Input("x", PARAMS)],
+        op=Project([Constant("text", "123456789012345678901234567890123456")]),
+        output_schema=Schema(
+            type=JsonType.OBJECT, required=["text"],
+            properties=[Property("text", Schema(type=JsonType.STRING, max_length=48))],
+        ),
     )
     legacy = node.transform(
-        "legacy", op="project", inputs={"note":long_note.output},
-        spec={"text":"note.text"},
-        output_schema={
-            "type":"object", "required":["text"],
-            "properties":{"text":{"type":"string","maxLength":16}}
-        },
-        retry={"max_attempts":2, "retry_on":["artifact_invalid"]},
+        "legacy", inputs=[Input("note", long_note.output)],
+        op=Project([Copy("text", "note.text")]),
+        output_schema=Schema(
+            type=JsonType.OBJECT, required=["text"],
+            properties=[Property("text", Schema(type=JsonType.STRING, max_length=16))],
+        ),
+        retry=Retry(max_attempts=2, retry_on=[RetryOn.ARTIFACT_INVALID]),
     )
 """
 
@@ -122,7 +125,9 @@ async def test_recovered_run_retains_only_the_failed_attempt_diagnosis(
 ) -> None:
     flow = RejectedRetry(storage_dir, api_capture, preparer, {}, harness=harness)
     flow.rejected = rejected
-    source = SINGLE_RETRY.replace('harness="codex"', f'harness="{harness}"')
+    source = SINGLE_RETRY.replace(
+        "harness=Harness.CODEX", f"harness=Harness.{harness.upper()}"
+    )
     async with flow.serve(source) as (client, database):
         states = await flow.finished(database)
         cost = (await client.get_run_cost("default", flow.run_id)).response

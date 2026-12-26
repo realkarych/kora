@@ -18,8 +18,22 @@ mkdir -p route-ticket && cd route-ticket
 ```
 
 ```python title="graph.py"
-from kora import branch, graph, node, optional, select
-from kora.artifacts import StructuredOutput
+from kora.dsl import (
+    PARAMS,
+    Coalesce,
+    Constant,
+    Harness,
+    Input,
+    Project,
+    Runtime,
+    StructuredOutput,
+    TriggerRule,
+    branch,
+    graph,
+    node,
+    optional,
+    select,
+)
 from pydantic import BaseModel
 
 
@@ -31,55 +45,52 @@ class Decision(BaseModel):
     action: str
 
 
-@graph(namespace="default", runtime="local")
-def route_ticket():
+@graph(namespace="default", runtime=Runtime.LOCAL)
+def route_ticket() -> None:
     search = node.agent(
         "search",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="Find all matching ticket IDs.",
-        inputs={"tickets": select("$params", "tickets")},
-        output={"matches": StructuredOutput},
+        inputs=[Input("tickets", select(PARAMS, "tickets"))],
+        outputs=[StructuredOutput("matches")],
         output_schema=Matches,
     )
     link = node.transform(
         "link",
-        op="project",
-        inputs={"matches": search.matches},
-        spec={"action": {"literal": "link"}},
+        op=Project([Constant("action", "link")]),
+        inputs=[Input("matches", search.port)],
         output_schema=Decision,
     )
     review = node.transform(
         "review",
-        op="project",
-        inputs={"matches": search.matches},
-        spec={"action": {"literal": "review"}},
+        op=Project([Constant("action", "review")]),
+        inputs=[Input("matches", search.port)],
         output_schema=Decision,
     )
     branch(
         "choose",
-        inputs={"candidate": search.matches},
+        inputs=[Input("candidate", search.port)],
         when="size(inputs.candidate.ids) == 1",
         then=link,
         otherwise=review,
     )
-    audit = node.transform(
+    _audit = node.transform(
         "audit",
-        op="project",
-        trigger_rule="none_failed_min_one_success",
-        inputs={"a": optional(link.output), "b": optional(review.output)},
-        spec={"action": {"coalesce": ["a.action", "b.action"]}},
+        op=Project([Coalesce("action", ["a.action", "b.action"])]),
+        trigger_rule=TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS,
+        inputs=[Input("a", optional(link.output)), Input("b", optional(review.output))],
         output_schema=Decision,
     )
 ```
 
-Если локальный сервис запущен с Pi (`kora setup --pi`), замените `harness="codex"` на `harness="pi"`. Поле `harness` у всех агентов графа должно совпадать с агентом, запущенным на сервисе (Codex или Pi).
+Если локальный сервис запущен с Pi (`kora setup --pi`), замените `harness=Harness.CODEX` на `harness=Harness.PI`. Поле `harness` у всех агентов графа должно совпадать с агентом, запущенным на сервисе (Codex или Pi).
 
 ### Как связаны пять шагов
 
-- `search` — единственный агентный шаг. Он получает `select("$params", "tickets")` и пишет `Matches` (`{"ids": [...]}`) в свой порт `matches`.
-- `choose` — ветвление CEL, которое без вызова модели проверяет `size(inputs.candidate.ids) == 1` на выходе `search.matches`.
-- `link` и `review` — встроенные трансформации `project`. Kora выполняет выбранный шаг, а второй переводит в `skipped` без попыток и расхода токенов.
-- `audit` сводит обе ветки с правилом `trigger_rule="none_failed_min_one_success"` и входами `optional(...)`. Выражение `coalesce` берёт `action` из единственного выполненного шага и завершает узел ошибкой, если данных нет или пришли оба входа.
+- `search` — единственный агент. Через `Input("tickets", select(PARAMS, "tickets"))` он получает только поле `tickets`. `StructuredOutput("matches")` задаёт имя выхода. Дальше к списку совпадений `{"ids": [...]}` можно обратиться через `search.port`.
+- `choose` — ветвление CEL, которое без вызова модели проверяет `size(inputs.candidate.ids) == 1` на выходе `search.port`.
+- `link` и `review` задают значение `action` с помощью `Project` и `Constant`. Kora выполняет выбранный шаг, а второй переводит в `skipped` без попыток и расхода токенов.
+- `audit` объединяет ветки с помощью `trigger_rule=TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS` и входов `optional(...)`. `Coalesce` берёт `action` из единственной выполненной ветки. Если данных нет или пришли оба входа, шаг завершится ошибкой.
 
 Подробный справочник по операциям и ветвлениям смотрите в [Узлах](./nodes.md) и [Потоке данных](./data-flow.md).
 

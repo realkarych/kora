@@ -251,7 +251,12 @@ def test_cancel_leaves_the_question_unanswered(
     ("path", "before", "after", "error"),
     [
         (SCRIPT, '"charged twice"', '"   "', "Invalid quote evidence"),
-        (REVIEW, "quote_in_input.v1", "quote_in_input.v2", "Cannot compile"),
+        (
+            REVIEW,
+            "CheckRule.QUOTE_IN_INPUT",
+            "CheckRule.QUOTE_IN_INPUT_V2",
+            "Cannot compile",
+        ),
         (CI, "max_length=4096", "max_length=8", "failed the compiled schema check"),
         (CI, "max_length=160", "max_length=8", "failed the compiled schema check"),
     ],
@@ -261,7 +266,9 @@ def test_bad_evidence_or_graph_stops_before_a_decision(
 ) -> None:
     copy_examples(tmp_path)
     target = tmp_path / path
-    target.write_text(target.read_text().replace(before, after))
+    source = target.read_text()
+    assert source.count(before) == 1
+    target.write_text(source.replace(before, after))
 
     result = rehearse(tmp_path, "accept\n", examples=tmp_path)
 

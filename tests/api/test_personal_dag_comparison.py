@@ -1,7 +1,11 @@
+from pathlib import Path
+
 import pytest
 
+from kora.dsl import CompileFindings, compile_graph
 from kora.ir.json import JsonObject
 from tests.api.personal_dag_support import (
+    HEADER,
     Scenario,
     api_capture,
     preparer,
@@ -12,6 +16,42 @@ from tests.api.personal_dag_support import (
 __all__ = ["api_capture", "preparer", "scenario", "storage_dir"]
 
 
+@pytest.mark.parametrize(
+    ("operation", "count", "message"),
+    [
+        ("CompareSets", 1, "CompareSets requires exactly two input ports."),
+        ("CompareSets", 3, "CompareSets requires exactly two input ports."),
+        ("PickWinner", 1, "PickWinner requires at least two input ports."),
+    ],
+)
+def test_comparison_rejects_wrong_input_count(
+    tmp_path: Path, operation: str, count: int, message: str
+) -> None:
+    path = tmp_path / "graph.py"
+    inputs = ", ".join(
+        f'Input("item{i}", select(PARAMS, "item{i}"))' for i in range(count)
+    )
+    source = f"""{HEADER}
+    comparison = node.transform(
+        "comparison",
+        inputs=[{inputs}],
+        op={operation}(),
+        output_schema=Schema(type=JsonType.OBJECT),
+    )
+"""
+    path.write_text(source)
+
+    result = compile_graph(path)
+
+    assert isinstance(result, CompileFindings)
+    (finding,) = result.diagnostics.errors
+    assert finding.code == "DSL003"
+    assert finding.node == "comparison"
+    assert finding.message == message
+    assert finding.location is not None
+    assert finding.location.line == source.split("op=")[0].count("\n") + 1
+
+
 @pytest.mark.asyncio
 async def test_g37_comparison_routes_and_attributes_conflicts(
     scenario: Scenario,
@@ -19,49 +59,46 @@ async def test_g37_comparison_routes_and_attributes_conflicts(
     body = """
     lexical = node.agent(
         "lexical",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="lexical",
-        inputs={"issue": "$params"},
+        inputs=[Input("issue", PARAMS)],
         output_schema=Ids,
     )
     semantic = node.agent(
         "semantic",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="semantic",
-        inputs={"issue": "$params"},
+        inputs=[Input("issue", PARAMS)],
         output_schema=Ids,
     )
     delta = node.transform(
         "delta",
-        op="compare",
-        inputs={
-            "left": select(lexical.summary, "ids"),
-            "right": select(semantic.summary, "ids"),
-        },
-        spec={"mode": "sets"},
-        output={"comparison": StructuredOutput},
+        inputs=[
+            Input("left", select(lexical.summary, "ids")),
+            Input("right", select(semantic.summary, "ids")),
+        ],
+        op=CompareSets(),
+        outputs=[StructuredOutput("comparison")],
         output_schema=Comparison,
-    )
-    branch(
-        "route",
-        inputs={"delta": delta.comparison},
-        when="size(inputs.delta.conflicts) == 0",
-        then=recommend,
-        otherwise=review,
     )
     recommend = node.transform(
         "recommend",
-        op="project",
-        inputs={"c": delta.comparison},
-        spec={"ids": "c.both"},
+        inputs=[Input("c", delta.port)],
+        op=Project([Copy("ids", "c.both")]),
         output_schema=Ids,
     )
     review = node.transform(
         "review",
-        op="project",
-        inputs={"c": delta.comparison},
-        spec={"both": "c.both", "conflicts": "c.conflicts"},
-        output_schema={"type": "object"},
+        inputs=[Input("c", delta.port)],
+        op=Project([Copy("both", "c.both"), Copy("conflicts", "c.conflicts")]),
+        output_schema=Schema(type=JsonType.OBJECT),
+    )
+    branch(
+        "route",
+        inputs=[Input("delta", delta.port)],
+        when="size(inputs.delta.conflicts) == 0",
+        then=recommend,
+        otherwise=review,
     )
     """
     params: JsonObject = {"issue": "checkout/E17"}

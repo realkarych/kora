@@ -1,11 +1,11 @@
 ---
 title: "Узлы и встроенные операции"
-description: "Справочник API для node.agent, node.transform, node.command(op=...) и фиксированной команды feedback_report."
+description: "Настройте входы и выходы агента, соберите объект через Project, объедините списки, сравните результаты и запустите feedback_report."
 sidebar:
   label: "Узлы"
 ---
 
-Персональные графы собираются из узлов `node.agent`, встроенных операций `node.transform` (псевдоним `node.command(..., op=...)`), `branch`, `node.subgraph` и фиксированной команды `feedback_report`. Результат каждого вызова узла, кроме `branch(...)`, присваивается уникальной локальной переменной. Правила передачи данных описаны в разделе [поток данных](./data-flow.md), а повторы — в разделе [повторы и подграфы](./retries.md).
+В персональном графе доступны `node.agent`, `node.transform`, `node.command`, `branch` и `node.subgraph`. Присваивайте результат каждого вызова, кроме `branch(...)`, отдельной локальной переменной. Примеры ниже вставляйте в функцию графа. Добавьте нужные имена в [общий импорт из `kora.dsl`](./dsl.md#разрешённые-импорты). О том, как связать шаги, читайте в разделе [Поток данных](./data-flow.md), а как повторить — в разделе [Повторы и подграфы](./retries.md).
 
 ## Агентные узлы
 
@@ -13,14 +13,16 @@ sidebar:
 
 | Аргумент | Обязателен | По умолчанию | Правила |
 | --- | --- | --- | --- |
-| `harness` | Да | Нет | `"codex"` или `"pi"`. У всех агентов графа поле `harness` должно совпадать с запущенным сервисом Codex или Pi (иначе `IR018`). |
+| `harness` | Да | Нет | `Harness.CODEX` или `Harness.PI`. У всех агентов графа поле `harness` должно совпадать с запущенным сервисом Codex или Pi (иначе `IR018`). |
 | `prompt` | Да | Нет | Обычная литеральная строка без шаблонных маркеров |
-| `inputs` | Да | Нет | Словарь от 1 до 32 именованных входов (`$params`, `producer.port`, `select(...)` или `optional(...)`) |
-| `output_schema` | Да | Нет | Словарь объектной JSON Schema или подкласс `BaseModel` |
-| `output` | Нет | `{"summary": StructuredOutput}` | Одно пользовательское имя порта `StructuredOutput`, отличное от `"session"` |
-| `trigger_rule` | Нет | `"all_success"` | `"all_success"`, `"none_failed_min_one_success"` или `"one_success"` |
-| `retry` | Нет | 1 попытка | Словарь политики повтора шага (от 1 до 3 попыток) |
+| `inputs` | Да | Нет | Список из 1–32 объектов `Input(name, source)`. Источником может быть `PARAMS`, `producer.port`, `select(...)` или `optional(...)`. |
+| `output_schema` | Да | Нет | Подкласс `BaseModel` или `Schema` с описанием объекта JSON |
+| `outputs` | Нет | `[StructuredOutput("summary")]` | Один `StructuredOutput` с любым допустимым именем порта, кроме `"session"` |
+| `trigger_rule` | Нет | `TriggerRule.ALL_SUCCESS` | `TriggerRule.ALL_SUCCESS`, `TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS` или `TriggerRule.ONE_SUCCESS` |
+| `retry` | Нет | 1 попытка | `Retry(max_attempts=2)` разрешает две попытки с учётом первой. Максимум — три. |
 | `attempt_invariant` | Нет | Не задан | Только `True` внутри тела `@subgraph` |
+
+Если вы указали своё имя выхода в `outputs=[StructuredOutput("matches")]`, обращайтесь к нему через `search.port`. Kora сохранит имя `matches` в графе. Для выхода по умолчанию используйте `search.summary`.
 
 Каждый агент создает два порта — системный `session` (`AgentSession`) и один порт `StructuredOutput` (по умолчанию `summary`). Агент получает разрешенные JSON-входы под объявленными ключами общим размером до 64 KiB, а вся конфигурация узла ограничена 64 KiB.
 
@@ -28,55 +30,57 @@ sidebar:
 
 ## Встроенные трансформации
 
-`node.transform(node_id, ...)` и `node.command(node_id, op=..., ...)` взаимозаменяемы и дают идентичный IR. Оба варианта запускают закрепленную встроенную операцию Kora в изоляции, передавая JSON на stdin и записывая канонический JSON в `report.json`.
+Используйте `node.transform(node_id, op=..., ...)` или `node.command(node_id, op=..., ...)`. Оба вызова компилируются одинаково. Kora запускает встроенную операцию в изоляции, передаёт JSON на стандартный ввод и записывает канонический JSON в `report.json`.
 
 | Аргумент | Обязателен | По умолчанию | Правила |
 | --- | --- | --- | --- |
-| `op` | Да | Нет | `"project"`, `"merge"` или `"compare"` |
-| `inputs` | Да | Нет | Словарь от 1 до 32 именованных входов |
-| `spec` | Да | Нет | Литеральный словарь настроек для выбранного `op`, до 64 KiB в каноническом JSON |
-| `output_schema` | Да | Нет | Словарь объектной JSON Schema или подкласс `BaseModel` |
-| `output` | Нет | `{"output": StructuredOutput}` | Одно пользовательское имя порта `StructuredOutput`, отличное от `"result"` |
-| `trigger_rule` | Нет | `"all_success"` | `"all_success"`, `"none_failed_min_one_success"` или `"one_success"` |
-| `retry` | Нет | 1 попытка | Словарь политики повтора шага (от 1 до 3 попыток) |
+| `op` | Да | Нет | Один объект `Project`, `Merge`, `CompareSets` или `PickWinner`. Настройки в каноническом JSON должны укладываться в 64 KiB. |
+| `inputs` | Да | Нет | Упорядоченный список из 1–32 объектов `Input(name, source)` |
+| `output_schema` | Да | Нет | Подкласс `BaseModel` или `Schema` с описанием объекта JSON |
+| `outputs` | Нет | `[StructuredOutput("output")]` | Один `StructuredOutput` с любым допустимым именем порта, кроме `"result"` |
+| `trigger_rule` | Нет | `TriggerRule.ALL_SUCCESS` | `TriggerRule.ALL_SUCCESS`, `TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS` или `TriggerRule.ONE_SUCCESS` |
+| `retry` | Нет | 1 попытка | `Retry(max_attempts=2)` разрешает две попытки с учётом первой. Максимум — три. |
 | `attempt_invariant` | Нет | Не задан | Только `True` внутри тела `@subgraph` |
 
 Каждая трансформация создает два порта — системный `result` (`CommandResult`) и один порт `StructuredOutput` (по умолчанию `output`). Входной JSON ограничен 1 MiB, выходной файл — 256 KiB. Компилятор фиксирует порядок входных портов в конфигурации команды, поэтому порядок завершения предыдущих узлов на него не влияет.
 
 ### Операция project
 
-`op="project"` собирает JSON-объект из 1–128 выходных полей. Каждое значение в `spec` задается одним из трех способов.
+`Project` собирает объект JSON. Перечислите от 1 до 128 полей. Первым аргументом `Copy`, `Constant` или `Coalesce` укажите имя поля в результате.
 
 ```python
 audit = node.transform(
     "audit",
-    op="project",
-    trigger_rule="none_failed_min_one_success",
-    inputs={
-        "a": optional(link.output),
-        "b": optional(review.output),
-        "meta": "$params",
-    },
-    spec={
-        "action": {"coalesce": ["a.action", "b.action"]},
-        "source": "meta.queue",
-        "version": {"literal": 1},
-    },
+    op=Project(
+        [
+            Coalesce("action", ["a.action", "b.action"]),
+            Copy("source", "meta.queue"),
+            Constant("version", 1),
+        ]
+    ),
+    trigger_rule=TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS,
+    inputs=[
+        Input("a", optional(link.output)),
+        Input("b", optional(review.output)),
+        Input("meta", PARAMS),
+    ],
     output_schema=AuditRecord,
 )
 ```
 
-- **Путь от порта** (`"meta.queue"` или `"a"`) читает объявленный вход или вложенное поле объекта. Отсутствующее поле завершает шаг ошибкой `artifact_invalid` (`missing_field`). Явный JSON `null` сохраняется как `null`, если его допускает `output_schema`.
-- **Литерал** (`{"literal": value}`) подставляет константу JSON, проверяемую при компиляции на соответствие `output_schema` (включая кортежи `prefixItems` и отличие целого числа от дробного).
-- **Coalesce** (`{"coalesce": ["a.action", "b.action"]}`) выбирает значение из разных объявленных входных портов. При выполнении присутствовать должен ровно один перечисленный порт. Ноль активных портов или несколько активных портов завершают шаг ошибкой `artifact_invalid` (`coalesce_requires_one_input`).
+- `Copy(name, path)` читает весь вход (`"a"`) или вложенное поле (`"meta.queue"`). Если поле отсутствует, шаг завершается ошибкой `artifact_invalid` (`missing_field`). Явный JSON `null` сохраняется, если его допускает `output_schema`.
+- `Constant(name, value)` записывает заданное значение JSON, в том числе список или вложенный объект. При компиляции Kora сверяет его с `output_schema`, учитывает `prefixItems` массива и различает целые и дробные числа.
+- `Coalesce(name, paths)` читает значение ровно из одного из перечисленных входов. Укажите пути с разными именами портов. Если нет данных или активны несколько входов, шаг завершится ошибкой `artifact_invalid` (`coalesce_requires_one_input`).
 
 ### Операция merge
 
-`op="merge"` объединяет массивы. Если предыдущий узел возвращает объект, выберите поле-массив через `select(...)`. Все входы обязательны (`optional(...)` запрещен). Пустые списки полноценно участвуют в операции.
+`Merge` объединяет массивы. Чтобы взять массив из объекта, используйте `select(...)`. Все входы обязательны (`optional(...)` запрещён). Пустые массивы тоже участвуют в операции.
 
-| Ключ `spec` | Обязателен | По умолчанию | Поведение |
+Если задан `dedup_by`, даже в режиме `MergeMode.CONCAT` для каждого ключа сохраняется только первая запись в порядке входов. Для `group_count` и `distinct_count` учитываются только записи из итогового массива.
+
+| Аргумент `Merge` | Обязателен | По умолчанию | Поведение |
 | --- | --- | --- | --- |
-| `mode` | Да | Нет | `"concat"` (сохраняет порядок и повторы), `"union"` (уникальные элементы, берется первое вхождение) или `"intersect"` (элементы из всех рабочих списков, берется первое вхождение) |
+| `mode` | Да | Нет | `MergeMode.CONCAT` (соединяет массивы в порядке входов), `MergeMode.UNION` (уникальные элементы, берется первое вхождение) или `MergeMode.INTERSECT` (элементы из всех рабочих списков, берется первое вхождение) |
 | `field` | Нет | `"items"` | Ключ выходного объекта для итогового списка (нельзя назвать `"group_count"` или `"distinct_count"`) |
 | `dedup_by` | Нет | Не задан | Путь через точку к непустому строковому ключу записи для дедупликации |
 | `coverage` | Нет | Не задан | Имя входного порта с эталонным списком. Исключается из слияния и проверяет объединенные элементы до дедупликации на дубли (`68`), неизвестные (`67`) и пропущенные (`69`) ID. Требует минимум 2 входных порта. |
@@ -87,45 +91,42 @@ audit = node.transform(
 ```python
 combine = node.transform(
     "combine",
-    op="merge",
-    inputs={
-        "reference": select("$params", "messages"),
-        "en": select(english.summary, "items"),
-        "es": select(spanish.summary, "items"),
-    },
-    spec={
-        "mode": "concat",
-        "coverage": "reference",
-        "group_count": "language",
-        "distinct_count": "customer_id",
-    },
-    output_schema={"type": "object"},
+    op=Merge(
+        mode=MergeMode.CONCAT,
+        coverage="reference",
+        group_count="language",
+        distinct_count="customer_id",
+    ),
+    inputs=[
+        Input("reference", select(PARAMS, "messages")),
+        Input("en", select(english.summary, "items")),
+        Input("es", select(spanish.summary, "items")),
+    ],
+    output_schema=Schema(type=JsonType.OBJECT),
 )
 ```
 
 ### Операция compare
 
-`op="compare"` требует наличия всех входных портов (`optional(...)` запрещен) и поддерживает два режима.
+Для поиска различий используйте `CompareSets`, а для выбора лучшей оценки — `PickWinner`. Обе операции требуют все входы и отклоняют `optional(...)`.
 
-- **`mode="sets"`** принимает ровно 2 списка уникальных непустых строковых ID или объектов с ключом `id` (переопределяется через `"id": "path"`). Возвращает отсортированные `both`, `left_only`, `right_only` и `conflicts` (`[{"id": ..., "source": "<имя_порта>"}]`). Сравнивается только выбранный ключ, поэтому изменение прочих полей записи с тем же ID не попадает в `conflicts`.
-- **`mode="winner"`** принимает минимум 2 входа — конечные целые или вещественные числа (логические значения отклоняются) либо объекты с числовым полем `score` (переопределяется через `"score": "path"`). Возвращает `{"winner": "<имя_порта>", "score": <число>}`. Побеждает наибольшее значение, при равенстве выбирается первый объявленный порт в `inputs`.
+- `CompareSets()` принимает два массива уникальных непустых строковых ID или объектов с полем `id`. Чтобы выбрать другое поле, укажите `CompareSets(id="path")`. Результат содержит отсортированные `both`, `left_only`, `right_only` и `conflicts` (`[{"id": ..., "source": "<имя_порта>"}]`). Сравнивается только выбранное поле. Различия в других полях записи с тем же ID не попадают в `conflicts`.
+- `PickWinner()` принимает минимум два входа. Каждый вход — конечное целое или вещественное число (логические значения запрещены) либо объект с числовым полем `score`. Чтобы выбрать другое поле, укажите `PickWinner(score="path")`. Результат имеет вид `{"winner": "<имя_порта>", "score": <число>}`. Побеждает наибольшая оценка, при равенстве выбирается первый порт в `inputs`.
 
 ```python
 delta = node.transform(
     "delta",
-    op="compare",
-    inputs={
-        "left": select(a.summary, "ids"),
-        "right": select(b.summary, "ids"),
-    },
-    spec={"mode": "sets"},
+    op=CompareSets(),
+    inputs=[
+        Input("left", select(a.summary, "ids")),
+        Input("right", select(b.summary, "ids")),
+    ],
     output_schema=Comparison,
 )
 best = node.transform(
     "best",
-    op="compare",
-    inputs={"fast": fast_score.summary, "exact": exact_score.summary},
-    spec={"mode": "winner"},
+    op=PickWinner(),
+    inputs=[Input("fast", fast_score.summary), Input("exact", exact_score.summary)],
     output_schema=Winner,
 )
 ```
@@ -138,17 +139,17 @@ best = node.transform(
 _rank = node.command(
     "rank",
     cmd=["python", "-m", "kora.standalone.feedback_report"],
-    inputs={"data": "$params", "groups": classify.summary},
-    output={"report": StructuredOutput},
+    inputs=[Input("data", PARAMS), Input("groups", classify.summary)],
+    outputs=[StructuredOutput("report")],
     output_file="report.json",
 )
 ```
 
-Команда принимает строго аргументы `cmd`, `inputs`, `output={"report": StructuredOutput}` и `output_file="report.json"`. Добавление `retry` отклоняется с кодом `DSL011` при компиляции и `IR028` при развертывании готового IR, даже при `max_attempts=1`.
+Команда принимает только `cmd`, `inputs`, `outputs=[StructuredOutput("report")]` и `output_file="report.json"`. Добавление `retry` отклоняется с кодом `DSL011` при компиляции и `IR028` при развёртывании готового IR, даже при `Retry(max_attempts=1)`.
 
-Поддерживаются четыре набора входных ключей, каждый с привязкой `"data": "$params"` и полными выходами `.summary` агентов.
+Выберите один из четырёх наборов входов. В каждый входят `Input("data", PARAMS)` и полные выходы `.summary` агентов.
 
-| Ключи `inputs` | Режим | Требование к схеме агента |
+| Имена входов | Режим | Требование к схеме агента |
 | --- | --- | --- |
 | `data`, `groups` | Группировка по темам | В `output_schema` обязателен массив `groups`, где каждый объект требует `topic` с ограничением `"billing"` и/или `"delivery"` через `enum` или `const` (иначе `IR028`) |
 | `data`, `matches` | Выбор совпадения | В `output_schema` обязателен массив строк `ids` |

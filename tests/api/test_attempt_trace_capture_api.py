@@ -82,7 +82,9 @@ async def test_rejected_candidate_and_retry_have_separate_evidence(
 ) -> None:
     flow = RejectedRetry(storage_dir, api_capture, preparer, {}, harness=harness)
     flow.rejected = ' {"private_marker":"' + "🚀" * 520 + '"' + suffix
-    source = SINGLE_RETRY.replace('harness="codex"', f'harness="{harness}"')
+    source = SINGLE_RETRY.replace(
+        "harness=Harness.CODEX", f"harness=Harness.{harness.upper()}"
+    )
     async with flow.serve(source) as (client, database):
         states = await flow.finished(database)
         cost = (await client.get_run_cost("default", flow.run_id)).response

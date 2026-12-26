@@ -31,9 +31,9 @@ def test_compile_sql_orders_graph_matches_ir_and_pydantic_schemas(
     workspace = "workspace=join_patch.change"
     mismatch = "Bind workspace and change to the same candidate's .change output."
     cases = (
-        ("gate=winner,", "gate=winner.result,", gate),
-        ("gate=winner,", "gate=winner.winner,", gate),
-        ("gate=winner,", "gate=unknown.result,", "Unknown producer."),
+        ('Input("gate", winner)', 'Input("gate", winner.result)', gate),
+        ('Input("gate", winner)', 'Input("gate", winner.winner)', gate),
+        ('Input("gate", winner)', 'Input("gate", unknown.result)', "Unknown producer."),
         (workspace, "workspace=filter_patch.change", mismatch),
         (workspace, "workspace=unknown.change", "Unknown producer."),
     )
@@ -175,7 +175,7 @@ def test_deployment_profiles_still_refuse_bound_vcs_approval(
     ("old", "new", "code"),
     [
         ("draft=True", "draft=False", "DSL016"),
-        ('channel="vcs"', 'channel="cli"', "DSL016"),
+        ("channel=ApprovalChannel.VCS", "channel=ApprovalChannel.CLI", "DSL016"),
         ("trust_repo_config=False", "trust_repo_config=True", "DSL016"),
         (
             '"inputs.right_gate",',
@@ -188,12 +188,12 @@ def test_deployment_profiles_still_refuse_bound_vcs_approval(
             "DSL002",
         ),
         (
-            '"inputs.winner.change"',
-            '"inputs.left_change"',
+            "ApprovalTarget.WINNER_CHANGE",
+            "ApprovalTarget.CHANGE",
             "DSL003",
         ),
         (
-            "right_report=bench_filter.report,",
+            'Input("right_report", bench_filter.report),',
             "",
             "DSL003",
         ),
@@ -208,14 +208,13 @@ def test_deployment_profiles_still_refuse_bound_vcs_approval(
             "DSL016",
         ),
         (
-            "from kora.artifacts import StructuredOutput, VcsRef",
-            "from kora.artifacts import StructuredOutput as Out, VcsRef",
+            "    StructuredOutput,",
+            "    StructuredOutput as Out,",
             "DSL016",
         ),
         (
-            "from kora.artifacts import StructuredOutput, VcsRef",
-            "from kora.artifacts import StructuredOutput, VcsRef\n"
-            "from kora.artifacts import StructuredOutput, VcsRef",
+            "from kora.dsl import (",
+            "from kora.dsl import StructuredOutput, VcsRef\nfrom kora.dsl import (",
             "DSL016",
         ),
     ],
@@ -234,6 +233,43 @@ def test_compile_sql_orders_refuses_invalid_variants(
     assert [error.code for error in compiled.diagnostics.errors] == [code]
 
 
+@pytest.mark.parametrize(
+    ("step", "bindings"),
+    [
+        ("bench_join = node.command(", "change=join_patch.change"),
+        (
+            "winner = node.command(",
+            "left_change=join_patch.change, right_change=filter_patch.change, "
+            "left_report=bench_join.report, right_report=bench_filter.report, "
+            "left_gate=bench_join, right_gate=bench_filter",
+        ),
+        (
+            "approval(",
+            "winner=winner.winner, gate=winner, "
+            "left_change=join_patch.change, right_change=filter_patch.change, "
+            "left_gate=bench_join, right_gate=bench_filter",
+        ),
+    ],
+)
+def test_sql_orders_refuses_inputs_in_a_second_call(
+    tmp_path: Path, step: str, bindings: str
+) -> None:
+    path = tmp_path / "graph.py"
+    source = EXAMPLE.read_text()
+    start = source.index(step)
+    inputs = source.index("        inputs=", start)
+    _, suffix = source[inputs:].split("\n    )", 1)
+    path.write_text(source[:inputs] + f"    )({bindings})" + suffix)
+
+    compiled = compile_graph(path)
+
+    assert isinstance(compiled, CompileFindings)
+    (finding,) = compiled.diagnostics.errors
+    assert finding.code == "DSL016"
+    assert finding.location is not None
+    assert finding.location.line == source[:start].count("\n") + 1
+
+
 @pytest.mark.parametrize("example", [WALKING_SKELETON, EXAMPLE])
 def test_python_graphs_share_the_1024_token_limit(
     tmp_path: Path, example: Path
@@ -242,13 +278,13 @@ def test_python_graphs_share_the_1024_token_limit(
     ignored = {tokenize.COMMENT, tokenize.NL, tokenize.ENDMARKER}
     tokens = tokenize.generate_tokens(StringIO(source).readline)
     count = sum(token.type not in ignored for token in tokens)
+    prompt = '"Replace the materialized' if example == EXAMPLE else '"Summarize the'
+    assert prompt in source
     within = tmp_path / "within.py"
     over = tmp_path / "over.py"
     for path, limit in ((within, 1024), (over, 1025)):
         padding = '"" ' * (limit - count)
-        path.write_text(
-            source.replace('harness="claude"', f'harness={padding}"claude"', 1)
-        )
+        path.write_text(source.replace(prompt, padding + prompt, 1))
 
     allowed = compile_graph(within)
     refused = compile_graph(over)

@@ -40,36 +40,30 @@ from tests.plugins.authentication.support import AuthorityClock
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
 
-SOURCE = """from kora.artifacts import StructuredOutput
+SOURCE = """from typing import Literal
 
-from kora import graph, node
+from pydantic import BaseModel, Field
+
+from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 
-@graph(
-    namespace="default",
-    runtime="local",
-    params={
-        "type": "object",
-        "properties": {"issue": {"type": "string", "minLength": 1}},
-        "required": ["issue"],
-        "additionalProperties": False,
-    },
-)
+class Params(BaseModel):
+    issue: str = Field(min_length=1)
+
+
+class Assignment(BaseModel):
+    owner: Literal["docs", "engineering"]
+
+
+@graph(namespace="default", runtime=Runtime.LOCAL, params=Params)
 def route_issue() -> None:
     _route = node.agent(
         "assign",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="Route guide errors to docs and software defects to engineering.",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
-        output_schema={
-            "type": "object",
-            "properties": {
-                "owner": {"type": "string", "enum": ["docs", "engineering"]}
-            },
-            "required": ["owner"],
-            "additionalProperties": False,
-        },
+        inputs=[Input("data", PARAMS)],
+        outputs=[StructuredOutput("summary")],
+        output_schema=Assignment,
     )
 """
 TARGET: JsonObject = {"namespace": "default", "graph": "route_issue"}
@@ -86,7 +80,9 @@ async def test_personal_mcp_publishes_new_source_and_reopens_its_result(
     harness: Literal["codex", "pi"],
 ) -> None:
     source = tmp_path / "route_issue.py"
-    source.write_text(SOURCE.replace('"codex"', f'"{harness}"'), encoding="utf-8")
+    source.write_text(
+        SOURCE.replace("Harness.CODEX", f"Harness.{harness.upper()}"), encoding="utf-8"
+    )
     clock = SystemClock()
     settings, exists = prepare_directory(storage_dir)
     issued = await prepare_database(settings, exists, clock)

@@ -1,18 +1,20 @@
 ---
 title: "Schemas and Pydantic models"
-description: "Declare params and output_schema with literal JSON Schema dicts or Kora's static Pydantic BaseModel subset."
+description: "Define run parameters and step outputs with Pydantic models or Schema and Property from kora.dsl."
 sidebar:
   label: "Schemas"
 ---
 
-Kora validates run parameters (`params`) and structured node outputs (`output_schema`) against a Draft 2020-12 JSON Schema subset. You can write either a literal Python dict or a Pydantic `BaseModel` subclass. Both lower statically at compile time without executing author code.
+Use a Pydantic `BaseModel` subclass or a `Schema` from `kora.dsl` for run parameters (`params`) and structured step results (`output_schema`). Kora reads these declarations without running your code and checks the data against a subset of JSON Schema Draft 2020-12.
 
 ## Where schemas apply
 
-- `@graph(params=...)` is optional. Omitting `params` keeps the open `{"type": "object"}` schema. Any explicit root schema must allow a JSON object. Namespace readers can inspect the saved parameter schema via `kora launchable-graphs`, so keep descriptions, titles, and defaults free of private data.
-- `output_schema=...` is required on personal agents and built-in transforms (`op=`). The root schema must have `"type": "object"`. The compiler automatically adds `"$schema": "https://json-schema.org/draft/2020-12/schema"` on `output_schema`.
+- In a personal graph, omitting `params` from `@graph` allows any JSON object, just like `Schema(type=JsonType.OBJECT)`.
+- In a Git graph, omitting `params` allows only the empty object `{}`. Candidate selection accepts an explicit `params` schema. CLI approval graphs reject the `params` argument.
+- An explicit parameter schema must allow an object at the root. Namespace readers can see the saved schema through `kora launchable-graphs`, so keep private data out of descriptions, titles, and defaults.
+- Personal agents and built-in transforms require `output_schema`. Use a model class or `Schema(type=JsonType.OBJECT)` at the root. Kora adds `"$schema": "https://json-schema.org/draft/2020-12/schema"` to the compiled output schema.
 
-Because `BaseModel` declarations use far fewer tokens than equivalent nested dicts, switching to Pydantic models is the primary way to stay under the 1,024-token file limit described in [the Python DSL reference](./dsl.md).
+Start with `BaseModel` for ordinary records. It keeps nested schemas short and helps you stay within the [1,024-token file limit](./dsl.md). Use `Schema` for details such as different types at different array positions.
 
 ## Pydantic BaseModel subset
 
@@ -21,7 +23,7 @@ Import only the symbols your models need using unaliased `from` imports (`from p
 ```python title="graph.py"
 from typing import Literal, Optional
 
-from kora import graph, node
+from kora.dsl import PARAMS, Harness, Input, Runtime, graph, node
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -42,13 +44,13 @@ class Verdict(BaseModel):
     reason: str | None = Field(default=None, description="Short explanation")
 
 
-@graph(namespace="default", runtime="local", params=TicketBatch)
-def classify_batch():
-    triage = node.agent(
+@graph(namespace="default", runtime=Runtime.LOCAL, params=TicketBatch)
+def classify_batch() -> None:
+    _triage = node.agent(
         "triage",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="Classify the ticket batch as delivery or billing.",
-        inputs={"data": "$params"},
+        inputs=[Input("data", PARAMS)],
         output_schema=Verdict,
     )
 ```
@@ -57,7 +59,7 @@ Pass the model class name (`params=TicketBatch`). Model instances are rejected.
 
 ### Supported field types
 
-| Python annotation | Lowered JSON Schema | Notes |
+| Python annotation | Compiled JSON Schema | Notes |
 | --- | --- | --- |
 | `str` | `{"type": "string"}` | Plain UTF-8 string |
 | `int` | `{"type": "integer"}` | Integer scalar |
@@ -71,7 +73,7 @@ Pass the model class name (`params=TicketBatch`). Model instances are rejected.
 
 ### Supported Field constraints
 
-| Keyword | Applies to | Lowered keyword | Rules |
+| Keyword | Applies to | JSON Schema keyword | Rules |
 | --- | --- | --- | --- |
 | `default` or first positional arg | Any field | `default` | Finite JSON scalar only. Use `Field(...)` for a required field. Combining a positional argument with `default=` raises `DSL016`. |
 | `description` | Any field | `description` | Plain string with no NUL bytes or template markers |
@@ -84,11 +86,11 @@ When a floating-point bound on an `int` field would lose its exact whole-number 
 
 ## Closed objects, defaults, and null
 
-Every lowered `BaseModel` emits `"additionalProperties": false`. This applies to default `BaseModel`, `ConfigDict(extra="forbid")`, and `ConfigDict(extra="ignore")`. The compiler sorts object keys and `required` lists alphabetically, so reordering fields inside a class leaves the IR digest unchanged.
+Kora adds `"additionalProperties": false` to every `BaseModel` schema, including models with no configuration, `ConfigDict(extra="forbid")`, or `ConfigDict(extra="ignore")`. It sorts object keys and `required` lists alphabetically, so reordering model fields leaves the compiled schema unchanged.
 
 Default values and `None` annotations behave distinctly in JSON Schema.
 
-| Declaration | In `required` | Accepts `null` | Lowered `default` |
+| Declaration | In `required` | Accepts `null` | JSON Schema `default` |
 | --- | --- | --- | --- |
 | `note: str` | Yes | No | Omitted |
 | `note: str \| None` | Yes | Yes | Omitted |
@@ -97,27 +99,38 @@ Default values and `None` annotations behave distinctly in JSON Schema.
 
 When `Field(...)` constraints appear on an `Optional[T]` or `T | None` field, Kora attaches those constraints to the non-null branch of `anyOf`.
 
-## Literal JSON Schema dicts
+<span id="literal-json-schema-dicts"></span>
 
-You can also pass a Draft 2020-12 JSON Schema dict literal directly to `params` or `output_schema`. Dict literals preserve author key order.
+## Schema and Property
+
+Add `Schema`, `Property`, and `JsonType` to your existing `kora.dsl` import. Write `Schema(...)` directly in `params` or `output_schema`. Each `Property(name, schema)` describes a field. The `required` list decides which fields must be present and keeps the order you give it.
+
+Type `JsonType.` to see the available types, including `JsonType.NUMBER` for numbers and `JsonType.BOOLEAN` for true or false. For a field that accepts several types, use a list such as `type=[JsonType.INTEGER, JsonType.NULL]`. In `enum`, list the actual values your data may contain, such as the two topic labels below.
 
 ```python
-output_schema={
-    "type": "object",
-    "properties": {
-        "topic": {"type": "string", "enum": ["billing", "delivery"]},
-        "pair": {
-            "type": "array",
-            "prefixItems": [{"type": "string"}],
-            "items": {"type": "integer"},
-        },
-    },
-    "required": ["topic"],
-    "additionalProperties": False,
-}
+output_schema=Schema(
+    type=JsonType.OBJECT,
+    properties=[
+        Property("topic", Schema(type=JsonType.STRING, enum=["billing", "delivery"])),
+        Property(
+            "pair",
+            Schema(
+                type=JsonType.ARRAY,
+                prefix_items=[Schema(type=JsonType.STRING)],
+                items=Schema(type=JsonType.INTEGER),
+            ),
+        ),
+    ],
+    required=["topic"],
+    additional_properties=False,
+)
 ```
 
-Standard schema validation rejects four keywords across both literal and lowered schemas (`pattern`, `patternProperties`, `unevaluatedItems`, and `unevaluatedProperties`). If you include `$schema`, it must equal `"https://json-schema.org/draft/2020-12/schema"`. Place `$id` only at the root schema. Keep `$ref` local to declared definitions or artifact contracts because Kora never fetches remote schemas.
+Here `topic` is required and `pair` is optional. If the array has a first item, it must be a string. Any later items must be integers. `additional_properties=False` rejects other fields.
+
+Use named arguments such as `min_length`, `prefix_items`, and `any_of` for JSON Schema's `minLength`, `prefixItems`, and `anyOf`. Use `defs=[Property(...)]` for `$defs` and `ref` for `$ref`. References must point to local definitions or artifact contracts. Kora never fetches remote schemas.
+
+If you set `schema` (`$schema`), use `"https://json-schema.org/draft/2020-12/schema"`. Put `$id` only at the root. Both forms of schema reject `pattern`, `patternProperties`, `unevaluatedItems`, and `unevaluatedProperties`.
 
 ## Protections and refused forms
 

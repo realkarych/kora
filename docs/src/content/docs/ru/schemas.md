@@ -1,18 +1,20 @@
 ---
 title: "Схемы и модели Pydantic"
-description: "Объявление params и output_schema с помощью словарей JSON Schema или статического подмножества Pydantic BaseModel."
+description: "Опишите параметры запуска и результаты шагов с помощью моделей Pydantic или Schema и Property из kora.dsl."
 sidebar:
   label: "Схемы"
 ---
 
-Kora проверяет входные параметры запуска (`params`) и структурированные выходы узлов (`output_schema`) по подмножеству JSON Schema Draft 2020-12. Схему можно описать литеральным словарем Python или классом `BaseModel` из Pydantic. Оба варианта разбираются статически на этапе компиляции без запуска кода автора.
+Опишите параметры запуска (`params`) и структурированные результаты шагов (`output_schema`) с помощью подкласса `BaseModel` из Pydantic или `Schema` из `kora.dsl`. Kora читает объявления без запуска вашего кода и проверяет данные по подмножеству JSON Schema Draft 2020-12.
 
 ## Где применяются схемы
 
-- Аргумент `@graph(params=...)` необязателен. Если его опустить, сохраняется открытая схема `{"type": "object"}`. Любая явно заданная корневая схема должна допускать JSON-объект. Читатели пространства имен видят сохраненную схему параметров через `kora launchable-graphs`, поэтому не помещайте в описания, заголовки и значения по умолчанию приватные данные.
-- Аргумент `output_schema=...` обязателен для персональных агентов и встроенных трансформаций (`op=`). Корневая схема обязана иметь `"type": "object"`. Компилятор автоматически добавляет `"$schema": "https://json-schema.org/draft/2020-12/schema"` в `output_schema`.
+- В персональном графе без аргумента `params` у `@graph` разрешён любой объект JSON, как при `Schema(type=JsonType.OBJECT)`.
+- В графе с Git без `params` допустим только пустой объект `{}`. При отборе кандидатов можно явно задать схему `params`. Графы с подтверждением через CLI отклоняют аргумент `params`.
+- Явная схема параметров должна допускать объект в корне. Читатели пространства имён видят сохранённую схему через `kora launchable-graphs`, поэтому не помещайте приватные данные в описания, заголовки и значения по умолчанию.
+- Агентам и встроенным операциям в персональном графе нужен `output_schema`. В корне укажите класс модели или `Schema(type=JsonType.OBJECT)`. При компиляции Kora добавляет в схему результата `"$schema": "https://json-schema.org/draft/2020-12/schema"`.
 
-Классы `BaseModel` расходуют заметно меньше токенов, чем эквивалентные вложенные словари, поэтому переход на Pydantic помогает уложиться в лимит 1 024 токена на файл из [спецификации Python DSL](./dsl.md).
+Для обычных записей начните с `BaseModel`. Так проще описать вложенные данные и уложиться в [лимит 1 024 токена на файл](./dsl.md). Если, например, тип элемента зависит от его позиции в массиве, используйте `Schema`.
 
 ## Подмножество Pydantic BaseModel
 
@@ -21,7 +23,7 @@ Kora проверяет входные параметры запуска (`param
 ```python title="graph.py"
 from typing import Literal, Optional
 
-from kora import graph, node
+from kora.dsl import PARAMS, Harness, Input, Runtime, graph, node
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -42,13 +44,13 @@ class Verdict(BaseModel):
     reason: str | None = Field(default=None, description="Short explanation")
 
 
-@graph(namespace="default", runtime="local", params=TicketBatch)
-def classify_batch():
-    triage = node.agent(
+@graph(namespace="default", runtime=Runtime.LOCAL, params=TicketBatch)
+def classify_batch() -> None:
+    _triage = node.agent(
         "triage",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="Classify the ticket batch as delivery or billing.",
-        inputs={"data": "$params"},
+        inputs=[Input("data", PARAMS)],
         output_schema=Verdict,
     )
 ```
@@ -84,7 +86,7 @@ def classify_batch():
 
 ## Закрытые объекты, значения по умолчанию и null
 
-Любой скомпилированный `BaseModel` получает `"additionalProperties": false`. Это правило действует для обычного `BaseModel`, для `ConfigDict(extra="forbid")` и для `ConfigDict(extra="ignore")`. Компилятор сортирует ключи объектов и списки `required` по алфавиту, поэтому перестановка полей внутри класса не меняет хеш IR.
+Kora добавляет `"additionalProperties": false` к каждой схеме `BaseModel`, в том числе без настроек, с `ConfigDict(extra="forbid")` или `ConfigDict(extra="ignore")`. Компилятор сортирует ключи объектов и списки `required` по алфавиту, поэтому перестановка полей модели не меняет полученную схему.
 
 Значение по умолчанию и допустимость `null` работают раздельно.
 
@@ -97,27 +99,38 @@ def classify_batch():
 
 Когда ограничения `Field(...)` заданы на поле `Optional[T]` или `T | None`, Kora переносит их в ненулевую ветку `anyOf`.
 
-## Литеральные словари JSON Schema
+<span id="литеральные-словари-json-schema"></span>
 
-В `params` и `output_schema` можно передать литеральный словарь Draft 2020-12 напрямую. В этом случае сохраняется авторский порядок ключей.
+## Schema и Property
+
+Добавьте `Schema`, `Property` и `JsonType` в существующий импорт из `kora.dsl`. Передайте `Schema(...)` прямо в `params` или `output_schema`. Каждый `Property(name, schema)` описывает одно поле. Список `required` задаёт обязательные поля и сохраняет их порядок.
+
+Наберите `JsonType.`, чтобы увидеть доступные типы, в том числе `JsonType.NUMBER` для чисел и `JsonType.BOOLEAN` для логических значений. Если поле допускает несколько типов, перечислите их в списке, например `type=[JsonType.INTEGER, JsonType.NULL]`. В `enum` укажите сами допустимые значения, как в примере с двумя темами ниже.
 
 ```python
-output_schema={
-    "type": "object",
-    "properties": {
-        "topic": {"type": "string", "enum": ["billing", "delivery"]},
-        "pair": {
-            "type": "array",
-            "prefixItems": [{"type": "string"}],
-            "items": {"type": "integer"},
-        },
-    },
-    "required": ["topic"],
-    "additionalProperties": False,
-}
+output_schema=Schema(
+    type=JsonType.OBJECT,
+    properties=[
+        Property("topic", Schema(type=JsonType.STRING, enum=["billing", "delivery"])),
+        Property(
+            "pair",
+            Schema(
+                type=JsonType.ARRAY,
+                prefix_items=[Schema(type=JsonType.STRING)],
+                items=Schema(type=JsonType.INTEGER),
+            ),
+        ),
+    ],
+    required=["topic"],
+    additional_properties=False,
+)
 ```
 
-Стандартный валидатор схем запрещает четыре ключевых слова как в словарях, так и в скомпилированных моделях (`pattern`, `patternProperties`, `unevaluatedItems` и `unevaluatedProperties`). Если указано `$schema`, оно обязано совпадать с `"https://json-schema.org/draft/2020-12/schema"`. Ключ `$id` допускается только в корне схемы. Ссылки `$ref` могут вести только на локальные определения или объявленные контракты артефактов, внешние схемы по сети не загружаются.
+Здесь поле `topic` обязательно, а `pair` можно пропустить. Если в массиве есть первый элемент, он должен быть строкой. Все последующие элементы должны быть целыми числами. `additional_properties=False` запрещает другие поля.
+
+Используйте именованные аргументы `min_length`, `prefix_items` и `any_of` для ключей JSON Schema `minLength`, `prefixItems` и `anyOf`. Для `$defs` укажите `defs=[Property(...)]`, а для `$ref` — `ref`. Ссылаться можно только на локальные определения или контракты артефактов. Kora не загружает схемы по сети.
+
+Если указываете `schema` (`$schema`), задайте значение `"https://json-schema.org/draft/2020-12/schema"`. Ключ `$id` допустим только в корне. В обоих вариантах схемы запрещены `pattern`, `patternProperties`, `unevaluatedItems` и `unevaluatedProperties`.
 
 ## Защитные лимиты и отклоняемые конструкции
 

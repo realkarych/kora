@@ -18,18 +18,38 @@ from tests.engine.graph_output_cases import child
 def test_dag_rejects_invalid_references_and_control_edges(tmp_path: Path) -> None:
     path = tmp_path / "graph.py"
     first = (
-        '    a = node.agent("a", harness="codex", prompt="first", '
-        'inputs={"x":"$params"}, output_schema=Note)\n'
+        '    a = node.agent("a", harness=Harness.CODEX, prompt="first", '
+        'inputs=[Input("x", PARAMS)], output_schema=Note)\n'
     )
     second = (
-        '    b = node.agent("b", harness="codex", prompt="second", '
-        'inputs={"x":a.summary}, output_schema=Note)\n'
+        '    b = node.agent("b", harness=Harness.CODEX, prompt="second", '
+        'inputs=[Input("x", a.summary)], output_schema=Note)\n'
     )
     command = (
-        '    b = node.transform("b", op="merge", inputs={"x":a.summary}, '
-        'spec={"mode":"union"}, output_schema=Ids)\n'
+        '    b = node.transform("b", inputs=[Input("x", a.summary)], '
+        "op=Merge(mode=MergeMode.UNION), output_schema=Ids)\n"
     )
     cases = [
+        (
+            second.replace('Input("x",', 'Input("1bad",'),
+            "DSL016",
+            "Identifiers must be",
+        ),
+        (
+            second.replace('Input("x",', 'Input("x", PARAMS), Input("x",'),
+            "DSL003",
+            "Declare each input once",
+        ),
+        (
+            second.replace("a.summary", "a.summary, PARAMS"),
+            "DSL003",
+            "explicit arguments for Input",
+        ),
+        (
+            second.replace('Input("x", a.summary)', 'StructuredOutput("x")'),
+            "DSL003",
+            "Use Input(",
+        ),
         (second.replace("a.summary", "absent.summary"), "DSL003", "Unknown producer"),
         (second.replace("a.summary", "a.session"), "DSL003", "Unknown output"),
         (
@@ -48,7 +68,7 @@ def test_dag_rejects_invalid_references_and_control_edges(tmp_path: Path) -> Non
             "dotted object",
         ),
         (
-            second.replace("a.summary", 'optional("$params")'),
+            second.replace("a.summary", "optional(PARAMS)"),
             "DSL003",
             "cannot be optional",
         ),
@@ -60,13 +80,31 @@ def test_dag_rejects_invalid_references_and_control_edges(tmp_path: Path) -> Non
         (second.replace("b = ", "a = "), "DSL016", "distinct local name"),
         (second.replace('"b"', '"a"'), "DSL003", "distinct"),
         (
-            second.replace("output_schema=", 'trigger_rule="all_done", output_schema='),
+            second.replace(
+                "output_schema=", "trigger_rule=TriggerRule.ALL_DONE, output_schema="
+            ),
             "DSL016",
-            "all_success",
+            "TriggerRule",
+        ),
+        (
+            command.replace("MergeMode.UNION", "MergeMode.UNKNOWN"),
+            "DSL003",
+            "MergeMode",
+        ),
+        (
+            command.replace("MergeMode.UNION", "Harness.CODEX"),
+            "DSL003",
+            "MergeMode",
         ),
         (command, "IR028", "Expected array"),
-        (command.replace('"merge"', '"shell"'), "DSL003", "project, merge or compare"),
-        (command.replace('"mode":', '"cmd":"echo", "mode":'), "DSL003", "Unsupported"),
+        (
+            command.replace(
+                "Merge(mode=MergeMode.UNION)", "Shell(mode=MergeMode.UNION)"
+            ),
+            "DSL003",
+            "Project, Merge, CompareSets, PickWinner",
+        ),
+        (command.replace("Merge(", 'Merge(cmd="echo", '), "DSL003", "Unsupported"),
     ]
 
     for body, code, expected in cases:
@@ -78,10 +116,16 @@ def test_dag_rejects_invalid_references_and_control_edges(tmp_path: Path) -> Non
         finding = result.diagnostics.errors[0]
         assert finding.code == code, finding
         assert expected in finding.message
+        if expected == "TriggerRule":
+            assert finding.hint
+            assert "TriggerRule.ALL_SUCCESS" in finding.hint
+        if expected == "MergeMode":
+            assert finding.hint
+            assert "MergeMode.UNION" in finding.hint
         assert finding.location is not None
         assert finding.location.line == len(HEADER.splitlines()) + 2
 
-    cycle = first.replace('"$params"', "b.summary") + second
+    cycle = first.replace("PARAMS", "b.summary") + second
     oversized = "".join(f'    n{i} = branch("n{i}")\n' for i in range(33))
     for source, expected, line in (
         (HEADER + cycle, "cyclic dependency", len(HEADER.splitlines()) + 2),
@@ -111,14 +155,14 @@ def test_cycle_reports_the_edge_that_closes_the_branch_loop(
 ) -> None:
     path = tmp_path / "graph.py"
     branch = (
-        '    branch("gate", inputs={"note": draft.summary}, '
+        '    branch("gate", inputs=[Input("note", draft.summary)], '
         'when="size(inputs.note.text) > 0", then=draft, otherwise=review)\n'
     )
     targets = (
-        '    draft = node.agent("draft", harness="codex", prompt="draft", '
-        'inputs={"data": "$params"}, output_schema=Note)\n'
-        '    review = node.agent("review", harness="codex", prompt="review", '
-        'inputs={"data": "$params"}, output_schema=Note)\n'
+        '    draft = node.agent("draft", harness=Harness.CODEX, prompt="draft", '
+        'inputs=[Input("data", PARAMS)], output_schema=Note)\n'
+        '    review = node.agent("review", harness=Harness.CODEX, prompt="review", '
+        'inputs=[Input("data", PARAMS)], output_schema=Note)\n'
     )
     path.write_text(HEADER + (branch + targets if branch_first else targets + branch))
 
@@ -138,8 +182,9 @@ def test_feedback_report_does_not_hide_trailing_statements(tmp_path: Path) -> No
         Path(__file__).resolve().parents[2] / "examples/weekly-report/graph.py"
     ).read_text()
     agent = (
-        '    extra = node.agent("extra", harness="codex", prompt="extra", '
-        'inputs={"invalid":absent.summary}, output_schema={"type":"object"})\n'
+        '    extra = node.agent("extra", harness=Harness.CODEX, prompt="extra", '
+        'inputs=[Input("invalid", absent.summary)], '
+        "output_schema=Schema(type=JsonType.OBJECT))\n"
     )
     review = '    node.human_input("review", result=classify, question="Review?")\n'
     first = agent.replace("absent.summary", "classify.summary")
@@ -177,22 +222,22 @@ def test_rejects_impossible_branch_dependencies_and_empty_routes(
 ) -> None:
     path = tmp_path / "graph.py"
     start = """
-    seed = node.transform("seed", op="project", inputs={"p":"$params"},
-        spec={"text":"p.text"}, output_schema=Note)
-    branch("outer", inputs={"s":seed.output}, when="inputs.s.text == 'link'",
+    seed = node.transform("seed", inputs=[Input("p", PARAMS)],
+        op=Project([Copy("text", "p.text")]), output_schema=Note)
+    branch("outer", inputs=[Input("s", seed.output)], when="inputs.s.text == 'link'",
         then=link, otherwise=review)
-    review = node.transform("review", op="project", inputs={"r":seed.output},
-        spec={"text":"r.text"}, output_schema=Note)
-    link = node.transform("link", op="project", inputs={"x":review.output},
-        spec={"text":"x.text"}, output_schema=Note)
+    review = node.transform("review", inputs=[Input("r", seed.output)],
+        op=Project([Copy("text", "r.text")]), output_schema=Note)
+    link = node.transform("link", inputs=[Input("x", review.output)],
+        op=Project([Copy("text", "x.text")]), output_schema=Note)
     """
     other = """
-    branch("inner", inputs={"s":seed.output}, when="inputs.s.text == 'publish'",
+    branch("inner", inputs=[Input("s", seed.output)], when="inputs.s.text == 'publish'",
         then=publish, otherwise=wait)
-    publish = node.transform("publish", op="project", inputs={"s":seed.output},
-        spec={"text":"s.text"}, output_schema=Note)
-    wait = node.transform("wait", op="project", inputs={"s":review.output},
-        spec={"text":"s.text"}, output_schema=Note)
+    publish = node.transform("publish", inputs=[Input("s", seed.output)],
+        op=Project([Copy("text", "s.text")]), output_schema=Note)
+    wait = node.transform("wait", inputs=[Input("s", review.output)],
+        op=Project([Copy("text", "s.text")]), output_schema=Note)
     """
     empty = start.replace("review.output", "publish.output") + other
     for body, expected in ((start, "Mandatory inputs"), (empty, "completed data sink")):
@@ -211,92 +256,138 @@ def test_operation_type_checks_apply_to_source_and_direct_ir(tmp_path: Path) -> 
     prefix = (
         HEADER
         + """
-    rows = node.agent("rows", harness="codex", prompt="rows",
-        inputs={"x":"$params"}, output_schema=Batch)
-    score = node.agent("score", harness="codex", prompt="score",
-        inputs={"x":"$params"}, output_schema=Score)
+    rows = node.agent("rows", harness=Harness.CODEX, prompt="rows",
+        inputs=[Input("x", PARAMS)], output_schema=Batch)
+    score = node.agent("score", harness=Harness.CODEX, prompt="score",
+        inputs=[Input("x", PARAMS)], output_schema=Score)
     """
     )
     array = 'select(rows.summary, "items")'
-    rows = '{"a":' + array + ', "b":' + array + "}"
-    scores = '{"a":score.summary,"b":score.summary}'
+    rows = f'[Input("a", {array}), Input("b", {array})]'
+    scores = '[Input("a", score.summary), Input("b", score.summary)]'
     prefix_array = (
-        '{"type":"object","properties":{"values":{"type":"array",'
-        '"prefixItems":[{"type":"string"}],"items":{"type":"integer"}}}}'
+        'Schema(type=JsonType.OBJECT, properties=[Property("values", '
+        "Schema(type=JsonType.ARRAY, prefix_items=[Schema(type=JsonType.STRING)], "
+        "items=Schema(type=JsonType.INTEGER)))])"
     )
-    closed = prefix_array.replace('{"type":"integer"}', "False")
-    cases: list[tuple[str, str, str, JsonObject, JsonObject]] = [
+    closed = prefix_array.replace("Schema(type=JsonType.INTEGER)", "False")
+    cases: list[tuple[str, str, str, str, str, JsonObject]] = [
         (
             "project",
             rows,
             prefix_array,
-            {"values": {"literal": ["good", 3]}},
+            'Project([Constant("values", ["good", 3])])',
+            'Project([Constant("values", [33, 3])])',
             {"values": {"literal": [33, 3]}},
         ),
         (
             "project",
             rows,
             prefix_array,
-            {"values": {"literal": ["good", 3]}},
+            'Project([Constant("values", ["good", 3])])',
+            'Project([Constant("values", ["good", "bad"])])',
             {"values": {"literal": ["good", "bad"]}},
         ),
         (
             "project",
             rows,
             closed,
-            {"values": {"literal": ["good"]}},
+            'Project([Constant("values", ["good"])])',
+            'Project([Constant("values", ["good", 3])])',
             {"values": {"literal": ["good", 3]}},
         ),
         (
             "project",
             rows,
             "Note",
-            {"text": {"literal": "valid"}},
+            'Project([Constant("text", "valid")])',
+            'Project([Constant("text", 33)])',
             {"text": {"literal": 33}},
         ),
         (
             "project",
             rows,
             "Score",
-            {"score": {"literal": 1}},
+            'Project([Constant("score", 1)])',
+            'Project([Constant("score", True)])',
             {"score": {"literal": True}},
         ),
         (
             "project",
             rows,
             "Score",
-            {"score": {"literal": 7}},
+            'Project([Constant("score", 7)])',
+            'Project([Constant("score", 7.5)])',
             {"score": {"literal": 7.5}},
         ),
-        ("merge", rows, "Batch", {"mode": "concat"}, {"field": "unknown"}),
-        ("merge", rows, "Batch", {"mode": "union"}, {"dedup_by": "typo_id"}),
-        ("merge", rows, "Batch", {"mode": "union", "coverage": "b"}, {"id": "missing"}),
-        ("compare", rows, "Comparison", {"mode": "sets"}, {"id": "absent"}),
-        ("compare", scores, "Winner", {"mode": "winner"}, {"score": "typo"}),
+        (
+            "merge",
+            rows,
+            "Batch",
+            "Merge(mode=MergeMode.CONCAT)",
+            'Merge(mode=MergeMode.CONCAT, field="unknown")',
+            {"mode": "concat", "field": "unknown"},
+        ),
+        (
+            "merge",
+            rows,
+            "Batch",
+            "Merge(mode=MergeMode.UNION)",
+            'Merge(mode=MergeMode.UNION, dedup_by="typo_id")',
+            {"mode": "union", "dedup_by": "typo_id"},
+        ),
+        (
+            "merge",
+            rows,
+            "Batch",
+            'Merge(mode=MergeMode.UNION, coverage="b")',
+            'Merge(mode=MergeMode.UNION, coverage="b", id="missing")',
+            {"mode": "union", "coverage": "b", "id": "missing"},
+        ),
+        (
+            "compare",
+            rows,
+            "Comparison",
+            "CompareSets()",
+            'CompareSets(id="absent")',
+            {"mode": "sets", "id": "absent"},
+        ),
+        (
+            "compare",
+            scores,
+            "Winner",
+            "PickWinner()",
+            'PickWinner(score="typo")',
+            {"mode": "winner", "score": "typo"},
+        ),
     ]
     for key in ("group_count", "distinct_count"):
         cases.append(
-            ("merge", rows, '{"type":"object"}', {"mode": "concat"}, {key: "missing"})
+            (
+                "merge",
+                rows,
+                "Schema(type=JsonType.OBJECT)",
+                "Merge(mode=MergeMode.CONCAT)",
+                f'Merge(mode=MergeMode.CONCAT, {key}="missing")',
+                {"mode": "concat", key: "missing"},
+            )
         )
     examples: list[tuple[Path, GraphDocument, int]] = []
-    for index, (op, bindings, output, valid, changes) in enumerate(cases):
+    for index, (op, bindings, output, valid, invalid, spec) in enumerate(cases):
         path = tmp_path / f"graph{index}.py"
         declaration = (
             prefix.rstrip()
             + "\n"
-            + (
-                f'    result = node.transform("result", op="{op}", inputs={bindings},\n'
-                f"        output_schema={output},\n"
-            )
+            + f'    result = node.transform("result", inputs={bindings},\n'
+            + f"        output_schema={output},\n"
         )
-        path.write_text(declaration + f"        spec={valid!r})\n")
+        path.write_text(declaration + f"        op={valid})\n")
         baseline = compile_graph(path)
         assert isinstance(baseline, CompiledGraph), baseline
-        invalid = valid | changes
-        path.write_text(declaration + f"        spec={invalid!r})\n")
+        path.write_text(declaration + f"        op={invalid})\n")
         raw = baseline.document
         child(raw, "graph", "nodes", "result")["config"] = builtin_config(
-            op, ["a", "b"], invalid
+            op, ["a", "b"], spec
         )
         examples.append(
             (path, GraphDocument.model_validate(raw), len(declaration.splitlines()) + 1)

@@ -79,29 +79,37 @@ def test_personal_transforms_cannot_substitute_for_checked_review(
     source = (
         EXAMPLE.read_text()
         .split("    proof = ")[0]
-        .replace("from kora import graph, node", "from kora import branch, graph, node")
+        .replace("CheckRule,", "Constant, Copy, Project, branch,")
         + """
     proof = node.transform(
-        "quote_source", op="project", inputs={"answer": _classify.summary},
-        spec={"matched": {"literal": True}}, output={"report": StructuredOutput},
-        output_schema={
-            "type": "object",
-            "properties": {"matched": {"type": "boolean"}},
-            "required": ["matched"],
-        },
+        "quote_source",
+        op=Project([Constant("matched", True)]),
+        inputs=[Input("answer", _classify.summary)],
+        outputs=[StructuredOutput("report")],
+        output_schema=Schema(
+            type=JsonType.OBJECT,
+            properties=[Property("matched", Schema(type=JsonType.BOOLEAN))],
+            required=["matched"],
+        ),
     )
     accept = node.transform(
-        "review", op="project", inputs={"answer": _classify.summary},
-        spec={"text": "answer.topic"}, output_schema={"type": "object"},
+        "review",
+        op=Project([Copy("text", "answer.topic")]),
+        inputs=[Input("answer", _classify.summary)],
+        output_schema=Schema(type=JsonType.OBJECT),
     )
     stop = node.transform(
-        "manual_source_verification", op="project",
-        inputs={"answer": _classify.summary},
-        spec={"text": "answer.quote"}, output_schema={"type": "object"},
+        "manual_source_verification",
+        op=Project([Copy("text", "answer.quote")]),
+        inputs=[Input("answer", _classify.summary)],
+        output_schema=Schema(type=JsonType.OBJECT),
     )
     branch(
-        "route_quote", inputs={"proof": proof.report}, when="inputs.proof.matched",
-        then=accept, otherwise=stop,
+        "route_quote",
+        inputs=[Input("proof", proof.port)],
+        when="inputs.proof.matched",
+        then=accept,
+        otherwise=stop,
     )
 """
     )
@@ -109,7 +117,11 @@ def test_personal_transforms_cannot_substitute_for_checked_review(
     compiled = compile_graph(path)
     assert isinstance(compiled, CompiledGraph), compiled
     document = GraphDocument.model_validate(compiled.document)
-    path.write_text(source.replace('op="project"', 'op="quote_in_input.v1"', 1))
+    path.write_text(
+        source.replace(
+            'Project([Constant("matched", True)])', "CheckRule.QUOTE_IN_INPUT", 1
+        ).replace("Constant,", "CheckRule,")
+    )
 
     local = check_deployment_document(document, personal, DEFAULT_POLICY)
     shared = check_deployment_document(document, RECORDED, DEFAULT_POLICY)
@@ -157,25 +169,31 @@ def test_no_direct_ir_escape(
         ("support_topic", "another_graph"),
         ('"classify"', '"substitute"'),
         ('"quote_source"', '"different_check"'),
-        ("quote_in_input.v1", "quote_in_input.v2"),
+        ("CheckRule.QUOTE_IN_INPUT", "CheckRule.QUOTE_IN_INPUT_V2"),
         ("answer.quote", "answer.topic"),
         ("data.message", "data..message"),
-        ('"answer": _classify.summary', '"answer": optional(_classify.summary)'),
+        (
+            'Input("answer", _classify.summary)',
+            'Input("answer", optional(_classify.summary))',
+        ),
         ("proof.report", "_classify.summary"),
         ("proof.report", "proof.result"),
+        ("proof.report", "proof.port"),
         ("result=_classify", "result=proof"),
-        ('"maxLength": 160', '"maxLength": 161'),
+        ("max_length=160", "max_length=161"),
         ('"topic", "quote"', '"topic"'),
-        ('"codex"', '"pi"'),
+        ("Harness.CODEX", "Harness.PI"),
         ('"data.message"', 'open("never")'),
         ("node.check(", "node.command("),
-        ('rule="quote_in_input.v1"', "rule=some_rule"),
+        ("rule=CheckRule.QUOTE_IN_INPUT", "rule=some_rule"),
         ('source="data.message"', "source=source_path"),
     ],
 )
 def test_static_diagnostics(tmp_path: Path, before: str, after: str) -> None:
     path = tmp_path / "graph.py"
     text = EXAMPLE.read_text()
+    if "optional(" in after:
+        text = text.replace("graph,", "graph, optional,")
     assert before in text
     path.write_text(text.replace(before, after))
 

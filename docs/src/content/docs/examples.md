@@ -14,7 +14,7 @@ test -e "$HOME/src/kora" ||
   git clone https://github.com/realkarych/kora.git "$HOME/src/kora"
 ```
 
-Local Mac examples default to `harness="codex"`. If you run `kora setup --pi`, copy the file and change every `harness="codex"` to `harness="pi"`.
+Local Mac examples default to `harness=Harness.CODEX`. If you run `kora setup --pi`, copy the file and change every `harness=Harness.CODEX` to `harness=Harness.PI`.
 
 ## Examples by goal
 

@@ -805,7 +805,20 @@ def test_run_schema_rejection_is_local_and_omits_inputs(
     rule: str,
 ) -> None:
     graph = tmp_path / "release.py"
-    graph.write_text(SOURCE.replace('"minLength": 1', '"minLength": 1, "enum": ["ok"]'))
+    source = SOURCE.replace("Input,", "Input, JsonType, Property, Schema,")
+    graph.write_text(
+        source.replace(
+            "params=Params",
+            """params=Schema(
+    type=JsonType.OBJECT,
+    required=["issue"],
+    additional_properties=False,
+    properties=[
+        Property("issue", Schema(type=JsonType.STRING, min_length=1, enum=["ok"])),
+    ],
+)""",
+        )
+    )
     env = {"KORA_URL": "http://127.0.0.1:1", "KORA_TOKEN": CREDENTIAL}
     args = ["run", str(graph), *(arg for param in params for arg in ("--param", param))]
 

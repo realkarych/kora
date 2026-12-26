@@ -104,7 +104,9 @@ def demo_command(
             with TemporaryDirectory(prefix="kora-demo-") as directory:
                 path = Path(directory) / "graph.py"
                 path.write_text(
-                    source.replace('harness="codex"', f'harness="{service.harness}"'),
+                    source.replace("Harness.CODEX", "Harness.PI")
+                    if service.harness == "pi"
+                    else source,
                     encoding="utf-8",
                 )
                 compiled = validated_graph(diagnostics, path, as_json=as_json)

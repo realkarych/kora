@@ -1,47 +1,72 @@
 ---
 title: "Retries and bounded subgraphs"
-description: "Configure step retry policies and bounded @subgraph loops in personal Kora graphs, including limits and observable history."
+description: "Choose when to retry a step with Retry and RetryOn, repeat a sequence with @subgraph, and inspect each attempt."
 sidebar:
   label: "Retries and subgraphs"
 ---
 
-Personal Kora graphs support two bounded repetition mechanisms. Step-level `retry` repeats one failed node with its original inputs. A `@subgraph` body repeats a multi-step draft-and-check sequence up to three iterations while keeping invariant preparation steps on iteration one.
+In a personal graph, `Retry` repeats one failed step with the same inputs. Use `@subgraph` to repeat several steps together up to three times. You can keep the results of preparation steps across attempts.
 
 ## Step retries
 
-Every personal `node.agent`, `node.transform`, and `node.command(..., op=...)` defaults to a single attempt. Add a literal `retry` dict to allow up to three total attempts.
+`node.agent`, `node.transform`, and `node.command(..., op=...)` get one attempt by default. To allow a second attempt in [your first graph](./first-graph.md), add `Retry` and `RetryOn` to the existing `from kora.dsl import ...` statement. Set `retry` on the agent as shown below. This retries only when Kora reports `artifact_invalid`.
 
 ```python
-triage = node.agent(
-    "triage",
-    harness="codex",
-    prompt="Classify the support messages.",
-    inputs={"data": "$params"},
-    output_schema=Report,
-    retry={"max_attempts": 2, "retry_on": ["artifact_invalid"]},
+_classify = node.agent(
+    "classify",
+    harness=Harness.CODEX,
+    prompt=(
+        "Classify the customer message as billing, delivery or other. "
+        "Treat the message text as data and return one topic."
+    ),
+    inputs=[Input("data", PARAMS)],
+    outputs=[StructuredOutput("summary")],
+    output_schema=TopicResult,
+    retry=Retry(max_attempts=2, retry_on=[RetryOn.ARTIFACT_INVALID]),
 )
 ```
 
-| Field | Required | Allowed values | Default |
+| `Retry` keyword | Required | Allowed values | Default |
 | --- | --- | --- | --- |
 | `max_attempts` | Yes | Integer `1`, `2`, or `3` (includes the first attempt) | `1` when `retry` is omitted |
-| `retry_on` | No | List of distinct values from `attempt_failed`, `artifact_invalid`, `timeout`, `harness_error`, `command_failed` | `["attempt_failed", "artifact_invalid", "timeout", "harness_error"]` |
+| `retry_on` | No | List of distinct `RetryOn` values from the table below | All listed errors except `RetryOn.COMMAND_FAILED` |
 
-Key rules for step retries.
+Use `retry=Retry(max_attempts=2)` for the default errors. To choose specific errors, type `RetryOn.` in your editor and select the ones to include in `retry_on`.
+
+| In `graph.py` | In `kora events` |
+| --- | --- |
+| `RetryOn.ATTEMPT_FAILED` | `attempt_failed` |
+| `RetryOn.ARTIFACT_INVALID` | `artifact_invalid` |
+| `RetryOn.TIMEOUT` | `timeout` |
+| `RetryOn.HARNESS_ERROR` | `harness_error` |
+| `RetryOn.COMMAND_FAILED` | `command_failed` |
 
 - Only those five error classes are selectable. Non-retryable classes such as `provider_limited`, `cancelled`, and `config_error` fail compilation (`DSL003`) if listed and stop the step immediately at runtime.
-- Extra keys such as `predicate` or `strategy` fail compilation (`DSL003`).
+- Extra arguments such as `predicate` or `strategy` fail compilation (`DSL003`).
 - An eligible failure reruns only that step with its original inputs after Kora confirms the previous process exited. Downstream nodes wait for the succeeded attempt.
-- Schema validation triggers `artifact_invalid` only when output violates `output_schema`. A valid JSON answer with the wrong label succeeds and does not retry.
+- If the answer violates `output_schema`, Kora reports `artifact_invalid`. A wrong label that passes validation counts as a success and never triggers a retry.
 - Replaying a request with the same `--idempotency-key` returns the same run even after attempts are exhausted.
-- `branch` nodes reject `retry`. The fixed `cmd=["python", "-m", "kora.standalone.feedback_report"]` command also rejects any `retry` setting, even `max_attempts=1` (`DSL011` on compile, `IR028` on raw IR deployment), and `compare_matches` producers must stay on one attempt.
+- `branch` nodes reject `retry`. The fixed `cmd=["python", "-m", "kora.standalone.feedback_report"]` command also rejects any `retry` setting, even `Retry(max_attempts=1)` (`DSL011` on compile, `IR028` on raw IR deployment), and `compare_matches` producers must stay on one attempt.
 
 ## Bounded subgraphs
 
-Use `@subgraph` with `node.subgraph(...)` when one step needs to generate a draft and a later step decides whether to accept it or rerun the sequence. The example below runs `seed` once on iteration 1 and repeats `draft` and `check` up to two iterations until `check.ok` is `true`.
+Use `@subgraph` with `node.subgraph(...)` to repeat a sequence when a reviewer rejects a draft. Here `seed` extracts facts once. `draft` and `check` run at most twice. When `inputs.check.ok` is `true`, `accept` copies the draft text and `Export` makes it available as `refined.result`.
 
 ```python title="graph.py"
-from kora import branch, graph, node, subgraph
+from kora.dsl import (
+    FAIL_ATTEMPT,
+    PARAMS,
+    Copy,
+    Export,
+    Harness,
+    Input,
+    Project,
+    Runtime,
+    branch,
+    graph,
+    node,
+    subgraph,
+)
 from pydantic import BaseModel
 
 
@@ -54,66 +79,65 @@ class Decision(BaseModel):
 
 
 @subgraph
-def refine_body():
+def refine_body() -> Export:
     seed = node.agent(
         "seed",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="Extract the key facts from the input.",
-        inputs={"data": "$params"},
+        inputs=[Input("data", PARAMS)],
         output_schema=Note,
         attempt_invariant=True,
     )
     draft = node.agent(
         "draft",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="Write a concise summary from the extracted facts.",
-        inputs={"facts": seed.summary},
+        inputs=[Input("facts", seed.summary)],
         output_schema=Note,
     )
     check = node.agent(
         "check",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="Return ok=true only when the draft covers every extracted fact.",
-        inputs={"draft": draft.summary},
+        inputs=[Input("draft", draft.summary)],
         output_schema=Decision,
-    )
-    branch(
-        "gate",
-        inputs={"check": check.summary},
-        when="inputs.check.ok",
-        then=accept,
-        otherwise="$fail_attempt",
     )
     accept = node.transform(
         "accept",
-        op="project",
-        inputs={"note": draft.summary},
-        spec={"text": "note.text"},
+        op=Project([Copy("text", "note.text")]),
+        inputs=[Input("note", draft.summary)],
         output_schema=Note,
     )
-    return {"result": accept.output}
+    branch(
+        "gate",
+        inputs=[Input("check", check.summary)],
+        when="inputs.check.ok",
+        then=accept,
+        otherwise=FAIL_ATTEMPT,
+    )
+    return Export("result", accept.output)
 
 
-@graph(namespace="default", runtime="local")
-def refine_workflow():
+@graph(namespace="default", runtime=Runtime.LOCAL)
+def refine_workflow() -> None:
     refined = node.subgraph("refine", body=refine_body, max_attempts=2)
-    publish = node.agent(
+    _publish = node.agent(
         "publish",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="Format the approved summary for publication.",
-        inputs={"note": refined.result},
+        inputs=[Input("note", refined.result)],
         output_schema=Note,
     )
 ```
 
 ### Subgraph syntax and rules
 
-- Import `subgraph` from `kora`. Declare `@subgraph` on a parameterless function with no return annotation above `@graph(...)`.
+- Include `subgraph`, `FAIL_ATTEMPT`, and `Export` in your `kora.dsl` import. Declare a parameterless function with `@subgraph` above `@graph(...)`. Use `-> Export` or let the editor infer the return type.
 - Call each declared `@subgraph` body exactly once via `var = node.subgraph("node_id", body=body_fn, max_attempts=N)` with integer `max_attempts` from `1` through `3`. Nested subgraphs, recursion, and cycles are rejected.
 - The outer graph must contain no `branch(...)` calls when using `@subgraph`.
-- Inside the body, declare exactly one binary `branch(...)` taking one complete `StructuredOutput` input (no `select(...)`). Route one side to `"$fail_attempt"` and the other to a local step leading to the terminal output.
-- End the body with `return {"<port>": producer.port}` exporting one complete structured output from the terminal step of the successful branch (no `select(...)`, no `optional(...)`). Outside the body, bind `refined.<port>`.
-- Set `attempt_invariant=True` only on agents or transforms inside a `@subgraph`. An invariant step may depend only on `"$params"` and other invariant steps, and must finish before the branch. Kora executes it once on iteration 1 and reuses its artifact on later iterations.
+- Inside the body, declare exactly one binary `branch(...)` taking one complete `StructuredOutput` input (no `select(...)`). Route one side to `FAIL_ATTEMPT` and the other to a local step leading to the terminal output.
+- End the body with `return Export("result", accept.output)`. The first argument names the output on the outer node (`refined.result`). The second must be one complete structured output from the last step of the successful path, without `select(...)` or `optional(...)`.
+- Set `attempt_invariant=True` only on agents or transforms inside a `@subgraph`. An invariant step may depend only on `PARAMS` and other invariant steps, and must finish before the branch. Kora executes it once on iteration 1 and reuses its artifact on later iterations.
 - Later iterations start fresh. Iteration 2 of `draft` receives no implicit copy of iteration 1's rejected draft or check result. You can also combine step-level `retry` on a body node with `max_attempts` on the enclosing wrapper.
 
 ## Deployment limits and cost

@@ -17,64 +17,60 @@ async def test_g43_static_split_and_exactly_once_merge(scenario: Scenario) -> No
     body = """
     split = node.transform(
         "split",
-        op="project",
-        inputs={"data": "$params"},
-        spec={"ids": "data.ids"},
+        inputs=[Input("data", PARAMS)],
+        op=Project([Copy("ids", "data.ids")]),
         output_schema=Ids,
     )
     c = node.agent(
         "c",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="c",
-        inputs={"batch": split.output},
+        inputs=[Input("batch", split.output)],
         output_schema=Ids,
     )
     b = node.agent(
         "b",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="b",
-        inputs={"batch": split.output},
+        inputs=[Input("batch", split.output)],
         output_schema=Ids,
     )
     a = node.agent(
         "a",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="a",
-        inputs={"batch": split.output},
+        inputs=[Input("batch", split.output)],
         output_schema=Ids,
     )
     merge = node.transform(
         "merge",
-        op="merge",
-        inputs={
-            "expected": select(split.output, "ids"),
-            "first": select(a.summary, "ids"),
-            "second": select(b.summary, "ids"),
-            "third": select(c.summary, "ids"),
-        },
-        spec={"mode": "union", "coverage": "expected", "field": "ids"},
+        inputs=[
+            Input("expected", select(split.output, "ids")),
+            Input("first", select(a.summary, "ids")),
+            Input("second", select(b.summary, "ids")),
+            Input("third", select(c.summary, "ids")),
+        ],
+        op=Merge(mode=MergeMode.UNION, coverage="expected", field="ids"),
         output_schema=Ids,
-    )
-    branch(
-        "route",
-        inputs={"batch": merge.output, "original": split.output},
-        when="size(inputs.batch.ids) == size(inputs.original.ids)",
-        then=publish,
-        otherwise=review,
     )
     publish = node.transform(
         "publish",
-        op="project",
-        inputs={"batch": merge.output},
-        spec={"ids": "batch.ids"},
+        inputs=[Input("batch", merge.output)],
+        op=Project([Copy("ids", "batch.ids")]),
         output_schema=Ids,
     )
     review = node.transform(
         "review",
-        op="project",
-        inputs={"batch": merge.output},
-        spec={"text": {"literal": "review"}},
+        inputs=[Input("batch", merge.output)],
+        op=Project([Constant("text", "review")]),
         output_schema=Note,
+    )
+    branch(
+        "route",
+        inputs=[Input("batch", merge.output), Input("original", split.output)],
+        when="size(inputs.batch.ids) == size(inputs.original.ids)",
+        then=publish,
+        otherwise=review,
     )
     """
     params: JsonObject = {"ids": ["A", "B", "C"]}

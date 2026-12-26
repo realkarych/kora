@@ -16,11 +16,11 @@ from tests.engine.graph_output_cases import child
 SINGLE = (
     RETRY.split("    split =")[0]
     + """
-    b = node.agent("b", harness="codex", prompt="b", inputs={"data":"$params"},
-        output_schema=Note, retry={"max_attempts": 2})
+    b = node.agent("b", harness=Harness.CODEX, prompt="b",
+        inputs=[Input("data", PARAMS)], output_schema=Note, retry=Retry(max_attempts=2))
 """
 )
-POLICY = '{"max_attempts": 2}'
+POLICY = "Retry(max_attempts=2)"
 PERSONAL = DeploymentSelection("codex", UNENFORCED, personal=True)
 TEAM = DeploymentSelection("codex", UNENFORCED, team_agent=True)
 
@@ -43,15 +43,27 @@ def test_attempt_bounds(tmp_path: Path, value: str, loop: bool) -> None:
 
 
 @pytest.mark.parametrize(
-    "policy",
+    ("policy", "message"),
     [
-        {},
-        {"max_attempts": 2, "predicate": "true"},
-        {"max_attempts": 2, "strategy": "resume"},
-        {"max_attempts": 2, "retry_on": "timeout"},
-        {"max_attempts": 2, "retry_on": ["timeout", "timeout"]},
+        ("Retry()", "Retry requires max_attempts"),
+        ("Retry(2)", "explicit arguments for Retry"),
+        ('Retry(max_attempts=2, predicate="true")', "Unsupported field for Retry"),
+        ('Retry(max_attempts=2, strategy="resume")', "Unsupported field for Retry"),
+        (
+            "Retry(max_attempts=2, retry_on=RetryOn.TIMEOUT)",
+            "list of retryable error classes",
+        ),
+        (
+            "Retry(max_attempts=2, retry_on=[RetryOn.TIMEOUT, RetryOn.TIMEOUT])",
+            "distinct retryable error classes",
+        ),
+        ("Retry(max_attempts=2, retry_on=[Harness.PI])", "RetryOn"),
+        ('Retry(max_attempts=2, retry_on=["timeout"])', "RetryOn"),
         *(
-            {"max_attempts": 2, "retry_on": [value]}
+            (
+                f"Retry(max_attempts=2, retry_on=[RetryOn.{value.upper()}])",
+                "RetryOn",
+            )
             for value in [
                 *sorted(item.value for item in NEVER_RETRY_CLASSES),
                 "transient_error",
@@ -61,15 +73,16 @@ def test_attempt_bounds(tmp_path: Path, value: str, loop: bool) -> None:
         ),
     ],
 )
-def test_unsupported_retries(tmp_path: Path, policy: JsonObject) -> None:
+def test_unsupported_retries(tmp_path: Path, policy: str, message: str) -> None:
     path = tmp_path / "graph.py"
-    path.write_text(SINGLE.replace(POLICY, repr(policy)))
+    path.write_text(SINGLE.replace(POLICY, policy))
 
     result = compile_graph(path)
 
     assert isinstance(result, CompileFindings)
     finding = result.diagnostics.errors[0]
     assert finding.code == "DSL003"
+    assert message in finding.message
     assert finding.location is not None
     assert finding.location.line == len(SINGLE.splitlines())
 
@@ -77,11 +90,12 @@ def test_unsupported_retries(tmp_path: Path, policy: JsonObject) -> None:
 @pytest.mark.parametrize(
     "source",
     [
-        LOOP.replace('return {"result": accept.output}', "return {}"),
+        LOOP.replace('return Export("result", accept.output)', "return Export()"),
         LOOP.replace(
-            'return {"result": accept.output}', 'return {"result": draft.summary}'
+            'return Export("result", accept.output)',
+            'return Export("result", draft.summary)',
         ),
-        LOOP.replace('return {"result": accept.output}', "pass"),
+        LOOP.replace('return Export("result", accept.output)', "pass"),
         LOOP.replace(
             "draft = node.agent(",
             'child = node.subgraph("child", body=refine_body, max_attempts=2)\n'
@@ -93,10 +107,10 @@ def test_unsupported_retries(tmp_path: Path, policy: JsonObject) -> None:
         ),
         LOOP.replace("attempt_invariant=True", "attempt_invariant=False"),
         LOOP.replace("node.transform(", "node.check("),
-        LOOP.replace('otherwise="$fail_attempt"', "otherwise=draft"),
+        LOOP.replace("otherwise=FAIL_ATTEMPT", "otherwise=draft"),
         LOOP.replace("refined.result", "refined.missing"),
         LOOP.replace("    seed =", "    import os\n    seed ="),
-        RETRY.replace("otherwise=review", 'otherwise="$fail_attempt"'),
+        RETRY.replace("otherwise=review", "otherwise=FAIL_ATTEMPT"),
         SINGLE.replace("retry=", "attempt_invariant=True, retry="),
     ],
 )
@@ -213,32 +227,32 @@ def test_examples_compile_identically_to_wave_one() -> None:
     root = Path(__file__).resolve().parents[2] / "examples"
     expected = {
         "ci-triage": (
-            "6c753493509878401f3546fb9242753b4b031bb99f32c6eb673e38468a4fb803"
+            "ec4b9b4fc1ed0b8db233b7d9788bb45400d6d684f4573c072fd30eb158ffb1ea"
         ),
         "compare-matches": (
-            "6b1ab0b4438dac8ef93c144fcfba39b856437e199acfb9c7a1646921c02e9cae"
+            "479b18108f368ecd4f6a229e268c7bbea123f7bdc5e05248213a6aa8c1a7d9f3"
         ),
         "feedback": (
-            "3554355da9959f522a7d0cff0e3a6733b7db26c91d65c90a7838486de522d424"
+            "8a2eb419b8a2c48e1f76d9eb8fa5358acab88962ce1d848e56cf7ce965c15df7"
         ),
         "live-claude-local-git": (
-            "2ea7a4cb410212951590f32a8c67d27fd805297fbaafa39705519e7cd491c67d"
+            "8f84d25d67a7eb6be79d12bd62438cac9b02886b6ddb4ed859a13236886288af"
         ),
         "match-request": (
-            "2bdd9a4003bc625c721dfc4c4bbdf34aa092a5c956cb36a31e7ae525e52e488d"
+            "5a61e372505aac5b366201e6df00e7028bcff415f27ed8dc5149a0c61c57d030"
         ),
-        "review": ("a65e0777bfef6d9971e396c0145e2104815d3a89b360297347de3dbaf8d255da"),
+        "review": ("479c4721a278a2cee283bbb4dac3f8c57ff21920524c3052858b1ed25e5f2075"),
         "sql_orders": (
-            "e08010705eae0f4e40c7698e54875d33e5aa39ff715f2870c18b3b9c2d544b98"
+            "da079e4d1d18cf54bb2078662a85b72bf3bd24d4f966d02768f942f2131ed921"
         ),
         "support-topic": (
-            "19bbdeebac151a9de1ee1e128137c059e21d0efc68ad4f3ebd1f38d7ba21dad8"
+            "9e7d828a23c1cd378ef12689ed3db3de7be5b792005dc2644b008a8018d2d855"
         ),
         "walking-skeleton": (
-            "9e0545d1339780a114a5c9d815dcd542806e9c0fdf6e098d0625a5379bf0c22b"
+            "0e82791df87a928d82dbf440945142fa661d4d4ea27b2f79f6a42bde3aa007ce"
         ),
         "weekly-report": (
-            "489297fb79dbe30b135ab84a17fb89a890a3aecb237b8bcbb923e4c961aca8c1"
+            "35a3d84173999803164335c5ee1dfa705810f8d4de70ce628e90087780871f81"
         ),
     }
 

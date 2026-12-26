@@ -17,37 +17,37 @@ async def test_g36_chain_binds_every_revision(scenario: Scenario) -> None:
     body = """
     facts = node.agent(
         "facts",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="facts",
-        inputs={"notes": "$params"},
+        inputs=[Input("notes", PARAMS)],
         output_schema=Note,
     )
     draft = node.agent(
         "draft",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="draft",
-        inputs={"notes": "$params", "facts": facts.summary},
+        inputs=[Input("notes", PARAMS), Input("facts", facts.summary)],
         output_schema=Note,
     )
     review = node.agent(
         "review",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="review",
-        inputs={"notes": "$params", "draft": draft.summary},
+        inputs=[Input("notes", PARAMS), Input("draft", draft.summary)],
         output_schema=Note,
     )
     revision = node.agent(
         "revision",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="revision",
-        inputs={"notes": "$params", "review": review.summary},
+        inputs=[Input("notes", PARAMS), Input("review", review.summary)],
         output_schema=Note,
     )
     verify = node.agent(
         "verify",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="verify",
-        inputs={"notes": "$params", "revision": revision.summary},
+        inputs=[Input("notes", PARAMS), Input("revision", revision.summary)],
         output_schema=Note,
     )
     """
@@ -94,21 +94,25 @@ async def test_g36_chain_binds_every_revision(scenario: Scenario) -> None:
 async def test_feedback_report_can_feed_a_typed_transform(scenario: Scenario) -> None:
     body = """
     left = node.agent(
-        "left", harness="codex", prompt="left", inputs={"issue":"$params"},
+        "left", harness=Harness.CODEX, prompt="left", inputs=[Input("issue", PARAMS)],
         output_schema=Ids,
     )
     right = node.agent(
-        "right", harness="codex", prompt="right", inputs={"issue":"$params"},
+        "right", harness=Harness.CODEX, prompt="right", inputs=[Input("issue", PARAMS)],
         output_schema=Ids,
     )
     compare = node.command(
         "compare", cmd=["python","-m","kora.standalone.feedback_report"],
-        inputs={"data":"$params","left":left.summary,"right":right.summary},
-        output={"report": StructuredOutput}, output_file="report.json",
+        inputs=[
+            Input("data", PARAMS),
+            Input("left", left.summary),
+            Input("right", right.summary),
+        ],
+        outputs=[StructuredOutput("report")], output_file="report.json",
     )
     result = node.transform(
-        "result", op="project", inputs={"c":compare.report},
-        spec={"ids":"c.both"}, output_schema=Ids,
+        "result", inputs=[Input("c", compare.report)],
+        op=Project([Copy("ids", "c.both")]), output_schema=Ids,
     )
     """
     params: JsonObject = {"items": [{"id": "B"}, {"id": "A"}], "request": "find"}
@@ -125,17 +129,17 @@ async def test_feedback_accepts_a_chain_with_a_terminal_report(
 ) -> None:
     body = """
     first = node.agent(
-        "first", harness="codex", prompt="first",
-        inputs={"query":"$params"}, output_schema=Ids,
+        "first", harness=Harness.CODEX, prompt="first",
+        inputs=[Input("query", PARAMS)], output_schema=Ids,
     )
     check = node.agent(
-        "check", harness="codex", prompt="check",
-        inputs={"draft":first.summary}, output_schema=Ids,
+        "check", harness=Harness.CODEX, prompt="check",
+        inputs=[Input("draft", first.summary)], output_schema=Ids,
     )
     link = node.command(
         "link", cmd=["python","-m","kora.standalone.feedback_report"],
-        inputs={"data":"$params","matches":check.summary},
-        output={"report": StructuredOutput}, output_file="report.json",
+        inputs=[Input("data", PARAMS), Input("matches", check.summary)],
+        outputs=[StructuredOutput("report")], output_file="report.json",
     )
     """
     params: JsonObject = {"items": [{"id": "B"}, {"id": "A"}], "request": "find"}

@@ -16,56 +16,53 @@ async def test_g38_nested_and_ordered_multiway(scenario: Scenario) -> None:
     nodes = """
     search = node.agent(
         "search",
-        harness="codex",
+        harness=Harness.CODEX,
         prompt="search",
-        inputs={"query": "$params"},
+        inputs=[Input("query", PARAMS)],
         output_schema=Ids,
     )
     zero = node.transform(
         "zero",
-        op="project",
-        inputs={"result": search.summary},
-        spec={"text": {"literal": "zero"}},
+        inputs=[Input("result", search.summary)],
+        op=Project([Constant("text", "zero")]),
         output_schema=Note,
     )
     one = node.transform(
         "one",
-        op="project",
-        inputs={"result": search.summary},
-        spec={"text": {"literal": "one"}},
+        inputs=[Input("result", search.summary)],
+        op=Project([Constant("text", "one")]),
         output_schema=Note,
     )
     many = node.transform(
         "many",
-        op="project",
-        inputs={"result": search.summary},
-        spec={"text": {"literal": "many"}},
+        inputs=[Input("result", search.summary)],
+        op=Project([Constant("text", "many")]),
         output_schema=Note,
     )
     """
     nested = """
-    branch(
-        "empty",
-        inputs={"ids": select(search.summary, "ids")},
-        when="size(inputs.ids) == 0",
-        then=zero,
-        otherwise=nonempty,
-    )
     nonempty = branch(
         "nonempty",
-        inputs={"match": search.summary},
+        inputs=[Input("match", search.summary)],
         when="size(inputs.match.ids) == 1",
         then=one,
         otherwise=many,
+    )
+    branch(
+        "empty",
+        inputs=[Input("ids", select(search.summary, "ids"))],
+        when="size(inputs.ids) == 0",
+        then=zero,
+        otherwise=nonempty,
     )
     """
     cases = """
     branch(
         "route",
-        inputs={"result": search.summary},
+        inputs=[Input("result", search.summary)],
         cases=[
-            ("size(inputs.result.ids) == 0", [zero]),
-            ("size(inputs.result.ids) <= 1", (one,)),
+            Case(when="size(inputs.result.ids) == 0", then=[zero]),
+            Case(when="size(inputs.result.ids) <= 1", then=(one,)),
         ],
         default=many,
     )

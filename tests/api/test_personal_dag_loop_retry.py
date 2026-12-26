@@ -19,22 +19,24 @@ async def test_retried_child_exports_final_agent_result(
 ) -> None:
     source = (
         LOOP.split("    accept =")[0]
-        .replace("then=accept,", 'then="$fail_attempt",')
-        .replace('otherwise="$fail_attempt",', "otherwise=accept,")
-        .replace('when="inputs.check.ok"', 'when="!inputs.check.ok"')
-    )
-    source += """
+        + """
     accept = node.agent(
-        "accept", harness="codex", prompt="accept", inputs={"note": draft.summary},
-        output_schema=Note, retry={"max_attempts":2},
+        "accept", harness=Harness.CODEX, prompt="accept",
+        inputs=[Input("note", draft.summary)],
+        output_schema=Note, retry=Retry(max_attempts=2),
     )
-    return {"result":accept.summary}
+    branch(
+        "gate", inputs=[Input("check", check.summary)], when="!inputs.check.ok",
+        then=FAIL_ATTEMPT, otherwise=accept,
+    )
+    return Export("result", accept.summary)
 
 
-@graph(namespace="default", runtime="local")
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def workflow():
     refined = node.subgraph("refine", body=refine_body, max_attempts=2)
 """
+    )
     flow = Workflow(
         storage_dir,
         api_capture,
@@ -47,7 +49,7 @@ def workflow():
         },
         harness="pi",
     )
-    source = source.replace('harness="codex"', 'harness="pi"')
+    source = source.replace("harness=Harness.CODEX", "harness=Harness.PI")
 
     async with flow.serve(source) as (client, database):
         states = await flow.finished(database)
