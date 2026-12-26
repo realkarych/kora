@@ -9,7 +9,7 @@ import stat
 import sys
 import tempfile
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from itertools import count
 from pathlib import Path
 from typing import TypeVar
@@ -60,15 +60,24 @@ class _ShutdownUnconfirmed(PersonalTurnError):
 
 
 def verified_copy(source: Path, root: Path) -> Path:
-    return copy_binary(source, root / "codex", 298985840, DARWIN_ARM64)
+    target = root / "codex"
+    verify_codex(source, target)
+    return target
 
 
-def copy_binary(
-    source: Path, target: Path, expected_size: int, expected_digest: str
-) -> Path:
+def verify_codex(source: Path, target: Path | None = None) -> None:
+    verify_binary(source, target, 298985840, DARWIN_ARM64)
+
+
+def verify_binary(
+    source: Path, target: Path | None, expected_size: int, expected_digest: str
+) -> None:
     digest = hashlib.sha256()
     fd = os.open(source, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-    with os.fdopen(fd, "rb") as binary, target.open("xb") as copied:
+    with (
+        os.fdopen(fd, "rb") as binary,
+        target.open("xb") if target is not None else nullcontext() as copied,
+    ):
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size != expected_size:
             raise PersonalTurnError("binary_mismatch")
@@ -78,12 +87,13 @@ def copy_binary(
             if not data:
                 raise PersonalTurnError("binary_mismatch")
             digest.update(data)
-            copied.write(data)
+            if copied is not None:
+                copied.write(data)
             remaining -= len(data)
         if binary.read(1) or digest.hexdigest() != expected_digest:
             raise PersonalTurnError("binary_mismatch")
-    target.chmod(0o500)
-    return target
+    if target is not None:
+        target.chmod(0o500)
 
 
 def _command(executable: Path, root: Path) -> list[str]:

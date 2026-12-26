@@ -36,7 +36,7 @@ def launch(
     log: int,
 ) -> ServiceProcess:
     assert port == 0
-    if sys.argv[1] == "pi":
+    if sys.argv[1] in {"pi", "demo-pi"}:
         assert environment["KORA_PERSONAL_PI"] == os.path.realpath(sys.executable)
         assert "KORA_PERSONAL_CODEX" not in environment
     else:
@@ -50,6 +50,8 @@ def launch(
         extra = [str(os.getpid()), sys.argv[2]]
     elif sys.argv[1].startswith("swap-"):
         extra = [sys.argv[1]]
+    elif sys.argv[1] in {"demo", "demo-pi"}:
+        extra = ["demo"]
     return spawn_service(
         ["-m", "tests.cli.personal_peer", "api", environment[MANAGED], *extra],
         environment,
@@ -160,7 +162,7 @@ async def serve(directory: Path, status: ControlStatus) -> None:
                 assert await asyncio.to_thread(status.stopping.wait, 10)
         publish(issued, sys.stdout)
         sys.stdout.flush()
-        if len(sys.argv) == 4:
+        if len(sys.argv) == 4 and sys.argv[3] != "demo":
             return
         if interrupt:
             drained = asyncio.Event()
@@ -173,12 +175,17 @@ async def serve(directory: Path, status: ControlStatus) -> None:
         ):
             database = Database(settings, observe_sqlite_serving=True)
             try:
+                answers = ['{"owner":"docs"}', '{"owner":"engineering"}']
+                if sys.argv[3:] == ["demo"]:
+                    answers = [
+                        '{"M1":"delivery","M2":"billing","M3":"billing","M4":"delivery"}'
+                    ] * 2
                 service = recorded_service(
                     directory,
                     database,
                     clock,
                     capture,
-                    ['{"owner":"docs"}', '{"owner":"engineering"}'],
+                    answers,
                     [],
                     asyncio.Queue(),
                     harness="pi" if "KORA_PERSONAL_PI" in os.environ else "codex",
@@ -353,7 +360,7 @@ if __name__ == "__main__":
             try:
                 if sys.argv[1] == "interrupt":
                     interrupt_start(int(sys.argv[2]))
-                elif sys.argv[1] == "pi":
+                elif sys.argv[1] in {"pi", "demo-pi"}:
                     profile = {
                         **os.environ,
                         "KORA_PERSONAL_PI": os.path.realpath(sys.executable),

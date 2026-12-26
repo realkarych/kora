@@ -8,10 +8,10 @@ from kora.ir.vcs_ref_json import canonical_bytes
 from kora.plugins.harness.codex.personal import (
     PersonalClosure,
     PersonalTurnError,
-    copy_binary,
     finish_gate,
     joined,
     personal_process,
+    verify_binary,
 )
 from kora.plugins.harness.codex.personal_result import PersonalUsageSink
 from kora.plugins.harness.pi.personal_stream import MODEL, read_pi_turn
@@ -33,7 +33,13 @@ class PiUsageSink(PersonalUsageSink):
 
 
 def verified_pi_copy(source: Path, root: Path) -> Path:
-    return copy_binary(source, root / "pi", 103773026, DARWIN_ARM64)
+    target = root / "pi"
+    verify_pi(source, target)
+    return target
+
+
+def verify_pi(source: Path, target: Path | None = None) -> None:
+    verify_binary(source, target, 103773026, DARWIN_ARM64)
 
 
 def pi_launch(executable: Path, home: Path, root: Path) -> ProcessLaunch:
