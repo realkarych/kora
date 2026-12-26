@@ -1,5 +1,6 @@
 import asyncio
 import errno
+import multiprocessing
 import os
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import pytest
 
 from kora.plugins.storage.files import RootAnchor, RootManifest
 from kora.plugins.storage.local import LocalStorageConfiguration
+from kora.plugins.storage.state import LocalState
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.storage_models import StorageIdentity, StorageLimits
 from tests.measurements.storage_lifetime_resources import close_provider
@@ -180,6 +182,50 @@ def test_local_storage_locks_use_independent_descriptions(tmp_path: Path) -> Non
             assert blocked is None
             assert acquired is not None
             acquired.close()
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_storage_reopens_while_a_duplicate_lock_descriptor_survives(
+    tmp_path: Path, shared: bool
+) -> None:
+    with RootAnchor.open(tmp_path / "store", StorageLimits(version=1)) as root:
+        original = LocalState(root)
+        held = root.try_lock("root", shared=shared)
+        assert held is not None
+        with held:
+            duplicate = os.dup(held.fd)
+
+        try:
+            reopened = LocalState(root)
+        finally:
+            os.close(duplicate)
+
+        assert reopened.initial_epoch == original.initial_epoch
+
+
+def test_child_closing_an_inherited_lease_preserves_the_parent_lock(
+    tmp_path: Path,
+) -> None:
+    with RootAnchor.open(tmp_path / "store", StorageLimits(version=1)) as root:
+        held = root.try_lock("root")
+        assert held is not None
+        with held:
+            child = multiprocessing.get_context("fork").Process(target=held.close)
+
+            child.start()
+            try:
+                child.join(10)
+                exit_code = child.exitcode
+            finally:
+                if child.is_alive():
+                    child.kill()
+                    child.join(10)
+                child.close()
+            with pytest.raises(KoraProtocolError) as refused:
+                LocalState(root)
+
+            assert exit_code == 0
+            assert refused.value.code == "storage_busy"
 
 
 def test_local_storage_payload_files_are_anchored_and_no_follow(tmp_path: Path) -> None:

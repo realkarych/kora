@@ -24,6 +24,7 @@ from kora.api.artifact_routes import (
     ArtifactLineageRoute,
     RunArtifactsRoute,
 )
+from kora.api.attempt_trace import AttemptTraceRoute
 from kora.api.bound_inbox import BoundInboxRoutes
 from kora.api.console_assets import ConsoleAssetError, load_console_assets
 from kora.api.exchange import COMPONENT, ApiExchange
@@ -915,6 +916,7 @@ def build_team_server_apps(
         run_cancellation=RunCancellationRoutes(database, identifiers, limits),
         run_cost=RunCostRoute(database, clock),
         run_inputs=RunInputsRoute(database),
+        attempt_trace=AttemptTraceRoute(database, records.trace_request),
         run_actions=RunActionsRoute(database, clock),
         run_events=RunEventRoute(database, clock),
         run_result=RunResultRoute(database, records.read),

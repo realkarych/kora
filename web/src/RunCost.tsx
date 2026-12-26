@@ -129,12 +129,13 @@ type Props = {
   target?: Target
   marker: string
   expire: () => void
+  onAccessLost: (status: 401 | 403) => void
   syncing: boolean
   syncHistory?: () => void
   denied: (failure: Failure) => void
 }
 
-export default function RunCost({ namespace, run, target, marker, expire, denied, syncing, syncHistory }: Props) {
+export default function RunCost({ namespace, run, target, marker, expire, denied, onAccessLost, syncing, syncHistory }: Props) {
   const [view, show] = useState<CostRead | 'loading' | null>(null)
   const pending = useRef<AbortController | null>(null)
   const opener = useRef<HTMLButtonElement>(null)
@@ -146,7 +147,7 @@ export default function RunCost({ namespace, run, target, marker, expire, denied
     const request = new AbortController()
     pending.current = request
     show('loading')
-    const read = await readRunCost(namespace, run, marker, request.signal)
+    const read = await readRunCost(namespace, run, marker, request.signal, onAccessLost)
     if (pending.current !== request) return
     pending.current = null
     if (marker !== csrfToken()) { expire(); return }

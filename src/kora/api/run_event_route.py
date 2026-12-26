@@ -52,6 +52,7 @@ from kora.models.errors import (
     EmptyDetails,
     ReadProjectionDetails,
     ResultConflictDetails,
+    TraceUnavailableDetails,
 )
 from kora.models.run_events import (
     PAGE_BYTES,
@@ -209,6 +210,7 @@ def refusal(
     details: ConflictDetails
     | ResultConflictDetails
     | ReadProjectionDetails
+    | TraceUnavailableDetails
     | None = None,
 ) -> Response:
     message = MESSAGES[code]
@@ -219,6 +221,8 @@ def refusal(
         message = "The comparison request must fit within 64 KiB."
     elif isinstance(details, ResultConflictDetails):
         message = "The run has no successful result. Check runs or events."
+    elif isinstance(details, TraceUnavailableDetails):
+        message = "This attempt trace section is unavailable."
     elif details is not None:
         route = current_exchange().route
         if route in (RouteName.RUN_RESULT, RouteName.CONSOLE_RESULT):

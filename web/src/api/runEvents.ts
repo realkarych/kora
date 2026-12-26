@@ -156,6 +156,12 @@ export function nodePath(value: unknown): value is string {
     && exactMatch(/^[a-z][a-z0-9_]{0,63}(?:@[1-9][0-9]{0,2}\.[a-z][a-z0-9_]{0,63})?$/u, value)
 }
 
+export function subgraphStop(event: RunEvent) {
+  if (!event.node_instance_id || event.attempt_id !== null || !event.node_path || event.node_path.includes('@')) return
+  const { kind } = event
+  if (kind === 'subgraph.exhausted' || kind === 'subgraph.retry_denied' || kind === 'subgraph.sibling_failed') return kind
+}
+
 function eventRow(value: unknown, run: string): value is RunEvent {
   if (!isRecord(value) || !hasExactKeys(value, [...rowKeys, ...detailKeys.filter(key => Object.hasOwn(value, key))])) return false
   const { id, kind, at, actor, run_id, node_instance_id, attempt_id, node_path, selected_targets, reason } = value
@@ -275,7 +281,7 @@ function localFailure(error: unknown, requestId: string | null): ReadFailure {
   return { kind: 'client-error', code, reason, requestId }
 }
 
-export type BrowserSession = { marker: string; expire: () => void }
+export type BrowserSession = { marker: string; expire: () => void; onAccessLost?: () => void }
 export type Exchange = { requestId: string | null; errorText: string | null; session?: BrowserSession & { signal?: AbortSignal } }
 
 export function apiFailure(
@@ -297,6 +303,7 @@ export async function readResponse(
   const { session } = exchange
   exchange.requestId = safeCorrelation(response.headers.get('x-request-id'), token ?? session?.marker)
   try {
+    if (response.status === 401 && session && !session.signal?.aborted) session.onAccessLost?.()
     const detached = await detachRunEventsBody(response, check, allowCreated, bodyLimit)
     exchange.errorText = detached.errorText
     return detached.response

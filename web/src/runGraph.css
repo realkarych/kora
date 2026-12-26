@@ -296,7 +296,8 @@
   text-align: left;
 }
 .step-overview .map-relation { width: 100%; }
-.map-relation > span { overflow-wrap: anywhere; }
+.map-relation > span { min-width: 0; overflow-wrap: anywhere; }
+.map-relation > b { flex: none; white-space: nowrap; }
 .map-relation .node-kind { width: 24px; height: 24px; border-radius: 6px; }
 .map-relation .node-kind svg { width: 15px; height: 15px; }
 .map-relation > svg { flex: none; color: var(--muted); margin-left: auto; }

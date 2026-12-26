@@ -4,12 +4,15 @@ import pytest
 from sqlalchemy import select
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.routes import RouteName
 from kora.conformance.capture import Capture
 from kora.db.tables import artifact_version, node_instance
 from kora.plugins.storage.content_files import content_path
 from kora.protocols.storage_models import ContentRef
 from tests.api.personal_dag_support import api_capture, preparer, storage_dir
 from tests.api.personal_wave2_support import LOOP, Workflow
+from tests.api.run_read_support import authorization
+from tests.api.support import client_for
 from tests.api.test_compare_matches import no_result
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
@@ -117,9 +120,50 @@ async def test_failed_recheck_exhausts_loop(
     async with flow.serve(LOOP) as (client, database):
         states = await flow.finished(database)
         details = await flow.conflict(client)
+        events = (await client.list_run_events("default", flow.run_id)).response.items
+        cost = (await client.get_run_cost("default", flow.run_id)).response
+        async with client_for(flow.application) as raw:
+            attempts = {
+                step.node_path: await raw.get(
+                    RouteName.ATTEMPT_TRACE.format(
+                        ns="default",
+                        run=flow.run_id,
+                        attempt=step.attempts[0].attempt_id,
+                    ),
+                    params={"view": "prompt"},
+                    headers=authorization(flow.credential),
+                )
+                for step in cost.nodes
+                if step.node_path in ("refine@1.check", "refine@2.check")
+            }
+        async with database.read_transaction() as reader:
+            stored = list(
+                await reader.scalars(
+                    select(node_instance.c.branch_selection).where(
+                        node_instance.c.kind == "branch"
+                    )
+                )
+            )
 
     assert states["refine"] == ("failed", 0)
     assert states["publish"] == ("upstream_failed", 0)
     assert details["failure_reason"] == "attempt_failed"
+    assert stored == [[], []]
+    for number, text in enumerate(("first", "second"), 1):
+        page = attempts[f"refine@{number}.check"]
+        assert page.status_code == 200
+        assert page.json()["subgraph_attempt"] == number
+        assert page.json()["resolved_inputs"] == {"draft": {"text": text}}
+    assert [
+        (event.node_path, event.selected_targets)
+        for event in reversed(events)
+        if event.kind == "branch.selected"
+    ] == [
+        ("refine@1.gate", ("$fail_attempt",)),
+        ("refine@2.gate", ("$fail_attempt",)),
+    ]
+    assert [
+        event.node_path for event in events if event.kind == "subgraph.exhausted"
+    ] == ["refine"]
     assert len(flow.turns) == 5
     assert not any("@3." in name for name in states)

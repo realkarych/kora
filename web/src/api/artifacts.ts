@@ -5,10 +5,17 @@ import {
 } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
 
-export type RunScope = { namespace: string; run: string; marker: string; expire: () => void }
+export type RunScope = {
+  namespace: string
+  run: string
+  marker: string
+  expire: () => void
+  onAccessLost?: (status: 401 | 403) => void
+}
 export type InspectionFailure = {
   kind: 'failed'
   status?: number
+  reason?: 'trace_expired' | 'trace_unavailable'
   code: string
   requestId: string | null
   errorRequestId: string | null
@@ -19,7 +26,9 @@ export type Task<T> = (signal: AbortSignal) => Promise<Inspection<T>>
 function failure(error: ReadFailure, status?: number): InspectionFailure {
   const code = error.kind === 'api-error' ? error.error.error.code
     : error.kind === 'client-error' ? error.code : 'CLT004'
+  const reason = error.kind === 'api-error' && code === 'API001' && error.error.error.details.reason
   return { kind: 'failed', status, code, requestId: error.requestId,
+    reason: reason === 'trace_expired' || reason === 'trace_unavailable' ? reason : undefined,
     errorRequestId: error.kind === 'api-error' ? error.errorRequestId : null }
 }
 
@@ -61,6 +70,7 @@ export function requestInspection<T>(
         body: revision === undefined ? undefined : JSON.stringify({ revision }),
       }).then(wire => {
         status = wire.status
+        if ((status === 401 || status === 403) && !signal.aborted) scope.onAccessLost?.(status)
         return wire
       }), budget.check, exchange, marker)
       const data: unknown = JSON.parse(await response.text(), preserveNumbers)
@@ -168,7 +178,7 @@ export function readArtifacts(scope: RunScope, position: Position, after = ''): 
   })
 }
 
-function jsonText(value: unknown, depth = 1, pretty = false): string {
+export function jsonText(value: unknown, depth = 1, pretty = false): string {
   if (value instanceof JsonNumber) return value.source
   if (!isRecord(value) && !Array.isArray(value)) return JSON.stringify(value)
   if (depth >= 32) throw new RunEventsFailure('schema')

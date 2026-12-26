@@ -31,7 +31,7 @@ from kora.engine.agent_records import (
 from kora.engine.approval_cost_totals import weakest
 from kora.engine.attempt_inputs import AttemptInputsRejected
 from kora.engine.quote_evidence import QuotePayloadMissing
-from kora.engine.report_inputs import BranchValue, SummarySource
+from kora.engine.report_inputs import BranchValue, MissingSelection, SummarySource
 from kora.engine.run_input_values import RunInputValueRejected
 from kora.ir.agent_chain import AgentChain
 from kora.ir.checked_review import QuoteUnavailable
@@ -65,6 +65,12 @@ from kora.standalone.agent_artifacts import AgentArtifactError, AgentArtifacts
 from kora.standalone.feedback_report import FeedbackInvalid
 from kora.standalone.personal_diagnostics import ArtifactIssue, log_artifact_issue
 from kora.standalone.report_result import ReportRequest, command_receipt
+
+
+class SelectionUnavailable(RunResultUnavailable):
+    def __init__(self, failure: MissingSelection) -> None:
+        self.diagnosis = failure.diagnosis
+        super().__init__()
 
 
 def _sealed_inputs(
@@ -161,6 +167,20 @@ class AgentRecords:
             request_digest=None,
             deadline=None,
         )
+
+    async def trace_request(
+        self,
+        namespace_id: str,
+        run_id: str,
+        attempt_id: str,
+        descriptor: ClaimRequestDescriptor,
+    ) -> JsonObject:
+        try:
+            return await self.storage.read_request(
+                self._protocol(namespace_id, run_id, attempt_id), descriptor
+            )
+        except _READ_FAILURES:
+            raise_safe(RunResultUnavailable())
 
     async def _load(self, namespace_id: str, item: AgentArtifact) -> JsonObject:
         return await self.storage.read(
@@ -436,6 +456,8 @@ class AgentRecords:
                 raise RunResultUnavailable()
             draft, _ = await self._draft(claim.namespace_id, saved, source)
             return draft, source
+        except MissingSelection as failure:
+            raise_safe(SelectionUnavailable(failure))
         except _READ_FAILURES:
             raise_safe(RunResultUnavailable())
 
@@ -472,6 +494,8 @@ class AgentRecords:
                 )
             request, _ = await self._report_request(claim.namespace_id, saved, source)
             return request
+        except MissingSelection as failure:
+            raise_safe(SelectionUnavailable(failure))
         except _READ_FAILURES:
             raise_safe(RunResultUnavailable())
 

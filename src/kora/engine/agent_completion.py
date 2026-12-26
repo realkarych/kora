@@ -10,6 +10,7 @@ from kora.db.cost_reads import bounded_text
 from kora.db.dependency_reads import BodyIteration, current_body
 from kora.db.grant_history import GrantHistoryRejected, HistoryReadLimits
 from kora.db.graph_version_reads import acquire_graph_version
+from kora.db.run_event_reads import run_event_scope
 from kora.db.tables import (
     artifact_lineage,
     artifact_version,
@@ -90,6 +91,7 @@ from kora.ir.personal_dag import (
     personal_node,
     supported_dag,
 )
+from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.observability.errors import raise_safe
 from kora.protocols.authentication import Principal
 from kora.protocols.evidence import (
@@ -646,6 +648,7 @@ async def record_attempt_completion(
     retrying: bool = False,
     structured_name: str | None = None,
     reason: ExecutionFailureReason | None = None,
+    diagnosis: ValidationDiagnosis | None = None,
 ) -> None:
     connection = authority.connection
     saved, node, grant = current.attempt, current.node, current.grant
@@ -777,8 +780,15 @@ async def record_attempt_completion(
         "failed" if own_timeout else report.outcome
     ):
         raise AgentCompletionRefused()
+    if diagnosis is not None and (
+        cancelled
+        or decision.status != "failed"
+        or decision.error_class
+        not in (ErrorClass.ARTIFACT_INVALID, ErrorClass.HARNESS_ERROR)
+    ):
+        raise AgentCompletionRefused()
     code = None if decision.error_class is None else decision.error_class.value
-    await connection.execute(
+    terminal = (
         update(attempt)
         .where(attempt.c.id == saved.id)
         .values(
@@ -791,6 +801,13 @@ async def record_attempt_completion(
             updated_at=now,
         )
     )
+    if diagnosis is not None and await run_event_scope(
+        connection, current.run.namespace_id, current.run.id
+    ):
+        terminal = terminal.values(
+            error={"validation": diagnosis.model_dump(mode="json")}
+        )
+    await connection.execute(terminal)
     applied = await connection.scalar(
         update(node_instance)
         .where(
@@ -981,6 +998,7 @@ async def finish_agent(
     source_binding_digest: str | None,
     error: ErrorClass | None,
     reason: ExecutionFailureReason | None = None,
+    diagnosis: ValidationDiagnosis | None = None,
     kind: str = "agent",
     graph: tuple[GraphVersionPin, ExecutionContractReadLimits] | None = None,
     inputs: BranchInputs | None = None,
@@ -1013,6 +1031,7 @@ async def finish_agent(
             kind,
             personal_codex,
             reason=reason,
+            diagnosis=diagnosis,
             structured_name=structured_name,
             personal_body=body,
             retrying=retrying,

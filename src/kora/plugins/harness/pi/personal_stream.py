@@ -11,6 +11,7 @@ from kora.ir.structured_json import (
     StructuredOutputValidationError,
     decode_json,
 )
+from kora.ir.validation_diagnosis import root_object_mismatch
 from kora.observability.errors import raise_safe
 from kora.plugins.harness.codex.personal import FRAME_BYTES, PersonalTurnError
 from kora.plugins.harness.codex.personal_result import (
@@ -231,16 +232,21 @@ async def read_pi_turn(
         raise_safe(PersonalTurnError(_INVALID))
     payload = text.encode("utf-8")
     output = None
+    diagnosis = None
     try:
         value = decode_json(payload)
         if isinstance(value, dict):
             output = OutputCandidate(source="result_text", value=value)
-    except (StructuredOutputValidationError, ValidationError):
+        else:
+            diagnosis = root_object_mismatch(value)
+    except StructuredOutputValidationError as error:
+        diagnosis = error.diagnosis
+    except ValidationError:
         output = None
     diagnostic = None
     if output is None:
         if not team:
-            raise PersonalResultError()
+            raise PersonalResultError(diagnosis=diagnosis)
         diagnostic = (
             "output_text_limit"
             if len(payload) > MAX_JSON_BYTES

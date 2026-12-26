@@ -230,7 +230,7 @@ def _worker_app(
 
 
 @asynccontextmanager
-async def _open_harness(
+async def open_http_worker(
     case: TeamCase, *, store: WorkerAgentStore | None = None
 ) -> AsyncGenerator[HttpWorkerHarness]:
     async with case.open() as (worker, browser):
@@ -263,7 +263,7 @@ async def _open_harness(
             )
 
 
-async def _run_turn_and_report(
+async def report_http_turn(
     case: TeamCase, harness: HttpWorkerHarness
 ) -> WorkerAgentResultPayload:
     grant = harness.claim.current_grant
@@ -326,7 +326,7 @@ async def test_http_worker_seals_completes_and_persists_result_across_reconnect(
     case: TeamCase,
     storage_dir: Path,
 ) -> None:
-    async with _open_harness(case) as harness:
+    async with open_http_worker(case) as harness:
         viewer = await case.login(harness.browser, "colleague")
         attempt_id = harness.claim.attempt_id
         path = f"/api/v1/namespaces/default/runs/{harness.run_id}/result"
@@ -335,7 +335,7 @@ async def test_http_worker_seals_completes_and_persists_result_across_reconnect(
             harness.origin, {WORKER_AUTH_VARIABLE: BEARER}
         ) as seal_client:
             sealed = await seal_client.seal(attempt_id, harness.seal_request())
-        result_payload = await _run_turn_and_report(case, harness)
+        result_payload = await report_http_turn(case, harness)
         async with TeamHttpWorkerClient.from_environment(
             harness.origin, {WORKER_AUTH_VARIABLE: BEARER}
         ) as complete_client:
@@ -391,7 +391,7 @@ async def test_http_worker_seals_completes_and_persists_result_across_reconnect(
 async def test_http_worker_rejects_user_token_and_missing_or_unknown_bearer(
     case: TeamCase,
 ) -> None:
-    async with _open_harness(case) as harness:
+    async with open_http_worker(case) as harness:
         attempt_id = harness.claim.attempt_id
         seal_req = harness.seal_request()
         api_user_token = "u" * 48
@@ -454,7 +454,7 @@ async def test_http_worker_rejects_user_token_and_missing_or_unknown_bearer(
 async def test_http_worker_rejects_mismatched_binding_and_request_digest(
     case: TeamCase,
 ) -> None:
-    async with _open_harness(case) as harness:
+    async with open_http_worker(case) as harness:
         attempt_id = harness.claim.attempt_id
         bad_digest = "0" * 64
 
@@ -477,7 +477,7 @@ async def test_http_worker_rejects_mismatched_binding_and_request_digest(
                     attempt_id, harness.seal_request(request_digest=bad_digest)
                 )
             sealed = await worker_client.seal(attempt_id, harness.seal_request())
-            result_payload = await _run_turn_and_report(case, harness)
+            result_payload = await report_http_turn(case, harness)
             with pytest.raises(ApiError) as bad_complete_digest:
                 await worker_client.complete(
                     attempt_id,
@@ -506,7 +506,7 @@ async def test_http_worker_rejects_mismatched_binding_and_request_digest(
 async def test_http_worker_refuses_disabled_graph_account_on_seal(
     case: TeamCase,
 ) -> None:
-    async with _open_harness(case) as harness:
+    async with open_http_worker(case) as harness:
         attempt_id = harness.claim.attempt_id
         await case.enable(harness.graph_id, False)
 
@@ -524,12 +524,12 @@ async def test_http_worker_refuses_disabled_graph_account_on_seal(
 async def test_http_worker_fails_if_graph_account_disabled_before_complete(
     case: TeamCase,
 ) -> None:
-    async with _open_harness(case) as harness:
+    async with open_http_worker(case) as harness:
         attempt_id = harness.claim.attempt_id
 
         async with TeamHttpWorkerClient(harness.origin, BEARER) as worker_client:
             await worker_client.seal(attempt_id, harness.seal_request())
-            result_payload = await _run_turn_and_report(case, harness)
+            result_payload = await report_http_turn(case, harness)
             await case.enable(harness.graph_id, False)
             completed = await worker_client.complete(
                 attempt_id, harness.complete_request(result=result_payload)
@@ -549,12 +549,12 @@ async def test_http_worker_fails_if_graph_account_disabled_before_complete(
 async def test_http_worker_completes_with_error_class(
     case: TeamCase,
 ) -> None:
-    async with _open_harness(case) as harness:
+    async with open_http_worker(case) as harness:
         attempt_id = harness.claim.attempt_id
 
         async with TeamHttpWorkerClient(harness.origin, BEARER) as worker_client:
             await worker_client.seal(attempt_id, harness.seal_request())
-            await _run_turn_and_report(case, harness)
+            await report_http_turn(case, harness)
             completed = await worker_client.complete(
                 attempt_id, harness.complete_request(error_class="harness_error")
             )
@@ -574,7 +574,7 @@ async def test_http_worker_completes_with_error_class(
 async def test_http_worker_rejects_oversized_and_malformed_json_payloads(
     case: TeamCase,
 ) -> None:
-    async with _open_harness(case) as harness:
+    async with open_http_worker(case) as harness:
         attempt_id = harness.claim.attempt_id
         seal_url = harness.origin + WORKER_AGENT_SEAL_PATH.format(attempt_id=attempt_id)
         complete_url = harness.origin + WORKER_AGENT_COMPLETE_PATH.format(
@@ -640,7 +640,7 @@ async def test_http_worker_rejects_malformed_requests_and_ineligible_transitions
     case: TeamCase,
 ) -> None:
     recorder = _RecordingStore(case.service.records.storage)
-    async with _open_harness(case, store=recorder) as harness:
+    async with open_http_worker(case, store=recorder) as harness:
         attempt_id = harness.claim.attempt_id
         seal_url = harness.origin + WORKER_AGENT_SEAL_PATH.format(attempt_id=attempt_id)
         bad_id_url = harness.origin + WORKER_AGENT_SEAL_PATH.format(
@@ -715,7 +715,7 @@ async def test_http_worker_refuses_stopped_attempt_before_saving_request(
     case: TeamCase,
 ) -> None:
     recorder = _RecordingStore(case.service.records.storage)
-    async with _open_harness(case, store=recorder) as harness:
+    async with open_http_worker(case, store=recorder) as harness:
         attempt_id = harness.claim.attempt_id
         async with case.service.database.transaction() as writer:
             await writer.execute(
@@ -736,7 +736,7 @@ async def test_http_worker_refuses_stopped_attempt_before_saving_request(
 async def test_http_worker_completes_after_namespace_policy_changes_in_flight(
     case: TeamCase,
 ) -> None:
-    async with _open_harness(case) as harness:
+    async with open_http_worker(case) as harness:
         attempt_id = harness.claim.attempt_id
 
         async with TeamHttpWorkerClient(harness.origin, BEARER) as worker_client:
@@ -750,7 +750,7 @@ async def test_http_worker_completes_after_namespace_policy_changes_in_flight(
                         policy_revision=namespace.c.policy_revision + 1,
                     )
                 )
-            result_payload = await _run_turn_and_report(case, harness)
+            result_payload = await report_http_turn(case, harness)
             completed = await worker_client.complete(
                 attempt_id, harness.complete_request(result=result_payload)
             )
@@ -781,12 +781,12 @@ async def test_http_worker_maps_store_save_errors(
     case: TeamCase, failure: Exception, expected_class: str
 ) -> None:
     recorder = _RecordingStore(case.service.records.storage, save_error=failure)
-    async with _open_harness(case, store=recorder) as harness:
+    async with open_http_worker(case, store=recorder) as harness:
         attempt_id = harness.claim.attempt_id
 
         async with TeamHttpWorkerClient(harness.origin, BEARER) as worker_client:
             await worker_client.seal(attempt_id, harness.seal_request())
-            result_payload = await _run_turn_and_report(case, harness)
+            result_payload = await report_http_turn(case, harness)
             completed = await worker_client.complete(
                 attempt_id, harness.complete_request(result=result_payload)
             )
@@ -1048,12 +1048,12 @@ async def test_late_completion_recognizes_only_the_exact_cancelled_grant(
     case: TeamCase,
 ) -> None:
     async with (
-        _open_harness(case) as harness,
+        open_http_worker(case) as harness,
         TeamHttpWorkerClient(harness.origin, BEARER) as worker,
     ):
         attempt_id = harness.claim.attempt_id
         await worker.seal(attempt_id, harness.seal_request())
-        result = await _run_turn_and_report(case, harness)
+        result = await report_http_turn(case, harness)
         headers = {"authorization": "Bearer " + harness.user_token}
         path = f"/api/v1/namespaces/default/runs/{harness.run_id}/cancel"
         page = await harness.browser.get(path + "-preview", headers=headers)
@@ -1112,13 +1112,13 @@ async def test_late_completion_recognizes_only_the_exact_cancelled_grant(
 async def test_http_success_requires_a_completed_tool_free_turn(
     case: TeamCase, change: str
 ) -> None:
-    async with _open_harness(case) as harness:
+    async with open_http_worker(case) as harness:
         viewer = await case.login(harness.browser, "colleague")
         path = f"/api/v1/namespaces/default/runs/{harness.run_id}"
         attempt_id = harness.claim.attempt_id
         async with TeamHttpWorkerClient(harness.origin, BEARER) as worker_client:
             await worker_client.seal(attempt_id, harness.seal_request())
-            result = await _run_turn_and_report(case, harness)
+            result = await report_http_turn(case, harness)
             session = deepcopy(dict(result.session))
             if change == "failed":
                 child(session, "metadata")["stop_reason"] = "failed"

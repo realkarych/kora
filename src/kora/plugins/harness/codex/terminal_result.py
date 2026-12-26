@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from kora.ir.node import ErrorClass
+from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.plugins.harness.codex.app_server_errors import (
     NativeErrorCode,
     NativeErrorInfo,
@@ -28,6 +29,7 @@ class TerminalResult:
     http_status: int | None
     output: OutputCandidate | None
     output_diagnostic: OutputDiagnostic | None
+    diagnosis: ValidationDiagnosis | None = None
 
 
 def _failure_class(error: NativeErrorInfo | None) -> ErrorClass:
@@ -44,16 +46,32 @@ def _failure_class(error: NativeErrorInfo | None) -> ErrorClass:
 
 def _output(
     message: CompletedMessage | None, *, thread_id: str, turn_id: str
-) -> tuple[OutputCandidate | None, OutputDiagnostic | None]:
+) -> tuple[OutputCandidate | None, OutputDiagnostic | None, ValidationDiagnosis | None]:
     if message is None:
-        return None, "output_missing"
+        return (
+            None,
+            "output_missing",
+            ValidationDiagnosis(stage="harness", rule="missing_output"),
+        )
     try:
-        return final_message_candidate(
-            message, thread_id=thread_id, turn_id=turn_id
-        ), None
+        return (
+            final_message_candidate(message, thread_id=thread_id, turn_id=turn_id),
+            None,
+            None,
+        )
     except OutputRefused as error:
         if error.reason in (OutputFailure.INVALID_JSON, OutputFailure.TEXT_LIMIT):
-            return None, error.reason
+            return (
+                None,
+                error.reason,
+                error.diagnosis
+                or ValidationDiagnosis(
+                    stage="parse",
+                    rule="size_limit"
+                    if error.reason is OutputFailure.TEXT_LIMIT
+                    else "invalid_json",
+                ),
+            )
         raise
 
 
@@ -77,10 +95,10 @@ def project_terminal_result(
         if native_status is not None and 100 <= native_status <= 599:
             http_status = native_status
 
-    candidate, output_diagnostic = (
+    candidate, output_diagnostic, diagnosis = (
         _output(observations.final_message, thread_id=thread_id, turn_id=turn_id)
         if status == "completed" and output_required
-        else (None, None)
+        else (None, None, None)
     )
     return TerminalResult(
         data=ResultData(
@@ -92,4 +110,5 @@ def project_terminal_result(
         http_status=http_status,
         output=candidate,
         output_diagnostic=output_diagnostic,
+        diagnosis=diagnosis,
     )

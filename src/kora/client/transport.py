@@ -30,6 +30,11 @@ from kora.client.asgi import (
     EmbeddedClaimApplication,
     InProcessTransport,
 )
+from kora.client.attempt_trace import (
+    TraceArguments,
+    decode_trace,
+    trace_issue,
+)
 from kora.client.documents import MAX_DOCUMENT_BYTES, NAMESPACE
 from kora.client.errors import (
     NO_CORRELATION,
@@ -71,6 +76,7 @@ from kora.models.artifacts import (
     LineageDirection,
     LineagePage,
 )
+from kora.models.attempt_trace import AttemptTraceResponse, TraceView
 from kora.models.candidates import Candidate, CandidateStatus, StageCandidate
 from kora.models.console import (
     CODE_PATTERN,
@@ -201,6 +207,7 @@ CANCEL_PREVIEW_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cancel-preview"
 CANCEL_RUN_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cancel"
 CANCEL_CURSOR = TypeAdapter(CancellationCursor)
 RUN_COST_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cost"
+ATTEMPT_TRACE_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/attempts/{attempt}/trace"
 RUN_INPUTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/inputs"
 RUN_RESULT_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/result"
 FAILURE_REASON = TypeAdapter(EventReason | None)
@@ -413,6 +420,12 @@ class CancelledRun:
 @dataclass(frozen=True, slots=True)
 class SavedRunCost:
     response: RunCostTree
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class SavedAttemptTrace:
+    response: AttemptTraceResponse
     document: JsonObject
 
 
@@ -1516,6 +1529,49 @@ class KoraClient:
             ),
             decode,
             response_limit=COST_BYTES,
+        )
+
+    async def attempt_trace(
+        self,
+        namespace: str,
+        run_id: str,
+        attempt_id: str,
+        *,
+        view: TraceView = "outline",
+        cursor: str | None = None,
+        limit: int | None = None,
+        max_bytes: int | None = None,
+    ) -> SavedAttemptTrace:
+        try:
+            target = TraceArguments(
+                namespace=namespace,
+                run_id=run_id,
+                attempt_id=attempt_id,
+                view=view,
+                cursor=cursor,
+                limit=limit,
+                max_bytes=max_bytes,
+            )
+        except ValidationError as error:
+            raise _InvalidTarget(trace_issue(error)) from None
+
+        def decode(value: JsonObject) -> SavedAttemptTrace:
+            return SavedAttemptTrace(decode_trace(target, value), value)
+
+        values = (
+            ("view", target.view),
+            ("cursor", target.cursor),
+            ("limit", target.limit),
+            ("max_bytes", target.max_bytes),
+        )
+        return await self._request_json(
+            "GET",
+            ATTEMPT_TRACE_PATH.format(
+                ns=target.namespace, run=target.run_id, attempt=target.attempt_id
+            ),
+            decode,
+            response_limit=PAGE_BYTES,
+            query=tuple((name, str(item)) for name, item in values if item is not None),
         )
 
     async def get_run_inputs(self, namespace: str, run_id: str) -> SavedRunInputs:

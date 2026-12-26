@@ -2104,6 +2104,50 @@ def compose_application(
 
         inputs_command(environment, diagnostics, run, namespace, as_json)
 
+    @app.command(
+        name="trace",
+        cls=SingleValueCommand,
+        help=(
+            "Inspect an attempt with transcript access. Defaults to the latest "
+            "failed attempt, or the latest attempt on a successful run."
+        ),
+    )
+    def trace(
+        run_id: str,
+        attempt: str | None = typer.Option(
+            None, "--attempt", help="Attempt ID from events."
+        ),
+        view: str = typer.Option(
+            "outline",
+            "--view",
+            help="outline, prompt, validation, raw_output or turns.",
+        ),
+        cursor: str | None = typer.Option(None, "--cursor"),
+        limit: str | None = typer.Option(
+            None, "--limit", help="Turns per page (1-50)."
+        ),
+        max_bytes: str | None = typer.Option(
+            None, "--max-bytes", help="1024-262144 bytes."
+        ),
+        namespace: str | None = typer.Option(None, "--namespace"),
+        state_dir: StateDir = None,
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.trace import trace_command
+
+        trace_command(
+            profile(state_dir),
+            diagnostics,
+            run_id,
+            attempt,
+            view,
+            cursor,
+            limit,
+            max_bytes,
+            namespace,
+            as_json,
+        )
+
     evaluations = typer.Typer(help="Check saved graph outputs against expected JSON.")
     app.add_typer(evaluations, name="eval")
 

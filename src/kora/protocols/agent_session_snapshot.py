@@ -7,6 +7,7 @@ from kora.ir.cost import PriceRevision, UsageRow
 from kora.ir.json import JsonObject
 from kora.ir.pricing import estimate_usage_usd
 from kora.ir.structured_output import StructuredOutput
+from kora.ir.validation_diagnosis import ValidationDiagnosis, root_object_mismatch
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.harness import AgentExecution, SessionResult
@@ -24,7 +25,8 @@ class AgentSessionSourceMismatch(ValueError):
 
 
 class StructuredCandidateMissing(ValueError):
-    def __init__(self) -> None:
+    def __init__(self, diagnosis: ValidationDiagnosis | None = None) -> None:
+        self.diagnosis = diagnosis
         super().__init__("the checked result has no structured output")
 
 
@@ -49,8 +51,11 @@ def checked_structured_output(result: SessionResult) -> StructuredOutput:
         raise StructuredCandidateMissing()
     output = StructuredOutput(candidate.value)
     if result.harness in ("codex", "pi"):
-        if candidate.source != "result_text" or not isinstance(output.value, dict):
+        if candidate.source != "result_text":
             raise StructuredCandidateMissing()
+        value = output.value
+        if not isinstance(value, dict):
+            raise StructuredCandidateMissing(root_object_mismatch(value))
     elif candidate.source != "structured_output":
         raise StructuredCandidateMissing()
     return output

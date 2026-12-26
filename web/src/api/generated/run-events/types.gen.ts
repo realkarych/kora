@@ -12,7 +12,7 @@ export type ApiError = {
     /**
      * Details
      */
-    details: EmptyDetails | ConflictDetails | ResultConflictDetails | BacklogDetails | ReadProjectionDetails | ParameterDetails | ValidationDetails | RuntimeEvidenceDetails | DispatcherEvidenceDetails;
+    details: EmptyDetails | TraceUnavailableDetails | ConflictDetails | ResultConflictDetails | BacklogDetails | ReadProjectionDetails | ParameterDetails | ValidationDetails | RuntimeEvidenceDetails | DispatcherEvidenceDetails;
     /**
      * Location
      */
@@ -569,6 +569,16 @@ export type TopologyNode = {
      * Kind
      */
     kind: 'agent' | 'command' | 'human_input' | 'branch' | 'fan_out' | 'subgraph' | 'timer' | 'wait_event';
+};
+
+/**
+ * TraceUnavailableDetails
+ */
+export type TraceUnavailableDetails = {
+    /**
+     * Reason
+     */
+    reason: 'trace_expired' | 'trace_unavailable';
 };
 
 /**

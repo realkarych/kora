@@ -11,7 +11,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import select
 
-from kora.api.exchange import COMPONENT
+from kora.api.exchange import COMPONENT, ApiExchange
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.client import KoraClient
 from kora.conformance.capture import MAX_CAPTURE_BYTES, Capture, captured
@@ -94,6 +94,7 @@ class Scenario:
     states: dict[str, str]
     credential: str = field(repr=False)
     harness: Literal["codex", "pi"]
+    application: ApiExchange
     run_id: str = ""
     version: str = ""
     number: int = 0
@@ -284,6 +285,7 @@ async def running_scenario(
                     {},
                     issued.cli_credential,
                     harness,
+                    app,
                 )
     finally:
         await database.close_sqlite_serving()

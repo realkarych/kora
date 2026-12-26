@@ -118,7 +118,8 @@ function validTree(value: unknown, run: string): value is CostTree {
 
 export type CostRead = (ReadFailure & { status?: number }) | { kind: 'ready'; tree: CostTree }
 
-export async function readRunCost(namespace: string, run: string, marker: string, signal: AbortSignal): Promise<CostRead> {
+export async function readRunCost(namespace: string, run: string, marker: string, signal: AbortSignal,
+  onAccessLost: (status: 401 | 403) => void): Promise<CostRead> {
   if (!allowedBrowserOrigin(window.location.origin) || !validRunEventsScope(namespace, run)) {
     return localFailure(new RunEventsFailure('destination_policy'), null)
   }
@@ -132,6 +133,7 @@ export async function readRunCost(namespace: string, run: string, marker: string
       redirect: 'error', cache: 'no-store', signal: budget.signal,
     }).then(wire => {
       status = wire.status
+      if ((status === 401 || status === 403) && !signal.aborted) onAccessLost(status)
       return wire
     }), budget.check, exchange, marker)
     const value: unknown = await response.json()

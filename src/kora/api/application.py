@@ -17,6 +17,7 @@ from kora.api.artifact_routes import (
     ArtifactLineageRoute,
     RunArtifactsRoute,
 )
+from kora.api.attempt_trace import AttemptTraceRoute
 from kora.api.authentication import authenticate_route, request_info
 from kora.api.bound_inbox import BoundInboxRoutes
 from kora.api.candidates import CandidateRoutes
@@ -263,6 +264,7 @@ class ApiDispatch:
                     RouteName.CANCEL_PREVIEW,
                     RouteName.CANCEL_RUN,
                     RouteName.RUN_COST,
+                    RouteName.ATTEMPT_TRACE,
                     RouteName.RUN_INPUTS,
                     RouteName.RUN_ACTIONS,
                     RouteName.RUN_ARTIFACTS,
@@ -354,6 +356,7 @@ class ApiDispatch:
                     RouteName.CANCEL_PREVIEW,
                     RouteName.CANCEL_RUN,
                     RouteName.RUN_COST,
+                    RouteName.ATTEMPT_TRACE,
                     RouteName.RUN_INPUTS,
                     RouteName.RUN_ACTIONS,
                     RouteName.BOUND_INBOX,
@@ -465,6 +468,7 @@ def create_application(
     run_cancellation: RunCancellationRoutes | None = None,
     run_cost: RunCostRoute | None = None,
     run_inputs: RunInputsRoute | None = None,
+    attempt_trace: AttemptTraceRoute | None = None,
     run_actions: RunActionsRoute | None = None,
     run_result: RunResultRoute | None = None,
     run_artifacts: RunArtifactsRoute | None = None,
@@ -534,6 +538,7 @@ def create_application(
                     run_list,
                     run_cancellation,
                     run_cost,
+                    attempt_trace,
                     run_inputs,
                     run_actions,
                     run_result,
@@ -579,6 +584,7 @@ def create_application(
             run_list,
             run_cancellation,
             run_cost,
+            attempt_trace,
             run_inputs,
             run_actions,
             run_result,
@@ -898,6 +904,8 @@ def create_application(
                 for status in (401, 403, 404, 409, 422, 500, 503)
             },
         )
+    if attempt_trace is not None:
+        attempt_trace.register(framework, authenticator, clock, console)
     if run_inputs is not None:
         framework.add_api_route(
             RouteName.RUN_INPUTS.value,

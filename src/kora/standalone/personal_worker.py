@@ -11,6 +11,7 @@ from kora.client.errors import ApiError, ClientError
 from kora.db.completion import complete
 from kora.ir import ErrorClass
 from kora.ir.node import ExecutionFailureReason
+from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.models.errors import ApiErrorCode
 from kora.models.first_agent import (
     FirstAgentInstallation,
@@ -39,7 +40,11 @@ from kora.protocols.harness import SessionResult
 from kora.protocols.time import Clock
 from kora.protocols.worker_heartbeats import WorkerHeartbeat
 from kora.runner.filesystem import FilesystemError
-from kora.standalone.personal_diagnostics import log_artifact_issue, projection_issue
+from kora.standalone.personal_diagnostics import (
+    ArtifactIssue,
+    log_artifact_issue,
+    projection_issue,
+)
 from kora.standalone.personal_exchange import (
     PersonalChannel,
     PersonalClient,
@@ -202,6 +207,7 @@ class PersonalWorker:
         outcome: PersonalResult | ReportResult | ErrorClass
         sink = None
         reason = None
+        diagnosis = None
         if isinstance(self.channel.draft, UnavailableDraft):
             await complete(asyncio.to_thread(closure.reserve))
             await complete(asyncio.to_thread(closure.not_started, self.clock.now()))
@@ -232,6 +238,12 @@ class PersonalWorker:
                     issue = projection_issue(report.document())
                     if issue is not None:
                         log_artifact_issue(claim, issue)
+                        diagnosis = ValidationDiagnosis(
+                            stage="projection",
+                            rule="expected_one_active_input"
+                            if issue is ArtifactIssue.COALESCE
+                            else "missing_input",
+                        )
                 outcome = ErrorClass.ARTIFACT_INVALID
                 reason = invalid.execution_reason
             except ReportProcessError as failure:
@@ -312,9 +324,10 @@ class PersonalWorker:
                     reason = ExecutionFailureReason.NONZERO_EXIT
             except PersonalResultError as failure:
                 outcome = failure.error_class
+                diagnosis = failure.diagnosis
         else:
             raise AgentExecutionRefused()
-        delivery = TurnDelivery(attempt, digest, outcome, reason)
+        delivery = TurnDelivery(attempt, digest, outcome, reason, diagnosis)
         await self._finish(client, claim, payload, closure, delivery, sink)
 
     async def _close_unstarted(

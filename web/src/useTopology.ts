@@ -6,7 +6,7 @@ import type { PinnedGraph } from './api/runInputs'
 
 export const topologyEnabled = document.querySelector('meta[name="kora-topology"]')?.getAttribute('content') === 'enabled'
 
-export function useTopology({ namespace, run, marker, expire }: RunScope, page: PinnedGraph | undefined, allowed: boolean) {
+export function useTopology({ namespace, run, marker, expire, onAccessLost }: RunScope, page: PinnedGraph | undefined, allowed: boolean) {
   const graph = page?.graph
   const version = page?.graph_version_id
   const number = page?.graph_version_number
@@ -22,7 +22,7 @@ export function useTopology({ namespace, run, marker, expire }: RunScope, page: 
   useLayoutEffect(() => {
     if (!enabled) return
     const request = new AbortController()
-    const task = readTopology({ namespace, run, marker, expire },
+    const task = readTopology({ namespace, run, marker, expire, onAccessLost },
       { graph, graph_version_id: version, graph_version_number: number })
     async function load() {
       const response = await task(request.signal)
@@ -35,7 +35,7 @@ export function useTopology({ namespace, run, marker, expire }: RunScope, page: 
     }
     queueMicrotask(() => { if (!request.signal.aborted) void load() })
     return () => { request.abort() }
-  }, [enabled, namespace, run, graph, version, number, marker, expire, revision])
+  }, [enabled, namespace, run, graph, version, number, marker, expire, onAccessLost, revision])
   return {
     loading: enabled && !result,
     definition: enabled && result?.kind === 'ready' ? result.value : undefined,

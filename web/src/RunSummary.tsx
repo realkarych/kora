@@ -36,6 +36,7 @@ type Props = StepProps & {
   graphVersion: string
   marker: string
   expire: () => void
+  onAccessLost: () => void
   revokeReview: () => void
   access: ResultAccess | 'refreshing'
 }
@@ -261,7 +262,7 @@ function terminalConflict(read: ResultRead | null) {
   return reason === 'run_failed' || reason === 'run_cancelled'
 }
 
-function Result({ mapped, namespace, run, graphVersion, marker, expire, revokeReview, events, inspecting, inspectStep, syncResult,
+function Result({ mapped, namespace, run, graphVersion, marker, expire, onAccessLost, revokeReview, events, inspecting, inspectStep, syncResult,
   usage, revision: page, busy, setFinalAttempt }: Props) {
   const [previousPage, setPreviousPage] = useState(page)
   const [revision, check] = useState(0)
@@ -295,7 +296,7 @@ function Result({ mapped, namespace, run, graphVersion, marker, expire, revokeRe
           if (csrfToken() === marker) revokeReview()
           else expire()
         })
-      }, { marker, expire })
+      }, { marker, expire, onAccessLost })
       if (aborted()) return
       if (csrfToken() !== marker || (response.kind === 'api-error' && response.status === 401)) {
         expire()
@@ -318,7 +319,7 @@ function Result({ mapped, namespace, run, graphVersion, marker, expire, revokeRe
     }
     queueMicrotask(() => { if (!request.signal.aborted) void load() })
     return () => { request.abort() }
-  }, [namespace, run, graphVersion, marker, expire, revokeReview, page, revision, syncResult, autoRead])
+  }, [namespace, run, graphVersion, marker, expire, onAccessLost, revokeReview, page, revision, syncResult, autoRead])
 
   const loading = (revision > 0 || automatic) && !read
   return <Summary mapped={mapped} usage={usage} events={events} inspectStep={inspectStep} inspecting={inspecting}

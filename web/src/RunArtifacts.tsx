@@ -5,6 +5,7 @@ import {
   type Inspection, type InspectionFailure, type Page, type Position, type Producer, type RunScope, type Task,
 } from './api/artifacts'
 import { csrfToken } from './api/currentSession'
+import { readInputs, type PinnedGraph } from './api/runInputs'
 import { restoreFocus } from './runNavigation'
 import { HistoryTime } from './EventInspector'
 import ArtifactDetail, { ArtifactName } from './ArtifactDetail'
@@ -178,10 +179,10 @@ export function RunPanel<T>({ identity, shortcut, compareInputs, returnLabel, tr
           aria-label={returnLabel ?? 'Close inspection'} onClick={() => { if (!locked) dialog.current?.close() }}>{returnLabel ?? '×'}</button>
       </div>
       <div className="inspection-body" ref={body}>
-        {shortcut && <div className="inspection-switch" role="group" aria-label="Switch inspection">
+        {(shortcut || compare) && <div className="inspection-switch" role="group" aria-label="Switch inspection">
           {compare}
-          {Array.from(document.querySelectorAll<HTMLButtonElement>('[data-inspect]'))
-            .filter(button => button.dataset.inspect !== shortcut && !((hideInputs || compare) && button.dataset.inspect === 'Inputs'))
+          {shortcut && Array.from(document.querySelectorAll<HTMLButtonElement>('[data-inspect]'))
+            .filter(button => button.dataset.inspect !== shortcut && !(hideInputs && button.dataset.inspect === 'Inputs'))
             .map(button => <button key={button.dataset.inspect} type="button" aria-label={button.getAttribute('aria-label') ?? button.textContent}
               onClick={() => {
                 dialog.current?.close()
@@ -209,15 +210,22 @@ export function RunPanel<T>({ identity, shortcut, compareInputs, returnLabel, tr
 type List = { kind: 'list'; position: Position; after?: string }
 type Lineage = { kind: 'lineage'; producer: Producer; direction: Direction; position: Position; after?: Edge }
 type Selection = List | Lineage | { kind: 'detail'; producer: Producer }
-type Screen = { kind: 'list'; page: Page<Artifact> } | { kind: 'lineage'; page: Page<Edge> } | { kind: 'detail'; item: Detail }
+type Screen = { kind: 'list'; page: Page<Artifact> } | { kind: 'lineage'; page: Page<Edge> }
+  | { kind: 'detail'; item: Detail; inputs?: { json: string | null } }
 type Frame = ReturnPoint & { selection: Selection }
 const first: List = { kind: 'list', position: { limit: 100, cursors: [] } }
 
-function read(scope: RunScope, selection: Selection): Task<Screen> {
+function read(scope: RunScope, selection: Selection, comparePage?: PinnedGraph): Task<Screen> {
   return async signal => {
     if (selection.kind === 'detail') {
       const detail = await readArtifact(scope, selection.producer)(signal)
-      return detail.kind === 'failed' ? detail : { kind: 'ready', value: { kind: 'detail', item: detail.value } }
+      if (detail.kind === 'failed') return detail
+      const item = detail.value
+      if (!comparePage || item.preview_redacted || item.run_id !== scope.run) {
+        return { kind: 'ready', value: { kind: 'detail', item } }
+      }
+      const inputs = await readInputs(scope, comparePage)(signal)
+      return inputs.kind === 'failed' ? inputs : { kind: 'ready', value: { kind: 'detail', item, inputs: inputs.value } }
     }
     if (selection.kind === 'list') {
       const list = await readArtifacts(scope, selection.position, selection.after)(signal)
@@ -254,16 +262,17 @@ type Props = RunScope & {
   attempt?: string
   node?: string | null
   compareInputs?: (item: Detail) => ReactNode
+  comparison?: { page: PinnedGraph; render: (item: Detail, json: string | null) => ReactNode }
   denyInputs?: () => void
 }
 
-export default function RunArtifacts({ completion, compareInputs, denyInputs, ...scope }: Props) {
+export default function RunArtifacts({ completion, compareInputs, comparison, denyInputs, ...scope }: Props) {
   const [selection, select] = useState<Selection>(first)
   const [path, setPath] = useState<Frame[]>([])
   const latest = path.at(-1)
   const run = selection.kind === 'list' ? scope.run : selection.producer.run_id
   const local = run === scope.run
-  const title = selection.kind === 'detail' ? 'Artifact details' : selection.kind === 'lineage'
+  const title = comparison ? 'Compare with run inputs' : selection.kind === 'detail' ? 'Artifact details' : selection.kind === 'lineage'
     ? selection.direction === 'upstream' ? 'Upstream artifacts' : 'Downstream artifacts'
     : scope.attempt ? 'Attempt artifacts' : 'Run artifacts'
 
@@ -282,7 +291,8 @@ export default function RunArtifacts({ completion, compareInputs, denyInputs, ..
     ready={screen => { if (screen.kind === 'detail' && screen.item.run_id === scope.run && screen.item.preview_redacted) denyInputs?.() }}
     compareInputs={screen => screen.kind === 'detail' && screen.item.run_id === scope.run
       && !screen.item.preview_redacted && compareInputs?.(screen.item)}
-    label={scope.attempt ? 'Show attempt artifacts' : 'Show run artifacts'}
+    label={comparison ? title : scope.attempt ? 'Show attempt artifacts' : 'Show run artifacts'}
+    deniedOnClose={comparison && denyInputs}
     initial={read(scope, first)} reset={() => { select(first); setPath([]) }}
     smaller={selection.kind !== 'detail' && selection.position.limit > 10 ? load => { restart(10, load) } : undefined}
     back={latest && (load => {
@@ -297,12 +307,14 @@ export default function RunArtifacts({ completion, compareInputs, denyInputs, ..
           setPath([...path.slice(-15), { id, scroll, selection }])
         }
         select(next)
-        load(read(scope, next))
+        load(read(scope, next, comparison?.page))
       }
       const origin = !local && <p className="artifact-origin">
         <strong>Produced in another run</strong>
         <a href={`/console/runs/${scope.namespace}/${run}`}>Open run <code>{run}</code></a>
       </p>
+      if (screen.kind === 'detail' && comparison) return screen.inputs
+        ? comparison.render(screen.item, screen.inputs.json) : <p role="status">Transcript access is required to compare inputs.</p>
       if (screen.kind === 'detail') return <>
         {origin}
         <ArtifactDetail item={screen.item} follow={direction => {
@@ -317,6 +329,7 @@ export default function RunArtifacts({ completion, compareInputs, denyInputs, ..
         : screen.page.items
       return <>
         {origin}
+        {comparison && <p>Choose an artifact from this attempt to compare with the original run inputs.</p>}
         <code>{selection.kind === 'lineage' ? selection.producer.id : scope.attempt ?? scope.run}</code>
         <div className="inspection-controls">
           <label>Per page <select value={position.limit} onChange={event => { restart(Number(event.target.value), load) }}>

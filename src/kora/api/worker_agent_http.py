@@ -39,6 +39,7 @@ from kora.db.run_input_reads import RunInputField, acquire_run_input_on_connecti
 from kora.db.standalone_worker import read_attempt_status
 from kora.engine.agent_records import (
     AgentArtifact,
+    ArtifactValidationError,
     checked_session_metadata,
     docker_session_image,
 )
@@ -657,6 +658,7 @@ class WorkerAgentHttpRoute:
             artifacts: tuple[AgentArtifact, AgentArtifact] | None = None
             source: str | None = None
             error: ErrorClass | None = None
+            diagnosis = None
             if not loaded.permitted:
                 error = ErrorClass.INFRASTRUCTURE
             elif body.error_class is not None:
@@ -694,7 +696,9 @@ class WorkerAgentHttpRoute:
                         source_binding_digest=body.result.source_binding_digest,
                     )
                     source = body.result.source_binding_digest
-                except ValueError:
+                except ValueError as failure:
+                    if isinstance(failure, ArtifactValidationError):
+                        diagnosis = failure.diagnosis
                     artifacts = None
                     source = None
                     error = ErrorClass.ARTIFACT_INVALID
@@ -705,7 +709,13 @@ class WorkerAgentHttpRoute:
             else:
                 return self._conflict(request.method)
             await self.execution.complete(
-                loaded.claim, principal, descriptor, artifacts, source, error
+                loaded.claim,
+                principal,
+                descriptor,
+                artifacts,
+                source,
+                error,
+                diagnosis=diagnosis,
             )
             deadline = asyncio.get_running_loop().time() + self.limits.read_seconds
             async with self.database.read_snapshot(deadline=deadline) as reader:

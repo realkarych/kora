@@ -4,7 +4,7 @@ type Phase = 'build' | 'production-smoke' | 'development-smoke' | 'run-result' |
   | 'forced-cancellation' | 'report-collision' | 'artifact-limits' | 'network' | 'cleanup'
 
 const sources = new Set([
-  'artifacts', 'auth-mode', 'bound-inbox', 'build', 'candidates', 'checked-review',
+  'artifacts', 'attempt-trace', 'auth-mode', 'bound-inbox', 'build', 'candidates', 'checked-review',
   'evaluations', 'experiments', 'failure', 'graph-launch', 'inbox-focus', 'limits',
   'live-run', 'negative', 'network', 'ownership', 'ownership-checks', 'page', 'proxy',
   'resources', 'run', 'run-artifacts', 'run-cost', 'run-events-api', 'run-history',

@@ -318,6 +318,10 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.deepEqual(await compared.locator('mark').allTextContents(), ['M2'])
   assert.match(await inputs.innerText(), /M2/u)
   await checkKeyboardFocus(page.getByRole('heading', { name: 'Run inputs' }))
+  assert(await page.getByRole('heading', { name: 'Run inputs' }).evaluate(heading => {
+    const identity = heading.nextElementSibling?.getBoundingClientRect()
+    return identity && heading.getBoundingClientRect().bottom + 5 < identity.top
+  }))
   assert.equal(requests.at(-1), path + 'inputs')
   assert.equal(page.url(), url)
   await page.screenshot({ path: join(directory, 'compare-run-inputs.png') })
@@ -937,6 +941,52 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await page.locator('.history-list, dialog').count(), 0)
   assert.deepEqual(diagnostics.events.slice(1 + statuses.length * 2).map(event => event.kind),
     ['requestfailed', 'requestfailed', 'http', 'console'])
+  const beforeSuccess = diagnostics.events.length
+  tooLarge = false
+  list = [source]
+  read = route => route.fulfill({ json: { ...detail, preview: { message_ids: ['M1'] } } })
+  const success = { ...event, kind: 'node.succeeded' }
+  const finished = { ...event, kind: 'run.succeeded', id: 'event_' + key(2), node_path: null, node_instance_id: null, attempt_id: null }
+  await page.route(origin + path + 'events?**', route => route.fulfill({ json: { ...pin, ...envelope, items: [finished, success] } }))
+  await page.route(origin + path + 'result', route => route.fulfill({ json: {
+    run_id: run, attempt_id: source.attempt_id, node_path: event.node_path, graph_version_id: pin.graph_version_id,
+    status: 'succeeded', output: { message_ids: ['M1'] }, usage: [],
+    usage_coverage: { version: 1, completeness: 'unavailable', observation_id: null, observation_sequence: null,
+      observed_at: null, attribution_gap: false, observation_gap: false },
+  } }))
+  await page.setViewportSize({ width: 390, height: 844 })
+
+  await page.reload()
+  await press(page, 'Show run artifacts')
+  await output.press('Enter')
+  await compare.press('Enter')
+  await inputs.waitFor()
+
+  assert.equal(await compared.locator('mark').innerText(), 'M2')
+  await escape(page)
+  await compared.waitFor({ state: 'detached' })
+  await escape(page)
+  await dialog.waitFor({ state: 'detached' })
+  await page.locator('.inspect-event').press('Enter')
+  await page.locator('.relation').press('Enter')
+
+  await compare.press('Enter')
+  await output.press('Enter')
+  await inputs.waitFor()
+
+  assert.equal(await compared.locator('mark').innerText(), 'M2')
+  assert(await compared.evaluate(element => element.scrollWidth <= element.clientWidth))
+  await escape(page)
+  await compared.waitFor({ state: 'detached' })
+  await checkKeyboardFocus(compare)
+  await press(page, 'Show attempt artifacts')
+  await output.press('Enter')
+  await dialog.getByRole('button', { name: 'Compare with run inputs' }).press('Enter')
+  await inputs.waitFor()
+
+  assert.equal(await compared.locator('mark').innerText(), 'M2')
+  assert.deepEqual(diagnostics.events.slice(beforeSuccess), [])
+  await page.setViewportSize({ width: 1280, height: 900 })
   const beforeQuotes = diagnostics.events.length
   const second = { ...source, id: 'art_' + key(5), output_name: 'decision' }
   list = [source, second]

@@ -61,6 +61,7 @@ __all__ = [
 ]
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2] / "src"
+ATTEMPT_TRACE_PATH = "/api/v1/namespaces/{}/runs/{}/attempts/{}/trace"
 HEALTH_OPERATIONS: frozenset[tuple[str, str]] = frozenset({("GET", "/healthz")})
 TEAM_BROWSER_AUTH_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
     {
@@ -112,6 +113,7 @@ STATIC_PARITY_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/v1/namespaces/{}/launchable-graphs/{}/topology"),
         ("GET", "/api/v1/namespaces/{}/runs"),
         ("GET", "/api/v1/namespaces/{}/runs/{}/events"),
+        ("GET", ATTEMPT_TRACE_PATH),
         ("GET", "/api/v1/namespaces/{}/runs/{}/cancel-preview"),
         ("POST", "/api/v1/namespaces/{}/runs/{}/cancel"),
         ("GET", "/api/v1/namespaces/{}/runs/{}/cost"),
@@ -135,6 +137,7 @@ HIDDEN_TEAM_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/assets/{}"),
         ("GET", "/console/api/v1/namespaces/{}/runs"),
         ("GET", "/console/api/v1/namespaces/{}/runs/{}/events"),
+        ("GET", "/console" + ATTEMPT_TRACE_PATH),
         ("GET", "/console/api/v1/namespaces/{}/runs/{}/cancel-preview"),
         ("POST", "/console/api/v1/namespaces/{}/runs/{}/cancel"),
         ("GET", "/console/api/v1/namespaces/{}/runs/{}/cost"),
@@ -462,7 +465,11 @@ async def test_team_openapi_excludes_worker_routes_and_classifies_every_operatio
     assert set(hidden_routes) == HIDDEN_TEAM_ROUTES
     all_paths = {path for _, path in public_routes + hidden_routes}
     assert all("compile" not in path.lower() for path in all_paths)
-    assert all("/workers" not in path and "/attempts" not in path for path in all_paths)
+    assert all("/workers" not in path for path in all_paths)
+    assert {path for path in all_paths if "/attempts" in path} == {
+        ATTEMPT_TRACE_PATH,
+        "/console" + ATTEMPT_TRACE_PATH,
+    }
     operation_ids = _operation_ids(paths)
     assert len(operation_ids) == len(set(operation_ids))
     assert uncovered_operations(paths, SOURCE_ROOT) == EXPECTED_STATIC_PARITY_GAPS
