@@ -103,12 +103,16 @@ export function comparisonLimit({ outline, prompt }: Evidence, candidate: Candid
   }
 }
 
+export function matchesPrompt({ outline, prompt }: Evidence, fresh: Trace): fresh is Prompt {
+  return prompt !== undefined && fresh.view === 'prompt' && matches(outline, fresh)
+    && fresh.schema_digest === prompt.schema_digest && fresh.instruction_digest === prompt.instruction_digest
+    && fresh.render_profile === prompt.render_profile && !fresh.truncated && fresh.next_cursor === null
+    && fresh.offset_bytes === 0 && fresh.total_bytes === prompt.loaded && fresh.prompt_chunk === prompt.prompt_chunk
+}
+
 export function compare(evidence: Evidence, candidate: Candidate, prompt: Trace, output: Trace): Evidence | undefined {
-  if (comparisonLimit(evidence, candidate) || !matches(evidence.outline, prompt) || !matches(evidence.outline, output)
-    || prompt.view !== 'prompt' || output.view !== 'raw_output' || !evidence.prompt
-    || prompt.schema_digest !== evidence.prompt.schema_digest || prompt.instruction_digest !== evidence.prompt.instruction_digest
-    || prompt.render_profile !== evidence.prompt.render_profile || prompt.truncated || prompt.next_cursor
-    || prompt.offset_bytes !== 0 || prompt.total_bytes !== evidence.prompt.loaded || prompt.prompt_chunk !== evidence.prompt.prompt_chunk
+  if (comparisonLimit(evidence, candidate) || !matchesPrompt(evidence, prompt)
+    || output.view !== 'raw_output' || !matches(evidence.outline, output)
     || output.candidate_index !== candidate.candidate_index || output.masked || output.truncated || output.availability !== 'present'
     || output.offset_bytes !== 0 || output.total_bytes !== candidate.loaded || output.content_chunk !== candidate.content_chunk) return
   const lines = diffLines(prompt.prompt_chunk, output.content_chunk, {

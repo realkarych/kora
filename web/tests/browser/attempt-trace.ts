@@ -89,6 +89,15 @@ export async function checkAttemptTrace(output: string) {
     })
     await page.setViewportSize({ width: 390, height: 844 })
     const rounds = panel.locator('.round-history')
+    const inspectAttempt = async () => {
+      await Promise.all([
+        page.waitForEvent('requestfinished', request => request.url() === origin + '/api/v1/auth/current-session?limit=100'),
+        page.goto(origin + '/console/runs/default/' + run),
+      ])
+      await press('Inspect step node_' + key(3))
+      await choose(prior)
+      await page.evaluate(async () => { await document.fonts.ready })
+    }
     for (const [kind, message] of [
       ['subgraph.exhausted', 'The subgraph exhausted its retry limit.'],
       ['subgraph.retry_denied', 'The retry policy did not allow another round.'],
@@ -99,9 +108,7 @@ export async function checkAttemptTrace(output: string) {
         ...eventGraph, items: history, observed_at: at, next_cursor: null,
       } }), { times: 1 })
 
-      await page.goto(origin + '/console/runs/default/' + run)
-      await press('Inspect step node_' + key(3))
-      await choose(prior)
+      await inspectAttempt()
 
       assert((await rounds.innerText()).includes(message))
       assert.doesNotMatch(await rounds.innerText(), /cannot tell/u)
@@ -110,9 +117,7 @@ export async function checkAttemptTrace(output: string) {
       assert.equal(await cause.locator('strong').getAttribute('data-symbol'), 'error')
     }
 
-    await page.goto(origin + '/console/runs/default/' + run)
-    await press('Inspect step node_' + key(3))
-    await choose(prior)
+    await inspectAttempt()
 
     assert.equal(calls.length, 0)
     assert.match(await panel.locator('.round-history').innerText(), /Round 2 .*Rejected by desk@2.gate/u)

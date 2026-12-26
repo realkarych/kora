@@ -6,7 +6,7 @@ import { csrfToken } from './api/currentSession'
 import { JsonEvidence } from './Inbox'
 import { restoreFocus } from './runNavigation'
 import { CaptureFlags, Comparison, TurnList, Waterfall } from './TraceDetails'
-import { compare, comparisonLimit, update, visible, type Candidate, type Evidence } from './traceEvidence'
+import { compare, comparisonLimit, matchesPrompt, update, visible, type Candidate, type Evidence } from './traceEvidence'
 
 type Read = Trace['view'] | 'comparison'
 const labels = { prompt: 'Prompt', validation: 'Validation', raw_output: 'Raw output', turns: 'Turns' } as const
@@ -52,7 +52,7 @@ async function read(scope: RunScope, attempt: string, signal: AbortSignal, view:
     if (!evidence || !candidate || comparisonLimit(evidence, candidate)) return invalid
     const prompt = await fetchPage({ view: 'prompt' })
     if (prompt.kind === 'failed') return prompt
-    if (!active()) return invalid
+    if (!active() || !matchesPrompt(evidence, prompt.value)) return invalid
     const output = await fetchPage({ view: 'raw_output', cursor: candidate.startCursor })
     if (output.kind === 'failed') return output
     if (!active()) return invalid

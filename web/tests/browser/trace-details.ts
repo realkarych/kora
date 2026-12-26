@@ -254,12 +254,32 @@ export async function checkTraceDetails(output: string) {
     assert.equal(await diff.count(), 0)
     assert.equal(await candidate.count(), 0)
 
+    await page.clock.install({ time: 1000 })
+    const pauseClock = async () => page.clock.pauseAt(await page.evaluate(() => Date.now() + 4000))
+    for (const replacement of [prompt('same\nnew\n'), { ...prompt('same\nold\n'), truncated: true }]) {
+      await openPair()
+      pages.set('prompt', replacement)
+      const start = calls.length
+      await pauseClock()
+
+      await press('Compare with prompt')
+      await trace.getByText(/trace response was invalid/u).waitFor()
+
+      assert.deepEqual(calls.slice(start), ['prompt'])
+      assert.equal(await trace.locator('pre, .trace-step, .trace-validation').count(), 0)
+      assert.equal(await candidate.count(), 0)
+      assert.equal(await diff.count(), 0)
+      await page.clock.resume()
+      await press('Hide attempt trace')
+    }
+
     for (const [view, status] of [['prompt', 404], ['raw_output', 404], ['turns&limit=20', 403], ['turns&limit=20', 401]] as const) {
       await openPair()
       if (status !== 404) {
-        await holdDeniedTraceBody(page, endpoint + '?view=' + view)
         await press('Compare with prompt')
         await diff.waitFor()
+        await pauseClock()
+        await holdDeniedTraceBody(page, endpoint + '?view=' + view)
       }
       await page.route(endpoint + '?view=' + view, route => route.fulfill({ status, json: { error: {
         code: status === 404 ? 'API001' : 'API005', details: { reason: 'trace_expired' },
@@ -273,9 +293,14 @@ export async function checkTraceDetails(output: string) {
 
       assert.equal(await diff.count(), 0)
       assert.equal(await candidate.count(), 0)
-      if (status !== 404) assert.equal(await page.locator('body').getAttribute('data-trace-aborted'), String(status))
       assert.doesNotMatch(await page.locator('body').innerText(), /private|test-model|<img>/u)
-      if (status === 404) await press('Hide attempt trace')
+      if (status === 404) {
+        await press('Hide attempt trace')
+        continue
+      }
+      assert.equal(await trace.count(), 0)
+      assert.equal(await page.locator('body').getAttribute('data-trace-aborted'), String(status))
+      await page.clock.resume()
       if (status === 403) {
         assert(await panel.getByRole('button', { name: 'Show attempt cost' }).isVisible())
         await page.reload()
