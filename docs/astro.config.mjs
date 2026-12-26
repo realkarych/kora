@@ -78,19 +78,23 @@ const typography = {
 
 const shortInlineCode = 20
 const maxUnbrokenWord = 26
+const hexId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i
 const breakPoint = () => ({ type: 'element', tagName: 'wbr', properties: {}, children: [] })
 
 function unit(token) {
   return { type: 'element', tagName: 'span', properties: { className: ['unit'] }, children: [token] }
 }
 
+function splitWord(word) {
+  if (word.length <= maxUnbrokenWord && !word.includes('/')) return [word]
+  if (hexId.test(word)) return word.match(/.{8}/g)
+  return word.split(/(?<=[/=|,(])(?=[^/)])|(?<=[a-z_)]\.)(?=[a-z])/i)
+}
+
 function codeParts(text) {
   const children = []
   for (const word of text.split(/(\s+)/)) {
-    const parts = word.length > maxUnbrokenWord || word.includes('/')
-      ? word.split(/(?<=[/=|,(])(?=[^/)])|(?<=[a-z_)]\.)(?=[a-z])/i)
-      : [word]
-    for (const [index, value] of parts.entries()) {
+    for (const [index, value] of splitWord(word).entries()) {
       if (index) children.push(breakPoint())
       const token = { type: 'text', value }
       if (value) children.push(value.trim() ? unit(token) : token)
@@ -106,7 +110,8 @@ const inlineCode = {
     visit(node, context) {
       if (context.parent(node)?.tagName === 'pre') return
       const [text] = node.children
-      if (node.children.length !== 1 || text.type !== 'text' || /^\w+$/.test(text.value)) return
+      if (node.children.length !== 1 || text.type !== 'text') return
+      if (/^\w+$/.test(text.value) && !hexId.test(text.value)) return
       const parts = text.value.length <= shortInlineCode ? [unit(text)] : codeParts(text.value)
       context.setField(node, 'children', parts)
     },
