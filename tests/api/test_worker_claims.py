@@ -13,8 +13,8 @@ from kora.db.tokens import REVOKED
 from kora.models.errors import ApiErrorCode
 from tests.api.claim_support import BEARER, claim_api, request
 from tests.api.deployment_cases import evaluator
+from tests.api.openapi import openapi_paths
 from tests.api.support import client_for
-from tests.api.test_parity import openapi_paths
 from tests.client.support import running_app
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import Seeder

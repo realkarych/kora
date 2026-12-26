@@ -10,19 +10,18 @@ from kora.api.artifact_routes import (
     ArtifactLineageRoute,
     RunArtifactsRoute,
 )
-from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.run_inputs_route import RunInputsRoute
 from kora.api.run_list_route import RunListRoute
 from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
-from kora.ir.json import JsonObject, parse_json_object
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from tests.api.deployment_cases import HARNESS, preparer
-from tests.api.support import RequestIds, api_capture, client_for, deployment_services
+from tests.api.openapi import openapi_paths
+from tests.api.support import RequestIds, api_capture, deployment_services
 from tests.api.worker_support import CAPABILITIES, worker_application
-from tests.plugins.authentication.support import AuthorityClock, seed_case
+from tests.plugins.authentication.support import AuthorityClock
 from tests.support.ast_modules import write_module
 from tests.support.parity import (
     MAX_BRANCH_STATES,
@@ -64,22 +63,6 @@ def synthetic_tree(root: Path, *, cli: bool, mcp: bool) -> Path:
     write_module(root, "kora.cli.graphs", CALLER if cli else UNRELATED_CALLER)
     write_module(root, "kora.mcp.stdio", CALLER if mcp else UNRELATED_CALLER)
     return root
-
-
-async def openapi_paths(database: Database, app: ApiExchange) -> JsonObject:
-    personal = await seed_case(database, "schema")
-    authorization = personal.request.authorization
-    assert authorization is not None
-
-    async with client_for(app) as client:
-        response = await client.get(
-            "/api/v1/openapi.json", headers={"Authorization": authorization}
-        )
-
-    assert response.status_code == 200
-    paths = parse_json_object(response.json())["paths"]
-    assert isinstance(paths, dict)
-    return paths
 
 
 @pytest.mark.asyncio

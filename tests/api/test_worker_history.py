@@ -8,7 +8,7 @@ from kora.db.connection import Database
 from tests.api.claim_support import BEARER, request
 from tests.api.deployment_cases import evaluator
 from tests.api.history_support import history_api, history_query
-from tests.api.test_parity import openapi_paths
+from tests.api.openapi import openapi_paths
 from tests.client.support import running_app
 from tests.db.closing import ConnectionLedger
 from tests.engine.claim_support import (
