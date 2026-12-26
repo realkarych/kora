@@ -24,6 +24,7 @@ MAX_MEMBER_SIZE: Final = 4 * 1024 * 1024
 MAX_PACKAGE_SIZE: Final = 16 * 1024 * 1024
 MAX_NATIVE_SIZE: Final = 32 * 1024 * 1024
 CHUNK_SIZE: Final = 64 * 1024
+MAX_MEMBER_NAME_BYTES: Final = 256
 MAX_NAMES_SIZE: Final = 128 * 1024
 MAX_MANIFEST_SIZE: Final = 256 * 1024
 REQUIRED_MEMBERS: Final = frozenset(
@@ -156,7 +157,7 @@ class FileComparison:
             name = member.path
             if (
                 type(name) is not str
-                or not 1 <= len(name) <= 256
+                or not 1 <= len(name) <= MAX_MEMBER_NAME_BYTES
                 or name <= previous
                 or not re.fullmatch(r"[a-zA-Z0-9._/-]+", name)
                 or type(member.size_bytes) is not int

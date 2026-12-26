@@ -168,6 +168,16 @@ def _json_content_type(request: Request) -> bool:
     )
 
 
+def _first_execution(current: HeartbeatContext) -> bool:
+    saved = current.attempt
+    return (
+        saved.status == "claimed"
+        and saved.number == 1
+        and not saved.recovery_required
+        and current.grant.mode == "execute"
+    )
+
+
 def _check_seal_eligible(current: HeartbeatContext, now: datetime) -> None:
     saved, grant = current.attempt, current.grant
     actions = heartbeat_actions(
@@ -181,10 +191,7 @@ def _check_seal_eligible(current: HeartbeatContext, now: datetime) -> None:
         "seal_request" not in actions
         or saved.current_dispatcher_open is not True
         or grant.evidence is not None
-        or saved.status != "claimed"
-        or saved.number != 1
-        or saved.recovery_required
-        or grant.mode != "execute"
+        or not _first_execution(current)
         or saved.grant_history_count != 1
     ):
         raise ClaimSourcesRejected()
@@ -198,20 +205,25 @@ def _check_complete_eligible(current: HeartbeatContext, now: datetime) -> None:
         or grant.evidence is None
         or saved.execution_state != "stopped"
         or saved.current_dispatcher_open is not False
-        or saved.status != "claimed"
-        or saved.number != 1
-        or saved.recovery_required
-        or grant.mode != "execute"
+        or not _first_execution(current)
         or saved.desired_state != "run"
         or saved.cancel_cause is not None
         or history.count != 1
-        or (
-            saved.verified_history_epoch,
-            saved.verified_history_count,
-            saved.verified_history_digest,
-        )
-        != (history.upper_epoch, history.count, history.digest)
-        or current.inherited_expiry
+    ):
+        raise ClaimSourcesRejected()
+    verified = (
+        saved.verified_history_epoch,
+        saved.verified_history_count,
+        saved.verified_history_digest,
+    )
+    if verified != (
+        history.upper_epoch,
+        history.count,
+        history.digest,
+    ):
+        raise ClaimSourcesRejected()
+    if (
+        current.inherited_expiry
         or saved.deadline_expired_at is not None
         or (saved.deadline is not None and saved.deadline <= now)
         or node.status != "queued"
