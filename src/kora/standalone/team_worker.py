@@ -18,6 +18,7 @@ from kora.plugins.harness.codex.personal_result import (
     PersonalResultError,
     prepare_agent_artifacts,
 )
+from kora.plugins.harness.trace_capture import observing
 from kora.protocols.deadline_records import parsed_instant
 from kora.protocols.evidence import ClosureEvidence, EvidenceScope
 from kora.protocols.harness import SessionResult
@@ -29,6 +30,7 @@ from kora.standalone.personal_exchange import (
     PersonalClient,
     TurnDelivery,
 )
+from kora.standalone.trace_capture import capture_for
 from kora.standalone.worker_cancellation import (
     cancellation_requested,
     cancelled_completion,
@@ -224,16 +226,23 @@ class TeamWorker:
                 raise DispatchCancelled() from None
             authorized = True
 
-        async with asyncio.timeout_at(deadline):
-            self._require_supervisor()
-            turn = await self.supervisor.run(
-                payload,
-                grant,
-                claim.grant_history,
-                deadline=deadline,
-                stop=self.stop,
-                authorize=authorize,
-            )
+        descriptor = self.channel.descriptor
+        capture = capture_for(
+            descriptor.attempt_trace_version if descriptor else None,
+            self.channel.harness,
+            team=True,
+        )
+        with observing(capture):
+            async with asyncio.timeout_at(deadline):
+                self._require_supervisor()
+                turn = await self.supervisor.run(
+                    payload,
+                    grant,
+                    claim.grant_history,
+                    deadline=deadline,
+                    stop=self.stop,
+                    authorize=authorize,
+                )
         if isinstance(turn, CancelledTurn):
             if not cancelled or not self.execution.confirmed():
                 raise AgentExecutionRefused()
@@ -317,7 +326,13 @@ class TeamWorker:
             except PersonalResultError as failure:
                 outcome = failure.error_class
         reason = ExecutionFailureReason.WORKER_SHUTDOWN if self.stop.is_set() else None
-        self.channel.delivery = TurnDelivery(attempt, digest, outcome, reason)
+        self.channel.delivery = TurnDelivery(
+            attempt,
+            digest,
+            outcome,
+            reason,
+            trace=capture.finish() if capture else None,
+        )
         try:
             await self.client.transition(attempt, "complete", payload)
         except ApiError as error:

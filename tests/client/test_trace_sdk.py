@@ -169,6 +169,25 @@ async def trace_peer(
 
 
 @pytest.mark.asyncio
+async def test_completed_candidate_can_continue_at_the_next_candidate() -> None:
+    first: JsonObject = {**RAW, "next_cursor": "second"}
+    second: JsonObject = {**RAW, "candidate_index": 1}
+    async with (
+        trace_peer(first, second) as (url, paths),
+        KoraClient(url, CREDENTIAL) as client,
+    ):
+        page = await client.attempt_trace("team", RUN, ATTEMPT, view="raw_output")
+        assert page.response.view == "raw_output"
+        remaining = await client.attempt_trace(
+            "team", RUN, ATTEMPT, view="raw_output", cursor=page.response.next_cursor
+        )
+
+    assert page.document == first
+    assert remaining.document == second
+    assert paths[-1] == f"GET {PATH}?view=raw_output&cursor=second HTTP/1.1"
+
+
+@pytest.mark.asyncio
 async def test_typed_trace_preserves_wire_document_and_encodes_query() -> None:
     bodies = (OUTLINE, PROMPT, TURNS)
 

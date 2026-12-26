@@ -103,6 +103,7 @@ def recorded_service(
     slots: int = 1,
     interrupt: bool = False,
     pair: RecordedPair | None = None,
+    codex_frames: bytes | None = None,
 ) -> PersonalService:
     agents = RecordedPair() if pair is None else pair
 
@@ -139,6 +140,7 @@ def recorded_service(
             prompt=prompt,
             schema=output_schema,
             answer=answer,
+            answer_frames=codex_frames,
             barrier=barrier,
         )
         return await run_gated_chatgpt_turn(

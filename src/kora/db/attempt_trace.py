@@ -6,6 +6,7 @@ from kora.db.cost_reads import bounded_text, payload_projection
 from kora.db.tables import (
     artifact_version,
     attempt,
+    attempt_trace,
     graph_version,
     node_instance,
     run,
@@ -40,7 +41,7 @@ async def trace_row(
     attempt_id: str,
     *,
     descriptor_bytes: int,
-    binding_bytes: int,
+    binding_bytes: int | None,
     expired: bool,
 ) -> RowMapping:
     node, work = node_instance.c, attempt.c
@@ -78,7 +79,10 @@ async def trace_row(
     )
     if not expired:
         statement = statement.add_columns(
-            *payload_projection(connection, work.execution_request, descriptor_bytes),
+            *payload_projection(connection, work.execution_request, descriptor_bytes)
+        )
+    if not expired and binding_bytes is not None:
+        statement = statement.add_columns(
             *payload_projection(connection, work.input_bindings, binding_bytes),
             *payload_projection(connection, work.error, DIAGNOSIS_BYTES),
             *payload_projection(connection, work.recovery, HEARTBEAT_VALUE_BYTES),
@@ -128,3 +132,48 @@ async def trace_producers(
         )
     )
     return {row["id"]: row for row in (await connection.execute(statement)).mappings()}
+
+
+async def trace_allowed(
+    connection: AsyncConnection, namespace: str, run_id: str
+) -> bool:
+    key = run.c.idempotency_key
+    return bool(
+        await connection.scalar(
+            select(run.c.id).where(
+                run.c.id == run_id,
+                run.c.namespace_id == namespace,
+                key.is_(None) | key.not_like("experiment %"),
+            )
+        )
+    )
+
+
+async def captured_row(
+    connection: AsyncConnection, attempt_id: str
+) -> RowMapping | None:
+    item = attempt_trace.c
+    return (
+        (
+            await connection.execute(
+                select(
+                    bounded_text(connection, item.format_version, 16),
+                    bounded_text(connection, item.payload_state, 8),
+                    bounded_text(connection, item.receipt, 8192),
+                    bounded_text(connection, item.blob_digest, 64),
+                    bounded_text(connection, item.availability, 11),
+                    bounded_text(connection, item.raw_output_availability, 11),
+                    bounded_text(connection, item.turns_availability, 11),
+                    item.turn_count,
+                    item.tool_call_count,
+                    item.candidate_count,
+                    item.source_bytes,
+                    item.retained_bytes,
+                    item.masked,
+                    item.truncated,
+                ).where(item.attempt_id == attempt_id)
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )

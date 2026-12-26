@@ -209,6 +209,7 @@ async def running_scenario(
     preparer: DeploymentPreparer,
     *,
     records: type[AgentRecords] = AgentRecords,
+    codex_frames: bytes | None = None,
     storage: type[AgentArtifacts] = AgentArtifacts,
     slots: int = 1,
     harness: Literal["codex", "pi"] = "codex",
@@ -236,6 +237,7 @@ async def running_scenario(
         reply,
         [],
         delivered,
+        codex_frames=codex_frames,
         slots=slots,
         harness=harness,
     )

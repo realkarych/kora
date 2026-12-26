@@ -156,6 +156,7 @@ async def test_queued_and_held_migration_exclude_new_installed_units(
         "DELETE FROM alembic_version",
         "DROP INDEX ix_run_namespace_created_at_id",
         "ALTER TABLE graph_default ADD COLUMN unexpected INTEGER",
+        "ALTER TABLE attempt_trace ADD COLUMN unexpected INTEGER",
     ],
 )
 async def test_unlock_does_not_admit_incomplete_schema(

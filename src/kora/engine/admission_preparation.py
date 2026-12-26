@@ -17,6 +17,7 @@ from kora.db.types import DIGEST_LENGTH
 from kora.engine.admission_snapshot import (
     AcquiredAdmissionSnapshot,
     AdmissionCandidateUnavailable,
+    AdmissionDependencies,
     AdmissionSnapshotLimits,
     acquire_admission_snapshot,
 )
@@ -233,6 +234,7 @@ async def prepare_admission_snapshot(
     agent_only: bool = False,
     subgraphs: bool = False,
     body: BodyIteration | None = None,
+    dependencies: AdmissionDependencies | None = None,
 ) -> PreparedAdmissionSnapshot:
     acquired: AcquiredAdmissionSnapshot | None = None
     prepared: PreparedAdmissionSnapshot | None = None
@@ -253,10 +255,13 @@ async def prepare_admission_snapshot(
             deadline=deadline,
             agent_only=agent_only,
             body=body,
+            dependencies=dependencies,
         )
         prepared = _prepare(acquired, limits, reservation, subgraphs, body)
         await asyncio.sleep(0)
         require_snapshot_time(deadline)
+        if dependencies is not None and body is None:
+            dependencies.record(acquired.candidate.run, prepared.readiness)
         completed = True
         return prepared
     except asyncio.CancelledError as error:

@@ -38,6 +38,7 @@ from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal_result import PersonalResult
 from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.protocols.activity import NoActivity
+from kora.protocols.attempt_trace import TRACE_VERSION, AttemptTrace
 from kora.protocols.authentication import Principal
 from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
@@ -58,6 +59,7 @@ class TurnDelivery:
     outcome: PersonalResult | ReportResult | ErrorClass
     reason: ExecutionFailureReason | None = None
     diagnosis: ValidationDiagnosis | None = None
+    trace: AttemptTrace | None = None
 
 
 @dataclass(slots=True, repr=False)
@@ -259,7 +261,9 @@ class PersonalClaims(WorkerClaimsRoute):
                 descriptor = await self.storage.save_request(context, claim, payload)
                 if descriptor.digest != digest:
                     return self.refuse()
-                await self.execution.seal(claim, self.principal, descriptor)
+                descriptor = await self.execution.seal(
+                    claim, self.principal, descriptor, trace_version=TRACE_VERSION
+                )
                 self.channel.descriptor = descriptor
                 if isinstance(self.channel.draft, PersonalDraft | NamedInputs):
                     try:
@@ -367,6 +371,7 @@ class PersonalClaims(WorkerClaimsRoute):
                         error,
                         reason=delivery.reason,
                         diagnosis=diagnosis,
+                        trace=delivery.trace,
                     )
                 except AgentExecutionRefused:
                     grant = claim.current_grant

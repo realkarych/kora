@@ -4,24 +4,18 @@ from sqlalchemy.dialects.sqlite import dialect as sqlite_dialect
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.schema import CreateIndex, CreateTable
 
-from kora.db.artifact_reads_v1 import ARTIFACT_READS_REVISION
 from kora.db.claim_source_values import ClaimSourcesRejected
-from kora.db.evaluations_v1 import EVALUATIONS_REVISION, RELEASE_FILTER, RELEASE_INDEX
+from kora.db.evaluations_v1 import RELEASE_FILTER, RELEASE_INDEX
 from kora.db.evaluations_v1 import TABLES as EVALUATION_TABLES
-from kora.db.experiments_v1 import EXPERIMENTS_REVISION
 from kora.db.experiments_v1 import TABLES as EXPERIMENT_TABLES
-from kora.db.first_claim_basis import claim_basis_revision, first_claim_basis_available
-from kora.db.graph_default_v1 import GRAPH_DEFAULT_REVISION
-from kora.db.protection_v1 import PROTECTION_REVISION
-from kora.db.run_list_v1 import RUN_LIST_REVISION
-from kora.db.tables import metadata
-from kora.db.team_authorization_v1 import (
-    TABLES,
-    TEAM_AUTHORIZATION_REVISION,
-    TEAM_OWNER_INDEX,
+from kora.db.first_claim_basis import (
+    TEAM_REVISIONS,
+    claim_basis_revision,
+    first_claim_basis_available,
 )
+from kora.db.tables import metadata
+from kora.db.team_authorization_v1 import TABLES, TEAM_OWNER_INDEX
 from kora.db.types import POSTGRESQL, SQLITE
-from kora.db.webhook_binding_v1 import WEBHOOK_BINDING_REVISION
 
 _NAMES = tuple(name for name, _ in TABLES)
 _TABLES = tuple(metadata.tables[name] for name in _NAMES)
@@ -216,16 +210,7 @@ async def team_authorization_available(connection: AsyncConnection) -> bool:
         exact = row == (len(_SQLITE_DDL), len(_SQLITE_DDL), 0)
     else:
         absent, exact = (await connection.execute(_POSTGRES_SHAPE)).one()
-    current = revision in (
-        TEAM_AUTHORIZATION_REVISION,
-        GRAPH_DEFAULT_REVISION,
-        WEBHOOK_BINDING_REVISION,
-        ARTIFACT_READS_REVISION,
-        RUN_LIST_REVISION,
-        PROTECTION_REVISION,
-        EVALUATIONS_REVISION,
-        EXPERIMENTS_REVISION,
-    )
+    current = revision in TEAM_REVISIONS
     if not current:
         await first_claim_basis_available(connection)
     if (
@@ -443,3 +428,62 @@ def experiments_available(connection: Connection) -> bool:
     if connection.dialect.name == SQLITE:
         return connection.execute(_EXPERIMENT_SQLITE).one() == (3, 3, 0)
     return connection.execute(_EXPERIMENT_POSTGRES).one()[1] is True
+
+
+def _trace_availability_constraints(column: str) -> tuple[str, str]:
+    return (
+        f"ck_attempt_trace_{column}:CHECK ({column}::text = ANY "
+        "(ARRAY['present'::text, 'truncated'::text, 'masked'::text, "
+        "'unavailable'::text]))",
+        f"ck_attempt_trace_{column}_content:CHECK (blob_digest IS NOT NULL "
+        f"OR {column}::text = 'unavailable'::text)",
+    )
+
+
+_TRACE = metadata.tables["attempt_trace"]
+_TRACE_SQLITE = _SQLITE_SHAPE.bindparams(
+    bindparam(
+        "definitions",
+        expanding=True,
+        value=(
+            (
+                _TRACE.name,
+                str(CreateTable(_TRACE).compile(dialect=sqlite_dialect())).strip(),
+            ),
+        ),
+    )
+)
+_TRACE_POSTGRES = _POSTGRES_SHAPE.bindparams(
+    bindparam("names", expanding=True, value=(_TRACE.name,)),
+    owner_index="",
+    objects=1,
+    indexes=1,
+    special=0,
+    columns=_columns((_TRACE,)),
+    constraints=(
+        *_trace_availability_constraints("availability"),
+        "ck_attempt_trace_blob_digest_domain:CHECK (octet_length(blob_digest::text) "
+        "= 64 AND blob_digest::text !~ '[^0-9a-f]'::text)",
+        "ck_attempt_trace_candidate_count:CHECK (candidate_count >= 0)",
+        "ck_attempt_trace_format_version:CHECK (format_version::text "
+        "= 'attempt-trace/1'::text)",
+        *_trace_availability_constraints("raw_output_availability"),
+        "ck_attempt_trace_retained_bytes:CHECK (retained_bytes >= 0)",
+        "ck_attempt_trace_retained_limit:CHECK (retained_bytes <= 262144)",
+        "ck_attempt_trace_source_bytes:CHECK (source_bytes >= 0)",
+        "ck_attempt_trace_tool_call_count:CHECK (tool_call_count >= 0)",
+        "ck_attempt_trace_turn_count:CHECK (turn_count >= 0)",
+        *_trace_availability_constraints("turns_availability"),
+        "fk_attempt_trace_attempt_id_attempt:FOREIGN KEY (attempt_id) "
+        "REFERENCES attempt(id)",
+        "pk_attempt_trace:PRIMARY KEY (attempt_id)",
+    ),
+)
+
+
+def attempt_traces_available(connection: Connection, *, previous: bool = False) -> bool:
+    if connection.dialect.name == SQLITE:
+        count = 0 if previous else 1
+        return connection.execute(_TRACE_SQLITE).one() == (count, count, 0)
+    absent, exact = connection.execute(_TRACE_POSTGRES).one()
+    return (absent if previous else exact) is True

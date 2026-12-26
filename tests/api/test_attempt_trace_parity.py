@@ -74,6 +74,7 @@ class Readers:
         cursor: str | None = None,
         tool_cursor: str | None = None,
         status: int = 200,
+        limit: int | None = None,
     ) -> tuple[JsonObject, JsonObject]:
         path = RouteName.ATTEMPT_TRACE.format(
             ns="default", run=self.run_id, attempt=self.attempt_id
@@ -97,6 +98,10 @@ class Readers:
             "view": view,
             "max_bytes": 1024,
         }
+        if limit is not None:
+            params["limit"] = str(limit)
+            args.extend(["--limit", str(limit)])
+            tool["limit"] = limit
         if cursor is not None:
             params["cursor"] = cursor
             args.extend(["--cursor", cursor])
@@ -110,6 +115,7 @@ class Readers:
                 self.attempt_id,
                 view=view,
                 cursor=cursor,
+                limit=limit,
                 max_bytes=1024,
             )
         except ApiError as error:
