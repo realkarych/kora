@@ -286,7 +286,7 @@ def lower(
                 "config": {
                     "harness": agent.harness,
                     "prompt": agent.prompt,
-                    "workspace": {"repo": "local"},
+                    **producer.workspace_config,
                     "output_schema": producer.output_schema,
                 },
                 "outputs": {

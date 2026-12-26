@@ -441,15 +441,15 @@ def test_ir_schema_measurement_inventory_preserves_all_actions() -> None:
         len(expected.nodes),
         len(expected.gates),
         sum(expected.samples.values()),
-    ) == (380, 1340, 11636)
+    ) == (383, 1343, 11706)
     assert (
         len(previous.nodes),
         len(previous.gates),
         sum(previous.samples.values()),
-    ) == (359, 1227, 10668)
+    ) == (362, 1230, 10738)
     for mode in ("validation", "serialization", "render_utf8"):
-        assert manifest[mode]["definitions"] == 53
-        assert manifest[mode]["references"] == 110
+        assert manifest[mode]["definitions"] == 54
+        assert manifest[mode]["references"] == 111
         assert cast("int", manifest[mode]["bytes"]) > 65_000
 
 

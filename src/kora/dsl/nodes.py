@@ -4,6 +4,7 @@ from typing import Final, Literal, overload
 from pydantic import MISSING, BaseModel
 
 from kora.dsl.authoring import (
+    Coding,
     CompareSets,
     Input,
     Merge,
@@ -48,11 +49,12 @@ class Nodes:
         inputs: list[Input],
         output_schema: type[BaseModel] | Schema,
         outputs: list[StructuredOutput[Literal["summary"]]] | MISSING = MISSING,
+        coding: Coding | MISSING = MISSING,
         retry: Retry | MISSING = MISSING,
         trigger_rule: TriggerRule | MISSING = MISSING,
         attempt_invariant: Literal[True] | MISSING = MISSING,
     ) -> AgentStep:
-        """Run one tool-free turn. Read the validated answer on .summary by default."""
+        """Run a text turn or a trusted coding step and read the answer on .summary."""
 
     @overload
     @staticmethod
@@ -65,6 +67,7 @@ class Nodes:
         inputs: list[Input],
         output_schema: type[BaseModel] | Schema,
         outputs: list[StructuredOutput[str]],
+        coding: Coding | MISSING = MISSING,
         retry: Retry | MISSING = MISSING,
         trigger_rule: TriggerRule | MISSING = MISSING,
         attempt_invariant: Literal[True] | MISSING = MISSING,
@@ -122,12 +125,16 @@ class Nodes:
         inputs: list[Input] | MISSING = MISSING,
         output_schema: type[BaseModel] | Schema | MISSING = MISSING,
         outputs: Sequence[StructuredOutput[str] | VcsRef] | MISSING = MISSING,
+        coding: Coding | MISSING = MISSING,
         retry: Retry | MISSING = MISSING,
         trigger_rule: TriggerRule | MISSING = MISSING,
         attempt_invariant: Literal[True] | MISSING = MISSING,
         trust_repo_config: Literal[False] | MISSING = MISSING,
     ) -> StructuredStep | GitStep:
         """Ask an agent to produce a structured answer.
+
+        Supply Coding(repo=..., rev=...) only for a trusted project that the
+        operator registered for manual use. Omit coding for a text-only step.
 
         Bind run data with inputs=[Input("data", PARAMS)]. Pass a BaseModel
         class or Schema as output_schema. The default output is .summary.

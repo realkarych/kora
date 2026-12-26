@@ -67,48 +67,62 @@ def _count(value: JsonValue) -> int:
     return value
 
 
-def _observe(usage: JsonObject, sink: CodexUsageSink, profile: _Profile) -> None:
+def token_counts(usage: JsonObject) -> dict[TokenField, int]:
     inputs = _count(usage.get("input"))
     reads = _count(usage.get("cacheRead"))
     writes = _count(usage.get("cacheWrite"))
     output = _count(usage.get("output"))
     total = _count(usage.get("totalTokens"))
     _require(total == inputs + reads + writes + output)
-    known: set[TokenField] = {
-        "input_tokens",
-        "cached_input_tokens",
-        "cache_creation_tokens",
-        "output_tokens",
+    counts: dict[TokenField, int] = {
+        "input_tokens": inputs,
+        "cached_input_tokens": reads,
+        "cache_creation_tokens": writes,
+        "output_tokens": output,
     }
-    reasoning = 0
     if "reasoning" in usage:
         reasoning = _count(usage["reasoning"])
         _require(reasoning <= output)
-        known.add("reasoning_tokens")
-    if total == 0:
+        counts["reasoning_tokens"] = reasoning
+    return counts
+
+
+def emit_usage(
+    counts: dict[TokenField, int],
+    sink: CodexUsageSink,
+    *,
+    team: bool,
+    sequence: int = 1,
+    partial: bool = False,
+) -> None:
+    profile = _TEAM if team else _PERSONAL
+    known = set(counts)
+    if partial:
+        known.discard("reasoning_tokens")
+    if not any(counts.values()):
         sink.observe_dropped("usage")
         return
     observed_at = SystemClock().now()
     coverage = UsageCoverage(
         version=1,
-        observation_id=f"pi-{profile.billing}-1",
-        observation_sequence=1,
+        observation_id=f"pi-{profile.billing}-{sequence}",
+        observation_sequence=sequence,
         observed_at=observed_at,
-        completeness="complete" if "reasoning" in usage else "partial",
+        completeness="complete" if "reasoning_tokens" in known else "partial",
         attribution_gap=False,
         observation_gap=False,
     )
     data = UsageData(
-        observation_id=f"pi-{profile.billing}-1",
-        observation_sequence=1,
+        observation_id=f"pi-{profile.billing}-{sequence}",
+        observation_sequence=sequence,
         observed_at=observed_at,
         message_id=profile.message,
         model=profile.model,
-        input_tokens=inputs,
-        cached_input_tokens=reads,
-        cache_creation_tokens=writes,
-        output_tokens=output,
-        reasoning_tokens=reasoning,
+        input_tokens=counts.get("input_tokens", 0),
+        cached_input_tokens=counts.get("cached_input_tokens", 0),
+        cache_creation_tokens=counts.get("cache_creation_tokens", 0),
+        output_tokens=counts.get("output_tokens", 0),
+        reasoning_tokens=counts.get("reasoning_tokens", 0),
         known_token_fields=frozenset(known),
         basis="price_table",
         billing_class=profile.billing,
@@ -162,26 +176,34 @@ def _update(event: JsonObject) -> None:
             raise PersonalTurnError(_INVALID)
 
 
-async def _read(
-    reader: asyncio.StreamReader, sink: CodexUsageSink, profile: _Profile
-) -> str:
-    remaining = _MAX_BYTES
-    events = _MAX_EVENTS
+class PiStream:
+    def __init__(self, reader: asyncio.StreamReader) -> None:
+        self.reader = reader
+        self.remaining = _MAX_BYTES
+        self.events = _MAX_EVENTS
 
-    async def expect(*kinds: str) -> JsonObject:
-        nonlocal remaining, events
-        line = await reader.readline()
-        remaining -= len(line)
-        events -= 1
-        _require(remaining >= 0 and events >= 0 and line.endswith(b"\n"))
+    async def expect(self, *kinds: str) -> JsonObject:
+        line = await self.reader.readline()
+        self.remaining -= len(line)
+        self.events -= 1
+        _require(self.remaining >= 0 and self.events >= 0 and line.endswith(b"\n"))
         event = _object(decode_json(line, max_bytes=FRAME_BYTES))
         _require(event.get("type") in kinds)
         observe_stdout(line)
         return event
 
-    version = (await expect("session")).get("version")
-    _require(type(version) is int and version == 3)
-    await expect("agent_start")
+    async def start(self) -> None:
+        version = (await self.expect("session")).get("version")
+        _require(type(version) is int and version == 3)
+        await self.expect("agent_start")
+
+
+async def _read(
+    reader: asyncio.StreamReader, sink: CodexUsageSink, profile: _Profile
+) -> str:
+    stream = PiStream(reader)
+    await stream.start()
+    expect = stream.expect
     await expect("turn_start")
     messages: list[JsonValue] = []
     while True:
@@ -211,7 +233,7 @@ async def _read(
         _update(event)
     final = _object(event.get("message"))
     _assistant(final, profile)
-    _observe(_object(final.get("usage")), sink, profile)
+    emit_usage(token_counts(_object(final.get("usage"))), sink, team=profile is _TEAM)
     _require(
         final.get("stopReason") == "stop"
         and final.get("rawStopReason") == "completed"
@@ -236,6 +258,13 @@ async def read_pi_turn(
         text = await _read(reader, sink, profile)
     except (OSError, ValueError, StructuredOutputValidationError):
         raise_safe(PersonalTurnError(_INVALID))
+    return pi_result(text, sink, turns=1, team=team)
+
+
+def pi_result(
+    text: str, sink: CodexUsageSink, *, turns: int, team: bool
+) -> SessionResult:
+    profile = _TEAM if team else _PERSONAL
     payload = text.encode("utf-8")
     output = None
     diagnosis = None
@@ -272,7 +301,7 @@ async def read_pi_turn(
         output_diagnostic=diagnostic,
         usage=sink.ledger.rows(),
         usage_coverage=sink.ledger.coverage(result_seen=True),
-        turns=1,
+        turns=turns,
         denials=DenialSample(items=(), total=0),
         denials_complete=True,
         unconfirmed_calls=UnconfirmedSample(items=(), total=0),

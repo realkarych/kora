@@ -9,11 +9,12 @@ A personal graph can use `node.agent`, `node.transform`, `node.command`, `branch
 
 ## Agent nodes
 
-`node.agent(node_id, ...)` runs one tool-free Codex or Pi turn and validates its JSON answer against `output_schema`.
+`node.agent(node_id, ...)` runs Codex or Pi and validates the final JSON answer against `output_schema`. Tools are off by default.
 
 | Keyword | Required | Default | Rules |
 | --- | --- | --- | --- |
 | `harness` | Yes | None | `Harness.CODEX` or `Harness.PI`. Every agent in the graph must match the running service harness (`IR018` otherwise). |
+| `coding` | No | Omitted | `Coding(...)`. [Trusted local coding](./coding.md) with `repo`, `rev` and optional `images`, `skills` and `mcp` |
 | `prompt` | Yes | None | Plain literal string without template markers |
 | `inputs` | Yes | None | List of 1 to 32 `Input(name, source)` objects. Use `PARAMS`, `producer.port`, `select(...)`, or `optional(...)` as the source. |
 | `output_schema` | Yes | None | `BaseModel` subclass or `Schema` describing a JSON object |
@@ -26,7 +27,7 @@ For a custom output such as `outputs=[StructuredOutput("matches")]`, use `search
 
 Every agent emits two ports, the native `session` (`AgentSession`) and one `StructuredOutput` port (`summary` by default). The agent receives its resolved JSON inputs under their declared keys, up to 64 KiB combined, and its total config must stay within 64 KiB.
 
-Personal agents are strictly tool-free. Omitting `tool_policy`, `permission_mode`, `sandbox`, and `network_policy` is mandatory. Including any of those fields, even a restrictive override, fails personal deployment with `IR028`. Secrets and shell execution are unavailable.
+Personal graphs omit `tool_policy`, `permission_mode`, `sandbox` and `network_policy`. Any override fails deployment with `IR028`. Kora does not inject graph secrets. A `coding` step can run shell commands and access files as the local user.
 
 ## Built-in transforms
 

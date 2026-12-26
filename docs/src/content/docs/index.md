@@ -31,6 +31,8 @@ In this [ticket routing example](./graphs.md), `search` found one matching ticke
 
 [Install Kora](./install.md) and run `kora demo` to preview the bundled `feedback` graph offline. No sign-in is required. On an Apple silicon Mac, follow [Your first graph](./first-graph.md) to write and run a graph of your own. On Intel macOS and Linux, you can use the remote CLI or the [offline compiler](./install.md#offline-compiler-on-macos-or-linux).
 
+[Give Codex or Pi a trusted project](./coding.md) on an Apple silicon Mac. Run a coding step with a screenshot and a skill, then inspect its local patch.
+
 ## Explore Kora
 
 - [See how a run works](./concepts.md) and what each ID means.

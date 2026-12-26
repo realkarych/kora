@@ -42,7 +42,9 @@ The goal is a shared server that starts these graphs from a webhook or schedule 
 
 <h2 align="center"><a name="how-the-operating-model-works"></a>🧭 How the operating model works</h2>
 
-This is the target workflow for Git changes. Today, you can run text-only workflows on an Apple silicon Mac [from the CLI](#personal-cli-quickstart), [on a schedule](https://realkarych.github.io/kora/automation/), or [from a webhook](#receive-a-signed-webhook-locally). Opening pull requests is planned.
+On an Apple silicon Mac, Codex and Pi can already [work on trusted Git projects](docs/src/content/docs/coding.md). Start a specific release manually to read screenshots, use skills, search or fetch web pages, edit code, run tests and build. Kora keeps a separate worktree for each attempt and saves a local patch. **Commands run on your Mac with your account’s access.**
+
+Text-only graphs still run without tools by default. Start them [from the CLI](#personal-cli-quickstart), [on a schedule](https://realkarych.github.io/kora/automation/) or [from a webhook](#receive-a-signed-webhook-locally). The diagram shows the planned team workflow for reviewing and publishing pull requests.
 
 1. **Define the boundary.** Put a repeatable task into a versioned graph triggered by a webhook, schedule, or manual start.
 2. **Earn autonomy with evidence.** Start with human approval locked to the verified diff and check hashes. Once independent checks and regression evals prove a graph reliable, the team can let it open PRs without manual approval so engineers step in only on exceptions. If a release or model regresses, switch the default version back immediately or restore the approval gate.
@@ -111,7 +113,7 @@ Save the file as `graph.py` and compile it offline with `kora compile graph.py -
 
 In VS Code use **Python: Select Interpreter** to choose the environment with Kora installed. The [personal source installation](#personal-cli-quickstart) uses `~/.local/share/kora/app/bin/python`. Type `node.` to find steps, `Input(` for its arguments and `Harness.` for available runners. Hover over a name for its purpose and constraints.
 
-Personal text-only Codex `0.179.0` and Pi `1.10.0` graphs run locally on an Apple silicon Mac (see [Install Kora](#install-kora)). Intel macOS and Linux support the remote CLI and offline compilation. The [Personal CLI quickstart](#personal-cli-quickstart) below uses [`examples/feedback/graph.py`](examples/feedback/graph.py) instead of `classify_support`. For a checked built-in Python report step, follow [`examples/weekly-report/graph.py`](examples/weekly-report/graph.py) and its [schema restrictions](design/graph.md#data-flow), where `feedback_report` restricts each `topic` to `billing` or `delivery` by `enum` or `const` (other labels trigger `IR028`).
+Personal Codex `0.179.0` and Pi `1.10.0` graphs run locally on an Apple silicon Mac (see [Install Kora](#install-kora)). Intel macOS and Linux support the remote CLI and offline compilation. The [Personal CLI quickstart](#personal-cli-quickstart) below uses [`examples/feedback/graph.py`](examples/feedback/graph.py) instead of `classify_support`. For a checked built-in Python report step, follow [`examples/weekly-report/graph.py`](examples/weekly-report/graph.py) and its [schema restrictions](design/graph.md#data-flow), where `feedback_report` restricts each `topic` to `billing` or `delivery` by `enum` or `const` (other labels trigger `IR028`).
 
 ### Planned Git flaky-test workflow
 
@@ -194,6 +196,10 @@ cd examples/feedback
 ```
 
 `kora doctor` checks prerequisites for a configured database and local runner, including `runner.json` under `--state-root`. Use `kora doctor --personal` for the installed personal runtime, native harness and service. Neither command checks your sign-in.
+
+#### Let an agent edit a project
+
+Use the [coding guide](docs/src/content/docs/coding.md) to register a repository and its exact commit with `KORA_PERSONAL_CODING`. Add `coding` to a selected `node.agent` and run the graph with `kora run`. The [repair example](examples/local-coding/README.md) uses a screenshot, a repository skill, a web request and Python checks. Review the worktree and patch before applying changes. Git worktrees share repository metadata and provide no security isolation. Only use projects, instructions and tools you trust.
 
 #### Inspect a personal run
 

@@ -40,6 +40,16 @@ class Distribution:
     binary_digest: str
 
 
+CODEX_HOST = Distribution(
+    f"https://github.com/openai/codex/releases/download/rust-v{CODEX_VERSION}/"
+    "codex-code-mode-host-aarch64-apple-darwin.tar.gz",
+    21049193,
+    "46ae079ac2362fe08aa1d9b54fc14e72c90f7986a7933665a67f1b1f963b7839",
+    "codex-code-mode-host-aarch64-apple-darwin",
+    59678976,
+    "688664cd7a94fd10e14f5620356fef2114141ddd419e0da50c7d6aacffd332cf",
+)
+
 DISTRIBUTIONS = {
     "codex": Distribution(
         f"https://github.com/openai/codex/releases/download/rust-v{CODEX_VERSION}/"
@@ -178,6 +188,8 @@ def install_agent_command(
             httpx.Client(trust_env=False, timeout=30) as client,
         ):
             install(client, root, agent, DISTRIBUTIONS[agent])
+            if agent == "codex":
+                install(client, root, "codex-code-mode-host", CODEX_HOST)
     except (OSError, ValueError, KeyError, EOFError, httpx.HTTPError, tarfile.TarError):
         _fail(
             f"Could not verify or install {agent} {harness.version}. "

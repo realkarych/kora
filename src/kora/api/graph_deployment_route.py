@@ -1,6 +1,7 @@
 import json
 import re
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import TypeVar, cast
 
 from pydantic import BaseModel, ValidationError
@@ -206,6 +207,8 @@ async def prepare_submission(
     namespace_name: str,
     graph: str,
     body: DeployRequest,
+    *,
+    operator: bool = False,
 ) -> PreparedDeployment | ApiErrorEnvelope:
     request_id = current_exchange().request_id
     selectors = GraphDeploymentSelectors(
@@ -214,9 +217,12 @@ async def prepare_submission(
         request_graph=body.graph,
     )
     policy = await namespace_secret_policy(services.database, namespace_id)
+    selection = services.selection
+    if not operator:
+        selection = replace(selection, coding_projects=())
     try:
         outcome = await services.preparer.prepare(
-            dict(body.ir), selectors, services.selection, policy
+            dict(body.ir), selectors, selection, policy
         )
     except EvaluatorUnavailable:
         return dependency_unavailable(
@@ -259,7 +265,7 @@ async def _deploy(
     except BodyRejected as rejected:
         return request_rejection(rejected.reason, request_id=request_id)
     outcome = await prepare_submission(
-        services, namespace_id, namespace_name, graph, body
+        services, namespace_id, namespace_name, graph, body, operator=principal.platform
     )
     if isinstance(outcome, ApiErrorEnvelope):
         return outcome

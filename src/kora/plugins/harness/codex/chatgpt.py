@@ -1,6 +1,6 @@
 import asyncio
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -42,7 +42,7 @@ DISABLED_FEATURES = (
     "plugin_discovery_prefetch",
 )
 _SERVER = re.compile(r"[A-Za-z0-9_-]{1,128}")
-_SERVER_LIMIT = 128
+SERVER_LIMIT = 128
 
 
 class ChatGPTFailure(StrEnum):
@@ -66,62 +66,121 @@ class ChatGPTTurn:
     usage_gap: bool
 
 
-def _observe(notice: Notification) -> None:
+@dataclass(frozen=True, repr=False)
+class ChatGPTThread:
+    thread_id: str
+    model: str
+    observe_item: Callable[[dict[str, object]], None]
+    max_messages: int
+    max_tools: int
+    images: tuple[Path, ...] = ()
+    skills: tuple[tuple[str, Path], ...] = ()
+
+
+@dataclass(repr=False)
+class StartupCall:
+    rpc: AppServerRpc
+    deadline: float
+    stop: asyncio.Event
+    observe: Callable[[Notification], None] | None = None
+
+    def running(self) -> None:
+        if self.stop.is_set():
+            raise TurnError(TurnFailure.STOP_BEFORE_START)
+
+    def _observe(self, notice: Notification) -> None:
+        _before_turn(notice)
+        if self.observe is not None:
+            self.observe(notice)
+
+    async def __call__(
+        self, method: str, params: dict[str, object]
+    ) -> dict[str, object]:
+        return fields(
+            await self.rpc.call(
+                method,
+                params,
+                deadline=self.deadline,
+                observe=self._observe,
+                before_write=self.running,
+            )
+        )
+
+    async def wait_until(self, complete: Callable[[], bool]) -> None:
+        if complete():
+            return
+
+        async def receive() -> None:
+            while not complete():
+                self.running()
+                await self.rpc.receive(deadline=self.deadline, observe=self._observe)
+
+        reading = asyncio.create_task(receive(), name="codex-rpc-read")
+        stopping = asyncio.create_task(self.stop.wait(), name="codex-rpc-stop")
+        try:
+            await asyncio.wait({reading, stopping}, return_when=asyncio.FIRST_COMPLETED)
+            if stopping.done():
+                raise TurnError(TurnFailure.STOP_BEFORE_START)
+            reading.result()
+        finally:
+            reading.cancel()
+            stopping.cancel()
+            await asyncio.gather(reading, stopping, return_exceptions=True)
+
+
+StartThread = Callable[[StartupCall, str], Awaitable[ChatGPTThread]]
+
+
+def _observe_identity(notice: Notification) -> None:
     params = fields(notice.params)
     if notice.method == "account/updated" and params.get("authMode") != "chatgpt":
         raise ChatGPTRefused(ChatGPTFailure.AUTH)
     if notice.method == "model/rerouted":
         raise ChatGPTRefused(ChatGPTFailure.THREAD)
-    if notice.method in ("item/started", "item/completed") and fields(
-        params.get("item")
-    ).get("type") not in ("userMessage", "reasoning", "agentMessage"):
+
+
+def _text_item(item: dict[str, object]) -> None:
+    if item.get("type") not in ("userMessage", "reasoning", "agentMessage"):
         raise ChatGPTRefused(ChatGPTFailure.TOOLS)
 
 
 def _before_turn(notice: Notification) -> None:
     reject_premature_completion(notice)
-    _observe(notice)
+    _observe_identity(notice)
+    if notice.method in ("item/started", "item/completed"):
+        _text_item(fields(fields(notice.params).get("item")))
     if notice.method in ("item/started", "item/completed", "turn/started"):
         raise TurnError(TurnFailure.PREMATURE_COMPLETION)
 
 
-def _server_names(config: dict[str, object]) -> frozenset[str]:
-    features = fields(config.get("features"))
+def server_names(config: dict[str, object]) -> frozenset[str]:
     raw = config.get("mcp_servers", {})
     servers = fields(raw)
     if (
         config.get("model_provider") != "openai"
-        or config.get("web_search") != "disabled"
-        or any(features.get(name) is not False for name in DISABLED_FEATURES)
         or not isinstance(raw, dict)
-        or len(servers) > _SERVER_LIMIT
+        or len(servers) > SERVER_LIMIT
         or any(not _SERVER.fullmatch(name) for name in servers)
     ):
         raise ChatGPTRefused(ChatGPTFailure.CONFIG)
     return frozenset(servers)
 
 
-def tool_free_thread(
+def ephemeral_thread(
     response: dict[str, object], cwd: str, provider: str
 ) -> tuple[str, str]:
     thread = fields(response.get("thread"))
     thread_id = thread.get("id")
     model = response.get("model")
-    sandbox = fields(response.get("sandbox"))
     if (
         not isinstance(thread_id, str)
         or THREAD_ID.fullmatch(thread_id) is None
         or not isinstance(model, str)
         or MODEL_NAME.fullmatch(model) is None
-        or response.get("approvalPolicy") != "on-request"
         or response.get("approvalsReviewer") != "user"
-        or response.get("runtimeWorkspaceRoots") != []
-        or sandbox.get("type") != "readOnly"
-        or sandbox.get("networkAccess") is not False
         or thread.get("cliVersion") != CODEX_VERSION
         or thread.get("model") != model
         or thread.get("ephemeral") is not True
-        or thread.get("environments") != []
         or thread.get("turns") != []
         or any(
             thread.get(key, False) is not None
@@ -136,7 +195,27 @@ def tool_free_thread(
     return thread_id, model
 
 
-def _check_tools(response: dict[str, object], names: frozenset[str]) -> None:
+def tool_free_thread(
+    response: dict[str, object], cwd: str, provider: str
+) -> tuple[str, str]:
+    sandbox = fields(response.get("sandbox"))
+    if (
+        response.get("approvalPolicy") != "on-request"
+        or response.get("runtimeWorkspaceRoots") != []
+        or sandbox.get("type") != "readOnly"
+        or sandbox.get("networkAccess") is not False
+        or fields(response.get("thread")).get("environments") != []
+    ):
+        raise ChatGPTRefused(ChatGPTFailure.THREAD)
+    return ephemeral_thread(response, cwd, provider)
+
+
+def check_servers(
+    response: dict[str, object],
+    names: frozenset[str],
+    *,
+    enabled: frozenset[str] = frozenset(),
+) -> dict[str, frozenset[str]]:
     data = response.get("data")
     if (
         response.get("nextCursor", False) is not None
@@ -145,66 +224,50 @@ def _check_tools(response: dict[str, object], names: frozenset[str]) -> None:
     ):
         raise ChatGPTRefused(ChatGPTFailure.TOOLS)
     pending = set(names)
+    connected: dict[str, frozenset[str]] = {}
     for entry in cast(list[object], data):
         server = fields(entry)
         name = server.get("name")
-        if (
-            not isinstance(name, str)
-            or name not in pending
-            or server.get("runtimeStatus") != "disabled"
-            or server.get("tools") != {}
-        ):
+        if not isinstance(name, str) or name not in pending:
+            raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+        if name in enabled:
+            tools = fields(server.get("tools"))
+            status = server.get("runtimeStatus")
+            if (
+                server.get("pluginId") is not None
+                or server.get("environmentId") not in (None, "local")
+                or not isinstance(server.get("tools"), dict)
+                or any(
+                    not key or fields(tool).get("name") != key
+                    for key, tool in tools.items()
+                )
+            ):
+                raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+            if status == "connected":
+                connected[name] = frozenset(tools)
+            elif tools or status not in (
+                "authenticationRequired",
+                "failed",
+                "cancelled",
+            ):
+                raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+        elif server.get("runtimeStatus") != "disabled" or server.get("tools") != {}:
             raise ChatGPTRefused(ChatGPTFailure.TOOLS)
         pending.remove(name)
+    return connected
 
 
-async def run_chatgpt_turn(
-    rpc: AppServerRpc,
-    *,
-    home: Path,
-    workspace: Path,
-    prompt: str,
-    output_schema: dict[str, object],
-    deadline: float,
-    sink: EventSink,
-    source_time: Callable[[], datetime],
-    next_usage_stamp: Callable[[], UsageStamp],
-    stop: asyncio.Event,
-) -> ChatGPTTurn:
-    def running() -> None:
-        if stop.is_set():
-            raise TurnError(TurnFailure.STOP_BEFORE_START)
-
-    async def call(method: str, params: dict[str, object]) -> dict[str, object]:
-        return fields(
-            await rpc.call(
-                method,
-                params,
-                deadline=deadline,
-                observe=_before_turn,
-                before_write=running,
-            )
-        )
-
-    await initialize_app_server(
-        rpc,
-        StartupIdentity(CODEX_VERSION, "macos", home, "kora", "1"),
-        deadline=deadline,
-        experimental_api=True,
-        observe=_before_turn,
-        before_write=running,
+async def start_text_thread(call: StartupCall, cwd: str) -> ChatGPTThread:
+    config = fields(
+        (await call("config/read", {"cwd": cwd, "includeLayers": False})).get("config")
     )
-    account = await call("account/read", {"refreshToken": False})
-    if (
-        account.get("requiresOpenaiAuth") is not True
-        or fields(account.get("account")).get("type") != "chatgpt"
+    features = fields(config.get("features"))
+    if config.get("web_search") != "disabled" or any(
+        features.get(name) is not False for name in DISABLED_FEATURES
     ):
-        raise ChatGPTRefused(ChatGPTFailure.AUTH)
-    del account
-    cwd = str(workspace)
-    config = await call("config/read", {"cwd": cwd, "includeLayers": False})
-    servers = _server_names(fields(config.get("config")))
-    del config
+        raise ChatGPTRefused(ChatGPTFailure.CONFIG)
+    servers = server_names(config)
+    del config, features
     started = await call(
         "thread/start",
         {
@@ -224,16 +287,66 @@ async def run_chatgpt_turn(
         },
     )
     thread_id, model = tool_free_thread(started, cwd, "openai")
-    _check_tools(
+    check_servers(
         await call(
             "mcpServerStatus/list",
             {
                 "threadId": thread_id,
-                "limit": _SERVER_LIMIT,
+                "limit": SERVER_LIMIT,
             },
         ),
         servers,
     )
+    return ChatGPTThread(thread_id, model, _text_item, 8, 1)
+
+
+async def run_chatgpt_turn(
+    rpc: AppServerRpc,
+    *,
+    home: Path,
+    workspace: Path,
+    prompt: str,
+    output_schema: dict[str, object],
+    deadline: float,
+    sink: EventSink,
+    source_time: Callable[[], datetime],
+    next_usage_stamp: Callable[[], UsageStamp],
+    stop: asyncio.Event,
+    start_thread: StartThread = start_text_thread,
+) -> ChatGPTTurn:
+    call = StartupCall(rpc, deadline, stop)
+    await initialize_app_server(
+        rpc,
+        StartupIdentity(CODEX_VERSION, "macos", home, "kora", "1"),
+        deadline=deadline,
+        experimental_api=True,
+        observe=_before_turn,
+        before_write=call.running,
+    )
+    account = await call("account/read", {"refreshToken": False})
+    if (
+        account.get("requiresOpenaiAuth") is not True
+        or fields(account.get("account")).get("type") != "chatgpt"
+    ):
+        raise ChatGPTRefused(ChatGPTFailure.AUTH)
+    del account
+    thread = await start_thread(call, str(workspace))
+    thread_id, model = thread.thread_id, thread.model
+
+    def observe(notice: Notification) -> None:
+        _observe_identity(notice)
+        if call.observe is not None:
+            call.observe(notice)
+        if notice.method in ("item/started", "item/completed"):
+            params = fields(notice.params)
+            item = fields(params.get("item"))
+            if (
+                item.get("type") == "mcpToolCall"
+                and params.get("threadId") != thread_id
+            ):
+                raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+            thread.observe_item(item)
+
     usage = CodexUsageEvents(
         sink,
         message_id="codex-chatgpt-turn",
@@ -242,15 +355,19 @@ async def run_chatgpt_turn(
         billing_class="subscription",
         model=model,
     )
-    session = AppServerTurnSession(thread_id, max_messages=8, max_tools=1)
+    session = AppServerTurnSession(
+        thread_id, max_messages=thread.max_messages, max_tools=thread.max_tools
+    )
     await session.run(
         rpc,
         prompt=prompt,
         deadline=deadline,
         output_schema=output_schema,
         stop=stop,
-        observe=_observe,
-        before_start_write=running,
+        observe=observe,
+        images=thread.images,
+        skills=thread.skills,
+        before_start_write=call.running,
         usage_observer=UsageObserver(source_time, usage.observe),
     )
     snapshot = session.snapshot()

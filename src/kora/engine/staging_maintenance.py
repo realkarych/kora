@@ -60,6 +60,7 @@ from kora.engine.run_promotion_read import PromotionReadLimits
 from kora.engine.run_settlement import QueuedTeamAttempt, RunSettlementState, settle_run
 from kora.engine.team_execution import TeamExecution
 from kora.ir.checked_review import KINDS
+from kora.ir.coding import CodingProject
 from kora.ir.document import GraphDocument
 from kora.ir.personal_dag import MAX_ATTEMPTS, RETRYABLE
 from kora.protocols.policy import is_node_path
@@ -104,6 +105,7 @@ async def admit_staging_inventory(
     team_agent: bool = False,
     harness: str | None = None,
     runtime_name: str | None = None,
+    coding_projects: tuple[CodingProject, ...] = (),
     expected_nodes: dict[str, str] | None = None,
 ) -> bool:
     profile = StagingProfile(
@@ -112,6 +114,7 @@ async def admit_staging_inventory(
         team_agent=team_agent,
         harness=harness,
         runtime_name=runtime_name,
+        coding_projects=coding_projects,
     )
     if not await _admitted_nodes(connection, run_id, profile, expected_nodes):
         return False
@@ -352,6 +355,7 @@ class StagingMaintenance:
     team_agent: bool = False
     harness: str | None = None
     runtime_name: str | None = None
+    coding_projects: tuple[CodingProject, ...] = ()
 
     def _profile(self) -> StagingProfile:
         team = self.team
@@ -366,6 +370,7 @@ class StagingMaintenance:
             runtime_name=team.runtime
             if team is not None and self.runtime_name is None
             else self.runtime_name,
+            coding_projects=self.coding_projects,
         )
 
     async def _queued_team_attempt(

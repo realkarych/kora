@@ -130,6 +130,24 @@ class Retry(Config):
     retry_on: list[RetryOn] = field(default_factory=_default_retry_on)
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Coding(Config):
+    """Run a trusted personal step on an operator-approved Git commit.
+
+    Provide a registered repo name and the full lowercase commit ID as rev.
+    Images and SKILL.md files use paths relative to the project root. Include
+    mcp=True only for projects authorized to use the owner's MCP servers.
+    Commands run on the Mac without per-command approval. A fresh worktree
+    keeps edits separate but does not isolate files, credentials or the network.
+    """
+
+    repo: str
+    rev: str
+    images: list[str] = field(default_factory=list[str])
+    skills: list[str] = field(default_factory=list[str])
+    mcp: bool = False
+
+
 @dataclass(frozen=True, slots=True)
 class Operation(Config):
     """Base for Project, Merge, CompareSets and PickWinner in a step's op argument."""

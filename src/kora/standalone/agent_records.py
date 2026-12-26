@@ -35,6 +35,7 @@ from kora.engine.report_inputs import BranchValue, MissingSelection, SummarySour
 from kora.engine.run_input_values import RunInputValueRejected
 from kora.ir.agent_chain import AgentChain
 from kora.ir.checked_review import QuoteUnavailable
+from kora.ir.coding import coding_request
 from kora.ir.command_result import CommandResultValidationError
 from kora.ir.cost import UsageCoverage, UsageRow
 from kora.ir.feedback import ReportTarget
@@ -74,6 +75,19 @@ class SelectionUnavailable(RunResultUnavailable):
         super().__init__()
 
 
+def _sealed_prompt(original: JsonObject, expected: str) -> bool:
+    config = original.get("config")
+    coding = coding_request(config) if isinstance(config, dict) else None
+    return same_descriptor(
+        original.get("rendered"),
+        {
+            "prompt": expected,
+            "system_prompt_append": None,
+            "workspace_revision": coding.rev if coding is not None else None,
+        },
+    )
+
+
 def _sealed_inputs(
     original: JsonObject,
     prompt: str,
@@ -100,10 +114,7 @@ def _sealed_inputs(
         expected = (
             prompt + "\n\nInput data (JSON)\n" + canonical_bytes(inputs.params).decode()
         )
-    return same_descriptor(
-        original.get("rendered"),
-        {"prompt": expected, "system_prompt_append": None, "workspace_revision": None},
-    )
+    return _sealed_prompt(original, expected)
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,7 +242,6 @@ class AgentRecords:
             self._context(namespace_id, summary), saved.request()
         )
         graph = original.get("graph")
-        rendered = original.get("rendered")
         config = original.get("config")
         bindings: list[JsonValue] = [
             {
@@ -263,14 +273,13 @@ class AgentRecords:
                 prompt_digest is not None
                 and sha256(prompt.encode()).hexdigest() != prompt_digest
             )
-            or not isinstance(rendered, dict)
-            or rendered.get("prompt")
-            != (
+            or not _sealed_prompt(
+                original,
                 draft.rendered(prompt, params)
                 if draft is not None
                 else prompt
                 + "\n\nInput data (JSON)\n"
-                + canonical_bytes(params).decode("utf-8")
+                + canonical_bytes(params).decode("utf-8"),
             )
         ):
             raise RunResultUnavailable()

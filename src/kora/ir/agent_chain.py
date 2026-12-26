@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 from pydantic import MISSING
 
+from kora.ir.coding import AGENT_FIELDS, coding_request
 from kora.ir.json import JsonObject
 from kora.ir.text import PLACEHOLDERS
 from kora.ir.topology import AgentNode, Graph
@@ -10,6 +11,7 @@ from kora.ir.vcs_ref_json import canonical_bytes
 
 def literal_agent_config(node: AgentNode, *, named: bool = False) -> bool:
     config = node.config
+    raw = config.model_dump(mode="json", by_alias=True)
     port = (
         next((key for key in node.outputs if key != "session"), "summary")
         if named
@@ -21,9 +23,10 @@ def literal_agent_config(node: AgentNode, *, named: bool = False) -> bool:
         and node.protected_paths is MISSING
         and node.preset is MISSING
         and config.harness in ("codex", "pi")
-        and config.model_dump(mode="json", by_alias=True).keys()
-        == {"harness", "workspace", "output_schema", "prompt"}
-        and config.workspace.model_dump(mode="json", by_alias=True) == {"repo": "local"}
+        and (
+            (raw.keys() == AGENT_FIELDS and raw["workspace"] == {"repo": "local"})
+            or coding_request(raw) is not None
+        )
         and config.output_schema is not MISSING
         and config.output_schema.get("type") == "object"
         and bool(config.prompt.strip())

@@ -993,7 +993,7 @@ def serve_api(
         except ServingFailure as error:
             return refuse(log, error.reason, EXIT_CONFIGURATION)
         from kora.cli.personal_service import managed_service
-        from kora.client.personal import MANAGED, MANAGED_BINDING
+        from kora.client.personal import CODING, MANAGED, MANAGED_BINDING
 
         clock = SystemClock()
         managed = environment.get(MANAGED)
@@ -1014,6 +1014,8 @@ def serve_api(
                 harness="pi" if pi is not None else "codex",
                 webhook_secrets=Path(hook_directory) if hook_directory else None,
                 managed_binding=expected if managed is not None else None,
+                coding_projects=environment.get(CODING),
+                search_path=environment.get("PATH", os.defpath),
             )
 
     try:
@@ -1671,7 +1673,12 @@ def compose_application(
             profile(state_dir), diagnostics, run, idempotency_key, timeout, as_json
         )
 
-    @app.command(help="Start or reuse a private local personal service.")
+    @app.command(
+        help="Start or reuse a private local personal service. To enable manual "
+        "coding on your Mac, set KORA_PERSONAL_CODING to a JSON map of trusted "
+        "project names to path, rev and optional mcp before startup. "
+        "Run kora down before changing projects or permissions."
+    )
     def up(
         port: Annotated[int, typer.Option("--port", min=0, max=65535)] = 8000,
         state_dir: StateDir = None,
@@ -1702,7 +1709,8 @@ def compose_application(
         name="api",
         help=(
             "Serve the local SQLite API. For personal runs, set KORA_PERSONAL_CODEX "
-            "or KORA_PERSONAL_PI to the absolute native executable path. The personal "
+            "or KORA_PERSONAL_PI to the absolute native executable path. Set "
+            "KORA_PERSONAL_CODING only for trusted local Git projects. The personal "
             "service must be the process group leader (PID = PGID). Start in a private "
             "working directory and reuse it for .kora-data. Protect stdout on first "
             "startup because it contains credentials. " + WEBHOOK_HTTPS_HELP

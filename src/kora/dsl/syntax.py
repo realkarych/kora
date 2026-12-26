@@ -34,6 +34,7 @@ from kora.dsl.choices import (
 from kora.dsl.constructors import (
     CONFIG_NAMES,
     choice,
+    coding_options,
     config_fields,
     operation,
     schema_object,
@@ -47,6 +48,7 @@ from kora.dsl.pydantic_schema import (
 )
 from kora.dsl.source import SOURCE_LABEL, SourceRefusal, literal
 from kora.ir.checked_review import ANSWER_SCHEMA, QUOTE, RULE, SOURCE, valid_params
+from kora.ir.coding import coding_workspace
 from kora.ir.contracts import SCHEMA_DIALECT, permits_parameter_object
 from kora.ir.feedback import (
     FEEDBACK_COMMAND,
@@ -149,6 +151,7 @@ class ParameterAgent:
     binding: str
     agent: Agent
     output_schema: JsonObject
+    workspace_config: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
@@ -689,6 +692,26 @@ def branch_statement(
     )
 
 
+def _workspace_config(config: dict[str, ast.expr]) -> JsonObject:
+    if "coding" not in config:
+        return {"workspace": {"repo": "local"}}
+    source = config["coding"]
+    options = coding_options(source)
+    result: JsonObject = {
+        "workspace": {"repo": options.pop("repo"), "rev": options.pop("rev")},
+        "coding": options,
+    }
+    if "skills" in options:
+        result["skills"] = options.pop("skills")
+    if coding_workspace(result) is None:
+        raise SourceRefusal(
+            "Use a project name, a full lowercase Git commit ID, up to four relative "
+            "image paths, up to 16 relative SKILL.md paths and a boolean mcp flag.",
+            source.lineno,
+        )
+    return result
+
+
 def local_harness(harness: ast.expr) -> str:
     return choice(harness, Harness, allowed=(Harness.CODEX, Harness.PI))
 
@@ -701,7 +724,9 @@ def parameter_agent(
     binding, source = assignment(statement, reserved_names)
     call = node_call(source, "agent", source.lineno)
     config = fields(
-        call, {"harness", "prompt", "inputs", "output_schema"}, optional=("outputs",)
+        call,
+        {"harness", "prompt", "inputs", "output_schema"},
+        optional=("outputs", "coding"),
     )
     local_harness(config["harness"])
     inputs = config["inputs"]
@@ -720,6 +745,7 @@ def parameter_agent(
         binding,
         agent(call, config, commit_reference=False),
         output_schema,
+        _workspace_config(config),
     )
 
 
@@ -2300,7 +2326,8 @@ def _dag_nodes(
             config = fields(
                 call,
                 required,
-                optional=("outputs", "trigger_rule", "retry", "attempt_invariant"),
+                optional=("outputs", "trigger_rule", "retry", "attempt_invariant")
+                + (("coding",) if agent_step else ()),
             )
             if "retry" in config:
                 declaration["retry"] = _retry(config["retry"])
@@ -2341,7 +2368,7 @@ def _dag_nodes(
                 declaration["config"] = {
                     "harness": local_harness(config["harness"]),
                     "prompt": literal(config["prompt"], call.lineno),
-                    "workspace": {"repo": "local"},
+                    **_workspace_config(config),
                     "output_schema": schema,
                 }
             else:

@@ -54,9 +54,17 @@ def cli(directory: Path, env: dict[str, str], *arguments: str) -> JsonObject:
 
 @contextmanager
 def serving(
-    directory: Path, executable: Path, *, restart: bool, pi: bool = False
+    directory: Path,
+    executable: Path,
+    *,
+    restart: bool,
+    pi: bool = False,
+    coding: str | None = None,
 ) -> Generator[dict[str, str], None, None]:
     variable = "KORA_PERSONAL_PI" if pi else "KORA_PERSONAL_CODEX"
+    service = {**environment(), variable: str(executable)}
+    if coding is not None:
+        service["KORA_PERSONAL_CODING"] = coding
     credentials = directory / "credentials"
     path = directory / ("restart.log" if restart else "startup.log")
     with (
@@ -65,7 +73,7 @@ def serving(
     ):
         process = subprocess.Popen(
             (str(CLI), "api", "--port", "0"),
-            env={**environment(), variable: str(executable)},
+            env=service,
             cwd=directory,
             stdout=output,
             stderr=logs,
