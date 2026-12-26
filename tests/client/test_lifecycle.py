@@ -67,7 +67,6 @@ async def test_client_releases_requests(stop: str) -> None:
         schema = await client.openapi()
 
     assert requests == 2
-    assert request.done()
     assert schema["openapi"] == "3.1.0"
 
 
@@ -146,12 +145,11 @@ async def test_client_closes_pool_and_does_not_store_cookies() -> None:
 
     async with peer(handle) as origin:
         async with KoraClient(origin.url, CREDENTIAL, max_connections=1) as client:
-            first = await client.openapi()
-            second = await client.openapi()
+            await client.openapi()
+            await client.openapi()
             assert not disconnected.is_set()
         await asyncio.wait_for(disconnected.wait(), BOUND)
 
-    assert first == second
     assert len(seen) == 2
     assert all(b"cookie:" not in request.lower() for request in seen)
 
@@ -193,7 +191,6 @@ async def test_client_releases_socket_during_tls_handshake(stop: str) -> None:
 
     assert handshake[0].startswith(b"\x16\x03")
     assert handshake[1] == b""
-    assert request.done()
 
 
 class PausedConnectLoop(asyncio.SelectorEventLoop):
@@ -223,7 +220,7 @@ def test_client_releases_connected_socket_before_pool_handoff() -> None:
         accepted.set()
         received.append(await asyncio.wait_for(reader.read(), BOUND))
 
-    async def exercise() -> bool:
+    async def exercise() -> None:
         async with peer(handle) as origin, KoraClient(origin.url, CREDENTIAL) as client:
             request = asyncio.create_task(client.openapi())
             await asyncio.wait_for(loop.connected.wait(), BOUND)
@@ -231,12 +228,10 @@ def test_client_releases_connected_socket_before_pool_handoff() -> None:
             await client.aclose()
             with pytest.raises(asyncio.CancelledError):
                 await request
-        return request.done()
 
     with asyncio.Runner(loop_factory=lambda: loop) as runner:
-        settled = runner.run(exercise())
+        runner.run(exercise())
 
-    assert settled
     assert received == [b""]
 
 

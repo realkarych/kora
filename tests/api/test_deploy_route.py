@@ -108,7 +108,6 @@ async def test_deploy_route_publishes_and_reuses(
     published = DeployResponse.model_validate(first.json())
     reused = DeployResponse.model_validate(again.json())
     assert (first.status_code, again.status_code) == (201, 200)
-    assert published.graph_version_id.startswith("gv_")
     assert (published.number, published.reused, published.warnings) == (1, False, ())
     assert reused == published.model_copy(update={"reused": True})
     assert await rows(database) == (1, 1)

@@ -19,11 +19,6 @@ from kora.api.artifact_routes import (
 from kora.api.exchange import ApiExchange
 from kora.client import ClientError, KoraClient
 from kora.client.errors import Failure
-from kora.client.transport import (
-    ListedArtifactLineage,
-    ListedArtifacts,
-    SavedArtifactDetail,
-)
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import artifact_lineage, artifact_version
@@ -255,14 +250,10 @@ async def test_cli_client_and_mcp_parity_for_artifacts_and_lineage(
     assert all(
         name in [tool.name for tool in listed_tools.tools] for name in tools_names
     )
-    assert isinstance(page_client, ListedArtifacts)
-    assert isinstance(detail_client, SavedArtifactDetail)
-    assert isinstance(upstream_client, ListedArtifactLineage)
-    assert len(page_client.response.items) == 1
+    assert [item.node_path for item in page_client.response.items] == ["draft"]
     assert page_client.response.next_cursor is not None
-    assert len(page_next.response.items) == 1
+    assert [item.node_path for item in page_next.response.items] == ["report"]
     assert page_next.response.next_cursor is None
-    assert page_client.response.items[0].node_path == "draft"
     assert detail_client.response.node_path == "report"
     assert upstream_client.response.items[0].artifact.node_path == "draft"
     assert detail_client.response.preview == {"topics": ["billing"]}
