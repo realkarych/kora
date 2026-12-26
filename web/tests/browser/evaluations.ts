@@ -221,11 +221,26 @@ export async function evaluationChecks(output: string) {
       assert.equal(await page.getByRole('button', { name, exact: true }).count(), 0)
     }
 
+    const refresh = page.getByRole('button', { name: 'Refresh evaluations' })
+    const pairs = report.pairs
+    report.pairs = pairs.map(pair => ({ ...pair, repeat: 2 }))
+
+    await refresh.press('Enter')
+
+    await page.getByText(/Could not verify this evaluation/u).waitFor()
+    assert.equal(await page.getByRole('button', { name: 'Release candidate', exact: true }).count(), 0)
+    assert.equal(await page.locator('.quote-source').count(), 0)
+
+    report.pairs = pairs
+
+    await refresh.press('Enter')
+
+    await page.getByRole('button', { name: 'Release candidate', exact: true }).waitFor()
+
     passing = false
     quoted = false
     report.actions = ['stop']
     item.state = report.state = 'running'
-    const refresh = page.getByRole('button', { name: 'Refresh evaluations' })
     await refresh.press('Enter')
     await page.getByRole('button', { name: 'Stop evaluation', exact: true }).press('Enter')
     const openingDigest = report.report_digest

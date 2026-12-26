@@ -39,6 +39,7 @@ export type Evaluations = {
 const key = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u
 const states = ['proposed', 'confirmed', 'running', 'stopping', 'finished', 'rejected', 'released', 'rolled_back']
 const operations = ['confirm', 'start', 'stop', 'release', 'reject']
+const quoteCheck = 'support_topic.quote.v1'
 function member(value: unknown, choices: string[]) {
   return typeof value === 'string' && choices.includes(value)
 }
@@ -64,14 +65,18 @@ function cost(value: unknown) {
     && member(value.pricing_status, ['estimated', 'partially_priced', 'not_billable', 'unpriced'])
     && (value.usd_estimate === null || (typeof value.usd_estimate === 'string' && exactMatch(/^[0-9.]{1,64}$/u, value.usd_estimate)))
 }
+
+function validOutput(value: Record<string, unknown>, pinned: Target | undefined, message?: string) {
+  if (!pinned || value.output === null) return !('evidence' in value) && (value.output === null || topic(value.output))
+  if (!answer(value.output) || !facts(value.evidence, value.output) || value.evidence.message !== message) return false
+  if (value.evidence.proof.prompt_digest !== pinned.prompt_digest
+    || value.evidence.proof.execution_contract !== pinned.contract_digest) return false
+  if (!value.run_id || !value.summary_id || !value.session_id || !value.evidence_digest) return false
+  return Array.isArray(value.attempts) && value.attempts.length === 1
+}
+
 function observation(value: unknown, pinned: Target | undefined, message?: string): value is Observation {
-  if (!isRecord(value) || !label(value.outcome)) return false
-  if (pinned && value.output !== null) {
-    if (!answer(value.output) || !facts(value.evidence, value.output) || value.evidence.message !== message
-      || value.evidence.proof.prompt_digest !== pinned.prompt_digest || value.evidence.proof.execution_contract !== pinned.contract_digest
-      || !value.run_id || !value.summary_id || !value.session_id || !value.evidence_digest
-      || !Array.isArray(value.attempts) || value.attempts.length !== 1) return false
-  } else if ('evidence' in value || (value.output !== null && !topic(value.output))) return false
+  if (!isRecord(value) || !label(value.outcome) || !validOutput(value, pinned, message)) return false
   return integer(value.events, 0)
     && (value.run_id === null || identifier(value.run_id, 'run_')) && (value.cost === null || cost(value.cost))
     && Array.isArray(value.attempts) && value.attempts.length <= 2 && value.attempts.every(item => identifier(item, 'att_'))
@@ -84,50 +89,83 @@ export function receipt(value: unknown): value is Receipt {
     && hash(value.plan_digest) && member(value.action, [...operations, 'propose', 'rollback']) && instant(value.at)
     && (value.reason === null || (typeof value.reason === 'string' && value.reason.length <= 512))
 }
+
+function validDecisions(value: Record<string, unknown>, planId: string) {
+  if (typeof value.eligible !== 'boolean' || !Array.isArray(value.actions) || value.actions.length > 4
+    || !value.actions.every(action => member(action, operations))) return false
+  if (!Array.isArray(value.history) || value.history.length > 7
+    || !value.history.every(item => receipt(item) && item.plan_id === planId)) return false
+  return Array.isArray(value.blockers) && value.blockers.length <= 24 && value.blockers.every(label)
+    && value.eligible === (value.blockers.length === 0) && (!value.actions.includes('release') || value.eligible)
+}
+
+function validSuite(value: unknown): value is Plan['suite'] {
+  return isRecord(value) && label(value.name) && Array.isArray(value.cases)
+    && value.cases.every(example) && value.cases.length > 0 && value.cases.length <= 4
+}
+
+function validRules(value: unknown): value is Plan['rules'] {
+  return isRecord(value) && member(value.check, ['support_topic.exact.v1', quoteCheck])
+    && integer(value.repeats) && value.repeats <= 2 && integer(value.seconds) && typeof value.require_price === 'boolean'
+}
+
+function validScores(scores: Record<string, unknown>, pairCount: number) {
+  return scores.planned === pairCount && cost(scores.baseline_cost) && cost(scores.candidate_cost)
+    && [scores.complete, scores.baseline, scores.candidate, scores.baseline_paired, scores.candidate_paired,
+      scores.fixed, scores.regressions].every(count => integer(count, 0) && count <= pairCount)
+}
+
 function report(value: unknown, namespace: string, planId: string): value is Report {
-  if (!isRecord(value) || !isRecord(value.plan) || !isRecord(value.scores) || !hash(value.report_digest) || !member(value.state, states)
-    || typeof value.eligible !== 'boolean' || !Array.isArray(value.actions) || value.actions.length > 4
-    || !value.actions.every(action => member(action, operations)) || !Array.isArray(value.history) || value.history.length > 7
-    || !value.history.every(item => receipt(item) && item.plan_id === planId)
-    || !Array.isArray(value.blockers) || value.blockers.length > 24 || !value.blockers.every(label)
-    || value.eligible !== (value.blockers.length === 0) || (value.actions.includes('release') && !value.eligible)) return false
+  if (!isRecord(value) || !isRecord(value.plan) || !isRecord(value.scores) || !hash(value.report_digest)
+    || !member(value.state, states) || !validDecisions(value, planId)) return false
   const { plan, scores, pairs } = value
   if (plan.environment !== 'recorded_staging' || plan.namespace !== namespace || plan.id !== planId || !integer(plan.revision)
-    || !target(plan.baseline) || !target(plan.trial) || !instant(plan.expires_at) || !isRecord(plan.candidate)
-    || !integer(plan.candidate.number) || !identifier(plan.candidate.candidate_id, 'rc_') || plan.candidate.graph !== 'support_topic'
-    || !isRecord(plan.suite) || !label(plan.suite.name) || !Array.isArray(plan.suite.cases)
-    || !plan.suite.cases.every(example) || !plan.suite.cases.length || plan.suite.cases.length > 4
-    || !isRecord(plan.rules) || !member(plan.rules.check, ['support_topic.exact.v1', 'support_topic.quote.v1']) || !integer(plan.rules.repeats) || plan.rules.repeats > 2
-    || !integer(plan.rules.seconds) || typeof plan.rules.require_price !== 'boolean') return false
+    || !target(plan.baseline) || !target(plan.trial) || !instant(plan.expires_at)) return false
+  if (!isRecord(plan.candidate) || !integer(plan.candidate.number) || !identifier(plan.candidate.candidate_id, 'rc_')
+    || plan.candidate.graph !== 'support_topic' || !validSuite(plan.suite) || !validRules(plan.rules)) return false
+
   const cases = plan.suite.cases
-  const quoted = plan.rules.check === 'support_topic.quote.v1'
+  const quoted = plan.rules.check === quoteCheck
   const { baseline, trial } = plan
-  return Array.isArray(pairs) && pairs.length === cases.length * plan.rules.repeats && plan.max_runs === 2 * pairs.length
-    && pairs.every((pair: unknown, index) => isRecord(pair) && pair.case_id === cases[index % cases.length]?.id
-      && pair.repeat === 1 + Math.floor(index / cases.length)
-      && observation(pair.baseline, quoted ? baseline : undefined, cases[index % cases.length]?.params.message)
-      && observation(pair.candidate, quoted ? trial : undefined, cases[index % cases.length]?.params.message)
-      && member(pair.change, ['fixed', 'regressed', 'still_passing', 'still_failing', 'incomplete']))
-    && scores.planned === pairs.length && cost(scores.baseline_cost) && cost(scores.candidate_cost)
-    && [scores.complete, scores.baseline, scores.candidate, scores.baseline_paired, scores.candidate_paired,
-      scores.fixed, scores.regressions].every(count => integer(count, 0) && count <= pairs.length)
+  if (!Array.isArray(pairs) || pairs.length !== cases.length * plan.rules.repeats || plan.max_runs !== 2 * pairs.length) return false
+  return pairs.every((pair: unknown, index) => {
+    if (!isRecord(pair)) return false
+    const expected = cases[index % cases.length]
+    return pair.case_id === expected?.id && pair.repeat === 1 + Math.floor(index / cases.length)
+      && observation(pair.baseline, quoted ? baseline : undefined, expected?.params.message)
+      && observation(pair.candidate, quoted ? trial : undefined, expected?.params.message)
+      && member(pair.change, ['fixed', 'regressed', 'still_passing', 'still_failing', 'incomplete'])
+  }) && validScores(scores, pairs.length)
+}
+
+function validRollback(value: unknown) {
+  return value === null || (isRecord(value) && identifier(value.plan_id, 'ev_') && hash(value.plan_digest)
+    && identifier(value.previous_version, 'gv_') && integer(value.previous_number) && typeof value.can_rollback === 'boolean')
+}
+
+function validOperatorAction(item: Record<string, unknown>, listing: Record<string, unknown>) {
+  return item.operator_action === null
+    || (item.operator_action === 'start' && item.state === 'confirmed'
+      && item.revision === listing.revision && listing.available === true)
+    || (item.operator_action === 'stop' && item.state === 'running')
+}
+
+function validPlanList(listing: Record<string, unknown>) {
+  if (!Array.isArray(listing.items) || listing.items.length > 32 || !validRollback(listing.rollback)) return false
+  const seen = new Set<string>()
+  for (const item of listing.items) {
+    if (!isRecord(item) || !identifier(item.plan_id, 'ev_') || seen.has(item.plan_id) || !hash(item.plan_digest)
+      || !integer(item.number) || !integer(item.revision) || !identifier(item.candidate_id, 'rc_')
+      || !member(item.state, states) || !validOperatorAction(item, listing)) return false
+    seen.add(item.plan_id)
+  }
+  return true
 }
 
 export function checked(value: unknown, namespace: string, plan?: string): value is Evaluations {
   if (!isRecord(value) || value.environment !== 'recorded_staging' || !integer(value.revision)
     || !identifier(value.selected, 'gv_') || !integer(value.selected_number) || typeof value.available !== 'boolean'
-    || typeof value.can_propose !== 'boolean' || typeof value.can_read !== 'boolean' || (value.can_propose && !value.can_read)
-    || !Array.isArray(value.items) || value.items.length > 32) return false
-  const rollback = value.rollback
-  if (rollback !== null && (!isRecord(rollback) || !identifier(rollback.plan_id, 'ev_') || !hash(rollback.plan_digest)
-    || !identifier(rollback.previous_version, 'gv_') || !integer(rollback.previous_number) || typeof rollback.can_rollback !== 'boolean')) return false
-  const seen = new Set<string>()
-  for (const item of value.items) {
-    if (!isRecord(item) || !identifier(item.plan_id, 'ev_') || seen.has(item.plan_id) || !hash(item.plan_digest)
-      || !integer(item.number) || !integer(item.revision) || !identifier(item.candidate_id, 'rc_') || !member(item.state, states)) return false
-    if (item.operator_action !== null && !(item.operator_action === 'start' && item.state === 'confirmed'
-      && item.revision === value.revision && value.available) && !(item.operator_action === 'stop' && item.state === 'running')) return false
-    seen.add(item.plan_id)
-  }
+    || typeof value.can_propose !== 'boolean' || typeof value.can_read !== 'boolean' || (value.can_propose && !value.can_read)) return false
+  if (!validPlanList(value)) return false
   return plan ? value.can_read && report(value.report, namespace, plan) : value.report === null
 }
