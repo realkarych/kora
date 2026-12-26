@@ -1,5 +1,5 @@
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import cast
@@ -1555,6 +1555,63 @@ def _relation(consumer: str, producer: str) -> str:
     return "consumed"
 
 
+def _iteration_occurrences(
+    nodes: tuple[ReadinessNode, ...], iteration: BodyIteration
+) -> Iterator[ReadinessNode]:
+    paths = {
+        node.path: replace(iteration, number=1).path(node.path)
+        if node.invariant
+        else node.instance_path
+        for node in nodes
+    }
+    for child in nodes:
+        if iteration.number > 1 and child.invariant:
+            continue
+        yield replace(
+            child,
+            path=child.instance_path,
+            predecessors=tuple(paths[key] for key in child.predecessors),
+            inputs=tuple(
+                replace(entry, producer=paths.get(entry.producer, entry.producer))
+                for entry in child.inputs
+            ),
+        )
+
+
+def _expand_subgraph(
+    plan: DagPlan, scope: GraphResourceScope, path: str, ordered: list[ReadinessNode]
+) -> tuple[str, str] | None:
+    owner = plan.owners.get(path)
+    wrapper = plan.graph.nodes[path]
+    if (
+        owner is None
+        or not isinstance(wrapper, SubgraphNode)
+        or plan.graph.subgraphs is MISSING
+    ):
+        raise AgentRecordsRefused()
+    body = plan.graph.subgraphs[wrapper.config.body]
+    latest = owner["subgraph_attempt"]
+    if (
+        body.retry is MISSING
+        or body.retry.max_attempts is MISSING
+        or not 1 <= latest <= body.retry.max_attempts
+        or body.outputs is MISSING
+    ):
+        raise AgentRecordsRefused()
+    if owner["status"] == "pending":
+        if latest != 1:
+            raise AgentRecordsRefused()
+        return None
+    for number in range(1, latest + 1):
+        iteration = BodyIteration(required_text(owner["id"]), path, number)
+        if not iteration.valid():
+            raise AgentRecordsRefused()
+        local = graph_readiness(scope, plan.version.pin, body, iteration)
+        ordered.extend(_iteration_occurrences(local.nodes, iteration))
+    ((port, export),) = body.outputs.items()
+    return port, f"{path}@{latest}.{export.from_}"
+
+
 def _occurrences(
     plan: DagPlan, namespace_id: str
 ) -> tuple[tuple[ReadinessNode, ...], dict[str, tuple[str, str]]]:
@@ -1564,63 +1621,9 @@ def _occurrences(
     scope = GraphResourceScope(namespace_id, pin.graph_id, pin.version_id)
     for root in plan.nodes:
         if root.kind == "subgraph":
-            owner = plan.owners.get(root.path)
-            wrapper = plan.graph.nodes[root.path]
-            if (
-                owner is None
-                or not isinstance(wrapper, SubgraphNode)
-                or plan.graph.subgraphs is MISSING
-            ):
-                raise AgentRecordsRefused()
-            body = plan.graph.subgraphs[wrapper.config.body]
-            latest = owner["subgraph_attempt"]
-            if (
-                body.retry is MISSING
-                or body.retry.max_attempts is MISSING
-                or not 1 <= latest <= body.retry.max_attempts
-                or body.outputs is MISSING
-            ):
-                raise AgentRecordsRefused()
-            if owner["status"] == "pending":
-                if latest != 1:
-                    raise AgentRecordsRefused()
-            else:
-                for number in range(1, latest + 1):
-                    iteration = BodyIteration(
-                        required_text(owner["id"]), root.path, number
-                    )
-                    if not iteration.valid():
-                        raise AgentRecordsRefused()
-                    local = graph_readiness(scope, pin, body, iteration)
-                    paths = {
-                        node.path: replace(iteration, number=1).path(node.path)
-                        if node.invariant
-                        else node.instance_path
-                        for node in local.nodes
-                    }
-                    for child in local.nodes:
-                        if number > 1 and child.invariant:
-                            continue
-                        ordered.append(
-                            replace(
-                                child,
-                                path=child.instance_path,
-                                predecessors=tuple(
-                                    paths[key] for key in child.predecessors
-                                ),
-                                inputs=tuple(
-                                    replace(
-                                        entry,
-                                        producer=paths.get(
-                                            entry.producer, entry.producer
-                                        ),
-                                    )
-                                    for entry in child.inputs
-                                ),
-                            )
-                        )
-                ((port, export),) = body.outputs.items()
-                aliases[root.path] = (port, f"{root.path}@{latest}.{export.from_}")
+            alias = _expand_subgraph(plan, scope, root.path, ordered)
+            if alias is not None:
+                aliases[root.path] = alias
         ordered.append(root)
     return tuple(ordered), aliases
 
