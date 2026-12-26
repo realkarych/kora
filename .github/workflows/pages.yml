@@ -75,16 +75,7 @@ jobs:
           PYTHONPATH=src uv run --no-sync python -m scripts.ci.check_docs
       - name: Include the signed APT repository
         if: github.repository == 'realkarych/kora' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-        run: |
-          if [[ -f scripts/release/pages.sh ]]; then
-            scripts/release/pages.sh docs/dist
-          else
-            refs=$(git ls-remote --refs origin refs/heads/gh-pages 'refs/tags/v*')
-            if [[ -n "$refs" ]]; then
-              echo 'Refusing to publish without the APT verification script' >&2
-              exit 1
-            fi
-          fi
+        run: scripts/release/pages.sh docs/dist
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf
         if: github.repository == 'realkarych/kora' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         with:

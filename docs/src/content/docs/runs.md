@@ -31,9 +31,9 @@ kora trace "$run_id"
 Read two things from that output.
 
 - `kora events` prints newest-first events with `node_path`, `attempt_id` (`att_...`), and public `reason` codes (`artifact_invalid`, `cel_bound_exceeded`, `worker_shutdown`). Pass any `Next cursor` back with `--cursor` for older pages.
-- `kora trace` picks the latest failed attempt automatically (or the latest attempt on a succeeded run) and prints the `outline` view. Check `request_state` (`prepared` or `dispatched`), section availability, and any `Validation` block (`stage`, `rule`, `instance_path`, `expected`, `actual`).
+- `kora trace` picks the latest failed attempt automatically (or the latest attempt on a succeeded run) and prints the `outline` view. Check `request_state` (`prepared` before dispatch, `dispatched` once sent, or `unknown` and `unavailable` without dispatch evidence), view availability, and any `Validation` block (`stage`, `rule`, `instance_path`, `expected`, `actual`).
 
-Copy the `att_` ID from `kora events` into `att_id` to inspect the exact Kora prompt and inputs sent on that attempt.
+Copy an `att_` ID from `kora events` into `att_id` and pass `--attempt` to pin a retry or subgraph round. `--view prompt` shows what Kora prepared (the harness may add instructions) and `kora inputs` shows the run parameters. Only `dispatched` confirms the request was sent.
 
 ```sh
 att_id="att_01J00000000000000000000001"
@@ -41,7 +41,15 @@ kora trace "$run_id" --attempt "$att_id" --view prompt
 kora inputs "$run_id"
 ```
 
-For long prompts, continue with `--cursor` and `--max-bytes` (`1024` to `262144`). `kora inputs` prints saved parameters up to 16 KiB and 32 nesting levels. Larger inputs show a truncation notice, so keep a local copy if you need to compare records later. Treat prompts and inputs as private.
+When an answer fails validation, check `outline` first for which views are available (`present`, `truncated`, or `masked`). Without trace capture, or on older attempts, `raw_output` and `turns` stay `unavailable`.
+
+- `--view validation` shows why the answer failed parsing or schema checks.
+- `--view raw_output` shows the agent's raw reply before validation.
+- `--view turns --limit 5` lists captured messages, tool calls, tool results, and replies in order.
+
+When a view spans multiple pages, the CLI prints a ready-made `Continue with` command (`next_cursor` in `--json`). Pass `--cursor` only when shown, keep the same `--attempt`, and add `--max-bytes` (`1024` to `262144`) for long chunks.
+
+`kora inputs` prints saved parameters up to 16 KiB and 32 nesting levels. Larger inputs show a truncation notice, so keep a local copy if you need to compare records later. Do not share prompts, traces, or inputs publicly.
 
 ## Inspect artifacts and lineage
 

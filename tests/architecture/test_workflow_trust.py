@@ -1230,8 +1230,11 @@ def test_pages_publishes_only_the_checked_master_build() -> None:
         "uv sync --locked --no-build --no-dev --no-install-project\n"
         "PYTHONPATH=src uv run --no-sync python -m scripts.ci.check_docs\n"
     )
-    assert steps[-2]["if"] == master
-    assert "scripts/release/pages.sh docs/dist" in str(steps[-2]["run"])
+    assert steps[-2] == {
+        "name": "Include the signed APT repository",
+        "if": master,
+        "run": "scripts/release/pages.sh docs/dist",
+    }
     assert steps[-1] == {
         "uses": "actions/upload-pages-artifact@"
         + REVIEWED_ACTION_COMMITS["actions/upload-pages-artifact"],
@@ -1268,10 +1271,12 @@ def test_pages_publishes_only_the_checked_master_build() -> None:
         (None, False),
     ],
 )
-def test_pages_without_packaging_tools_requires_an_empty_release_history(
+def test_pages_requires_signed_metadata_after_the_first_release(
     tmp_path: Path, ref: str | None, publish: bool
 ) -> None:
-    step = step_list(job_of(repository_workflows(), "pages.yml", "build"))[-2]
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text("Documentation")
     git(tmp_path, "init", "-q", "-b", "master")
     git(tmp_path, "commit", "-q", "--allow-empty", "-m", "initial")
     if ref:
@@ -1280,7 +1285,7 @@ def test_pages_without_packaging_tools_requires_an_empty_release_history(
         git(tmp_path, "remote", "add", "origin", str(tmp_path))
 
     result = subprocess.run(
-        ["/bin/bash", "-e", "-c", str(step["run"])],
+        [str(ROOT / "scripts/release/pages.sh"), str(site)],
         cwd=tmp_path,
         env={**git_environment(tmp_path), "GIT_ALLOW_PROTOCOL": "file"},
         capture_output=True,
@@ -1289,6 +1294,8 @@ def test_pages_without_packaging_tools_requires_an_empty_release_history(
     )
 
     assert (result.returncode == 0) is publish
+    assert (site / "index.html").read_text() == "Documentation"
+    assert not (site / "apt").exists()
 
 
 def subscribe_to_pull_request_target(workflows: Workflows) -> None:
