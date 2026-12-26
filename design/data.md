@@ -99,6 +99,8 @@ In the [weekly report](../examples/weekly-report/graph.py), the report and comma
 
 Bind every upload to its producer, destination, declared size and content. Reserve capacity before receiving data. Accept equivalent replays and refuse substitutions. Verify completion before exposing a durable reference. Keep staged data charged until the store confirms release. A clean workspace can be removed once its owner has stopped and all required evidence is durable. Never discard a live registry, shared cache or unresolved journal as scratch.
 
+The local store uses nonblocking file locks. The owner explicitly unlocks before closing its descriptor so a copy inherited during a concurrent process launch cannot cause a spurious `storage_busy`. A child closes its copy without releasing the parent's lock.
+
 ### Attempt evidence
 
 A [trace](interfaces.md#inspect-an-attempt-trace) belongs to one physical attempt. A retry gets a new ID even if it reuses the same inputs. Read the sealed `attempt.execution_request` against its original digest, storage version, pinned render profile and bindings. Keep the original bytes intact. Never reconstruct a previous request from the current graph or infer a rejected answer from a successful retry. An attempt can have a prepared request and no published `AgentSession`. The request and diagnosis reader requires no new artifact or database migration. Leave raw output and normalized turns unavailable without separate capture evidence.

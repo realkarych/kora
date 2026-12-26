@@ -41,14 +41,19 @@ class RootManifest(StorageModel):
 
 
 class FileLease:
-    def __init__(self, fd: int) -> None:
+    def __init__(self, fd: int, *, locked: bool = False) -> None:
         self.fd = fd
         self.closed = False
+        self._lock_owner = os.getpid() if locked else None
 
     def close(self) -> None:
         if not self.closed:
             self.closed = True
-            os.close(self.fd)
+            try:
+                if self._lock_owner is not None and self._lock_owner == os.getpid():
+                    fcntl.flock(self.fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self.fd)
 
     def __enter__(self) -> Self:
         return self
@@ -436,7 +441,7 @@ class RootAnchor:
         except BaseException:
             os.close(descriptor)
             raise
-        return FileLease(descriptor)
+        return FileLease(descriptor, locked=True)
 
     def close_lifetime(self) -> None:
         if self._lifetime is not None:
