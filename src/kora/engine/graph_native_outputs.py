@@ -1,4 +1,3 @@
-import hashlib
 from typing import cast
 
 from kora.db.graph_value_json import (
@@ -17,6 +16,7 @@ from kora.engine.graph_output_values import (
     admit_output_inputs,
     general_closure,
     read_output_source_records,
+    read_output_text,
     saved_array,
 )
 from kora.ir.json import JsonObject
@@ -88,7 +88,7 @@ def build_graph_native_output_contract(
         ir_text, type_contracts, path, TextBudget(max_encoded_bytes)
     )
     text = derive_native_output(inputs, checked=checked)
-    return GraphOutputContract(text, hashlib.sha256(text.encode("ascii")).hexdigest())
+    return GraphOutputContract.from_text(text)
 
 
 def read_graph_native_output_contract(
@@ -102,15 +102,7 @@ def read_graph_native_output_contract(
 ) -> GraphOutputContract:
     budget = TextBudget(max_encoded_bytes)
     inputs = admit_output_inputs(ir_text, type_contracts, path, budget)
-    text = render_object(value, budget)
-    if (
-        type(digest) is not str
-        or len(digest) != 64
-        or any(character not in "0123456789abcdef" for character in digest)
-    ):
-        raise GraphValueRejected(GraphValueFailure.INVALID)
-    if hashlib.sha256(text.encode("ascii")).hexdigest() != digest:
-        raise GraphValueRejected(GraphValueFailure.INVALID)
+    text = read_output_text(value, digest, budget)
     expected = derive_native_output(inputs, len(text))
     if text != expected:
         raise GraphValueRejected(GraphValueFailure.INVALID)
