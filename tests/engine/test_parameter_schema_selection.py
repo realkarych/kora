@@ -1,10 +1,7 @@
 import gc
-from traceback import format_exception, walk_tb
-from typing import cast
 
 import pytest
 
-from kora.engine import parameter_schema_source
 from kora.engine.parameter_schema_references import (
     ParameterReferenceBudget,
     ParameterReferenceKeyword,
@@ -16,6 +13,7 @@ from kora.engine.parameter_schema_source import (
     ParameterSchemaSourceRejected,
 )
 from kora.ir.json import JsonObject
+from tests.engine.parameter_schema_diagnostics import assert_private_source_released
 from tests.engine.test_graph_types import custom
 from tests.engine.test_parameter_schema_references import ample, sources_for
 from tests.engine.test_parameter_schema_source import member
@@ -155,41 +153,34 @@ def test_selection_refuses_unbound_or_invalid_typed_references(
 def test_late_selected_pointer_refusal_releases_private_builder_and_arena() -> None:
     private = "private-missing-target"
     schema: JsonObject = {"$defs": {"latent": {"$ref": FIRST + "#/$defs/" + private}}}
-    builder = cast("type[object]", vars(parameter_schema_source)["_Builder"])
+    selection = ample()
+
+    def live_resources() -> set[int]:
+        return {
+            id(item)
+            for item in gc.get_objects()
+            if type(item) is ParameterReferenceBudget
+            or type(item) is ParameterSchemaArena
+        }
+
     was_enabled = gc.isenabled()
     gc.disable()
     try:
-        before = {
-            id(item)
-            for item in gc.get_objects()
-            if type(item) is builder or type(item) is ParameterSchemaArena
-        }
+        before = live_resources()
 
         try:
             raise RuntimeError(private)
         except RuntimeError:
             with pytest.raises(ParameterSchemaSourceRejected) as refusal:
-                sources_for(schema, METERED_TYPES, selection_budget=ample())
-        after = {
-            id(item)
-            for item in gc.get_objects()
-            if type(item) is builder or type(item) is ParameterSchemaArena
-        }
+                sources_for(schema, METERED_TYPES, selection_budget=selection)
+        after = live_resources()
     finally:
         if was_enabled:
             gc.enable()
-    frames = {
-        frame.f_code.co_name: frame.f_locals
-        for frame, _ in walk_tb(refusal.value.__traceback__)
-    }
 
     assert after == before
     assert refusal.value.reason is ParameterSchemaSourceFailure.INVALID
-    assert refusal.value.__cause__ is refusal.value.__context__ is None
-    assert frames["build_parameter_schema_arena"] == {
-        "reason": ParameterSchemaSourceFailure.INVALID
-    }
-    assert private not in "".join(format_exception(refusal.value))
+    assert_private_source_released(refusal.value, private)
 
 
 def test_selection_and_materialization_accept_their_exact_limits() -> None:

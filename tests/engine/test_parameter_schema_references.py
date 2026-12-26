@@ -1,6 +1,6 @@
 import sys
 from dataclasses import dataclass
-from traceback import format_exception, walk_tb
+from traceback import format_exception
 from typing import cast
 
 import pytest
@@ -27,6 +27,7 @@ from kora.engine.parameter_schema_references import (
 from kora.engine.parameter_schema_source import build_parameter_schema_arena
 from kora.ir import GraphDocument, render_ir_json
 from kora.ir.json import JsonObject
+from tests.engine.parameter_schema_diagnostics import assert_private_source_released
 from tests.engine.test_graph_types import custom, section_value
 from tests.ir.document_cases import document
 
@@ -330,18 +331,9 @@ def test_parameter_reference_failure_discards_source_and_ambient_exception() -> 
     except RuntimeError:
         with pytest.raises(ParameterReferenceRejected) as refusal:
             sources.resolve(ParameterReferenceKeyword.REF, ample())
-    frames = {
-        frame.f_code.co_name: frame.f_locals
-        for frame, _ in walk_tb(refusal.value.__traceback__)
-    }
 
     assert refusal.value.reason is ParameterReferenceFailure.INVALID
-    assert refusal.value.__context__ is refusal.value.__cause__ is None
-    assert frames["resolve_parameter_reference"] == {
-        "reason": ParameterReferenceFailure.INVALID
-    }
-    assert {"_descend", "_resolve", "decode_reference"}.isdisjoint(frames)
-    assert PRIVATE not in "".join(format_exception(refusal.value))
+    assert_private_source_released(refusal.value, PRIVATE)
 
 
 @pytest.mark.parametrize("work", [True, -1, sys.maxsize + 1])
