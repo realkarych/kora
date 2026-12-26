@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from functools import partial
 from itertools import count
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -193,13 +194,25 @@ def configuration(fault: str) -> dict[str, object]:
             },
             "features": features,
             "mcp_servers": {
-                "owner": {"command": PRIVATE_CANARY, "enabled": True},
+                "owner": {
+                    "command": PRIVATE_CANARY,
+                    "url": PRIVATE_CANARY if fault == "endpoint" else None,
+                    "enabled": True,
+                    "required": True,
+                    "enabled_tools": "echo" if fault == "tools_config" else ["echo"],
+                    "disabled_tools": ["echo"] if fault == "blocked" else [],
+                },
+                "optional": {"url": PRIVATE_CANARY, "enabled": True},
+                "inactive": {"command": PRIVATE_CANARY, "enabled": False},
                 "project": {"command": PRIVATE_CANARY, "enabled": True},
                 "mixed": {"command": PRIVATE_CANARY, "args": ["run"], "enabled": True},
             },
         },
         "origins": {
             "mcp_servers.owner.command": {"name": {"type": "user"}},
+            "mcp_servers.owner.enabled_tools.0": {"name": {"type": "user"}},
+            "mcp_servers.optional.url": {"name": {"type": "user"}},
+            "mcp_servers.inactive.command": {"name": {"type": "user"}},
             "mcp_servers.project.command": {"name": {"type": "project"}},
             "mcp_servers.mixed.command": {"name": {"type": "user"}},
             "mcp_servers.mixed.args": {"name": {"type": "project"}},
@@ -235,6 +248,54 @@ def thread(fault: str) -> dict[str, object]:
     }
 
 
+def mcp_update(name: str, status: str, *, thread_id: str = THREAD_ID) -> bytes:
+    return frame(
+        {
+            "method": "mcpServer/startupStatus/updated",
+            "params": {
+                "threadId": thread_id,
+                "serverName": name,
+                "status": status,
+                "error": PRIVATE_CANARY if status == "failed" else None,
+            },
+        }
+    )
+
+
+def server_status(disabled: set[str], fault: str) -> dict[str, object]:
+    servers: dict[str, dict[str, object]] = {
+        name: {"name": name, "runtimeStatus": "disabled", "tools": {}}
+        for name in disabled
+    }
+    if "owner" not in disabled:
+        servers["owner"] = {
+            "name": "owner",
+            "pluginId": "extra" if fault == "plugin" else None,
+            "runtimeStatus": "starting" if fault == "unstable" else "connected",
+            "tools": {"echo": {"name": "echo"}},
+        }
+        servers["optional"] = {
+            "name": "optional",
+            "runtimeStatus": "failed",
+            "tools": {},
+        }
+    if fault in disabled:
+        servers[fault]["runtimeStatus"] = "connected"
+    elif fault == "unlisted":
+        servers["owner"]["tools"] = {"other": {"name": "other"}}
+    elif fault == "mismatch":
+        servers["owner"]["tools"] = {"echo": {"name": "other"}}
+    elif fault == "failed_tools":
+        servers["optional"]["tools"] = {"echo": {"name": "echo"}}
+    elif fault == "missing":
+        del servers["owner"]
+    elif fault == "substituted":
+        servers["owner"]["name"] = "unknown"
+    elif fault == "unexpected":
+        servers["optional"]["runtimeStatus"] = "connected"
+    return {"data": list(servers.values()), "nextCursor": None}
+
+
 async def startup(
     connection: Wire, coding: CodingWorkspace = CODING, *, fault: str = ""
 ) -> None:
@@ -264,7 +325,16 @@ async def startup(
         "includeLayers": False,
     }
     await respond(configuration(fault))
-    if fault in ("env", "hooks", "notify", "roots", "wildcard", "alias"):
+    if fault in (
+        "env",
+        "hooks",
+        "notify",
+        "roots",
+        "wildcard",
+        "alias",
+        "tools_config",
+        "endpoint",
+    ):
         return
     if coding.skills:
         assert await request(connection, "skills/extraRoots/set") == {
@@ -282,9 +352,9 @@ async def startup(
         await respond({"data": [{"cwd": str(WORK), "skills": skills, "errors": []}]})
         if fault == "skill":
             return
-    disabled = {"project", "mixed"}
+    disabled = {"project", "mixed", "inactive"}
     if not coding.mcp:
-        disabled.add("owner")
+        disabled.update(("owner", "optional"))
     assert await request(connection, "thread/start") == {
         "cwd": str(WORK),
         "ephemeral": True,
@@ -299,25 +369,25 @@ async def startup(
         "selectedCapabilityRoots": [],
         "useSearchMcp": False,
     }
+    if coding.mcp:
+        await connection.send(
+            mcp_update("owner", "starting"),
+            mcp_update("owner", "failed" if fault == "required" else "ready"),
+            mcp_update("optional", "starting"),
+        )
     await respond(thread(fault))
-    if fault in ("environment", "extra", "raw"):
+    if fault in ("environment", "extra", "raw", "required"):
         return
+    if coding.mcp:
+        if fault == "pending":
+            return
+        await connection.send(mcp_update("optional", "failed"))
     assert await request(connection, "mcpServerStatus/list") == {
         "threadId": THREAD_ID,
         "limit": 128,
+        **({"detail": "toolsAndAuthOnly"} if coding.mcp else {}),
     }
-    data: list[dict[str, object]] = [
-        {
-            "name": name,
-            "pluginId": "extra" if name == "owner" and fault == "plugin" else None,
-            "runtimeStatus": "disabled"
-            if name in disabled and name != fault
-            else "connected",
-            "tools": {},
-        }
-        for name in ("owner", "project", "mixed")
-    ]
-    await respond({"data": data, "nextCursor": None})
+    await respond(server_status(disabled, fault))
     if fault:
         return
     assert await request(connection, "turn/start") == {
@@ -335,11 +405,13 @@ async def startup(
     await respond(STARTED)
 
 
-def observed(value: dict[str, object], *, started: bool = False) -> bytes:
+def observed(
+    value: dict[str, object], *, started: bool = False, thread_id: str = THREAD_ID
+) -> bytes:
     return frame(
         {
             "method": "item/started" if started else "item/completed",
-            "params": {"threadId": THREAD_ID, "turnId": TURN, "item": value},
+            "params": {"threadId": thread_id, "turnId": TURN, "item": value},
         }
     )
 
@@ -381,9 +453,13 @@ async def test_native_coding_uses_local_inputs_and_only_the_terminal_answer(
         ]
     )
     if mcp:
-        frames.append(
-            observed({"id": "call", "type": "mcpToolCall", "server": "owner"})
-        )
+        call: dict[str, object] = {
+            "id": "call",
+            "type": "mcpToolCall",
+            "server": "owner",
+            "tool": "echo",
+        }
+        frames.extend((observed(call, started=True), observed(call)))
     async with wire() as connection:
         task = start(connection, sink, coding=coding)
         await startup(connection, coding)
@@ -412,6 +488,8 @@ async def test_native_coding_uses_local_inputs_and_only_the_terminal_answer(
         ("env", ChatGPTFailure.CONFIG),
         ("wildcard", ChatGPTFailure.CONFIG),
         ("alias", ChatGPTFailure.CONFIG),
+        ("tools_config", ChatGPTFailure.CONFIG),
+        ("endpoint", ChatGPTFailure.CONFIG),
         ("skill", ChatGPTFailure.TOOLS),
         ("raw", ChatGPTFailure.THREAD),
         ("extra", ChatGPTFailure.THREAD),
@@ -419,6 +497,16 @@ async def test_native_coding_uses_local_inputs_and_only_the_terminal_answer(
         ("owner", ChatGPTFailure.TOOLS),
         ("project", ChatGPTFailure.TOOLS),
         ("mixed", ChatGPTFailure.TOOLS),
+        ("inactive", ChatGPTFailure.TOOLS),
+        ("required", ChatGPTFailure.TOOLS),
+        ("blocked", ChatGPTFailure.TOOLS),
+        ("unlisted", ChatGPTFailure.TOOLS),
+        ("mismatch", ChatGPTFailure.TOOLS),
+        ("failed_tools", ChatGPTFailure.TOOLS),
+        ("missing", ChatGPTFailure.TOOLS),
+        ("substituted", ChatGPTFailure.TOOLS),
+        ("unexpected", ChatGPTFailure.TOOLS),
+        ("unstable", ChatGPTFailure.TOOLS),
         ("plugin", ChatGPTFailure.TOOLS),
     ],
 )
@@ -440,6 +528,112 @@ async def test_coding_fails_closed_before_sending_the_prompt(
 
         assert refused.value.reason is reason
         assert PRIVATE_CANARY not in "".join(traceback.format_exception(refused.value))
+        assert await remaining_bytes(connection) == b""
+
+
+class WatchedStop(asyncio.Event):
+    def __init__(self) -> None:
+        super().__init__()
+        self.watched = asyncio.Event()
+
+    async def wait(self) -> Literal[True]:
+        self.watched.set()
+        return await super().wait()
+
+
+@pytest.mark.parametrize("interruption", ["stop", "cancel", "deadline"])
+@pytest.mark.asyncio
+async def test_discovery_waits_for_every_enabled_server_before_listing(
+    interruption: str,
+) -> None:
+    coding = replace(CODING, mcp=True)
+    clock, stop = Clock(), WatchedStop()
+    async with wire(clock=clock.now) as connection:
+        task = start(connection, PersonalUsageSink(), coding=coding, stop=stop)
+        await startup(connection, coding, fault="pending")
+        await stop.watched.wait()
+
+        if interruption == "stop":
+            stop.set()
+        elif interruption == "cancel":
+            task.cancel()
+        else:
+            clock.value = float("inf")
+            await connection.send(mcp_update("optional", "failed"))
+        with pytest.raises((RpcError, TurnError, asyncio.CancelledError)) as refused:
+            await task
+
+        if interruption == "cancel":
+            assert isinstance(refused.value, asyncio.CancelledError)
+        else:
+            assert isinstance(refused.value, (TurnError, RpcError))
+            assert refused.value.reason is (
+                TurnFailure.STOP_BEFORE_START
+                if interruption == "stop"
+                else RpcFailure.DEADLINE
+            )
+        assert await remaining_bytes(connection) == b""
+        assert not owned_tasks()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "message",
+    [
+        mcp_update("optional", "ready", thread_id="other"),
+        mcp_update("project", "starting"),
+        mcp_update("inactive", "ready"),
+        mcp_update("unknown", "ready"),
+        mcp_update("optional", "unknown"),
+    ],
+)
+async def test_invalid_startup_updates_refuse_discovery(message: bytes) -> None:
+    coding = replace(CODING, mcp=True)
+    async with wire() as connection:
+        task = start(connection, PersonalUsageSink(), coding=coding)
+        await startup(connection, coding, fault="pending")
+
+        await connection.send(message)
+        with pytest.raises(ChatGPTRefused) as refused:
+            await task
+
+        assert refused.value.reason is ChatGPTFailure.TOOLS
+        assert await remaining_bytes(connection) == b""
+        assert not owned_tasks()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("server", "tool", "thread_id"),
+    [
+        ("owner", "echo", "other"),
+        ("owner", "other", THREAD_ID),
+        ("optional", "echo", THREAD_ID),
+        ("inactive", "echo", THREAD_ID),
+        ("project", "echo", THREAD_ID),
+        ("mixed", "echo", THREAD_ID),
+        ("unknown", "echo", THREAD_ID),
+    ],
+)
+async def test_native_mcp_calls_require_a_discovered_tool_on_that_server(
+    server: str, tool: str, thread_id: str
+) -> None:
+    coding = replace(CODING, mcp=True)
+    call: dict[str, object] = {
+        "id": "call",
+        "type": "mcpToolCall",
+        "server": server,
+        "tool": tool,
+    }
+    async with wire() as connection:
+        task = start(connection, PersonalUsageSink(), coding=coding)
+        await startup(connection, coding)
+
+        await connection.send(observed(call, started=True, thread_id=thread_id))
+        with pytest.raises(ChatGPTRefused) as refused:
+            await task
+
+        assert refused.value.reason is ChatGPTFailure.TOOLS
         assert await remaining_bytes(connection) == b""
 
 

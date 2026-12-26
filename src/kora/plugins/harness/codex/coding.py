@@ -1,9 +1,11 @@
 import asyncio
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
 from kora.ir.json import JsonObject
+from kora.plugins.harness.codex.app_server_rpc import Notification
 from kora.plugins.harness.codex.chatgpt import (
     DISABLED_FEATURES,
     SERVER_LIMIT,
@@ -161,11 +163,28 @@ def _check_config(config: dict[str, object], shell: dict[str, str]) -> None:
         raise ChatGPTRefused(ChatGPTFailure.CONFIG)
 
 
+def _tool_names(value: object) -> frozenset[str] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list) or any(
+        not isinstance(name, str) or not name for name in cast(list[object], value)
+    ):
+        raise ChatGPTRefused(ChatGPTFailure.CONFIG)
+    return frozenset(cast(list[str], value))
+
+
+@dataclass(frozen=True, repr=False)
+class _OwnerServer:
+    required: bool
+    enabled_tools: frozenset[str] | None
+    disabled_tools: frozenset[str]
+
+
 def _owner_servers(
     names: frozenset[str], config: dict[str, object], origins: dict[str, object]
-) -> frozenset[str]:
+) -> dict[str, _OwnerServer]:
     servers = fields(config.get("mcp_servers"))
-    owner: set[str] = set()
+    owner: dict[str, str] = {}
     other: set[str] = set()
     for key, origin in origins.items():
         section, _, path = key.partition(".")
@@ -175,10 +194,84 @@ def _owner_servers(
         if fields(fields(origin).get("name")).get("type") != "user":
             other.add(name)
         elif setting in ("command", "url"):
-            owner.add(name)
-    return frozenset(
-        name for name in owner - other if fields(servers[name]).get("enabled") is True
-    )
+            owner[name] = setting
+    enabled: dict[str, _OwnerServer] = {}
+    for name in owner.keys() - other:
+        server = fields(servers[name])
+        if server.get("enabled") is False:
+            continue
+        endpoint = server.get(owner[name])
+        required = server.get("required", False)
+        if (
+            server.get("enabled") is not True
+            or not isinstance(required, bool)
+            or not isinstance(endpoint, str)
+            or not endpoint
+            or (server.get("command") is not None and server.get("url") is not None)
+        ):
+            raise ChatGPTRefused(ChatGPTFailure.CONFIG)
+        enabled[name] = _OwnerServer(
+            required,
+            _tool_names(server.get("enabled_tools")),
+            _tool_names(server.get("disabled_tools")) or frozenset(),
+        )
+    return enabled
+
+
+class _McpStartup:
+    def __init__(self, servers: dict[str, _OwnerServer]) -> None:
+        self.servers = servers
+        self.pending = set(servers)
+        self.ready: set[str] = set()
+        self.thread_id: str | None = None
+
+    def observe(self, notice: Notification) -> None:
+        if notice.method != "mcpServer/startupStatus/updated":
+            return
+        params = fields(notice.params)
+        name, status = params.get("serverName"), params.get("status")
+        source = params.get("threadId")
+        if (
+            not isinstance(name, str)
+            or name not in self.pending
+            or not isinstance(source, str)
+            or self.thread_id not in (None, source)
+            or status not in ("starting", "ready", "failed", "cancelled")
+        ):
+            raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+        self.thread_id = source
+        if status == "starting":
+            return
+        self.pending.remove(name)
+        if status == "ready":
+            self.ready.add(name)
+        elif self.servers[name].required:
+            raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+
+    async def inventory(
+        self, call: StartupCall, thread_id: str, names: frozenset[str]
+    ) -> dict[str, frozenset[str]]:
+        if self.thread_id not in (None, thread_id):
+            raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+        self.thread_id = thread_id
+        listing: dict[str, object] = {"threadId": thread_id, "limit": SERVER_LIMIT}
+        if self.servers:
+            await call.wait_until(lambda: not self.pending)
+            listing["detail"] = "toolsAndAuthOnly"
+        inventory = check_servers(
+            await call("mcpServerStatus/list", listing),
+            names,
+            enabled=frozenset(self.servers),
+        )
+        if inventory.keys() != self.ready:
+            raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+        for name, tools in inventory.items():
+            server = self.servers[name]
+            if tools & server.disabled_tools or (
+                server.enabled_tools is not None and not tools <= server.enabled_tools
+            ):
+                raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+        return inventory
 
 
 async def _skills(
@@ -220,19 +313,22 @@ async def start_coding_thread(
     config = fields(response.get("config"))
     _check_config(config, shell_environment(coding.search_path, scratch))
     names = server_names(config)
-    enabled = (
+    servers = (
         _owner_servers(names, config, fields(response.get("origins")))
         if coding.mcp is True
-        else frozenset[str]()
+        else {}
     )
     del config, response
     skills = await _skills(call, cwd, coding.skills)
+    mcp = _McpStartup(servers)
+    call.observe = mcp.observe
     environment = {"environmentId": "local", "cwd": cwd, "runtimeWorkspaceRoots": [cwd]}
     started = await call(
         "thread/start",
         {
             "config": {
-                f"mcp_servers.{name}.enabled": False for name in sorted(names - enabled)
+                f"mcp_servers.{name}.enabled": False
+                for name in sorted(names - servers.keys())
             },
             "cwd": cwd,
             "ephemeral": True,
@@ -263,14 +359,7 @@ async def start_coding_thread(
         or sandbox.get("excludeTmpdirEnvVar") is not False
     ):
         raise ChatGPTRefused(ChatGPTFailure.THREAD)
-    check_servers(
-        await call(
-            "mcpServerStatus/list",
-            {"threadId": thread_id, "limit": SERVER_LIMIT},
-        ),
-        names,
-        enabled=enabled,
-    )
+    inventory = await mcp.inventory(call, thread_id, names)
 
     def observe_item(item: dict[str, object]) -> None:
         kind = item.get("type")
@@ -282,11 +371,13 @@ async def start_coding_thread(
             raise ChatGPTRefused(ChatGPTFailure.TOOLS)
         if kind in _NATIVE_ITEMS:
             return
-        server = item.get("server")
+        server, tool = item.get("server"), item.get("tool")
         if (
             kind != "mcpToolCall"
             or not isinstance(server, str)
-            or server not in enabled
+            or not isinstance(tool, str)
+            or server not in inventory
+            or tool not in inventory[server]
         ):
             raise ChatGPTRefused(ChatGPTFailure.TOOLS)
 
