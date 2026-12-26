@@ -28,7 +28,7 @@ A **runtime** decides where an attempt executes. A **harness** runs an agent ses
 | Small team | Docker Compose, PostgreSQL, S3-compatible storage and Docker workers | Shared metadata, object versions, service identities and worker grants |
 | Existing infrastructure | A runtime adapter submits jobs over the organization's API | Stable job identity, lookup, cancellation and proof of termination |
 
-These are deployment targets. Check [installed provider declarations](../pyproject.toml) separately. A source module or test fixture alone does not make a backend selectable in an installation. [Standalone composition](../src/kora/standalone/) owns the local wiring.
+These are deployment targets. The [binary distribution](releases.md) supports macOS and glibc Linux on arm64 and x86_64. Personal agent execution requires an Apple silicon Mac and a verified personal installation. Check [installed provider declarations](../pyproject.toml) separately. A source module or test fixture alone does not make a backend selectable in an installation. [Standalone composition](../src/kora/standalone/) owns the local wiring.
 
 The [isolated Compose check](verification.md#isolated-team-storage-on-linux) runs a Linux wheel against separate PostgreSQL and RustFS containers on an internal network. The test supplies a storage composition to the team service. Publication still passes through local staging and its provider checks. The test copies the verified bytes to versioned S3 objects and persists their references in PostgreSQL. Later reads use those references without access to the original staging volume. The [object adapter](data.md#versioned-s3-object-checks) remains unavailable for ordinary installation selection.
 

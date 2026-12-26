@@ -13,6 +13,7 @@ In the [weekly report](../examples/weekly-report/graph.py), an agent groups mess
 | Question | Read | Start in the repository |
 | --- | --- | --- |
 | What runs where? What should I install? | [Architecture and stack](architecture.md) | [Packages and providers](../pyproject.toml) |
+| How do I install, upgrade or publish Kora? | [Packages and releases](releases.md) | [Release commands](../scripts/release.sh) |
 | Can one package import another? | [Import boundaries](architecture.md#import-boundaries) | [Import checks](../tests/architecture/test_import_layers.py) |
 | How do I change a graph, a condition or a type? | [Graph definitions](graph.md) | [Compiler](../src/kora/dsl/) and [IR](../src/kora/ir/) |
 | How do agents and people operate Kora? | [Interfaces](interfaces.md#operating-kora-through-an-agent) | [Routes](../src/kora/api/routes.py) |

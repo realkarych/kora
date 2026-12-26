@@ -6,8 +6,14 @@ from sqlalchemy import select, update
 
 from kora.db.tables import run_inputs
 from kora.ir.vcs_ref_json import canonical_bytes
-from kora.models.evaluations import EvaluationRules, QuotedClassification
+from kora.models.evaluations import (
+    EvaluationReceipt,
+    EvaluationReport,
+    EvaluationRules,
+    QuotedClassification,
+)
 from kora.standalone.recorded_topics import RecordedTopics
+from tests.support.ci_progress import progress
 from tests.team_authorization.evaluation_stand import SUITE, Pilot
 from tests.team_authorization.test_candidates import BASE, PATH
 from tests.team_authorization.test_team_worker import TeamCase
@@ -82,10 +88,16 @@ async def start(pilot: Pilot, message: str, key: str) -> str:
     return response.json()["run_id"]
 
 
-async def drive(pilot: Pilot) -> None:
-    runner = pilot.case.service.evaluations
-    assert runner is not None
-    async with asyncio.timeout(60):
-        for _ in range(2 * len(pilot.suite.cases)):
-            await runner.step()
-            await pilot.worker.run_once()
+async def drive(pilot: Pilot, proposal: EvaluationReceipt) -> EvaluationReport:
+    async with pilot.scheduler_turns(run_triggers=True) as turns:
+        async with asyncio.timeout(60):
+            await turns.wait_until_idle()
+            await pilot.start(proposal)
+            for _ in range(2 * len(pilot.suite.cases)):
+                await turns.advance()
+                progress.mark("claim")
+                claim = await pilot.worker.claim()
+                assert claim is not None
+                progress.mark("execute")
+                await pilot.worker.execute(claim)
+        return await pilot.finish(proposal)
