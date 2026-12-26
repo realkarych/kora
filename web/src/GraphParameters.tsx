@@ -140,6 +140,24 @@ function jsonError(text: string, fallback: string) {
   return fallback
 }
 
+function errorsAfterEdit(errors: FieldErrors, name: string | null, updated: Draft, inputs: Field[]) {
+  const remaining = new Map(errors)
+  remaining.delete(name)
+  if (remaining.get(null) === oversized) remaining.delete(null)
+  const checkAdditional = (name === null && remaining.size > 0) || errors.get(null) === duplicate
+  if (!checkAdditional) return remaining
+
+  const additional = parse(updated.get(null) ?? '')
+  remaining.delete(null)
+  if (!isRecord(additional)) return remaining
+  for (const field of inputs) {
+    if (!Object.hasOwn(additional, field.name)) continue
+    if (!updated.get(field.name)?.trim()) remaining.delete(field.name)
+    else if (errors.get(null) === duplicate) remaining.set(null, duplicate)
+  }
+  return remaining
+}
+
 export default function GraphParameters({ details, draft, change, submit, locked, pending, failure, canStart, switchVersion }: Props) {
   const [errors, setErrors] = useState<FieldErrors>(new Map())
   const focusError = useRef(false)
@@ -217,23 +235,7 @@ export default function GraphParameters({ details, draft, change, submit, locked
           setErrors(new Map(errors).set(name, 'Input too large. The last edit was discarded. Reduce the request to 4 MiB or less.'))
           return
         }
-        if (errors.size) {
-          const remaining = new Map(errors)
-          remaining.delete(name)
-          if (remaining.get(null) === oversized) remaining.delete(null)
-          if ((name === null && remaining.size) || errors.get(null) === duplicate) {
-            const additional = parse(updated.get(null) ?? '')
-            remaining.delete(null)
-            if (isRecord(additional)) {
-              for (const field of inputs) {
-                if (!Object.hasOwn(additional, field.name)) continue
-                if (!updated.get(field.name)?.trim()) remaining.delete(field.name)
-                else if (errors.get(null) === duplicate) remaining.set(null, duplicate)
-              }
-            }
-          }
-          setErrors(remaining)
-        }
+        if (errors.size) setErrors(errorsAfterEdit(errors, name, updated, inputs))
         change(updated)
       }} />
       {invalid && (error ? <p className="parameter-error" id={errorId} role={multiple ? undefined : 'alert'}>{error}</p> : failure?.alert)}
