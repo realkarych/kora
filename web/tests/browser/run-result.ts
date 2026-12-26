@@ -454,6 +454,9 @@ export async function runResultChecks(directory: string) {
       { ...saved, graph_version_id: 'gv_' + '2'.repeat(26) },
       { ...saved, output: nestedOutput('object', 17) },
       { ...saved, output: nestedOutput('array', 17) },
+      { ...saved, usage: [{ ...saved.usage[0], known_token_fields: ['output_tokens', 'output_tokens'] }] },
+      { ...saved, usage: [{ ...saved.usage[0], known_token_fields: ['cache_creation_tokens'],
+        cache_creation_by_ttl: { '5m': 0, '1h': 1 } }] },
       { ...saved, usage: [{ ...saved.usage[0], source: { raw: 'private' } }] }]) {
       respond = route => route.fulfill({ json: invalid })
       const response = page.waitForResponse(origin + path + first + '/result')
