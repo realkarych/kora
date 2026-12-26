@@ -79,9 +79,7 @@ async def test_checked_clients(
         recorded=replies,
     ) as pilot:
         proposal = await pilot.propose(FIXED)
-        await pilot.start(proposal)
-        await drive(pilot)
-        report = await pilot.finish(proposal)
+        report = await drive(pilot, proposal)
         assert report.eligible
         await start(pilot, MESSAGE, "parity")
         page = await pilot.browser.get(INBOX, headers=pilot.maker)

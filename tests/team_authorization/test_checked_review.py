@@ -227,10 +227,8 @@ async def test_checked_pairs(
         assert duplicate.status_code in (400, 409, 422), duplicate.text
 
         proposal = await pilot.propose(CANDIDATE)
-        await pilot.start(proposal)
 
-        await drive(pilot)
-        report = await pilot.finish(proposal)
+        report = await drive(pilot, proposal)
 
         assert set(report.blockers) == {"wrong_topic", "unmatched_quote"}, (
             report.model_dump_json()
@@ -247,9 +245,7 @@ async def test_checked_pairs(
         await pilot.submit(pilot.maker, command(proposal, "reject", report))
 
         proposal = await pilot.propose(FIXED, "repair")
-        await pilot.start(proposal)
-        await drive(pilot)
-        report = await pilot.finish(proposal)
+        report = await drive(pilot, proposal)
 
         assert report.eligible, report.model_dump_json()
         check_report_bindings(report)
