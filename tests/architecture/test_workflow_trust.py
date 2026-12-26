@@ -43,9 +43,11 @@ FULL_COMMIT_PIN = re.compile(
 REVIEWED_ACTION_COMMITS = {
     "actions/cache": "55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
     "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",
+    "actions/deploy-pages": "368f82528645a54fb793d4d04e342629a3f51346",
     "actions/download-artifact": "9000827ccba6bdab643e8b6fd33ac0654aef8333",
     "actions/setup-node": "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
     "actions/upload-artifact": "cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+    "actions/upload-pages-artifact": "184611a949513b20f61dfa428290541c8711cfdf",
     "astral-sh/setup-uv": "36300bab3f61b84e19f32b6bd26b7897f3c7e951",
     "github/codeql-action": "536ab0cf61cdc964bbc218ac93b5274e7c297b2c",
     "google/osv-scanner-action": "32d3cd482bdadfb38b186c0ad1b031902d55d932",
@@ -61,6 +63,8 @@ ALLOWED_WRITE_SCOPES = frozenset(
         "daily-lanes.yml:report:issues",
         "osv-scanner.yml:pull-request:security-events",
         "osv-scanner.yml:full-scan:security-events",
+        "pages.yml:deploy:id-token",
+        "pages.yml:deploy:pages",
     }
 )
 ALLOWED_TRIGGERS = frozenset({"pull_request", "push", "schedule", "workflow_dispatch"})
@@ -1204,6 +1208,48 @@ def test_workflow_and_job_permissions_are_minimal() -> None:
 
     assert violations == []
     assert granted_writes == ALLOWED_WRITE_SCOPES
+
+
+def test_pages_publishes_only_the_checked_master_build() -> None:
+    workflows = repository_workflows()
+    master = (
+        "github.repository == 'realkarych/kora' && github.ref == 'refs/heads/master'"
+        " && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')"
+    )
+
+    build = job_of(workflows, "pages.yml", "build")
+    steps = step_list(build)
+    deploy = job_of(workflows, "pages.yml", "deploy")
+
+    assert "permissions" not in build
+    assert "environment" not in build
+    assert "scripts.ci.check_docs" in str(steps[-2]["run"])
+    assert steps[-1] == {
+        "uses": "actions/upload-pages-artifact@"
+        + REVIEWED_ACTION_COMMITS["actions/upload-pages-artifact"],
+        "if": master,
+        "with": {"path": "docs/dist"},
+    }
+    assert deploy == {
+        "if": master,
+        "needs": "build",
+        "runs-on": "ubuntu-24.04",
+        "timeout-minutes": 10,
+        "permissions": {"pages": "write", "id-token": "write"},
+        "environment": {
+            "name": "github-pages",
+            "url": "${{ steps.deployment.outputs.page_url }}",
+        },
+        "concurrency": {"group": "github-pages", "cancel-in-progress": False},
+        "steps": [
+            {
+                "name": "Publish to GitHub Pages",
+                "id": "deployment",
+                "uses": "actions/deploy-pages@"
+                + REVIEWED_ACTION_COMMITS["actions/deploy-pages"],
+            }
+        ],
+    }
 
 
 def subscribe_to_pull_request_target(workflows: Workflows) -> None:

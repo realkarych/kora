@@ -1,0 +1,117 @@
+---
+title: "Справочник CLI"
+description: "Карта команд kora, приоритет переменных окружения, общие флаги, форматы вывода и коды выхода."
+sidebar: { label: "Справочник CLI" }
+---
+
+Проверьте бинарник командой `kora --version`, а полный список флагов любой команды или подгруппы смотрите через `--help` (`kora --help`, `kora eval --help`, `kora admin members --help`).
+
+## Переменные окружения и приоритет
+
+| Переменная | Поведение |
+| --- | --- |
+| `KORA_URL`, `KORA_TOKEN` | Явный адрес API и CLI-токен. Если задана хотя бы одна из них, Kora выходит из локального режима и требует обе, перекрывая `KORA_STATE_DIR` и каталог по умолчанию. |
+| `KORA_STATE_DIR` | Приватный каталог локального сервиса (по умолчанию `$HOME/.local/share/kora/personal`). Используется, когда `KORA_URL` и `KORA_TOKEN` не заданы. Автоматически каталог по умолчанию подхватывают только `up`, `down` и `run`. |
+| `KORA_NAMESPACE` | Неймспейс при отсутствии `--namespace`. Если оба не заданы в локальном режиме с `KORA_STATE_DIR`, используется `default`. |
+| `KORA_CA_BUNDLE` | Путь к корневому CA для приватных HTTPS-сертификатов (`SSL_CERT_FILE` игнорируется). |
+| `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | Абсолютный путь к обычному закреплённому бинарнику Codex `0.179.0` или Pi `1.10.0` для `kora up` и `kora api`. |
+| `KORA_MCP_TOKEN` | Отдельный токен для `kora mcp`. |
+
+Переменные для ручного запуска `kora api` и права каталогов описаны в [Настройках и состоянии](./settings.md).
+
+## Форматы вывода и коды выхода
+
+Большинство команд API и чтения по умолчанию печатают компактный текст и поддерживают `--json` для точного JSON-ответа API или структурированной ошибки (`{"error": {"code": ..., "message": ..., "details": ...}}`) в stdout. Для `kora compile` обязателен `--format json`. Команды запуска процессов и сессий (`open`, `api`, `serve-team`, `worker`, `mcp`, `conformance`, `db`) не имеют флага `--json`.
+
+| Код выхода | Значение |
+| --- | --- |
+| `0` | Успешное выполнение (`kora eval compare` тоже возвращает `0` при регрессиях, проверяйте через `jq -e`). |
+| `1` | Ошибка API, ошибки валидации, таймаут ожидания (`CLT002`) или падение запуска при `--wait`. |
+| `2` | Ошибка аргументов, неверный ID, пропущенный обязательный флаг или повтор одиночного флага. |
+| `70` | Внутренняя ошибка компилятора. |
+| `78` | Ошибка конфигурации, небезопасные права каталога состояния или отказ запуска сервиса либо воркера. |
+| `130` | Прерывание по Ctrl-C (`run` и `trigger --wait` с `--json` печатают принятую квитанцию в stdout). |
+
+## Общие флаги
+
+- `--param 'KEY=JSON'` передаёт один JSON-литерал (`run`, `trigger`, `schedule set`). Повторяйте для каждого ключа и берите строки в двойные кавычки внутри одинарных.
+- `--idempotency-key KEY` исключает дубли запусков в `run` и `trigger`. При повторе отправляйте те же входы.
+- `--graph-version gv_ID` закрепляет версию в `trigger`, `launchable-graphs`, `set-default` и `schedule set`.
+- `--state-dir PATH` выбирает локальный каталог состояния в `up`, `down`, `run`, `deploy`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result` и `open`. Остальные команды читают `KORA_STATE_DIR`.
+- `--wait` и `--timeout SECONDS` задают ожидание от `1` до `600` секунд (по умолчанию `120`) в `trigger` и `result` (`run` ждёт всегда и принимает `--timeout`).
+- `--limit N` и `--cursor TOKEN` листают списки (`1`–`100`). Передавая `next_cursor`, сохраняйте те же фильтры и `--limit`.
+
+## Карта команд
+
+### Локальный сервис и сессия
+
+Подробности в [Установке](./install.md), [Веб-консоли](./console.md), [Командной работе](./team.md) и [Настройках](./settings.md).
+
+| Команда | Назначение |
+| --- | --- |
+| `kora up` | Запуск или переиспользование локального сервиса (`--codex`, `--pi`, `--port`, `--state-dir`, `--json`) |
+| `kora down` | Остановка локального сервиса с сохранением БД и токенов (`--state-dir`, `--json`) |
+| `kora open [RUN_ID]` | Открытие веб-консоли или конкретного запуска в браузере (`--namespace`, `--state-dir`) |
+| `kora session` | Текущий владелец и доступные неймспейсы (`--cursor`, `--json`) |
+| `kora api` | Запуск локального SQLite API в терминале (`--port`) |
+
+### Разработка графов и релизы
+
+Подробности в [Первом графе](./first-graph.md) и [Релизах](./releases.md).
+
+| Команда | Назначение |
+| --- | --- |
+| `kora compile PATH --format json` | Статическая компиляция локального Python-графа в JSON IR |
+| `kora deploy PATH` | Публикация Python, JSON или YAML и возврат `gv_` (`--state-dir`, `--json`) |
+| `kora launchable-graphs [GRAPH]` | Список версий по умолчанию или просмотр схемы и `--topology` |
+| `kora set-default GRAPH` | Смена версии по умолчанию (`--graph-version`, `--expected-graph-version`) |
+| `kora candidates GRAPH` | Статус защиты и пробные кандидаты командного графа |
+| `kora stage-candidate PATH` | Регистрация пробного промпта (`--expected-revision`) на защищённом графе |
+
+### Запуски и диагностика
+
+Подробности в [Запусках, стоимости и трассировках](./runs.md).
+
+| Команда | Назначение |
+| --- | --- |
+| `kora run PATH` | Компиляция, публикация, запуск и ожидание результата (`--param`, `--idempotency-key`, `--timeout`) |
+| `kora trigger GRAPH` | Запуск опубликованного графа (`--graph-version`, `--param`, `--idempotency-key`, `--wait`, `--timeout`) |
+| `kora runs` | Список запусков неймспейса (`--graph`, `--status`, `--target`, `--since`, `--until`) |
+| `kora events RUN_ID` | Страница событий запуска, узлов и попыток (`--limit`, `--cursor`, `--state-dir`) |
+| `kora result RUN_ID` | Сохранённый JSON-ответ успешного запуска (`--wait`, `--timeout`, `--state-dir`) |
+| `kora inputs RUN_ID` | Предпросмотр входов до 16 KiB и глубины 32 |
+| `kora trace RUN_ID` | Трассировка попытки (`--attempt`, `--view outline\|prompt\|validation\|raw_output\|turns`, `--max-bytes`) |
+| `kora cost RUN_ID` | Счётчики токенов и расход по всем попыткам, включая сбои |
+| `kora artifacts RUN_ID` | Список метаданных опубликованных артефактов запуска |
+| `kora artifact ARTIFACT_ID` | Метаданные, хеши и ограниченный JSON-предпросмотр артефакта |
+| `kora lineage ARTIFACT_ID` | Связи артефакта в направлении `--direction upstream` или `downstream` |
+| `kora actions RUN_ID` | Записанные статусы внешних черновиков PR для запуска |
+| `kora cancel RUN_ID` | Предпросмотр (`--preview`) и подтверждение (`--revision`, `--reason`) отмены |
+
+### Автоматизация и сравнение
+
+Подробности в [Расписаниях](./automation.md), [Вебхуках](./webhooks.md) и [Сравнении](./compare.md).
+
+| Команда | Назначение |
+| --- | --- |
+| `kora schedule set\|show\|pause\|resume GRAPH` | Управление еженедельным расписанием (`--graph-version`, `--day`, `--time`, `--timezone`, `--param`) |
+| `kora webhook set\|show\|pause\|resume GRAPH TRIGGER_NAME` | Управление привязкой локального HTTPS-вебхука |
+| `kora eval compare GRAPH` | Сравнение сохранённых запусков двух версий по JSON со stdin |
+| `kora eval reports\|action GRAPH` | Просмотр (`--plan`) и действия по записанным командным оценкам |
+| `kora experiment show\|action GRAPH` | Просмотр (`--labels`) и действия в записанной очереди эксперимента |
+
+### Командные проверки, администрирование и эксплуатация
+
+Подробности в [Настройке команды](./team-setup.md), [Интеграциях](./integrations.md) и [Устранении неполадок](./troubleshoot.md).
+
+| Команда | Назначение |
+| --- | --- |
+| `kora inbox [ITEM]` / `kora respond ITEM` | Список, просмотр и решение по вопросам Inbox (`--revision`, `--decision`, `--comments`) |
+| `kora bound-inbox [ITEM]` / `kora bound-respond ITEM` | Список (`--status`), просмотр и решение по проверкам коммитов |
+| `kora admin identities create\|set` | Создание и переключение OIDC-учёток (`--issuer`, `--subject`, `--enabled`) |
+| `kora admin members list\|set\|remove` | Управление ролями неймспейса (`--viewer`, `--operator`, `--editor`, `--admin`, `--transcripts`, `--approve`) |
+| `kora admin account show\|set` / `tokens revoke` | Управление сервисными аккаунтами графов (`--enabled`) и отзыв токенов |
+| `kora db upgrade` / `bootstrap-team` / `issue-worker-token` | Миграции БД, первичная настройка владельца и выпуск токенов воркера (`--rotate`) |
+| `kora serve-team` / `kora worker` | Командный HTTPS API (`--host`, `--port`, `--worker-port`) и HTTPS-воркер (`--runtime`, `--docker-config`, `--once`) |
+| `kora mcp --server authoring\|operating` | Локальные stdio MCP-серверы Kora (`--url`) |
+| `kora plugins list` / `kora doctor` / `kora conformance` | Список провайдеров (`--schema`), проверка local-runner (`--state-root`) и тесты соответствия |

@@ -19,7 +19,9 @@
 </p>
 
 <p align="center">
-  <a href="#personal-cli-quickstart"><b>Quickstart</b></a> ·
+  <a href="https://realkarych.github.io/kora/"><b>Documentation</b></a> ·
+  <a href="https://realkarych.github.io/kora/ru/" lang="ru">По-русски</a> ·
+  <a href="#personal-cli-quickstart">Quickstart</a> ·
   <a href="#what-a-graph-looks-like">Graph</a> ·
   <a href="#status">Status</a> ·
   <a href="design/README.md">Design</a>
@@ -140,6 +142,8 @@ These are Kora's architectural guarantees across shipped and target layers (see 
 <h2 align="center"><a name="try-kora"></a>🚀 Try Kora</h2>
 
 ### Personal CLI quickstart
+
+[Install Kora](https://realkarych.github.io/kora/install/) and [write your first graph](https://realkarych.github.io/kora/first-graph/). The [Python DSL reference](https://realkarych.github.io/kora/dsl/) covers schemas, steps, branches and retries.
 
 With Kora installed and the [feedback example](examples/feedback/graph.py) saved as `graph.py`, run these two commands on an Apple silicon Mac. Sign in to Codex 0.179.0 with ChatGPT first. Each new run uses your subscription. `kora run graph.py` compiles and deploys the graph automatically. You can skip a separate `kora deploy` step.
 

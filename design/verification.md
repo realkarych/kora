@@ -26,6 +26,24 @@ For the web app use `pnpm --dir web install --frozen-lockfile`, then the `lint`,
 
 The [PostgreSQL fixture](../tests/support/databases.py) pulls the official image from Docker Hub locally and from the Google cache at `mirror.gcr.io` in GitHub Actions. Both use the same pinned SHA-256 digest. A failed pull fails the job.
 
+### User documentation
+
+The [user guide](https://realkarych.github.io/kora/) uses Astro Starlight for static HTML, localized navigation and Pagefind search. Its [package](../docs/package.json) uses the same Node and pnpm versions as the console and has its own lockfile. The [overrides](../docs/pnpm-workspace.yaml) keep Starlight's MDX dependency compatible with its Markdown processor and select patched selector packages for SVG processing.
+
+Edit the [English pages](../docs/src/content/docs) and the matching files in [ru](../docs/src/content/docs/ru). Use the same examples and relative Markdown links such as `./install.md` in both languages. The [site configuration](../docs/astro.config.mjs) turns these links into routes under `/kora/`. It reuses the console's logos, fonts, font license and favicon. For screenshots use the built console and [browser fixtures](../web/tests/browser) with synthetic data. Capture the same view in both themes under [screens](../docs/public/screens) and link the `-light.png` file in Markdown. The site selects the matching image for each theme.
+
+From the root with the development environment installed, run the following commands and open `http://localhost:4321/kora/`.
+
+```sh
+pnpm --dir docs install --frozen-lockfile
+pnpm --dir docs run build
+uv run --no-sync python -m scripts.ci.check_docs
+uv run --no-sync pytest tests/api/test_docs_tutorials.py
+pnpm --dir docs run preview
+```
+
+The [documentation workflow](../.github/workflows/pages.yml) checks translations, compiles complete graph examples, validates local links and checks both search indexes. The [tutorial tests](../tests/api/test_docs_tutorials.py) exercise the published commands with a local service and recorded agent replies. Pull requests build with read-only permissions. After a site change reaches `master`, a separate job publishes only `docs/dist` using GitHub Pages. Keep the Pages source set to GitHub Actions and the `github-pages` environment restricted to the `master` branch. Only the deployment job has `pages: write` and `id-token: write`. To republish the current documentation, run **Documentation** manually on `master`.
+
 ### Migration contention
 
 Run `uv run --no-sync pytest tests/db/test_shared_migration.py tests/db/test_postgres_migration_settings.py tests/db/test_transactions.py` against both local databases. Check cancellation and reopen, an incomplete upgrade, and simultaneous PostgreSQL readers and writers. Queue an exclusive request behind both, observe it in the server lock table and verify immediate refusal of new work both before and after the exclusive grant.
@@ -382,7 +400,7 @@ Use real components and conformance-tested fakes for internal behavior. At an ex
 
 ### Scanner coverage
 
-[CodeQL](../.github/workflows/codeql.yml) runs in CI for Python, JavaScript, TypeScript and Actions. [OSV-Scanner](../.github/workflows/osv-scanner.yml) checks introduced dependencies on PRs, including recursively discovered harness and CI locks. Full scans cover the five locks below. The [CEL exceptions](../.github/osv/common-expression-language/osv-scanner.toml) apply to the binding's Rust lock alone. [Gitleaks](../.github/workflows/gitleaks.yml) checks incoming history on PRs and master pushes, and all history weekly or on dispatch.
+[CodeQL](../.github/workflows/codeql.yml) runs in CI for Python, JavaScript, TypeScript and Actions. [OSV-Scanner](../.github/workflows/osv-scanner.yml) checks introduced dependencies on PRs, including recursively discovered harness, CI and documentation locks. Discovery lets the scanner compare against a base that predates a lockfile. Full scans cover the six locks below. The [CEL exceptions](../.github/osv/common-expression-language/osv-scanner.toml) apply to the binding's Rust lock alone. [Gitleaks](../.github/workflows/gitleaks.yml) checks incoming history on PRs and master pushes, and all history weekly or on dispatch.
 
 The [scanner wrapper](../scripts/ci/secret_scan.py) reserves exit code 41 for a rule match. Inspect matches privately. Other nonzero codes indicate an incomplete scan. Both outcomes fail the check. The wrapper also rejects error output even when the scanner returns zero. Keep finding contents out of logs and reports.
 
@@ -394,6 +412,7 @@ To run the full dependency and history checks locally with the scanners installe
 
 ```sh
 osv-scanner --lockfile=uv.lock --lockfile=web/pnpm-lock.yaml \
+  --lockfile=docs/pnpm-lock.yaml \
   --lockfile=.github/osv/common-expression-language/Cargo.lock \
   --lockfile=src/kora/plugins/harness/pi/bridge/pnpm-lock.yaml \
   --lockfile=.github/mermaid/package-lock.json

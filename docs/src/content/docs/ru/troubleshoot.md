@@ -1,0 +1,103 @@
+---
+title: "Устранение неполадок"
+description: "Быстрый справочник по ошибкам установки, компиляции, входов, схем, ветвлений и таймаутов в Kora."
+sidebar: { label: "Устранение неполадок" }
+---
+
+Ищите нужный код ошибки или симптом в таблицах ниже. В каждой строке указаны причина и конкретное действие.
+
+## Установка и запуск сервиса
+
+| Ошибка или симптом | Причина | Что делать |
+| --- | --- | --- |
+| `executable_symlink` | `--codex`, `KORA_PERSONAL_CODEX` или `KORA_PERSONAL_PI` указывает на симлинк вроде `/opt/homebrew/bin/codex` (`O_NOFOLLOW` отклоняет симлинки) | Передайте раскрытый путь через `kora up --codex "$(realpath /opt/homebrew/bin/codex)"` |
+| `binary_mismatch` или `executable_missing` | Файл не найден или SHA-256 не совпал с закреплённой сборкой Apple silicon для Codex `0.179.0` или Pi `1.10.0` | Скачайте `codex-aarch64-apple-darwin.tar.gz` из [Codex 0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0) или `pi-darwin-arm64.tar.gz` из [Pi 1.10.0](https://github.com/earendil-works/pi/releases/tag/v1.10.0), проверьте контрольные суммы в [Установке Kora](./install.md) и укажите путь к распакованному бинарнику |
+| `unsupported_platform` | Персональные `kora up` и `kora api` работают только на Mac с Apple silicon (`Darwin arm64`) | Запускайте персональный сервис на Apple silicon Mac, а на Linux используйте офлайн-компилятор из [Установки Kora](./install.md) |
+| Конфликт harness (Codex и Pi) | В каталоге состояния уже запущен другой harness либо одновременно переданы селекторы Codex и Pi | Остановите сервис командой `kora down` или выделите отдельные `--state-dir` и `--port`, передавая только один селектор |
+| Недоступный профиль или отсутствует `KORA_URL` | Сервис остановлен, команда вне `up`/`run`/`down` вызвана без `KORA_STATE_DIR`, в оболочке частично заданы `KORA_URL`/`KORA_TOKEN` или сбились права `0700`/`0600` | Сбросьте `KORA_URL` и `KORA_TOKEN`, запустите `kora up` и экспортируйте `KORA_STATE_DIR` |
+| `database_upgrade_required` | Новая версия Kora требует миграции `.kora-data/kora.db` | Остановите все пишущие процессы, сделайте бэкап каталога состояния по [Настройкам и состоянию](./settings.md) |
+| Ошибка `kora doctor` на `.kora-data` | `kora doctor --state-root` проверяет каталоги local-runner с `runner.json` и `KORA_DATABASE_URL`, которых нет в персональном каталоге | Проверяйте персональный старт через `kora up` и смотрите `service.log` |
+| Браузер показывает HTTP 403 после `kora open` по HTTPS | Ссылки входа по HTTPS требуют заголовок `Sec-Fetch-User: ?1`, который часть браузеров не передаёт при открытии ссылки | Пользуйтесь локальной HTTP-консолью по умолчанию или выберите браузер, отправляющий `Sec-Fetch-User: ?1`, и повторите `kora open` |
+
+Чтобы подключиться к локальному сервису с Codex, сбросьте настройки подключения в текущем терминале.
+
+```sh
+unset KORA_URL KORA_TOKEN
+export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
+kora up --codex "$HOME/.local/share/kora/codex/0.179.0/codex"
+```
+
+## Компиляция и публикация
+
+| Код | Причина | Что делать |
+| --- | --- | --- |
+| `DSL003` | Неприсвоенный вызов `node.agent(...)`, вход без имени порта, неверный путь или цикл | Присвойте каждый узел локальной переменной и передавайте именованный словарь вроде `inputs={"data": "$params"}` |
+| `DSL011` | Неизвестный именованный аргумент или `retry` на фиксированном `feedback_report` | Сверьте имя с подсказкой, уберите `retry` с `kora.standalone.feedback_report` и при необходимости перенесите повторы на агента |
+| `DSL016` | Превышен лимит 1 024 токена, 64 KiB или глубина 16, либо в `Field(...)` смешаны позиционный аргумент и `default=` | Замените громоздкие словари схем на классы Pydantic `BaseModel` и уберите лишние поля. См. [Схемы](./schemas.md). |
+| `IR018` в `config.harness` | Поле `harness` на агенте не совпадает с активным сервисом (`"codex"` или `"pi"`) | Укажите одинаковый harness на всех агентах под запущенный сервис и перекомпилируйте |
+| `IR028` | Запрещённый в персональном профиле параметр (`runtime.limits.budget_usd`, `tool_policy`, `sandbox`, `network_policy`, секреты) или неверная тема `topic` в `feedback_report` | Уберите неподдерживаемые поля. В группировке `feedback_report` ограничьте `topic` значениями `billing` и `delivery` через `Literal`, `enum` или `const`, либо используйте отдельный агент. |
+
+## Входы и старт запусков
+
+| Код | Причина | Что делать |
+| --- | --- | --- |
+| `API003` | Пропущен обязательный параметр, строка в `--param` не оформлена как JSON, целое потеряло точность как float или канонический `params` больше 65 536 байт | Посмотрите схему через `kora launchable-graphs <graph>`, заключите JSON-строки в двойные кавычки внутри одинарных и повторите с тем же `--idempotency-key` (ключ остаётся свободным) |
+| `API004` | Тот же `--idempotency-key` передан с другими параметрами или другой версией графа | Выберите новый `--idempotency-key` для новой задачи или отправьте точно те же исходные параметры и версию, чтобы получить исходную квитанцию |
+| `API002` (`run_backlog_full`) | Неймспейс достиг лимита `max_pending_runs` (ключ остался свободным) | Проверьте `kora runs --status running` и `kora runs --status pending`, дождитесь освобождения очереди и повторите с тем же ключом и входами |
+
+```sh
+kora launchable-graphs classify_support
+kora run graph.py \
+  --idempotency-key support-001 \
+  --param 'message="My parcel is missing."'
+```
+
+## Ошибки выходов, схем и ветвлений
+
+| Ошибка или симптом | Причина | Что делать |
+| --- | --- | --- |
+| Запуск успешен, но метка неверна или получено `false` | `succeeded` подтверждает только валидный JSON по `output_schema`, при этом модель может ошибиться или вернуть `approved: false` | Проверьте `kora inputs run_ID` и `kora trace run_ID --view prompt`, уточните промпт в `graph.py` и запустите с новым ключом |
+| `artifact_invalid` | Ответ нарушил `output_schema`, путь `select(...)` не нашёл поле или `coalesce` получил ноль либо несколько активных входов | Выполните `kora trace run_ID` и сопоставьте `attempt_id` с `standalone.personal_artifact_invalid` в `service.log` (`output_schema_*`, `missing_field`, `coalesce_requires_one_input`) |
+| `unknown_message_id`, `duplicate_message_id`, `missing_message_id`, `invalid_topic`, `unknown_candidate_id`, `duplicate_candidate_id` | Встроенная проверка отчёта нашла выдуманный, пропущенный или дублирующийся ID либо недопустимую тему | Сверьте `kora inputs run_ID` с `kora artifacts run_ID` и `kora artifact art_ID` или откройте **Compare with run inputs** в [веб-консоли](./console.md) |
+| `cel_bound_exceeded` | Проекция данных для ветвления превысила 256 значений (с учётом контейнеров) или 4 096 байт компактного UTF-8 JSON | Найдите `engine.branch.failed` в `service.log` (`values_limit_256` или `bytes_limit_4096`) и сузьте вход ветвления через `select(...)` |
+| `API002` при чтении результата | Запуск ещё выполняется (`run_in_progress`) или завершился со статусом `run_failed` либо `run_cancelled` без результата | Проверьте `kora events run_ID`, `kora trace run_ID` и `kora cost run_ID` или дождитесь завершения через `kora result run_ID --wait` |
+| `API001` или `API011` при чтении результата | `API001` означает неверный `run_id`, другой неймспейс, отсутствующие данные или истечение 30-дневного срока хранения. `API011` после копирования каталога означает смену файловой системы или inode у `.kora-data/artifacts` либо `artifacts/control.sqlite`. | При `API001` проверьте неймспейс и статус через `kora runs`. При `API011` остановите сервис, не трогайте бэкапы и откройте [правила восстановления SQLite](https://github.com/realkarych/kora/blob/master/design/data.md#personal-sqlite-backups-and-upgrades), не редактируя манифесты и не пересоздавая `control.sqlite`. |
+
+```sh
+kora inputs run_ID
+kora trace run_ID --view prompt
+kora artifacts run_ID
+kora artifact art_ID
+```
+
+## Повторы, таймауты и перезапуски
+
+| Ошибка или симптом | Причина | Что делать |
+| --- | --- | --- |
+| Таймаут `CLT002` или Ctrl-C | `kora run`, `trigger --wait` и `result --wait` по умолчанию ждут 120 секунд (`--timeout` принимает от `1` до `600`). Прерывание оставляет запуск активным. | Продолжите ожидание через `kora result run_ID --wait --timeout 600`, проверьте `kora events run_ID` или отмените через `kora cancel run_ID --preview` |
+| Шаг не повторился после сбоя | По умолчанию выполняется 1 попытка. Даже при `retry={"max_attempts": 2}` ошибка `provider_limited` сразу останавливает шаг, а валидный по схеме неверный ответ не вызывает `artifact_invalid`. | Добавьте `retry={"max_attempts": 2}` на подходящий шаг агента или `op=`, проверьте `kora events run_ID` и сделайте паузу после `provider_limited` |
+| `worker_shutdown` | Персональный сервис остановили во время работы шага | Перезапустите `kora up`, проверьте учтённый расход через `kora cost run_ID` и создайте новый запуск с новым `--idempotency-key` |
+| HTTP 503 `API011` при публикации или чтении | Временно заняты слоты подготовки графов или чтения | `kora deploy` и `kora run` сами повторяют публикацию до 3 раз. Чтения повторите напрямую, а старт — с тем же `--idempotency-key` и входами. |
+
+```sh
+kora events run_ID
+kora result run_ID --wait --timeout 600
+kora cancel run_ID --preview
+```
+
+## Логи сервиса
+
+Управляемый персональный сервис пишет JSON-логи в `$HOME/.local/share/kora/personal/service.log` (или `<state-dir>/service.log`). Следующий `kora up` очищает файл, поэтому просмотрите или скопируйте его до перезапуска после сбоя.
+
+```sh
+tail -n 50 "$HOME/.local/share/kora/personal/service.log"
+```
+
+Ключевые события для фильтрации.
+
+- `api.serving_bound` подтверждает локальный порт сервиса.
+- `standalone.personal_startup_refused` и `api.serving_refused` объясняют отказ запуска с кодом выхода `78`.
+- `standalone.personal_artifact_invalid` связывает `attempt_id` с точным правилом `artifact_invalid` без вывода отклонённых значений.
+- `engine.branch.failed` показывает сработавший лимит `values_limit_256` или `bytes_limit_4096`.
+
+При ручном запуске `kora api` в терминале эти логи идут в stderr, а `KORA_TOKEN` и `KORA_MCP_TOKEN` печатаются в stdout один раз при первом старте. Храните `credentials` и `service.log` приватными.
