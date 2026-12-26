@@ -404,17 +404,17 @@ def test_penultimate_general_lane_requires_uploaded_evidence(
 
 
 @pytest.mark.parametrize("upload", ["success", "skipped"])
-@pytest.mark.parametrize("number", range(24, 33))
+@pytest.mark.parametrize("number", range(24, 40))
 @pytest.mark.parametrize(
     ("system", "python", "limit"),
     [
-        (LINUX, "3.11.18", 30),
-        (LINUX, "3.15.3", 31),
-        (LINUX, "3.14.0", 23),
-        (MACOS, "3.11.18", 23),
+        (LINUX, "3.11.18", 38),
+        (LINUX, "3.15.3", 38),
+        (LINUX, "3.14.0", 26),
+        (MACOS, "3.11.18", 26),
     ],
 )
-def test_extra_general_lane_requires_an_approved_ubuntu_python_and_evidence(
+def test_general_lane_requires_its_environment_limit_and_uploaded_evidence(
     tmp_path: Path, system: str, python: str, limit: int, number: int, upload: str
 ) -> None:
     values: dict[str, str | None] = {
@@ -560,8 +560,8 @@ def test_specialized_macos_gate_rejects_general_lanes(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("system", "python", "lane", "admitted"),
     [
-        (MACOS, "3.11.18", "general-23", True),
-        (MACOS, "3.11.18", "general-24", False),
+        (MACOS, "3.11.18", "general-26", True),
+        (MACOS, "3.11.18", "general-27", False),
         (MACOS, "3.11.18", "storage", False),
         (MACOS, "3.11.18", "static-checks", False),
         (MACOS, "3.15.3", "general-1", False),

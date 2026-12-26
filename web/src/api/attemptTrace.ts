@@ -213,7 +213,7 @@ function validTrace(row: unknown, scope: RunScope, attempt: string, query: Query
   const bytes = new TextEncoder().encode(text).length
   const end = row.offset_bytes + bytes
   if ((!cursor && row.offset_bytes !== 0) || bytes > (max_bytes ?? 65536) || end > row.total_bytes
-    || (row.next_cursor !== null && (!bytes || end === row.total_bytes))
+    || (row.next_cursor !== null && ((!bytes && end < row.total_bytes) || (view === 'prompt' && end === row.total_bytes)))
     || (end < row.total_bytes && row.next_cursor === null && !row.truncated)) return false
   if (view === 'raw_output') return oneOf(row.availability, available) && count(row.candidate_index) && typeof row.masked === 'boolean'
   return oneOf(row.request_state, states) && typeof row.render_profile === 'string'

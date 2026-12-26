@@ -4,6 +4,7 @@ from pydantic import Field, StrictInt, StrictStr, field_validator, model_validat
 
 from kora.ir.graph_json import GraphValueRejected, TextBudget, render_object
 from kora.ir.scalars import Digest
+from kora.protocols.attempt_trace import TraceVersion
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.deadline_records import DeadlineEnvelope
 from kora.protocols.history import GrantHistorySnapshot
@@ -114,6 +115,9 @@ class ClaimRequestDescriptor(BoundaryModel):
     storage_ref: ContentRef
     payload_state: Literal["present", "expiring", "expired", "missing"]
     retention_class: Literal["transcripts", "artifact_payloads", "combined"]
+    attempt_trace_version: TraceVersion | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def complete_descriptor_fits(self) -> Self:

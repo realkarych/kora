@@ -127,6 +127,9 @@ class PostgresServer:
     host: str
     port: int
     password: str = field(repr=False)
+    container: SilentPostgresContainer | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def url_for(self, database: str) -> URL:
         return URL.create(
@@ -236,6 +239,7 @@ def start_postgres(
         server = PostgresServer(
             host=container.get_container_host_ip(),
             port=container.get_exposed_port(POSTGRES_PORT),
+            container=container,
             password=password,
         )
         server.wait_ready()

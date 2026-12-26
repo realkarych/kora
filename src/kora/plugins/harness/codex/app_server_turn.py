@@ -15,6 +15,7 @@ from kora.plugins.harness.codex.app_server_rpc import (
     ControlRequest,
     Notification,
 )
+from kora.plugins.harness.trace_capture import bind_codex
 
 TerminalStatus = Literal["completed", "failed", "interrupted"]
 TERMINAL_METHOD = "turn/completed"
@@ -184,6 +185,7 @@ async def observe_app_server_turn(
     if completion is not None and completion.turn_id != turn_id:
         raise TurnError(TurnFailure.IDENTITY_MISMATCH)
     rpc.check_deadline(deadline)
+    bind_codex(thread_id, turn_id)
     if on_started is not None:
         on_started(turn_id)
     if completion is None and on_waiting is not None:

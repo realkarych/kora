@@ -105,3 +105,32 @@ async def test_subgraph_tick_still_admits_an_ordinary_graph(
 
     assert changed
     assert {row["id"]: row["status"] for row in rows}[case.node_id] == "queued"
+
+
+@pytest.mark.asyncio
+async def test_admission_page_defers_blocked_nodes_before_contract_preparation(
+    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+) -> None:
+    case = await snapshot_case(database, preparer, api_capture)
+
+    async def read_output(identity: str) -> bytes:
+        pytest.fail("an ordinary root has no branch inputs")
+
+    tick = subgraph_tick(processor(database, case), read_output)
+
+    with observe_detached_checks(database) as first:
+        changed = await tick.admit_page(lambda: False)
+    with observe_detached_checks(database) as second:
+        repeated = await tick.admit_page(lambda: False)
+    _, rows, _ = await case.promotion.snapshot(database)
+
+    assert changed
+    assert not repeated
+    assert first.count("check_detached_execution_contract") == 1
+    assert second.count("check_detached_execution_contract") == 1
+    assert {row["node_path"]: row["status"] for row in rows} == {
+        "agent": "queued",
+        "gate": "pending",
+        "approve": "pending",
+    }
+    assert database.units_in_flight() == 0

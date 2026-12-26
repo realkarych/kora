@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, cast
 
+from kora.plugins.harness.trace_capture import begin_codex, observe_stdout
+
 if TYPE_CHECKING:
     from kora.protocols.harness import NativeLaunchReader, NativeLaunchWriter
 
@@ -377,6 +379,8 @@ class AppServerRpc:
         self.check_deadline(deadline)
         message = decode_message(frame, allow_server_request=allow_server_request)
         self.check_deadline(deadline)
+        if isinstance(message, Notification):
+            observe_stdout(frame)
         self._remaining_messages -= 1
         return message
 
@@ -399,6 +403,8 @@ class AppServerRpc:
             if pending is not None:
                 await pending
                 self.check_deadline(deadline)
+        if message.get("method") == "turn/start":
+            begin_codex()
         try:
             self._writer.write(frame)
             await self._writer.drain()

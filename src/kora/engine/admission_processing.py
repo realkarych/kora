@@ -22,6 +22,7 @@ from kora.engine.admission_preparation import (
     PreparedAdmissionSnapshot,
     prepare_admission_snapshot,
 )
+from kora.engine.admission_snapshot import AdmissionDependencies
 from kora.engine.attempt_admission import (
     AttemptAdmissionFailed,
     AttemptAdmissionStale,
@@ -175,6 +176,7 @@ class AdmissionProcessor:
         stopped: Callable[[], bool] | None,
         subgraphs: bool,
         body: BodyIteration | None,
+        dependencies: AdmissionDependencies | None,
     ) -> AttemptAdmissionState:
         source: PreparedAdmissionSnapshot | None = None
         binding: ClaimSourceBinding | None = None
@@ -198,6 +200,7 @@ class AdmissionProcessor:
                 subgraphs=subgraphs,
                 body=body,
                 agent_only=self.initial_root_only and not self.installation.personal,
+                dependencies=dependencies,
             )
             published = await self._published_inputs(source, deadline)
             binding = ClaimSourceBinding(
@@ -291,11 +294,18 @@ class AdmissionProcessor:
         subgraphs: bool = False,
         body: BodyIteration | None = None,
         discovery: bool = False,
+        dependencies: AdmissionDependencies | None = None,
     ) -> AttemptAdmissionState:
         outcome = "failed"
         try:
             result = await self._process(
-                node_id, periodic_recheck, deadline, stopped, subgraphs, body
+                node_id,
+                periodic_recheck,
+                deadline,
+                stopped,
+                subgraphs,
+                body,
+                dependencies,
             )
             outcome = result.value
             return result

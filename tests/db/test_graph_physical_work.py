@@ -1,6 +1,7 @@
 import asyncio
-from collections.abc import AsyncGenerator, Sequence
-from contextlib import asynccontextmanager
+import time
+from collections.abc import AsyncGenerator, Generator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
@@ -32,6 +33,7 @@ from tests.api.scheduler_claim_support import (
 from tests.api.support import api_capture
 from tests.api.test_scheduler_claim_lease_recovery import recover_lease
 from tests.client.support import running_app
+from tests.db.closing import ConnectionLedger
 from tests.db.seed import Seeder
 from tests.db.test_graph_read_admission import executed_queries
 from tests.engine.graph_output_cases import child
@@ -219,12 +221,46 @@ async def observed_run(database: Database, run_id: str) -> bool:
         ]
 
 
+@contextmanager
+def observe_deployment(
+    database: Database, preparer: DeploymentPreparer, ledger: ConnectionLedger
+) -> Generator[None]:
+    loop = asyncio.get_running_loop()
+    started = last = loop.time()
+    cpu = time.process_time()
+    longest = 0.0
+
+    def sample() -> None:
+        nonlocal last, longest, timer
+        now = loop.time()
+        longest = max(longest, now - last)
+        last = now
+        timer = loop.call_later(0.25, sample)
+
+    timer = loop.call_later(0.25, sample)
+    try:
+        yield
+    except httpx.ReadTimeout as error:
+        now = loop.time()
+        error.add_note(
+            f"deployment elapsed_ms={round((now - started) * 1000)} "
+            f"cpu_ms={round((time.process_time() - cpu) * 1000)} "
+            f"loop_gap_ms={round(max(longest, now - last) * 1000)} "
+            f"preparer_busy={preparer.busy} units={database.units_in_flight()} "
+            f"checked_out={ledger.outstanding}"
+        )
+        raise
+    finally:
+        timer.cancel()
+
+
 @pytest.mark.asyncio
 async def test_graph_physical_work_follows_admission_and_claim_refusal(
     database: Database, preparer: DeploymentPreparer, api_capture: Capture
 ) -> None:
     setup = await scheduler_claim_setup(database, preparer, api_capture)
     admission = replace(setup.processor, initial_root_only=True)
+    ledger = ConnectionLedger(database)
     headers = {"Authorization": str(setup.user.request.authorization)}
     ir = scheduler_claim_ir()
     cutoff = datetime.max.replace(tzinfo=UTC)
@@ -248,7 +284,12 @@ async def test_graph_physical_work_follows_admission_and_claim_refusal(
             database.writer_engine,
             lambda sql, _: sql.startswith("INSERT INTO attempt "),
         )
-        _, later = await deploy_and_trigger(api, scheduler_claim_ir(), "physical-next")
+        assert ledger.outstanding == database.units_in_flight() == 0
+        assert not preparer.busy
+        with observe_deployment(database, preparer, ledger):
+            _, later = await deploy_and_trigger(
+                api, scheduler_claim_ir(), "physical-next"
+            )
         run_id = later.run_id.removeprefix("run_")
         await stop_on_sql(
             first_claim_scheduler(admission, page_size=1),
@@ -273,6 +314,7 @@ async def test_graph_physical_work_follows_admission_and_claim_refusal(
     assert not waiting
     assert not cancelled
     assert queued
+    assert ledger.outstanding == database.units_in_flight() == 0
 
 
 @pytest.mark.asyncio
