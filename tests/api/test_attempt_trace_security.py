@@ -194,7 +194,9 @@ def reader_for(flow: Scenario) -> PausedReader:
 
 
 @pytest.mark.asyncio
-async def test_cursor_is_bound_to_reader_and_attempt(scenario: Scenario) -> None:
+async def test_cursor_is_bound_to_reader_and_attempt(
+    scenario: Scenario, api_capture: Capture
+) -> None:
     data = CANARY * 140
     await scenario.execute(AGENT, {"input": data}, {"triage": {"groups": []}})
     path = await trace_path(scenario, "triage")
@@ -208,23 +210,61 @@ async def test_cursor_is_bound_to_reader_and_attempt(scenario: Scenario) -> None
     second = await trace_path(scenario, "triage")
     headers = authorization(scenario.credential)
     query = "?view=prompt&max_bytes=1024"
-
-    async with client_for(scenario.application) as client:
+    database = scenario.database
+    reader = reader_for(scenario)
+    reader.resume.set()
+    app = create_application(
+        StaticTokenAuthenticator({}, database),
+        api_capture.diagnostics,
+        SystemClock(),
+        RequestIds(),
+        attempt_trace=AttemptTraceRoute(database, reader.read),
+    )
+    identity = path.split("/attempts/att_")[1].split("/")[0]
+    async with database.read_transaction() as connection:
+        record = ClaimRequestDescriptor.model_validate(
+            await connection.scalar(
+                select(attempt.c.execution_request).where(attempt.c.id == identity)
+            )
+        )
+    content = (database.settings.sqlite_path.parent / "artifacts").joinpath(
+        *content_path(record.storage_ref.address)
+    )
+    async with client_for(app) as client:
         initial = await client.get(path + query, headers=headers)
         other = await client.get(path + query, headers=authorization())
         cursor = initial.json()["next_cursor"]
         next_page = query + "&cursor=" + cursor
-        replay = await client.get(path + next_page, headers=authorization())
-        moved = await client.get(second + next_page, headers=headers)
+        tampered = next_page[:-1] + ("0" if cursor[-1] != "0" else "1")
+        content.write_bytes(CANARY.encode())
+        reads = reader.reads
+
+        invalid = [
+            await client.get(path + next_page, headers=authorization()),
+            await client.get(second + next_page, headers=headers),
+            await client.get(path + "?view=turns&cursor=" + cursor, headers=headers),
+            await client.get(path + query + "&cursor=bad", headers=headers),
+            await client.get(path + tampered, headers=headers),
+        ]
+        invalid_reads = reader.reads - reads
+        corrupt = await client.get(path + next_page, headers=headers)
 
     assert initial.status_code == other.status_code == 200
     assert initial.json()["prompt_chunk"] == other.json()["prompt_chunk"]
     assert cursor != other.json()["next_cursor"]
-    for refused in (replay, moved):
+    assert ([reply.status_code for reply in invalid], invalid_reads) == ([422] * 5, 0)
+    assert reader.reads == reads + 1
+    assert corrupt.status_code == 503
+    assert corrupt.json()["error"]["code"] == "API011"
+    assert CANARY not in corrupt.text
+    for refused in invalid:
         assert refused.status_code == 422
         assert refused.json()["error"]["code"] == "API003"
         assert CANARY not in refused.text
         assert cursor not in refused.text
+    assert all(
+        reply.headers["cache-control"] == "no-store" for reply in [*invalid, corrupt]
+    )
 
 
 @pytest.mark.asyncio
@@ -450,6 +490,64 @@ async def test_reauthenticate_reader_after_storage(
     assert CANARY not in denied.text
 
 
+def assert_cutoff_sections(
+    outline: httpx.Response,
+    sections: dict[str, httpx.Response],
+    *,
+    diagnosis: bool,
+) -> None:
+    expected = {
+        "prompt": "expired",
+        "validation": "expired" if diagnosis else "unavailable",
+        "raw_output": "unavailable",
+        "turns": "unavailable",
+    }
+    assert outline.status_code == 200
+    assert outline.json()["validation_diagnosis"] is None
+    assert {
+        name: section["availability"]
+        for name, section in outline.json()["sections"].items()
+    } == expected
+    assert sections.keys() == expected.keys()
+    for view, availability in expected.items():
+        response = sections[view]
+        assert response.status_code == 404
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json()["error"]["code"] == "API001"
+        assert response.json()["error"]["details"] == {
+            "reason": "trace_" + availability
+        }
+        assert CANARY not in response.text
+
+
+@pytest.mark.asyncio
+async def test_cutoff_only_expires_captured_sections_of_a_successful_attempt(
+    scenario: Scenario,
+) -> None:
+    await scenario.execute(AGENT, {"input": CANARY}, {"triage": {"groups": []}})
+    path = await trace_path(scenario, "triage")
+    headers = authorization(scenario.credential)
+    async with scenario.database.transaction() as writer:
+        await writer.execute(
+            update(run)
+            .where(run.c.id == scenario.run_id[4:])
+            .values(
+                retention_version=1,
+                retention={"transcripts": "0d", "artifact_payloads": "forever"},
+            )
+        )
+
+    async with client_for(scenario.application) as client:
+        outline = await client.get(path, headers=headers)
+        sections = {
+            view: await client.get(path + "?view=" + view, headers=headers)
+            for view in VIEWS[1:]
+        }
+
+    assert outline.json()["status"] == "succeeded"
+    assert_cutoff_sections(outline, sections, diagnosis=False)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("shorter", "status"),
@@ -503,23 +601,17 @@ async def test_mixed_evidence_expires_exactly_at_earliest_cutoff_without_session
         reader.resume.set()
         crossed = await pending
         outline = await client.get(path, headers=headers)
-        expired = [
-            await client.get(path + "?view=" + view, headers=headers)
+        sections = {
+            view: await client.get(path + "?view=" + view, headers=headers)
             for view in VIEWS[1:]
-        ]
+        }
         clock.moment -= timedelta(microseconds=1)
         live = await client.get(path + "?view=validation", headers=headers)
 
     assert crossed.status_code == 404
-    assert outline.status_code == 200
-    assert outline.json()["validation_diagnosis"] is None
-    assert outline.json()["sections"]["prompt"]["availability"] == "expired"
-    assert outline.json()["sections"]["validation"]["availability"] == "expired"
-    assert all(
-        response.status_code == 404
-        and response.json()["error"]["details"] == {"reason": "trace_expired"}
-        for response in (*expired, crossed)
-    )
+    assert crossed.json()["error"]["code"] == "API001"
+    assert crossed.json()["error"]["details"] == {"reason": "trace_expired"}
+    assert_cutoff_sections(outline, sections, diagnosis=True)
     assert live.status_code == 200
     assert live.json()["diagnosis"]["rule"] == "required"
     assert reader.reads == 2

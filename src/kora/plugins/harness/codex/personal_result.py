@@ -11,7 +11,7 @@ from kora.ir.json import JsonObject
 from kora.ir.node import ErrorClass
 from kora.ir.scalars import Digest
 from kora.ir.structured_output import StructuredOutputValidationError
-from kora.ir.validation_diagnosis import ValidationDiagnosis, json_type
+from kora.ir.validation_diagnosis import ValidationDiagnosis, root_object_mismatch
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.observability.errors import raise_safe
 from kora.plugins.harness.codex.chatgpt import ChatGPTTurn
@@ -249,15 +249,7 @@ def prepare_agent_artifacts(
         output = checked_structured_output(result)
         summary = output.value
         if not isinstance(summary, dict):
-            raise PersonalResultError(
-                diagnosis=ValidationDiagnosis(
-                    stage="schema",
-                    rule="type",
-                    instance_path="",
-                    expected="object",
-                    actual=json_type(summary),
-                )
-            )
+            raise PersonalResultError(diagnosis=root_object_mismatch(summary))
         session = prepare_logical_session(
             result,
             price,
@@ -283,9 +275,10 @@ def prepare_agent_artifacts(
             result.usage_coverage,
             model,
         )
+    except StructuredCandidateMissing as error:
+        raise_safe(PersonalResultError(diagnosis=error.diagnosis))
     except (
         AgentSessionValidationError,
-        StructuredCandidateMissing,
         StructuredOutputValidationError,
         ValidationError,
     ):

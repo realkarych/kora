@@ -6,6 +6,7 @@ import pytest
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.routes import RouteName
 from kora.conformance.capture import Capture
+from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.models.attempt_trace import AttemptTraceValidationResponse
 from tests.api.personal_dag_support import api_capture, preparer, storage_dir
 from tests.api.personal_wave2_support import SINGLE_RETRY, Workflow
@@ -80,22 +81,47 @@ async def test_each_rejected_attempt_retains_its_own_constraint(
         assert "123456" not in trace.model_dump_json()
 
 
-class ParseRetry(Workflow):
+class RejectedRetry(Workflow):
+    rejected: str
+
     def answer(self, prompt: str) -> tuple[str, None]:
         if len(self.turns) == 1:
-            return '{\n"private_parse_marker": }', None
+            return self.rejected, None
         return '{"text":"accepted"}', None
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("harness", ["codex", "pi"])
-async def test_recovered_run_retains_only_the_failed_attempt_parse_position(
+@pytest.mark.parametrize(
+    ("rejected", "expected"),
+    [
+        (
+            '{\n"private_parse_marker": }',
+            ValidationDiagnosis(stage="parse", rule="invalid_json", line=2, column=25),
+        ),
+        (
+            '["private_parse_marker"]',
+            ValidationDiagnosis(
+                stage="schema",
+                rule="type",
+                instance_path="",
+                expected="object",
+                actual="array",
+            ),
+        ),
+    ],
+    ids=["parse", "root-type"],
+)
+async def test_recovered_run_retains_only_the_failed_attempt_diagnosis(
     storage_dir: Path,
     api_capture: Capture,
     preparer: DeploymentPreparer,
     harness: Literal["codex", "pi"],
+    rejected: str,
+    expected: ValidationDiagnosis,
 ) -> None:
-    flow = ParseRetry(storage_dir, api_capture, preparer, {}, harness=harness)
+    flow = RejectedRetry(storage_dir, api_capture, preparer, {}, harness=harness)
+    flow.rejected = rejected
     source = SINGLE_RETRY.replace('harness="codex"', f'harness="{harness}"')
     async with flow.serve(source) as (client, database):
         states = await flow.finished(database)
@@ -117,10 +143,11 @@ async def test_recovered_run_retains_only_the_failed_attempt_parse_position(
     assert [reply.status_code for reply in replies] == [200, 200]
     by_number = {reply.json()["attempt_number"]: reply.json() for reply in replies}
     assert by_number[1]["error_class"] == "artifact_invalid"
-    failure = by_number[1]["validation_diagnosis"]
-    assert failure["stage"] == "parse"
-    assert failure["rule"] == "invalid_json"
-    assert (failure["line"], failure["column"]) == (2, 25)
+    assert by_number[1]["validation_diagnosis"] == expected.model_dump(mode="json")
+    assert by_number[1]["sections"]["validation"]["availability"] == "present"
+    assert by_number[2]["status"] == "succeeded"
+    assert by_number[2]["error_class"] is None
     assert by_number[2]["validation_diagnosis"] is None
+    assert by_number[2]["sections"]["validation"]["availability"] == "unavailable"
     assert "private_parse_marker" not in "".join(reply.text for reply in replies)
     assert b"private_parse_marker" not in api_capture.reader.data

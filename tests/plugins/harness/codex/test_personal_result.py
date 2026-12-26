@@ -5,6 +5,8 @@ from datetime import UTC, datetime
 
 import pytest
 
+from kora.ir.node import ErrorClass
+from kora.ir.validation_diagnosis import JsonType, ValidationDiagnosis
 from kora.plugins.harness.codex.app_server_usage import ConfirmedUsage, TokenCounts
 from kora.plugins.harness.codex.chatgpt import ChatGPTTurn, run_chatgpt_turn
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
@@ -201,6 +203,67 @@ def test_personal_result_rejects_incomplete_or_inconsistent_answers(
 
     assert not error.value.args
     assert error.value.__context__ is None
+
+
+@pytest.mark.parametrize(
+    ("value", "actual"),
+    [
+        ([CANARY], "array"),
+        (CANARY, "string"),
+        (False, "boolean"),
+        (None, "null"),
+        (23, "integer"),
+        (2.5, "number"),
+    ],
+    ids=["array", "string", "boolean", "null", "integer", "number"],
+)
+def test_non_object_result_text_reports_only_the_root_type(
+    value: object, actual: JsonType
+) -> None:
+    output = OutputCandidate(source="result_text", value=value)
+    turn = replace(TURN_RESULT, result=replace(TERMINAL, output=output))
+
+    with pytest.raises(PersonalResultError) as error:
+        prepare(turn, UsageLedger())
+
+    assert error.value.error_class == ErrorClass.ARTIFACT_INVALID
+    assert error.value.diagnosis == ValidationDiagnosis(
+        stage="schema", rule="type", instance_path="", expected="object", actual=actual
+    )
+    assert not error.value.args
+    assert error.value.__context__ is None
+    assert CANARY not in repr(error.value.diagnosis)
+
+
+@pytest.mark.parametrize(
+    "terminal",
+    [
+        replace(
+            TERMINAL, output=OutputCandidate(source="structured_output", value=[CANARY])
+        ),
+        replace(
+            TERMINAL,
+            output=OutputCandidate(source="result_text", value=[CANARY]),
+            http_status=429,
+        ),
+        replace(
+            TERMINAL,
+            output=OutputCandidate(source="result_text", value=[CANARY]),
+            output_diagnostic="output_missing",
+        ),
+    ],
+)
+def test_invalid_result_metadata_precludes_a_type_diagnosis(
+    terminal: TerminalResult,
+) -> None:
+    turn = replace(TURN_RESULT, result=terminal)
+
+    with pytest.raises(PersonalResultError) as error:
+        prepare(turn, UsageLedger())
+
+    assert error.value.diagnosis is None
+    assert error.value.__context__ is None
+    assert not error.value.args
 
 
 def test_invalid_request_binding_is_refused_without_content() -> None:

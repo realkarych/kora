@@ -11,7 +11,7 @@ from kora.ir.structured_json import (
     StructuredOutputValidationError,
     decode_json,
 )
-from kora.ir.validation_diagnosis import ValidationDiagnosis, json_type
+from kora.ir.validation_diagnosis import root_object_mismatch
 from kora.observability.errors import raise_safe
 from kora.plugins.harness.codex.personal import FRAME_BYTES, PersonalTurnError
 from kora.plugins.harness.codex.personal_result import (
@@ -238,13 +238,7 @@ async def read_pi_turn(
         if isinstance(value, dict):
             output = OutputCandidate(source="result_text", value=value)
         else:
-            diagnosis = ValidationDiagnosis(
-                stage="schema",
-                rule="type",
-                instance_path="",
-                expected="object",
-                actual=json_type(value),
-            )
+            diagnosis = root_object_mismatch(value)
     except StructuredOutputValidationError as error:
         diagnosis = error.diagnosis
     except ValidationError:

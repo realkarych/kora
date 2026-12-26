@@ -86,6 +86,16 @@ def json_type(value: object) -> JsonType | None:
     return None
 
 
+def root_object_mismatch(value: object) -> ValidationDiagnosis:
+    return ValidationDiagnosis(
+        stage="schema",
+        rule="type",
+        instance_path="",
+        expected="object",
+        actual=json_type(value),
+    )
+
+
 def pointer_child(path: str, field: str) -> str | None:
     if len(field) > 255 or not field.isascii() or not field.isprintable():
         return None

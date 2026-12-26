@@ -62,6 +62,7 @@ from kora.models.attempt_trace import (
     AttemptTraceValidationResponse,
     RequestState,
     SectionStatus,
+    TraceSection,
     TraceSpanSummary,
     ValidationDiagnosis,
 )
@@ -247,13 +248,14 @@ class _Snapshot:
     row: RowMapping
     policy: PayloadRetention | None
     expired: bool
+    cursor: _Cursor
     descriptor: ClaimRequestDescriptor | None = None
     basis: SummarySource | None = None
     diagnosis: ValidationDiagnosis | None = None
     state: RequestState = "unknown"
     model: str | None = None
 
-    def availability(self, expired: bool) -> Availability:
+    def prompt_availability(self, expired: bool) -> Availability:
         if self.header.node_kind != "agent" or not self.row["has_request"]:
             return "unavailable"
         if (
@@ -269,47 +271,44 @@ class _Snapshot:
         query: AttemptTraceQuery,
         prompt: VerifiedPrompt | None,
         expired: bool,
-        principal: Principal,
-        key: bytes,
     ) -> AttemptTraceResponse | Response:
-        availability = self.availability(expired)
-        if availability != "present":
+        availability: dict[TraceSection, Availability] = {
+            "prompt": self.prompt_availability(expired),
+            "validation": "expired"
+            if expired and self.row["has_error"]
+            else "present"
+            if not expired and self.diagnosis is not None
+            else "unavailable",
+            "raw_output": "unavailable",
+            "turns": "unavailable",
+        }
+        if availability["prompt"] != "present":
             prompt = None
-        diagnosis = None if expired else self.diagnosis
+        diagnosis = self.diagnosis if availability["validation"] == "present" else None
         header = self.header
+        if query.view != "outline" and availability[query.view] != "present":
+            return _unavailable(availability[query.view] == "expired")
         if query.view == "prompt":
-            scope = canonical_bytes(
-                {
-                    "scope": [
-                        principal.owner,
-                        principal.token_id,
-                        self.namespace,
-                        header.run_id,
-                        header.attempt_id,
-                        query.view,
-                    ]
-                }
-            )
-            cursor = _Cursor(key, scope)
-            if query.cursor is not None and not cursor.accepts(query.cursor):
-                return page_refusal(INVALID_CURSOR)
             if prompt is None or self.descriptor is None:
-                return _unavailable(expired or availability == "expired")
+                return refusal(ApiErrorCode.UNAVAILABLE)
             return _page(
-                header, query, prompt, self.state, cursor, self.descriptor.digest
+                header, query, prompt, self.state, self.cursor, self.descriptor.digest
             )
-        if query.cursor is not None:
-            return page_refusal(INVALID_CURSOR)
-        if query.view == "validation" and diagnosis is not None:
+        if query.view == "validation":
             return AttemptTraceValidationResponse(
                 **header.model_dump(),
                 diagnosis=diagnosis,
                 candidate_index=None,
                 schema_digest=prompt.schema_digest if prompt else None,
             )
-        if query.view != "outline":
-            return _unavailable(expired)
-        unavailable = SectionStatus(availability="unavailable")
+        sections: dict[TraceSection, SectionStatus] = {
+            name: SectionStatus(availability=state)
+            for name, state in availability.items()
+        }
+        if prompt is not None:
+            sections["prompt"] = _section(prompt.prompt)
+        if diagnosis is not None:
+            sections["validation"] = _section(diagnosis.model_dump_json().encode())
         return AttemptTraceOutlineResponse(
             **header.model_dump(),
             request_state=self.state if prompt else "unavailable",
@@ -318,18 +317,7 @@ class _Snapshot:
             instruction_digest=prompt.instruction_digest if prompt else None,
             schema_digest=prompt.schema_digest if prompt else None,
             harness_wrapper_note=WRAPPER_NOTE if prompt else None,
-            sections={
-                "prompt": _section(prompt.prompt)
-                if prompt
-                else SectionStatus(availability=availability),
-                "validation": _section(diagnosis.model_dump_json().encode())
-                if diagnosis
-                else SectionStatus(availability="expired")
-                if expired and self.row["has_error"]
-                else unavailable,
-                "raw_output": unavailable,
-                "turns": unavailable,
-            },
+            sections=sections,
             validation_diagnosis=diagnosis,
             spans=[_span(header, self.row["started_at"], self.row["finished_at"])],
             turn_count=None,
@@ -433,6 +421,21 @@ class _TraceRead:
                 principal, namespace, NamespaceOperation.RESULT
             ):
                 return refusal(ApiErrorCode.FORBIDDEN)
+            scope = canonical_bytes(
+                {
+                    "scope": [
+                        principal.owner,
+                        principal.token_id,
+                        namespace,
+                        self.run,
+                        self.attempt,
+                        query.view,
+                    ]
+                }
+            )
+            cursor = _Cursor(self.route.key, scope)
+            if query.cursor is not None and not cursor.accepts(query.cursor):
+                return page_refusal(INVALID_CURSOR)
             policies = await read_payload_retentions(connection, namespace, {run_id})
             policy = policies.get(run_id)
             expired = _expired(policy, self.clock)
@@ -467,7 +470,7 @@ class _TraceRead:
                 view=query.view,
             )
             if expired or query.view in ("raw_output", "turns"):
-                return _Snapshot(namespace, header, row, policy, expired)
+                return _Snapshot(namespace, header, row, policy, expired, cursor)
             descriptor = request_descriptor(row) if row["kind"] == "agent" else None
             basis = None
             state: RequestState = "unknown"
@@ -490,6 +493,7 @@ class _TraceRead:
                 row,
                 policy,
                 False,
+                cursor,
                 descriptor,
                 basis,
                 diagnosis,
@@ -586,7 +590,7 @@ class _TraceRead:
                 )
                 if (
                     not expired
-                    and after.availability(False) == "present"
+                    and after.prompt_availability(False) == "present"
                     and (query.view in ("outline", "prompt") or after.diagnosis)
                     and (
                         prompt is None
@@ -598,9 +602,7 @@ class _TraceRead:
                     )
                 ):
                     return refusal(ApiErrorCode.UNAVAILABLE), 0
-                response = after.project(
-                    query, prompt, expired, principal, self.route.key
-                )
+                response = after.project(query, prompt, expired)
                 if isinstance(response, Response):
                     return response, 0
                 content = response.model_dump_json().encode()
