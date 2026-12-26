@@ -9,12 +9,15 @@ from sqlalchemy import update
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
-from kora.db.tables import graph_version, namespace, price_table
+from kora.db.tables import graph_version, namespace, node_instance, price_table
 from kora.engine.admission_preparation import (
     AdmissionPreparationRejected,
+    AdmissionPreparationUnavailable,
+    PreparedAdmissionSnapshot,
     admission_preparation_reservation,
     prepare_admission_snapshot,
 )
+from kora.engine.admission_snapshot import AdmissionDependencies
 from kora.engine.namespace_policy import NamespacePolicyConfiguration
 from kora.engine.price_initialization import PriceConfiguration
 from kora.engine.run_input_values import decode_run_input_value
@@ -32,6 +35,50 @@ from tests.engine.admission_snapshot_support import snapshot_case
 from tests.engine.test_admission_initialization import initializer, rates
 
 __all__ = ["api_capture", "preparer"]
+
+
+@pytest.mark.asyncio
+async def test_page_dependencies_recheck_progress_and_live_graph_caps(
+    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+) -> None:
+    case = await snapshot_case(database, preparer, api_capture, node_path="gate")
+    dependencies = AdmissionDependencies()
+    ir = skeleton_ir()
+    cast(JsonObject, ir["runtime"])["concurrency"] = {"max_running_nodes": 2}
+
+    async def candidate() -> PreparedAdmissionSnapshot:
+        return await prepare_admission_snapshot(
+            database,
+            case.node_id,
+            LIMITS,
+            observed_at=case.promotion.clock.now(),
+            periodic_recheck=True,
+            deadline=asyncio.get_running_loop().time() + 10.0,
+            dependencies=dependencies,
+        )
+
+    initial = await candidate()
+    with pytest.raises(AdmissionPreparationUnavailable):
+        await candidate()
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(node_instance)
+            .where(
+                node_instance.c.run_id == case.promotion.run_id,
+                node_instance.c.node_path == "agent",
+            )
+            .values(status="succeeded")
+        )
+    published = await case.publish(ir)
+    refreshed = await candidate()
+
+    assert initial.caps.nodes is None
+    assert refreshed.checked.pin == initial.checked.pin
+    assert refreshed.caps.scope.version_id == published.graph_version_id.removeprefix(
+        "gv_"
+    )
+    assert refreshed.caps.nodes == 2
+    assert database.units_in_flight() == 0
 
 
 @pytest.mark.asyncio
