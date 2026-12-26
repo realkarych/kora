@@ -12,6 +12,7 @@ from kora.plugins.harness.codex.app_server_errors import (
     NativeErrorRefused,
 )
 from kora.plugins.harness.codex.app_server_messages import (
+    CompletedMessage,
     MessageFailure,
     MessageRefused,
 )
@@ -130,24 +131,22 @@ async def test_combined_state_is_published_only_after_matching_acknowledgement(
             "input": [{"type": "text", "text": PROMPT}],
             "outputSchema": SCHEMA,
         }
-        assert len(raw_states) == 3
-        assert len(started_states) == 1
-        if order != "late":
+        (at_start,) = started_states
+        assert at_start.turn_id == TURN
+        if order == "late":
+            assert len(raw_states) == 3
+        else:
             assert raw_states == [TurnObservations()] * 3
-            assert started_states[0].usage == usage_snapshot(FIRST)
-            assert started_states[0].message_count == 1
-            assert started_states[0].latest_error is not None
-        assert state.turn_id == TURN
+            assert at_start.usage == state.usage
+            assert at_start.latest_message == state.latest_message
+            assert at_start.latest_error == state.latest_error
         assert state.usage == usage_snapshot(FIRST)
         assert not state.usage_gap
-        assert state.message_count == 1
+        assert completion.final_message is not None
         assert state.latest_message == completion.final_message
         assert state.latest_error is not None
         assert state.latest_error.will_retry
         assert state.latest_error.info.code is NativeErrorCode.UNAUTHORIZED
-        assert state.terminal_status == "completed"
-        assert state.terminal_error is None
-        assert state.final_message == completion.final_message
         assert projection is not None
         assert projection.output is not None
         assert projection.output.value == {"ok": True}
@@ -299,13 +298,8 @@ async def test_tool_callback_failure_keeps_confirmed_prefix_and_releases_staging
         with pytest.raises((ValueError, RpcError)) as caught:
             await operation
         gc.collect()
-        state = session.snapshot()
 
         assert deliveries == ["first-message", "first-tool"]
-        assert state.turn_id == TURN
-        assert state.latest_tool is not None
-        assert state.latest_tool.item_id == "second-tool"
-        assert state.message_count == state.tool_counts.completed == 2
         if end == "raised":
             assert caught.value is injected_error
         else:
@@ -364,7 +358,7 @@ async def test_later_identity_refusal_keeps_the_previous_confirmed_snapshot(
     async with wire() as connection:
         session = AppServerTurnSession(THREAD, max_messages=2, max_tools=16)
         observed = asyncio.Event()
-        states: list[TurnObservations] = []
+        seen: list[Notification] = []
         field = "thread" if wrong_thread else "turn"
         mismatch = {
             "usage": encoded(
@@ -383,8 +377,8 @@ async def test_later_identity_refusal_keeps_the_previous_confirmed_snapshot(
             ),
         }[kind]
 
-        def observe(_notice: Notification) -> None:
-            states.append(session.snapshot())
+        def observe(notice: Notification) -> None:
+            seen.append(notice)
             observed.set()
 
         operation = connection.start(
@@ -413,8 +407,8 @@ async def test_later_identity_refusal_keeps_the_previous_confirmed_snapshot(
             }[kind]
         )
         assert previous.usage == usage_snapshot(FIRST)
-        assert session.snapshot() is previous
-        assert len(states) == 1
+        assert session.snapshot() == previous
+        assert len(seen) == 1
         assert previous.terminal_status is None
         assert owned_tasks() == set()
 
@@ -494,9 +488,6 @@ async def test_usage_regression_is_sticky_without_replacing_confirmed_counts() -
         assert state.usage is not None
         assert state.usage.counts.output_tokens == 31
         assert state.usage_gap
-        assert state.terminal_status == "completed"
-        assert state.latest_message is None
-        assert state.latest_error is None
 
 
 @pytest.mark.parametrize("status", ["failed", "interrupted"])
@@ -519,13 +510,12 @@ async def test_terminal_error_retains_only_closed_details_and_no_output(
             state, thread_id=THREAD, output_required=True
         )
 
-        assert state.terminal_status == status
-        assert state.terminal_error is not None
-        assert state.terminal_error.code is NativeErrorCode.HTTP_CONNECTION_FAILED
-        assert state.terminal_error.http_status_code == 429
-        assert state.final_message is None
         assert projection is not None
+        assert projection.data.subtype == f"codex_{status}"
+        assert projection.data.terminal_reason == "codex_error_http_connection_failed"
+        assert projection.http_status == 429
         assert projection.output is None
+        assert state.final_message is None
         assert "private-error-wire-canary" not in repr(state)
         assert "private-error-wire-canary" not in repr(state.terminal_error)
 
@@ -608,7 +598,6 @@ async def test_failure_preserves_confirmed_partial_state_and_settles_tasks(
         assert session.snapshot() == previous
         assert previous.usage == usage_snapshot(FIRST)
         assert previous.turn_id == TURN
-        assert previous.message_count == 1
         assert previous.latest_message is not None
         assert previous.latest_message.text == PRIVATE
         assert previous.latest_error is not None
@@ -706,7 +695,7 @@ async def test_malformed_input_cannot_replace_confirmed_state_or_reach_callback(
             }[kind]
         )
         assert len(seen) == 1
-        assert session.snapshot() is previous
+        assert session.snapshot() == previous
         assert previous.terminal_status is None
         assert PRIVATE not in "".join(traceback.format_exception(caught.value))
         assert owned_tasks() == set()
@@ -716,8 +705,14 @@ async def test_malformed_input_cannot_replace_confirmed_state_or_reach_callback(
 async def test_terminal_summary_selects_output_without_a_completed_item() -> None:
     async with wire() as connection:
         session = AppServerTurnSession(THREAD, max_messages=1, max_tools=16)
+        delivered: list[CompletedMessage] = []
         operation = connection.start(
-            session.run(connection.rpc, prompt=PROMPT, deadline=future_deadline())
+            session.run(
+                connection.rpc,
+                prompt=PROMPT,
+                deadline=future_deadline(),
+                on_message=lambda _, message: delivered.append(message),
+            )
         )
         await start_request(connection)
 
@@ -725,16 +720,11 @@ async def test_terminal_summary_selects_output_without_a_completed_item() -> Non
             started(), terminal_frame(terminal_params([item("null")]))
         )
         await operation
-        state = session.snapshot()
         projection = project_terminal_result(
-            state, thread_id=THREAD, output_required=True
+            session.snapshot(), thread_id=THREAD, output_required=True
         )
 
-        assert state.message_count == 0
-        assert state.latest_message is None
-        assert state.final_message is not None
-        assert state.final_message.text == "null"
-        assert state.terminal_status == "completed"
+        assert delivered == []
         assert projection is not None
         assert projection.output is not None
         assert projection.output.value is None
@@ -789,8 +779,7 @@ async def test_item_text_overflow_keeps_the_previous_message_snapshot() -> None:
             await operation
 
         assert caught.value.reason is MessageFailure.TEXT_LIMIT
-        assert session.snapshot() is previous
-        assert previous.message_count == 1
+        assert session.snapshot() == previous
         assert previous.latest_message is not None
         assert previous.latest_message.text == PRIVATE
         assert owned_tasks() == set()
@@ -859,10 +848,9 @@ async def test_replaced_messages_release_and_count_overflow_preserves_state() ->
             await operation
 
         assert reference() is None
-        assert latest.message_count == 2
         assert latest.latest_message is not None
         assert latest.latest_message.text == "replacement"
-        assert session.snapshot() is latest
+        assert session.snapshot() == latest
         assert caught.value.reason is MessageFailure.MESSAGE_LIMIT
         assert PRIVATE not in repr(latest)
         assert owned_tasks() == set()

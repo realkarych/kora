@@ -122,6 +122,8 @@ async def test_concurrent_policy_rechecks_event_limit(claude_capture: Capture) -
         await policy.both_entered.wait()
         policy.release.set()
         replies = await asyncio.gather(*tasks)
+    for identity in ("first", "second"):
+        events.tool_result(identity, True, "failed")
 
     assert (
         sum(
@@ -136,8 +138,7 @@ async def test_concurrent_policy_rechecks_event_limit(claude_capture: Capture) -
         == 1
     )
     assert sum(event.kind == "tool_call" for event in sink.events) == 1
-    assert events.calls.decided_ids == {"first", "second"}
-    assert stops
+    assert events.observation().bypass.unconfirmed.total == 0
     assert set(stops) == {"max_events"}
     assert not bridge.active
 
@@ -207,15 +208,17 @@ async def test_adapter_exception_order(
     )
     if not exhausted:
         events.assistant("message", agent, (ToolPiece(tool, "call"),))
-        events.tool_result("call", not allowed, "done")
-        events.finish_session()
+    events.tool_result("call", not allowed, "done")
+    events.finish_session()
+    bypass = events.observation().bypass
 
     assert reply.get("hookSpecificOutput") == {
         "hookEventName": "PreToolUse",
         "permissionDecision": "allow" if allowed else "deny",
         "permissionDecisionReason": "kora",
     }
-    assert "call" in events.calls.decided_ids
+    assert not bypass.confirmed
+    assert bypass.unconfirmed.total == 0
     if exhausted:
         assert all(
             kind not in {"tool_call", "decide", "permission_denied"}
@@ -225,7 +228,7 @@ async def test_adapter_exception_order(
     assert sum(kind == "decide" for kind, _ in sink.trace.entries) == decisions
     calls = [event for event in sink.events if event.kind == "tool_call"]
     assert len(calls) == 1
-    assert sum(event.kind == "turn" for event in sink.events) == events.turns == 1
+    assert sum(event.kind == "turn" for event in sink.events) == 1
     assert calls[0].data.output_channel is allowed
     denials = [event.data for event in sink.events if event.kind == "permission_denied"]
     if allowed:
@@ -236,7 +239,6 @@ async def test_adapter_exception_order(
                 tool=tool, tool_use_id="call", source="policy", code="not_allowed"
             )
         ]
-    assert not events.bypass_confirmed
     assert stops == []
     if decisions:
         assert sink.trace.entries.index(("decide", "call")) < sink.trace.entries.index(
@@ -523,6 +525,8 @@ async def test_surface_refusal_denies_waiting_policy_and_later_calls(
         policy.release.set()
         reply = await pending
         later = await session.bridge.hook(hook_input("Bash"), "later", {"signal": None})
+    events.tool_result("pending", True, "denied")
+    events.tool_result("later", True, "denied")
 
     expected = {
         "hookSpecificOutput": {
@@ -534,7 +538,7 @@ async def test_surface_refusal_denies_waiting_policy_and_later_calls(
     assert reply == expected
     assert later == expected
     assert policy.arrivals == 1
-    assert events.calls.decided_ids == {"pending", "later"}
+    assert events.observation().bypass.unconfirmed.total == 0
     assert session.cause == (earlier or "plugin_mismatch")
 
 

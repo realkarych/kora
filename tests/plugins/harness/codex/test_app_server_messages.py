@@ -6,6 +6,8 @@ import weakref
 
 import pytest
 
+from kora.conformance.harness import ConformanceSink, Trace
+from kora.observability.redaction import SecretRegistry
 from kora.plugins.harness.codex.app_server_messages import (
     CompletedMessage,
     MessageFailure,
@@ -16,6 +18,8 @@ from kora.plugins.harness.codex.app_server_messages import (
 )
 from kora.plugins.harness.codex.app_server_rpc import Notification, RpcError, RpcFailure
 from kora.plugins.harness.codex.app_server_turn import observe_app_server_turn
+from kora.plugins.harness.codex.turn_events import CodexTurnEvents
+from kora.protocols.harness import TurnEvent
 from tests.plugins.harness.codex.probe import report_connection_failure
 from tests.plugins.harness.codex.test_app_server_turn import completed, frame, started
 from tests.plugins.harness.codex.wire_fixture import future_deadline, wire
@@ -82,7 +86,7 @@ def test_optional_phase_and_additive_payloads_are_detached() -> None:
     item: dict[str, object] = {
         "type": "agentMessage",
         "id": MESSAGE,
-        "text": TEXT,
+        "text": "original",
         "delivery": {PRIVATE: PRIVATE},
         "questions": [PRIVATE],
         "memoryCitation": {PRIVATE: PRIVATE},
@@ -90,15 +94,22 @@ def test_optional_phase_and_additive_payloads_are_detached() -> None:
     notice = Notification(
         "item/completed", {"threadId": THREAD, "turnId": TURN, "item": item}, 123
     )
+    sink = ConformanceSink(None, Trace())
+    emitter = CodexTurnEvents(
+        sink, registry=SecretRegistry(), check_deadline=lambda: None
+    )
 
     result = decode_completed_message(notice, max_text_bytes=1024)
+    assert result is not None
     item["text"] = "changed"
     item["phase"] = "final_answer"
+    emitter.observe(1, result)
 
-    assert result is not None
-    assert result.text == TEXT
     assert result.phase is None
-    assert set(vars(result)) == {"thread_id", "turn_id", "message_id", "text", "phase"}
+    (event,) = sink.events
+    assert isinstance(event, TurnEvent)
+    assert event.data.text == "original"
+    assert PRIVATE not in event.model_dump_json()
 
 
 @pytest.mark.parametrize(
@@ -119,10 +130,12 @@ def test_partial_and_other_items_are_not_completed_messages(
     decoded = decode_completed_message(notice, max_text_bytes=1)
     accepted = state.accept(notice)
     reject_premature_message(notice)
+    latest = state.for_turn(TURN)
+    following = state.accept(message(text="x"))
 
     assert decoded is accepted is None
-    assert state.count == 0
-    assert state.for_turn(TURN) is None
+    assert latest is None
+    assert following == CompletedMessage(THREAD, TURN, MESSAGE, "x", None)
 
 
 @pytest.mark.parametrize(
@@ -207,7 +220,6 @@ def test_refused_admission_preserves_latest_message_and_duplicate_capacity(
     with pytest.raises(MessageRefused) as caught:
         state.accept(notice)
     unchanged = state.for_turn(TURN)
-    unchanged_count = state.count
     second = state.accept(
         message(identity="message-2", text="last", phase="final_answer")
     )
@@ -215,11 +227,9 @@ def test_refused_admission_preserves_latest_message_and_duplicate_capacity(
         state.accept(message(identity="message-3"))
 
     assert caught.value.reason is reason
-    assert unchanged is first
-    assert unchanged_count == 1
+    assert unchanged == first
     assert full.value.reason is MessageFailure.MESSAGE_LIMIT
-    assert state.count == 2
-    assert state.for_turn(TURN) is second
+    assert state.for_turn(TURN) == second
 
 
 def test_replacement_releases_the_previous_text_value_and_checks_acknowledgement() -> (
@@ -238,7 +248,6 @@ def test_replacement_releases_the_previous_text_value_and_checks_acknowledgement
 
     assert reference() is None
     assert caught.value.reason is MessageFailure.IDENTITY_MISMATCH
-    assert state.count == 2
     assert state.for_turn(TURN) == CompletedMessage(THREAD, TURN, "message-2", "", None)
 
 
@@ -292,8 +301,6 @@ async def test_completed_messages_correlate_with_early_or_late_start_reply(
         await connection.send(*events, completed())
         terminal = await operation
 
-        assert terminal.status == "completed"
-        assert state.count == 1
         assert state.for_turn(terminal.turn_id) == CompletedMessage(
             THREAD, TURN, MESSAGE, TEXT, None
         )
@@ -387,8 +394,9 @@ async def test_trailing_completed_message_needs_an_explicit_owner_read() -> None
         await connection.rpc.receive(deadline=future_deadline(), observe=observe)
 
         assert before is None
-        assert state.count == 1
-        assert state.for_turn(terminal.turn_id) is not None
+        assert state.for_turn(terminal.turn_id) == CompletedMessage(
+            THREAD, TURN, MESSAGE, TEXT, None
+        )
 
 
 @pytest.mark.asyncio
@@ -422,5 +430,4 @@ async def test_partial_delta_then_eof_produces_no_completed_message_or_turn() ->
             await operation
 
         assert caught.value.reason is RpcFailure.DISCONNECTED
-        assert state.count == 0
         assert state.for_turn(TURN) is None

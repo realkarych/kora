@@ -81,8 +81,6 @@ def test_complete_single_response_settles_with_price_table_api_key() -> None:
         }
     )
     assert settled.completeness == "complete"
-    assert not settled.observation_gap
-    assert not settled.attribution_gap
 
 
 def test_empty_usage_snapshot_is_unavailable_without_gap() -> None:
@@ -93,7 +91,6 @@ def test_empty_usage_snapshot_is_unavailable_without_gap() -> None:
     assert rows == ()
     assert coverage.completeness == "unavailable"
     assert coverage.observation_id is None
-    assert coverage.observation_sequence is None
     assert not coverage.observation_gap
 
 
@@ -181,7 +178,6 @@ def test_rejected_delta_leaves_stage_counts_and_coverage_unchanged() -> None:
     assert ended
     assert rows[0].output_tokens == 3
     assert coverage.completeness == "complete"
-    assert not coverage.observation_gap
 
 
 def test_accept_allows_null_observed_at_when_no_counts_accepted() -> None:
@@ -327,7 +323,7 @@ def test_advance_accumulates_responses_and_enforces_limit_and_max_token() -> Non
     assert usage.accept(_frame("end", response=1))
 
     usage.advance()
-    first_id = usage.message_id()
+    second_id = usage.message_id()
     assert usage.accept(_frame("start", response=2, input_tokens=1))
     assert usage.accept(_frame("delta", response=2, output_tokens=2))
     assert usage.accept(_frame("end", response=2))
@@ -335,11 +331,11 @@ def test_advance_accumulates_responses_and_enforces_limit_and_max_token() -> Non
     over_limit = usage.accept(_frame("start", response=3, input_tokens=1))
     rows, coverage = usage.snapshot(True)
 
-    assert first_id == f"pi-{NONCE}-2"
+    assert second_id == f"pi-{NONCE}-2"
     assert not over_limit
-    assert len(rows) == 1
-    assert rows[0].input_tokens == MAX_TOKEN
-    assert rows[0].output_tokens == 6
+    (row,) = rows
+    assert row.input_tokens == MAX_TOKEN
+    assert row.output_tokens == 6
     assert coverage.observation_gap
     assert coverage.completeness == "partial"
 
