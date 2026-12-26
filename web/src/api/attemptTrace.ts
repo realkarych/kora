@@ -38,7 +38,7 @@ type Span = {
   ended_at: string | null
   duration_ms: number | null
 }
-type Turn = {
+export type Turn = {
   seq: number
   role: 'user' | 'assistant' | 'tool'
   kind: 'message' | 'tool_call' | 'tool_result' | 'candidate'
@@ -89,7 +89,7 @@ export type Trace = Outline | Prompt
   | Header & Chunk & { view: 'raw_output'; availability: Availability; candidate_index: number; content_chunk: string; masked: boolean }
   | Header & Page & { view: 'turns'; availability: Availability; turns: Turn[] }
 
-type Query = { view: View; cursor?: string; limit?: number; max_bytes?: number }
+export type Query = { view: View; cursor?: string; limit?: number; max_bytes?: number }
 
 const header = ['namespace', 'run_id', 'attempt_id', 'node_path', 'node_kind', 'attempt_number', 'subgraph_attempt',
   'status', 'error_class', 'view']
@@ -207,7 +207,8 @@ function validTrace(row: unknown, scope: RunScope, attempt: string, query: Query
   if (typeof row.truncated !== 'boolean' || (row.next_cursor !== null
     && (!validCursor(row.next_cursor) || row.next_cursor === cursor))) return false
   if (view === 'turns') return oneOf(row.availability, available) && Array.isArray(row.turns)
-    && row.turns.length <= (limit ?? 20) && row.turns.every(turn)
+    && row.turns.length > 0 && row.turns.length <= (limit ?? 20) && row.turns.every(turn)
+    && row.turns.reduce((sum: number, item: Turn) => sum + new TextEncoder().encode(item.text).length, 0) <= (max_bytes ?? 65536)
   const text = view === 'prompt' ? row.prompt_chunk : row.content_chunk
   if (typeof text !== 'string' || !count(row.offset_bytes) || !count(row.total_bytes)) return false
   const bytes = new TextEncoder().encode(text).length

@@ -10,7 +10,7 @@ const sources = new Set([
   'resources', 'run', 'run-artifacts', 'run-cost', 'run-events-api', 'run-history',
   'run-inspection', 'run-list', 'run-result', 'run-steps', 'run-topology', 'runner-checks',
   'runner-mode', 'server', 'session-run', 'smoke', 'team-bound-inbox', 'team-experiments',
-  'team-inbox', 'team-release',
+  'team-inbox', 'team-release', 'trace-details',
 ])
 
 export function failureSite(error: Error): { source: string; line: number } | undefined {

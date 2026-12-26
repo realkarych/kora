@@ -120,3 +120,44 @@
   max-height: min(36dvh, 24rem);
 }
 .attempt-trace :is(p, .trace-step) + button { margin-top: 8px; }
+.trace-actions, .trace-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin-block: 8px;
+}
+.trace-actions button { flex: 1 0 auto; }
+.trace-actions button[aria-expanded="true"] {
+  color: var(--accent);
+  background: var(--selected);
+  border-color: var(--accent);
+}
+.trace-list, .trace-row, .trace-candidate { font-variant-numeric: tabular-nums; }
+.trace-list li, .trace-candidate { padding-block: 8px; border-top: 1px solid var(--line); }
+.trace-list .trace-row, .trace-candidate .trace-row { margin: 0 0 4px; }
+.trace-row [data-state] { margin-left: auto; }
+.trace-flag, .trace-row [data-state] {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--fill-gray);
+}
+.trace-row [data-state="error"] { color: var(--danger); background: var(--danger-bg); }
+.trace-row [data-state="ok"] { color: var(--positive); background: var(--positive-bg); }
+.trace-flag {
+  color: var(--attention);
+  background: var(--attention-bg);
+}
+.trace-track { margin-top: 6px; background: var(--fill-gray); }
+.trace-track span { display: block; border-top: 5px solid var(--accent); }
+.attempt-trace .trace-diff { padding: 8px 0; }
+.trace-diff [data-change] {
+  display: grid;
+  grid-template-columns: 2ch minmax(0, 1fr);
+  padding-inline: 8px;
+}
+.trace-diff [data-change="Added"] { color: var(--positive); background: var(--positive-bg); }
+.trace-diff [data-change="Removed"] { color: var(--danger); background: var(--danger-bg); }
+.trace-diff [aria-hidden] { user-select: none; font-weight: 700; }
