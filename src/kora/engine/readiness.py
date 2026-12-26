@@ -11,11 +11,12 @@ from kora.engine.graph_types import read_document
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT
 from kora.ir.config import BranchConfig
+from kora.ir.declarations import InputRef
 from kora.ir.first_slice_configuration import validate_first_slice_configuration
 from kora.ir.graph_links import validate_graph_links
 from kora.ir.json import JsonObject
 from kora.ir.personal_dag import supported_dag
-from kora.ir.topology import BranchNode, Graph, Subgraph, SubgraphNode
+from kora.ir.topology import BranchNode, Graph, Node, Subgraph, SubgraphNode
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import raise_safe
 
@@ -138,6 +139,97 @@ def branch_targets(config: BranchConfig, *, ordinary: bool = False) -> tuple[str
     return config.cases[0].to[0], config.else_[0]
 
 
+def _readiness_input(
+    graph: Graph | Subgraph,
+    name: str,
+    source: InputRef,
+    body: BodyIteration | None,
+    *,
+    personal_dag: bool,
+) -> ReadinessInput:
+    if source.from_ is MISSING:
+        raise ReadinessRejected()
+    producer = graph.nodes.get(source.from_)
+    if source.from_ != "$params" and (producer is None or source.output is MISSING):
+        raise ReadinessRejected()
+
+    export = None
+    if isinstance(producer, SubgraphNode) and personal_dag:
+        if (
+            not isinstance(graph, Graph)
+            or graph.subgraphs is MISSING
+            or source.output is MISSING
+        ):
+            raise ReadinessRejected()
+        definition = graph.subgraphs[producer.config.body]
+        if definition.outputs is MISSING:
+            raise ReadinessRejected()
+        ref = definition.outputs[source.output]
+        export = ExportSource(ref.from_, definition.nodes[ref.from_].kind, ref.output)
+
+    body_producer = producer if body is not None else None
+    return ReadinessInput(
+        name,
+        source.from_,
+        None if source.output is MISSING else source.output,
+        source.type,
+        None if source.path is MISSING else source.path,
+        optional=source.optional is True,
+        invariant=body_producer is not None and body_producer.attempt_invariant is True,
+        producer_kind=body_producer.kind if body_producer is not None else None,
+        export=export,
+    )
+
+
+def _readiness_node(
+    graph: Graph | Subgraph,
+    name: str,
+    node: Node,
+    body: BodyIteration | None,
+    *,
+    personal_dag: bool,
+) -> ReadinessNode:
+    predecessors = set(() if node.depends_on is MISSING else node.depends_on)
+    if not predecessors.issubset(graph.nodes):
+        raise ReadinessRejected()
+    required_predecessors: set[str] = set()
+    inputs: list[ReadinessInput] = []
+    for input_name, source in () if node.inputs is MISSING else node.inputs.items():
+        entry = _readiness_input(
+            graph, input_name, source, body, personal_dag=personal_dag
+        )
+        inputs.append(entry)
+        if entry.producer == "$params":
+            continue
+        predecessors.add(entry.producer)
+        if not entry.optional:
+            required_predecessors.add(entry.producer)
+
+    targets: tuple[str, ...] = ()
+    choices: tuple[tuple[str, ...], ...] = ()
+    if isinstance(node, BranchNode):
+        targets = tuple(
+            target
+            for target in branch_targets(node.config, ordinary=body is not None)
+            if body is None or target != "$fail_attempt"
+        )
+        if personal_dag:
+            choices = branch_groups(node.config)
+    return ReadinessNode(
+        name,
+        node.kind,
+        "all_success" if node.trigger_rule is MISSING else node.trigger_rule,
+        tuple(sorted(predecessors)),
+        tuple(sorted(required_predecessors)),
+        tuple(inputs),
+        targets=targets,
+        body=body,
+        invariant=body is not None and node.attempt_invariant is True,
+        choices=choices,
+        personal_dag=personal_dag,
+    )
+
+
 def graph_readiness(
     scope: GraphResourceScope,
     pin: GraphVersionPin,
@@ -146,98 +238,33 @@ def graph_readiness(
     *,
     replay_skipped: frozenset[str] = frozenset(),
 ) -> PreparedReadiness:
-    nodes = graph.nodes
     personal_dag = isinstance(graph, Graph) and supported_dag(
         graph, replay_skipped=replay_skipped
     )
-    prepared: dict[str, ReadinessNode] = {}
-    for name, node in nodes.items():
-        inputs: list[ReadinessInput] = []
-        predecessors = set(() if node.depends_on is MISSING else node.depends_on)
-        if not predecessors.issubset(nodes):
-            raise ReadinessRejected()
-        required_predecessors: set[str] = set()
-        for input_name, source in () if node.inputs is MISSING else node.inputs.items():
-            if source.from_ is MISSING or (
-                source.from_ != "$params"
-                and (source.from_ not in nodes or source.output is MISSING)
-            ):
-                raise ReadinessRejected()
-            export = None
-            producer = nodes.get(source.from_)
-            if isinstance(producer, SubgraphNode) and personal_dag:
-                if (
-                    not isinstance(graph, Graph)
-                    or graph.subgraphs is MISSING
-                    or source.output is MISSING
-                ):
-                    raise ReadinessRejected()
-                definition = graph.subgraphs[producer.config.body]
-                if definition.outputs is MISSING:
-                    raise ReadinessRejected()
-                ref = definition.outputs[source.output]
-                export = ExportSource(
-                    ref.from_, definition.nodes[ref.from_].kind, ref.output
-                )
-            inputs.append(
-                ReadinessInput(
-                    input_name,
-                    source.from_,
-                    None if source.output is MISSING else source.output,
-                    source.type,
-                    None if source.path is MISSING else source.path,
-                    source.optional is True,
-                    body is not None
-                    and source.from_ in nodes
-                    and nodes[source.from_].attempt_invariant is True,
-                    nodes[source.from_].kind
-                    if body and source.from_ in nodes
-                    else None,
-                    export,
-                )
-            )
-            if source.from_ != "$params":
-                predecessors.add(source.from_)
-                if source.optional is not True:
-                    required_predecessors.add(source.from_)
-        prepared[name] = ReadinessNode(
-            name,
-            node.kind,
-            "all_success" if node.trigger_rule is MISSING else node.trigger_rule,
-            tuple(sorted(predecessors)),
-            tuple(sorted(required_predecessors)),
-            tuple(inputs),
-            tuple(
-                target
-                for target in branch_targets(node.config, ordinary=body is not None)
-                if body is None or target != "$fail_attempt"
-            )
-            if isinstance(node, BranchNode)
-            else (),
-            body,
-            body is not None and node.attempt_invariant is True,
-            branch_groups(node.config)
-            if personal_dag and isinstance(node, BranchNode)
-            else (),
-            personal_dag,
-        )
-    owners: set[str] = set()
+    prepared = {
+        name: _readiness_node(graph, name, node, body, personal_dag=personal_dag)
+        for name, node in graph.nodes.items()
+    }
+    owned_targets: set[str] = set()
     for owner in prepared.values():
         for target in owner.targets:
-            if (
-                target in owners
-                or target not in nodes
-                or (controls := nodes[target].depends_on) is MISSING
-                or owner.path not in controls
-            ):
+            if target in owned_targets or target not in graph.nodes:
                 raise ReadinessRejected()
-            owners.add(target)
+            controls = graph.nodes[target].depends_on
+            if controls is MISSING or owner.path not in controls:
+                raise ReadinessRejected()
+            owned_targets.add(target)
+
     ordered = tuple(
         TopologicalSorter(
             {name: prepared[name].predecessors for name in sorted(prepared)}
         ).static_order()
     )
     position = {name: index for index, name in enumerate(ordered)}
+
+    def in_graph_order(paths: tuple[str, ...]) -> tuple[str, ...]:
+        return tuple(sorted(paths, key=position.__getitem__))
+
     return PreparedReadiness(
         (
             scope.namespace_id,
@@ -248,13 +275,9 @@ def graph_readiness(
         tuple(
             replace(
                 prepared[name],
-                predecessors=tuple(
-                    sorted(prepared[name].predecessors, key=position.__getitem__)
-                ),
-                required_predecessors=tuple(
-                    sorted(
-                        prepared[name].required_predecessors, key=position.__getitem__
-                    )
+                predecessors=in_graph_order(prepared[name].predecessors),
+                required_predecessors=in_graph_order(
+                    prepared[name].required_predecessors
                 ),
             )
             for name in ordered
