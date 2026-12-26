@@ -988,18 +988,19 @@ def mock_violations(
                     clients.add(local)
                 else:
                     shadowed.add(local)
-                if name == "unittest.mock" or name.startswith("unittest.mock."):
-                    if not (
-                        source.relative.startswith("tests/")
-                        and name == "unittest.mock.create_autospec"
-                        and alias is None
-                        and node in tree.body
-                    ):
-                        yield Violation(
-                            source.relative,
-                            node.lineno,
-                            "only external client autospecs are allowed",
-                        )
+                if name != "unittest.mock" and not name.startswith("unittest.mock."):
+                    continue
+                if not (
+                    source.relative.startswith("tests/")
+                    and name == "unittest.mock.create_autospec"
+                    and alias is None
+                    and node in tree.body
+                ):
+                    yield Violation(
+                        source.relative,
+                        node.lineno,
+                        "only external client autospecs are allowed",
+                    )
         elif isinstance(node, ast.arg):
             shadowed.add(node.arg)
         elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
