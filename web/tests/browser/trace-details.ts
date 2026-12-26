@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
+import { holdDeniedTraceBody } from './attempt-trace.ts'
 import { checkKeyboardFocus } from './page.ts'
 import { journey, origin, root } from './run-list.ts'
 import { events, saved } from './run-result.ts'
@@ -134,6 +135,18 @@ export async function checkTraceDetails(output: string) {
     assert.equal(await list.getByText('Masked', { exact: true }).count(), 1)
     assert.equal(await trace.getByText('Truncated', { exact: true }).count(), 1)
     await appearance('turns')
+    await press('Hide turns')
+    pages.set('turns&limit=20', { ...turns, next_cursor: null, turns: [
+      { ...call, seq: 0, text: '' }, { ...result, seq: 1 }, { ...turn, seq: 2 },
+    ] })
+
+    await press('Show turns')
+    const firstTurn = list.getByRole('listitem').first()
+    await firstTurn.getByText('No text recorded.').waitFor()
+
+    await checkKeyboardFocus(firstTurn)
+    assert.equal(await firstTurn.locator('pre').count(), 0)
+    assert.match(await firstTurn.innerText(), /Result in turn 1/u)
     await press('Hide attempt trace')
 
     const unavailable = { ...outline.sections, raw_output: { ...present, availability: 'expired' },
@@ -244,6 +257,7 @@ export async function checkTraceDetails(output: string) {
     for (const [view, status] of [['prompt', 404], ['raw_output', 404], ['turns&limit=20', 403], ['turns&limit=20', 401]] as const) {
       await openPair()
       if (status !== 404) {
+        await holdDeniedTraceBody(page, endpoint + '?view=' + view)
         await press('Compare with prompt')
         await diff.waitFor()
       }
@@ -259,6 +273,7 @@ export async function checkTraceDetails(output: string) {
 
       assert.equal(await diff.count(), 0)
       assert.equal(await candidate.count(), 0)
+      if (status !== 404) assert.equal(await page.locator('body').getAttribute('data-trace-aborted'), String(status))
       assert.doesNotMatch(await page.locator('body').innerText(), /private|test-model|<img>/u)
       if (status === 404) await press('Hide attempt trace')
       if (status === 403) {

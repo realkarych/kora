@@ -74,7 +74,7 @@ export function TurnList({ page }: { page: NonNullable<Evidence['turns']> }) {
       <CaptureFlags truncated={page.truncated} masked={false} />
     </div>
     <ol className="trace-list" role="list" aria-label="Recorded turns">
-      {page.turns.map(turn => <li key={turn.seq}>
+      {page.turns.map(turn => <li key={turn.seq} tabIndex={turn.text ? undefined : -1}>
         <div className="trace-row">
           <strong>Turn {turn.seq} · {turn.role}</strong>
           <span>{turn.kind.replaceAll('_', ' ')}</span>
@@ -85,7 +85,9 @@ export function TurnList({ page }: { page: NonNullable<Evidence['turns']> }) {
         {turn.tool_name !== null && <div>Tool <code>{visible(turn.tool_name)}</code></div>}
         {turn.call_id !== null && <div>Call ID <code>{visible(turn.call_id)}</code>
           {pairs.has(turn.seq) && <> · {turn.kind === 'tool_call' ? 'Result' : 'Call'} in turn {pairs.get(turn.seq)}</>}</div>}
-        <pre role="region" aria-label={'Turn ' + String(turn.seq) + ' text'} tabIndex={0}>{visible(turn.text)}</pre>
+        {turn.text
+          ? <pre role="region" aria-label={'Turn ' + String(turn.seq) + ' text'} tabIndex={0}>{visible(turn.text)}</pre>
+          : <p>No text recorded.</p>}
       </li>)}
     </ol>
   </>

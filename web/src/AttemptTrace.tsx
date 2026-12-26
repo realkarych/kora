@@ -139,8 +139,9 @@ export default function AttemptTrace({ scope, attempt, denied }: Props) {
       if (!prompt || !next.prompt.next_cursor) restoreFocus(promptRegion.current)
     } else if (next && (view === 'raw_output' || view === 'turns' || view === 'comparison')) {
       const position = turns?.turns.length ?? 0
-      const target = view === 'turns' ? content.current?.querySelectorAll<HTMLElement>('.trace-turns pre')[position]
-          ?? content.current?.querySelector<HTMLElement>('.trace-turns li:last-child pre')
+      const rows = view === 'turns' ? content.current?.querySelectorAll<HTMLElement>('.trace-turns li') : undefined
+      const row = rows?.[position] ?? rows?.[position - 1]
+      const target = view === 'turns' ? row?.querySelector('pre') ?? row
         : view === 'raw_output' ? content.current?.querySelector<HTMLElement>('.trace-candidate:last-of-type pre')
           : content.current?.querySelector<HTMLElement>('.trace-diff')
       restoreFocus(target ?? null)

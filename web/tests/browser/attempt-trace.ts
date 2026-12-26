@@ -1,9 +1,32 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { join } from 'node:path'
+import type { Page } from 'playwright'
 import { checkKeyboardFocus } from './page.ts'
 import { journey, origin, root } from './run-list.ts'
 import { eventGraph, saved } from './run-result.ts'
+
+export async function holdDeniedTraceBody(page: Page, endpoint: string) {
+  await page.evaluate(url => {
+    const fetch = window.fetch.bind(window)
+    window.fetch = async (input, init) => {
+      const request = new Request(input, init)
+      const response = await fetch(input, init)
+      if (request.url !== url || (response.status !== 401 && response.status !== 403)) return response
+      const bytes = await response.bytes()
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes)
+          request.signal.addEventListener('abort', () => {
+            document.body.dataset.traceAborted = String(response.status)
+            controller.error(new TypeError('Aborted'))
+          }, { once: true })
+        },
+      })
+      return new Response(body, { status: response.status, headers: response.headers })
+    }
+  }, endpoint)
+}
 
 export async function checkAttemptTrace(output: string) {
   await journey('disabled', async (page, diagnostics) => {
@@ -253,25 +276,7 @@ export async function checkAttemptTrace(output: string) {
     await open()
     await page.clock.install({ time: 1000 })
     await page.clock.pauseAt(5000)
-    await page.evaluate(url => {
-      const fetch = window.fetch.bind(window)
-      window.fetch = async (input, init) => {
-        const request = new Request(input, init)
-        const response = await fetch(input, init)
-        if (request.url !== url || (response.status !== 401 && response.status !== 403)) return response
-        const bytes = await response.bytes()
-        const body = new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.enqueue(bytes)
-            request.signal.addEventListener('abort', () => {
-              document.body.dataset.traceAborted = String(response.status)
-              controller.error(new TypeError('Aborted'))
-            }, { once: true })
-          },
-        })
-        return new Response(body, { status: response.status, headers: response.headers })
-      }
-    }, more)
+    await holdDeniedTraceBody(page, more)
     await page.route(more, route => route.fulfill({ status: 403, contentType: 'application/json', body: 'private' }), { times: 1 })
 
     await press('Load more')
