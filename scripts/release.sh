@@ -148,7 +148,7 @@ if [[ ! -f $5 || ! -s $5 ]] || ! grep -Fq -- "$sha" "$5" ||
 fi
 
 work=$(mktemp -d)
-trap 'rm -r "$work"' EXIT
+trap 'rm -rf -- "$work"' EXIT
 work=$(cd "$work" && pwd -P)
 candidate="$work/candidate"
 assets="$candidate/assets"
@@ -217,8 +217,8 @@ if [[ -n $pages_branch ]]; then
     done
     gpg --batch --dearmor --output "$work/keyring.gpg" "$apt/kora.asc"
     gpgv --keyring "$work/keyring.gpg" "$apt/dists/stable/Release.gpg" "$apt/dists/stable/Release"
-    gpgv --keyring "$work/keyring.gpg" --output "$work/checked" "$apt/dists/stable/InRelease"
-    cmp "$work/checked" "$apt/dists/stable/Release"
+    gpgv --keyring "$work/keyring.gpg" --output - "$apt/dists/stable/InRelease" |
+      cmp - "$apt/dists/stable/Release"
   fi
 fi
 touch "$site/.nojekyll"
@@ -299,8 +299,15 @@ if [[ $has_pages == false ]]; then
   gh api -X POST "repos/$repo/pages" -f 'source[branch]=gh-pages' -f 'source[path]=/' --silent
 fi
 echo "Published $tag. Waiting for the signed Pages index."
-curl -q --fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 10 \
-  --max-time 25 "https://realkarych.github.io/kora/apt/dists/stable/InRelease?v=$version" \
-  -o "$work/published"
-cmp "$work/published" "$site/apt/dists/stable/InRelease"
+base=https://realkarych.github.io/kora/apt
+for file in dists/stable/InRelease kora.asc; do
+  for attempt in {1..30}; do
+    if curl -qfsS --max-time 20 "$base/$file?v=$version" -o "$work/published" &&
+      cmp -s "$work/published" "$site/apt/$file"; then
+      break
+    fi
+    [[ $attempt != 30 ]] || fail "Pages has not served the reviewed $file yet"
+    sleep 10
+  done
+done
 echo "Verified Kora $tag on GitHub Releases, Homebrew and APT."
