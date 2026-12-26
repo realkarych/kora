@@ -34,7 +34,7 @@ Key rules for step retries.
 - An eligible failure reruns only that step with its original inputs after Kora confirms the previous process exited. Downstream nodes wait for the succeeded attempt.
 - Schema validation triggers `artifact_invalid` only when output violates `output_schema`. A valid JSON answer with the wrong label succeeds and does not retry.
 - Replaying a request with the same `--idempotency-key` returns the same run even after attempts are exhausted.
-- `branch` nodes reject `retry`. The fixed `cmd=["python", "-m", "kora.standalone.feedback_report"]` command also rejects any `retry` setting, even `max_attempts=1` (`DSL011` and `IR028`), and `compare_matches` producers must stay on one attempt.
+- `branch` nodes reject `retry`. The fixed `cmd=["python", "-m", "kora.standalone.feedback_report"]` command also rejects any `retry` setting, even `max_attempts=1` (`DSL011` on compile, `IR028` on raw IR deployment), and `compare_matches` producers must stay on one attempt.
 
 ## Bounded subgraphs
 

@@ -1,6 +1,6 @@
 ---
 title: "Спецификация Python DSL"
-description: "Статическая грамматика графов на Python, разрешенные импорты, профили развертывания, ограничения, структура IR и диагностика."
+description: "Статическая грамматика графов на Python, разрешённые импорты, профили развёртывания, ограничения, структура IR и диагностика."
 sidebar:
   label: "Python DSL"
 ---
@@ -23,7 +23,7 @@ Kora компилирует ограниченное статическое по
 | Размер файла | 64 KiB (65 536 байт) | Проверяется до разбора |
 | Токены Python | 1 024 токена | Имена, литералы, пунктуация, отступы и концы логических строк, без комментариев и пустых строк |
 | Вложенность скобок | 16 уровней | Суммарная глубина `()`, `[]` и `{}` |
-| Узлы персонального графа | 32 узла | Обертка и все узлы тела подграфа, умноженные на `max_attempts` |
+| Узлы персонального графа | 32 узла | Обёртка и все узлы тела подграфа, умноженные на `max_attempts` |
 | Входные порты узла | От 1 до 32 портов | Обязательны для каждого узла в персональных графах |
 | Конфиг агента или `spec` трансформации | 64 KiB | Размер канонического JSON |
 
@@ -35,11 +35,11 @@ Kora компилирует ограниченное статическое по
 
 Парсер отклоняет управляющие конструкции Python (`if`, `for`, `while`, `try`), произвольные вызовы функций, строки с префиксами (`f"..."`, `r"..."`, `b"..."`) и обратные слеши экранирования в строковых литералах. Шаблонные маркеры вроде `{{` и `}}` в литералах запрещены. Используйте обычные строки в одинарных, двойных или тройных кавычках.
 
-## Разрешенные импорты
+## Разрешённые импорты
 
-Допускаются только абсолютные инструкции `from ... import ...` без `as` и повторяющихся имен.
+Допускаются только абсолютные инструкции `from ... import ...` без `as` и повторяющихся имён.
 
-| Модуль | Разрешенные имена | Когда требуются |
+| Модуль | Разрешённые имена | Когда требуются |
 | --- | --- | --- |
 | `kora` | `graph`, `node`, `select`, `optional`, `branch`, `subgraph` | Персональные и командные графы (`graph` и `node` обязательны всегда) |
 | `kora` | `approval`, `graph`, `node` | Формы с CLI-подтверждением и отбором кандидатов |
@@ -59,26 +59,26 @@ Kora компилирует ограниченное статическое по
 
 Имя функции графа, `namespace`, идентификаторы узлов, имена портов и имена `@subgraph` подчиняются правилу `NodeId` `^[a-z][a-z0-9_]{0,63}$`. Идентификаторы узлов и локальные переменные должны быть уникальны в своей области видимости. Зарезервированные имена (`approval`, `graph`, `node`, `__debug__`, импортированные символы и имена объявленных моделей или подграфов) нельзя повторно использовать для переменных, классов или функции графа.
 
-## Поддерживаемые формы по профилям развертывания
+## Поддерживаемые формы по профилям развёртывания
 
-Компилятор принимает несколько фиксированных схем помимо общих персональных графов. Конкретный сервис допускает к развертыванию только те формы, которые поддерживает его среда выполнения.
+Команда `kora compile` принимает все перечисленные ниже формы графов. При развёртывании каждый сервис (персональный на Mac с Apple silicon или командный) допускает только те формы, которые поддерживает его среда выполнения.
 
-| Форма графа | Пример в репозитории | Компилятор | Персональный macOS | Командный сервис |
-| --- | --- | --- | --- | --- |
-| Один агент Codex или Pi без инструментов | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) | Поддерживается | Допускается | Допускается |
-| Общий DAG (`agent`, `transform`, `branch`, `retry`, `@subgraph`) | [Руководство по многошаговому графу](./graphs.md) | Поддерживается | Допускается | Отклоняется |
-| Фиксированные формы `feedback_report` (рейтинг, ветвление, сравнение двух агентов) | [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py) | Поддерживается | Допускается | Отклоняется |
-| Последовательная цепочка из двух агентов | [`ci-triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Поддерживается | Допускается | Отклоняется |
-| Двухшаговая проверка в Inbox (`node.human_input`) | [`review`](https://github.com/realkarych/kora/blob/master/examples/review/graph.py) | Поддерживается | Отклоняется | Допускается |
-| Проверка цитаты перед Inbox (`node.check` + `node.human_input`) | [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/graph.py) | Поддерживается | Отклоняется | Только стенд с записанным Codex |
-| Цепочка с CLI-подтверждением (`approval(channel="cli")` + `>>`) | [`walking-skeleton`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py), [`live-claude-local-git`](https://github.com/realkarych/kora/blob/master/examples/live-claude-local-git/graph.py) | Поддерживается | Отклоняется | Отклоняется в базовом `serve-team` |
-| Отбор кандидатов с VCS-подтверждением черновика PR | [`sql_orders`](https://github.com/realkarych/kora/blob/master/examples/sql_orders/graph.py) | Поддерживается | Отклоняется | Отклоняется (только проверка авторского IR) |
+| Форма | Пример | Личный | Командный |
+| --- | --- | --- | --- |
+| Один агент Codex или Pi без инструментов | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) | Да | Да |
+| Общий DAG (`agent`, `transform`, `branch`, `retry`, `@subgraph`) | [Руководство по многошаговому графу](./graphs.md) | Да | Нет |
+| Фиксированные формы `feedback_report` (рейтинг, ветвление, сравнение двух агентов) | [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py) | Да | Нет |
+| Последовательная цепочка из двух агентов | [`ci-triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Да | Нет |
+| Двухшаговая проверка в Inbox (`node.human_input`) | [`review`](https://github.com/realkarych/kora/blob/master/examples/review/graph.py) | Нет | Да |
+| Проверка цитаты перед Inbox (`node.check` + `node.human_input`) | [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/graph.py) | Нет | Только стенд с записанными ответами Codex |
+| Цепочка с CLI-подтверждением (`approval(channel="cli")` + `>>`) | [`walking-skeleton`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py), [`live-claude-local-git`](https://github.com/realkarych/kora/blob/master/examples/live-claude-local-git/graph.py) | Нет | Нет в базовом `serve-team` |
+| Отбор кандидатов с VCS-подтверждением черновика PR | [`sql_orders`](https://github.com/realkarych/kora/blob/master/examples/sql_orders/graph.py) | Нет | Нет (только проверка авторского IR) |
 
 ### Ручной ввод, подтверждение и отбор кандидатов
 
 Для участия человека предусмотрены две разные конструкции под разные профили.
 
-- `node.human_input("review", result=agent_var, question="...")` завершает двухшаговый командный граф с очередью Inbox, принимая непустой печатный вопрос длиной до 512 символов, часовой таймаут и ошибку при истечении времени. Вариант с `node.check("quote_source", rule="quote_in_input.v1", ...)` и `evidence=proof.report` предназначен только для фиксированного графа `support_topic` на тестовом стенде с записанным Codex. Подробнее в разделе [командные развертывания](./team.md).
+- `node.human_input("review", result=agent_var, question="...")` завершает двухшаговый командный граф с очередью Inbox, принимая непустой печатный вопрос длиной до 512 символов, часовой таймаут и ошибку при истечении времени. Вариант с `node.check("quote_source", rule="quote_in_input.v1", ...)` и `evidence=proof.report` предназначен только для фиксированного графа `support_topic` на тестовом стенде с записанными ответами Codex. Подробнее в разделе [командные развёртывания](./team.md).
 - `approval(...)` требует импорта `approval` из `kora`, а также аргументов `repo`, `rev` и `vcs="git"` в `@graph`. В формах `walking-skeleton` и локального Git с `VcsRef` используется `channel="cli"`, `on_expiry="fail"` и явное ребро `>>` между агентом Claude и командой проверки. В форме отбора кандидатов (`examples/sql_orders/graph.py`) описываются параллельные агенты Claude с выходом `VcsRef`, команды бенчмарков, один селектор и `approval(..., channel="vcs", draft=True, binds=...)`. См. [примеры](./examples.md).
 
 ## Команда компиляции и структура IR
@@ -113,5 +113,5 @@ kora compile graph.py --format json
 | `DSL011` | Неподдерживаемый именованный аргумент в узле или декораторе | Сверьте имя с подсказкой и уберите `retry` у фиксированного `feedback_report` |
 | `DSL016` | Превышен размер файла, лимит в 1 024 токена, вложенность, синтаксис, импорт или ошибка Pydantic | Замените громоздкие словари схем на `BaseModel`, уберите экранирование и неподдерживаемые типы |
 | `IR018` | Поле `harness` агента не совпадает с настройкой сервиса | Укажите `"codex"` или `"pi"` на всех агентах в соответствии с запущенным сервисом |
-| `IR022` | Ошибка во встроенной JSON Schema или неразрешенная ссылка `$ref` | Исправьте ключевые слова схемы и оставьте только локальные ссылки |
-| `IR028` | Несовместимый профиль развертывания, несовпадение типов или запрещенная политика | Уберите политики инструментов у персональных агентов, ограничьте темы `feedback_report` или выберите подходящий профиль |
+| `IR022` | Ошибка во встроенной JSON Schema или неразрешённая ссылка `$ref` | Исправьте ключевые слова схемы и оставьте только локальные ссылки |
+| `IR028` | Несовместимый профиль развёртывания, несовпадение типов или запрещённая политика | Уберите политики инструментов у персональных агентов, ограничьте темы `feedback_report` или выберите подходящий профиль |

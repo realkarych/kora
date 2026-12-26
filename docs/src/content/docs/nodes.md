@@ -52,7 +52,11 @@ audit = node.transform(
     "audit",
     op="project",
     trigger_rule="none_failed_min_one_success",
-    inputs={"a": optional(link.output), "b": optional(review.output), "meta": "$params"},
+    inputs={
+        "a": optional(link.output),
+        "b": optional(review.output),
+        "meta": "$params",
+    },
     spec={
         "action": {"coalesce": ["a.action", "b.action"]},
         "source": "meta.queue",
@@ -110,7 +114,10 @@ combine = node.transform(
 delta = node.transform(
     "delta",
     op="compare",
-    inputs={"left": select(a.summary, "ids"), "right": select(b.summary, "ids")},
+    inputs={
+        "left": select(a.summary, "ids"),
+        "right": select(b.summary, "ids"),
+    },
     spec={"mode": "sets"},
     output_schema=Comparison,
 )
@@ -137,7 +144,7 @@ _rank = node.command(
 )
 ```
 
-It accepts only `cmd`, `inputs`, `output={"report": StructuredOutput}`, and `output_file="report.json"`. Setting `retry` on this command fails with `DSL011` and `IR028`, even for `max_attempts=1`.
+It accepts only `cmd`, `inputs`, `output={"report": StructuredOutput}`, and `output_file="report.json"`. Setting `retry` on this command fails compilation with `DSL011` and raw IR deployment with `IR028`, even for `max_attempts=1`.
 
 Four input maps are valid, each bound to `$params` under `"data"` and complete agent `.summary` outputs.
 

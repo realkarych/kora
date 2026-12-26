@@ -4,7 +4,7 @@ description: "Публикация версий без запуска, закр�
 sidebar: { label: "Релизы и откат" }
 ---
 
-Допустим, вы поправили промпт в `$HOME/kora-tutorial/graph.py`, выкатили версию `2` и заметили просадку качества. Разделение `deploy`, `trigger` и `set-default` позволяет сначала проверить схему новой версии, привязать запуски к точному `gv_` ID и сразу вернуть версию по умолчанию на `1`.
+Допустим, вы поправили промпт в `$HOME/kora-tutorial/graph.py`, опубликовали версию `2` и заметили снижение качества. Разделение `deploy`, `trigger` и `set-default` позволяет сначала проверить схему новой версии, привязать запуски к точному `gv_` ID и сразу вернуть версию по умолчанию на `1`.
 
 ## Публикация и проверка версии по умолчанию
 
@@ -61,16 +61,17 @@ kora launchable-graphs classify_support
 
 ## Публикация из проверенного коммита Git
 
-Чтобы опубликовать файл строго из проверенного коммита без локальных правок, используйте [`examples/graph-from-git.sh`](https://github.com/realkarych/kora/blob/master/examples/graph-from-git.sh) из корня репозитория `kora`. Задайте в `REVIEWED_COMMIT` полный 40-символьный SHA в нижнем регистре. Скрипт читает blob из коммита, проверяет лимит 64 KiB, компилирует граф локально и сохраняет квитанцию рядом с SHA коммита.
+Чтобы опубликовать файл строго из проверенного коммита без локальных правок, используйте [`examples/graph-from-git.sh`](https://github.com/realkarych/kora/blob/master/examples/graph-from-git.sh) из корня репозитория `kora`. Задайте в `REVIEWED_COMMIT` полный 40-символьный SHA в нижнем регистре. Скрипт читает файл напрямую из коммита, проверяет лимит 64 KiB, компилирует граф локально и сохраняет квитанцию рядом с SHA коммита.
 
 ```sh
 cd "$HOME/src/kora"
-REVIEWED_COMMIT="replace-with-40-char-lowercase-sha"
+REVIEWED_COMMIT="your-40-char-lowercase-sha"
 (
   set -eu
   release="$(mktemp -d)"
   printf 'Private release files in %s\n' "$release"
-  examples/graph-from-git.sh "$REVIEWED_COMMIT" examples/support-topic/graph.py >"$release/graph.py"
+  examples/graph-from-git.sh "$REVIEWED_COMMIT" \
+    examples/support-topic/graph.py >"$release/graph.py"
   kora compile "$release/graph.py" --format json >"$release/graph.json"
   kora deploy "$release/graph.json" --json >"$release/$REVIEWED_COMMIT.json"
   cat "$release/$REVIEWED_COMMIT.json"
@@ -81,7 +82,7 @@ Kora записывает SHA-256 исходного файла в `meta.source_
 
 ## Командные роли и защищённые графы
 
-На командном сервере (см. [Работа в команде](./team.md)) **Editor** запускает `kora deploy` и `kora set-default`, **Viewer** читает `kora launchable-graphs`, а **Operator** вызывает `kora trigger` после того как **Admin** включит сервисный аккаунт графа.
+На командном сервере (см. [Работа в команде](./team.md)) **Editor** выполняет `kora deploy` и `kora set-default`, **Viewer** читает `kora launchable-graphs`, а **Operator** вызывает `kora trigger` после того, как **Admin** включит сервисный аккаунт графа.
 
 Если владелец сервера защитил граф переменной `KORA_TEAM_GRAPH_PROTECTION`, прямой `deploy` изменённого промпта и прямой `set-default` вернут `403`. **Editor** проверяет текущую ревизию и регистрирует неизменяемого кандидата без смены рабочей версии.
 

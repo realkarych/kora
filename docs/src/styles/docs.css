@@ -20,7 +20,7 @@
 :root {
   --sl-font: 'IBM Plex Sans';
   --sl-font-mono: 'IBM Plex Mono';
-  --sl-content-width: 45rem;
+  --sl-content-width: 51rem;
   --sl-sidebar-width: 17rem;
   --sl-nav-height: 4rem;
   --sl-color-white: #edf1f9;
@@ -151,6 +151,7 @@ main :is(h1, h2, h3) {
   letter-spacing: -0.025em;
   font-weight: 700;
   line-height: 1.23;
+  text-wrap: balance;
 }
 
 .sl-markdown-content {
@@ -158,8 +159,8 @@ main :is(h1, h2, h3) {
   font-size: 1.0625rem;
 }
 
-.sl-markdown-content p {
-  text-wrap: pretty;
+.sl-markdown-content > :is(p:not(:has(.screen)), ul, ol, blockquote) {
+  max-width: 76ch;
 }
 
 .sl-markdown-content a {
@@ -171,22 +172,54 @@ main :is(h1, h2, h3) {
   text-decoration-thickness: 2px;
 }
 
+.sl-markdown-content :is(p, li, th, td) {
+  overflow-wrap: normal;
+  text-wrap: pretty;
+}
+
 .sl-markdown-content :not(pre) > code {
   border-radius: 0.25rem;
   padding: 0.1rem 0.3rem;
   font-size: 0.865em;
-  overflow-wrap: anywhere;
+  overflow-wrap: normal;
+}
+
+.sl-markdown-content code .unit {
+  white-space: nowrap;
+}
+
+.sl-markdown-content code .unit:not(:first-child, :last-child),
+.expressive-code pre .unit {
+  display: inline-block;
 }
 
 .expressive-code pre.wrap .ec-line .code {
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap: normal;
+  text-wrap-style: balance;
+}
+
+@container article (width < 27rem) {
+  .sl-markdown-content :is(ul, ol) {
+    padding-inline-start: 1.375rem;
+  }
+
+  .expressive-code pre > code {
+    font-size: 0.8125rem;
+  }
+
+  .expressive-code pre.wrap .ec-line .code {
+    --continuation: min(var(--ecIndent, 0ch), 2ch);
+    padding-inline: calc(0.5rem + var(--continuation)) 0.5rem;
+    text-indent: calc(-1 * var(--continuation));
+  }
 }
 
 .sl-markdown-content table {
-  font-size: 0.965rem;
+  display: table;
+  width: 100%;
+  font-size: 0.9375rem;
   line-height: 1.5;
-  scrollbar-width: thin;
 }
 
 .sl-markdown-content th {
@@ -194,16 +227,14 @@ main :is(h1, h2, h3) {
 }
 
 .sl-markdown-content :is(td, th) {
-  padding: 0.6rem 0.75rem;
-  min-width: 7rem;
+  padding: 0.7rem 0.5rem;
   vertical-align: top;
-  overflow-wrap: anywhere;
+  text-align: start;
 }
 
-@container article (width < 36rem) {
+@container article (width < 43rem) {
   .sl-markdown-content table {
     display: block;
-    width: 100%;
   }
 
   .sl-markdown-content thead {
@@ -228,7 +259,7 @@ main :is(h1, h2, h3) {
 
   .sl-markdown-content td:first-child {
     font-weight: 700;
-    font-size: 1.075rem;
+    font-size: 1rem;
     color: var(--sl-color-white);
   }
 
@@ -236,12 +267,24 @@ main :is(h1, h2, h3) {
     margin-top: 0.5rem;
   }
 
-  .sl-markdown-content td + td::before {
+  .sl-markdown-content tr:has(td:nth-child(3)) td + td::before {
     content: attr(data-column) ' ' / '';
     display: block;
     font-size: 0.875rem;
     font-weight: 700;
     color: var(--sl-color-gray-3);
+  }
+}
+
+@container article (34rem <= width < 43rem) {
+  .sl-markdown-content tr:has(td:nth-child(3)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 1.5rem;
+  }
+
+  .sl-markdown-content :is(td:first-child, td:nth-child(4)) {
+    grid-column: 1 / -1;
   }
 }
 
@@ -291,10 +334,6 @@ main :is(h1, h2, h3) {
   --sl-content-width: 58rem;
 }
 
-[data-has-hero] .sl-markdown-content > p:not(:has(.screen)) {
-  max-width: 75ch;
-}
-
 @media (max-width: 49.99rem) {
   .sl-markdown-content {
     font-size: 1rem;
@@ -319,13 +358,13 @@ main :is(h1, h2, h3) {
     display: flex;
   }
 
-  .header .right-group > :not(.locale-link),
-  .mobile-preferences .locale-link {
+  .header .right-group > :not(.language),
+  .mobile-preferences .language {
     display: none;
   }
 }
 
-@media (max-width: 26rem) {
+@media (max-width: 28rem) {
   .site-title::after {
     display: none;
   }

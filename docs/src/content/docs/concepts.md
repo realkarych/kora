@@ -4,7 +4,7 @@ description: "How Kora connects graph.py, gv_ versions, run_ executions, att_ at
 sidebar: { label: "How a run works" }
 ---
 
-When you run `classify_support` from the [first tutorial](./first-graph.md), Kora prints IDs starting with `gv_`, `run_`, and `att_`.
+Plain `kora run` prints only the answer JSON. Running `classify_support` from the [first tutorial](./first-graph.md) with `--json` includes `run_`, `gv_`, and the final step's `att_` ID. After setting `KORA_STATE_DIR`, `kora events run_ID` prints a page of saved events with `att_` IDs (use `--cursor` to read older pages).
 
 ## Source file, graph ID, version, and namespace
 
@@ -18,7 +18,7 @@ When you run `classify_support` from the [first tutorial](./first-graph.md), Kor
 
 **Why does one run sometimes have several `att_` IDs?** Sending a new key (`support-002`) starts a second `run_`. Retrying the `classify` node stays inside the same `run_` and creates a new attempt (`att_...`).
 
-## Status, artifacts, usage, and failures
+## How to read a run result
 
 **Does `succeeded` mean the label is right?** No. `succeeded` only means `classify` finished and returned JSON matching `TopicResult`. Kora checks the shape and allowed values, while you still judge whether `"delivery"` is the right topic for the message.
 

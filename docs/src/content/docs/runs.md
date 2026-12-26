@@ -14,7 +14,7 @@ export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
 
 ## Find the run and trace a failed answer
 
-List recent runs filtered by graph and status (`pending`, `running`, `succeeded`, `failed`, `cancelled`). You can also bound creation time with UTC timestamps (`--since` and `--until`).
+List recent runs filtered by graph and status (`pending`, `running`, `succeeded`, `failed`, `cancelled`). You can also bound creation time with ISO 8601 UTC timestamps (`--since` and `--until`, ending in `Z` or `+00:00`).
 
 ```sh
 kora runs --graph classify_support --status failed --limit 10
@@ -98,7 +98,7 @@ To stop an active run, preview the affected nodes and attempts first, copy the 6
 
 ```sh
 kora cancel "$run_id" --preview
-rev="replace-with-revision-from-preview"
+rev="revision-from-preview"
 kora cancel "$run_id" --revision "$rev" --reason "Superseded by updated input"
 ```
 
@@ -106,7 +106,7 @@ Cancellation permanently stops unfinished nodes and open waits. Completed steps,
 
 ## Idempotency versus step retries
 
-`--idempotency-key` deduplicates start requests. Replaying a key with the same inputs returns the original run even if it failed, and reusing that key with different inputs returns `API004`. Pick a new key when re-running after fixing inputs or prompts (only an `API003` validation error leaves a key free).
+`--idempotency-key` deduplicates start requests. Replaying a key with the same inputs returns the original run even if it failed, and reusing that key with different inputs returns `API004`. Pick a new key when re-running after fixing inputs or prompts (pre-effect refusals such as `API003` validation errors and `API002` `run_backlog_full` leave the key free).
 
 To retry a failed step automatically inside the same run with a fresh `att_` ID, configure `retry` on the node as described in [Retries](./retries.md).
 

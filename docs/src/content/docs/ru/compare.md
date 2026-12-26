@@ -4,7 +4,7 @@ description: "Проверка регрессий и исправлений ме
 sidebar: { label: "Сравнение версий" }
 ---
 
-После правки промпта в `classify_support` и прогона новой версии на тестовых сообщениях сравните её сохранённые ответы с предыдущей версией через `kora eval compare`. Команда читает уже готовые запуски, не вызывает модель и не меняет версию по умолчанию.
+После правки промпта в `classify_support` и запуска новой версии на тестовых сообщениях сравните её сохранённые ответы с предыдущей версией через `kora eval compare`. Команда читает уже готовые запуски, не вызывает модель и не меняет версию по умолчанию.
 
 ## Сбор версий и парных ID запусков
 
@@ -58,14 +58,18 @@ kora eval compare classify_support --namespace default < comparison.json
 Команда `kora eval compare` выходит с кодом `0` при любом завершённом сравнении, даже при регрессиях или падениях. Для проверки в скриптах или CI используйте `jq -e`.
 
 ```sh
-kora eval compare classify_support --namespace default --json < comparison.json > report.json && \
+kora eval compare classify_support --namespace default --json \
+  < comparison.json > report.json &&
   jq -e '.counts.regressed == 0 and .counts.incomplete == 0' report.json
 ```
 
 Эта проверка вернёт `0`, даже если обе версии ошиблись на одном кейсе (`still_failing`). Чтобы требовать прохождения всех кейсов на кандидате, запустите более строгую проверку по `report.json`.
 
 ```sh
-jq -e '.counts | .total > 0 and .incomplete == 0 and .candidate_passed == .total' report.json
+jq -e '
+  .counts
+  | .total > 0 and .incomplete == 0 and .candidate_passed == .total
+' report.json
 ```
 
 В JSON-отчёте нет объектов `expected`, фактических ответов и входов запусков.
@@ -76,4 +80,4 @@ jq -e '.counts | .total > 0 and .incomplete == 0 and .candidate_passed == .total
 
 ## Командные парные оценки и эксперименты
 
-`kora eval compare` читает готовые запуски в персональном и командном режимах. На записанном командном стенде с защищённым графом `support_topic` команды `kora eval reports` и `kora eval action` создают новые парные запуски на зафиксированном наборе до ручного решения о релизе, а `kora experiment show` и `kora experiment action` ведут синтетическую очередь слепой разметки. Примеры смотрите в [`examples/support-topic/evals/README.md`](https://github.com/realkarych/kora/blob/master/examples/support-topic/evals/README.md) и [`examples/friday-report/README.md`](https://github.com/realkarych/kora/blob/master/examples/friday-report/README.md).
+`kora eval compare` читает готовые запуски в персональном и командном режимах. На командном стенде с записанными ответами и защищённым графом `support_topic` команды `kora eval reports` и `kora eval action` создают новые парные запуски на зафиксированном наборе примеров. Решение о релизе принимает человек. Команды `kora experiment show` и `kora experiment action` позволяют сравнивать ответы вслепую на тестовых данных. Подробный пример смотрите в [`examples/support-topic/evals/README.md`](https://github.com/realkarych/kora/blob/master/examples/support-topic/evals/README.md).

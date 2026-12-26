@@ -4,20 +4,22 @@ description: "Configure personal Kora environment variables, separate state dire
 sidebar: { label: "Settings and state" }
 ---
 
-If `kora cost` or `kora events` fails with a missing URL error while `kora run` and `kora runs` work, the cause is Kora's client lookup order. Only `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `result`, `open`, and `doctor --personal` fall back to `$HOME/.local/share/kora/personal` automatically. Other commands need `KORA_STATE_DIR`, `--state-dir`, or explicit `KORA_URL` and `KORA_TOKEN`.
+If `kora cost` or `kora events` fails with a missing URL error while `kora run` and `kora runs` work, the cause is Kora's connection lookup order. Only a subset of commands use `$HOME/.local/share/kora/personal` by default. Other API commands need `KORA_STATE_DIR`, `--state-dir`, or explicit `KORA_URL` and `KORA_TOKEN`.
 
 ## How commands choose a service
 
-Kora checks connection settings in this order.
+For API commands, Kora resolves the target in this order.
 
-1. When any remote variable (`KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE`, or `KORA_MCP_TOKEN`) is present in the environment, Kora leaves personal mode and takes precedence over `KORA_STATE_DIR` and the default directory. An incomplete remote setup (including an empty exported value) exits with code `78` instead of falling back to personal state. Keep all four unset when working with `kora setup` or `kora up`.
-2. When those variables are unset, `--state-dir` or `KORA_STATE_DIR` selects a managed personal state directory and defaults the namespace to `default`.
-3. Without `KORA_STATE_DIR`, only `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `result`, `open`, and `doctor --personal` use `$HOME/.local/share/kora/personal` automatically when namespace is `default`.
+1. If `KORA_URL` or `KORA_TOKEN` is set in the environment, Kora requires both variables and ignores `KORA_STATE_DIR` and the default directory. Even one blank value disables personal fallback and exits with code `78`.
+2. With neither `KORA_URL` nor `KORA_TOKEN`, `--state-dir` or `KORA_STATE_DIR` selects an existing personal profile and defaults the namespace to `default`.
+3. With no URL, token, or explicit profile, `deploy`, `runs`, `result`, and `open` auto-discover `$HOME/.local/share/kora/personal` only when `KORA_CA_BUNDLE` and `KORA_MCP_TOKEN` are unset and the namespace is unset or `default`. `kora run PATH` still defaults to that personal directory even if only `KORA_CA_BUNDLE` or `KORA_MCP_TOKEN` is set.
 
-To switch back to personal mode in a fresh terminal (without changing your shell profile), unset all four variables instead of assigning empty values.
+Local lifecycle commands have separate rules. `kora up` and `kora down` manage a local directory only, and `kora demo` without `--run` runs offline. `kora setup` and `kora demo --run` refuse any of `KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE`, or `KORA_MCP_TOKEN` or a non-`default` namespace with exit code `78`. `kora doctor --personal` reports a failed service check and exits `1` in that case.
+
+To switch back to personal mode, unset the four remote variables and restore the default namespace. This affects only the current shell.
 
 ```sh
-unset KORA_URL KORA_TOKEN KORA_CA_BUNDLE KORA_MCP_TOKEN
+unset KORA_URL KORA_TOKEN KORA_CA_BUNDLE KORA_MCP_TOKEN KORA_NAMESPACE
 ```
 
 Export `KORA_STATE_DIR` once per shell before running other read or management commands such as `kora events`, `kora trace`, `kora cost`, `kora cancel`, or `kora schedule`.
@@ -26,7 +28,7 @@ Export `KORA_STATE_DIR` once per shell before running other read or management c
 export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
 ```
 
-Commands that accept `--state-dir` directly are `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open`, and `doctor --personal`. Commands without `--state-dir` (`cost`, `inputs`, `artifacts`, `artifact`, `lineage`, `cancel`, `session`, `schedule`, `webhook`, `eval compare`) require `KORA_STATE_DIR` or `KORA_URL` with `KORA_TOKEN`.
+Commands that accept `--state-dir` directly are `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open`, and `doctor --personal`. Commands without `--state-dir` (such as `cost`, `inputs`, `artifacts`, `artifact`, `lineage`, `actions`, `cancel`, `session`, `schedule`, `webhook`, and `eval compare`) require `KORA_STATE_DIR` or `KORA_URL` with `KORA_TOKEN`.
 
 ## Separate state directories and ports
 
@@ -40,7 +42,7 @@ kora up --pi --state-dir "$HOME/.local/share/kora/pi-personal" --port 8001
 
 Confirm that stdout prints port `8001` and the new state directory. To switch harnesses inside one state directory, stop the service first with `kora down`.
 
-Kora checks that every managed state directory is owned by your user with mode `0700` on directories and `0600` on files. Inside the directory, `.kora-data` stores `kora.db` and `artifacts`, `credentials` stores the one-time `KORA_TOKEN` and `KORA_MCP_TOKEN`, `service.log` collects JSON logs (truncated on the next `kora up`), and `runtime.json` tracks the running PID, port, and harness.
+Kora checks that every managed state directory is owned by your user with mode `0700` on directories and `0600` on files. Inside the directory, `.kora-data` stores `kora.db` and `artifacts`, `credentials` stores the one-time `KORA_TOKEN` and `KORA_MCP_TOKEN`, `service.log` collects JSON logs (truncated when a new personal service starts, preserved when `kora setup` or `kora up` reuses a running one), and `runtime.json` tracks the running PID, port, and harness.
 
 Keep state directories outside Git repositories and agent workspaces. Use `KORA_TOKEN` in your CLI shell, pass only `KORA_MCP_TOKEN` to local MCP clients, and keep personal ChatGPT logins (`~/.codex`, `~/.pi/agent/auth.json`) separate from team API keys.
 
@@ -71,7 +73,7 @@ Wait for `api.serving_bound` on stderr and confirm `credentials` has two token l
 
 ## Back up and upgrade SQLite state
 
-Check for newer published releases on demand with `kora update`. It changes no files and prints the upgrade step for your install channel (`brew upgrade realkarych/tap/kora`, `sudo apt update && sudo apt install --only-upgrade kora`, a new standalone archive directory, or a fresh source prefix).
+Check for newer published releases on demand with `kora update`. It changes no files and, once a public stable release is published, prints upgrade advice for your install channel (`brew upgrade realkarych/tap/kora`, `sudo apt update && sudo apt install --only-upgrade kora`, or a link to download and verify a release archive). For source installs, build into a fresh prefix directory.
 
 When a newer Kora release requires a newer database schema, startup refuses to open `.kora-data/kora.db`. Never copy a live SQLite database while Kora is running. First upgrade Kora (or install a new source build into `$HOME/.local/share/kora/app-new`), then run this subshell to stop that exact state directory, create a unique private backup under `umask 077`, and upgrade `.kora-data/kora.db` in place. Replace `"$HOME/.local/share/kora/app-new/bin/kora"` with `kora` if you upgraded via Homebrew or APT.
 

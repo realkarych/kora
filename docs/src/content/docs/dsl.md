@@ -61,18 +61,18 @@ Graph function names, `namespace`, node IDs, port names, and `@subgraph` names f
 
 ## Supported forms by deployment profile
 
-The compiler accepts several fixed shapes beyond general personal DAGs. Each deployment target admits only the forms its runtime implements.
+`kora compile` accepts every graph shape listed below. At deploy time, each target (personal Apple silicon macOS or team service) admits only the forms its runtime implements.
 
-| Graph shape | Reference example | Compiler | Personal macOS | Team service |
-| --- | --- | --- | --- | --- |
-| Single tool-free Codex or Pi agent | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) | Supported | Admitted | Admitted |
-| General DAG (`agent`, `transform`, `branch`, `retry`, `@subgraph`) | [Multi-step tutorial](./graphs.md) | Supported | Admitted | Refused |
-| Fixed `feedback_report` forms (rank, branch, two-agent compare) | [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py) | Supported | Admitted | Refused |
-| Two-agent sequential chain | [`ci-triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Supported | Admitted | Refused |
-| Two-step Inbox review (`node.human_input`) | [`review`](https://github.com/realkarych/kora/blob/master/examples/review/graph.py) | Supported | Refused | Admitted |
-| Checked quote review (`node.check` + `node.human_input`) | [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/graph.py) | Supported | Refused | Recorded Codex staging only |
-| CLI approval chain (`approval(channel="cli")` + `>>`) | [`walking-skeleton`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py), [`live-claude-local-git`](https://github.com/realkarych/kora/blob/master/examples/live-claude-local-git/graph.py) | Supported | Refused | Refused on stock `serve-team` |
-| Candidate selection with bound VCS draft approval | [`sql_orders`](https://github.com/realkarych/kora/blob/master/examples/sql_orders/graph.py) | Supported | Refused | Refused (authored IR check only) |
+| Shape | Example | Personal | Team |
+| --- | --- | --- | --- |
+| Single tool-free Codex or Pi agent | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) | Yes | Yes |
+| General DAG (`agent`, `transform`, `branch`, `retry`, `@subgraph`) | [Multi-step tutorial](./graphs.md) | Yes | No |
+| Fixed `feedback_report` forms (rank, branch, two-agent compare) | [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py) | Yes | No |
+| Two-agent sequential chain | [`ci-triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Yes | No |
+| Two-step Inbox review (`node.human_input`) | [`review`](https://github.com/realkarych/kora/blob/master/examples/review/graph.py) | No | Yes |
+| Checked quote review (`node.check` + `node.human_input`) | [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/graph.py) | No | Recorded Codex staging only |
+| CLI approval chain (`approval(channel="cli")` + `>>`) | [`walking-skeleton`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py), [`live-claude-local-git`](https://github.com/realkarych/kora/blob/master/examples/live-claude-local-git/graph.py) | No | No on stock `serve-team` |
+| Candidate selection with bound VCS draft approval | [`sql_orders`](https://github.com/realkarych/kora/blob/master/examples/sql_orders/graph.py) | No | No (authored IR check only) |
 
 ### Human input versus approval and candidate selection
 

@@ -34,6 +34,8 @@ The [user guide](https://realkarych.github.io/kora/) uses Astro Starlight for st
 
 Edit the [English pages](../docs/src/content/docs) and the matching files in [ru](../docs/src/content/docs/ru). Use the same examples and relative Markdown links such as `./install.md` in both languages. The [site configuration](../docs/astro.config.mjs) turns these links into routes under `/kora/`. It reuses the console's logos, fonts, font license and favicon. For screenshots use the built console and [browser fixtures](../web/tests/browser) with synthetic data. Capture the same view in both themes under [screens](../docs/public/screens) and link the `-light.png` file in Markdown. The site selects the matching image for each theme.
 
+The documentation check matches each language link to the same article and compares the copy button text with the original code blocks. In the preview, check both languages on narrow and wide screens, especially around the sidebar breakpoints at 800 and 1152 CSS pixels. The menu shows the current language. Inline identifiers stay intact and narrow tables group their values by row, with labels for multiple fields. Try copying a wrapped example.
+
 The documentation check compares the [Russian search messages](../docs/src/content/i18n/ru.json) with the Pagefind labels in every built Russian page. In the preview, searching for `Homebrew` shows a localized result count and links to the installation guide.
 
 From the root with the development environment installed, run the following commands and open `http://localhost:4321/kora/`.

@@ -4,7 +4,7 @@ description: "Set, verify, pause, and resume a pinned weekly schedule for a depl
 sidebar: { label: "Weekly schedules" }
 ---
 
-To run a checked version of `classify_support` automatically every Friday morning with fixed inputs, register a weekly schedule against its pinned `gv_` ID. Keep the personal service (`kora up` or `kora api`) running so its scheduler can fire on time. For HTTP-triggered runs, see [Local webhooks](./webhooks.md).
+To run a checked version of `classify_support` automatically every Friday morning with fixed inputs, register a weekly schedule against its pinned `gv_` ID. Keep the personal service (`kora setup`, `kora up`, or `kora api`) running so its scheduler can fire on time. For HTTP-triggered runs, see [Local webhooks](./webhooks.md).
 
 ## Register a weekly schedule
 
@@ -29,7 +29,7 @@ Check three fields in the JSON output.
 
 - `items[0].graph_version` matches `$gv_id`.
 - `items[0].paused` is `false`.
-- `items[0].next_fire_at` shows the next UTC fire time (`06:00:00Z` for `09:00` in `Europe/Moscow`), and `items[0].last` is `null` before the first run.
+- `items[0].next_fire_at` shows the next UTC fire time (`06:00:00.000000Z` for `09:00` in `Europe/Moscow`), and `items[0].last` is `null` before the first run.
 
 Deploying a newer version or changing the default leaves this schedule pinned to `$gv_id` until you run `kora schedule set` again.
 

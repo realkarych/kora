@@ -4,20 +4,22 @@ description: "Порядок выбора сервиса в CLI, отдельн�
 sidebar: { label: "Настройки и состояние" }
 ---
 
-Если `kora run` и `kora runs` работают, а `kora cost` или `kora events` ругаются на отсутствие `KORA_URL`, дело в порядке поиска настроек. Автоматически к `$HOME/.local/share/kora/personal` подключаются только `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `result`, `open` и `doctor --personal`. Остальным командам нужны `KORA_STATE_DIR`, `--state-dir` или пара `KORA_URL` и `KORA_TOKEN`.
+Если `kora run` и `kora runs` работают, а `kora cost` или `kora events` сообщают об отсутствии `KORA_URL`, причина в порядке выбора сервиса. По умолчанию к `$HOME/.local/share/kora/personal` подключается только часть команд. Остальным API-командам нужны `KORA_STATE_DIR`, `--state-dir` или пара `KORA_URL` и `KORA_TOKEN`.
 
 ## Как команды выбирают сервис
 
-Kora проверяет настройки подключения в таком порядке.
+Для API-команд Kora выбирает сервис в таком порядке.
 
-1. Если в окружении присутствует любая удалённая переменная (`KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE` или `KORA_MCP_TOKEN`), Kora выходит из локального режима и перекрывает `KORA_STATE_DIR` и каталог по умолчанию. Неполная удалённая конфигурация (включая экспортированное пустое значение) завершается с кодом `78` и никогда не переключается на локальный сервис. При работе с `kora setup` или `kora up` эти четыре переменные должны быть сняты из окружения.
-2. Иначе `--state-dir` или `KORA_STATE_DIR` выбирает управляемый локальный каталог и ставит `default` в качестве `namespace`.
-3. Без `KORA_STATE_DIR` каталог `$HOME/.local/share/kora/personal` автоматически подхватывают только `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `result`, `open` и `doctor --personal`, когда используется пространство имён `default`.
+1. Если в окружении задана переменная `KORA_URL` или `KORA_TOKEN`, Kora требует обе и игнорирует `KORA_STATE_DIR` и каталог по умолчанию. Даже одно пустое значение отключает автовыбор локального сервиса и завершает команду с кодом `78`.
+2. Если `KORA_URL` и `KORA_TOKEN` не заданы, флаг `--state-dir` или переменная `KORA_STATE_DIR` выбирает существующий локальный профиль и подставляет пространство имён `default`.
+3. Без URL, токена и явного профиля команды `deploy`, `runs`, `result` и `open` автоматически находят `$HOME/.local/share/kora/personal`, только если не заданы `KORA_CA_BUNDLE` и `KORA_MCP_TOKEN`, а пространство имён не указано или равно `default`. В отличие от них `kora run PATH` использует этот локальный каталог по умолчанию, даже если заданы только `KORA_CA_BUNDLE` или `KORA_MCP_TOKEN`.
 
-Чтобы вернуться в локальный режим в новом терминале (не меняя профиль оболочки), удалите все четыре переменные из окружения вместо присвоения пустых значений.
+У локальных служебных команд свои правила. `kora up` и `kora down` работают только с локальным каталогом, а `kora demo` без `--run` выполняется офлайн. Команды `kora setup` и `kora demo --run` отклоняют любую из переменных `KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE`, `KORA_MCP_TOKEN` и любое пространство имён, отличное от `default`, с кодом `78`. В той же ситуации `kora doctor --personal` сообщает о сбое проверки сервиса и выходит с кодом `1`.
+
+Чтобы вернуться к локальному сервису, удалите из окружения четыре переменные подключения и верните пространство имён по умолчанию. Команда `unset` действует в текущем терминале и не меняет профиль оболочки.
 
 ```sh
-unset KORA_URL KORA_TOKEN KORA_CA_BUNDLE KORA_MCP_TOKEN
+unset KORA_URL KORA_TOKEN KORA_CA_BUNDLE KORA_MCP_TOKEN KORA_NAMESPACE
 ```
 
 Экспортируйте `KORA_STATE_DIR` один раз в оболочке перед остальными командами чтения и управления вроде `kora events`, `kora trace`, `kora cost`, `kora cancel` или `kora schedule`.
@@ -26,7 +28,7 @@ unset KORA_URL KORA_TOKEN KORA_CA_BUNDLE KORA_MCP_TOKEN
 export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
 ```
 
-Флаг `--state-dir` принимают `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open` и `doctor --personal`. Команды без `--state-dir` (`cost`, `inputs`, `artifacts`, `artifact`, `lineage`, `cancel`, `session`, `schedule`, `webhook`, `eval compare`) требуют `KORA_STATE_DIR` или пару `KORA_URL` и `KORA_TOKEN`.
+Флаг `--state-dir` принимают `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open` и `doctor --personal`. Команды без `--state-dir` (например `cost`, `inputs`, `artifacts`, `artifact`, `lineage`, `actions`, `cancel`, `session`, `schedule`, `webhook` и `eval compare`) требуют `KORA_STATE_DIR` или пару `KORA_URL` и `KORA_TOKEN`.
 
 ## Несколько каталогов состояния и порты
 
@@ -40,7 +42,7 @@ kora up --pi --state-dir "$HOME/.local/share/kora/pi-personal" --port 8001
 
 Проверьте, что в stdout выведены порт `8001` и новый каталог. Чтобы переключиться между Codex и Pi в одном каталоге, сначала остановите сервис командой `kora down`.
 
-Kora требует, чтобы каталог состояния принадлежал вашему пользователю и имел права `0700` на папки и `0600` на файлы. Внутри лежат `.kora-data` (база `kora.db` и папка `artifacts`), файл `credentials` (однократно выданные `KORA_TOKEN` и `KORA_MCP_TOKEN`), лог `service.log` (очищается при следующем `kora up`) и файл `runtime.json` с PID, портом и полем `harness`, пока сервис работает.
+Kora требует, чтобы каталог состояния принадлежал вашему пользователю и имел права `0700` на папки и `0600` на файлы. Внутри лежат `.kora-data` (база `kora.db` и папка `artifacts`), файл `credentials` (однократно выданные `KORA_TOKEN` и `KORA_MCP_TOKEN`), лог `service.log` (очищается при запуске нового персонального сервиса и сохраняется, если `kora setup` или `kora up` подключаются к уже работающему) и файл `runtime.json` с PID, портом и полем `harness`, пока сервис работает.
 
 Держите каталоги состояния вне Git-репозиториев и папок агентов. В CLI-терминале используйте `KORA_TOKEN`, в локальные MCP-клиенты передавайте только `KORA_MCP_TOKEN` и не смешивайте персональные логины ChatGPT (`~/.codex`, `~/.pi/agent/auth.json`) с командными API-ключами.
 
@@ -71,7 +73,7 @@ Kora требует, чтобы каталог состояния принадл
 
 ## Резервная копия и обновление SQLite
 
-Проверить наличие новых опубликованных релизов можно по запросу командой `kora update`. Она не меняет файлы и подсказывает способ обновления для вашего канала (`brew upgrade realkarych/tap/kora`, `sudo apt update && sudo apt install --only-upgrade kora`, новый каталог для архива или новый каталог сборки из исходников).
+Проверить наличие новых опубликованных релизов можно по запросу командой `kora update`. Она не меняет файлы и после выхода публичного стабильного релиза выводит инструкцию обновления для вашего канала (`brew upgrade realkarych/tap/kora`, `sudo apt update && sudo apt install --only-upgrade kora` либо ссылку на загрузку и проверку релизного архива). Для сборки из исходников устанавливайте новую версию в отдельный каталог.
 
 Когда новый релиз Kora требует более свежей схемы БД, сервис не откроет `.kora-data/kora.db` без явного обновления. Не копируйте живую базу SQLite при работающем сервисе. Сначала обновите Kora (или установите сборку из исходников в новый каталог `$HOME/.local/share/kora/app-new`), затем выполните эту подоболочку — она остановит нужный каталог состояния, сделает уникальную приватную копию под `umask 077` и обновит `.kora-data/kora.db` на месте. При обновлении через Homebrew или APT замените `"$HOME/.local/share/kora/app-new/bin/kora"` на `kora`.
 

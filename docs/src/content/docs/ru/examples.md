@@ -10,7 +10,8 @@ sidebar: { label: "Примеры" }
 
 ```sh
 mkdir -p "$HOME/src"
-test -e "$HOME/src/kora" || git clone https://github.com/realkarych/kora.git "$HOME/src/kora"
+test -e "$HOME/src/kora" ||
+  git clone https://github.com/realkarych/kora.git "$HOME/src/kora"
 ```
 
 Локальные примеры по умолчанию используют `harness="codex"`. Если у вас запущен `kora setup --pi`, скопируйте файл и замените `harness="codex"` на `harness="pi"`.
@@ -26,7 +27,7 @@ test -e "$HOME/src/kora" || git clone https://github.com/realkarych/kora.git "$H
 | [`compare_matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/README.md) | Сравнение двух агентов по причине и симптому плюс пересечение списков без модели | Локально на Mac (`kora setup`) |
 | [`walking-skeleton`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py) | Статическая компиляция агента, команды и CLI-подтверждения | Офлайн-компиляция (macOS, Linux) |
 | [`sql_orders`](https://github.com/realkarych/kora/blob/master/examples/sql_orders/graph.py) | Сравнение двух SQL-кандидатов с привязкой к коммиту плюс локальный скрипт SQLite | Офлайн-компиляция и скрипт Python |
-| [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/README.md) | Интерактивная офлайн-тренировка проверки цитат для поддержки и CI | Локальный скрипт Python |
+| [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/rehearse.py) | Интерактивная проверка цитат на примерах из поддержки и CI без подключения к сети (в [README](https://github.com/realkarych/kora/blob/master/examples/checked-review/README.md) описан командный стенд с записанными ответами) | Локальный скрипт Python |
 | [`review`](https://github.com/realkarych/kora/blob/master/examples/review/graph.py) | Один агент с шагом проверки `node.human_input` в Inbox | Командный сервер |
 | [Оценки `support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/evals/README.md) | Защищённый командный граф на записанных ответах Codex и синтетической очереди A/B | Локальный командный стенд (записанные ответы) |
 
@@ -44,22 +45,27 @@ test -e "$HOME/src/kora" || git clone https://github.com/realkarych/kora.git "$H
 cd "$HOME/src/kora"
 kora run examples/weekly-report/graph.py \
   --idempotency-key weekly-001 \
-  --param 'messages=[{"id":"M1","customer_id":"C1","text":"My parcel is late."},{"id":"M2","customer_id":"C2","text":"I was billed twice."},{"id":"M3","customer_id":"C1","text":"Still waiting for my parcel."},{"id":"M4","customer_id":"C3","text":"My shipment never arrived."}]' \
+  --param 'messages=[
+    {"id": "M1", "customer_id": "C1", "text": "My parcel is late."},
+    {"id": "M2", "customer_id": "C2", "text": "I was billed twice."},
+    {"id": "M3", "customer_id": "C1", "text": "Still waiting for my parcel."},
+    {"id": "M4", "customer_id": "C3", "text": "My shipment never arrived."}
+  ]' \
   --json
 ```
 
-Проверьте `node_path` (`"rank"`) и `output.topics`. Ожидается `delivery` на первом месте с `customers` равным `2` по `M1`, `M3`, `M4`, и `billing` на втором с `customers` равным `1` по `M2`. В [веб-консоли](./console.md) этот результат показывается таблицей **Feedback report**. Для запуска по расписанию смотрите [`examples/friday-report/README.md`](https://github.com/realkarych/kora/blob/master/examples/friday-report/README.md) и [Еженедельные расписания](./automation.md).
+Проверьте `node_path` (`"rank"`) и `output.topics`. На первом месте должна быть тема `delivery` со значением `customers`, равным `2` (по `M1`, `M3`, `M4`), а на втором — `billing` со значением `customers`, равным `1` (по `M2`). В [веб-консоли](./console.md) этот результат отображается в таблице **Feedback report**. Для запуска по расписанию смотрите [`examples/friday-report/README.md`](https://github.com/realkarych/kora/blob/master/examples/friday-report/README.md) и [Еженедельные расписания](./automation.md).
 
 ### Разбор падения CI двумя агентами
 
-`ci_triage` сначала запускает `triage` для диагноза и цитаты из лога, а затем передаёт исходные входы и `triage.summary` шагу `check_evidence` (до двух ходов агента).
+`ci_triage` сначала запускает `triage` для диагноза и цитаты из лога, а затем передаёт исходные входы и `triage.summary` шагу `check_evidence` (всего два агентных шага).
 
 ```sh
 cd "$HOME/src/kora"
 kora run examples/ci-triage/graph.py \
   --idempotency-key triage-001 \
   --param 'job="unit"' \
-  --param 'log="FAILED tests/test_api.py::test_health - AssertionError: assert 503 == 200"' \
+  --param 'log="FAILED test_api.py::test_health - assert 503 == 200"' \
   --json
 ```
 
@@ -75,7 +81,7 @@ kora lineage art_ID --direction upstream
 
 ## Офлайн-упражнения без модели
 
-Запустите интерактивную проверку цитат из `$HOME/src/kora` через Python из установки Kora. Для неё не нужны запущенный сервис, вход в аккаунт или подписка. Команда ниже использует путь сборки из исходников (`$HOME/.local/share/kora/app/bin/python`). Для пакетной установки замените его на `<bundle>/runtime/bin/python3.11` (например `/usr/lib/kora/runtime/bin/python3.11` при установке через APT или `runtime/bin/python3.11` внутри распакованного архива либо `$HOME/.kora-homebrew`).
+Запустите интерактивную проверку цитат из `$HOME/src/kora` с помощью Python из установленного окружения Kora. Для неё не нужны запущенный сервис, вход в аккаунт или подписка. Команда ниже использует путь сборки из исходников (`$HOME/.local/share/kora/app/bin/python`). Для пакетной установки замените его на `<bundle>/runtime/bin/python3.11` (например `/usr/lib/kora/runtime/bin/python3.11` при установке через APT или `runtime/bin/python3.11` внутри распакованного архива либо `$HOME/.kora-homebrew`).
 
 ```sh
 cd "$HOME/src/kora"

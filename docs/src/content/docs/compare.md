@@ -58,14 +58,18 @@ Check the counts (`Passed`, `Fixed`, `regressed`, `still passing`, `still failin
 `kora eval compare` exits `0` whenever the comparison completes, even if cases regressed or failed. Use `jq -e` to fail a script or CI job on regressions or incomplete pairs.
 
 ```sh
-kora eval compare classify_support --namespace default --json < comparison.json > report.json && \
+kora eval compare classify_support --namespace default --json \
+  < comparison.json > report.json &&
   jq -e '.counts.regressed == 0 and .counts.incomplete == 0' report.json
 ```
 
 That check still exits `0` when both versions fail the same case (`still_failing`). To require every submitted case to pass on the candidate as well, run this check on `report.json`.
 
 ```sh
-jq -e '.counts | .total > 0 and .incomplete == 0 and .candidate_passed == .total' report.json
+jq -e '
+  .counts
+  | .total > 0 and .incomplete == 0 and .candidate_passed == .total
+' report.json
 ```
 
 The JSON report omits `expected` objects, actual outputs, and run inputs.
@@ -76,4 +80,4 @@ The JSON report omits `expected` objects, actual outputs, and run inputs.
 
 ## Team paired evaluations and experiments
 
-`kora eval compare` reads existing runs in personal and team modes. On a recorded team stand with a protected `support_topic` graph, `kora eval reports` and `kora eval action` create fresh paired runs against a pinned suite before a manual release decision, and `kora experiment show` and `kora experiment action` run a synthetic blind-labeling queue. See [`examples/support-topic/evals/README.md`](https://github.com/realkarych/kora/blob/master/examples/support-topic/evals/README.md) and [`examples/friday-report/README.md`](https://github.com/realkarych/kora/blob/master/examples/friday-report/README.md).
+`kora eval compare` reads existing runs in personal and team modes. In a team test environment with recorded responses and a protected `support_topic` graph, `kora eval reports` and `kora eval action` create new paired runs against a pinned suite before a manual release decision, and `kora experiment show` and `kora experiment action` run a synthetic blind-labeling queue. See [`examples/support-topic/evals/README.md`](https://github.com/realkarych/kora/blob/master/examples/support-topic/evals/README.md).

@@ -65,12 +65,13 @@ To release a reviewed commit without picking up local working-tree edits, use [`
 
 ```sh
 cd "$HOME/src/kora"
-REVIEWED_COMMIT="replace-with-40-char-lowercase-sha"
+REVIEWED_COMMIT="your-40-char-lowercase-sha"
 (
   set -eu
   release="$(mktemp -d)"
   printf 'Private release files in %s\n' "$release"
-  examples/graph-from-git.sh "$REVIEWED_COMMIT" examples/support-topic/graph.py >"$release/graph.py"
+  examples/graph-from-git.sh "$REVIEWED_COMMIT" \
+    examples/support-topic/graph.py >"$release/graph.py"
   kora compile "$release/graph.py" --format json >"$release/graph.json"
   kora deploy "$release/graph.json" --json >"$release/$REVIEWED_COMMIT.json"
   cat "$release/$REVIEWED_COMMIT.json"

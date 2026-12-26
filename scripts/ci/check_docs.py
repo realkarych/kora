@@ -19,12 +19,19 @@ class Page(HTMLParser):
         super().__init__()
         self.ids: set[str] = set()
         self.links: set[str] = set()
+        self.translations: set[tuple[str, str]] = set()
+        self.examples: list[str] = []
         self.language = ""
         self.search: dict[str, str] = {}
         self.feed(file.read_text(encoding="utf-8"))
         self.close()
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = dict(attrs)
+        if tag == "a" and (target := attributes.get("hreflang")):
+            self.translations.add((target, attributes.get("href") or ""))
+        if tag == "button" and (source := attributes.get("data-code")) is not None:
+            self.examples.append(source.replace("\x7f", "\n"))
         for name, value in attrs:
             if not value:
                 continue
@@ -53,7 +60,7 @@ def check_search(catalog: Path, pages: dict[str, Page]) -> None:
             raise ValueError(f"{route}: missing or incorrect Russian search messages")
 
 
-def check_examples(source: Path, translation: Path) -> None:
+def check_examples(source: Path, translation: Path) -> list[str]:
     blocks = FENCE.findall(source.read_text(encoding="utf-8"))
     if blocks != FENCE.findall(translation.read_text(encoding="utf-8")):
         raise ValueError(f"{source.name}: examples differ between languages")
@@ -70,6 +77,19 @@ def check_examples(source: Path, translation: Path) -> None:
             raise ValueError(
                 f"{source.name}: graph {number} failed compilation: {codes}"
             )
+    return [code.removesuffix("\n") for _, code in blocks]
+
+
+def check_article(route: str, page: Page, examples: list[str]) -> None:
+    alternate = (
+        ("en", f"/kora/{route.removeprefix('ru/')}")
+        if route.startswith("ru/")
+        else ("ru", f"/kora/ru/{route}")
+    )
+    if page.translations != {alternate}:
+        raise ValueError(f"{route}: expected language switch to {alternate[1]}")
+    if page.examples != examples:
+        raise ValueError(f"{route}: copy buttons differ from source examples")
 
 
 def check_links(output: Path, pages: dict[str, Page]) -> None:
@@ -106,13 +126,14 @@ def check_docs(directory: Path) -> None:
 
     pages: dict[str, Page] = {}
     for name in sorted(names):
-        check_examples(content / name, content / "ru" / name)
+        examples = check_examples(content / name, content / "ru" / name)
         slug = "" if name == "index.md" else name.removesuffix(".md") + "/"
         for prefix, language in (("", "en"), ("ru/", "ru")):
             route = prefix + slug
             page = Page(output / route / "index.html")
             if page.language != language:
                 raise ValueError(f"{route}: expected {language} page")
+            check_article(route, page, examples)
             pages[route] = page
 
     for prefix in ("", "ru/"):

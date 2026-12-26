@@ -14,7 +14,8 @@ Search by error code or symptom below. Every entry lists the cause and the concr
 | `binary_mismatch` or `executable_missing` | Missing binary, wrapper script, or SHA-256 mismatch against pinned Apple silicon Codex `0.179.0` or Pi `1.10.0` | Run `kora install-agent codex` or `kora install-agent pi`, sign in with the printed command, and rerun `kora setup` (or point `--codex` or `KORA_PERSONAL_PI` to the verified native binary) |
 | `unsupported_platform` | Personal `kora setup`, `kora up`, `kora api`, and `kora install-agent` support Apple silicon macOS (`Darwin arm64`) only | Run personal execution on an Apple silicon Mac, or use the CLI against a remote service or the offline compiler from [Install Kora](./install.md) on Intel macOS or Linux |
 | Harness conflict (Codex vs Pi) | The state directory already runs the other harness, or both Codex and Pi selectors were passed together | Run `kora down` before switching, or use a separate `--state-dir` and `--port`, passing only one selector |
-| Unavailable personal profile or missing `KORA_URL` | Service stopped, a command outside the default-profile set lacked `KORA_STATE_DIR`, remote variables (`KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE`, `KORA_MCP_TOKEN`) are partially set or exported empty, or directory permissions drifted from `0700`/`0600` | Unset remote variables with `unset`, run `kora setup` and `kora doctor --personal`, and export `KORA_STATE_DIR` for commands like `events` or `cost` |
+| Unavailable personal profile or missing `KORA_URL` | The service stopped, the command needs a state directory, or permissions changed from `0700`/`0600` | Check the directory and set `KORA_STATE_DIR` for commands such as `events` and `cost` |
+| `setup` or `demo --run` exits `78` and `doctor --personal` fails the service check with exit code `1` | Remote connection variables are still set or the namespace differs from `default` | Run the `unset` command below, then repeat `kora setup` and `kora doctor --personal` |
 | `database_upgrade_required` | Installed Kora expects a newer `.kora-data/kora.db` schema | Stop all writers, back up the state directory per [Settings and state](./settings.md), and run the upgrade command in that guide |
 | `kora doctor` fails on `.kora-data` | `kora doctor --state-root` checks local-runner directories with `runner.json` and `KORA_DATABASE_URL`, which personal directories omit | Run `kora doctor --personal` (with optional `--state-dir`, `--codex`, or `--pi`) for personal installations and check `service.log` |
 | Browser HTTP 403 after `kora open` over HTTPS | HTTPS sign-in links require `Sec-Fetch-User: ?1`, which some browser handoffs omit | Use the default loopback HTTP personal console, or switch to a browser that sends `Sec-Fetch-User: ?1` and run `kora open` again |
@@ -22,7 +23,7 @@ Search by error code or symptom below. Every entry lists the cause and the concr
 To reconnect to the default personal service with Codex, reset the connection settings in this shell.
 
 ```sh
-unset KORA_URL KORA_TOKEN KORA_CA_BUNDLE KORA_MCP_TOKEN
+unset KORA_URL KORA_TOKEN KORA_CA_BUNDLE KORA_MCP_TOKEN KORA_NAMESPACE
 export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
 kora setup
 kora doctor --personal
@@ -42,7 +43,7 @@ kora doctor --personal
 
 | Code | Cause | Fix |
 | --- | --- | --- |
-| `API003` | Missing required parameter, unquoted or invalid JSON in `--param`, float precision loss on an integer, or canonical `params` over 65,536 bytes | Inspect the schema with `kora launchable-graphs <graph>`, quote JSON strings inside shell quotes, and retry with the same `--idempotency-key` (it stays unused) |
+| `API003` | Missing required parameter, unquoted or invalid JSON in `--param`, float precision loss on an integer, or canonical `params` over 65,536 bytes on agent runs (4 MiB general cap) | Inspect the schema with `kora launchable-graphs <graph>`, quote JSON strings inside shell quotes, and retry with the same `--idempotency-key` (it stays unused) |
 | `API004` | Same `--idempotency-key` reused with different parameters or a different graph version | Pick a new `--idempotency-key` for new work, or resend the exact original parameters and version to recover the receipt |
 | `API002` (`run_backlog_full`) | Namespace hit `max_pending_runs` (key stays unused) | Check `kora runs --status running` and `kora runs --status pending`, wait for slots to free up, and retry with the same key and inputs |
 
@@ -88,7 +89,7 @@ kora cancel run_ID --preview
 
 ## Service logs
 
-Managed personal services write JSON logs to `$HOME/.local/share/kora/personal/service.log` (or `<state-dir>/service.log`). A new `kora up` truncates this file, so read or copy it before restarting after a failure.
+Managed personal services write JSON logs to `$HOME/.local/share/kora/personal/service.log` (or `<state-dir>/service.log`). Starting a new personal service truncates this file (reusing a running service with `kora setup` or `kora up` preserves it), so read or copy it before restarting after a failure.
 
 ```sh
 tail -n 50 "$HOME/.local/share/kora/personal/service.log"

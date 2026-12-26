@@ -4,7 +4,7 @@ description: "Вход на командный HTTPS-сервер Kora с OIDC, 
 sidebar: { label: "Работа в команде" }
 ---
 
-Это руководство предполагает, что у команды уже работает HTTPS-сервер Kora с настроенным OIDC, учётками пользователей и включёнными аккаунтами графов. Если вы сами поднимаете Compose-стек из репозитория, начните с [Настройки сервера](./team-setup.md), потому что тот стек стартует без OIDC и без рабочего раннера агентов.
+Это руководство рассчитано на работу с уже запущенным HTTPS-сервером Kora, где настроены OIDC, учётные записи пользователей и аккаунты графов. Если вы сами поднимаете Compose-стек из репозитория, начните с [Настройки сервера](./team-setup.md), потому что тот стек стартует без OIDC и без рабочего раннера агентов.
 
 ## Вход и запрос ролей
 
@@ -71,9 +71,9 @@ kora respond "$item_id" --namespace default \
   --revision "$rev_sha" --decision approve --comments "Verified against source." --json
 ```
 
-Если оператор сервера подключил локальные bare Git-репозитории, на **Your session** появится **Commit reviews**. Фильтруйте запросы по **Pending**, **Approved**, **Rejected**, **Expired** и **Invalidated**, сверьте **Original bound commit**, **Last observed head**, изменённые пути и `bound_digests` через **Open run history (new tab)**, затем нажмите **Approve commit** или **Reject** (в CLI `kora bound-inbox` и `kora bound-respond`). Если ветка сдвинулась до одобрения, Kora аннулирует запрос кодом `409 API006` (`candidate_moved`).
+Если оператор сервера подключил локальные bare Git-репозитории, на **Your session** появится **Commit reviews**. Фильтруйте запросы по **Pending**, **Approved**, **Rejected**, **Expired** и **Invalidated**, сверьте **Original bound commit**, **Last observed head**, изменённые пути и `bound_digests` через **Open run history (new tab)**, затем нажмите **Approve commit** или **Reject** (в CLI `kora bound-inbox` и `kora bound-respond`). Если ветка сдвинулась до одобрения, Kora аннулирует запрос с причиной `candidate_moved` и отклоняет одобрение с кодом `409 API006`.
 
-Одобрение в **Inbox** или **Commit reviews** завершает только шаг проверки в Kora. Оно не пушит код, не создаёт PR и не мержит ветку.
+Одобрение в **Inbox** или **Commit reviews** завершает только шаг проверки в Kora. Оно не отправляет код в репозиторий, не создаёт PR и не вливает ветку.
 
 ## Ограничения командного режима
 

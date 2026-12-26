@@ -37,17 +37,17 @@ Click a run to open the exact version of the graph that ran. Active runs refresh
 
 *A completed `route_ticket` run with the `choose` panel open, `link` succeeded, and `review` skipped.*
 
-To inspect what an agent actually received, open **Inspect step and attempts**, pick an attempt, click **Show attempt trace**, then **Show prompt & inputs**. That panel shows the rendered prompt, resolved parameters, and any schema error details.
+To inspect an attempt, open **Inspect step and attempts**, pick an attempt, and click **Show attempt trace** to open the trace outline. If **Show validation diagnosis** appears, click it to load **Validation diagnosis**. Separately, when **Show prompt & inputs** is available, click it to load **Rendered Kora prompt** and **Resolved inputs**.
 
 ## Check saved output, cost, and cancellation
 
-Once a run finishes, **Run summary** shows **Output JSON**, or a **Feedback report** table for report graphs. Use **Inputs** and **Version** in the toolbar to check submitted parameters (truncated past 16 KiB) and the version's input schema.
+Once a run finishes, **Run summary** shows **Output JSON**, or a **Feedback report** table for report graphs. Use **Inputs** and **Version** in the toolbar to check submitted parameters (the preview omits parameters over 16 KiB or 32 levels deep) and the version's input schema.
 
 ![Saved Feedback report table for weekly_report with 2 unique customers for delivery across M1, M3, M4 and 1 for billing on M2.](../../../public/screens/result-light.png)
 
 *The saved **Feedback report** table from `weekly_report`, counting 2 unique customers for `delivery` across `M1`, `M3`, and `M4` and 1 for `billing` on `M2`.*
 
-Click **Show cost by attempt** to view tokens across every attempt, including failed retries and cancelled steps (personal subscriptions show no USD estimate). To stop a running job, click **Preview cancellation** and then **Confirm run cancellation**.
+Click **Cost** in the toolbar to view tokens across every attempt, including failed retries and cancelled steps (personal subscriptions show no USD estimate). To stop a running job, click **Preview cancellation** and then **Confirm run cancellation**.
 
 ## Launch a pinned version in Graphs
 

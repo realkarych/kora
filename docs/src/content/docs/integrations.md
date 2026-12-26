@@ -10,7 +10,7 @@ To read the saved result of a completed `classify_support` run from a script, an
 
 Default `kora setup` binds a free loopback port, so read the active URL from `kora setup --json` instead of hardcoding port `8000`. Tokens live in `$HOME/.local/share/kora/personal/credentials`.
 
-In a clean, fresh terminal using the default personal state directory (with `jq` installed and remote variables unset), replace `run_id` with a succeeded run ID from a previous run. `kora setup --json` reuses or starts your Codex service (add `--pi` for a Pi service). The `&&` chain checks each standalone assignment before exporting `KORA_URL` and `KORA_TOKEN` or sending the bearer token to `curl` over stdin, keeping tokens out of process arguments and stopping on failure without exiting your terminal.
+In a new terminal using the default personal state directory (with `jq` installed and remote variables unset), replace `run_id` with the ID of a previous successful run. `kora setup --json` reuses or starts your Codex service (add `--pi` for a Pi service). The `&&` chain checks each standalone assignment before exporting `KORA_URL` and `KORA_TOKEN` or sending the bearer token to `curl` over stdin, keeping tokens out of process arguments and stopping on failure without exiting your terminal.
 
 ```sh
 base="$HOME/.local/share/kora"
@@ -81,7 +81,7 @@ When you finish these HTTP and Python calls in this terminal, run `unset KORA_UR
 
 Keep `KORA_TOKEN`, your state directory, and `credentials` outside the agent's workspace and prompt context. The initial `KORA_MCP_TOKEN` can read schedules with `kora_schedule` (`action="show"`) and cannot create or pause them.
 
-- `authoring` handles local compilation and releases (`kora_compile`, `kora_deploy`, `kora_set_default`, `kora_stage_candidate`). Local file paths stay on the authoring machine.
+- `authoring` handles local compilation and releases (`kora_compile`, `kora_deploy`, `kora_set_default`, `kora_stage_candidate`). Local file paths stay on the authoring machine. Unlike CLI `kora deploy`, `kora_deploy` and `kora_stage_candidate` accept only compiled JSON or YAML files, so compile `.py` files with `kora_compile` and write the IR file first.
 - `operating` handles runtime discovery and inspection. Start by calling `kora_session` to list accessible namespaces, then inspect graphs (`kora_launchable_graphs`), start runs (`kora_trigger`), and read results (`kora_result`). Your MCP host lists every available tool and schema on startup.
 
 Both MCP servers reject duplicate JSON keys locally. On personal installations, calling team-only tools such as `kora_inbox` returns `API001`.

@@ -11,11 +11,21 @@ from scripts.ci.check_docs import FENCE
 from tests.api.deployment_cases import preparer
 from tests.api.personal_mcp import running_worker
 from tests.api.support import api_capture, storage_dir
-from tests.api.test_readme_examples import personal
+from tests.api.test_readme_examples import README, personal
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
 
 GUIDES = Path(__file__).resolve().parents[2] / "docs/src/content/docs"
+
+
+def test_readme_shows_the_first_tutorial_graph() -> None:
+    readme = README.read_text(encoding="utf-8")
+    tutorial = (GUIDES / "first-graph.md").read_text(encoding="utf-8")
+
+    (example,) = [code for kind, code in FENCE.findall(readme) if kind == "python"]
+    (graph,) = [code for kind, code in FENCE.findall(tutorial) if kind == "python"]
+
+    assert example == graph
 
 
 def tutorial_commands(page: str, directory: Path) -> list[list[str]]:
@@ -26,11 +36,9 @@ def tutorial_commands(page: str, directory: Path) -> list[list[str]]:
     graph.write_text(source, encoding="utf-8")
     commands: list[list[str]] = []
     for kind, code in blocks:
-        if kind != "sh":
-            continue
-        for line in code.replace("\\\n", "").splitlines():
-            if line.startswith("kora run graph.py "):
-                commands.append(["run", str(graph), *shlex.split(line)[3:]])
+        if kind == "sh" and code.startswith("kora run graph.py "):
+            args = shlex.split(code.replace("\\\n", ""))
+            commands.append(["run", str(graph), *args[3:]])
     return commands
 
 
