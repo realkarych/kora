@@ -52,7 +52,11 @@ audit = node.transform(
     "audit",
     op="project",
     trigger_rule="none_failed_min_one_success",
-    inputs={"a": optional(link.output), "b": optional(review.output), "meta": "$params"},
+    inputs={
+        "a": optional(link.output),
+        "b": optional(review.output),
+        "meta": "$params",
+    },
     spec={
         "action": {"coalesce": ["a.action", "b.action"]},
         "source": "meta.queue",
@@ -110,7 +114,10 @@ combine = node.transform(
 delta = node.transform(
     "delta",
     op="compare",
-    inputs={"left": select(a.summary, "ids"), "right": select(b.summary, "ids")},
+    inputs={
+        "left": select(a.summary, "ids"),
+        "right": select(b.summary, "ids"),
+    },
     spec={"mode": "sets"},
     output_schema=Comparison,
 )
@@ -137,7 +144,7 @@ _rank = node.command(
 )
 ```
 
-Команда принимает строго аргументы `cmd`, `inputs`, `output={"report": StructuredOutput}` и `output_file="report.json"`. Добавление `retry` отклоняется с кодами `DSL011` и `IR028`, даже при `max_attempts=1`.
+Команда принимает строго аргументы `cmd`, `inputs`, `output={"report": StructuredOutput}` и `output_file="report.json"`. Добавление `retry` отклоняется с кодом `DSL011` при компиляции и `IR028` при развертывании готового IR, даже при `max_attempts=1`.
 
 Поддерживаются четыре набора входных ключей, каждый с привязкой `"data": "$params"` и полными выходами `.summary` агентов.
 

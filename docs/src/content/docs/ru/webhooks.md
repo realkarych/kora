@@ -54,7 +54,15 @@ kora webhook set classify_support inbox_events --json
 Команда `kora webhook set --json` возвращает запись привязки.
 
 ```json
-{"items":[{"name":"inbox_events","binding_id":"01J00000000000000000000001","paused":false}]}
+{
+  "items": [
+    {
+      "name": "inbox_events",
+      "binding_id": "01J00000000000000000000001",
+      "paused": false
+    }
+  ]
+}
 ```
 
 Подставьте свой `binding_id` в `binding` и один раз создайте ключ `WEBHOOK_<binding_id>` внутри `$base/webhook-keys` (вне Git) с правами `0600`. Режим `"xb"` не даст перезаписать существующий ключ. Храните файл вне Git и логов.
@@ -90,7 +98,8 @@ signed = f"{delivery}.{stamp}.".encode() + body
 signature = base64.b64encode(hmac.digest(key, signed, "sha256")).decode()
 tls = ssl.create_default_context(cafile=os.getenv("KORA_CA_BUNDLE"))
 client = http.client.HTTPSConnection("127.0.0.1", 8000, context=tls, timeout=10)
-client.request("POST", "/api/v1/hooks/default/classify_support/inbox_events", body, {
+url = "/api/v1/hooks/default/classify_support/inbox_events"
+client.request("POST", url, body, {
     "Content-Type": "application/json",
     "webhook-id": delivery,
     "webhook-timestamp": stamp,

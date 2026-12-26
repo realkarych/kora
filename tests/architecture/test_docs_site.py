@@ -6,6 +6,7 @@ import pytest
 
 from scripts.ci.check_docs import (
     Page,
+    check_article,
     check_docs,
     check_examples,
     check_links,
@@ -33,6 +34,40 @@ def search_page(directory: Path, labels: dict[str, str]) -> Page:
 def search_labels() -> dict[str, str]:
     messages: dict[str, str] = json.loads(CATALOG.read_text(encoding="utf-8"))
     return {key.removeprefix("pagefind."): text for key, text in messages.items()}
+
+
+def test_article_links_to_its_translation_and_copies_the_source(tmp_path: Path) -> None:
+    page = page_with_links(
+        tmp_path,
+        '<a href="/kora/graphs/" hreflang="en">English</a>'
+        '<button data-code="a &amp; b\x7f  c">Copy</button>',
+    )
+
+    check_article("ru/graphs/", page, ["a & b\n  c"])
+
+    assert page.translations == {("en", "/kora/graphs/")}
+    assert page.examples == ["a & b\n  c"]
+
+
+@pytest.mark.parametrize(
+    ("target", "source", "error"),
+    [
+        ("/kora/ru/", "kora up", "language switch"),
+        ("/kora/ru/graphs/", "ko ra up", "copy"),
+    ],
+)
+def test_article_rejects_wrong_translation_or_copy_text(
+    tmp_path: Path, target: str, source: str, error: str
+) -> None:
+    page = page_with_links(
+        tmp_path,
+        '<link rel="alternate" hreflang="ru" href="/kora/ru/graphs/">'
+        f'<a hreflang="ru" href="{target}">Русский</a>'
+        f'<button data-code="{source}">Copy</button>',
+    )
+
+    with pytest.raises(ValueError, match=error):
+        check_article("graphs/", page, ["kora up"])
 
 
 def test_search_labels_reach_the_russian_guide(tmp_path: Path) -> None:

@@ -15,11 +15,21 @@ copyFileSync(
   new URL('public/favicon.svg', import.meta.url)
 )
 
+function keepTogether(text) {
+  return text
+    .replace(/(\d) (?=(?:KiB|MiB|GiB|bytes)\b|байт|\d{3}(?!\d))/g, '$1\u00a0')
+    .replace(/(^|\s)([авикосу]) (?=\p{Script=Cyrillic})/giu, '$1$2\u00a0')
+}
+
 const guideMarkup = {
   name: 'guide-markup',
+  text(node, context) {
+    const value = keepTogether(node.value)
+    if (value !== node.value) context.setField(node, 'value', value)
+  },
   table(node, context) {
     const [head, ...rows] = node.children
-    const labels = head.children.map(cell => context.textContent(cell))
+    const labels = head.children.map(cell => keepTogether(context.textContent(cell)))
     for (const row of rows) {
       row.children.forEach((cell, index) => {
         context.setField(cell, 'data', { hProperties: { 'data-column': labels[index] } })
@@ -49,11 +59,69 @@ const guideMarkup = {
   },
 }
 
+const shortInlineCode = 20
+const maxUnbrokenWord = 26
+const breakPoint = () => ({ type: 'element', tagName: 'wbr', properties: {}, children: [] })
+
+function unit(token) {
+  return { type: 'element', tagName: 'span', properties: { className: ['unit'] }, children: [token] }
+}
+
+function codeParts(text) {
+  const children = []
+  for (const word of text.split(/(\s+)/)) {
+    const parts = word.length > maxUnbrokenWord || word.includes('/')
+      ? word.split(/(?<=[/=|,(])(?=[^/])|(?<=[a-z_]\.)(?=[a-z])/i)
+      : [word]
+    for (const [index, value] of parts.entries()) {
+      if (index) children.push(breakPoint())
+      const token = { type: 'text', value }
+      if (value) children.push(value.trim() ? unit(token) : token)
+    }
+  }
+  return children
+}
+
+const inlineCode = {
+  name: 'inline-code',
+  element: {
+    filter: ['code'],
+    visit(node, context) {
+      if (context.parent(node)?.tagName === 'pre') return
+      const [text] = node.children
+      if (node.children.length !== 1 || text.type !== 'text' || /^\w+$/.test(text.value)) return
+      const parts = text.value.length <= shortInlineCode ? [unit(text)] : codeParts(text.value)
+      context.setField(node, 'children', parts)
+    },
+  },
+}
+
+function wrapCommands(element) {
+  element.children = element.children.flatMap(child => {
+    if (child.type === 'element') wrapCommands(child)
+    if (child.type !== 'text') return [child]
+    const parts = /[-/]/.test(child.value) || child.value.length > maxUnbrokenWord
+      ? codeParts(child.value)
+      : [child]
+    if (/[=(,.]$/.test(child.value)) parts.push(breakPoint())
+    return parts
+  })
+}
+
+const commandLines = {
+  name: 'command-lines',
+  hooks: {
+    postprocessRenderedLine({ renderData }) {
+      wrapCommands(renderData.lineAst)
+    },
+  },
+}
+
 export default defineConfig({
   site: 'https://realkarych.github.io',
   base,
   trailingSlash: 'always',
-  markdown: { processor: satteri({ mdastPlugins: [guideMarkup] }) },
+  markdown: { processor: satteri({ mdastPlugins: [guideMarkup], hastPlugins: [inlineCode] }) },
   integrations: [
     starlight({
       title: { en: 'Kora Docs', ru: 'Kora · Документация' },
@@ -77,6 +145,7 @@ export default defineConfig({
       expressiveCode: {
         styleOverrides: { borderRadius: '0.625rem', codeLineHeight: '1.6' },
         defaultProps: { wrap: true },
+        plugins: [commandLines],
       },
       customCss: ['./src/styles/docs.css'],
       sidebar: [

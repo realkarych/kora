@@ -89,7 +89,7 @@ kora run graph.py \
 
 Each `--param` value is JSON, so wrap strings in double quotes inside single shell quotes. `kora run` checks parameters, compiles and publishes `graph.py` as the default version, starts a run on that version, and waits for completion.
 
-Below is a shortened example of the JSON response. Your `run_id` and `graph_version_id` will differ.
+Below is a shortened example of the JSON response. The full response also includes `node_path`, `attempt_id`, `usage`, and `usage_coverage`, and your IDs will differ.
 
 ```json
 {

@@ -38,7 +38,7 @@ On macOS or Linux (`arm64` or `amd64`), follow the [standalone archive instructi
 
 ### Check for updates
 
-Run `kora update` to check GitHub Releases on demand and print the upgrade command for your installation channel. It changes no files. Stop any personal service with `kora down` and back up state before upgrading as described in [Settings and state](./settings.md).
+Run `kora update` to check GitHub Releases on demand and print upgrade advice for your installation channel. It changes no files. Stop any personal service with `kora down` and back up state before upgrading as described in [Settings and state](./settings.md).
 
 ## Install from source
 
@@ -114,7 +114,8 @@ To run graphs with Pi `1.10.0` and a ChatGPT subscription on Apple silicon, inst
 ```sh
 kora install-agent pi
 "$HOME/.local/share/kora/pi/1.10.0/pi" auth login openai-codex
-"$HOME/.local/share/kora/pi/1.10.0/pi" auth check --provider openai-codex --no-refresh --json
+"$HOME/.local/share/kora/pi/1.10.0/pi" auth check \
+  --provider openai-codex --no-refresh --json
 kora setup --pi
 ```
 

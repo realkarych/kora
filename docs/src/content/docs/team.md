@@ -71,7 +71,7 @@ kora respond "$item_id" --namespace default \
   --revision "$rev_sha" --decision approve --comments "Verified against source." --json
 ```
 
-When your server operator configured trusted local Git repositories, **Your session** also shows **Commit reviews**. Filter by **Pending**, **Approved**, **Rejected**, **Expired**, or **Invalidated**, compare **Original bound commit**, **Last observed head**, changed paths, and `bound_digests` against **Open run history (new tab)**, then choose **Approve commit** or **Reject** (CLI `kora bound-inbox` and `kora bound-respond`). If the branch moved before approval, Kora invalidates the wait with `409 API006` (`candidate_moved`).
+When your server operator configured trusted local Git repositories, **Your session** also shows **Commit reviews**. Filter by **Pending**, **Approved**, **Rejected**, **Expired**, or **Invalidated**, compare **Original bound commit**, **Last observed head**, changed paths, and `bound_digests` against **Open run history (new tab)**, then choose **Approve commit** or **Reject** (CLI `kora bound-inbox` and `kora bound-respond`). If the branch moved before approval, Kora invalidates the wait with reason `candidate_moved` and rejects approval with `409 API006`.
 
 Approving an **Inbox** or **Commit reviews** item finishes only that review step in Kora. It does not push code, open a pull request, or merge a branch.
 

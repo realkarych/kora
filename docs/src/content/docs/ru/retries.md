@@ -34,7 +34,7 @@ triage = node.agent(
 - При подходящем сбое Kora дожидается завершения процесса предыдущей попытки и перезапускает только этот шаг с исходными входами. Последующие узлы ждут успешного результата.
 - Ошибка `artifact_invalid` возникает только при нарушении `output_schema`. Валидный JSON с неверной меткой считается успешным и повтор не запускает.
 - Повторная отправка запроса с тем же `--idempotency-key` возвращает тот же запуск даже после исчерпания попыток.
-- Узлы `branch` не поддерживают `retry`. Фиксированная команда `cmd=["python", "-m", "kora.standalone.feedback_report"]` тоже отклоняет любой `retry`, даже `max_attempts=1` (`DSL011` и `IR028`), а агенты в `compare_matches` должны оставаться на одной попытке.
+- Узлы `branch` не поддерживают `retry`. Фиксированная команда `cmd=["python", "-m", "kora.standalone.feedback_report"]` тоже отклоняет любой `retry`, даже `max_attempts=1` (`DSL011` при компиляции, `IR028` при развертывании готового IR), а агенты в `compare_matches` должны оставаться на одной попытке.
 
 ## Ограниченные подграфы
 
@@ -133,7 +133,7 @@ kora cost run_ID --json
 kora artifacts run_ID
 ```
 
-- **Повторы шагов** видны в `kora events run_ID --json` как цепочка `node.queued`, `attempt.failed` (с причиной вроде `artifact_invalid`) и новый `node.queued` с новым идентификатором `att_...`. В `kora cost run_ID --json` каждая попытка отображается с номером и статусом. Последующие слияния привязывают lineage к артефакту успешной попытки.
+- **Повторы шагов** видны в `kora events run_ID --json` как цепочка `node.queued`, `attempt.failed` (с причиной вроде `artifact_invalid`) и новый `node.queued` с новым идентификатором `att_...`. В `kora cost run_ID --json` каждая попытка отображается с номером и статусом. При слиянии веток Kora указывает успешную попытку как источник артефакта.
 - **Пути узлов подграфа** записываются в формате `<обертка>@<итерация>.<шаг>`, например `refine@1.seed`, `refine@1.draft`, `refine@1.check`, `refine@2.draft` и `refine@2.accept`. Шаг с `attempt_invariant=True` выполняется только под путем `@1.<шаг>`.
 - **Неудачные итерации** пишут `branch.selected` со значением `"$fail_attempt"`, переводят невыполненный шаг принятия в этой итерации в статус `cancelled` и запускают следующую итерацию. Если исчерпаны все итерации, Kora записывает `subgraph.exhausted` для `refine`, завершает запуск с причиной `attempt_failed` и помечает `publish` как `upstream_failed`.
 - **Lineage и трассировка.** Команда `kora lineage art_ID --direction upstream` для выхода `refine@2.draft` показывает связь `reused_invariant`, указывающую на артефакт `refine@1.seed`. Команда `kora trace run_ID --attempt att_ID --view prompt` включает поле `subgraph_attempt` и разрешенные входы конкретной итерации.

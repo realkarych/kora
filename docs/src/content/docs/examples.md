@@ -10,7 +10,8 @@ The rest of the examples live in the Kora repository under `$HOME/src/kora`. If 
 
 ```sh
 mkdir -p "$HOME/src"
-test -e "$HOME/src/kora" || git clone https://github.com/realkarych/kora.git "$HOME/src/kora"
+test -e "$HOME/src/kora" ||
+  git clone https://github.com/realkarych/kora.git "$HOME/src/kora"
 ```
 
 Local Mac examples default to `harness="codex"`. If you run `kora setup --pi`, copy the file and change every `harness="codex"` to `harness="pi"`.
@@ -26,7 +27,7 @@ Local Mac examples default to `harness="codex"`. If you run `kora setup --pi`, c
 | [`compare_matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/README.md) | Two agents compared by cause and symptom plus model-free list intersection | Local Mac (`kora setup`) |
 | [`walking-skeleton`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py) | Static compile of an agent, command gate, and CLI approval | Offline compile (macOS, Linux) |
 | [`sql_orders`](https://github.com/realkarych/kora/blob/master/examples/sql_orders/graph.py) | Two-candidate SQL benchmark and bound VCS approval plus offline SQLite check | Offline compile and Python script |
-| [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/README.md) | Interactive offline rehearsal of quote checks on support and CI cases | Offline Python script |
+| [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/rehearse.py) | Interactive offline rehearsal of quote checks on support and CI cases (its [README](https://github.com/realkarych/kora/blob/master/examples/checked-review/README.md) covers the team test environment with recorded responses) | Offline Python script |
 | [`review`](https://github.com/realkarych/kora/blob/master/examples/review/graph.py) | Single agent followed by a `node.human_input` Inbox review | Team server |
 | [`support-topic` evals](https://github.com/realkarych/kora/blob/master/examples/support-topic/evals/README.md) | Protected team graph using recorded Codex responses and a synthetic A/B queue | Local team stand (recorded responses) |
 
@@ -44,7 +45,12 @@ In this batch, customer `C1` sends two delivery complaints (`M1` and `M3`), `C3`
 cd "$HOME/src/kora"
 kora run examples/weekly-report/graph.py \
   --idempotency-key weekly-001 \
-  --param 'messages=[{"id":"M1","customer_id":"C1","text":"My parcel is late."},{"id":"M2","customer_id":"C2","text":"I was billed twice."},{"id":"M3","customer_id":"C1","text":"Still waiting for my parcel."},{"id":"M4","customer_id":"C3","text":"My shipment never arrived."}]' \
+  --param 'messages=[
+    {"id": "M1", "customer_id": "C1", "text": "My parcel is late."},
+    {"id": "M2", "customer_id": "C2", "text": "I was billed twice."},
+    {"id": "M3", "customer_id": "C1", "text": "Still waiting for my parcel."},
+    {"id": "M4", "customer_id": "C3", "text": "My shipment never arrived."}
+  ]' \
   --json
 ```
 
@@ -52,14 +58,14 @@ Check `node_path` (`"rank"`) and `output.topics`. Expect `delivery` first with `
 
 ### Two-agent CI triage
 
-`ci_triage` runs `triage` to classify a failed CI log and quote one line, then passes the original inputs and `triage.summary` to `check_evidence` (up to two agent turns).
+`ci_triage` runs `triage` to classify a failed CI log and quote one line, then passes the original inputs and `triage.summary` to `check_evidence` (two agent steps in total).
 
 ```sh
 cd "$HOME/src/kora"
 kora run examples/ci-triage/graph.py \
   --idempotency-key triage-001 \
   --param 'job="unit"' \
-  --param 'log="FAILED tests/test_api.py::test_health - AssertionError: assert 503 == 200"' \
+  --param 'log="FAILED test_api.py::test_health - assert 503 == 200"' \
   --json
 ```
 

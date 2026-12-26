@@ -98,9 +98,15 @@ Exit status `0` confirms valid imports, schemas, ports, CEL syntax, branch targe
 Each new `kora run` calls Codex or Pi and uses your subscription quota. Run `kora setup` (or `kora setup --pi` for Pi) first. If the service is already running on the same harness, `kora setup` reuses it without restarting. To switch between Codex and Pi, stop it with `kora down` first or use a separate `--state-dir` and port.
 
 ```sh
-kora setup
-kora run graph.py --idempotency-key route-single-001 --json \
-  --param 'tickets={"incoming":"My parcel never arrived","open":[{"id":"T-101","summary":"Missing parcel delivery"},{"id":"T-102","summary":"Duplicate invoice charge"}]}'
+kora run graph.py --json \
+  --idempotency-key route-single-001 \
+  --param 'tickets={
+    "incoming": "My parcel never arrived",
+    "open": [
+      {"id": "T-101", "summary": "Missing parcel delivery"},
+      {"id": "T-102", "summary": "Duplicate invoice charge"}
+    ]
+  }'
 ```
 
 When `search` returns `{"ids": ["T-101"]}`, `choose` selects `link`, skips `review`, and `audit` emits the final run output.
@@ -114,8 +120,15 @@ When `search` returns `{"ids": ["T-101"]}`, `choose` selects `link`, skips `revi
 Now send an ambiguous ticket that matches two open tickets, using a new idempotency key.
 
 ```sh
-kora run graph.py --idempotency-key route-multi-001 --json \
-  --param 'tickets={"incoming":"Charged twice on my invoice","open":[{"id":"T-201","summary":"Duplicate card charge"},{"id":"T-202","summary":"Invoice billed twice"}]}'
+kora run graph.py --json \
+  --idempotency-key route-multi-001 \
+  --param 'tickets={
+    "incoming": "Charged twice on my invoice",
+    "open": [
+      {"id": "T-201", "summary": "Duplicate card charge"},
+      {"id": "T-202", "summary": "Invoice billed twice"}
+    ]
+  }'
 ```
 
 When `search` returns two IDs (`["T-201", "T-202"]`) or an empty list (`[]`), `choose` picks `review`, skips `link`, and `audit` returns `{"action": "review"}`.

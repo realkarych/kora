@@ -4,20 +4,20 @@ description: "Карта команд kora, приоритет переменн�
 sidebar: { label: "Справочник CLI" }
 ---
 
-Проверьте бинарник командой `kora --version`, а полный список флагов любой команды или подгруппы смотрите через `--help` (`kora --help`, `kora eval --help`, `kora admin members --help`).
+Проверьте версию Kora командой `kora --version`, а полный список флагов любой команды или подгруппы смотрите через `--help` (`kora --help`, `kora eval --help`, `kora admin members --help`).
 
 ## Переменные окружения и приоритет
 
 | Переменная | Поведение |
 | --- | --- |
-| `KORA_URL`, `KORA_TOKEN` | Явный адрес API и CLI-токен. Если задана любая удалённая переменная (`KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE` или `KORA_MCP_TOKEN`), Kora выходит из локального режима и требует пару `KORA_URL` и `KORA_TOKEN`, перекрывая `KORA_STATE_DIR` и каталог по умолчанию. |
-| `KORA_STATE_DIR` | Приватный каталог локального сервиса (по умолчанию `$HOME/.local/share/kora/personal`). Используется, когда удалённые переменные не заданы. Если `KORA_NAMESPACE` не задан или равен `default`, каталог по умолчанию подхватывают `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `result`, `open` и `doctor --personal`. |
-| `KORA_NAMESPACE` | Пространство имён при отсутствии `--namespace`. Если оба не заданы в локальном режиме с `KORA_STATE_DIR`, используется `default`. |
-| `KORA_CA_BUNDLE` | Путь к корневому CA для приватных HTTPS-сертификатов (`SSL_CERT_FILE` игнорируется). |
-| `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | Абсолютный путь к обычному закреплённому бинарнику Codex `0.179.0` или Pi `1.10.0` для `kora setup`, `kora up`, `kora api` и `kora doctor --personal`. |
-| `KORA_MCP_TOKEN` | Отдельный токен для `kora mcp`. |
+| `KORA_URL`, `KORA_TOKEN` | Адрес API и токен CLI. Если задать хотя бы одну переменную, Kora игнорирует `KORA_STATE_DIR`. Если в паре не хватает значения или оно пустое, команда завершится с кодом `78`. |
+| `KORA_STATE_DIR` | Каталог локального сервиса (по умолчанию `$HOME/.local/share/kora/personal`), когда `KORA_URL` и `KORA_TOKEN` не заданы. |
+| `KORA_NAMESPACE` | Пространство имён без флага `--namespace` (в локальном режиме по умолчанию `default`). |
+| `KORA_CA_BUNDLE` | Путь к файлу сертификатов вашего удостоверяющего центра для HTTPS (`SSL_CERT_FILE` игнорируется). В локальном режиме не задавайте. |
+| `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | Абсолютный путь к исполняемому файлу Codex `0.179.0` или Pi `1.10.0` для `setup`, `up`, `api` и `doctor --personal`. |
+| `KORA_MCP_TOKEN` | Отдельный токен для `kora mcp`. В локальном режиме не задавайте. |
 
-Переменные для ручного запуска `kora api` и права каталогов описаны в [Настройках и состоянии](./settings.md).
+О выборе сервиса, ручном запуске `kora api` и правах на каталоги читайте в разделе [Настройки и состояние](./settings.md).
 
 ## Форматы вывода и коды выхода
 
@@ -26,7 +26,7 @@ sidebar: { label: "Справочник CLI" }
 | Код выхода | Значение |
 | --- | --- |
 | `0` | Успешное выполнение (`kora eval compare` тоже возвращает `0` при регрессиях, проверяйте через `jq -e`). |
-| `1` | Ошибка API, ошибки валидации, таймаут ожидания (`CLT002`) или падение запуска при `--wait`. |
+| `1` | Ошибка API или валидации, сбой проверки `doctor --personal`, истечение времени ожидания (`CLT002`) или неудачный запуск при `--wait`. |
 | `2` | Ошибка аргументов, неверный ID, пропущенный обязательный флаг или повтор одиночного флага. |
 | `70` | Внутренняя ошибка компилятора. |
 | `78` | Ошибка конфигурации, небезопасные права каталога состояния или отказ запуска сервиса либо воркера. |
@@ -78,7 +78,7 @@ sidebar: { label: "Справочник CLI" }
 
 | Команда | Назначение |
 | --- | --- |
-| `kora run PATH` | Компиляция, публикация, запуск и ожидание результата (`--param`, `--idempotency-key`, `--timeout`) |
+| `kora run PATH` | Компиляция, публикация, запуск и ожидание результата (`--param`, `--idempotency-key`, `--timeout`, `--state-dir`) |
 | `kora trigger GRAPH` | Запуск опубликованного графа (`--graph-version`, `--param`, `--idempotency-key`, `--wait`, `--timeout`) |
 | `kora runs` | Список запусков пространства имён (`--graph`, `--status`, `--target`, `--since`, `--until`, `--state-dir`) |
 | `kora events RUN_ID` | Страница событий запуска, узлов и попыток (`--limit`, `--cursor`, `--state-dir`) |
@@ -112,10 +112,10 @@ sidebar: { label: "Справочник CLI" }
 | --- | --- |
 | `kora inbox [ITEM]` / `kora respond ITEM` | Список, просмотр и решение по вопросам Inbox (`--revision`, `--decision`, `--comments`) |
 | `kora bound-inbox [ITEM]` / `kora bound-respond ITEM` | Список (`--status`), просмотр и решение по проверкам коммитов |
-| `kora admin identities create\|set` | Создание и переключение OIDC-учёток (`--issuer`, `--subject`, `--enabled`) |
+| `kora admin identities create\|set` | Создание и переключение OIDC-учёток (`--issuer`, `--subject`, `--enabled/--disabled`) |
 | `kora admin members list\|set\|remove` | Управление ролями пространства имён (`--viewer`, `--operator`, `--editor`, `--admin`, `--transcripts`, `--approve`) |
-| `kora admin account show\|set` / `tokens revoke` | Управление сервисными аккаунтами графов (`--enabled`) и отзыв токенов |
+| `kora admin account show\|set` / `tokens revoke` | Управление сервисными аккаунтами графов (`--enabled/--disabled`) и отзыв токенов |
 | `kora db upgrade` / `bootstrap-team` / `issue-worker-token` | Миграции БД, первичная настройка владельца и выпуск токенов воркера (`--rotate`) |
-| `kora serve-team` / `kora worker` | Командный HTTPS API (`--host`, `--port`, `--worker-port`) и HTTPS-воркер (`--runtime`, `--docker-config`, `--once`) |
+| `kora serve-team` / `kora worker` | Командный HTTPS API (`--host`, `--port`, `--worker-port`, `--namespace`) и HTTPS-воркер (`--runtime`, `--docker-config`, `--once`) |
 | `kora mcp --server authoring\|operating` | Локальные stdio MCP-серверы Kora (`--url`) |
 | `kora plugins list` / `kora doctor` / `kora conformance` | Список провайдеров (`--schema`), проверка локальной установки (`--personal`, `--state-dir`, `--codex`, `--pi`) или local-runner (`--state-root`) и тесты соответствия |

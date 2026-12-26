@@ -5,7 +5,7 @@ sidebar:
   label: "Многошаговые графы"
 ---
 
-Когда приходит новое обращение клиента, его нужно сравнить с открытыми тикетами и решить, привязать к существующему случаю или отправить на проверку. В пятишаговом графе `route_ticket` агент читает тикеты и предлагает подходящие ID, а Kora проверяет их количество, пропускает лишнюю ветку и собирает итоговое решение.
+Когда приходит новое обращение клиента, его нужно сравнить с открытыми тикетами и решить, привязать к одному из них или отправить на проверку. В пятишаговом графе `route_ticket` агент читает тикеты и предлагает подходящие ID, а Kora проверяет их количество, пропускает лишнюю ветку и собирает итоговое решение.
 
 Граф сохраняет рекомендацию (`link` или `review`) только внутри Kora и не меняет внешние тикеты.
 
@@ -72,7 +72,7 @@ def route_ticket():
     )
 ```
 
-Если локальный сервис запущен с Pi (`kora setup --pi`), замените `harness="codex"` на `harness="pi"`. Поле `harness` у всех агентов в графе должно совпадать с тем, что запущено на сервисе (Codex или Pi).
+Если локальный сервис запущен с Pi (`kora setup --pi`), замените `harness="codex"` на `harness="pi"`. Поле `harness` у всех агентов графа должно совпадать с агентом, запущенным на сервисе (Codex или Pi).
 
 ### Как связаны пять шагов
 
@@ -85,7 +85,7 @@ def route_ticket():
 
 ## Скомпилируйте локально
 
-Скомпилируйте `graph.py` до запуска. Kora читает Python статически, не выполняя код и не вызывая модель.
+Скомпилируйте `graph.py` до запуска. Kora разбирает Python статически, не выполняет код и не обращается к модели.
 
 ```sh
 kora compile graph.py --format json >graph.json
@@ -95,12 +95,18 @@ kora compile graph.py --format json >graph.json
 
 ## Запустите на синтетических тикетах
 
-Каждый новый `kora run` обращается к Codex или Pi и расходует квоту вашей подписки. Сначала выполните `kora setup` (или `kora setup --pi` для Pi). Если сервис уже запущен с тем же выбором (Codex или Pi), `kora setup` оставляет его работать без перезапуска. Чтобы переключиться между Codex и Pi, сначала остановите его командой `kora down` или выделите отдельные `--state-dir` и порт.
+Каждый новый `kora run` обращается к Codex или Pi и расходует квоту вашей подписки. Сначала выполните `kora setup` (или `kora setup --pi` для Pi). Если сервис уже запущен с тем же агентом (Codex или Pi), `kora setup` оставляет его работать без перезапуска. Чтобы переключиться между Codex и Pi, сначала остановите его командой `kora down` или выделите отдельные `--state-dir` и порт.
 
 ```sh
-kora setup
-kora run graph.py --idempotency-key route-single-001 --json \
-  --param 'tickets={"incoming":"My parcel never arrived","open":[{"id":"T-101","summary":"Missing parcel delivery"},{"id":"T-102","summary":"Duplicate invoice charge"}]}'
+kora run graph.py --json \
+  --idempotency-key route-single-001 \
+  --param 'tickets={
+    "incoming": "My parcel never arrived",
+    "open": [
+      {"id": "T-101", "summary": "Missing parcel delivery"},
+      {"id": "T-102", "summary": "Duplicate invoice charge"}
+    ]
+  }'
 ```
 
 Когда `search` возвращает `{"ids": ["T-101"]}`, узел `choose` выбирает `link`, пропускает `review`, а `audit` выдаёт итоговый ответ.
@@ -114,8 +120,15 @@ kora run graph.py --idempotency-key route-single-001 --json \
 Теперь передайте неоднозначное обращение, подходящее к двум открытым тикетам, указав новый ключ идемпотентности.
 
 ```sh
-kora run graph.py --idempotency-key route-multi-001 --json \
-  --param 'tickets={"incoming":"Charged twice on my invoice","open":[{"id":"T-201","summary":"Duplicate card charge"},{"id":"T-202","summary":"Invoice billed twice"}]}'
+kora run graph.py --json \
+  --idempotency-key route-multi-001 \
+  --param 'tickets={
+    "incoming": "Charged twice on my invoice",
+    "open": [
+      {"id": "T-201", "summary": "Duplicate card charge"},
+      {"id": "T-202", "summary": "Invoice billed twice"}
+    ]
+  }'
 ```
 
 Когда `search` возвращает два ID (`["T-201", "T-202"]`) или пустой список (`[]`), узел `choose` выбирает `review`, пропускает `link`, а `audit` возвращает `{"action": "review"}`.

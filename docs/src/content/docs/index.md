@@ -1,11 +1,11 @@
 ---
 title: "Kora documentation"
-description: "Static Python graphs for coding agents with schema checks, saved run history, and a local web console."
+description: "Static Python graphs for coding agents with schema checks, saved runs, and a web console."
 sidebar: { label: "Overview" }
 tableOfContents: false
 next: false
 hero:
-  tagline: "Kora runs coding agents in graphs you write in Python. It checks each answer against a schema, picks the next step, and saves the run."
+  tagline: "Self-hosted orchestration for coding agents. The graph is the team's second product, kept in Git beside the app."
   actions:
     - text: Install Kora
       link: ./install/
@@ -13,11 +13,23 @@ hero:
       link: ./first-graph/
 ---
 
+## What this solves
+
+A new support message could match two open tickets. A local agent picks one. You explain in chat that ambiguous cases need a human review. Tomorrow a teammate has to explain the same rule in a new chat.
+
+With Kora, your team writes that flow as a Python graph in Git beside the app. In `route_ticket` below, the agent proposes matching ticket IDs and a branch recommends `link` for a single match or `review` when zero or multiple tickets match. Kora checks the agent's answer against a schema and saves the run.
+
+When an agent gets it wrong, fix the prompt, schema or rule in Git for the whole team. Keep the ticket as a test case and [compare the saved results](./compare.md) of both versions on the same input.
+
+The goal is a shared server that starts these graphs from a webhook or schedule without anyone opening a local session. The team can see which version ran, which attempts failed and how many tokens each one used. People step in when a decision or a fix is needed.
+
+**How much team time goes into one accepted result?** Count all of it, from writing the graph and reviewing outputs to maintaining it and handling failed runs.
+
 ![The route_ticket graph on synthetic ticket data. After search, choose selects link, skips review, and reaches audit.](../../../public/screens/nodes-light.png)
 
 In this [ticket routing example](./graphs.md), `search` found one matching ticket. The graph chose `link`, skipped `review`, and returned `{"action":"link"}`. The example uses test data and leaves real tickets untouched.
 
-This **pre-alpha** runs personal text-only Codex `0.179.0` and Pi `1.10.0` graphs on Apple silicon Macs. On Intel macOS and Linux, you can use the CLI against a remote service or [compile graphs offline](./install.md#offline-compiler-on-macos-or-linux) without a model account.
+[Install Kora](./install.md) and run `kora demo` to preview the bundled `feedback` graph offline. No sign-in is required. On an Apple silicon Mac, follow [Your first graph](./first-graph.md) to write and run a graph of your own. On Intel macOS and Linux, you can use the remote CLI or the [offline compiler](./install.md#offline-compiler-on-macos-or-linux).
 
 ## Explore Kora
 

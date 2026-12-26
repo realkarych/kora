@@ -123,7 +123,7 @@ Standard schema validation rejects four keywords across both literal and lowered
 
 Kora enforces structural and naming protections statically and at runtime.
 
-- **Expansion bounds.** Pydantic lowering caps nesting at depth 16 and expanded schema nodes at 2,048, and rejects direct or mutual recursion. Runtime parameter validation enforces a 4 MiB value cap, depth 32, and 64-bit integers. Runtime output validation enforces a 1 MiB value cap and depth 16. Personal runs also enforce the 64 KiB combined agent input cap.
+- **Expansion bounds.** Pydantic lowering caps nesting at depth 16 and expanded schema nodes at 2,048, and rejects direct or mutual recursion. Runtime parameter validation enforces a 4 MiB value cap, depth 32, and 64-bit integers. Runtime output validation enforces a 1 MiB value cap and depth 16. Agent runs also cap canonical `params` at 64 KiB, and personal agents cap combined agent inputs at 64 KiB.
 - **Field and class naming.** Private `_`-prefixed fields and overrides of protected `BaseModel` methods (`model_validate*`, `model_dump*`) fail with `DSL016`. Avoid naming a model after a Python built-in such as `str`, `int`, `float`, `bool`, or `list` because Python resolves later annotations to that class while Kora still lowers the built-in primitive.
 
 The fragments below are all refused during compilation with `DSL016`.

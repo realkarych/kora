@@ -10,14 +10,14 @@ Run `kora --version` to verify the binary, and pass `--help` to any command or s
 
 | Variable | Behavior |
 | --- | --- |
-| `KORA_URL`, `KORA_TOKEN` | Explicit API origin and CLI bearer token. Setting any remote variable (`KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE`, or `KORA_MCP_TOKEN`) leaves personal mode and requires both `KORA_URL` and `KORA_TOKEN`, taking precedence over `KORA_STATE_DIR` and the default personal directory. |
-| `KORA_STATE_DIR` | Private personal service directory (default `$HOME/.local/share/kora/personal`). Used when remote variables are unset. When `KORA_NAMESPACE` is unset or `default`, `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `result`, `open`, and `doctor --personal` pick up the default directory automatically. |
-| `KORA_NAMESPACE` | Namespace used when `--namespace` is omitted. When both are unset in personal mode with `KORA_STATE_DIR`, namespace defaults to `default`. |
-| `KORA_CA_BUNDLE` | Issuing CA bundle path for private HTTPS certificates (`SSL_CERT_FILE` is ignored). |
-| `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | Absolute path to the regular pinned Codex `0.179.0` or Pi `1.10.0` executable for `kora setup`, `kora up`, `kora api`, and `kora doctor --personal`. |
-| `KORA_MCP_TOKEN` | Dedicated bearer token for `kora mcp`. |
+| `KORA_URL`, `KORA_TOKEN` | API origin and CLI bearer token. Setting either overrides `KORA_STATE_DIR`. The command exits `78` if either value in the pair is missing or empty. |
+| `KORA_STATE_DIR` | Managed personal service directory (default `$HOME/.local/share/kora/personal`) when `KORA_URL` and `KORA_TOKEN` are unset. |
+| `KORA_NAMESPACE` | Namespace used when `--namespace` is omitted (defaults to `default` in personal mode). |
+| `KORA_CA_BUNDLE` | Issuing CA bundle path for private HTTPS certificates (`SSL_CERT_FILE` is ignored). Leave unset in personal mode. |
+| `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | Absolute path to the regular pinned Codex `0.179.0` or Pi `1.10.0` executable for `setup`, `up`, `api`, and `doctor --personal`. |
+| `KORA_MCP_TOKEN` | Dedicated bearer token for `kora mcp`. Leave unset in personal mode. |
 
-See [Settings and state](./settings.md) for manual `kora api` variables and state directory permissions.
+See [Settings and state](./settings.md) for the full lookup order, manual `kora api` variables, and state directory permissions.
 
 ## Output formats and exit codes
 
@@ -26,7 +26,7 @@ Most API and inspection commands print compact text by default and accept `--jso
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Command succeeded (`kora eval compare` also exits `0` when cases regress, so check with `jq -e`). |
-| `1` | API error, validation finding, wait timeout (`CLT002`), or failed run during `--wait`. |
+| `1` | API error, validation finding, failed `doctor --personal` check, wait timeout (`CLT002`), or failed run during `--wait`. |
 | `2` | Usage error, invalid ID, missing required option, or repeated single-value flag. |
 | `70` | Internal compiler failure. |
 | `78` | Configuration error, unsafe state permissions, or refused service or worker startup. |
@@ -78,7 +78,7 @@ Guides in [Runs, costs, and traces](./runs.md).
 
 | Command | Purpose |
 | --- | --- |
-| `kora run PATH` | Compile, deploy, start, and wait for the saved result (`--param`, `--idempotency-key`, `--timeout`) |
+| `kora run PATH` | Compile, deploy, start, and wait for the saved result (`--param`, `--idempotency-key`, `--timeout`, `--state-dir`) |
 | `kora trigger GRAPH` | Start a deployed graph (`--graph-version`, `--param`, `--idempotency-key`, `--wait`, `--timeout`) |
 | `kora runs` | List namespace runs (`--graph`, `--status`, `--target`, `--since`, `--until`, `--state-dir`) |
 | `kora events RUN_ID` | Read a page of saved run, node, and attempt events (`--limit`, `--cursor`, `--state-dir`) |
@@ -112,10 +112,10 @@ Guides in [Team setup](./team-setup.md), [Integrations](./integrations.md), and 
 | --- | --- |
 | `kora inbox [ITEM]` / `kora respond ITEM` | List, inspect, and decide unbound team Inbox reviews (`--revision`, `--decision`, `--comments`) |
 | `kora bound-inbox [ITEM]` / `kora bound-respond ITEM` | List (`--status`), inspect, and decide commit-bound reviews |
-| `kora admin identities create\|set` | Create or toggle OIDC identities (`--issuer`, `--subject`, `--enabled`) |
+| `kora admin identities create\|set` | Create or toggle OIDC identities (`--issuer`, `--subject`, `--enabled/--disabled`) |
 | `kora admin members list\|set\|remove` | Manage namespace roles (`--viewer`, `--operator`, `--editor`, `--admin`, `--transcripts`, `--approve`) |
-| `kora admin account show\|set` / `tokens revoke` | Toggle graph service accounts (`--enabled`) or revoke API tokens |
+| `kora admin account show\|set` / `tokens revoke` | Toggle graph service accounts (`--enabled/--disabled`) or revoke API tokens |
 | `kora db upgrade` / `bootstrap-team` / `issue-worker-token` | Migrate databases, bootstrap team owners, and issue worker tokens (`--rotate`) |
-| `kora serve-team` / `kora worker` | Serve the HTTPS team API (`--host`, `--port`, `--worker-port`) or run an HTTPS worker (`--runtime`, `--docker-config`, `--once`) |
+| `kora serve-team` / `kora worker` | Serve the HTTPS team API (`--host`, `--port`, `--worker-port`, `--namespace`) or run an HTTPS worker (`--runtime`, `--docker-config`, `--once`) |
 | `kora mcp --server authoring\|operating` | Serve Kora stdio MCP tools (`--url`) |
 | `kora plugins list` / `kora doctor` / `kora conformance` | Inspect providers (`--schema`), check personal setup (`--personal`, `--state-dir`, `--codex`, `--pi`) or local-runner roots (`--state-root`), and run conformance |
