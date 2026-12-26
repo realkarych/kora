@@ -18,8 +18,9 @@ export async function checkAttemptTrace(output: string) {
       actor: { kind: 'system', component: 'scheduler' }, node_instance_id: node ? 'node_' + key(node) : null,
     })
     const items = [
-      row(6, 'run.failed', 0, null),
-      { ...row(5, 'node.failed', 1, 'desk'), reason: 'attempt_failed' },
+      row(9, 'run.failed', 0, null),
+      { ...row(8, 'node.failed', 1, 'desk'), reason: 'attempt_failed' },
+      row(7, 'subgraph.exhausted', 6, 'elsewhere'),
       { ...row(4, 'branch.selected', 2, 'desk@2.gate'), selected_targets: ['$fail_attempt'] },
       row(3, 'node.succeeded', 3, step, saved.attempt_id),
       { ...row(2, 'attempt.failed', 3, step, prior), reason: 'artifact_invalid' },
@@ -64,6 +65,28 @@ export async function checkAttemptTrace(output: string) {
       await route.fulfill({ json: query === '?view=outline' ? outline : query === '?view=prompt' ? first : next })
     })
     await page.setViewportSize({ width: 390, height: 844 })
+    const rounds = panel.locator('.round-history')
+    for (const [kind, message] of [
+      ['subgraph.exhausted', 'The subgraph exhausted its retry limit.'],
+      ['subgraph.retry_denied', 'The retry policy did not allow another round.'],
+      ['subgraph.sibling_failed', 'A sibling step failed, so the subgraph could not retry.'],
+    ] as const) {
+      const history = [...items.slice(0, 3), row(6, kind, 1, 'desk'), ...items.slice(3)]
+      await page.route(path + '/events?**', route => route.fulfill({ json: {
+        ...eventGraph, items: history, observed_at: at, next_cursor: null,
+      } }), { times: 1 })
+
+      await page.goto(origin + '/console/runs/default/' + run)
+      await press('Inspect step node_' + key(3))
+      await choose(prior)
+
+      assert((await rounds.innerText()).includes(message))
+      assert.doesNotMatch(await rounds.innerText(), /cannot tell/u)
+      const cause = page.locator('.history-list li').filter({ has: page.locator('[id="event_' + key(6) + '"]') })
+      assert((await cause.innerText()).includes(message))
+      assert.equal(await cause.locator('strong').getAttribute('data-symbol'), 'error')
+    }
+
     await page.goto(origin + '/console/runs/default/' + run)
     await press('Inspect step node_' + key(3))
     await choose(prior)
@@ -72,6 +95,8 @@ export async function checkAttemptTrace(output: string) {
     assert.match(await panel.locator('.round-history').innerText(), /Round 2 .*Rejected by desk@2.gate/u)
     assert.doesNotMatch(await panel.locator('.round-history').innerText(), /Rejected by desk@1/u)
     assert.match(await panel.locator('.round-history').innerText(), /Subgraph stopped/u)
+    assert.match(await rounds.innerText(), /cannot tell whether the retry limit was exhausted/u)
+    assert.doesNotMatch(await rounds.innerText(), /exhausted its retry limit/u)
 
     await press('Show attempt trace')
     await trace.getByText(diagnosis.instance_path).waitFor()
@@ -128,6 +153,43 @@ export async function checkAttemptTrace(output: string) {
 
     assert.deepEqual(await trace.locator('.trace-validation dd').allTextContents(), ['parse', 'invalid_json', '3', '7'])
     assert.equal(await inputs.count(), 0)
+    await press('Hide attempt trace')
+
+    let nested: unknown = 'deep-value'
+    for (let depth = 1; depth < 32; depth++) nested = [nested]
+    const boundary = { initial: nested }
+    const deeper = { initial: [nested] }
+    for (const truncated of [false, true]) {
+      const chunk = JSON.stringify(truncated ? deeper : boundary)
+      await page.route(endpoint + '?view=prompt', route => route.fulfill({ json: {
+        ...first, prompt_chunk: chunk, total_bytes: chunk.length, truncated: false, next_cursor: null,
+        resolved_inputs: truncated ? null : boundary, resolved_inputs_truncated: truncated,
+      } }), { times: 1 })
+
+      await press('Show attempt trace')
+      await press('Show prompt & inputs')
+      await prompt.waitFor()
+
+      assert.equal(await prompt.textContent(), chunk)
+      if (truncated) {
+        assert.equal(await inputs.count(), 0)
+        assert(await trace.getByText(/Resolved inputs were truncated/u).isVisible())
+      } else {
+        assert.equal(await inputs.textContent(), JSON.stringify(boundary, null, 2))
+      }
+      await press('Hide attempt trace')
+    }
+
+    await page.route(endpoint + '?view=prompt', route => route.fulfill({ json: {
+      ...first, resolved_inputs: deeper,
+    } }), { times: 1 })
+
+    await press('Show attempt trace')
+    await press('Show prompt & inputs')
+    await trace.getByText(/The trace response was invalid/u).waitFor()
+
+    assert.equal(await inputs.count(), 0)
+    assert.equal(await prompt.count(), 0)
     await press('Hide attempt trace')
 
     for (const change of [

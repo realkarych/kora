@@ -4,6 +4,7 @@ import pytest
 
 from kora.api.routes import RouteName
 from kora.conformance.capture import Capture
+from kora.ir.json import JsonValue
 from kora.models.attempt_trace import (
     AttemptTraceOutlineResponse,
     AttemptTracePromptResponse,
@@ -156,6 +157,29 @@ async def test_missing_selection_precedes_execution(
     else:
         assert header.request_state == "unavailable"
         assert prompt.status_code == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("depth", [32, 33])
+async def test_prompt_preserves_text_when_resolved_inputs_exceed_preview_depth(
+    scenario: Scenario, depth: int
+) -> None:
+    value: JsonValue = CANARY
+    for _ in range(depth - 1):
+        value = [value]
+    await scenario.execute(AGENT, {"input": value}, {"triage": {"groups": []}})
+    path = await trace_path(scenario, "triage")
+    headers = authorization(scenario.credential)
+
+    async with client_for(scenario.application) as client:
+        response = await client.get(path + "?view=prompt", headers=headers)
+
+    assert response.status_code == 200
+    page = AttemptTracePromptResponse.model_validate_json(response.content)
+    assert CANARY in page.prompt_chunk
+    assert not page.truncated
+    assert page.resolved_inputs == ({"initial": value} if depth == 32 else None)
+    assert page.resolved_inputs_truncated is (depth > 32)
 
 
 @pytest.mark.asyncio

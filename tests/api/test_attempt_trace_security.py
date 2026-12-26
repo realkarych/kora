@@ -23,6 +23,7 @@ from kora.ir.json import JsonObject
 from kora.models.console import LOGIN_LINK_PATH
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.plugins.storage.content_files import content_path
+from kora.protocols.authentication import AuthenticationContext, Principal, RequestInfo
 from kora.protocols.time import SystemClock
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.standalone.agent_artifacts import AgentArtifacts
@@ -224,6 +225,141 @@ async def test_cursor_is_bound_to_reader_and_attempt(scenario: Scenario) -> None
         assert refused.json()["error"]["code"] == "API003"
         assert CANARY not in refused.text
         assert cursor not in refused.text
+
+
+@pytest.mark.asyncio
+async def test_zero_day_retention_starts_during_final_authentication(
+    scenario: Scenario, api_capture: Capture
+) -> None:
+    await scenario.execute(AGENT, {"input": CANARY}, {"triage": {"groups": []}})
+    path = await trace_path(scenario, "triage")
+    database = scenario.database
+    clock = AuthorityClock(SystemClock().now())
+    reader = reader_for(scenario)
+    reader.resume.set()
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(run)
+            .where(run.c.id == scenario.run_id[4:])
+            .values(
+                status="running",
+                finished_at=None,
+                retention_version=1,
+                retention={"transcripts": "0d", "artifact_payloads": "forever"},
+            )
+        )
+
+    class FinishDuringRefresh(StaticTokenAuthenticator):
+        async def authenticate(
+            self, request: RequestInfo, ctx: AuthenticationContext
+        ) -> Principal:
+            principal = await super().authenticate(request, ctx)
+            if reader.released.is_set():
+                async with database.transaction() as writer:
+                    await writer.execute(
+                        update(run)
+                        .where(run.c.id == scenario.run_id[4:])
+                        .values(status="succeeded", finished_at=clock.now())
+                    )
+            return principal
+
+    app = create_application(
+        FinishDuringRefresh({}, database),
+        api_capture.diagnostics,
+        clock,
+        RequestIds(),
+        attempt_trace=AttemptTraceRoute(database, reader.read),
+    )
+    headers = authorization(scenario.credential)
+
+    async with client_for(app) as client:
+        response = await client.get(path + "?view=prompt", headers=headers)
+
+    assert reader.reads == 1
+    assert reader.released.is_set()
+    assert response.status_code == 404
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["error"]["code"] == "API001"
+    assert response.json()["error"]["details"] == {"reason": "trace_expired"}
+    assert CANARY not in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "reason"),
+    [
+        ("expired", "trace_expired"),
+        ("expiring", "trace_expired"),
+        ("missing", "trace_unavailable"),
+        ("cutoff", "trace_expired"),
+    ],
+)
+async def test_continuation_reports_unavailable_evidence_only_for_its_reader(
+    scenario: Scenario, state: str, reason: str
+) -> None:
+    await scenario.execute(AGENT, {"input": CANARY * 140}, {"triage": {"groups": []}})
+    path = await trace_path(scenario, "triage")
+    identity = path.split("/attempts/att_")[1].split("/")[0]
+    database = scenario.database
+    async with database.read_transaction() as connection:
+        namespace = await connection.scalar(
+            select(run.c.namespace_id).where(run.c.id == scenario.run_id[4:])
+        )
+        record = ClaimRequestDescriptor.model_validate(
+            await connection.scalar(
+                select(attempt.c.execution_request).where(attempt.c.id == identity)
+            )
+        )
+    assert isinstance(namespace, str)
+    await token(database, namespace, transcripts=True)
+    headers = authorization(scenario.credential)
+    url = path + "?view=prompt&max_bytes=1024"
+    async with client_for(scenario.application) as client:
+        first = await client.get(url, headers=headers)
+        cursor = first.json()["next_cursor"]
+        continuation = url + "&cursor=" + cursor
+        async with database.transaction() as writer:
+            if state == "cutoff":
+                await writer.execute(
+                    update(run)
+                    .where(run.c.id == scenario.run_id[4:])
+                    .values(
+                        retention_version=1,
+                        retention={"transcripts": "0d", "artifact_payloads": "forever"},
+                    )
+                )
+            else:
+                await writer.execute(
+                    update(attempt)
+                    .where(attempt.c.id == identity)
+                    .values(
+                        execution_request={
+                            **record.model_dump(mode="json"),
+                            "payload_state": state,
+                        }
+                    )
+                )
+
+        gone = await client.get(continuation, headers=headers)
+        invalid = [
+            await client.get(continuation, headers=authorization()),
+            await client.get(path + "?view=turns&cursor=" + cursor, headers=headers),
+            await client.get(url + "&cursor=bad", headers=headers),
+            await client.get(
+                continuation[:-1] + ("0" if cursor[-1] != "0" else "1"), headers=headers
+            ),
+        ]
+
+    assert first.status_code == 200
+    assert gone.status_code == 404
+    assert gone.json()["error"]["code"] == "API001"
+    assert gone.json()["error"]["details"] == {"reason": reason}
+    assert all(response.status_code == 422 for response in invalid)
+    assert all(response.json()["error"]["code"] == "API003" for response in invalid)
+    for response in (gone, *invalid):
+        assert response.headers["cache-control"] == "no-store"
+        assert CANARY not in response.text
+        assert cursor not in response.text
 
 
 @pytest.mark.asyncio

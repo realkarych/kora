@@ -3,6 +3,13 @@ import { topologyEnabled } from './useTopology'
 import { restoreFocus } from './runNavigation'
 import { eventReason, settled, settlement } from './runStates'
 import type { RunEvent } from './api/generated/run-events'
+import { subgraphStop } from './api/runEvents'
+
+const stopMessages = {
+  'subgraph.exhausted': 'The subgraph exhausted its retry limit.',
+  'subgraph.retry_denied': 'The retry policy did not allow another round.',
+  'subgraph.sibling_failed': 'A sibling step failed, so the subgraph could not retry.',
+} as const
 
 function displayText(value: string): string {
   return Array.from(value, character => /[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(character)
@@ -57,8 +64,10 @@ export function EventKind({ event }: { event: RunEvent }) {
 
 export function EventDetails({ event }: { event: RunEvent }) {
   const reason = eventReason(event)
+  const stop = subgraphStop(event)
   return <>
     {event.node_path && <code className="step-path">{event.node_path}</code>}
+    {stop && <span className="event-reason">{stopMessages[stop]}</span>}
     {event.kind === 'branch.selected' && event.selected_targets && <span className="event-targets">
       Selected targets <code>{event.selected_targets.join(', ') || 'None'}</code>
       {event.selected_targets.includes('$fail_attempt') && ' · Branch rejected this round.'}
@@ -182,16 +191,20 @@ function Rounds({ events, path }: { events: RunEvent[]; path?: string | null }) 
     }
     rounds.set(round, rejected)
   }
-  if (!rounds.size) return null
   const failed = events.find(event => event.node_path === wrapper && event.kind === 'node.failed')
+  const cause = events.find(event => event.node_path === wrapper && subgraphStop(event)
+    && (!failed || failed.node_instance_id === event.node_instance_id))
+  const stop = cause && subgraphStop(cause)
+  if (!rounds.size && !stop) return null
   return <section className="round-history">
     <h3>{wrapper} · Rounds on this page</h3>
     {[...rounds].sort(([a], [b]) => a - b).map(([round, rejected]) => <p key={round}>
       Round {round}{round > 1 && ' (subgraph retry)'}
       {rejected.map(step => <span key={step}> · Rejected by <code>{step}</code> ($fail_attempt)</span>)}
     </p>)}
-    {failed && <p>Subgraph stopped · {failed.reason ?? 'failed'}.
-      {failed.reason === 'attempt_failed' && ' No further round ran. This history cannot tell whether the retry limit was exhausted.'}</p>}
+    {stop ? <p>Subgraph stopped · {stopMessages[stop]}</p>
+      : failed && <p>Subgraph stopped · {failed.reason ?? 'failed'}.
+        {failed.reason === 'attempt_failed' && ' This history cannot tell whether the retry limit was exhausted.'}</p>}
   </section>
 }
 

@@ -51,7 +51,8 @@ from kora.engine.authorization import NamespaceOperation, permits
 from kora.engine.report_inputs import SummarySource
 from kora.ir.json import JsonObject
 from kora.ir.node import ErrorClass
-from kora.ir.vcs_ref_json import canonical_bytes
+from kora.ir.vcs_ref_json import canonical_bytes, lexical_depth_valid
+from kora.models.artifacts import ARTIFACT_JSON_MAX_DEPTH
 from kora.models.attempt_trace import (
     AttemptTraceHeader,
     AttemptTraceOutlineResponse,
@@ -165,18 +166,24 @@ class _Cursor:
     key: bytes
     scope: bytes
 
-    def encode(self, offset: int) -> str:
-        signature = hmac.digest(self.key, self.scope + offset.to_bytes(4), "sha256")
-        return f"{offset:08x}{signature.hex()}"
+    def _sign(self, payload: str) -> str:
+        return hmac.digest(self.key, self.scope + payload.encode(), "sha256").hex()
 
-    def offset(self, value: str | None, prompt: bytes) -> int | None:
+    def encode(self, offset: int, digest: str) -> str:
+        payload = f"{offset:08x}" + self._sign("evidence:" + digest)
+        return payload + self._sign(payload)
+
+    def accepts(self, value: str) -> bool:
+        return bool(re.fullmatch("[0-9a-f]{136}", value)) and hmac.compare_digest(
+            value[72:], self._sign(value[:72])
+        )
+
+    def offset(self, value: str | None, prompt: bytes, digest: str) -> int | None:
         if value is None:
             return 0
-        if not re.fullmatch("[0-9a-f]{72}", value):
-            return None
         offset = int(value[:8], 16)
         if (
-            not hmac.compare_digest(value, self.encode(offset))
+            not hmac.compare_digest(value[8:72], self._sign("evidence:" + digest))
             or not 0 < offset < len(prompt)
             or prompt[offset] & 0xC0 == 0x80
         ):
@@ -190,9 +197,10 @@ def _page(
     prompt: VerifiedPrompt,
     state: RequestState,
     cursor: _Cursor,
+    digest: str,
 ) -> AttemptTracePromptResponse | Response:
     data = prompt.prompt
-    start = cursor.offset(query.cursor, data)
+    start = cursor.offset(query.cursor, data, digest)
     if start is None:
         return page_refusal(INVALID_CURSOR)
     end = min(start + query.max_bytes, len(data))
@@ -200,11 +208,12 @@ def _page(
         end -= 1
     chunk = data[start:end].decode()
     inputs = prompt.inputs if start == 0 else None
-    if (
-        inputs is not None
-        and len(canonical_bytes(inputs)) + end - start > query.max_bytes
-    ):
-        inputs = None
+    if inputs is not None:
+        payload = canonical_bytes(inputs)
+        if len(payload) + end - start > query.max_bytes or not lexical_depth_valid(
+            payload, ARTIFACT_JSON_MAX_DEPTH
+        ):
+            inputs = None
     return AttemptTracePromptResponse(
         **header.model_dump(),
         request_state=state,
@@ -216,7 +225,7 @@ def _page(
         offset_bytes=start,
         total_bytes=len(data),
         truncated=end < len(data),
-        next_cursor=cursor.encode(end) if end < len(data) else None,
+        next_cursor=cursor.encode(end, digest) if end < len(data) else None,
         resolved_inputs=inputs,
         resolved_inputs_truncated=prompt.inputs is not None and inputs is None,
     )
@@ -268,7 +277,7 @@ class _Snapshot:
             prompt = None
         diagnosis = None if expired else self.diagnosis
         header = self.header
-        if query.view == "prompt" and prompt is not None and self.descriptor:
+        if query.view == "prompt":
             scope = canonical_bytes(
                 {
                     "scope": [
@@ -278,12 +287,18 @@ class _Snapshot:
                         header.run_id,
                         header.attempt_id,
                         query.view,
-                        self.descriptor.digest,
                     ]
                 }
             )
-            return _page(header, query, prompt, self.state, _Cursor(key, scope))
-        if query.cursor is not None and not expired:
+            cursor = _Cursor(key, scope)
+            if query.cursor is not None and not cursor.accepts(query.cursor):
+                return page_refusal(INVALID_CURSOR)
+            if prompt is None or self.descriptor is None:
+                return _unavailable(expired or availability == "expired")
+            return _page(
+                header, query, prompt, self.state, cursor, self.descriptor.digest
+            )
+        if query.cursor is not None:
             return page_refusal(INVALID_CURSOR)
         if query.view == "validation" and diagnosis is not None:
             return AttemptTraceValidationResponse(
@@ -293,9 +308,7 @@ class _Snapshot:
                 schema_digest=prompt.schema_digest if prompt else None,
             )
         if query.view != "outline":
-            return _unavailable(
-                expired or (query.view == "prompt" and availability == "expired")
-            )
+            return _unavailable(expired)
         unavailable = SectionStatus(availability="unavailable")
         return AttemptTraceOutlineResponse(
             **header.model_dump(),
@@ -513,6 +526,7 @@ class _TraceRead:
             return refusal(ApiErrorCode.NOT_FOUND)
         if not permits(live, namespace, NamespaceOperation.RESULT):
             return refusal(ApiErrorCode.FORBIDDEN)
+        exchange.principal = live
         return None
 
     async def load(
@@ -554,6 +568,9 @@ class _TraceRead:
                         )
                     except (RunResultUnavailable, ValueError, OSError, RecursionError):
                         prompt = None
+                rejected = await self.reauthenticate(principal, before.namespace)
+                if rejected is not None:
+                    return rejected, 0
                 after = await self.snapshot(deadline, query, prepare=False)
                 if isinstance(after, Response):
                     return after, 0
@@ -562,10 +579,6 @@ class _TraceRead:
                     or before.row["node_id"] != after.row["node_id"]
                 ):
                     return refusal(ApiErrorCode.NOT_FOUND), 0
-                if (
-                    rejected := await self.reauthenticate(principal, after.namespace)
-                ) is not None:
-                    return rejected, 0
                 expired = (
                     before.expired
                     or after.expired

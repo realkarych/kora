@@ -20,7 +20,7 @@ import RunSummary, { type ResultAccess } from './RunSummary'
 import { inView, restoreFocus, type GraphPosition, type RunNavigation, type Selection } from './runNavigation'
 import { historyFailure } from './historyFailure'
 import { csrfToken } from './api/currentSession'
-import { readBrowserRunEvents } from './api/runEvents'
+import { readBrowserRunEvents, subgraphStop } from './api/runEvents'
 
 const eventLimit = topologyEnabled ? 100 : 20
 const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -94,7 +94,8 @@ function EventRow({ event, selected, compact, busy, inspect }: RowProps) {
   const [expanded, toggle] = useState(false)
   const hasNode = event.node_instance_id !== null
   const inspectable = hasNode || event.attempt_id !== null
-  const symbol = eventSymbol(event.kind)
+  const stopped = subgraphStop(event)
+  const symbol = stopped ? 'error' : eventSymbol(event.kind)
   const ids = <>
     <code>{event.id}</code>
     {hasNode && <code>{event.node_instance_id}</code>}
@@ -126,7 +127,7 @@ function EventRow({ event, selected, compact, busy, inspect }: RowProps) {
       </button>}
     </div>
     {compact && expanded && <div className="ids-record">{ids}</div>}
-    {(!compact || expanded || (!eventReason(event) && !event.selected_targets)) && <Actor event={event} />}
+    {(!compact || expanded || (!eventReason(event) && !event.selected_targets && !stopped)) && <Actor event={event} />}
   </li>
 }
 
