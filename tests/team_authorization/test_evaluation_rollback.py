@@ -42,42 +42,22 @@ async def test_corrected_release_and_rollback(
         older = await pilot.propose()
         await pilot.submit(pilot.maker, command(older, "confirm"))
         proposal = await pilot.propose(FIXED, "corrected")
-        scheduler = case.service.scheduler
-        assert scheduler is not None
-        trigger = scheduler.triggers
-        assert trigger is not None
-        attached = asyncio.Event()
-        advanced = asyncio.Event()
-        turn = asyncio.Lock()
 
-        async def notify_progress() -> bool:
-            attached.set()
-            async with turn:
-                fired = await trigger()
-            if fired:
-                advanced.set()
-            return fired
-
-        scheduler.triggers = notify_progress
-        try:
-            async with asyncio.timeout(60):
-                progress.mark("await-progress")
-                await attached.wait()
-                await pilot.start(proposal)
-                for _ in range(8):
-                    progress.mark("await-progress")
-                    await advanced.wait()
-                    advanced.clear()
-                    progress.mark("claim")
-                    claim = await pilot.worker.next_claim()
-                    async with turn:
-                        progress.mark("execute")
-                        await pilot.worker.execute(claim)
-                progress.mark("await-progress")
-                await advanced.wait()
-                report = await pilot.report(proposal)
-        finally:
-            scheduler.triggers = trigger
+        async with (
+            asyncio.timeout(60),
+            pilot.scheduler_turns(run_triggers=True) as turns,
+        ):
+            await turns.wait_until_idle()
+            await pilot.start(proposal)
+            for _ in range(8):
+                await turns.advance()
+                progress.mark("claim")
+                claim = await pilot.worker.claim()
+                assert claim is not None
+                progress.mark("execute")
+                await pilot.worker.execute(claim)
+            await turns.advance()
+            report = await pilot.report(proposal)
 
         assert report.state == "finished"
         assert report.eligible, report.model_dump_json()
