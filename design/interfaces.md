@@ -4,6 +4,8 @@
 
 ADR-0002 puts every public management operation, including administration, in the HTTP API under `/api/v1`. Each operation has a CLI command and an MCP tool. The [Python client](../src/kora/client/) carries requests for the [CLI](../src/kora/cli/) and [MCP tools](../src/kora/mcp/). The web client uses the API's OpenAPI model. Keep validation, permissions, state transitions and retry semantics consistent. A CLI preflight can improve an error message. Only the service can authorize a mutation.
 
+The [Python transport](../src/kora/client/network.py) reuses a pooled TCP connection for up to four seconds after reading the previous response. This leaves a margin before the server's five-second keep-alive cutoff. Opening a fresh connection uses the same request deadline. If the connection breaks after sending, the outcome remains unknown and the transport never replays the request.
+
 The authoring machine owns local paths. Compile a graph there, then submit its serialized definition. A remote service must not interpret a client path as a server path. Stdio tools may have local capabilities that an HTTP-mounted tool cannot have.
 
 For personal use, `kora up` starts or reuses a private loopback service. `kora down` stops it and preserves the database and credentials. `kora run graph.py` compiles the graph locally, deploys it, starts that exact version and waits for the saved result. The service checks each `/api/v1` request under the caller's credentials.

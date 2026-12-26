@@ -13,6 +13,8 @@ from anyio.abc import ByteStream
 from anyio.lowlevel import checkpoint, checkpoint_if_cancelled
 from anyio.streams.tls import TLSStream
 
+KEEPALIVE_EXPIRY_SECONDS = 4.0
+
 
 class SocketBytes(ByteStream):
     def __init__(self, connection: socket.socket) -> None:
@@ -225,6 +227,7 @@ class DirectTransport(httpx.AsyncBaseTransport):
             ssl_context=tls,
             max_connections=max_connections,
             max_keepalive_connections=max_connections if unix is None else 0,
+            keepalive_expiry=KEEPALIVE_EXPIRY_SECONDS,
             uds=None if unix is None else unix.path,
             network_backend=DirectBackend(unix, check_connection),
         )

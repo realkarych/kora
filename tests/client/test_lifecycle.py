@@ -157,6 +157,33 @@ async def test_client_closes_pool_and_does_not_store_cookies() -> None:
 
 
 @pytest.mark.asyncio
+async def test_client_retires_idle_connection_before_server_close() -> None:
+    requests: list[bytes] = []
+    idle_data: list[bytes] = []
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        requests.append(await read_request(reader))
+        if len(requests) == 1:
+            reply(writer, headers=(b"Connection: keep-alive",))
+            await writer.drain()
+            idle_data.append(await asyncio.wait_for(reader.read(1), BOUND))
+        else:
+            reply(writer)
+
+    async with (
+        peer(handle) as origin,
+        KoraClient(origin.url, CREDENTIAL, max_connections=1) as client,
+    ):
+        first = await client.openapi()
+        await asyncio.sleep(5)
+        second = await client.openapi()
+
+    assert first == second
+    assert len(requests) == 2
+    assert idle_data == [b""]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stop", ["deadline", "caller", "close"])
 async def test_client_releases_socket_during_tls_handshake(stop: str) -> None:
     started = asyncio.Event()
