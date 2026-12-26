@@ -19,7 +19,7 @@ sidebar:
 | `inputs` | Да | Нет | Список из 1–32 объектов `Input(name, source)`. Источником может быть `PARAMS`, `producer.port`, `select(...)` или `optional(...)`. |
 | `output_schema` | Да | Нет | Подкласс `BaseModel` или `Schema` с описанием объекта JSON |
 | `outputs` | Нет | `[StructuredOutput("summary")]` | Один `StructuredOutput` с любым допустимым именем порта, кроме `"session"` |
-| `trigger_rule` | Нет | `TriggerRule.ALL_SUCCESS` | `TriggerRule.ALL_SUCCESS`, `TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS` или `TriggerRule.ONE_SUCCESS` |
+| `trigger_rule` | Нет | `TriggerRule.ALL_SUCCESS` | Если выполняется только одна из веток, укажите [правило слияния](./data-flow.md#слияния-распространение-пропусков-и-итоговый-результат) и оберните входы из веток в `optional(...)`. |
 | `retry` | Нет | 1 попытка | `Retry(max_attempts=2)` разрешает две попытки с учётом первой. Максимум — три. |
 | `attempt_invariant` | Нет | Не задан | Только `True` внутри тела `@subgraph` |
 
@@ -39,7 +39,7 @@ sidebar:
 | `inputs` | Да | Нет | Упорядоченный список из 1–32 объектов `Input(name, source)` |
 | `output_schema` | Да | Нет | Подкласс `BaseModel` или `Schema` с описанием объекта JSON |
 | `outputs` | Нет | `[StructuredOutput("output")]` | Один `StructuredOutput` с любым допустимым именем порта, кроме `"result"` |
-| `trigger_rule` | Нет | `TriggerRule.ALL_SUCCESS` | `TriggerRule.ALL_SUCCESS`, `TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS` или `TriggerRule.ONE_SUCCESS` |
+| `trigger_rule` | Нет | `TriggerRule.ALL_SUCCESS` | Если выполняется только одна из веток, укажите [правило слияния](./data-flow.md#слияния-распространение-пропусков-и-итоговый-результат) и оберните входы из веток в `optional(...)`. |
 | `retry` | Нет | 1 попытка | `Retry(max_attempts=2)` разрешает две попытки с учётом первой. Максимум — три. |
 | `attempt_invariant` | Нет | Не задан | Только `True` внутри тела `@subgraph` |
 

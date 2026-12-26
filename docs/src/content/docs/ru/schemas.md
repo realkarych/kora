@@ -99,9 +99,7 @@ Kora добавляет `"additionalProperties": false` к каждой схем
 
 Когда ограничения `Field(...)` заданы на поле `Optional[T]` или `T | None`, Kora переносит их в ненулевую ветку `anyOf`.
 
-<span id="литеральные-словари-json-schema"></span>
-
-## Schema и Property
+## <span id="литеральные-словари-json-schema"></span>Schema и Property
 
 Добавьте `Schema`, `Property` и `JsonType` в существующий импорт из `kora.dsl`. Передайте `Schema(...)` прямо в `params` или `output_schema`. Каждый `Property(name, schema)` описывает одно поле. Список `required` задаёт обязательные поля и сохраняет их порядок.
 

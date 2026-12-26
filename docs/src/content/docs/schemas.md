@@ -99,9 +99,7 @@ Default values and `None` annotations behave distinctly in JSON Schema.
 
 When `Field(...)` constraints appear on an `Optional[T]` or `T | None` field, Kora attaches those constraints to the non-null branch of `anyOf`.
 
-<span id="literal-json-schema-dicts"></span>
-
-## Schema and Property
+## <span id="literal-json-schema-dicts"></span>Schema and Property
 
 Add `Schema`, `Property`, and `JsonType` to your existing `kora.dsl` import. Write `Schema(...)` directly in `params` or `output_schema`. Each `Property(name, schema)` describes a field. The `required` list decides which fields must be present and keeps the order you give it.
 

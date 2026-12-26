@@ -19,7 +19,7 @@ A personal graph can use `node.agent`, `node.transform`, `node.command`, `branch
 | `inputs` | Yes | None | List of 1 to 32 `Input(name, source)` objects. Use `PARAMS`, `producer.port`, `select(...)`, or `optional(...)` as the source. |
 | `output_schema` | Yes | None | `BaseModel` subclass or `Schema` describing a JSON object |
 | `outputs` | No | `[StructuredOutput("summary")]` | One `StructuredOutput` with any valid port name except `"session"` |
-| `trigger_rule` | No | `TriggerRule.ALL_SUCCESS` | `TriggerRule.ALL_SUCCESS`, `TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS`, or `TriggerRule.ONE_SUCCESS` |
+| `trigger_rule` | No | `TriggerRule.ALL_SUCCESS` | When only one branch can run, use a [join rule](./data-flow.md#joins-skip-propagation-and-run-result) with `optional(...)` on branch-specific inputs. |
 | `retry` | No | 1 attempt | `Retry(max_attempts=2)` allows two attempts in total. The limit is three. |
 | `attempt_invariant` | No | Omitted | Only `True` inside a `@subgraph` body |
 
@@ -39,7 +39,7 @@ Use `node.transform(node_id, op=..., ...)` or `node.command(node_id, op=..., ...
 | `inputs` | Yes | None | Ordered list of 1 to 32 `Input(name, source)` objects |
 | `output_schema` | Yes | None | `BaseModel` subclass or `Schema` describing a JSON object |
 | `outputs` | No | `[StructuredOutput("output")]` | One `StructuredOutput` with any valid port name except `"result"` |
-| `trigger_rule` | No | `TriggerRule.ALL_SUCCESS` | `TriggerRule.ALL_SUCCESS`, `TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS`, or `TriggerRule.ONE_SUCCESS` |
+| `trigger_rule` | No | `TriggerRule.ALL_SUCCESS` | When only one branch can run, use a [join rule](./data-flow.md#joins-skip-propagation-and-run-result) with `optional(...)` on branch-specific inputs. |
 | `retry` | No | 1 attempt | `Retry(max_attempts=2)` allows two attempts in total. The limit is three. |
 | `attempt_invariant` | No | Omitted | Only `True` inside a `@subgraph` body |
 
