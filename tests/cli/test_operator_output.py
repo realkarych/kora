@@ -351,6 +351,11 @@ async def test_human_parameter_error_escapes_untrusted_text() -> None:
         "field_path": "params.items",
         "rule": "type",
         "expected": "array\x1b[31m\u202e",
+        "errors": [
+            None,
+            {"code": 1, "message": "hidden"},
+            *[{"code": "IR001", "message": f"error {index}"} for index in range(9)],
+        ],
         "private": "payload marker",
     }
     body = json.dumps(record).encode()
@@ -366,6 +371,10 @@ async def test_human_parameter_error_escapes_untrusted_text() -> None:
     assert b"field_path: params.items" in human.stderr
     assert b"rule: type" in human.stderr
     assert rb"expected: array\u001b[31m\u202e" in human.stderr
+    assert human.stderr.count(b"IR001: error") == 8
+    assert b"IR001: error 7" in human.stderr
+    assert b"IR001: error 8" not in human.stderr
+    assert b"hidden" not in human.stderr
     assert b"payload marker" not in human.stderr
     assert (
         "the parameter schema with kora launchable-graphs report "
