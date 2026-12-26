@@ -17,7 +17,9 @@ hero:
 
 A new support message could match two open tickets. A local agent picks one. You explain in chat that ambiguous cases need a human review. Tomorrow a teammate has to explain the same rule in a new chat.
 
-With Kora, your team writes that flow as a Python graph in Git beside the app. In `route_ticket` below, the agent proposes matching ticket IDs and a branch recommends `link` for a single match or `review` when zero or multiple tickets match. Kora checks the agent's answer against a schema and saves the run. Fix the prompt, schema or rule once in Git and the next engineer gets the fix too.
+With Kora, your team writes that flow as a Python graph in Git beside the app. In `route_ticket` below, the agent proposes matching ticket IDs and a branch recommends `link` for a single match or `review` when zero or multiple tickets match. Kora checks the agent's answer against a schema and saves the run.
+
+When an agent gets it wrong, fix the prompt, schema or rule in Git for the whole team. Keep the ticket as a test case and [compare the saved results](./compare.md) of both versions on the same input.
 
 The goal is a shared server that starts these graphs from a webhook or schedule without anyone opening a local session. The team can see which version ran, which attempts failed and how many tokens each one used. People step in when a decision or a fix is needed.
 

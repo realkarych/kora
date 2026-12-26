@@ -63,16 +63,16 @@ Kora компилирует ограниченное статическое по
 
 Команда `kora compile` принимает все перечисленные ниже формы графов. При развёртывании каждый сервис (персональный на Mac с Apple silicon или командный) допускает только те формы, которые поддерживает его среда выполнения.
 
-| Форма | Пример | Личный | Командный |
+| Форма | Личный | Командный | Пример |
 | --- | --- | --- | --- |
-| Один агент Codex или Pi без инструментов | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) | Да | Да |
-| Общий DAG (`agent`, `transform`, `branch`, `retry`, `@subgraph`) | [Руководство по многошаговому графу](./graphs.md) | Да | Нет |
-| Фиксированные формы `feedback_report` (рейтинг, ветвление, сравнение двух агентов) | [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py) | Да | Нет |
-| Последовательная цепочка из двух агентов | [`ci-triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Да | Нет |
-| Двухшаговая проверка в Inbox (`node.human_input`) | [`review`](https://github.com/realkarych/kora/blob/master/examples/review/graph.py) | Нет | Да |
-| Проверка цитаты перед Inbox (`node.check` + `node.human_input`) | [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/graph.py) | Нет | Только стенд с записанными ответами Codex |
-| Цепочка с CLI-подтверждением (`approval(channel="cli")` + `>>`) | [`walking-skeleton`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py), [`live-claude-local-git`](https://github.com/realkarych/kora/blob/master/examples/live-claude-local-git/graph.py) | Нет | Нет в базовом `serve-team` |
-| Отбор кандидатов с VCS-подтверждением черновика PR | [`sql_orders`](https://github.com/realkarych/kora/blob/master/examples/sql_orders/graph.py) | Нет | Нет (только проверка авторского IR) |
+| Один агент Codex или Pi без инструментов | Да | Да | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) |
+| Общий DAG (`agent`, `transform`, `branch`, `retry`, `@subgraph`) | Да | Нет | [Руководство по многошаговому графу](./graphs.md) |
+| Фиксированные формы `feedback_report` (рейтинг, ветвление, сравнение двух агентов) | Да | Нет | [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py) |
+| Последовательная цепочка из двух агентов | Да | Нет | [`ci-triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) |
+| Двухшаговая проверка в Inbox (`node.human_input`) | Нет | Да | [`review`](https://github.com/realkarych/kora/blob/master/examples/review/graph.py) |
+| Проверка цитаты перед Inbox (`node.check` + `node.human_input`) | Нет | Только стенд с записанными ответами Codex | [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/graph.py) |
+| Цепочка с CLI-подтверждением (`approval(channel="cli")` + `>>`) | Нет | Нет в базовом `serve-team` | [`walking-skeleton`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py), [`live-claude-local-git`](https://github.com/realkarych/kora/blob/master/examples/live-claude-local-git/graph.py) |
+| Отбор кандидатов с VCS-подтверждением черновика PR | Нет | Нет (только проверка авторского IR) | [`sql_orders`](https://github.com/realkarych/kora/blob/master/examples/sql_orders/graph.py) |
 
 ### Ручной ввод, подтверждение и отбор кандидатов
 
