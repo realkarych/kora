@@ -98,7 +98,7 @@ def refuse(code: str, path: tuple[str | int, ...] = ()) -> Never:
 
 
 class PrincipalRef(BaseModel):
-    model_config = ConfigDict(
+    model_config: ClassVar[ConfigDict] = ConfigDict(
         frozen=True, extra="forbid", strict=True, hide_input_in_errors=True
     )
 
@@ -121,7 +121,7 @@ class PrincipalRef(BaseModel):
 
 
 class VcsRef(BaseModel):
-    model_config = ConfigDict(
+    model_config: ClassVar[ConfigDict] = ConfigDict(
         frozen=True,
         extra="forbid",
         strict=True,

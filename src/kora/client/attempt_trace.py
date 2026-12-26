@@ -1,3 +1,5 @@
+from typing import ClassVar
+
 from pydantic import (
     ConfigDict,
     Field,
@@ -29,7 +31,7 @@ from kora.models.run_events import AttemptIdentity, RunIdentity
 
 
 class TraceOptions(WireRecord):
-    model_config = ConfigDict(strict=True)
+    model_config: ClassVar[ConfigDict] = ConfigDict(strict=True)
 
     view: TraceView = "outline"
     cursor: TraceCursor | None = None

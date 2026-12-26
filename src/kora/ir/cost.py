@@ -206,7 +206,7 @@ def thaw_json(value: FrozenJson) -> JsonValue:
 
 
 class CostValue(BaseModel):
-    model_config = ConfigDict(
+    model_config: ClassVar[ConfigDict] = ConfigDict(
         frozen=True,
         extra="forbid",
         hide_input_in_errors=True,

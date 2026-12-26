@@ -3,6 +3,7 @@ import pytest
 from kora.client import ClientError, KoraClient
 from kora.client.errors import Failure, Outcome
 from kora.ir.json import JsonObject
+from kora.models.run_list import RunListQuery
 from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
 from tests.client.test_event_identity import assert_invalid_read
 
@@ -87,6 +88,7 @@ async def test_clients_refuse_inconsistent_run_pages(
         {"graph": "not a name"},
         {"target": "secret://private"},
         {"status": "unknown"},
+        {"status": "runinng"},
         {"since": "2026-02-30T00:00:00Z"},
         {"until": "2026-02-01"},
         {"since": "2026-02-02T00:00:00Z", "until": "2026-02-01T00:00:00Z"},
@@ -99,6 +101,7 @@ async def test_invalid_run_filters_never_reach_transport(
     filters: dict[str, str],
 ) -> None:
     requests: list[bytes] = []
+    invalid = RunListQuery().model_copy(update=filters)
 
     async def handle(reader: Reader, writer: Writer) -> None:
         requests.append(await read_request(reader))
@@ -106,7 +109,16 @@ async def test_invalid_run_filters_never_reach_transport(
 
     async with peer(handle) as origin, KoraClient(origin.url, CREDENTIAL) as client:
         with pytest.raises(ClientError) as refusal:
-            await client.list_runs("default", **filters)
+            await client.list_runs(
+                "default",
+                graph=invalid.graph,
+                target=invalid.target,
+                status=invalid.status,
+                since=invalid.since,
+                until=invalid.until,
+                limit=filters.get("limit"),
+                cursor=invalid.cursor,
+            )
 
     assert refusal.value.reason is Failure.DESTINATION_POLICY
     assert refusal.value.outcome is Outcome.NOT_SENT

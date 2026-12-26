@@ -1,6 +1,6 @@
 import re
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Annotated, Self, cast
+from typing import TYPE_CHECKING, Annotated, ClassVar, Self, cast
 
 from pydantic import (
     AfterValidator,
@@ -92,7 +92,9 @@ DiagnosticPath = Annotated[tuple[Text256 | Index, ...], BeforeValidator(path_seq
 
 
 class SourceLocation(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+    model_config: ClassVar[ConfigDict] = ConfigDict(
+        frozen=True, extra="forbid", hide_input_in_errors=True
+    )
 
     file: SourceLabel
     line: Line
@@ -104,7 +106,9 @@ class SourceLocation(BaseModel):
 
 
 class Diagnostic(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+    model_config: ClassVar[ConfigDict] = ConfigDict(
+        frozen=True, extra="forbid", hide_input_in_errors=True
+    )
 
     code: DiagnosticCode
     message: Text1024

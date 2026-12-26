@@ -109,7 +109,7 @@ class EmbeddedClaimApplication:
 class InProcessTransport:
     def __init__(self, application: ASGIApp, max_connections: int) -> None:
         self.application = application
-        self.slots = asyncio.Semaphore(max_connections)
+        self.slots: asyncio.Semaphore = asyncio.Semaphore(max_connections)
 
     async def receive(
         self, request: httpx.Request, limit: int, sending: Callable[[], None]

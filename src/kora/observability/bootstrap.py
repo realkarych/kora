@@ -223,8 +223,8 @@ class ProcessDiagnostics:
         self.settings = settings
         self.instance_id = instance_id
         self.clock = clock
-        self.state = DiagnosticsState()
-        self.registry = SecretRegistry()
+        self.state: DiagnosticsState = DiagnosticsState()
+        self.registry: SecretRegistry = SecretRegistry()
         self._policy = ContentPolicy(self.registry, settings.max_record_bytes)
         self._queue = BoundedQueue(
             settings.queue_records, settings.queue_bytes, self.state

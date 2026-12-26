@@ -8,9 +8,9 @@ from anyio import CancelScope
 class HistoryAdmission:
     def __init__(self, connections: int) -> None:
         self.connections = connections
-        self.condition = asyncio.Condition()
+        self.condition: asyncio.Condition = asyncio.Condition()
         self.histories: set[CancelScope] = set()
-        self.ordinary = 0
+        self.ordinary: int = 0
 
     @asynccontextmanager
     async def enter(self, scope: CancelScope, *, history: bool) -> AsyncGenerator[None]:

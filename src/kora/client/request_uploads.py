@@ -75,7 +75,7 @@ class RequestUploadBody(AsyncByteStream):
             size = request.size
         self._size = size
         self.owner = owner
-        self.headers = (
+        self.headers: tuple[tuple[str, str], tuple[str, str]] = (
             ("Content-Type", f"multipart/form-data; boundary={boundary}"),
             ("Content-Length", str(len(self._start) + size + len(self._end))),
         )

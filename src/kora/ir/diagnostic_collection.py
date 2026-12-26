@@ -134,6 +134,8 @@ class DiagnosticPrefix:
 
 @dataclass(frozen=True)
 class DiagnosticCollection:
+    """Ordered errors and warnings, with counts of findings beyond the display limit."""
+
     errors: tuple[Diagnostic, ...]
     warnings: tuple[Diagnostic, ...]
     errors_omitted: int
@@ -141,6 +143,7 @@ class DiagnosticCollection:
 
     @property
     def valid(self) -> bool:
+        """Return true when there are no errors, including omitted ones."""
         return not self.errors and self.errors_omitted == 0
 
 

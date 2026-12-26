@@ -1,4 +1,4 @@
-from typing import Annotated, Self, cast
+from typing import Annotated, ClassVar, Self, cast
 
 from pydantic import (
     BaseModel,
@@ -51,7 +51,9 @@ class DeployRequest(WireRecord):
 
 
 class DeployResponse(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="ignore", hide_input_in_errors=True)
+    model_config: ClassVar[ConfigDict] = ConfigDict(
+        frozen=True, extra="ignore", hide_input_in_errors=True
+    )
 
     graph_version_id: Annotated[
         StrictStr, Field(pattern=r"^gv_[0-9A-HJKMNP-TV-Z]{26}$")

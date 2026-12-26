@@ -12,7 +12,7 @@ from kora.api.console_assets import ConsoleAssets
 from kora.api.console_routes import REDEMPTION
 from kora.api.exchange import ApiExchange
 from kora.api.run_list_route import RunListRoute
-from kora.client import KoraClient
+from kora.client import KoraClient, RunStatuses
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import event, run, run_account
@@ -427,7 +427,15 @@ async def test_run_list_clients_forward_filters_and_refusals(
         }
 
         remote = await client.get(PATH, params=filters, headers=authorization())
-        direct = await local.list_runs("default", **filters)
+        direct = await local.list_runs(
+            "default",
+            graph="pipeline",
+            status=RunStatuses.RUNNING,
+            target=TARGET,
+            since=SINCE,
+            until=UNTIL,
+            limit="1",
+        )
         cli = await kora(["runs", *args, "--json"], env)
         human = await kora(["runs", *args], env)
         mcp = await session.request(

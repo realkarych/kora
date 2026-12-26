@@ -1,5 +1,5 @@
 from collections.abc import Mapping
-from typing import Annotated, Self, cast
+from typing import Annotated, ClassVar, Self, cast
 
 from pydantic import (
     MISSING,
@@ -24,7 +24,9 @@ from kora.ir.topology import Graph
 
 
 class Provenance(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="allow", hide_input_in_errors=True)
+    model_config: ClassVar[ConfigDict] = ConfigDict(
+        frozen=True, extra="allow", hide_input_in_errors=True
+    )
 
     compiler: StrictStr | MISSING = MISSING
     source_digest: Digest | MISSING = MISSING
@@ -69,7 +71,7 @@ def inspect_ir_root(value: object) -> int:
 
 
 class GraphDocument(IrRecord):
-    model_config = ConfigDict(json_schema_extra=document_schema)
+    model_config: ClassVar[ConfigDict] = ConfigDict(json_schema_extra=document_schema)
 
     schema_: StrictStr | MISSING = Field(
         default=MISSING, alias="$schema", json_schema_extra={"format": "uri"}
