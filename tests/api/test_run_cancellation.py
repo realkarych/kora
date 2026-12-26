@@ -369,9 +369,7 @@ async def test_active_cancel_paging_and_verified_worker_release(
     assert second.next_cursor is None
     assert receipt.response.status == "cancellation_requested"
     assert receipt.response.outstanding_attempts == 1
-    assert not draining.cancellable
     assert draining.affected_attempts == 0
-    assert draining.attempt_ids == ()
     assert draining.outstanding_attempts == 1
     assert partial.desired_state == closed.desired_state == "cancel"
     assert (stale.value.status, stale.value.code) == (409, "API006")

@@ -180,20 +180,21 @@ export async function evaluationChecks(output: string) {
     quoted = true
     await page.getByRole('button', { name: 'Refresh evaluations' }).press('Enter')
     await page.getByText(/Trials stop before Inbox/u).waitFor()
+    const sources = page.getByRole('region', { name: 'Original message' })
     const selection = page.getByText(example.id, { exact: true }).locator('..')
-    if (!await page.locator('.quote-source').first().isVisible()) await selection.press('Enter')
+    if (!await sources.first().isVisible()) await selection.press('Enter')
 
-    assert.deepEqual(await page.locator('.quote-source mark').allTextContents(), ['courier', 'paid'])
+    assert.deepEqual(await sources.locator('mark').allTextContents(), ['courier', 'paid'])
     assert.equal(await page.getByRole('button', { name: 'Approve and finish' }).count(), 0)
     assert(await page.getByText('Topic · billing').isVisible())
 
     absent = true
     await page.getByRole('button', { name: 'Refresh evaluations' }).press('Enter')
     await page.getByText(/A candidate quote is absent/u).waitFor()
-    if (!await page.locator('.quote-source').first().isVisible()) await selection.press('Enter')
+    if (!await sources.first().isVisible()) await selection.press('Enter')
     await page.getByText(/Verify the source manually/u).waitFor()
 
-    assert.deepEqual(await page.locator('.quote-source mark').allTextContents(), ['courier'])
+    assert.deepEqual(await sources.locator('mark').allTextContents(), ['courier'])
     assert.equal(await page.getByRole('button', { name: 'Release candidate', exact: true }).count(), 0)
 
     for (const field of ['prompt_digest', 'contract_digest'] as const) {
@@ -201,7 +202,7 @@ export async function evaluationChecks(output: string) {
       await page.getByRole('button', { name: 'Refresh evaluations' }).press('Enter')
       await page.getByText(/Could not verify this evaluation/u).waitFor()
 
-      assert.equal(await page.locator('.quote-source').count(), 0)
+      assert.equal(await sources.count(), 0)
       assert.equal(await page.getByRole('link', { name: 'Open A run' }).count(), 0)
 
       trial[field] = digest
@@ -214,9 +215,9 @@ export async function evaluationChecks(output: string) {
     await page.getByRole('button', { name: 'Refresh evaluations' }).press('Enter')
     await page.getByRole('button', { name: 'Release candidate', exact: true }).waitFor()
     await cancelDraft('Release candidate')
-    if (!await page.locator('.quote-source').first().isVisible()) await selection.press('Enter')
+    if (!await sources.first().isVisible()) await selection.press('Enter')
 
-    assert.deepEqual(await page.locator('.quote-source mark').allTextContents(), ['courier', 'three days late'])
+    assert.deepEqual(await sources.locator('mark').allTextContents(), ['courier', 'three days late'])
     for (const name of ['Experiments', 'Blind labels', 'Plan experiment']) {
       assert.equal(await page.getByRole('button', { name, exact: true }).count(), 0)
     }
@@ -229,7 +230,7 @@ export async function evaluationChecks(output: string) {
 
     await page.getByText(/Could not verify this evaluation/u).waitFor()
     assert.equal(await page.getByRole('button', { name: 'Release candidate', exact: true }).count(), 0)
-    assert.equal(await page.locator('.quote-source').count(), 0)
+    assert.equal(await sources.count(), 0)
 
     report.pairs = pairs
 

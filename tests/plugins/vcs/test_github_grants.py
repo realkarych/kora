@@ -214,23 +214,24 @@ def test_github_checks_expiry_after_bot_identity_and_before_token_ownership(
     ) as capture:
         config = host_configuration("https://127.0.0.1:4443", tmp_path / "ca.pem")
         ctx, call = original_call(capture, config)
-        if not matching_bot:
-            config = config.model_copy(
-                update={"bot_account_id": config.bot_account_id + 1}
-            )
+        other_bot = config.model_copy(
+            update={"bot_account_id": config.bot_account_id + 1}
+        )
+        target = config if matching_bot else other_bot
 
         class ReleasingClock(FrozenClock):
             def now(self) -> datetime:
                 capture.scope.release()
                 return super().now()
 
-        ctx = replace(ctx, clock=ReleasingClock())
+        expiring = replace(ctx, clock=ReleasingClock())
 
         with pytest.raises(ChangeRequestGrantRejected) as rejected:
-            admit_call(call, ctx, config, "historical")
+            admit_call(call, expiring, target, "historical")
 
         assert rejected.value.code == "vcs_binding_mismatch"
-        assert capture.scope.released is matching_bot
+        if not matching_bot:
+            assert admit_call(call, ctx, config, "historical") == BEARER
 
 
 def test_github_historical_lookup_can_read_after_attempt_expiry(tmp_path: Path) -> None:

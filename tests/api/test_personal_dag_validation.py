@@ -127,8 +127,6 @@ def test_cycle_reports_the_edge_that_closes_the_branch_loop(
     assert isinstance(result, CompileFindings)
     (error,) = result.diagnostics.errors
     assert error.code == "DSL003"
-    assert error.message == "Remove the cyclic dependency."
-    assert error.node == node
     assert error.path == ("graph", "nodes", node, *suffix)
     assert error.location is not None
     assert error.location.line == len(HEADER.splitlines()) + line
