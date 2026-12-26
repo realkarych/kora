@@ -13,7 +13,7 @@ from kora.conformance.common import CONFORMANCE_COMPONENT, context_for, utc_now
 from kora.ir import PrincipalRef, VcsRef
 from kora.observability import LoggingSettings
 from kora.plugins.vcs.git.github import GitHubChangeRequests
-from kora.plugins.vcs.git.github_model import GitHubConfiguration
+from kora.plugins.vcs.git.github_model import GitHubConfiguration, admit_call
 from kora.protocols.common import ProtocolContext
 from kora.protocols.deadlines import DEADLINE_GRACE, ExecutionDeadline
 from kora.protocols.errors import KoraProtocolError
@@ -23,6 +23,7 @@ from kora.protocols.vcs import (
     ChangeRequestCall,
     ChangeRequestDispatch,
     ChangeRequestGrant,
+    ChangeRequestGrantRejected,
     ChangeRequestIntent,
     ChangeRequestResult,
     ChangeRequestSearch,
@@ -202,6 +203,34 @@ def test_github_refuses_mismatched_grants_before_network(
 
         assert result.value.code == "vcs_binding_mismatch"
         assert host.requests == []
+
+
+@pytest.mark.parametrize("matching_bot", [False, True])
+def test_github_checks_expiry_after_bot_identity_and_before_token_ownership(
+    tmp_path: Path, matching_bot: bool
+) -> None:
+    with captured(
+        CONFORMANCE_COMPONENT, LoggingSettings(), CASE_NAME, utc_now
+    ) as capture:
+        config = host_configuration("https://127.0.0.1:4443", tmp_path / "ca.pem")
+        ctx, call = original_call(capture, config)
+        if not matching_bot:
+            config = config.model_copy(
+                update={"bot_account_id": config.bot_account_id + 1}
+            )
+
+        class ReleasingClock(FrozenClock):
+            def now(self) -> datetime:
+                capture.scope.release()
+                return super().now()
+
+        ctx = replace(ctx, clock=ReleasingClock())
+
+        with pytest.raises(ChangeRequestGrantRejected) as rejected:
+            admit_call(call, ctx, config, "historical")
+
+        assert rejected.value.code == "vcs_binding_mismatch"
+        assert capture.scope.released is matching_bot
 
 
 def test_github_historical_lookup_can_read_after_attempt_expiry(tmp_path: Path) -> None:
