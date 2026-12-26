@@ -39,7 +39,7 @@ sidebar: { label: "Справочник CLI" }
 - `--graph-version gv_ID` закрепляет версию в `trigger`, `launchable-graphs`, `set-default` и `schedule set`.
 - `--state-dir PATH` выбирает локальный каталог состояния в `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open` и `doctor --personal`. Остальные команды читают `KORA_STATE_DIR`.
 - `--wait` и `--timeout SECONDS` задают ожидание от `1` до `600` секунд (по умолчанию `120`) в `trigger` и `result` (`run` и `demo --run` ждут всегда и принимают `--timeout`).
-- `--limit N` и `--cursor TOKEN` листают списки (`1`–`100`). Передавая `next_cursor`, сохраняйте те же фильтры и `--limit`.
+- `--limit N` и `--cursor TOKEN` листают списки (`1`–`100`) и `kora trace` (`--limit` принимает `1`–`50` только для `--view turns`). Передавая `next_cursor`, сохраняйте те же фильтры, `--attempt`, `--view` и `--limit`.
 
 ## Карта команд
 
@@ -84,7 +84,7 @@ sidebar: { label: "Справочник CLI" }
 | `kora events RUN_ID` | Страница событий запуска, узлов и попыток (`--limit`, `--cursor`, `--state-dir`) |
 | `kora result RUN_ID` | Сохранённый JSON-ответ успешного запуска (`--wait`, `--timeout`, `--state-dir`) |
 | `kora inputs RUN_ID` | Предпросмотр входов до 16 KiB и глубины 32 |
-| `kora trace RUN_ID` | Трассировка попытки (`--attempt`, `--view outline\|prompt\|validation\|raw_output\|turns`, `--max-bytes`) |
+| `kora trace RUN_ID` | Трассировка попытки (`--attempt`, `--view outline\|prompt\|validation\|raw_output\|turns`, `--cursor`, `--limit`, `--max-bytes`) |
 | `kora cost RUN_ID` | Счётчики токенов и расход по всем попыткам, включая сбои |
 | `kora artifacts RUN_ID` | Список метаданных опубликованных артефактов запуска |
 | `kora artifact ARTIFACT_ID` | Метаданные, хеши и ограниченный JSON-предпросмотр артефакта |

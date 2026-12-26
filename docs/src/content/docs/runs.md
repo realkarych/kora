@@ -41,15 +41,27 @@ kora trace "$run_id" --attempt "$att_id" --view prompt
 kora inputs "$run_id"
 ```
 
-When an answer fails validation, check `outline` first for which views are available (`present`, `truncated`, or `masked`). Without trace capture, or on older attempts, `raw_output` and `turns` stay `unavailable`.
+When an answer fails validation, check `outline` first for which views are available (`present`, `truncated`, or `masked`). Direct reads return `404` for `unavailable` or `missing` sections (`trace_unavailable`) and for `expired` sections (`trace_expired`). Run the available views with the same `"$run_id"` and `"$att_id"`.
+
+```sh
+kora trace "$run_id" --attempt "$att_id" --view validation
+kora trace "$run_id" --attempt "$att_id" --view raw_output
+kora trace "$run_id" --attempt "$att_id" --view turns --limit 5
+```
 
 - `--view validation` shows why the answer failed parsing or schema checks.
-- `--view raw_output` shows the agent's raw reply before validation.
-- `--view turns --limit 5` lists captured messages, tool calls, tool results, and replies in order.
+- `--view raw_output` returns the captured candidate text before validation. Join chunks that share the same candidate index across pages, and expect a new candidate to start at byte offset `0`.
+- `--view turns --limit 5` lists captured messages, tool calls, tool results, and candidates in sequence order (`--limit` accepts `1` to `50` and applies only to `turns`). A long turn continues on the next page under the same sequence number.
 
-When a view spans multiple pages, the CLI prints a ready-made `Continue with` command (`next_cursor` in `--json`). Pass `--cursor` only when shown, keep the same `--attempt`, and add `--max-bytes` (`1024` to `262144`) for long chunks.
+When a view spans multiple pages, the CLI prints a ready-made `Continue with` command (`next_cursor` in `--json`). A page split alone does not mean the capture was truncated. Pass `--cursor` only when shown, keep `--attempt` and `--view` fixed, and add `--max-bytes` (`1024` to `262144`) for long chunks. After a server restart, start again without `--cursor`.
 
-`kora inputs` prints saved parameters up to 16 KiB and 32 nesting levels. Larger inputs show a truncation notice, so keep a local copy if you need to compare records later. Do not share prompts, traces, or inputs publicly.
+Captured turns are intentionally incomplete, with a usual budget of 256 KiB per attempt that keeps candidates ahead of other turns. When an attempt records several candidates, do not guess which one validation checked.
+
+Older attempts, legacy workers without capture, and unsupported setups such as Claude show `raw_output` and `turns` as `unavailable` in `outline`. Blind experiment traces are hidden with `404` on every view.
+
+Masking redacts known credential patterns (`masked`), though it can miss secrets. Treat returned text as sensitive untrusted data and do not publish prompts, traces, or inputs. Every page rechecks result permissions (`transcripts` in team mode) and retention limits, and a cursor grants no access on its own.
+
+`kora inputs` prints saved parameters up to 16 KiB and 32 nesting levels. Larger inputs show a truncation notice, so keep a local copy if you need to compare records later.
 
 ## Inspect artifacts and lineage
 

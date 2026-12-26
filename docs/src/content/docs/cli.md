@@ -39,7 +39,7 @@ Most API and inspection commands print compact text by default and accept `--jso
 - `--graph-version gv_ID` pins a version on `trigger`, `launchable-graphs`, `set-default`, and `schedule set`.
 - `--state-dir PATH` selects a personal state directory on `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open`, and `doctor --personal`. Other commands read `KORA_STATE_DIR`.
 - `--wait` and `--timeout SECONDS` wait `1` to `600` seconds (default `120`) on `trigger` and `result` (`run` and `demo --run` always wait and take `--timeout`).
-- `--limit N` and `--cursor TOKEN` paginate list endpoints (`1` to `100`). Keep the same filters and `--limit` with `next_cursor`.
+- `--limit N` and `--cursor TOKEN` paginate list endpoints (`1` to `100`) and `kora trace` (`--limit` accepts `1` to `50` on `--view turns` only). Keep the same filters, `--attempt`, `--view`, and `--limit` with `next_cursor`.
 
 ## Command map
 
@@ -84,7 +84,7 @@ Guides in [Runs, costs, and traces](./runs.md).
 | `kora events RUN_ID` | Read a page of saved run, node, and attempt events (`--limit`, `--cursor`, `--state-dir`) |
 | `kora result RUN_ID` | Read saved JSON output of a succeeded run (`--wait`, `--timeout`, `--state-dir`) |
 | `kora inputs RUN_ID` | Preview saved parameters up to 16 KiB and 32 levels |
-| `kora trace RUN_ID` | Inspect an attempt (`--attempt`, `--view outline\|prompt\|validation\|raw_output\|turns`, `--max-bytes`) |
+| `kora trace RUN_ID` | Inspect an attempt (`--attempt`, `--view outline\|prompt\|validation\|raw_output\|turns`, `--cursor`, `--limit`, `--max-bytes`) |
 | `kora cost RUN_ID` | Inspect failure-inclusive token counts and cost by attempt |
 | `kora artifacts RUN_ID` | List published artifact metadata for a run |
 | `kora artifact ARTIFACT_ID` | Inspect artifact metadata, digests, and bounded JSON preview |
