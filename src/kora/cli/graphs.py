@@ -45,7 +45,7 @@ from kora.client.documents import (
 )
 from kora.client.errors import Outcome
 from kora.client.graph_diagnostics import graph_diagnostics
-from kora.client.personal import STATE_VARIABLE
+from kora.client.personal import STATE_VARIABLE, PersonalRuntime
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
     NAMESPACE_VARIABLE,
@@ -453,7 +453,7 @@ def set_default_command(
 
 @dataclass(frozen=True, slots=True)
 class TriggerOptions:
-    graph: str | Path
+    graph: str | Path | Callable[[PersonalRuntime | None], GraphDeployment]
     namespace: str | None
     graph_version: str | None
     idempotency_key: str | None
@@ -485,6 +485,9 @@ def trigger_command(
     diagnostics: ProcessDiagnostics,
     options: TriggerOptions,
     as_json: bool,
+    *,
+    saved_summary: Callable[[SavedRunResult, str], str] | None = None,
+    configuration_hint: str | None = None,
 ) -> None:
     seconds = wait_seconds(options.wait, options.timeout, as_json)
     key = options.idempotency_key
@@ -523,11 +526,15 @@ def trigger_command(
         settings = read_client_settings(
             environment,
             CLI_CREDENTIAL_VARIABLE,
-            personal_default=isinstance(target, Path),
+            personal_default=not isinstance(target, str),
         )
         deployment = None
-        if isinstance(target, Path):
-            deployment = _deployment(target, diagnostics, as_json)
+        if not isinstance(target, str):
+            deployment = (
+                _deployment(target, diagnostics, as_json)
+                if isinstance(target, Path)
+                else target(settings.service)
+            )
             namespace = deployment.namespace
             if options.namespace is not None or NAMESPACE_VARIABLE in environment:
                 if read_namespace(environment, options.namespace) != namespace:
@@ -596,17 +603,21 @@ def trigger_command(
                     typer.echo(receipt.model_dump_json())
                 raise
 
+    def summary(result: TriggeredRun | SavedRunResult) -> str:
+        if isinstance(result, TriggeredRun):
+            return _trigger_summary(result, follow_up)
+        if saved_summary is not None:
+            return saved_summary(result, follow_up)
+        return human_json(result.response.output)
+
     report(
         diagnostics,
         TRIGGER_FINISHED,
         call,
         as_json,
-        lambda result: (
-            _trigger_summary(result, follow_up)
-            if isinstance(result, TriggeredRun)
-            else human_json(result.response.output)
-        ),
+        summary,
         lambda result: result.document,
         api_hints=hints,
+        configuration_hint=configuration_hint,
         unknown_hint=f"Kora may already have accepted this start. {retry}",
     )

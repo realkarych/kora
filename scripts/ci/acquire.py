@@ -113,6 +113,16 @@ def python_archive(version: str, target: str, size: int, sha256: str) -> Artifac
 
 
 ARTIFACTS: Mapping[str, Artifact] = {
+    "node-24.24.0-linux-arm64": node_archive(
+        "linux-arm64",
+        58_151_492,
+        "b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8",
+    ),
+    "node-24.24.0-darwin-x64": node_archive(
+        "darwin-x64",
+        54_598_457,
+        "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272",
+    ),
     "node-24.24.0-linux-x64": node_archive(
         "linux-x64",
         58_536_341,
@@ -123,6 +133,16 @@ ARTIFACTS: Mapping[str, Artifact] = {
         53_188_409,
         "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
     ),
+    "uv-0.13.15-aarch64-unknown-linux-gnu": uv_archive(
+        "aarch64-unknown-linux-gnu",
+        16_705_348,
+        "9c7ffc5ef480251577f6388ef1c09b5d717a61df5b23bdbd03ebf63ee9102767",
+    ),
+    "uv-0.13.15-x86_64-apple-darwin": uv_archive(
+        "x86_64-apple-darwin",
+        18_025_455,
+        "75e3ab5a3697d6dcc63c1a164d22e1737b7f3d14f81ee0a139eae6727f95def5",
+    ),
     "uv-0.13.15-x86_64-unknown-linux-gnu": uv_archive(
         "x86_64-unknown-linux-gnu",
         17_665_243,
@@ -132,6 +152,18 @@ ARTIFACTS: Mapping[str, Artifact] = {
         "aarch64-apple-darwin",
         14_977_747,
         "fd5de59c5e2bb987ee79ecfc4176973a0ad0befa8a8833e2dbf09a17678a6c21",
+    ),
+    "cpython-3.11.18-aarch64-unknown-linux-gnu": python_archive(
+        "3.11.18",
+        "aarch64-unknown-linux-gnu",
+        28_921_292,
+        "630da9792f196ded530f8a4f97155e703f6eac6f116938e02857eaa90107123e",
+    ),
+    "cpython-3.11.18-x86_64-apple-darwin": python_archive(
+        "3.11.18",
+        "x86_64-apple-darwin",
+        24_235_406,
+        "e4d5c8d75b214febac5924dc5435dad1ec76026c0c7ce3d05615436a0a1c4386",
     ),
     "cpython-3.11.18-x86_64-unknown-linux-gnu": python_archive(
         "3.11.18",
@@ -150,6 +182,22 @@ ARTIFACTS: Mapping[str, Artifact] = {
         "x86_64-unknown-linux-gnu",
         34_244_333,
         "9df18f1211e53504f276e17c4f5a4d833ab1a7d18dc33ca61d26cdfeb8d1ded1",
+    ),
+    "pnpm-12.29.0-linux-arm64": Artifact(
+        "https://github.com/pnpm/pnpm/releases/download/v12.29.0/pnpm-linux-arm64.tar.gz",
+        "pnpm-linux-arm64.tar.gz",
+        25_522_066,
+        "62da1af9a1f23233c9871b5501cfc5ba380d985f9e584018871314d7359780e2",
+        ASSET_HOST,
+        30.0,
+    ),
+    "pnpm-12.29.0-darwin-x64": Artifact(
+        "https://github.com/pnpm/pnpm/releases/download/v12.29.0/pnpm-darwin-x64.tar.gz",
+        "pnpm-darwin-x64.tar.gz",
+        27_401_646,
+        "432c7ca3b4b4789a176dd5760d881d45dc87fad1464eed3c838be2654c95dcb9",
+        ASSET_HOST,
+        30.0,
     ),
     "pnpm-12.29.0-linux-x64": Artifact(
         "https://github.com/pnpm/pnpm/releases/download/v12.29.0/pnpm-linux-x64.tar.gz",

@@ -19,7 +19,8 @@
 </p>
 
 <p align="center">
-  <a href="#personal-cli-quickstart"><b>Quickstart</b></a> ·
+  <a href="#install-kora"><b>Install</b></a> ·
+  <a href="#personal-cli-quickstart">Quickstart</a> ·
   <a href="#what-a-graph-looks-like">Graph</a> ·
   <a href="#status">Status</a> ·
   <a href="design/README.md">Design</a>
@@ -139,6 +140,34 @@ These are Kora's architectural guarantees across shipped and target layers (see 
 
 <h2 align="center"><a name="try-kora"></a>🚀 Try Kora</h2>
 
+### Install Kora
+
+Check [GitHub Releases](https://github.com/realkarych/kora/releases) for the first published build. Until then, [install from a trusted checkout](#install-from-a-trusted-checkout). Packages include the CLI, Python, native SQLite and the web console. Choose macOS or Linux on arm64 or x86_64. Running personal agents requires an Apple silicon Mac.
+
+For Homebrew on macOS or Linux, run
+
+```sh
+brew tap realkarych/tap
+brew install realkarych/tap/kora
+kora --version
+```
+
+On Debian or Ubuntu, [add the signed Kora APT source](design/releases.md#apt) once and run `sudo apt install kora`. You can also [verify and unpack a standalone archive](design/releases.md#standalone-archives). Run `kora update` to check the latest public version and see upgrade instructions.
+
+On Apple silicon, start with a preview. It needs no sign-in and sends no prompts.
+
+```sh
+kora demo
+kora setup
+kora doctor --personal
+```
+
+`setup` finds a native Codex 0.179.0 executable and starts or reuses a private service. Use `kora setup --pi` for Pi 1.10.0. If the selected binary is missing, run `kora install-agent codex` or `kora install-agent pi`, follow the printed sign-in command and repeat setup. Kora leaves your existing agent installations alone.
+
+After signing in, `kora demo --run` deploys the bundled feedback graph and sends the four preview messages through your ChatGPT subscription. Check the returned labels and use `kora open` to inspect runs. Repeating the demo with the same key recovers the same run. Use `kora down` to stop the service and retain its data.
+
+Maintainers can [bump the Kora version and qualify a release](design/releases.md#release-cycle) independently of graph versions.
+
 ### Personal CLI quickstart
 
 With Kora installed and the [feedback example](examples/feedback/graph.py) saved as `graph.py`, run these two commands on an Apple silicon Mac. Sign in to Codex 0.179.0 with ChatGPT first. Each new run uses your subscription. `kora run graph.py` compiles and deploys the graph automatically. You can skip a separate `kora deploy` step.
@@ -164,13 +193,13 @@ To use **Pi with ChatGPT**, [install the pinned native Pi 1.10.0 executable](des
 
 If startup fails, inspect the private `service.log` in the selected state directory before retrying. The next start replaces it. For an outdated database, stop writers and follow the [backup and upgrade instructions](design/data.md#personal-sqlite-backups-and-upgrades).
 
-`kora up` starts or reuses a private loopback service. It looks for the native Codex executable on `PATH`. If your command is a wrapper, pass the absolute native path with `--codex` or set `KORA_PERSONAL_CODEX`. Use `--port 0` to let the OS choose a free port. **Stop the service with `kora down`.** It keeps the database and the original CLI and MCP credentials in `$HOME/.local/share/kora/personal` by default. Keep this directory private and review [backup limits](design/data.md#personal-sqlite-backups-and-upgrades) before moving or restoring files.
+`kora up` starts or reuses a private loopback service. It checks the versioned personal installation before `PATH`. If your command is a wrapper, pass the absolute native path with `--codex` or set `KORA_PERSONAL_CODEX`. Use `--port 0` to let the OS choose a free port. **Stop the service with `kora down`.** It keeps the database and the original CLI and MCP credentials in `$HOME/.local/share/kora/personal` by default. Keep this directory private and review [backup limits](design/data.md#personal-sqlite-backups-and-upgrades) before moving or restoring files.
 
 `kora run` statically compiles Python without executing it, or reads JSON or YAML. It deploys the graph and starts that exact version. **Publishing a new version with `run` or `deploy` makes it the default for future unpinned starts.** Reusing an existing version preserves the current default. You can [switch the default back](design/interfaces.md#switch-the-default-version).
 
 - If a required input is missing, correct it and reuse the same idempotency key. An `API003` refusal leaves the key available. If you lose the response after acceptance, retry with the same key, graph and inputs. Choose a new key for new work.
 - `run`, `trigger --wait` and `result --wait` wait up to 120 seconds by default. Set `--timeout` to 1–600 seconds. A timeout or Ctrl-C stops waiting and leaves the run active. Follow the printed `kora events` or `kora result --wait` command with its namespace and state directory. After acceptance, interrupting `run` or `trigger --wait` with `--json` prints the original receipt on stdout and exits with status 130. Use its run ID and the namespace from stderr. Select the same service with `KORA_STATE_DIR` or `--state-dir`.
-- Explicit `KORA_URL` and `KORA_TOKEN` take precedence together. For personal use, leave both unset. Set `KORA_STATE_DIR` to select another private directory or use `--state-dir` on `up`, `run`, `down`, `deploy`, `set-default`, `trigger`, `events`, `trace`, `result`, `launchable-graphs` and `open`. Only `up`, `run` and `down` use the default directory automatically.
+- Explicit `KORA_URL` and `KORA_TOKEN` take precedence together. For personal use, leave both unset. The default directory works automatically with `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `result`, `open` and `doctor --personal`. Set `KORA_STATE_DIR` to select a different directory or use other operations such as `events`, `trace` and `cost`.
 
 #### Install from a trusted checkout
 
@@ -183,7 +212,7 @@ export PATH="$base/app/bin:$PATH"
 cd examples/feedback
 ```
 
-`kora doctor` checks prerequisites for a configured database and local runner, including `runner.json` under `--state-root`. It cannot verify the personal API directory or your Codex or Pi sign-in. Use `kora up` to check personal service startup.
+`kora doctor` checks prerequisites for a configured database and local runner, including `runner.json` under `--state-root`. Use `kora doctor --personal` for the installed personal runtime, native harness and service. Neither command checks your sign-in.
 
 #### Inspect a personal run
 

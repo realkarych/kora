@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+launcher=$(/usr/bin/readlink -f "$0")
+python=${launcher%/bin/*}/runtime/bin/python3.11
+case "${launcher##*/}" in
+    kora) module=kora ;;
+    kora-runner)
+        if [ "$#" = 1 ] && [ "$1" = --version ]; then
+            exec "$python" -I -B -c 'import importlib.metadata as m; print("kora-runner", m.version("kora"))'
+        fi
+        module=kora.plugins.runtime.local.supervisor ;;
+    *) exit 64 ;;
+esac
+exec "$python" -I -B -m "$module" "$@"

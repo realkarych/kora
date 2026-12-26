@@ -269,14 +269,15 @@ async def inspect_saved_feedback(home: Path, saved: RunResult) -> None:
     profile = {"KORA_STATE_DIR": str(directory)}
     try:
         started = await start_personal(home)
-        missing = await kora(INSPECT, default)
+        implicit = await kora(INSPECT, default)
+        missing = await kora(INSPECT, {**default, "KORA_TOKEN": CREDENTIAL})
         listing = await kora(INSPECT, profile)
         result = await kora(result_command(saved.run_id), profile)
         page = await kora([*INSPECT, "--json"], profile)
     finally:
         stopped = await kora(["down", "--json"], default)
 
-    responses = (started, listing, result, page, stopped)
+    responses = (started, implicit, listing, result, page, stopped)
     log = (directory / "service.log").read_bytes()
     outputs = b"".join(r.stdout + r.stderr for r in (*responses, missing))
     if any(
@@ -288,6 +289,7 @@ async def inspect_saved_feedback(home: Path, saved: RunResult) -> None:
     assert b"KORA_URL" in missing.stderr
     assert [r.code for r in responses] == [0] * len(responses)
     assert not any(r.stderr for r in responses)
+    assert implicit.stdout == listing.stdout
     assert json.loads(stopped.stdout)["stopped"] is True
     assert saved.run_id.encode() in listing.stdout.split()
     assert RunResult.model_validate_json(result.stdout) == saved

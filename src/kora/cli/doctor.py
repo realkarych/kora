@@ -40,6 +40,8 @@ DOCTOR_FAILED: int = 1
 class CheckName(enum.StrEnum):
     VERSION = "version"
     CEL = "cel"
+    PLATFORM = "platform"
+    SERVICE = "service"
     DATABASE = "database"
     STATE_ROOT = "state_root"
     INSTALLATION = "installation"
@@ -67,9 +69,14 @@ class CheckResult:
 
     @classmethod
     def failed(
-        cls, name: CheckName, reason: str, subject: str | None = None
+        cls,
+        name: CheckName,
+        reason: str,
+        subject: str | None = None,
+        *,
+        detail: str | None = None,
     ) -> "CheckResult":
-        return cls(name, CheckStatus.FAILED, reason, None, subject)
+        return cls(name, CheckStatus.FAILED, reason, detail, subject)
 
     def view(self) -> dict[str, str | None]:
         return {
@@ -86,7 +93,8 @@ class CheckResult:
             label += f" {self.subject}"
         if self.status is CheckStatus.PASSED:
             return f"{label} passed {self.detail}"
-        return f"{label} failed {self.reason}"
+        hint = f". {self.detail}" if self.detail else ""
+        return f"{label} failed {self.reason}{hint}"
 
 
 @dataclass(frozen=True)

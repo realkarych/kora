@@ -53,7 +53,7 @@ if TYPE_CHECKING:
     from kora.api.graph_deployment_worker import DeploymentPreparer
     from kora.cli.doctor import CheckResult, DoctorReport
     from kora.cli.plugins import PluginDiscovery, PluginListing
-    from kora.client.personal import PersonalSecurity
+    from kora.client.personal import PersonalSecurity, PersonalStartupRefusal
     from kora.db.connection import Database, DatabaseSettings
     from kora.ir.json import JsonObject
     from kora.protocols.identity_records import ProcessIdentity
@@ -144,6 +144,9 @@ Outcome = TypeVar("Outcome")
 class DoctorSettings:
     database_deadline_seconds: float = DOCTOR_DATABASE_DEADLINE_SECONDS
     home: Callable[[], Path] = Path.home
+    personal: bool = False
+    codex: str | None = None
+    pi: bool = False
 
 
 def write_usage(usage: str, message: str) -> None:
@@ -1332,6 +1335,28 @@ def installation_checks(
         probe.anchor.close()
 
 
+def personal_installation_check() -> "CheckResult":
+    from kora.cli.doctor import CheckName, CheckResult
+    from kora.standalone.agent_installation import InstallationRefused
+    from kora.standalone.personal_installation import verify_personal_installation
+
+    try:
+        verify_personal_installation()
+    except InstallationRefused:
+        return CheckResult.failed(
+            CheckName.INSTALLATION,
+            "installation_refused",
+            detail="Reinstall Kora from a trusted personal distribution.",
+        )
+    if not installed_versions({"uvicorn": "0.57.0"}):
+        return CheckResult.failed(
+            CheckName.INSTALLATION,
+            "dependency_unavailable",
+            detail="Install kora[serve].",
+        )
+    return CheckResult.passed(CheckName.INSTALLATION, "personal release verified")
+
+
 async def doctor_checks(
     environment: Mapping[str, str],
     settings: DoctorSettings,
@@ -1366,6 +1391,25 @@ async def doctor_checks(
         else CheckResult.passed(CheckName.VERSION, installed_version)
     )
     record(cel_check())
+    if settings.personal:
+        from kora.cli.first_use import PLATFORM_HINT
+        from kora.cli.personal import personal_checks
+        from kora.client.personal import supported_platform
+
+        if supported_platform():
+            record(CheckResult.passed(CheckName.PLATFORM, "macOS on Apple silicon"))
+            record(await asyncio.to_thread(personal_installation_check))
+        else:
+            record(
+                CheckResult.failed(
+                    CheckName.PLATFORM, "unsupported_platform", detail=PLATFORM_HINT
+                )
+            )
+        for check in await personal_checks(
+            environment, settings.codex, settings.pi, check_personal_binary
+        ):
+            record(check)
+        return DoctorReport(tuple(checks))
     record(await database_check(environment, settings))
     for check in await asyncio.to_thread(
         installation_checks, environment, settings, diagnostics, state_root
@@ -1510,6 +1554,23 @@ def personal_access() -> "PersonalSecurity":
     return PersonalSecurity(check_storage, personal_identity, attest)
 
 
+def check_personal_binary(
+    executable: Path, pi: bool
+) -> "PersonalStartupRefusal | None":
+    from kora.client.personal import PersonalStartupRefusal, classify_executable_error
+    from kora.plugins.harness.codex.personal import PersonalTurnError, verify_codex
+    from kora.plugins.harness.pi.personal import verify_pi
+
+    verify = verify_pi if pi else verify_codex
+    try:
+        verify(executable)
+    except PersonalTurnError:
+        return PersonalStartupRefusal.BINARY_MISMATCH
+    except OSError as error:
+        return classify_executable_error(error)
+    return None
+
+
 def compose_application(
     environment: Mapping[str, str],
     diagnostics: ProcessDiagnostics,
@@ -1528,6 +1589,86 @@ def compose_application(
         if state_dir is None:
             return environment
         return {**environment, "KORA_STATE_DIR": state_dir}
+
+    def operator_profile(state_dir: str | None) -> Mapping[str, str]:
+        from kora.cli.first_use import default_profile
+
+        return default_profile(profile(state_dir))
+
+    @app.command(
+        name="install-agent",
+        cls=SingleValueCommand,
+        help="Install a pinned personal Codex or Pi executable.",
+    )
+    def install_agent(
+        agent: Annotated[str, typer.Argument(help="codex or pi")],
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.install_agent import install_agent_command
+
+        install_agent_command(environment, agent, as_json)
+
+    @app.command(
+        name="update",
+        cls=SingleValueCommand,
+        help="Check the latest release and get upgrade advice.",
+    )
+    def update(as_json: bool = typer.Option(False, "--json")) -> None:
+        from kora.cli.install_agent import update_command
+
+        update_command(environment, as_json)
+
+    @app.command(
+        cls=SingleValueCommand,
+        short_help="Set up a personal service on an Apple silicon Mac.",
+        help="Start or reuse a private local service on an Apple silicon Mac. "
+        "Check native Codex 0.179.0 or Pi 1.10.0 in your versioned personal "
+        "installation or on PATH. No downloads, sign-in or agent runs.",
+    )
+    def setup(
+        port: Annotated[int, typer.Option("--port", min=0, max=65535)] = 0,
+        state_dir: StateDir = None,
+        codex: str | None = typer.Option(
+            None, "--codex", help="Absolute native Codex path (KORA_PERSONAL_CODEX)."
+        ),
+        pi: bool = typer.Option(False, "--pi", help="Use Pi (KORA_PERSONAL_PI)."),
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.personal import personal_command
+
+        personal_command(
+            profile(state_dir),
+            as_json,
+            port=port,
+            codex=codex,
+            pi=pi,
+            setup=check_personal_binary,
+        )
+
+    @app.command(
+        name="demo",
+        cls=SingleValueCommand,
+        short_help="Preview or run the bundled feedback graph.",
+        help="Preview four sample messages offline. With --run, deploy feedback "
+        "and wait for a real personal agent. New versions become the default. "
+        "Repeat the command with the same key to recover the run.",
+    )
+    def demo(
+        run: bool = typer.Option(
+            False, "--run", help="Send samples and use your ChatGPT subscription."
+        ),
+        state_dir: StateDir = None,
+        idempotency_key: str | None = typer.Option(
+            None, "--idempotency-key", help="Use a fresh key only for new work."
+        ),
+        timeout: WaitTimeout = None,
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.demo import demo_command
+
+        demo_command(
+            profile(state_dir), diagnostics, run, idempotency_key, timeout, as_json
+        )
 
     @app.command(help="Start or reuse a private local personal service.")
     def up(
@@ -1676,7 +1817,7 @@ def compose_application(
     ) -> None:
         from kora.cli.graphs import deploy_command
 
-        deploy_command(profile(state_dir), diagnostics, path, as_json)
+        deploy_command(operator_profile(state_dir), diagnostics, path, as_json)
 
     @app.command(
         name="stage-candidate", help="Stage a trial prompt on a protected team graph."
@@ -2250,7 +2391,7 @@ def compose_application(
         from kora.cli.events import result_command
 
         result_command(
-            profile(state_dir),
+            operator_profile(state_dir),
             diagnostics,
             run,
             namespace,
@@ -2280,6 +2421,7 @@ def compose_application(
         help="List namespace runs, newest first. Supply each filter only once.",
     )
     def runs(
+        state_dir: StateDir = None,
         namespace: str | None = typer.Option(None, "--namespace"),
         graph: str | None = typer.Option(None, "--graph"),
         target: str | None = typer.Option(None, "--target"),
@@ -2299,7 +2441,7 @@ def compose_application(
         from kora.cli.run_list import runs_command
 
         runs_command(
-            environment,
+            operator_profile(state_dir),
             diagnostics,
             namespace,
             graph,
@@ -2421,7 +2563,7 @@ def compose_application(
     ) -> None:
         from kora.cli.open_console import open_console_command
 
-        open_console_command(profile(state_dir), diagnostics, run, namespace)
+        open_console_command(operator_profile(state_dir), diagnostics, run, namespace)
 
     @app.command(
         name="mcp",
@@ -2460,9 +2602,23 @@ def compose_application(
             harness_output_profile,
         )
 
-    @app.command(name="doctor", help="Check the local installation prerequisites.")
+    @app.command(
+        name="doctor",
+        cls=SingleValueCommand,
+        help="Check the local installation prerequisites.",
+    )
     def check_installation(
         as_json: bool = typer.Option(False, "--json"),
+        personal: bool = typer.Option(
+            False,
+            "--personal",
+            help="Check the personal installation, agent binary and service.",
+        ),
+        state_dir: StateDir = None,
+        codex: str | None = typer.Option(
+            None, "--codex", help="Native Codex path for --personal."
+        ),
+        pi: bool = typer.Option(False, "--pi", help="Check Pi for --personal."),
         state_root: str | None = typer.Option(
             None,
             "--state-root",
@@ -2471,10 +2627,21 @@ def compose_application(
             "or .kora-data.",
         ),
     ) -> None:
+        from kora.cli.output import invalid_argument
+
+        if personal and state_root is not None:
+            invalid_argument(
+                "Use --state-dir with --personal. Omit --state-root.", as_json
+            )
+        if not personal and (state_dir is not None or codex is not None or pi):
+            invalid_argument(
+                "--state-dir, --codex and --pi require --personal.", as_json
+            )
+        settings = doctor_settings if doctor_settings is not None else DoctorSettings()
         doctor(
             diagnostics,
-            environment,
-            doctor_settings if doctor_settings is not None else DoctorSettings(),
+            profile(state_dir),
+            replace(settings, personal=personal, codex=codex, pi=pi),
             as_json,
             None if state_root is None else str(Path(state_root).absolute()),
         )
@@ -2618,7 +2785,24 @@ def main(
             if (
                 "KORA_STATE_DIR" in environment
                 or "KORA_PERSONAL_MANAGED" in environment
-                or (commands and commands[0] in {"up", "down", "run"})
+                or (
+                    commands
+                    and commands[0]
+                    in {
+                        "up",
+                        "down",
+                        "run",
+                        "runs",
+                        "deploy",
+                        "result",
+                        "open",
+                        "setup",
+                        "install-agent",
+                        "update",
+                        "demo",
+                        "doctor",
+                    }
+                )
                 or any(arg.split("=", 1)[0] == "--state-dir" for arg in commands)
             ):
                 from kora.client.personal import personal_security

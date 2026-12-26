@@ -7,7 +7,6 @@ from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 from ssl import SSLContext
-from tempfile import TemporaryDirectory
 from typing import Literal
 
 from kora.api.action_status import RunActionsRoute
@@ -51,6 +50,7 @@ from kora.client.personal import (
     PersonalStartupRefusal,
     classify_executable_error,
     executable_refusal,
+    supported_platform,
 )
 from kora.db.connection import Database
 from kora.db.identifiers import IdentifierGenerator
@@ -68,8 +68,8 @@ from kora.observability import (
 )
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
-from kora.plugins.harness.codex.personal import PersonalTurnError, verified_copy
-from kora.plugins.harness.pi.personal import verified_pi_copy
+from kora.plugins.harness.codex.personal import PersonalTurnError, verify_codex
+from kora.plugins.harness.pi.personal import verify_pi
 from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
 from kora.protocols.time import Clock
@@ -448,12 +448,6 @@ def _refuse_personal(
     return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)
 
 
-def _verify_binary(executable: Path, harness: Literal["codex", "pi"]) -> None:
-    copy = verified_pi_copy if harness == "pi" else verified_copy
-    with TemporaryDirectory(prefix="kora-personal-verification-") as temporary:
-        copy(executable, Path(temporary))
-
-
 def serve_personal(
     executable: Path,
     port: int,
@@ -483,7 +477,7 @@ def serve_personal(
         return service.application(preparer, console, webhook_secrets=webhook_secrets)
 
     try:
-        if sys.platform != "darwin":
+        if not supported_platform():
             return _refuse_personal(
                 diagnostics, log, PersonalStartupRefusal.UNSUPPORTED_PLATFORM
             )
@@ -494,7 +488,8 @@ def serve_personal(
         if console_settings is not None:
             console = InstalledConsole.load(console_settings.origin)
         try:
-            _verify_binary(executable, harness)
+            verify = verify_pi if harness == "pi" else verify_codex
+            verify(executable)
         except OSError as error:
             return _refuse_personal(
                 diagnostics, log, classify_executable_error(error), harness
