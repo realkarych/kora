@@ -1,4 +1,4 @@
-import { exactMatch, hasExactKeys, instant, isRecord } from './runEvents'
+import { exactMatch, hasExactKeys, instant, isRecord, prefixedId } from './runEvents'
 
 type Trial = { candidate_id: string; author_id: string; created_at: string; number: number; registered_revision: number; deployment_digest: string }
 export type Status = {
@@ -7,7 +7,6 @@ export type Status = {
   suite_digest: string | null; rules_digest: string | null; candidates: Trial[]
 }
 
-export const id = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u
 const digest = /^[a-f0-9]{64}$/u
 
 const trialKeys = ['candidate_id', 'graph', 'number', 'registered_revision', 'author_id', 'created_at', 'ir_digest',
@@ -25,23 +24,25 @@ export function hash(value: unknown): value is string {
 
 export function trial(value: unknown, graph: string, revision: number): value is Trial {
   return isRecord(value) && hasExactKeys(value, trialKeys) && value.graph === graph
-    && typeof value.candidate_id === 'string' && value.candidate_id.startsWith('rc_') && exactMatch(id, value.candidate_id.slice(3))
-    && typeof value.author_id === 'string' && exactMatch(id, value.author_id)
+    && prefixedId(value.candidate_id, 'rc_')
+    && prefixedId(value.author_id)
     && integer(value.number) && integer(value.registered_revision) && value.registered_revision <= revision
     && instant(value.created_at) && hash(value.deployment_digest) && hash(value.ir_digest)
     && hash(value.execution_contract_digest) && (value.source_digest === null || hash(value.source_digest))
 }
 
+function stagingPolicy(value: Record<string, unknown>) {
+  const { mode, can_stage, decision_maker, suite_digest, rules_digest } = value
+  if (mode !== 'protected' && mode !== 'unprotected' && mode !== 'locked') return false
+  if ((can_stage && mode !== 'protected') || (decision_maker && !can_stage)) return false
+  return [suite_digest, rules_digest].every(item => mode === 'unprotected' ? item === null : hash(item))
+}
+
 export function valid(value: unknown, graph: string): value is Status {
   if (!isRecord(value) || !hasExactKeys(value, statusKeys) || value.graph !== graph
     || typeof value.can_stage !== 'boolean' || typeof value.decision_maker !== 'boolean'
-    || typeof value.graph_id !== 'string' || !exactMatch(id, value.graph_id)
-    || typeof value.namespace_id !== 'string' || !exactMatch(id, value.namespace_id)
-    || typeof value.default_version !== 'string' || !value.default_version.startsWith('gv_') || !exactMatch(id, value.default_version.slice(3))
-    || !integer(value.revision, value.mode === 'unprotected' ? 0 : 1)
-    || (value.mode !== 'protected' && value.mode !== 'unprotected' && value.mode !== 'locked')
-    || (value.can_stage && value.mode !== 'protected') || (value.decision_maker && !value.can_stage)
-    || ![value.suite_digest, value.rules_digest].every(item => value.mode === 'unprotected' ? item === null : hash(item))
+    || !prefixedId(value.graph_id) || !prefixedId(value.namespace_id) || !prefixedId(value.default_version, 'gv_')
+    || !integer(value.revision, value.mode === 'unprotected' ? 0 : 1) || !stagingPolicy(value)
     || !Array.isArray(value.candidates) || value.candidates.length > 32) return false
   const seen = new Set<string>()
   let previous = Infinity

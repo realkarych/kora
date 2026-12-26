@@ -15,6 +15,7 @@ from kora.protocols.common import BoundaryModel, ProtocolContext, is_identifier
 from kora.protocols.identity import instant_input, utc_instant
 from kora.protocols.secret_value import ScopeAdmission, SecretScope
 from kora.protocols.vcs import (
+    MAX_BRANCH_BYTES,
     Binding,
     BindingRevision,
     ChangeRequestCall,
@@ -22,6 +23,8 @@ from kora.protocols.vcs import (
     ChangeRequestGrantRejected,
     ChangeRequestIdentity,
     ChangeRequestIntent,
+    CredentialRights,
+    IssuedCredential,
     RepoText,
 )
 
@@ -212,51 +215,86 @@ def api_operation(access: Access) -> Literal["read", "change_requests"]:
     return "change_requests" if access == "create" else "read"
 
 
-def admit_call(
-    call: ChangeRequestCall,
-    context: ProtocolContext,
-    config: GitHubConfiguration,
-    access: Access,
-) -> str:
-    intent, grant = call.intent, call.grant
-    request, issued = grant.request, grant.issued
-    token, rights = issued.value, issued.rights
-    same_binding = (config.binding, config.binding_revision, "credential_required")
-    expected_native = {
-        f"{name}:{level}" for name, level in api_permissions(access).items()
-    }
-    expected_coarse = {api_operation(access)}
-    if not (
-        (intent.binding, intent.binding_revision) == same_binding[:2]
+def _matches_api_binding(call: ChangeRequestCall, config: GitHubConfiguration) -> bool:
+    intent = call.intent
+    request, issued = call.grant.request, call.grant.issued
+    binding = (config.binding, config.binding_revision, "credential_required")
+    return (
+        (intent.binding, intent.binding_revision) == binding[:2]
         and (request.binding, request.binding_revision, request.credential_mode)
-        == same_binding
-        and (issued.binding, issued.binding_revision, issued.credential_mode)
-        == same_binding
+        == binding
+        and (issued.binding, issued.binding_revision, issued.credential_mode) == binding
         and request.purpose == "api"
         and request.repo == intent.published.repo == config.repo
-        and request.attempt_id == context.attempt_id
+    )
+
+
+def _matches_dispatch(call: ChangeRequestCall, context: ProtocolContext) -> bool:
+    grant = call.grant
+    return (
+        grant.request.attempt_id == context.attempt_id
         and context.attempt_id is not None
         and grant.namespace_id == context.namespace_id
         and is_identifier(call.dispatcher_id)
         and grant.dispatcher_id == call.dispatcher_id
-        and grant.repository_id == intent.repository_id == str(config.repository_id)
+    )
+
+
+def _valid_publication(call: ChangeRequestCall, config: GitHubConfiguration) -> bool:
+    intent = call.intent
+    return (
+        call.grant.repository_id == intent.repository_id == str(config.repository_id)
         and intent.base_branch == config.base_branch
         and intent.published.pushed_by.kind != "local_service"
         and is_checkout_branch(intent.published.branch)
-        and fits_utf8(intent.published.branch, 1024)
+        and fits_utf8(intent.published.branch, MAX_BRANCH_BYTES)
         and is_object_id(intent.published.commit)
         and is_object_id(intent.published.base_commit)
-        and issued.principal.provider_instance == config.provider_instance
+    )
+
+
+def _valid_app_credential(
+    issued: IssuedCredential, config: GitHubConfiguration, context: ProtocolContext
+) -> bool:
+    return (
+        issued.principal.provider_instance == config.provider_instance
         and issued.principal.kind == "app"
         and issued.principal.stable_id == f"account:{config.bot_account_id}"
         and issued.expires_at is not None
         and issued.expires_at > context.clock.now()
         and issued.replacement == "reissue"
         and issued.revocation == "native"
-        and rights is not None
+    )
+
+
+def _matches_permissions(rights: CredentialRights | None, access: Access) -> bool:
+    expected_native = {
+        f"{name}:{level}" for name, level in api_permissions(access).items()
+    }
+    expected_coarse = {api_operation(access)}
+    return (
+        rights is not None
         and rights.resource_scope == "repository"
         and set(rights.native_permissions) == expected_native
         and expected_coarse <= rights.operations <= (expected_coarse | {"read"})
+    )
+
+
+def admit_call(
+    call: ChangeRequestCall,
+    context: ProtocolContext,
+    config: GitHubConfiguration,
+    access: Access,
+) -> str:
+    grant = call.grant
+    issued = grant.issued
+    token, rights = issued.value, issued.rights
+    if not (
+        _matches_api_binding(call, config)
+        and _matches_dispatch(call, context)
+        and _valid_publication(call, config)
+        and _valid_app_credential(issued, config, context)
+        and _matches_permissions(rights, access)
         and token is not None
         and token.belongs_to(grant.scope)
         and isinstance(context.secret_admission, ScopeAdmission)

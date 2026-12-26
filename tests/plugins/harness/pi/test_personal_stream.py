@@ -12,7 +12,7 @@ from kora.plugins.harness.codex.personal_result import (
     PersonalResultError,
     PersonalUsageSink,
 )
-from kora.plugins.harness.pi.personal_stream import MODEL, read_pi_turn
+from kora.plugins.harness.pi.personal_stream import read_pi_turn
 from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 
 _PRIVATE = "private-fixture"
@@ -135,7 +135,7 @@ async def test_settled_answer_and_subscription_use_only_final_message() -> None:
     assert result.usage == sink.ledger.rows()
     assert sink.emissions == 1
     (row,) = result.usage
-    assert row.model == MODEL == "gpt-6-sol"
+    assert row.model == "gpt-6-sol"
     assert row.billing_class == result.billing_class == "subscription"
     assert row.reported_usd is None
     assert (row.input_tokens, row.cached_input_tokens, row.cache_creation_tokens) == (
@@ -338,5 +338,7 @@ async def test_cancellation_waiting_for_eof_preserves_observation() -> None:
 
     with pytest.raises(asyncio.CancelledError):
         await task
+    coverage = sink.ledger.coverage(result_seen=False)
+
     assert sink.emissions == 1
-    assert not sink.ledger.result_seen
+    assert coverage.completeness == "partial"

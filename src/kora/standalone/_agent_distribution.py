@@ -9,6 +9,7 @@ from typing import Final
 from kora.protocols.time import Clock
 from kora.standalone._agent_files import (
     CHUNK_SIZE,
+    MAX_MEMBER_NAME_BYTES,
     MAX_MEMBER_SIZE,
     MAX_MEMBERS,
     MAX_NAMES_SIZE,
@@ -26,6 +27,8 @@ EXCLUDED: Final = frozenset({"RECORD", "licenses/LICENSE"})
 END: Final = Struct("<4s4H2IH")
 CENTRAL: Final = Struct("<4sxBHHH4xIIIHHHH2xII")
 LOCAL_SIZE: Final = 30
+STORED: Final = 0
+DEFLATED: Final = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +47,22 @@ class _Header:
     disk: int
     attributes: int
     offset: int
+
+    def check(self, local_offset: int) -> None:
+        if (
+            self.signature != b"PK\x01\x02"
+            or self.system != 3
+            or self.version != 20
+            or self.flags
+            or self.method not in (STORED, DEFLATED)
+            or (self.method == STORED and self.compressed != self.size)
+            or self.extra
+            or self.comment
+            or self.disk
+            or self.attributes & 0xFFFF
+            or self.offset != local_offset
+        ):
+            raise InstallationRefused(Reason.REFERENCE)
 
 
 def _directory(image: bytes) -> tuple[int, int]:
@@ -65,7 +84,7 @@ def _directory(image: bytes) -> tuple[int, int]:
 
 
 def _contents(work: FileComparison, image: bytes, start: int, header: _Header) -> bytes:
-    decoder = zlib.decompressobj(-zlib.MAX_WBITS) if header.method == 8 else None
+    decoder = zlib.decompressobj(-zlib.MAX_WBITS) if header.method == DEFLATED else None
     end = start + header.compressed
     remaining = header.size
     digest = sha256()
@@ -119,21 +138,11 @@ def _members(work: FileComparison, image: bytes) -> tuple[PackageMember, ...]:
         following = data + header.compressed
         total += header.size
         names += header.name_length
+        header.check(local)
         if (
-            header.signature != b"PK\x01\x02"
-            or header.system != 3
-            or header.version != 20
-            or header.flags
-            or header.method not in (0, 8)
-            or (header.method == 0 and header.compressed != header.size)
-            or header.extra
-            or header.comment
-            or header.disk
-            or header.attributes & 0xFFFF
-            or header.offset != local
-            or header.size > MAX_MEMBER_SIZE
+            header.size > MAX_MEMBER_SIZE
             or total > MAX_PACKAGE_SIZE
-            or not 1 <= header.name_length <= 256
+            or not 1 <= header.name_length <= MAX_MEMBER_NAME_BYTES
             or names > MAX_NAMES_SIZE
             or next_entry > end
             or following > directory

@@ -1,6 +1,5 @@
 import math
 import sys
-from traceback import format_exception, walk_tb
 from typing import cast
 
 import pytest
@@ -17,6 +16,7 @@ from kora.engine.parameter_schema_scalars import (
     prepare_parameter_schema_scalar,
 )
 from kora.ir.json import JsonObject, JsonValue
+from tests.engine.parameter_schema_diagnostics import assert_private_source_released
 from tests.engine.test_graph_parameters import parameter_document
 
 PRIVATE = "private-schema-scalar-marker"
@@ -184,16 +184,9 @@ def test_parameter_schema_scalar_refusals_retain_no_private_source(
     except RuntimeError:
         with pytest.raises(ParameterScalarRejected) as refusal:
             prepare_parameter_schema_scalar(value, max_integer_bits=1000, budget=budget)
-    frames = {
-        frame.f_code.co_name: frame.f_locals
-        for frame, _ in walk_tb(refusal.value.__traceback__)
-    }
 
     assert refusal.value.reason is reason
-    assert refusal.value.__context__ is refusal.value.__cause__ is None
-    assert frames["prepare_parameter_schema_scalar"] == {"reason": reason}
-    assert {"_prepare", "_integer", "_float", "charged_integer_text"}.isdisjoint(frames)
-    assert PRIVATE not in "".join(format_exception(refusal.value))
+    assert_private_source_released(refusal.value, PRIVATE)
 
 
 def test_parameter_schema_scalar_refuses_an_incomplete_budget_privately() -> None:
@@ -202,18 +195,9 @@ def test_parameter_schema_scalar_refuses_an_incomplete_budget_privately() -> Non
 
     with pytest.raises(ParameterScalarRejected) as refusal:
         prepare_parameter_schema_scalar(PRIVATE, max_integer_bits=1000, budget=budget)
-    frames = {
-        frame.f_code.co_name: frame.f_locals
-        for frame, _ in walk_tb(refusal.value.__traceback__)
-    }
 
     assert refusal.value.reason is ParameterScalarFailure.INVALID
-    assert refusal.value.__context__ is refusal.value.__cause__ is None
-    assert frames["prepare_parameter_schema_scalar"] == {
-        "reason": ParameterScalarFailure.INVALID
-    }
-    assert {"_prepare", "valid_parameter_reference_budget"}.isdisjoint(frames)
-    assert PRIVATE not in "".join(format_exception(refusal.value))
+    assert_private_source_released(refusal.value, PRIVATE)
 
 
 @pytest.mark.parametrize("max_bits", [True, -1, sys.maxsize + 1])

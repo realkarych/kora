@@ -54,6 +54,7 @@ from kora.plugins.runtime.local.pi_read_stage import (
     PI_READ_STAGE_ENV,
     PI_SUITE_ATTEMPTS,
     PI_TEXT_ATTEMPTS,
+    PiReadBootstrap,
     pi_read_workload,
 )
 from kora.plugins.runtime.local.pi_suite_exchange import (
@@ -120,6 +121,7 @@ from kora.runner.registry import (
 PR_SET_DUMPABLE: Final[int] = 4
 PR_SET_CHILD_SUBREAPER: Final[int] = 36
 LISTEN_BACKLOG: Final[int] = 16
+PI_BOOTSTRAP_TIMEOUT_NS: Final[int] = 30_000_000_000
 EXIT_COMPLETED: Final[int] = 0
 EXIT_REFUSED: Final[int] = 3
 EXIT_FAILED: Final[int] = 1
@@ -526,6 +528,27 @@ async def supervise(
             signal_pipe(completion_frame(arguments.nonce, head), close=True)
 
 
+def _require_pi_bootstrap(
+    arguments: RunnerArguments, stage: PiReadBootstrap, start: Starting
+) -> None:
+    binding = stage.binding
+    is_suite = arguments.attempt_id in PI_SUITE_ATTEMPTS
+    if (
+        arguments.attempt_id
+        not in (PI_READ_ATTEMPT, *PI_TEXT_ATTEMPTS, *PI_SUITE_ATTEMPTS)
+        or binding.attempt_id != arguments.attempt_id
+        or binding.execution_domain_id != arguments.execution_domain_id
+        or binding.launch_nonce != arguments.nonce
+        or binding.request_digest != arguments.request_digest
+        or binding.state_root_resource_id != arguments.state_root.name
+        or stage.invocation != arguments.state_root.parent.name
+        or stage.fixture != (start.submitter.process if is_suite else None)
+        or start.gate_closed
+        or start.deadline is not None
+    ):
+        raise RunnerRefused("fenced")
+
+
 async def supervise_pi_read(
     arguments: RunnerArguments,
     identity: ProcessIdentity,
@@ -545,24 +568,14 @@ async def supervise_pi_read(
             await prepared.register(identity, clock)
             log.emit(REGISTERED)
             signal_pipe(READY, close=True)
-            stage = await control.bootstrap(clock.monotonic_ns() + 30_000_000_000)
-            binding = stage.binding
+            stage = await control.bootstrap(
+                clock.monotonic_ns() + PI_BOOTSTRAP_TIMEOUT_NS
+            )
             start = prepared.entry
             running = prepared.registry.read(prepared.key)
-            is_suite = arguments.attempt_id in PI_SUITE_ATTEMPTS
+            _require_pi_bootstrap(arguments, stage, start)
             if (
-                arguments.attempt_id
-                not in (PI_READ_ATTEMPT, *PI_TEXT_ATTEMPTS, *PI_SUITE_ATTEMPTS)
-                or binding.attempt_id != arguments.attempt_id
-                or binding.execution_domain_id != arguments.execution_domain_id
-                or binding.launch_nonce != arguments.nonce
-                or binding.request_digest != arguments.request_digest
-                or binding.state_root_resource_id != arguments.state_root.name
-                or stage.invocation != arguments.state_root.parent.name
-                or stage.fixture != (start.submitter.process if is_suite else None)
-                or start.gate_closed
-                or start.deadline is not None
-                or running is None
+                running is None
                 or not isinstance(running.entry, Running)
                 or running.entry.runner != identity
                 or running.entry.submitter != start.submitter
@@ -604,7 +617,7 @@ async def supervise_pi_read(
                 input_digest,
             )
             if (
-                binding.request_digest != workload.execution_request_digest
+                stage.binding.request_digest != workload.execution_request_digest
                 or start.workload_digest != workload_digest(workload)
                 or start.submitter.dispatcher_id != workload.dispatcher_id
             ):

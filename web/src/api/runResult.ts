@@ -1,6 +1,6 @@
 import {
   apiFailure, allowedBrowserOrigin, exactMatch, hasExactKeys, instant, isRecord, localFailure,
-  readResponse, runBudget, validJsonUnicode, validRunEventsScope, type BrowserSession, type Exchange, type ReadFailure,
+  prefixedId, readResponse, runBudget, validJsonUnicode, validRunEventsScope, type BrowserSession, type Exchange, type ReadFailure,
 } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
 
@@ -66,21 +66,36 @@ function tokens(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 2147483647
 }
 
-function usage(row: unknown) {
-  if (!isRecord(row) || !hasExactKeys(row, usageFields) || row.observed_at === null || !observation(row)) return false
-  const { model, source, known_token_fields: known, basis, billing_class, reported_usd, cache_creation_by_ttl: ttl } = row
-  return identifier(model) && isRecord(source) && Object.keys(source).length === 0
-    && counts.every(key => tokens(row[key]))
+function tokenCounts(row: Record<string, unknown>) {
+  return counts.every(key => tokens(row[key]))
     && tokens(row.reasoning_tokens) && tokens(row.output_tokens) && row.reasoning_tokens <= row.output_tokens
-    && Array.isArray(known) && known.length <= counts.length && new Set(known).size === known.length
+}
+
+function knownFields(known: unknown): known is TokenField[] {
+  return Array.isArray(known) && known.length <= counts.length && new Set(known).size === known.length
     && known.every((key: unknown) => typeof key === 'string' && counts.includes(key))
-    && typeof basis === 'string' && ['price_table', 'gateway', 'harness_list', 'harness_managed'].includes(basis)
+}
+
+function billing(row: Record<string, unknown>) {
+  const { basis, billing_class, reported_usd } = row
+  return typeof basis === 'string' && ['price_table', 'gateway', 'harness_list', 'harness_managed'].includes(basis)
     && typeof billing_class === 'string' && ['subscription', 'api_key', 'managed', 'gateway'].includes(billing_class)
     && typeof row.delta_of_session_totals === 'boolean'
     && (reported_usd === null || (typeof reported_usd === 'string'
       && exactMatch(/^(?:0|[1-9]\d{0,13})(?:\.\d{0,9}[1-9])?$/u, reported_usd)))
-    && (ttl === null || (isRecord(ttl) && hasExactKeys(ttl, ['5m', '1h']) && known.includes('cache_creation_tokens')
-      && tokens(ttl['5m']) && tokens(ttl['1h']) && ttl['5m'] + ttl['1h'] === row.cache_creation_tokens))
+}
+
+function cacheCreation(ttl: unknown, known: TokenField[], total: unknown) {
+  return ttl === null || (isRecord(ttl) && hasExactKeys(ttl, ['5m', '1h']) && known.includes('cache_creation_tokens')
+    && tokens(ttl['5m']) && tokens(ttl['1h']) && ttl['5m'] + ttl['1h'] === total)
+}
+
+function usage(row: unknown) {
+  if (!isRecord(row) || !hasExactKeys(row, usageFields) || row.observed_at === null || !observation(row)) return false
+  const { model, source, known_token_fields: known } = row
+  return identifier(model) && isRecord(source) && Object.keys(source).length === 0
+    && tokenCounts(row) && knownFields(known) && billing(row)
+    && cacheCreation(row.cache_creation_by_ttl, known, row.cache_creation_tokens)
 }
 
 export function validResult(value: unknown, run: string, graphVersion: string): value is RunResult {
@@ -88,7 +103,7 @@ export function validResult(value: unknown, run: string, graphVersion: string): 
   const { graph_version_id, attempt_id, node_path } = value
   return value.run_id === run && value.status === 'succeeded'
     && graph_version_id === graphVersion && exactMatch(/^gv_[0-9A-HJKMNP-TV-Z]{26}$/u, graphVersion)
-    && typeof attempt_id === 'string' && exactMatch(/^att_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u, attempt_id)
+    && prefixedId(attempt_id, 'att_')
     && typeof node_path === 'string' && exactMatch(/^[!-~]{1,1024}$/u, node_path)
     && isRecord(value.output) && withinOutputDepth(value.output)
     && Array.isArray(value.usage) && value.usage.length <= 64

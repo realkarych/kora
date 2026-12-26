@@ -185,6 +185,103 @@ class ClaimWorkSlot:
                 self._occupied = False
 
 
+_NO_STORE_ROUTES: frozenset[RouteName] = frozenset(
+    {
+        RouteName.CURRENT_SESSION,
+        RouteName.RUN_RESULT,
+        RouteName.EVAL_COMPARE,
+        RouteName.EVALUATIONS,
+        RouteName.EXPERIMENTS,
+        RouteName.RUN_EVENTS,
+        RouteName.RUN_LIST,
+        RouteName.CANCEL_PREVIEW,
+        RouteName.CANCEL_RUN,
+        RouteName.RUN_COST,
+        RouteName.ATTEMPT_TRACE,
+        RouteName.RUN_INPUTS,
+        RouteName.RUN_ACTIONS,
+        RouteName.RUN_ARTIFACTS,
+        RouteName.ARTIFACT_DETAIL,
+        RouteName.ARTIFACT_LINEAGE,
+        RouteName.LAUNCHABLE_GRAPHS,
+        RouteName.CANDIDATES,
+        RouteName.GRAPH_DEFAULT,
+        RouteName.TRIGGERS,
+        RouteName.WEEKLY,
+        RouteName.PAUSE_WEEKLY,
+        RouteName.RESUME_WEEKLY,
+        RouteName.LAUNCHABLE_GRAPH,
+        RouteName.GRAPH_TOPOLOGY,
+        RouteName.BOUND_INBOX,
+        RouteName.BOUND_REVIEW,
+        RouteName.BOUND_ANSWER,
+        RouteName.ADMIN_MEMBERSHIPS,
+        RouteName.ADMIN_MEMBERSHIP,
+        RouteName.ADMIN_GRAPH_ACCOUNT,
+        RouteName.ADMIN_IDENTITIES,
+        RouteName.ADMIN_IDENTITY,
+        RouteName.ADMIN_CREDENTIAL,
+        *WORKER_AGENT_ROUTES,
+    }
+)
+_SERVICE_ROUTES: frozenset[RouteName] = frozenset(
+    {
+        RouteName.WORKERS,
+        RouteName.WORKER_CLAIMS,
+        RouteName.WORKER_HISTORY,
+        RouteName.HEARTBEAT,
+        RouteName.AGENT,
+        RouteName.USAGE,
+        *WORKER_AGENT_ROUTES,
+    }
+)
+_CURRENT_AUTHORITY_ROUTES: frozenset[RouteName] = frozenset(
+    {
+        RouteName.WORKER_CLAIMS,
+        RouteName.GRAPH_VERSIONS,
+        RouteName.GRAPH_RUNS,
+        RouteName.LAUNCHABLE_GRAPHS,
+        RouteName.CANDIDATES,
+        RouteName.GRAPH_DEFAULT,
+        RouteName.TRIGGERS,
+        RouteName.WEEKLY,
+        RouteName.PAUSE_WEEKLY,
+        RouteName.RESUME_WEEKLY,
+        RouteName.LAUNCHABLE_GRAPH,
+        RouteName.GRAPH_TOPOLOGY,
+        RouteName.RUN_EVENTS,
+        RouteName.RUN_LIST,
+        RouteName.CANCEL_PREVIEW,
+        RouteName.CANCEL_RUN,
+        RouteName.RUN_COST,
+        RouteName.ATTEMPT_TRACE,
+        RouteName.RUN_INPUTS,
+        RouteName.RUN_ACTIONS,
+        RouteName.BOUND_INBOX,
+        RouteName.BOUND_REVIEW,
+        RouteName.BOUND_ANSWER,
+        RouteName.RUN_ARTIFACTS,
+        RouteName.ARTIFACT_DETAIL,
+        RouteName.ARTIFACT_LINEAGE,
+        RouteName.INBOX,
+        RouteName.REVIEW,
+        RouteName.ANSWER,
+        RouteName.RUN_RESULT,
+        RouteName.EVAL_COMPARE,
+        RouteName.EVALUATIONS,
+        RouteName.EXPERIMENTS,
+        RouteName.LOGIN_LINKS,
+        RouteName.ADMIN_MEMBERSHIPS,
+        RouteName.ADMIN_MEMBERSHIP,
+        RouteName.ADMIN_GRAPH_ACCOUNT,
+        RouteName.ADMIN_IDENTITIES,
+        RouteName.ADMIN_IDENTITY,
+        RouteName.ADMIN_CREDENTIAL,
+        *WORKER_AGENT_ROUTES,
+    }
+)
+
+
 class ApiDispatch:
     def __init__(
         self,
@@ -251,52 +348,8 @@ class ApiDispatch:
                 return
         if matched is not None:
             exchange.route = matched.name.value
-            if (
-                matched.name
-                in (
-                    RouteName.CURRENT_SESSION,
-                    RouteName.RUN_RESULT,
-                    RouteName.EVAL_COMPARE,
-                    RouteName.EVALUATIONS,
-                    RouteName.EXPERIMENTS,
-                    RouteName.RUN_EVENTS,
-                    RouteName.RUN_LIST,
-                    RouteName.CANCEL_PREVIEW,
-                    RouteName.CANCEL_RUN,
-                    RouteName.RUN_COST,
-                    RouteName.ATTEMPT_TRACE,
-                    RouteName.RUN_INPUTS,
-                    RouteName.RUN_ACTIONS,
-                    RouteName.RUN_ARTIFACTS,
-                    RouteName.ARTIFACT_DETAIL,
-                    RouteName.ARTIFACT_LINEAGE,
-                )
-                and not exchange.response_policy
-            ):
+            if matched.name in _NO_STORE_ROUTES and not exchange.response_policy:
                 exchange.response_policy = ((b"cache-control", b"no-store"),)
-            elif matched.name in (
-                RouteName.LAUNCHABLE_GRAPHS,
-                RouteName.CANDIDATES,
-                RouteName.GRAPH_DEFAULT,
-                RouteName.TRIGGERS,
-                RouteName.WEEKLY,
-                RouteName.PAUSE_WEEKLY,
-                RouteName.RESUME_WEEKLY,
-                RouteName.LAUNCHABLE_GRAPH,
-                RouteName.GRAPH_TOPOLOGY,
-                RouteName.BOUND_INBOX,
-                RouteName.BOUND_REVIEW,
-                RouteName.BOUND_ANSWER,
-                RouteName.ADMIN_MEMBERSHIPS,
-                RouteName.ADMIN_MEMBERSHIP,
-                RouteName.ADMIN_GRAPH_ACCOUNT,
-                RouteName.ADMIN_IDENTITIES,
-                RouteName.ADMIN_IDENTITY,
-                RouteName.ADMIN_CREDENTIAL,
-                *WORKER_AGENT_ROUTES,
-            ):
-                if not exchange.response_policy:
-                    exchange.response_policy = ((b"cache-control", b"no-store"),)
         method = method_of(scope)
         private = PRIVATE_EXCHANGE.get()
         registration = (
@@ -321,65 +374,11 @@ class ApiDispatch:
                 Request(scope),
                 route_authenticator,
                 self.clock,
-                "service"
-                if is_worker_agent
-                or matched.name
-                in (
-                    RouteName.WORKERS,
-                    RouteName.WORKER_CLAIMS,
-                    RouteName.WORKER_HISTORY,
-                    RouteName.HEARTBEAT,
-                    RouteName.AGENT,
-                    RouteName.USAGE,
-                )
-                else "user",
+                "service" if matched.name in _SERVICE_ROUTES else "user",
                 current_authority=bearer_session
                 or private is not None
-                or is_worker_agent
-                or matched.name
-                in (
-                    RouteName.WORKER_CLAIMS,
-                    RouteName.GRAPH_VERSIONS,
-                    RouteName.GRAPH_RUNS,
-                    RouteName.LAUNCHABLE_GRAPHS,
-                    RouteName.CANDIDATES,
-                    RouteName.GRAPH_DEFAULT,
-                    RouteName.TRIGGERS,
-                    RouteName.WEEKLY,
-                    RouteName.PAUSE_WEEKLY,
-                    RouteName.RESUME_WEEKLY,
-                    *WEBHOOK_MANAGEMENT,
-                    RouteName.LAUNCHABLE_GRAPH,
-                    RouteName.GRAPH_TOPOLOGY,
-                    RouteName.RUN_EVENTS,
-                    RouteName.RUN_LIST,
-                    RouteName.CANCEL_PREVIEW,
-                    RouteName.CANCEL_RUN,
-                    RouteName.RUN_COST,
-                    RouteName.ATTEMPT_TRACE,
-                    RouteName.RUN_INPUTS,
-                    RouteName.RUN_ACTIONS,
-                    RouteName.BOUND_INBOX,
-                    RouteName.BOUND_REVIEW,
-                    RouteName.BOUND_ANSWER,
-                    RouteName.RUN_ARTIFACTS,
-                    RouteName.ARTIFACT_DETAIL,
-                    RouteName.ARTIFACT_LINEAGE,
-                    RouteName.INBOX,
-                    RouteName.REVIEW,
-                    RouteName.ANSWER,
-                    RouteName.RUN_RESULT,
-                    RouteName.EVAL_COMPARE,
-                    RouteName.EVALUATIONS,
-                    RouteName.EXPERIMENTS,
-                    RouteName.LOGIN_LINKS,
-                    RouteName.ADMIN_MEMBERSHIPS,
-                    RouteName.ADMIN_MEMBERSHIP,
-                    RouteName.ADMIN_GRAPH_ACCOUNT,
-                    RouteName.ADMIN_IDENTITIES,
-                    RouteName.ADMIN_IDENTITY,
-                    RouteName.ADMIN_CREDENTIAL,
-                ),
+                or matched.name in _CURRENT_AUTHORITY_ROUTES
+                or matched.name in WEBHOOK_MANAGEMENT,
             )
             if isinstance(authority, ApiErrorEnvelope):
                 await error_response(authority, method=method)(scope, receive, send)

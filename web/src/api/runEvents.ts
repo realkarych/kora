@@ -120,7 +120,7 @@ function boundedText(value: unknown, limit: number): value is string {
     && Array.from(value).length <= limit
 }
 
-function prefixedId(value: unknown, prefix: string): value is string {
+export function prefixedId(value: unknown, prefix = ''): value is string {
   return typeof value === 'string' && value.length === prefix.length + 26
     && value.startsWith(prefix) && ulidPattern.test(value.slice(prefix.length))
 }

@@ -5,6 +5,7 @@ import tracemalloc
 from collections.abc import Callable
 from functools import partial
 from typing import cast
+from weakref import ref
 
 import pytest
 
@@ -84,7 +85,6 @@ def measure_shape(
 def cycle(
     provider: CommandResultArtifactType,
     context: ProtocolContext,
-    fixed: dict[str, int],
 ) -> None:
     value = fixture()
     assert provider.validate(value, context) == []
@@ -93,13 +93,11 @@ def cycle(
     assert projection is not value
     assert provider.digest_fields(value, context) == [""]
     assert provider.validate({"invalid": "private-cost-marker"}, context)
-    assert {name: id(value) for name, value in vars(provider).items()} == fixed
 
 
 def collect(report: Report) -> None:
     supplied = binding()
     provider = CommandResultArtifactType({}, supplied)
-    fixed = {name: id(value) for name, value in vars(provider).items()}
     workloads = shapes()
     wide: JsonObject = {f"extra{index}": index for index in range(20_000)}
     deep: JsonObject = {}
@@ -127,6 +125,7 @@ def collect(report: Report) -> None:
         utc_now,
     ) as capture:
         context = context_for(capture)
+        context_ref = ref(context)
         measure(
             report,
             "command_result_artifact_type_bind",
@@ -146,11 +145,12 @@ def collect(report: Report) -> None:
         before = tracemalloc.get_traced_memory()[0]
 
         for _ in range(CYCLES):
-            cycle(provider, context, fixed)
+            cycle(provider, context)
         records = capture.finish()
         gc.collect()
         after, peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
+        del context
 
         report.environment["command_result_artifact_type_cycles"] = CYCLES
         report.environment[
@@ -181,4 +181,6 @@ def collect(report: Report) -> None:
         assert state.queue_records == state.queue_bytes == state.in_flight_bytes == 0
         assert_capture_released(capture)
     assert len(report.samples) - first_sample == 19
-    assert {name: id(value) for name, value in vars(provider).items()} == fixed
+
+    assert context_ref() is None
+    assert provider.schema == supplied.schema

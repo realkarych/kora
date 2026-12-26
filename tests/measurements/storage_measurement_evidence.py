@@ -375,6 +375,17 @@ def validate_checkpoint(producer: Path, report: StorageReport) -> None:
             )
 
 
+def _validate_allocations(producer: Path) -> None:
+    for workload in WORKLOADS:
+        if workload.cycles != 100:
+            continue
+        for cycle in (50, 100):
+            for suffix in ("snapshot", "txt"):
+                allocation = producer / f"{workload.name}-{cycle}.{suffix}"
+                if allocation.stat().st_size == 0:
+                    raise EvidenceFailure("allocation evidence is empty")
+
+
 def validate(root: Path, revision: str, repository: Path) -> dict[str, JsonValue]:
     reports = tuple(root.rglob("report.json"))
     seen: set[tuple[str, int]] = set()
@@ -408,13 +419,7 @@ def validate(root: Path, revision: str, repository: Path) -> dict[str, JsonValue
         for stream in ("stdout.txt", "stderr.txt"):
             if (producer / stream).read_bytes():
                 raise EvidenceFailure("the measurement child emitted unexpected output")
-        for workload in WORKLOADS:
-            if workload.cycles == 100:
-                for cycle in (50, 100):
-                    for suffix in ("snapshot", "txt"):
-                        allocation = producer / f"{workload.name}-{cycle}.{suffix}"
-                        if allocation.stat().st_size == 0:
-                            raise EvidenceFailure("allocation evidence is empty")
+        _validate_allocations(producer)
         diagnostics.append(
             {
                 "platform": report.platform,

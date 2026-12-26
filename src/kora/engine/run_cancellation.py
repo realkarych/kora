@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 
@@ -87,6 +87,42 @@ class CancellationImpact:
     @property
     def terminal(self) -> bool:
         return self.status in ("succeeded", "failed", "cancelled")
+
+
+@dataclass(slots=True, repr=False)
+class _CancellationPage:
+    eligible: bool
+    offset: int
+    limit: int
+    nodes: int = 0
+    attempts: int = 0
+    outstanding: int = 0
+    node_ids: list[str] = field(default_factory=list[str])
+    attempt_ids: list[str] = field(default_factory=list[str])
+
+    def _visible(self) -> bool:
+        return self.offset <= self.nodes + self.attempts < self.offset + self.limit
+
+    def observe_node(self, node_id: str, status: str) -> None:
+        if status not in NODE_STATUSES:
+            raise StaleCancellation()
+        if not self.eligible or status in TERMINAL_NODES:
+            return
+        if self._visible():
+            self.node_ids.append(node_id)
+        self.nodes += 1
+
+    def observe_attempt(self, attempt_id: str, status: str, desired_state: str) -> None:
+        if status not in ATTEMPT_STATUSES or desired_state not in ("run", "cancel"):
+            raise StaleCancellation()
+        if status not in ACTIVE_ATTEMPT_STATUSES:
+            return
+        self.outstanding += 1
+        if not self.eligible or desired_state == "cancel":
+            return
+        if self._visible():
+            self.attempt_ids.append(attempt_id)
+        self.attempts += 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -362,9 +398,7 @@ class RunCancellation:
             .where(owned, waiting.status == "open")
             .order_by(waiting.id, approval.id)
         )
-        node_ids: list[str] = []
-        attempt_ids: list[str] = []
-        node_count = attempt_count = outstanding = 0
+        page = _CancellationPage(eligible, offset, limit)
         for kind, query in (("node", nodes), ("attempt", attempts), ("wait", waits)):
             digest.update(kind.encode())
             async with connection.stream(query) as stream:
@@ -381,26 +415,10 @@ class RunCancellation:
                             ]
                         ).encode()
                     )
-                    visible = offset <= node_count + attempt_count < offset + limit
                     if kind == "node":
-                        if item.status not in NODE_STATUSES:
-                            raise StaleCancellation()
-                        if eligible and item.status not in TERMINAL_NODES:
-                            node_count += 1
-                            if visible:
-                                node_ids.append(item.id)
+                        page.observe_node(item.id, item.status)
                     elif kind == "attempt":
-                        if (
-                            item.status not in ATTEMPT_STATUSES
-                            or item.desired_state not in ("run", "cancel")
-                        ):
-                            raise StaleCancellation()
-                        if item.status in ACTIVE_ATTEMPT_STATUSES:
-                            outstanding += 1
-                            if eligible and item.desired_state != "cancel":
-                                attempt_count += 1
-                                if visible:
-                                    attempt_ids.append(item.id)
+                        page.observe_attempt(item.id, item.status, item.desired_state)
         return (
             scope,
             saved,
@@ -408,11 +426,11 @@ class RunCancellation:
                 state.status,
                 eligible,
                 digest.hexdigest(),
-                node_count,
-                attempt_count,
-                outstanding,
-                tuple(node_ids),
-                tuple(attempt_ids),
+                page.nodes,
+                page.attempts,
+                page.outstanding,
+                tuple(page.node_ids),
+                tuple(page.attempt_ids),
                 deadline,
             ),
         )

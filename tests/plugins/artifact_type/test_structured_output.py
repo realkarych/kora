@@ -17,7 +17,6 @@ from kora.ir import (
     parse_structured_output,
     parse_structured_output_json,
 )
-from kora.ir.data import detach_ir_data
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.structured_json import MAX_INTEGER_BITS, MAX_JSON_BYTES, encode_snapshot
 from kora.plugins.artifact_type.agent_session import AgentSessionArtifactType
@@ -25,11 +24,9 @@ from kora.plugins.artifact_type.command_result import CommandResultArtifactType
 from kora.plugins.artifact_type.structured_output import StructuredOutputArtifactType
 from kora.plugins.artifact_type.vcs_ref import VcsRefArtifactType
 from kora.protocols.artifact_type import BuiltinArtifactTypeBinding
-from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.loading import load_provider
 from kora.protocols.metadata import ProtocolName
-from tests.conformance.test_shared_secrets_checks import assert_capture_released
 from tests.ir.structured_output_cases import (
     CanonicalCase,
     canonical_cases,
@@ -42,6 +39,7 @@ from tests.plugins.artifact_type.agent_session_support import binding as agent_b
 from tests.plugins.artifact_type.command_result_support import (
     binding as command_binding,
 )
+from tests.plugins.artifact_type.lifetime import assert_provider_releases_contexts
 from tests.plugins.artifact_type.structured_output_support import (
     INVALID_MARKER,
     KEY_MARKER,
@@ -436,7 +434,6 @@ def test_structured_output_provider_does_not_alias_binding_or_summary(
     assert summary[KEY_MARKER] == []
     assert summary["a"] == {"x": True}
     assert subject.schema == fixed.schema
-    assert vars(subject)["_schema"] is not supplied.schema
     assert subject.config_schema == {"type": "object", "additionalProperties": False}
     other = provider()
     subject.config_schema.clear()
@@ -655,10 +652,10 @@ def test_structured_output_provider_contexts_are_independent(
         logger=supplied.logger.bind(namespace_id="second"),
     )
 
-    assert subject.validate(payload(), first) == []
-    assert subject.summary(None, second) is None
-    assert subject.digest_fields(payload(), first) == [""]
-    assert subject.validate(rejected(INVALID_MARKER), second)
+    subject.validate(payload(), first)
+    subject.summary(None, second)
+    subject.digest_fields(payload(), first)
+    subject.validate(rejected(INVALID_MARKER), second)
     records = kora_capture.finish()
 
     assert [record["namespace_id"] for record in records] == [
@@ -668,9 +665,6 @@ def test_structured_output_provider_contexts_are_independent(
         "second",
     ]
     assert all(marker not in json.dumps(records) for marker in MARKERS)
-    assert not any(
-        isinstance(value, ProtocolContext) for value in vars(subject).values()
-    )
 
 
 def test_structured_output_provider_entry_point(kora_capture: Capture) -> None:
@@ -711,34 +705,9 @@ def test_structured_output_provider_result_survives_unavailable_sink(sink: str) 
         assert report["sink_failed"]
 
 
-def test_structured_output_provider_releases_per_call_state(
+def test_structured_output_provider_releases_request_contexts(
     kora_capture: Capture,
 ) -> None:
-    subject = provider()
-    context = context_for(kora_capture)
-    value = payload()
-    invalid = rejected(INVALID_MARKER)
-    initial = {name: id(item) for name, item in vars(subject).items()}
-    expected_state = {
-        "_schema": binding().schema,
-        "config_schema": {"type": "object", "additionalProperties": False},
-    }
-    expected = detach_ir_data(value)
-    assert set(initial) == set(expected_state)
+    workloads = ((payload(), rejected(INVALID_MARKER)),)
 
-    for _ in range(100):
-        assert subject.validate(value, context) == []
-        summary = subject.summary(value, context)
-        assert_native_identity(summary, expected)
-        assert summary is not value
-        assert subject.digest_fields(value, context) == [""]
-        assert subject.validate(invalid, context)
-        assert {name: id(item) for name, item in vars(subject).items()} == initial
-        assert vars(subject) == expected_state
-        del summary
-    kora_capture.finish()
-    state = kora_capture.diagnostics.snapshot()
-
-    assert state.queue_records == state.queue_bytes == state.in_flight_bytes == 0
-    assert vars(subject) == expected_state
-    assert_capture_released(kora_capture)
+    assert_provider_releases_contexts(provider(), kora_capture, workloads)

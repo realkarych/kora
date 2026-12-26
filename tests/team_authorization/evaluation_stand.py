@@ -278,6 +278,12 @@ class Pilot:
         )
 
     async def report(self, receipt: EvaluationReceipt) -> EvaluationReport:
+        report, _ = await self.report_with_response(receipt)
+        return report
+
+    async def report_with_response(
+        self, receipt: EvaluationReceipt
+    ) -> tuple[EvaluationReport, httpx.Response]:
         progress.mark("report")
         response = await self.browser.get(
             EVAL, params={"plan": receipt.plan_id}, headers=self.maker
@@ -285,7 +291,7 @@ class Pilot:
         assert response.status_code == 200, response.text
         report = Evaluations.model_validate_json(response.content).report
         assert report is not None
-        return report
+        return report, response
 
     async def start(self, receipt: EvaluationReceipt) -> None:
         await self.submit(self.maker, command(receipt, "confirm"))

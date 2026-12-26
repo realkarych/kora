@@ -57,10 +57,7 @@ def check_personal_grant(
     _check_grant(claim, installation, kind, runtime="local")
 
 
-def _check_grant(
-    claim: WorkerClaim, installation: FirstAgentInstallation, kind: str, *, runtime: str
-) -> None:
-    context = claim.execution_context
+def _check_initial_dispatch(claim: WorkerClaim) -> None:
     if (
         claim.mode != "execute"
         or claim.lease_epoch != 1
@@ -71,7 +68,17 @@ def _check_grant(
         or claim.execution_request is not None
         or claim.handle is not None
         or claim.acknowledged_segment_offset != 0
-        or context.kind != kind
+    ):
+        raise FirstAgentMismatch()
+
+
+def _check_grant(
+    claim: WorkerClaim, installation: FirstAgentInstallation, kind: str, *, runtime: str
+) -> None:
+    context = claim.execution_context
+    _check_initial_dispatch(claim)
+    if (
+        context.kind != kind
         or context.runtime != runtime
         or context.vcs != "git"
         or context.execution_semantics != "kora.execution.v1"
@@ -80,7 +87,10 @@ def _check_grant(
             for value in (claim.run_id, claim.attempt_id, context.graph_version_id)
         )
         or claim.execution_domain_id != installation.execution_domain_id
-        or claim.resources
+    ):
+        raise FirstAgentMismatch()
+    if (
+        claim.resources
         or claim.secret_aliases
         or context.protected_paths
         or claim.price_table_id != claim.price_table.id

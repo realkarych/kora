@@ -11,7 +11,7 @@ from contextlib import (
     asynccontextmanager,
     contextmanager,
 )
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from io import FileIO
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -237,6 +237,19 @@ class RetainedInvocation:
 
 
 @dataclass
+class ProbeReadiness:
+    progress: Progress = field(default_factory=Progress)
+    _entered: asyncio.Event = field(default_factory=asyncio.Event, init=False)
+
+    def signal(self) -> None:
+        self._entered.set()
+
+    async def wait(self) -> None:
+        async with self.progress.within(5):
+            await self._entered.wait()
+
+
+@dataclass
 class HandoffProgress:
     received_bytes: int = 0
 
@@ -246,24 +259,24 @@ async def read_handoff_bytes(
     size: int,
     deadline: int,
     clock: Clock,
-    entered: asyncio.Event | None = None,
+    readiness: ProbeReadiness | None = None,
     progress: HandoffProgress | None = None,
 ) -> bytes:
     value = bytearray()
     while len(value) < size:
-        readiness = DescriptorReadiness(descriptor, writing=False)
+        readable = DescriptorReadiness(descriptor, writing=False)
         try:
-            await wait_future(readiness.ready, deadline, clock)
+            await wait_future(readable.ready, deadline, clock)
             chunk = os.read(descriptor, size - len(value))
         finally:
-            readiness.close()
+            readable.close()
         if not chunk:
             raise ChannelError(ChannelFailure.CLOSED)
         if progress is not None:
             progress.received_bytes += len(chunk)
         value.extend(chunk)
-        if entered is not None:
-            entered.set()
+        if readiness is not None:
+            readiness.signal()
     return bytes(value)
 
 
@@ -307,13 +320,12 @@ async def retained_live_invocation(
     clock: Clock | None = None,
     cleanup: CleanupDeadline | None = None,
     phase: str = "complete",
-    entered: asyncio.Event | None = None,
+    readiness: ProbeReadiness | None = None,
     started: list[subprocess.Popen[bytes]] | None = None,
     cleanup_entered: asyncio.Event | None = None,
     cleanup_release: asyncio.Event | None = None,
     evidence: list[str] | None = None,
     handoff: HandoffProgress | None = None,
-    progress: Progress | None = None,
 ) -> AsyncGenerator[RetainedInvocation]:
     actual = SystemClock() if clock is None else clock
     closing = CleanupDeadline(actual, 5_000_000_000) if cleanup is None else cleanup
@@ -330,8 +342,8 @@ async def retained_live_invocation(
     with ExitStack() as handles:
         diagnostics = handles.enter_context(TemporaryFile())
         stages: tuple[int, ...] = ()
-        if progress is not None:
-            stages = (handles.enter_context(stage_progress(progress)),)
+        if readiness is not None:
+            stages = (handles.enter_context(stage_progress(readiness.progress)),)
         process = subprocess.Popen(
             [
                 sys.executable,
@@ -381,7 +393,7 @@ async def retained_live_invocation(
                 size,
                 deadline,
                 actual,
-                entered if phase == "partial" else None,
+                readiness if phase == "partial" else None,
                 handoff,
             )
             acquisition_phase = "validating_report"
@@ -396,8 +408,8 @@ async def retained_live_invocation(
                 recovered.append(owner)
             if phase == "cancel_before_ack":
                 acquisition_phase = "before_ack_barrier"
-                assert entered is not None
-                entered.set()
+                assert readiness is not None
+                readiness.signal()
                 waiting: asyncio.Future[None] = (
                     asyncio.get_running_loop().create_future()
                 )
@@ -521,6 +533,15 @@ async def recovery_progress(caller: asyncio.Task[ClosureReport], deadline: int) 
         raise AssertionError(f"recovery completed before frontier: {result.state}")
     assert SystemClock().monotonic_ns() < deadline
     await turn()
+
+
+def recovery_owners(attempts: RecoveryAttempts) -> Generator[ParentLifetime]:
+    context = attempts.context
+    if context is None:
+        return
+    for attempt in tuple(context.attempts.values()):
+        if attempt.owner is not None:
+            yield attempt.owner
 
 
 async def settle_recovery_attempts(

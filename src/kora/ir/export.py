@@ -72,6 +72,37 @@ def require_ir_root(value: object) -> IrRecord | Provenance:
     return value
 
 
+def _export_record(
+    value: IrRecord | Provenance, data: JsonObject, stack: list[Visit | Leave]
+) -> None:
+    for name, field in type(value).model_fields.items():
+        if name == "extensions" or name not in value.model_fields_set:
+            continue
+        item: object = getattr(value, name)
+        if item is MISSING:
+            continue
+        alias = wire_name(name, field)
+        data[alias] = None
+        if isinstance(item, IrJsonObjectField) or is_ir_data_annotation(
+            field.annotation
+        ):
+            data[alias] = detach_ir_data(item)
+        elif isinstance(item, dict) and is_ir_object_map_annotation(field.annotation):
+            data[alias] = export_ir_object_map(cast("object", item))
+        else:
+            stack.append(Visit(cast("object", item), data, alias))
+    if isinstance(value, IrRecord):
+        extensions = parse_json_object(value.extensions)
+        if any(not name.startswith("x-") for name in extensions):
+            raise invalid_ir_data()
+        data.update(extensions)
+    elif value.__pydantic_extra__ is not None:
+        for name, item in cast("dict[str, object]", value.__pydantic_extra__).items():
+            if type(name) is not str:
+                raise invalid_ir_data()
+            data[name] = detach_ir_data(item)
+
+
 def export_ir(root: IrRecord | Provenance) -> JsonObject:
     root = require_ir_root(root)
     result: list[JsonValue] = [None]
@@ -101,36 +132,7 @@ def export_ir(root: IrRecord | Provenance) -> JsonObject:
         if isinstance(value, IrRecord | Provenance):
             data: JsonObject = {}
             store_value(task.target, task.key, data)
-            for name, field in type(value).model_fields.items():
-                if name == "extensions" or name not in value.model_fields_set:
-                    continue
-                item: object = getattr(value, name)
-                if item is MISSING:
-                    continue
-                alias = wire_name(name, field)
-                data[alias] = None
-                if isinstance(item, IrJsonObjectField) or is_ir_data_annotation(
-                    field.annotation
-                ):
-                    data[alias] = detach_ir_data(item)
-                elif isinstance(item, dict) and is_ir_object_map_annotation(
-                    field.annotation
-                ):
-                    data[alias] = export_ir_object_map(cast("object", item))
-                else:
-                    stack.append(Visit(cast("object", item), data, alias))
-            if isinstance(value, IrRecord):
-                extensions = parse_json_object(value.extensions)
-                if any(not name.startswith("x-") for name in extensions):
-                    raise invalid_ir_data()
-                data.update(extensions)
-            elif value.__pydantic_extra__ is not None:
-                for name, item in cast(
-                    "dict[str, object]", value.__pydantic_extra__
-                ).items():
-                    if type(name) is not str:
-                        raise invalid_ir_data()
-                    data[name] = detach_ir_data(item)
+            _export_record(value, data, stack)
         elif isinstance(value, dict):
             data = {}
             store_value(task.target, task.key, data)

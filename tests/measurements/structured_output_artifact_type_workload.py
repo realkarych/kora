@@ -4,6 +4,7 @@ import json
 import tracemalloc
 from collections.abc import Callable
 from functools import partial
+from weakref import ref
 
 import pytest
 
@@ -90,8 +91,6 @@ def cycle(
     value: JsonObject,
     invalid: JsonValue,
     expected: bytes,
-    fixed_ids: dict[str, int],
-    fixed_state: dict[str, JsonObject],
 ) -> None:
     assert provider.validate(value, context) == []
     projection = provider.summary(value, context)
@@ -99,20 +98,11 @@ def cycle(
     assert projection is not value
     assert provider.digest_fields(value, context) == [""]
     assert provider.validate(invalid, context)
-    assert {name: id(item) for name, item in vars(provider).items()} == fixed_ids
-    assert vars(provider) == fixed_state
 
 
 def collect(report: Report) -> None:
     supplied = binding()
     provider = StructuredOutputArtifactType({}, supplied)
-    fixed_ids = {name: id(item) for name, item in vars(provider).items()}
-    fixed_state: dict[str, JsonObject] = {
-        "_schema": supplied.schema,
-        "config_schema": {"type": "object", "additionalProperties": False},
-    }
-    assert set(fixed_ids) == set(fixed_state)
-    assert vars(provider) == fixed_state
     workloads = shapes()
     lifetime = lifecycle_payload()
     invalid = late_refusal(1024)
@@ -160,6 +150,7 @@ def collect(report: Report) -> None:
         utc_now,
     ) as capture:
         context = context_for(capture)
+        context_ref = ref(context)
         measure(
             report,
             "structured_output_artifact_type_bind",
@@ -179,13 +170,12 @@ def collect(report: Report) -> None:
         before = tracemalloc.get_traced_memory()[0]
 
         for _ in range(CYCLES):
-            cycle(
-                provider, context, lifetime, invalid, expected, fixed_ids, fixed_state
-            )
+            cycle(provider, context, lifetime, invalid, expected)
         records = capture.finish()
         gc.collect()
         after, peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
+        del context
 
         report.environment["structured_output_artifact_type_cycles"] = CYCLES
         report.environment[
@@ -221,5 +211,7 @@ def collect(report: Report) -> None:
         assert state.queue_records == state.queue_bytes == state.in_flight_bytes == 0
         assert_capture_released(capture)
     assert len(report.samples) - first_sample == 19
-    assert {name: id(item) for name, item in vars(provider).items()} == fixed_ids
-    assert vars(provider) == fixed_state
+
+    assert context_ref() is None
+    assert provider.schema == supplied.schema
+    assert provider.config_schema == {"type": "object", "additionalProperties": False}

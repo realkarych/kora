@@ -2,7 +2,6 @@ import ast
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
 
 from kora.api.action_status import RunActionsRoute
 from kora.api.application import create_application
@@ -17,9 +16,9 @@ from kora.api.run_list_route import RunListRoute
 from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
-from kora.ir.json import parse_json_object
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from tests.api.deployment_cases import HARNESS, preparer
+from tests.api.openapi import openapi_paths
 from tests.api.support import RequestIds, api_capture, deployment_services
 from tests.api.worker_support import CAPABILITIES, worker_application
 from tests.plugins.authentication.support import AuthorityClock
@@ -76,13 +75,9 @@ async def test_parity_operations_are_reachable(
         AuthorityClock(),
         deployment=deployment_services(database, preparer, HARNESS),
     )
-    framework = app.application
-    assert isinstance(framework, FastAPI)
 
-    schema = parse_json_object(framework.openapi())
+    paths = await openapi_paths(database, app)
 
-    paths = schema["paths"]
-    assert isinstance(paths, dict)
     assert all("compile" not in path.lower() for path in paths)
     assert DEPLOY in schema_operations(paths)
     assert ("POST", "/api/v1/workers") in schema_operations(paths)
@@ -114,13 +109,9 @@ async def test_run_list_action_artifact_and_lineage_operations_are_in_parity(
             api_capture.diagnostics,
         ),
     )
-    framework = app.application
-    assert isinstance(framework, FastAPI)
 
-    schema = parse_json_object(framework.openapi())
+    paths = await openapi_paths(database, app)
 
-    paths = schema["paths"]
-    assert isinstance(paths, dict)
     operations = schema_operations(paths)
     assert ("GET", "/api/v1/namespaces/{}/runs") in operations
     assert ("GET", "/api/v1/namespaces/{}/runs/{}/inputs") in operations

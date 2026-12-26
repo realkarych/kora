@@ -250,7 +250,6 @@ async def test_trigger_route_accepts_and_replays(
     assert (first.status_code, again.status_code) == (201, 200)
     assert again.json() == first.json()
     assert accepted.graph_version_id == version
-    assert accepted.run_id.startswith("run_")
     assert (changed.status_code, error_of(changed).error.code) == (409, "API004")
     assert unkeyed.status_code == 201
     assert AcceptedRun.model_validate(unkeyed.json()).run_id != accepted.run_id

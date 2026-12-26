@@ -4,7 +4,7 @@ from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Annotated
 
 from pydantic import Field, StrictInt
@@ -652,25 +652,12 @@ class WorkerClaimPoll:
                 or final_basis != basis
                 or final.target.attempt.deadline != original_deadline
                 or final.target.binding() != snapshot.sources.binding
-                or (
-                    snapshot.has_subgraph
-                    and final.receipt.mode == "execute"
-                    and (
-                        final.target.run.status != "running"
-                        or final.target.run.deadline_expired_at is not None
-                        or final.target.node.status not in ("queued", "running")
-                        or final.target.attempt.deadline_expired_at is not None
-                        or (
-                            original_deadline is not None
-                            and original_deadline
-                            <= normalise_timestamp(self.clock.now())
-                        )
-                        or final.target.attempt.desired_state != "run"
-                        or final.target.node.current_attempt_id
-                        != final.target.attempt.id
-                    )
-                )
-                or not await claim_inputs_current(
+            ):
+                raise ClaimSourcesRejected()
+            if snapshot.has_subgraph and final.receipt.mode == "execute":
+                self._require_replayable_subgraph(final.target, original_deadline)
+            if (
+                not await claim_inputs_current(
                     reader,
                     snapshot,
                     number=final.target.attempt.number,
@@ -689,6 +676,23 @@ class WorkerClaimPoll:
         if self.team is not None:
             self.team.require_match(query)
         return deliver_claim_replay(query, final, prepared)
+
+    def _require_replayable_subgraph(
+        self, target: ClaimTarget, original_deadline: datetime | None
+    ) -> None:
+        if (
+            target.run.status != "running"
+            or target.run.deadline_expired_at is not None
+            or target.node.status not in ("queued", "running")
+            or target.attempt.deadline_expired_at is not None
+            or (
+                original_deadline is not None
+                and original_deadline <= normalise_timestamp(self.clock.now())
+            )
+            or target.attempt.desired_state != "run"
+            or target.node.current_attempt_id != target.attempt.id
+        ):
+            raise ClaimSourcesRejected()
 
     async def _poll(
         self, query: ClaimQuery, principal: Principal, admit: Callable[[], None] | None

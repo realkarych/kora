@@ -27,9 +27,10 @@ async def test_projection_distinguishes_null_missing_and_invalid_schema(
     """
     strict = body.replace('{"type":"object"}', "Note")
     explicit: JsonObject = {"entry": {"value": None}}
+    version = await scenario.deploy(body)
 
-    result = await scenario.execute(body, explicit, {})
-    await scenario.execute(body, {"entry": {}}, {}, fails=True)
+    result = await scenario.run_version(version, explicit, {})
+    await scenario.run_version(version, {"entry": {}}, {}, fails=True)
     missing = scenario.states
     await scenario.execute(strict, explicit, {}, fails=True)
 

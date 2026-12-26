@@ -5,7 +5,7 @@ import math
 import statistics
 import sys
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import cache, cached_property
 from pathlib import Path
@@ -309,67 +309,60 @@ AGENT_SESSION = ArtifactWorkload(
 ARTIFACT_WORKLOADS = (VCS_REF, STRUCTURED_OUTPUT, COMMAND_RESULT, AGENT_SESSION)
 
 
+def _timing_batches(
+    group: Group, cases: tuple[AccountingCase, ...]
+) -> Iterator[tuple[AccountingCase, ...]]:
+    if group == "ordinary":
+        yield cases
+        return
+    yield tuple(case for case in cases if not case.name.startswith("snapshot_bytes"))
+    for case in cases:
+        if case.name.startswith("snapshot_bytes"):
+            yield (case,)
+
+
+def _accounting_group(
+    run: int, group: Group, cases: tuple[AccountingCase, ...]
+) -> Iterator[AccountingChild]:
+    for batch, batch_cases in enumerate(_timing_batches(group, cases)):
+        yield AccountingChild(
+            f"cost_timing_{group}_{batch}_{run}",
+            f"{NODE}test_accounting_value_cost[{group}-{run}]",
+            run,
+            "timing",
+            group,
+            batch,
+            batch_cases,
+        )
+    modes: tuple[Literal["traced", "native"], ...] = ("traced", "native")
+    for mode in modes:
+        split = mode == "traced" and group == "large"
+        batches = [(case,) for case in cases] if split else [cases]
+        for batch, batch_cases in enumerate(batches):
+            name = batch_cases[0].name if split else "all"
+            yield AccountingChild(
+                f"cost_{mode}_{group}_{name}_{run}",
+                f"{NODE}test_accounting_value_lifetime"
+                f"[{mode == 'traced'}-{group}-{run}]",
+                run,
+                mode,
+                group,
+                batch,
+                batch_cases,
+            )
+
+
 def accounting_children(
     actions: list[AccountingCase] | None = None,
 ) -> list[AccountingChild]:
     if actions is None:
         actions = list(expected_cost_cases())
+    groups: tuple[Group, ...] = ("ordinary", "large")
     children: list[AccountingChild] = []
-    groups: tuple[Literal["ordinary", "large"], ...] = ("ordinary", "large")
-    modes: tuple[Literal["traced", "native"], ...] = ("traced", "native")
     for run in range(3):
         for group in groups:
             selected = tuple(case for case in actions if case.group == group)
-            timing_batches = [selected]
-            if group == "large":
-                timing_batches = [
-                    tuple(
-                        case
-                        for case in selected
-                        if not case.name.startswith("snapshot_bytes")
-                    )
-                ]
-                timing_batches.extend(
-                    (case,)
-                    for case in selected
-                    if case.name.startswith("snapshot_bytes")
-                )
-            for batch, batch_cases in enumerate(timing_batches):
-                children.append(
-                    AccountingChild(
-                        f"cost_timing_{group}_{batch}_{run}",
-                        f"{NODE}test_accounting_value_cost[{group}-{run}]",
-                        run,
-                        "timing",
-                        group,
-                        batch,
-                        batch_cases,
-                    )
-                )
-            for mode in modes:
-                batches = (
-                    [(case,) for case in selected]
-                    if mode == "traced" and group == "large"
-                    else [selected]
-                )
-                for batch, batch_cases in enumerate(batches):
-                    name = (
-                        batch_cases[0].name
-                        if mode == "traced" and group == "large"
-                        else "all"
-                    )
-                    children.append(
-                        AccountingChild(
-                            f"cost_{mode}_{group}_{name}_{run}",
-                            f"{NODE}test_accounting_value_lifetime"
-                            f"[{mode == 'traced'}-{group}-{run}]",
-                            run,
-                            mode,
-                            group,
-                            batch,
-                            batch_cases,
-                        )
-                    )
+            children.extend(_accounting_group(run, group, selected))
     return children
 
 
@@ -664,6 +657,22 @@ def junit_nodes(document: str) -> frozenset[str]:
     return frozenset(nodes)
 
 
+def _resources_changed(point: ResourceCheckpoint, baseline: LifetimeResources) -> bool:
+    return (
+        point.threads != baseline.baseline_threads
+        or point.descriptors != baseline.baseline_descriptors
+        or point.os_threads != baseline.baseline_os_threads
+    )
+
+
+def _missing_linux_counters(point: ResourceCheckpoint, platform: str) -> bool:
+    return platform == "linux" and (
+        point.current_rss_bytes is None
+        or point.peak_rss_bytes is None
+        or point.os_threads is None
+    )
+
+
 def verify_configuration_payloads(
     report: MeasurementReport,
     expected: Evidence,
@@ -729,17 +738,37 @@ def verify_configuration_payloads(
             if (
                 point.seconds != times.get(point.cycles)
                 or point.live_models != 0
-                or point.threads != payload.baseline_threads
-                or point.descriptors != payload.baseline_descriptors
-                or point.os_threads != payload.baseline_os_threads
-                or report.platform == "linux"
-                and (
-                    point.current_rss_bytes is None
-                    or point.peak_rss_bytes is None
-                    or point.os_threads is None
-                )
+                or _resources_changed(point, payload)
+                or _missing_linux_counters(point, report.platform)
             ):
                 raise ValueError("inconsistent IR configuration lifetime checkpoint")
+
+
+def _valid_schema_baseline(payload: SchemaLifetime) -> bool:
+    if (
+        min(
+            payload.baseline_rss_bytes,
+            payload.baseline_peak_rss_bytes,
+            payload.baseline_descriptors,
+        )
+        < 0
+        or payload.baseline_threads < 1
+    ):
+        return False
+    if payload.baseline_os_threads is None:
+        return payload.platform != "linux"
+    return payload.baseline_os_threads >= 1
+
+
+def _clean_schema_exit(process: SchemaProcess) -> bool:
+    return (
+        process.stderr == ""
+        and process.exit == 0
+        and not process.timeout
+        and not process.overflow
+        and process.parent_descriptors_before == process.parent_descriptors_after
+        and process.parent_threads_before == process.parent_threads_after
+    )
 
 
 def verify_schema_payloads(
@@ -788,23 +817,8 @@ def verify_schema_payloads(
             or payload.schema_manifest != manifest
             or payload.warm_up != WARM_UP
             or [point.cycles for point in payload.checkpoints] != cycles
-            or min(
-                payload.baseline_rss_bytes,
-                payload.baseline_peak_rss_bytes,
-                payload.baseline_descriptors,
-            )
-            < 0
-            or payload.baseline_threads < 1
-            or payload.baseline_os_threads is not None
-            and payload.baseline_os_threads < 1
-            or report.platform == "linux"
-            and payload.baseline_os_threads is None
-            or process.stderr != ""
-            or process.exit != 0
-            or process.timeout
-            or process.overflow
-            or process.parent_descriptors_before != process.parent_descriptors_after
-            or process.parent_threads_before != process.parent_threads_after
+            or not _valid_schema_baseline(payload)
+            or not _clean_schema_exit(process)
         ):
             raise ValueError("inconsistent IR schema lifetime inventory")
         times = {
@@ -817,20 +831,13 @@ def verify_schema_payloads(
                 point.seconds != times.get(point.cycles)
                 or point.seconds < 0
                 or point.live_generators != 0
-                or point.threads != payload.baseline_threads
-                or point.descriptors != payload.baseline_descriptors
-                or point.os_threads != payload.baseline_os_threads
+                or _resources_changed(point, payload)
                 or min(point.peak_traced_bytes, point.tracer_bytes) < 0
                 or point.current_rss_bytes is not None
                 and point.current_rss_bytes < 0
                 or point.peak_rss_bytes is not None
                 and point.peak_rss_bytes < 0
-                or report.platform == "linux"
-                and (
-                    point.current_rss_bytes is None
-                    or point.peak_rss_bytes is None
-                    or point.os_threads is None
-                )
+                or _missing_linux_counters(point, report.platform)
             ):
                 raise ValueError("inconsistent IR schema lifetime checkpoint")
             if diagnostics is not None:

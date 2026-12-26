@@ -1,6 +1,6 @@
-import { hash, id, integer } from './candidates'
+import { hash, integer } from './candidates'
 import { csrfToken, sessionRequest } from './currentSession'
-import { allowedBrowserOrigin, exactMatch, hasExactKeys, instant, isRecord, namespacePattern, readResponse, runBudget } from './runEvents'
+import { allowedBrowserOrigin, exactMatch, hasExactKeys, instant, isRecord, namespacePattern, prefixedId, readResponse, runBudget } from './runEvents'
 
 type Source = { item: string; source: { message: string }; revision: number; deadline: string }
 export type Queue = { instructions: string; items: Source[] }
@@ -29,7 +29,7 @@ export function queue(value: unknown): value is Queue {
   return isRecord(value) && hasExactKeys(value, ['instructions', 'items']) && typeof value.instructions === 'string'
     && value.instructions.length <= 512 && Array.isArray(value.items) && value.items.length <= 48
     && value.items.every((row: unknown) => isRecord(row) && hasExactKeys(row, ['item', 'source', 'revision', 'deadline'])
-      && typeof row.item === 'string' && exactMatch(id, row.item) && instant(row.deadline)
+      && prefixedId(row.item) && instant(row.deadline)
       && integer(row.revision, 0) && row.revision < 3 && isRecord(row.source) && hasExactKeys(row.source, ['message'])
       && typeof row.source.message === 'string' && row.source.message.length <= 1024)
 }
@@ -53,7 +53,7 @@ export function intake(value: unknown): value is Intake {
     || !value.actions.every((a: unknown) => typeof a === 'string' && ['deliver', 'pause', 'resume', 'stop', 'finalize'].includes(a))) return false
   const { series, report } = value
   if (value.plan_id === null) return series === null && report === null && !value.actions.length
-  if (typeof value.plan_id !== 'string' || !value.plan_id.startsWith('ev_') || !exactMatch(id, value.plan_id.slice(3))
+  if (!prefixedId(value.plan_id, 'ev_')
     || !hash(value.digest) || !integer(value.planned, 2) || value.planned > 48 || !integer(value.assigned, 0)
     || value.assigned > value.planned || typeof value.state !== 'string') return false
   if (series !== null && (!isRecord(series) || series.plan_id !== value.plan_id || series.environment !== 'recorded_staging'

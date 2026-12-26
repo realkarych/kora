@@ -109,7 +109,7 @@ class AgentPublisher(Protocol):
     ) -> None: ...
 
 
-def _check_identity(
+def _check_runtime(
     claim: WorkerClaim, current: HeartbeatContext, team: TeamExecution | None
 ) -> None:
     saved, grant = current.attempt, current.grant
@@ -130,6 +130,13 @@ def _check_identity(
             raise AgentExecutionRefused()
     elif saved.runtime != "local":
         raise AgentExecutionRefused()
+
+
+def _check_identity(
+    claim: WorkerClaim, current: HeartbeatContext, team: TeamExecution | None
+) -> None:
+    _check_runtime(claim, current, team)
+    saved, grant = current.attempt, current.grant
     if (
         claim.mode != "execute"
         or grant.mode != claim.mode
@@ -143,7 +150,10 @@ def _check_identity(
         or current.run.graph_version_id != claim.execution_context.graph_version_id
         or current.run.namespace_id != claim.namespace_id
         or current.node.node_path != claim.node_path
-        or grant.worker_id != claim.current_grant.worker_id
+    ):
+        raise AgentExecutionRefused()
+    if (
+        grant.worker_id != claim.current_grant.worker_id
         or grant.incarnation_id != claim.current_grant.incarnation_id
         or grant.process != claim.current_grant.process
         or claim.grant_history != current.history()

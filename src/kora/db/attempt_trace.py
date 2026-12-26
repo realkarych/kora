@@ -15,6 +15,7 @@ from kora.db.tables import (
 from kora.db.worker_heartbeats import HEARTBEAT_VALUE_BYTES
 
 DIAGNOSIS_BYTES = 4096
+TRACE_RECEIPT_BYTES = 8192
 
 
 async def owned_attempt(
@@ -159,7 +160,7 @@ async def captured_row(
                 select(
                     bounded_text(connection, item.format_version, 16),
                     bounded_text(connection, item.payload_state, 8),
-                    bounded_text(connection, item.receipt, 8192),
+                    bounded_text(connection, item.receipt, TRACE_RECEIPT_BYTES),
                     bounded_text(connection, item.blob_digest, 64),
                     bounded_text(connection, item.availability, 11),
                     bounded_text(connection, item.raw_output_availability, 11),

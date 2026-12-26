@@ -28,6 +28,7 @@ from tests.conformance.lifetime_support import (
     journal_file,
     limits,
     reap_watched,
+    recovery_owners,
     recovery_progress,
     retained_invocation,
     retained_journal,
@@ -446,13 +447,10 @@ async def test_simultaneous_thread_recovery_has_one_initial_effect_owner(
             _, retained = retained_journal(tmp_path, other.invocation_id)
             assert retained.generation == 1
         finally:
-            context = registry.context
-            if context is not None:
-                for attempt in tuple(context.attempts.values()):
-                    if attempt.owner is not None:
-                        for helper in tuple(attempt.owner.mutations.helpers):
-                            if helper.process.poll() is None:
-                                helper.process.send_signal(signal.SIGKILL)
+            for remaining in recovery_owners(registry):
+                for helper in tuple(remaining.mutations.helpers):
+                    if helper.process.poll() is None:
+                        helper.process.send_signal(signal.SIGKILL)
             for thread in threads:
                 if thread.ident is not None:
                     await asyncio.to_thread(thread.join, 5)

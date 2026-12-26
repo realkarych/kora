@@ -15,6 +15,7 @@ from pydantic import (
 )
 
 from kora.db.identifiers import is_identifier
+from kora.ir.graph_json import plain_ascii_text, quoted_character_width
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.observability.errors import raise_safe
@@ -175,25 +176,12 @@ class JsonBudget:
 
     def string(self, value: str) -> None:
         self.spend(len(value) + 2)
+        if plain_ascii_text(value):
+            return
         for char in value:
-            point = ord(char)
-            if 0xD800 <= point <= 0xDFFF:
+            if 0xD800 <= ord(char) <= 0xDFFF:
                 refuse()
-            if char in '"\\\b\f\n\r\t':
-                extra = 1
-            elif point < 32:
-                extra = 5
-            else:
-                extra = (
-                    0
-                    if point < 128
-                    else 1
-                    if point < 2048
-                    else 2
-                    if point < 65536
-                    else 3
-                )
-            self.spend(extra)
+            self.spend(quoted_character_width(char, ascii_only=False) - 1)
 
     def visit(self, value: object, depth: int) -> None:
         if type(value) is str:

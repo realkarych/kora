@@ -8,6 +8,7 @@ import socket
 import ssl
 import sys
 import threading
+import weakref
 from asyncio.trsock import TransportSocket
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, closing
@@ -579,10 +580,12 @@ async def exercise_tls_accept_pressure(
                         assert retry.cancelled()
                         assert raw.fileno() == -1
                     else:
+                        pending_retry = weakref.ref(retry)
+                        del retry
                         release.close()
                         client.close()
                         await tls_pressure_health(port, authority)
-                        assert vars(listener)["_accept_retry"] is None
+                        assert pending_retry() is None
             os.write(1, b"tls_accept_pressure_settled\n")
     finally:
         server.should_exit = True

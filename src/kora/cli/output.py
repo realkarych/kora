@@ -1,6 +1,6 @@
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import NoReturn
 
 import typer
@@ -8,10 +8,12 @@ import typer
 from kora.cel.cost import DATA_BYTES, DATA_VALUES
 from kora.client import ApiError
 from kora.client.graph_diagnostics import GraphValidationError
+from kora.ir.json import JsonValue
 from kora.ir.node import EventReason, ExecutionFailureReason
 from kora.observability.policy import truncate
 
 ApiHint = str | Callable[[], str]
+MAX_DISPLAYED_FINDINGS = 10
 UNSAFE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]"
 )
@@ -44,6 +46,17 @@ def failure_message(reason: EventReason) -> str:
     return text
 
 
+def _finding_lines(findings: JsonValue) -> Iterator[str]:
+    if not isinstance(findings, list):
+        return
+    for finding in findings[:MAX_DISPLAYED_FINDINGS]:
+        if not isinstance(finding, dict):
+            continue
+        code, message = finding.get("code"), finding.get("message")
+        if isinstance(code, str) and isinstance(message, str):
+            yield f"  {safe_text(code)}: {safe_text(message)}"
+
+
 def api_message(error: ApiError, hints: Mapping[str, ApiHint] | None) -> str:
     record = error.body.get("error")
     if not isinstance(record, dict):
@@ -56,7 +69,7 @@ def api_message(error: ApiError, hints: Mapping[str, ApiHint] | None) -> str:
     if isinstance(error, GraphValidationError):
         from kora.cli.graph_findings import graph_context
 
-        for issue in error.findings[:10]:
+        for issue in error.findings[:MAX_DISPLAYED_FINDINGS]:
             lines.append(f"  {safe_text(issue.code)}: {safe_text(issue.message)}")
             context = graph_context(error.deployment, issue)
             lines.extend(f"    {safe_text(item)}" for item in context)
@@ -70,13 +83,7 @@ def api_message(error: ApiError, hints: Mapping[str, ApiHint] | None) -> str:
         reason = details.get("reason")
         if isinstance(reason, str) and hints and f"{error.code}.{reason}" in hints:
             hint_key = f"{error.code}.{reason}"
-        findings = details.get("errors")
-        if isinstance(findings, list):
-            for finding in findings[:10]:
-                if isinstance(finding, dict):
-                    code, message = finding.get("code"), finding.get("message")
-                    if isinstance(code, str) and isinstance(message, str):
-                        lines.append(f"  {safe_text(code)}: {safe_text(message)}")
+        lines.extend(_finding_lines(details.get("errors")))
     if hints and hint_key in hints:
         hint = hints[hint_key]
         lines.append(hint if isinstance(hint, str) else hint())

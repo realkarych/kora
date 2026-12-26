@@ -8,6 +8,8 @@ from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.ir.json import JsonObject
+from kora.models.graphs import DeployResponse
+from kora.models.runs import AcceptedRun
 from tests.api.deployment_cases import (
     HARNESS,
     NAMESPACE,
@@ -307,7 +309,7 @@ async def test_mcp_trigger(
 
     async with running_app(app) as origin:
         deployed = await kora(
-            ["deploy", str(graph)], {"KORA_URL": origin, "KORA_TOKEN": token}
+            ["deploy", str(graph), "--json"], {"KORA_URL": origin, "KORA_TOKEN": token}
         )
         session = await start(
             {"KORA_URL": origin, "KORA_MCP_TOKEN": token, "KORA_LOG_LEVEL": "DEBUG"},
@@ -352,7 +354,6 @@ async def test_mcp_trigger(
     saved = cast("JsonObject", replay["result"])
     mismatch = cast("JsonObject", changed["result"])
     refused = cast("JsonObject", unknown["result"])
-    content = cast("JsonObject", accepted["structuredContent"])
     parameter_result = cast("JsonObject", parameterized["result"])
     assert child(lossy, "result")["isError"] is True
     assert "structuredContent" not in child(lossy, "result")
@@ -402,8 +403,9 @@ async def test_mcp_trigger(
     assert accepted.get("isError") is not True
     assert saved.get("isError") is not True
     assert saved["structuredContent"] == accepted["structuredContent"]
-    assert (content["outcome"], content["status"]) == ("accepted", "pending")
-    assert cast("str", content["run_id"]).startswith("run_")
+    receipt = AcceptedRun.model_validate(accepted["structuredContent"])
+    version = DeployResponse.model_validate_json(deployed.stdout)
+    assert receipt.graph_version_id == version.graph_version_id
     assert mismatch["isError"] is True
     error = cast(
         "JsonObject", cast("JsonObject", mismatch["structuredContent"])["error"]

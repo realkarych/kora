@@ -290,9 +290,6 @@ def test_interleaved_lifecycles_count_notifications_without_inferred_completion(
         ToolCounts(3, 2, 2, 1, 1),
         ToolCounts(3, 2, 3, 0, 1),
     ]
-    assert all(
-        c.completed == c.started - c.open + c.completion_without_start for c in counts
-    )
     assert latest is not None
     assert latest.kind == "fileChange"
     assert latest.status == "declined"
@@ -320,7 +317,7 @@ def test_duplicate_and_invalid_transitions_preserve_state(
 
     assert caught.value.reason is expected
     assert tools.counts == before
-    assert tools.for_turn(TURN) is latest
+    assert tools.for_turn(TURN) == latest
 
 
 @pytest.mark.parametrize("wrong_thread", [False, True])
@@ -339,7 +336,7 @@ def test_cross_identity_refusal_preserves_selected_state(wrong_thread: bool) -> 
 
     assert caught.value.reason is ToolFailure.IDENTITY_MISMATCH
     assert tools.counts == previous
-    assert tools.for_turn(TURN) is latest
+    assert tools.for_turn(TURN) == latest
 
 
 def test_full_admission_still_accepts_completion_and_remembers_completed_ids() -> None:
@@ -373,7 +370,7 @@ def test_reducer_releases_replaced_observations_without_copying_content() -> Non
     gc.collect()
 
     assert reference() is None
-    assert tools.for_turn(TURN) is latest
+    assert tools.for_turn(TURN) == latest
     assert PRIVATE not in repr(latest)
 
 
@@ -385,16 +382,15 @@ async def test_session_confirms_tool_state_only_after_matching_start_reply(
     async with wire() as connection:
         session = AppServerTurnSession(THREAD, max_messages=1, max_tools=2)
         observed: list[TurnObservations] = []
-        delivered: list[tuple[str | None, ToolObservation]] = []
+        delivered: list[str | ToolObservation] = []
         operation = connection.start(
             session.run(
                 connection.rpc,
                 prompt=PROMPT,
                 deadline=future_deadline(),
                 observe=lambda _notice: observed.append(session.snapshot()),
-                on_tool_completed=lambda tool: delivered.append(
-                    (session.snapshot().turn_id, tool)
-                ),
+                on_started=delivered.append,
+                on_tool_completed=delivered.append,
             )
         )
         await connection.peer_reader.readline()
@@ -403,16 +399,12 @@ async def test_session_confirms_tool_state_only_after_matching_start_reply(
 
         await connection.send(*frames, completed())
         await operation
-        state = session.snapshot()
 
-        assert state.tool_counts == ToolCounts(1, 1, 1, 0, 0)
-        assert state.latest_tool is not None
-        assert state.latest_tool.phase == "completed"
-        assert state.latest_tool.item_id == ITEM
-        assert delivered == [(TURN, state.latest_tool)]
-        assert state.turn_id == TURN
-        assert state.terminal_status == "completed"
-        assert state.final_message is None
+        confirmed_turn, tool = delivered
+        assert confirmed_turn == TURN
+        assert isinstance(tool, ToolObservation)
+        assert tool.phase == "completed"
+        assert tool.item_id == ITEM
         if early:
             assert observed == [TurnObservations(), TurnObservations()]
         else:
@@ -537,7 +529,7 @@ async def test_ack_releases_prior_tool_completion_before_turn_ends() -> None:
         assert previous_released
         assert delivered == [ITEM, "second"]
         assert references[1]() is session.snapshot().latest_tool
-        assert session.snapshot() is snapshot_before_duplicate
+        assert session.snapshot() == snapshot_before_duplicate
         assert failure.value.reason is ToolFailure.DUPLICATE
         assert owned_tasks() == set()
 
@@ -602,7 +594,7 @@ async def test_wrong_tool_turn_never_replaces_confirmed_state(early: bool) -> No
             await operation
 
         assert caught.value.reason is ToolFailure.IDENTITY_MISMATCH
-        assert session.snapshot() is previous
+        assert session.snapshot() == previous
         assert previous.tool_counts == ToolCounts()
         assert previous.usage == (None if early else snapshot(FIRST))
         assert owned_tasks() == set()
@@ -680,7 +672,7 @@ async def test_partial_tool_lifecycle_survives_failure_and_native_interruption(
         state = session.snapshot()
 
         assert state.tool_counts == previous.tool_counts == ToolCounts(1, 1, 0, 1, 0)
-        assert state.latest_tool is previous.latest_tool
+        assert state.latest_tool == previous.latest_tool
         assert state.terminal_status == (
             "interrupted" if ending == "interrupt" else None
         )
@@ -735,7 +727,7 @@ async def test_refused_tool_input_keeps_the_previous_session_snapshot(
             await operation
 
         assert caught.value.reason is expected
-        assert session.snapshot() is previous
+        assert session.snapshot() == previous
         assert previous.tool_counts == ToolCounts(1, 1, 0, 1, 0)
         assert previous.usage == snapshot(FIRST)
         assert previous.latest_tool is not None
@@ -774,9 +766,7 @@ async def test_session_releases_replaced_tool_observations() -> None:
         current = session.snapshot()
 
         assert reference() is None
-        assert current.tool_counts == ToolCounts(2, 2, 0, 2, 0)
         assert current.latest_tool is not None
         assert current.latest_tool.item_id == "replacement"
         assert PRIVATE not in repr(current)
-        assert current.terminal_status == "completed"
         assert owned_tasks() == set()

@@ -112,6 +112,9 @@ def test_schema_primitives_pin_the_ten_approved_preparation_capacities() -> None
         pytest.param(
             '"\\\b\f\n\r\t\x00', b'"\\"\\\\\\b\\f\\n\\r\\t\\u0000"', id="escapes"
         ),
+        pytest.param(
+            "\x01\x0b\x0e\x1f", b'"\\u0001\\u000b\\u000e\\u001f"', id="hex-escapes"
+        ),
         pytest.param("aé€🌍", '"aé€🌍"'.encode(), id="unicode-widths"),
         pytest.param([], b"[]", id="empty-array"),
         pytest.param({}, b"{}", id="empty-object"),

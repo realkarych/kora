@@ -67,19 +67,26 @@ function url(value: unknown) {
   return parsed && !parsed.username && !parsed.password
 }
 
+const maxChangedPaths = 10_000
+const maxPathBytes = 512 * 1024
+const maxTargetBytes = 1024 * 1024
+
+function changedPaths(paths: unknown) {
+  return Array.isArray(paths) && paths.length <= maxChangedPaths && new Set(paths).size === paths.length
+    && paths.every((path: unknown): path is string => text(path) && !path.includes('\\')
+      && path.split('/').every(part => part && part !== '.' && part !== '..'))
+    && new TextEncoder().encode(paths.join('')).length <= maxPathBytes
+}
+
 function target(value: unknown, sha: string) {
   const urls = ['url', 'commit_url', 'compare_url']
   if (!isRecord(value) || !hasExactKeys(value, ['repo', 'branch', 'commit', 'base_commit', 'diff_stat', 'changed_paths',
     'pushed_by', ...[...urls, 'opened_by'].filter(field => Object.hasOwn(value, field))])) return false
-  const paths: unknown = value.changed_paths
   return text(value.repo) && text(value.branch) && value.commit === sha && identity(value.base_commit)
     && typeof value.diff_stat === 'string' && !value.diff_stat.includes('\0') && principal(value.pushed_by)
     && ('url' in value ? principal(value.opened_by) : !('opened_by' in value))
     && urls.every(field => !(field in value) || url(value[field]))
-    && Array.isArray(paths) && paths.length <= 10000 && new Set(paths).size === paths.length
-    && paths.every((path: unknown): path is string => text(path) && !path.includes('\\')
-      && path.split('/').every(part => part && part !== '.' && part !== '..'))
-    && new TextEncoder().encode(paths.join('')).length <= 524288 && bytes(value) <= 1048576
+    && changedPaths(value.changed_paths) && bytes(value) <= maxTargetBytes
 }
 
 const errorClasses = ['harness_error', 'command_failed', 'timeout', 'events_exhausted', 'budget_exhausted',
@@ -87,29 +94,49 @@ const errorClasses = ['harness_error', 'command_failed', 'timeout', 'events_exha
   'stalled', 'provider_limited', 'protected_path_modified', 'secret_leak', 'integrity_error', 'infrastructure',
   'cancelled', 'config_error']
 
+const maxFormDepth = 16
+const maxFormBytes = 16 * 1024
+const maxGates = 32
+const maxGateBytes = 4096
+
 function formValue(value: unknown, depth = 0): boolean {
-  if (Array.isArray(value)) return depth < 16 && value.every((v: unknown) => formValue(v, depth + 1))
-  if (isRecord(value)) return depth < 16 && Object.entries(value).every(([k, v]) => !k.includes('\0') && formValue(v, depth + 1))
+  if (Array.isArray(value)) return depth < maxFormDepth && value.every((v: unknown) => formValue(v, depth + 1))
+  if (isRecord(value)) return depth < maxFormDepth && Object.entries(value).every(([k, v]) => !k.includes('\0') && formValue(v, depth + 1))
   return typeof value !== 'string' || !value.includes('\0')
+}
+
+function itemScope(ns: string, value: Record<string, unknown>) {
+  return value.version === 2 && key(value.id) && typeof value.run_id === 'string' && validRunEventsScope(ns, value.run_id)
+    && version(value.graph_version_id) && matches(value.step, namespacePattern) && matches(value.channel, /^[a-z][a-z0-9_.-]{0,63}$/u)
+    && statuses.some(status => value.status === status) && (value.deadline === null || instant(value.deadline))
+    && (value.context_artifact_version_id === null || key(value.context_artifact_version_id))
+}
+
+function gateDigests(gates: unknown) {
+  return isRecord(gates) && Object.keys(gates).length <= maxGates && bytes(gates) <= maxGateBytes
+    && Object.entries(gates).every(([gate, hash]) => matches(gate, /^[a-z][a-z0-9_.:-]{0,63}$/u) && digest(hash))
+}
+
+function commitBinding(value: Record<string, unknown>) {
+  const sha = value.bound_commit_sha
+  return commit(sha) && gateDigests(value.bound_digests)
+    && (value.observed_head_sha === null || commit(value.observed_head_sha))
+    && (value.target_ref === null || target(value.target_ref, sha))
+}
+
+function itemError(error: unknown) {
+  return isRecord(error) && hasExactKeys(error, ['error_class', 'reason'])
+    && typeof error.error_class === 'string' && errorClasses.includes(error.error_class) && matches(error.reason, namespacePattern)
 }
 
 function item(ns: string, value: unknown): value is BoundItem {
   if (!isRecord(value) || !hasExactKeys(value, ['version', 'id', 'run_id', 'graph_version_id', 'step', 'channel',
     'status', 'deadline', 'context_artifact_version_id', 'bound_commit_sha', 'bound_digests', 'observed_head_sha',
     'target_ref', 'form', 'cost_digest', 'error'] satisfies (keyof BoundItem)[])) return false
-  const { error, bound_digests: gates, bound_commit_sha: sha } = value
-  return value.version === 2 && key(value.id) && typeof value.run_id === 'string' && validRunEventsScope(ns, value.run_id)
-    && version(value.graph_version_id) && matches(value.step, namespacePattern) && matches(value.channel, /^[a-z][a-z0-9_.-]{0,63}$/u)
-    && statuses.some(status => value.status === status) && (value.deadline === null || instant(value.deadline))
-    && (value.context_artifact_version_id === null || key(value.context_artifact_version_id))
-    && commit(sha) && isRecord(gates) && Object.keys(gates).length <= 32 && bytes(gates) <= 4096
-    && Object.entries(gates).every(([gate, hash]) => matches(gate, /^[a-z][a-z0-9_.:-]{0,63}$/u) && digest(hash))
-    && (value.observed_head_sha === null || commit(value.observed_head_sha))
-    && (value.target_ref === null || target(value.target_ref, sha))
-    && isRecord(value.form) && formValue(value.form) && bytes(value.form) <= 16384
+  return itemScope(ns, value) && commitBinding(value)
+    && isRecord(value.form) && formValue(value.form) && bytes(value.form) <= maxFormBytes
     && (value.cost_digest === null || digest(value.cost_digest))
-    && (error === null || (isRecord(error) && hasExactKeys(error, ['error_class', 'reason'])
-      && typeof error.error_class === 'string' && errorClasses.includes(error.error_class) && matches(error.reason, namespacePattern)))
+    && (value.error === null || itemError(value.error))
 }
 
 const priceKeys = ['completeness', 'pricing_status', 'usd_estimate', 'known_usd_estimate']

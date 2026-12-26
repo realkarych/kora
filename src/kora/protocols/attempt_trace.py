@@ -28,6 +28,7 @@ ReadRange = Callable[[int, int], Awaitable[bytes]]
 TRACE_VERSION: Final[TraceVersion] = "attempt-trace/1"
 DEFAULT_MAX_TRACE_BYTES: Final = 262_144
 MAX_TRACE_BYTES: Final = 1_048_576
+MAX_TRACE_TURNS: Final = 8192
 _MAGIC = TRACE_VERSION.encode() + b"\n"
 _HEADER = struct.Struct(">BQII")
 _START = len(_MAGIC) + _HEADER.size
@@ -36,11 +37,14 @@ _FRAME = struct.Struct(">HI")
 _BLOCK = 8192
 _MAX_ESCAPED_PAGE_TEXT = (1_048_576 - 128 * 1024) // 6
 _STRIDE = MAX_TRACE_BYTES + 1
-_MAX_TURNS = 8192
 _MAX_SOURCE_BYTES = 2**31 - 1
 _GAP = 1
 _DROPPED = 2
 _DROPPED_CANDIDATE = 4
+
+
+def trace_block_count(size: int) -> int:
+    return (size + _BLOCK - 1) // _BLOCK
 
 
 def _require(condition: bool) -> None:
@@ -193,7 +197,7 @@ def _header(data: bytes) -> tuple[int, int, int, int]:
     _require(len(data) >= _START and data.startswith(_MAGIC))
     flags, source, count, raw_count = _HEADER.unpack_from(data, len(_MAGIC))
     _require(
-        0 <= raw_count <= count <= _MAX_TURNS
+        0 <= raw_count <= count <= MAX_TRACE_TURNS
         and flags in (0, _GAP, _GAP | _DROPPED, _GAP | _DROPPED | _DROPPED_CANDIDATE)
         and source <= _MAX_SOURCE_BYTES
     )
@@ -382,7 +386,7 @@ class TraceWriter:
         record = _Record(metadata, text.data, candidate, text.masked).fit(remaining)
         if (
             record is None
-            or len(self._records) >= _MAX_TURNS
+            or len(self._records) >= MAX_TRACE_TURNS
             or (candidate and self._flags & _DROPPED_CANDIDATE)
         ):
             self._flags |= _GAP | _DROPPED
@@ -446,7 +450,7 @@ class _PageReader:
     async def get(self, start: int, length: int) -> bytes:
         end = start + length
         _require(0 <= start <= end <= self.index.size <= MAX_TRACE_BYTES)
-        blocks = range(start // _BLOCK, (end + _BLOCK - 1) // _BLOCK)
+        blocks = range(start // _BLOCK, trace_block_count(end))
         missing = [number for number in blocks if number not in self.cache]
         if missing:
             base = missing[0] * _BLOCK

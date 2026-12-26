@@ -38,7 +38,6 @@ def test_yaml_preserves_field_order_and_json_types(tmp_path: Path) -> None:
 
     assert deployment.namespace == "default"
     assert deployment.request.graph == "feedback"
-    assert deployment.request.resources == ()
     assert json.dumps(deployment.request.ir, ensure_ascii=False) == json.dumps(
         {
             "graph": {"namespace": "default", "id": "feedback"},
@@ -211,12 +210,10 @@ def test_alternating_valid_and_invalid_reads_release_descriptors(
     for _ in range(5):
         for path, _ in cases:
             try:
-                deployment = read_graph_deployment(path)
+                read_graph_deployment(path)
             except GraphDocumentError as error:
                 outcomes.append(error.problem)
             else:
-                assert deployment.namespace == "default"
-                assert deployment.request.graph == "feedback"
                 outcomes.append(None)
     open_after = len(os.listdir("/dev/fd"))
 

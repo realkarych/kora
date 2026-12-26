@@ -6,6 +6,7 @@ import tracemalloc
 from collections.abc import Callable
 from functools import partial
 from typing import cast
+from weakref import ref
 
 import pytest
 
@@ -77,9 +78,7 @@ def measure_shape(
         measure(report, f"artifact_type_{operation}_{size}", action)
 
 
-def cycle(
-    provider: VcsRefArtifactType, context: ProtocolContext, fixed: dict[str, int]
-) -> None:
+def cycle(provider: VcsRefArtifactType, context: ProtocolContext) -> None:
     value = payload()
     assert provider.validate(value, context) == []
     summary = provider.summary(value, context)
@@ -87,13 +86,11 @@ def cycle(
     assert summary is not value
     assert provider.digest_fields(value, context) == [""]
     assert provider.validate({"invalid": "private-cost-marker"}, context)
-    assert {name: id(value) for name, value in vars(provider).items()} == fixed
 
 
 def collect(report: Report) -> None:
     supplied = binding()
     provider = VcsRefArtifactType({}, supplied)
-    fixed = {name: id(value) for name, value in vars(provider).items()}
     report.environment["artifact_type_fixed_schema_json_bytes"] = len(
         json.dumps(provider.schema).encode()
     )
@@ -109,6 +106,7 @@ def collect(report: Report) -> None:
         utc_now,
     ) as capture:
         context = context_for(capture)
+        context_ref = ref(context)
         measure(report, "artifact_type_bind", lambda: VcsRefArtifactType({}, supplied))
         for size in (1024, 65_536, 1_048_575, 1_048_576):
             measure_shape(report, provider, context, size)
@@ -127,11 +125,12 @@ def collect(report: Report) -> None:
         tracemalloc.start()
         before = tracemalloc.get_traced_memory()[0]
         for _ in range(CYCLES):
-            cycle(provider, context, fixed)
+            cycle(provider, context)
         records = capture.finish()
         gc.collect()
         after, peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
+        del context
         report.environment["artifact_type_cycles"] = CYCLES
         report.environment["artifact_type_settled_traced_delta_bytes"] = after - before
         report.environment["artifact_type_cycles_traced_peak_bytes"] = peak
@@ -142,4 +141,6 @@ def collect(report: Report) -> None:
         report.environment["artifact_type_observer_samples"] = len(report.samples)
         report.environment["artifact_type_settled_rss_bytes"] = current_rss_bytes()
         assert not capture.diagnostics.writer_is_alive()
-    assert {name: id(value) for name, value in vars(provider).items()} == fixed
+
+    assert context_ref() is None
+    assert provider.schema == supplied.schema

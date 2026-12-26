@@ -9,6 +9,7 @@ from kora.protocols.evidence import (
     DispatcherClosure,
     EvidenceScope,
     NormalCompletionQuiescence,
+    RuntimeRecord,
     TerminationReceipt,
 )
 from kora.protocols.history import GrantHistorySnapshot, chain_step, record_bytes
@@ -112,89 +113,29 @@ def accept_heartbeat_evidence(
     after = before
     runtime_changed = 0
     if evidence.runtime is not None:
-        item = evidence.runtime
-        docker_runtime = runtime == "docker"
-        if (
-            (item.attempt_id, item.execution_domain_id)
-            != (current.attempt_id, current.execution_domain_id)
-            or (
-                item.scope == EvidenceScope.CONTAINER_CGROUP_V2
-                and (not docker_runtime or personal_codex or item.container is None)
-            )
-            or (
-                docker_runtime
-                and (personal_codex or item.scope != EvidenceScope.CONTAINER_CGROUP_V2)
-            )
-            or (
-                item.scope == EvidenceScope.NO_RUNNER_STARTED
-                and not isinstance(item, TerminationReceipt)
-            )
-            or (
-                item.scope == EvidenceScope.LEADER_GROUP
-                or personal_codex
-                and item.scope == EvidenceScope.NO_RUNNER_STARTED
-            )
-            and (
-                not personal_codex
-                or current.mode != "execute"
-                or count != 1
-                or len(evidence.dispatchers) != 1
-                or evidence.dispatchers[0].provenance != "registry_acknowledgement"
-                or evidence.dispatchers[0].dispatcher_key()
-                != (current.id, current.lease_epoch)
-            )
+        if not _runtime_bound(
+            evidence.runtime,
+            current,
+            evidence.dispatchers,
+            count,
+            personal_codex=personal_codex,
+            runtime=runtime,
         ):
             raise HeartbeatEvidenceRejected(
                 RuntimeEvidenceDetails(reason="evidence_unbound", item="runtime")
             )
-        name = (
-            "termination"
-            if isinstance(item, TerminationReceipt)
-            else "normal_completion"
-        )
-        prior = getattr(before, name)
-        if prior is not None and record_bytes(prior) != record_bytes(item):
-            raise HeartbeatEvidenceRejected(
-                RuntimeEvidenceDetails(reason="evidence_conflict", item="runtime")
-            )
-        if prior is None:
-            after = WorkerRecovery(
-                last_observation=before.last_observation,
-                observation_grant=before.observation_grant,
-                normal_completion=item
-                if isinstance(item, NormalCompletionQuiescence)
-                else before.normal_completion,
-                termination=item
-                if isinstance(item, TerminationReceipt)
-                else before.termination,
-            )
-            runtime_changed = 1
+        after, runtime_changed = _record_runtime(before, evidence.runtime)
     by_key = {(grant.id, grant.lease_epoch): grant for grant in grants}
     changed: list[DispatcherClosure] = []
     for index, closure in enumerate(evidence.dispatchers):
         item = closure.quiescence
         grant = by_key.get((item.dispatcher_id, item.lease_generation))
-        bound = (
-            grant is not None
-            and len(evidence.dispatchers) <= count
-            and (item.attempt_id, item.execution_domain_id, item.worker_incarnation_id)
-            == (current.attempt_id, current.execution_domain_id, grant.incarnation_id)
-            and (grant.execution_domain_id == current.execution_domain_id)
-        )
-        if bound and closure.provenance == "runtime_observed_process_exit":
-            bound = (
-                grant is not None
-                and grant.process is not None
-                and closure.process is not None
-                and (
-                    grant.process.leads_group
-                    and all(value is not None for value in grant.process.identity_key())
-                    and grant.process.identity_key() == closure.process.identity_key()
-                    and grant.incarnation_id != current.incarnation_id
-                )
-            )
         reason: Literal["evidence_unbound", "evidence_conflict"] | None = None
-        if not bound or grant is None:
+        if (
+            grant is None
+            or len(evidence.dispatchers) > count
+            or not _dispatcher_bound(closure, grant, current)
+        ):
             reason = "evidence_unbound"
         elif grant.closed_at is not None or grant.evidence is not None:
             if (
@@ -216,3 +157,89 @@ def accept_heartbeat_evidence(
                 )
             )
     return after, tuple(changed), runtime_changed
+
+
+def _runtime_bound(
+    item: RuntimeRecord,
+    current: HeartbeatGrant,
+    dispatchers: tuple[DispatcherClosure, ...],
+    count: int,
+    *,
+    personal_codex: bool,
+    runtime: str | None,
+) -> bool:
+    if (item.attempt_id, item.execution_domain_id) != (
+        current.attempt_id,
+        current.execution_domain_id,
+    ):
+        return False
+    if item.scope == EvidenceScope.CONTAINER_CGROUP_V2:
+        return runtime == "docker" and not personal_codex and item.container is not None
+    if runtime == "docker":
+        return False
+    no_runner = item.scope == EvidenceScope.NO_RUNNER_STARTED
+    if no_runner and not isinstance(item, TerminationReceipt):
+        return False
+    requires_acknowledgement = item.scope == EvidenceScope.LEADER_GROUP or (
+        personal_codex and no_runner
+    )
+    if not requires_acknowledgement:
+        return True
+    return (
+        personal_codex
+        and current.mode == "execute"
+        and count == 1
+        and len(dispatchers) == 1
+        and dispatchers[0].provenance == "registry_acknowledgement"
+        and dispatchers[0].dispatcher_key() == (current.id, current.lease_epoch)
+    )
+
+
+def _record_runtime(
+    before: WorkerRecovery, item: RuntimeRecord
+) -> tuple[WorkerRecovery, int]:
+    prior = (
+        before.termination
+        if isinstance(item, TerminationReceipt)
+        else before.normal_completion
+    )
+    if prior is not None:
+        if record_bytes(prior) != record_bytes(item):
+            raise HeartbeatEvidenceRejected(
+                RuntimeEvidenceDetails(reason="evidence_conflict", item="runtime")
+            )
+        return before, 0
+    after = WorkerRecovery(
+        last_observation=before.last_observation,
+        observation_grant=before.observation_grant,
+        normal_completion=item
+        if isinstance(item, NormalCompletionQuiescence)
+        else before.normal_completion,
+        termination=item
+        if isinstance(item, TerminationReceipt)
+        else before.termination,
+    )
+    return after, 1
+
+
+def _dispatcher_bound(
+    closure: DispatcherClosure, grant: HeartbeatGrant, current: HeartbeatGrant
+) -> bool:
+    item = closure.quiescence
+    if (item.attempt_id, item.execution_domain_id, item.worker_incarnation_id) != (
+        current.attempt_id,
+        current.execution_domain_id,
+        grant.incarnation_id,
+    ) or grant.execution_domain_id != current.execution_domain_id:
+        return False
+    if closure.provenance != "runtime_observed_process_exit":
+        return True
+    process = grant.process
+    return (
+        process is not None
+        and closure.process is not None
+        and process.leads_group
+        and all(value is not None for value in process.identity_key())
+        and process.identity_key() == closure.process.identity_key()
+        and grant.incarnation_id != current.incarnation_id
+    )

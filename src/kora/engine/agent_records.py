@@ -1,5 +1,5 @@
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import cast
@@ -195,6 +195,9 @@ _REPORT_OUTPUTS = (
 )
 _CHECK_BYTES = 2048
 _BINDING_BYTES = 320 * 1024
+_AGENT_INPUT_LIMITS = RunInputReadLimits(
+    parent=4096, projection=64 * 1024, params=64 * 1024
+)
 
 
 def _object(value: object) -> JsonObject:
@@ -1077,7 +1080,7 @@ async def summary_source(
         connection,
         binding,
         RunInputField.PARAMS,
-        RunInputReadLimits(4096, 65536, 65536),
+        _AGENT_INPUT_LIMITS,
     )
     if params is None:
         raise AgentRecordsRefused()
@@ -1100,7 +1103,7 @@ async def summary_source(
         version,
         successor.path,
         tuple(inputs),
-        decode_run_input_value(params, max_bytes=65536),
+        decode_run_input_value(params, max_bytes=_AGENT_INPUT_LIMITS.params),
     )
 
 
@@ -1555,6 +1558,63 @@ def _relation(consumer: str, producer: str) -> str:
     return "consumed"
 
 
+def _iteration_occurrences(
+    nodes: tuple[ReadinessNode, ...], iteration: BodyIteration
+) -> Iterator[ReadinessNode]:
+    paths = {
+        node.path: replace(iteration, number=1).path(node.path)
+        if node.invariant
+        else node.instance_path
+        for node in nodes
+    }
+    for child in nodes:
+        if iteration.number > 1 and child.invariant:
+            continue
+        yield replace(
+            child,
+            path=child.instance_path,
+            predecessors=tuple(paths[key] for key in child.predecessors),
+            inputs=tuple(
+                replace(entry, producer=paths.get(entry.producer, entry.producer))
+                for entry in child.inputs
+            ),
+        )
+
+
+def _expand_subgraph(
+    plan: DagPlan, scope: GraphResourceScope, path: str, ordered: list[ReadinessNode]
+) -> tuple[str, str] | None:
+    owner = plan.owners.get(path)
+    wrapper = plan.graph.nodes[path]
+    if (
+        owner is None
+        or not isinstance(wrapper, SubgraphNode)
+        or plan.graph.subgraphs is MISSING
+    ):
+        raise AgentRecordsRefused()
+    body = plan.graph.subgraphs[wrapper.config.body]
+    latest = owner["subgraph_attempt"]
+    if (
+        body.retry is MISSING
+        or body.retry.max_attempts is MISSING
+        or not 1 <= latest <= body.retry.max_attempts
+        or body.outputs is MISSING
+    ):
+        raise AgentRecordsRefused()
+    if owner["status"] == "pending":
+        if latest != 1:
+            raise AgentRecordsRefused()
+        return None
+    for number in range(1, latest + 1):
+        iteration = BodyIteration(required_text(owner["id"]), path, number)
+        if not iteration.valid():
+            raise AgentRecordsRefused()
+        local = graph_readiness(scope, plan.version.pin, body, iteration)
+        ordered.extend(_iteration_occurrences(local.nodes, iteration))
+    ((port, export),) = body.outputs.items()
+    return port, f"{path}@{latest}.{export.from_}"
+
+
 def _occurrences(
     plan: DagPlan, namespace_id: str
 ) -> tuple[tuple[ReadinessNode, ...], dict[str, tuple[str, str]]]:
@@ -1564,65 +1624,96 @@ def _occurrences(
     scope = GraphResourceScope(namespace_id, pin.graph_id, pin.version_id)
     for root in plan.nodes:
         if root.kind == "subgraph":
-            owner = plan.owners.get(root.path)
-            wrapper = plan.graph.nodes[root.path]
-            if (
-                owner is None
-                or not isinstance(wrapper, SubgraphNode)
-                or plan.graph.subgraphs is MISSING
-            ):
-                raise AgentRecordsRefused()
-            body = plan.graph.subgraphs[wrapper.config.body]
-            latest = owner["subgraph_attempt"]
-            if (
-                body.retry is MISSING
-                or body.retry.max_attempts is MISSING
-                or not 1 <= latest <= body.retry.max_attempts
-                or body.outputs is MISSING
-            ):
-                raise AgentRecordsRefused()
-            if owner["status"] == "pending":
-                if latest != 1:
-                    raise AgentRecordsRefused()
-            else:
-                for number in range(1, latest + 1):
-                    iteration = BodyIteration(
-                        required_text(owner["id"]), root.path, number
-                    )
-                    if not iteration.valid():
-                        raise AgentRecordsRefused()
-                    local = graph_readiness(scope, pin, body, iteration)
-                    paths = {
-                        node.path: replace(iteration, number=1).path(node.path)
-                        if node.invariant
-                        else node.instance_path
-                        for node in local.nodes
-                    }
-                    for child in local.nodes:
-                        if number > 1 and child.invariant:
-                            continue
-                        ordered.append(
-                            replace(
-                                child,
-                                path=child.instance_path,
-                                predecessors=tuple(
-                                    paths[key] for key in child.predecessors
-                                ),
-                                inputs=tuple(
-                                    replace(
-                                        entry,
-                                        producer=paths.get(
-                                            entry.producer, entry.producer
-                                        ),
-                                    )
-                                    for entry in child.inputs
-                                ),
-                            )
-                        )
-                ((port, export),) = body.outputs.items()
-                aliases[root.path] = (port, f"{root.path}@{latest}.{export.from_}")
+            alias = _expand_subgraph(plan, scope, root.path, ordered)
+            if alias is not None:
+                aliases[root.path] = alias
         ordered.append(root)
     return tuple(ordered), aliases
+
+
+def _checked_dag_nodes(
+    ordered: tuple[ReadinessNode, ...], owners: dict[str, RowMapping]
+) -> dict[str, ReadinessNode]:
+    nodes = {item.path: item for item in ordered}
+    if len(owners) != len(ordered) or owners.keys() != nodes.keys():
+        raise AgentRecordsRefused()
+    for path, row in owners.items():
+        node = nodes[path]
+        if row["kind"] != node.kind or row["top_level"] != (node.body is None):
+            raise AgentRecordsRefused()
+        iteration = node.body.number if node.body else 1
+        if node.kind != "subgraph" and row["subgraph_attempt"] != iteration:
+            raise AgentRecordsRefused()
+        without_attempts = row["status"] == "skipped" or node.kind in (
+            "branch",
+            "subgraph",
+        )
+        if without_attempts and (
+            row["attempt_count"] or row["current_attempt_id"] is not None
+        ):
+            raise AgentRecordsRefused()
+    return nodes
+
+
+def _summary_references(
+    item: ReadinessNode,
+    status: dict[str, str],
+    aliases: dict[str, tuple[str, str]],
+    records: dict[str, SavedAgentRecords],
+) -> tuple[dict[str, str], list[SummaryReference]]:
+    versions: dict[str, str] = {}
+    refs: list[SummaryReference] = []
+    for entry in item.inputs:
+        if entry.producer == "$params" or (
+            entry.optional and status[entry.producer] == "skipped"
+        ):
+            continue
+        alias = aliases.get(entry.producer)
+        producer = alias[1] if alias else entry.producer
+        if producer not in records:
+            raise AgentRecordsRefused()
+        summary = records[producer].artifacts[0]
+        version = required_text(summary.version_id)
+        output = alias[0] if alias else summary.output_name
+        if entry.output != output or not is_identifier(version):
+            raise AgentRecordsRefused()
+        versions[entry.name] = version
+        refs.append(
+            SummaryReference(
+                entry.name,
+                producer,
+                summary.attempt_id,
+                version,
+                summary.digest,
+            )
+        )
+    return versions, refs
+
+
+async def _check_dag_lineage(
+    connection: AsyncConnection,
+    records: dict[str, SavedAgentRecords],
+    edges: set[tuple[str, str, str, str]],
+) -> None:
+    lineage = artifact_lineage.c
+    version_ids = [
+        artifact.version_id
+        for record in records.values()
+        for artifact in record.artifacts
+    ]
+    query = (
+        select(
+            lineage.artifact_version_id,
+            bounded_text(connection, lineage.input_name, 64),
+            lineage.consumed_artifact_version_id,
+            bounded_text(connection, lineage.relation, 32),
+        )
+        .where(lineage.artifact_version_id.in_(version_ids))
+        .limit(len(edges) + 1)
+    )
+    rows = (await connection.execute(query)).all()
+    if len(rows) != len(edges) or set(rows) != edges:
+        raise AgentRecordsRefused()
 
 
 async def _dag_records(
@@ -1639,37 +1730,20 @@ async def _dag_records(
         connection,
         binding,
         RunInputField.PARAMS,
-        RunInputReadLimits(4096, 65536, 65536),
+        _AGENT_INPUT_LIMITS,
     )
     if params is None:
         raise AgentRecordsRefused()
     parameters = ReadRunInput(
-        binding, RunInputField.PARAMS, decode_run_input_value(params, max_bytes=65536)
+        binding,
+        RunInputField.PARAMS,
+        decode_run_input_value(params, max_bytes=_AGENT_INPUT_LIMITS.params),
     )
     node = node_instance.c
     owners = plan.owners
     ordered, aliases = _occurrences(plan, namespace_id)
     status = {key: row["status"] for key, row in owners.items()}
-    nodes = {item.path: item for item in ordered}
-    if (
-        len(owners) != len(ordered)
-        or status.keys() != nodes.keys()
-        or any(
-            row["kind"] != nodes[key].kind
-            or row["top_level"] != (nodes[key].body is None)
-            or (
-                row["kind"] != "subgraph"
-                and row["subgraph_attempt"]
-                != (iteration.number if (iteration := nodes[key].body) else 1)
-            )
-            or (
-                (row["status"] == "skipped" or row["kind"] in ("branch", "subgraph"))
-                and (row["attempt_count"] or row["current_attempt_id"] is not None)
-            )
-            for key, row in owners.items()
-        )
-    ):
-        raise AgentRecordsRefused()
+    nodes = _checked_dag_nodes(ordered, owners)
     targets: dict[str, RowMapping] = {}
     for kind in ("agent", "command"):
         for target in await _targets(
@@ -1740,33 +1814,7 @@ async def _dag_records(
         declared, param_bindings = split_attempt_inputs(
             item.declared_inputs(), parameters, personal_dag=True
         )
-        versions: dict[str, str] = {}
-        refs: list[SummaryReference] = []
-        for entry in item.inputs:
-            if entry.producer == "$params" or (
-                entry.optional and status[entry.producer] == "skipped"
-            ):
-                continue
-            alias = aliases.get(entry.producer)
-            producer = alias[1] if alias else entry.producer
-            if producer not in records:
-                raise AgentRecordsRefused()
-            summary = records[producer].artifacts[0]
-            version = required_text(summary.version_id)
-            if entry.output != (
-                alias[0] if alias else summary.output_name
-            ) or not is_identifier(version):
-                raise AgentRecordsRefused()
-            versions[entry.name] = version
-            refs.append(
-                SummaryReference(
-                    entry.name,
-                    producer,
-                    summary.attempt_id,
-                    version,
-                    summary.digest,
-                )
-            )
+        versions, refs = _summary_references(item, status, aliases, records)
         if item.kind == "branch":
             if body is not None:
                 selection = node.branch_selection == list(item.targets)
@@ -1882,29 +1930,7 @@ async def _dag_records(
     if targets.keys() != sources.keys():
         raise AgentRecordsRefused()
     if records:
-        lineage = artifact_lineage.c
-        rows = (
-            await connection.execute(
-                select(
-                    lineage.artifact_version_id,
-                    bounded_text(connection, lineage.input_name, 64),
-                    lineage.consumed_artifact_version_id,
-                    bounded_text(connection, lineage.relation, 32),
-                )
-                .where(
-                    lineage.artifact_version_id.in_(
-                        [
-                            artifact.version_id
-                            for record in records.values()
-                            for artifact in record.artifacts
-                        ]
-                    )
-                )
-                .limit(len(edges) + 1)
-            )
-        ).all()
-        if len(rows) != len(edges) or set(rows) != edges:
-            raise AgentRecordsRefused()
+        await _check_dag_lineage(connection, records, edges)
     branch_sources = frozenset(
         entry.producer
         for item in plan.nodes

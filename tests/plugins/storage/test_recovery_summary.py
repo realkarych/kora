@@ -402,8 +402,7 @@ def test_record_read_honors_exact_byte_limit(tmp_path: Path) -> None:
         os.close(descriptor)
 
     assert state == "ok"
-    assert record is not None
-    assert record.model_fields_set == set()
+    assert record == PressureReport()
     assert frozenset(os.listdir("/dev/fd")) == before
 
 

@@ -5,9 +5,9 @@ from datetime import timedelta
 
 import pytest
 from fastapi import FastAPI
-from fastapi.routing import APIRoute
 from sqlalchemy import update
 
+from kora.api.application import create_application
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
@@ -15,10 +15,14 @@ from kora.db.tables import api_token
 from kora.db.tokens import REVOKED
 from kora.ir.json import parse_json_object
 from kora.models.errors import ApiErrorEnvelope
+from kora.plugins.authentication.static_token import StaticTokenAuthenticator
+from kora.protocols.authentication import AuthenticationContext, Principal, RequestInfo
 from tests.api.deployment_cases import HARNESS, preparer
+from tests.api.openapi import openapi_document
 from tests.api.support import (
     POISON,
     HttpCall,
+    RequestIds,
     api_capture,
     application,
     client_for,
@@ -30,7 +34,7 @@ from tests.client.support import closed_origin
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import START
 from tests.mcp.session import start
-from tests.plugins.authentication.support import seed_case
+from tests.plugins.authentication.support import AuthorityClock, seed_case
 
 __all__ = ["api_capture", "preparer"]
 
@@ -348,6 +352,34 @@ async def test_authentication_dependency_failures_preserve_safe_errors(
 
 
 @pytest.mark.asyncio
+async def test_unexpected_authentication_error_returns_a_safe_response(
+    database: Database, api_capture: Capture
+) -> None:
+    class UnavailableAuthenticator(StaticTokenAuthenticator):
+        async def authenticate(
+            self, request: RequestInfo, ctx: AuthenticationContext
+        ) -> Principal:
+            raise RuntimeError(POISON)
+
+    app = create_application(
+        UnavailableAuthenticator({}, database),
+        api_capture.diagnostics,
+        AuthorityClock(),
+        RequestIds(),
+    )
+
+    async with client_for(app) as client:
+        response = await client.get("/api/v1/openapi.json")
+
+    assert response.status_code == 500
+    assert (
+        ApiErrorEnvelope.model_validate_json(response.content).error.code.value
+        == "API010"
+    )
+    assert POISON not in response.text
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("scenario", ["401", "403", "404", "405", "500", "503"])
 async def test_head_refusals_have_no_body_or_json_framing(
     database: Database, api_capture: Capture, scenario: str
@@ -403,6 +435,20 @@ async def test_catalog_and_dispatch_preserve_root_path(
     assert json.loads(call.body) == {"status": "ok"}
 
 
+DEPLOYMENT_METHODS = {
+    "/api/v1/namespaces/{ns}/graphs/{graph}/versions": "POST",
+    "/api/v1/namespaces/{ns}/graphs/{graph}/runs": "POST",
+    "/api/v1/namespaces/{ns}/graphs/{graph}/default-version": "PUT",
+    "/api/v1/namespaces/{ns}/graphs/{graph}/triggers": "GET",
+    "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly": "PUT",
+    "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/pause": "POST",
+    "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/resume": "POST",
+    "/api/v1/namespaces/{ns}/launchable-graphs": "GET",
+    "/api/v1/namespaces/{ns}/launchable-graphs/{graph}": "GET",
+    "/api/v1/namespaces/{ns}/launchable-graphs/{graph}/topology": "GET",
+}
+
+
 @pytest.mark.asyncio
 async def test_route_authorization_table_covers_every_operation(
     api_capture: Capture, database: Database, preparer: DeploymentPreparer
@@ -411,48 +457,29 @@ async def test_route_authorization_table_covers_every_operation(
     app = application(
         database, api_capture, deployment_services(database, preparer, HARNESS)
     )
-    framework = app.application
 
-    assert isinstance(framework, FastAPI)
-    assert isinstance(probes.application, FastAPI)
-    routes: list[tuple[str, set[str] | None]] = []
-    for route in framework.routes:
-        assert isinstance(route, APIRoute)
-        routes.append((route.path, route.methods))
+    for template, method in DEPLOYMENT_METHODS.items():
+        path = template.format(ns="test", graph="graph")
+        protected = HttpCall(path, method)
+        absent = HttpCall(path, method)
 
-    assert routes == [
-        ("/healthz", {"GET"}),
-        ("/api/v1/openapi.json", {"GET"}),
-        ("/api/v1/namespaces/{ns}/graphs/{graph}/versions", {"POST"}),
-        ("/api/v1/namespaces/{ns}/graphs/{graph}/runs", {"POST"}),
-        ("/api/v1/namespaces/{ns}/graphs/{graph}/default-version", {"PUT"}),
-        ("/api/v1/namespaces/{ns}/graphs/{graph}/triggers", {"GET"}),
-        ("/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly", {"PUT"}),
-        ("/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/pause", {"POST"}),
-        ("/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/resume", {"POST"}),
-        ("/api/v1/namespaces/{ns}/launchable-graphs", {"GET"}),
-        ("/api/v1/namespaces/{ns}/launchable-graphs/{graph}", {"GET"}),
-        ("/api/v1/namespaces/{ns}/launchable-graphs/{graph}/topology", {"GET"}),
-    ]
-    assert [
-        route.path for route in probes.application.routes if isinstance(route, APIRoute)
-    ] == ["/healthz", "/api/v1/openapi.json"]
-    assert len(probes.application.routes) == 2
-    assert framework.debug is False
-    assert framework.router.redirect_slashes is False
+        await protected.run(app)
+        await absent.run(probes)
+
+        assert protected.status == 401, template
+        assert absent.status == 404, template
 
 
 @pytest.mark.asyncio
 async def test_parity_client_side_operations(
     api_capture: Capture, database: Database, preparer: DeploymentPreparer
 ) -> None:
-    framework = application(
+    app = application(
         database, api_capture, deployment_services(database, preparer, HARNESS)
-    ).application
-    assert isinstance(framework, FastAPI)
+    )
+    schema = await openapi_document(database, app)
     session = await start({"KORA_URL": closed_origin(), "KORA_MCP_TOKEN": "token"})
 
-    schema = parse_json_object(framework.openapi())
     compiled = await kora(["compile", "--help"], {})
     listed = await session.request("tools/list", {})
     exit_status, _ = await session.close()
@@ -468,18 +495,11 @@ async def test_parity_client_side_operations(
         "kora_set_default",
         "kora_stage_candidate",
     ]
-    assert isinstance(schema["paths"], dict)
-    assert set(schema["paths"]) == {
-        "/healthz",
-        "/api/v1/namespaces/{ns}/graphs/{graph}/versions",
-        "/api/v1/namespaces/{ns}/graphs/{graph}/runs",
-        "/api/v1/namespaces/{ns}/graphs/{graph}/default-version",
-        "/api/v1/namespaces/{ns}/graphs/{graph}/triggers",
-        "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly",
-        "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/pause",
-        "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/resume",
-        "/api/v1/namespaces/{ns}/launchable-graphs",
-        "/api/v1/namespaces/{ns}/launchable-graphs/{graph}",
-        "/api/v1/namespaces/{ns}/launchable-graphs/{graph}/topology",
+    paths = parse_json_object(schema["paths"])
+    assert {
+        path: set(parse_json_object(operations)) for path, operations in paths.items()
+    } == {
+        "/healthz": {"get"},
+        **{path: {method.lower()} for path, method in DEPLOYMENT_METHODS.items()},
     }
     assert "servers" not in schema
