@@ -151,14 +151,24 @@ def _verify_file(
         raise InstallationRefused()
 
 
+def _recheck_file(
+    directory: int, filename: str, entry: _File, expected: Stamp | None
+) -> None:
+    metadata = os.stat(filename, dir_fd=directory, follow_symlinks=False)
+    _safe(metadata, directory=False)
+    if _stamp(metadata) != expected or metadata.st_size != entry.size:
+        raise InstallationRefused()
+
+
 def _walk(
     directory: int,
     prefix: str,
     remaining: dict[str, _Directory | _File],
     stamps: dict[str, Stamp],
-    expected_stamps: dict[str, Stamp] | None,
     cutoff_ns: int,
     clock: Clock,
+    *,
+    recheck: bool,
 ) -> None:
     with os.scandir(directory) as children:
         for child in children:
@@ -167,6 +177,9 @@ def _walk(
             expected = remaining.pop(name, None)
             if expected is None:
                 raise InstallationRefused()
+            if recheck and isinstance(expected, _File):
+                _recheck_file(directory, child.name, expected, stamps.get(name))
+                continue
             is_directory = isinstance(expected, _Directory)
             descriptor = os.open(
                 child.name, DIRECTORY if is_directory else FILE, dir_fd=directory
@@ -175,7 +188,7 @@ def _walk(
                 metadata = os.fstat(descriptor)
                 _safe(metadata, directory=is_directory)
                 stamp = _stamp(metadata)
-                if expected_stamps is not None and expected_stamps.get(name) != stamp:
+                if recheck and stamps.get(name) != stamp:
                     raise InstallationRefused()
                 if isinstance(expected, _Directory):
                     _walk(
@@ -183,20 +196,20 @@ def _walk(
                         name + "/",
                         remaining,
                         stamps,
-                        expected_stamps,
                         cutoff_ns,
                         clock,
+                        recheck=recheck,
                     )
                 elif metadata.st_size != expected.size:
                     raise InstallationRefused()
-                elif expected_stamps is None:
+                else:
                     _verify_file(descriptor, expected, stamp, cutoff_ns, clock)
                 if (
                     _stamp(os.stat(child.name, dir_fd=directory, follow_symlinks=False))
                     != stamp
                 ):
                     raise InstallationRefused()
-                if expected_stamps is None or name == "node":
+                if not recheck:
                     stamps[name] = stamp
             finally:
                 os.close(descriptor)
@@ -356,15 +369,22 @@ def _verify(
             name in captured for name in excluded
         ):
             raise InstallationRefused()
-        expected_stamps = None if previous is None else previous.stamps
         remaining = captured.copy()
-        stamps: dict[str, Stamp] = {}
+        stamps: dict[str, Stamp] = {} if previous is None else previous.stamps
         descriptor = os.open("installed", DIRECTORY, dir_fd=anchor.descriptor)
         try:
             metadata = os.fstat(descriptor)
             _safe(metadata, directory=True)
             installed = _stamp(metadata)
-            _walk(descriptor, "", remaining, stamps, expected_stamps, cutoff_ns, clock)
+            _walk(
+                descriptor,
+                "",
+                remaining,
+                stamps,
+                cutoff_ns,
+                clock,
+                recheck=previous is not None,
+            )
             if (
                 (previous is not None and installed != previous.installed_stamp)
                 or remaining

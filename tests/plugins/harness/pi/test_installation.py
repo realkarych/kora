@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -233,3 +234,50 @@ def test_recheck_refuses_changed_nested_mode_without_updating_stamps(
     with pytest.raises(InstallationRefused, match="pi_installation_refused"):
         kit.recheck(cutoff, clock)
     assert kit.stamps == stamps
+
+
+@pytest.mark.parametrize(
+    "change", ["symlink", "hardlink", "fifo", "replacement", "same-size", "missing"]
+)
+def test_recheck_refuses_changed_nested_file(tmp_path: Path, change: str) -> None:
+    root = tmp_path.resolve() / "kit"
+    digest = _create_kit(root)
+    clock = SystemClock()
+    cutoff = clock.monotonic_ns() + 5_000_000_000
+    kit = verify_pi_installation(root, cutoff, clock, expected_digest=digest)
+    stamps = kit.stamps.copy()
+    member = kit.bridge
+    sibling = tmp_path / "outside"
+
+    if change == "hardlink":
+        sibling.hardlink_to(member)
+    elif change == "same-size":
+        member.write_bytes(b"export []\n")
+        os.utime(member, (1, 1))
+    else:
+        member.rename(sibling)
+        if change == "symlink":
+            member.symlink_to(sibling)
+        elif change == "fifo":
+            os.mkfifo(member, 0o600)
+        elif change == "replacement":
+            member.write_bytes(sibling.read_bytes())
+            member.chmod(0o600)
+
+    with pytest.raises(InstallationRefused, match="pi_installation_refused"):
+        kit.recheck(cutoff, clock)
+    assert kit.stamps == stamps
+
+
+def test_recheck_enforces_deadline_during_inventory(tmp_path: Path) -> None:
+    root = tmp_path.resolve() / "kit"
+    digest = _create_kit(root)
+    clock = _CountingClock()
+    kit = verify_pi_installation(root, 100, clock, expected_digest=digest)
+    cutoff = clock.reads + len(kit.entries)
+
+    with pytest.raises(InstallationRefused, match="pi_installation_refused"):
+        kit.recheck(cutoff, clock)
+
+    assert clock.reads == cutoff
+    kit.recheck(100, clock)
