@@ -43,7 +43,7 @@ Use one `from kora.dsl import ...` statement. List every name you use explicitly
 from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 ```
 
-If you use the offline compiler from source, follow the [Pylance setup instructions](./install.md#offline-compiler-on-macos-or-linux). Otherwise, in VS Code use **Python: Select Interpreter** to choose an environment with `kora` installed. Open suggestions after `from kora.dsl import ` to find names, or after `node.` to find steps. Type `Input(` to see the arguments `name` and `source`. Hover over `Input` or `node.agent` to read its public docstring.
+If you use the offline compiler from source, follow the [Pylance setup instructions](./install.md#offline-compiler-on-macos-or-linux). Otherwise, in VS Code use **Python: Select Interpreter** to choose an environment with `kora` installed. Type `from kora.dsl import` followed by a space and open suggestions to see the available names. Type `node.` to find steps. Type `Input(` to see the arguments `name` and `source`. Hover over `Input` or `node.agent` to read its public docstring.
 
 For a fixed set of choices, use an enum. Type `Harness.` to see the choices, then use `harness=Harness.CODEX` or `harness=Harness.PI` on a personal service. Use the constant `PARAMS` for the run parameters. Keep your own names, paths, prompts, and conditions in quotes. Run `kora compile graph.py --format json` to check the whole graph.
 

@@ -6,7 +6,7 @@ Version the graph, test cases and checks together in Git. Supply task data at ru
 
 ADR-0006 separates graph authoring from execution. **The Python source contract is intentionally breaking.** Kora accepts one static grammar built from the typed declarations in [`kora.dsl`](../src/kora/dsl/__init__.py). The compiler rejects configuration dictionaries and quoted substitutes for enum members or references. A single grammar lets editors show valid choices and catch misspelled arguments before compilation. The JSON intermediate representation (IR), published versions, runtime behavior and validation rules remain unchanged. Source digests and line numbers still reflect the exact file supplied.
 
-In VS Code, use **Python: Select Interpreter** to choose an environment with `kora` installed. Open suggestions after `from kora.dsl import `, type `node.` to find steps and `Harness.` to see choices. Type `Input(` for its signature or hover over a name to read its docstring. Use [the compiler](#try-the-compiler) to check the whole graph, including dependencies, schemas and paths. Deployment checks the target service separately. Compiling a graph never imports or executes it.
+In VS Code, use **Python: Select Interpreter** to choose an environment with `kora` installed. Type `from kora.dsl import` followed by a space and open suggestions. Type `node.` to find steps and `Harness.` to see choices. Type `Input(` for its signature or hover over a name to read its docstring. Use [the compiler](#try-the-compiler) to check the whole graph, including dependencies, schemas and paths. Deployment checks the target service separately. Compiling a graph never imports or executes it.
 
 Write the file in this order.
 

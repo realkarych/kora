@@ -15,7 +15,7 @@ mkdir -p "$HOME/kora-tutorial"
 cd "$HOME/kora-tutorial"
 ```
 
-In VS Code, choose the environment with `kora` installed using **Python: Select Interpreter**. If you run the offline compiler from source, [configure Pylance for the checkout](./install.md#offline-compiler-on-macos-or-linux). Open suggestions after `from kora.dsl import ` to find `Input` and `StructuredOutput`. Hover over either name to read its docstring. Type `node.agent(` to see the arguments and their types.
+In VS Code, choose the environment with `kora` installed using **Python: Select Interpreter**. If you run the offline compiler from source, [configure Pylance for the checkout](./install.md#offline-compiler-on-macos-or-linux). Type `from kora.dsl import` followed by a space and open suggestions to find `Input` and `StructuredOutput`. Hover over either name to read its docstring. Type `node.agent(` to see the arguments and their types.
 
 Type `Harness.` to see the choices for `harness`. The example uses `harness=Harness.CODEX`. For Pi, set `harness=Harness.PI`. Write these choices and `PARAMS` without quotes. Keep names such as `"data"` and labels like `"delivery"` in quotes.
 
