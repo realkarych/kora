@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from kora.dsl import CompiledGraph, CompileFindings, compile_graph
 from kora.ir.agent_secrets import UNENFORCED
 from kora.ir.deployment_checks import DeploymentSelection, check_deployment_document
@@ -95,6 +97,41 @@ def test_dag_rejects_invalid_references_and_control_edges(tmp_path: Path) -> Non
         assert expected in finding.message
         assert finding.location is not None
         assert finding.location.line == line
+
+
+@pytest.mark.parametrize(
+    ("branch_first", "node", "suffix", "line"),
+    [
+        (True, "draft", ("depends_on",), 1),
+        (False, "gate", ("inputs", "note", "from"), 3),
+    ],
+)
+def test_cycle_reports_the_edge_that_closes_the_branch_loop(
+    tmp_path: Path, branch_first: bool, node: str, suffix: tuple[str, ...], line: int
+) -> None:
+    path = tmp_path / "graph.py"
+    branch = (
+        '    branch("gate", inputs={"note": draft.summary}, '
+        'when="size(inputs.note.text) > 0", then=draft, otherwise=review)\n'
+    )
+    targets = (
+        '    draft = node.agent("draft", harness="codex", prompt="draft", '
+        'inputs={"data": "$params"}, output_schema=Note)\n'
+        '    review = node.agent("review", harness="codex", prompt="review", '
+        'inputs={"data": "$params"}, output_schema=Note)\n'
+    )
+    path.write_text(HEADER + (branch + targets if branch_first else targets + branch))
+
+    result = compile_graph(path)
+
+    assert isinstance(result, CompileFindings)
+    (error,) = result.diagnostics.errors
+    assert error.code == "DSL003"
+    assert error.message == "Remove the cyclic dependency."
+    assert error.node == node
+    assert error.path == ("graph", "nodes", node, *suffix)
+    assert error.location is not None
+    assert error.location.line == len(HEADER.splitlines()) + line
 
 
 def test_feedback_report_does_not_hide_trailing_statements(tmp_path: Path) -> None:

@@ -4,7 +4,7 @@ from collections import deque
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from io import StringIO
-from itertools import pairwise
+from itertools import chain, pairwise
 from typing import Literal, TypeGuard, cast
 
 from pydantic import TypeAdapter, ValidationError
@@ -2212,6 +2212,112 @@ def _transform_config(
     return command
 
 
+_Predecessors = dict[str, tuple[int, str | None]]
+
+
+def _bind_inputs(
+    name: str,
+    inputs: ast.expr,
+    names: dict[str, tuple[str, str | None]],
+    imports: frozenset[str],
+    schemas: Mapping[str, JsonObject],
+    predecessors: _Predecessors,
+    prefix: tuple[str, ...],
+) -> tuple[JsonObject, dict[str, JsonObject]]:
+    if not isinstance(inputs, ast.Dict) or not inputs.keys:
+        raise SourceRefusal("Declare named inputs.", inputs.lineno, "DSL003")
+    refs: JsonObject = {}
+    input_schemas: dict[str, JsonObject] = {}
+    for key, value in zip(inputs.keys, inputs.values, strict=True):
+        if key is None:
+            raise SourceRefusal("Use literal port names.", value.lineno, "DSL003")
+        port = ir_literal(key, NODE_ID)
+        if port in refs:
+            raise SourceRefusal("Declare each input once.", key.lineno, "DSL003")
+        input_path = (*prefix, name, "inputs", port)
+        try:
+            ref = _reference(value, names, imports)
+        except SourceRefusal as error:
+            finding = error.diagnostic
+            raise SourceRefusal(
+                finding.message,
+                finding.location.line if finding.location else value.lineno,
+                finding.code,
+                finding.hint,
+                node=name,
+                path=input_path,
+            ) from None
+        producer = str(ref["from"])
+        if producer != "$params":
+            predecessors[producer] = value.lineno, port
+        schema = schemas[producer]
+        if isinstance(path := ref.get("path"), str):
+            try:
+                schema = projected_schema(schema, path)
+            except InvalidTransform as error:
+                raise SourceRefusal(
+                    str(error),
+                    value.lineno,
+                    "DSL003",
+                    SELECTION_HINT,
+                    node=name,
+                    path=(*input_path, "path"),
+                ) from None
+        input_schemas[port] = schema
+        refs[port] = ref
+    return refs, input_schemas
+
+
+def _bind_branch_targets(
+    name: str,
+    line: int,
+    nodes: dict[str, JsonObject],
+    predecessors: dict[str, _Predecessors],
+) -> None:
+    try:
+        groups = target_groups(BranchNode.model_validate(nodes[name]))
+    except (ValidationError, InvalidTransform):
+        raise SourceRefusal(
+            "Declare valid distinct branch targets.", line, "DSL003"
+        ) from None
+    for target in chain.from_iterable(groups):
+        if target == "$fail_attempt":
+            continue
+        if "depends_on" in nodes[target]:
+            raise SourceRefusal("Use distinct branch targets.", line, "DSL003")
+        nodes[target]["depends_on"] = [name]
+        predecessors[target][name] = line, None
+
+
+def _check_cycles(
+    predecessors: Mapping[str, _Predecessors], prefix: tuple[str, ...]
+) -> None:
+    visiting: set[str] = set()
+    verified: set[str] = set()
+
+    def visit(node: str) -> None:
+        if node in verified:
+            return
+        visiting.add(node)
+        for previous, (line, port) in predecessors[node].items():
+            if previous in visiting:
+                suffix = ("inputs", port, "from") if port else ("depends_on",)
+                raise SourceRefusal(
+                    "Remove the cyclic dependency.",
+                    line,
+                    "DSL003",
+                    f"Check the dependency of {node} on {previous}.",
+                    node=node,
+                    path=(*prefix, node, *suffix),
+                )
+            visit(previous)
+        visiting.remove(node)
+        verified.add(node)
+
+    for name in predecessors:
+        visit(name)
+
+
 def _dag_nodes(
     statements: list[ast.stmt],
     reserved: frozenset[str],
@@ -2227,7 +2333,6 @@ def _dag_nodes(
     names: dict[str, tuple[str, str | None]] = {}
     nodes: dict[str, JsonObject] = {}
     schemas = {"$params": params}
-    predecessors: dict[str, dict[str, tuple[int, str | None]]] = {}
     pending: dict[str, dict[str, ast.expr]] = {}
     for statement in statements:
         if (
@@ -2417,99 +2522,24 @@ def _dag_nodes(
         if binding is not None:
             names[binding] = name, port
         nodes[name] = declaration
-        predecessors[name] = {}
         if declaration["kind"] != "subgraph":
             pending[name] = config
+
+    predecessors: dict[str, _Predecessors] = {name: {} for name in nodes}
     for name, config in pending.items():
         declaration = nodes[name]
         inputs = config["inputs"]
-        if not isinstance(inputs, ast.Dict) or not inputs.keys:
-            raise SourceRefusal("Declare named inputs.", inputs.lineno, "DSL003")
-        refs: JsonObject = {}
-        input_schemas: dict[str, JsonObject] = {}
-        for key, value in zip(inputs.keys, inputs.values, strict=True):
-            if key is None:
-                raise SourceRefusal("Use literal port names.", value.lineno, "DSL003")
-            port = ir_literal(key, NODE_ID)
-            if port in refs:
-                raise SourceRefusal("Declare each input once.", key.lineno, "DSL003")
-            try:
-                ref = _reference(value, names, imports)
-            except SourceRefusal as error:
-                finding = error.diagnostic
-                raise SourceRefusal(
-                    finding.message,
-                    finding.location.line if finding.location else value.lineno,
-                    finding.code,
-                    finding.hint,
-                    node=name,
-                    path=(*prefix, name, "inputs", port),
-                ) from None
-            producer = str(ref["from"])
-            if producer != "$params":
-                predecessors[name][producer] = value.lineno, port
-            input_schemas[port] = schemas[producer]
-            if isinstance(path := ref.get("path"), str):
-                try:
-                    input_schemas[port] = projected_schema(schemas[producer], path)
-                except InvalidTransform as error:
-                    raise SourceRefusal(
-                        str(error),
-                        value.lineno,
-                        "DSL003",
-                        SELECTION_HINT,
-                        node=name,
-                        path=(*prefix, name, "inputs", port, "path"),
-                    ) from None
-            refs[port] = ref
-        declaration["inputs"] = refs
+        declaration["inputs"], input_schemas = _bind_inputs(
+            name, inputs, names, imports, schemas, predecessors[name], prefix
+        )
         if declaration["kind"] == "command" and "op" in config:
             declaration["config"] = _transform_config(
                 config, input_schemas, schemas[name], name, prefix
             )
         if declaration["kind"] == "branch":
-            routing = _branch_config(
+            declaration["config"] = _branch_config(
                 config, names, inputs.lineno, body=definitions is None
             )
-            declaration["config"] = routing
-            try:
-                groups = target_groups(BranchNode.model_validate(declaration))
-            except (ValidationError, InvalidTransform):
-                raise SourceRefusal(
-                    "Declare valid distinct branch targets.", inputs.lineno, "DSL003"
-                ) from None
-            for group in groups:
-                for target in group:
-                    if target == "$fail_attempt":
-                        continue
-                    if "depends_on" in nodes[target]:
-                        raise SourceRefusal(
-                            "Use distinct branch targets.", inputs.lineno, "DSL003"
-                        )
-                    nodes[target]["depends_on"] = [name]
-                    predecessors[target][name] = inputs.lineno, None
-    visiting: set[str] = set()
-    verified: set[str] = set()
-
-    def check_cycle(node: str) -> None:
-        if node in verified:
-            return
-        visiting.add(node)
-        for previous, (line, port) in predecessors[node].items():
-            if previous in visiting:
-                suffix = ("inputs", port, "from") if port else ("depends_on",)
-                raise SourceRefusal(
-                    "Remove the cyclic dependency.",
-                    line,
-                    "DSL003",
-                    f"Check the dependency of {node} on {previous}.",
-                    node=node,
-                    path=(*prefix, node, *suffix),
-                )
-            check_cycle(previous)
-        visiting.remove(node)
-        verified.add(node)
-
-    for name in nodes:
-        check_cycle(name)
+            _bind_branch_targets(name, inputs.lineno, nodes, predecessors)
+    _check_cycles(predecessors, prefix)
     return nodes, names, schemas
