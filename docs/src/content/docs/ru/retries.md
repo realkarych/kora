@@ -33,7 +33,7 @@ _classify = node.agent(
 
 Для повтора при ошибках из списка по умолчанию укажите `retry=Retry(max_attempts=2)`. Чтобы задать свой список, наберите в редакторе `RetryOn.` и выберите нужные значения для `retry_on`.
 
-| В `graph.py` | В `kora events` |
+| В `graph.py` | В `kora events` |
 | --- | --- |
 | `RetryOn.ATTEMPT_FAILED` | `attempt_failed` |
 | `RetryOn.ARTIFACT_INVALID` | `artifact_invalid` |
