@@ -129,6 +129,14 @@ class FakeEngineState:
         return record
 
 
+def _labels_match(labels: dict[str, str], filters: list[str]) -> bool:
+    for expression in filters:
+        name, value = expression.split("=", 1)
+        if labels.get(name) != value:
+            return False
+    return True
+
+
 def _build_handler(
     state: FakeEngineState,
     closing: threading.Event,
@@ -201,6 +209,97 @@ def _build_handler(
                 return
             self._dispatch(method, parsed.path, parse_qs(parsed.query), body)
 
+        def _mount_volumes(self, body: JsonObject) -> None:
+            host = cast(JsonObject, body.get("HostConfig", {}))
+            mounts = host.get("Mounts", [])
+            if not isinstance(mounts, list):
+                return
+            for item in cast(list[object], mounts):
+                if not isinstance(item, dict):
+                    continue
+                name = str(cast(JsonObject, item).get("Source", ""))
+                if name:
+                    with state.lock:
+                        state.volumes.setdefault(
+                            name, {"Name": name, "Driver": "local"}
+                        )
+
+        def _create_container(
+            self, query: dict[str, list[str]], body: JsonObject | None
+        ) -> None:
+            if body is None:
+                self._send_json(400, {"message": "missing body"})
+                return
+            name_values = query.get("name", [])
+            name = name_values[0] if name_values else secrets.token_hex(8)
+            image = str(body.get("Image", ""))
+            with state.lock:
+                image_record = state.images.get(image)
+            if image_record is None:
+                self._send_json(404, {"message": "image not found"})
+                return
+            container_id = secrets.token_hex(32)
+            self._mount_volumes(body)
+            state.add_container_record(
+                container_id,
+                name,
+                body,
+                image_id=str(image_record.get("Id", image)),
+            )
+            self._send_json(201, {"Id": container_id, "Warnings": []})
+
+        def _list_containers(self, query: dict[str, list[str]]) -> None:
+            include_all = query.get("all", ["0"])[0] == "1"
+            raw_filters = query.get("filters", ["{}"])[0]
+            filters = cast(JsonObject, json.loads(raw_filters))
+            label_filters = cast(list[str], filters.get("label", []))
+            matches: list[JsonObject] = []
+            with state.lock:
+                for item in state.containers.values():
+                    container_state = cast(JsonObject, item["State"])
+                    if not include_all and container_state.get("Status") != "running":
+                        continue
+                    config = cast(JsonObject, item["Config"])
+                    labels = cast(dict[str, str], config.get("Labels", {}))
+                    if _labels_match(labels, label_filters):
+                        matches.append(
+                            {
+                                "Id": item["Id"],
+                                "Names": [item["Name"]],
+                                "Labels": labels,
+                                "State": container_state.get("Status"),
+                            }
+                        )
+            self._send_json(200, matches)
+
+        def _delete_container(
+            self, remainder: str, query: dict[str, list[str]]
+        ) -> None:
+            target = unquote(remainder)
+            with state.lock:
+                record = state.containers.get(target)
+                if record is None:
+                    self._send_json(404, {"message": "container not found"})
+                    return
+                remove_volumes = query.get("v", ["0"])[0] == "1"
+                if (
+                    query.get("force", ["0"])[0] != "1"
+                    and cast(JsonObject, record["State"])["Status"] == "running"
+                ):
+                    self._send_json(409, {"message": "running"})
+                    return
+                if not state.keep_container_on_delete:
+                    name = str(record["Name"]).lstrip("/")
+                    state.containers.pop(target, None)
+                    if state.container_names.get(name) == target:
+                        state.container_names.pop(name, None)
+                if remove_volumes and not state.keep_volume_on_delete:
+                    mounts = cast(list[JsonObject], record.get("Mounts", []))
+                    for mount in mounts:
+                        vol_name = str(mount.get("Name", ""))
+                        state.volumes.pop(vol_name, None)
+            self._send_empty(204)
+
         def _dispatch(
             self,
             method: str,
@@ -270,67 +369,10 @@ def _build_handler(
                     self._send_empty(204)
                     return
             if method == "POST" and route == "containers/create":
-                if body is None:
-                    self._send_json(400, {"message": "missing body"})
-                    return
-                name_values = query.get("name", [])
-                name = name_values[0] if name_values else secrets.token_hex(8)
-                image = str(body.get("Image", ""))
-                with state.lock:
-                    image_record = state.images.get(image)
-                if image_record is None:
-                    self._send_json(404, {"message": "image not found"})
-                    return
-                container_id = secrets.token_hex(32)
-                host = cast(JsonObject, body.get("HostConfig", {}))
-                raw_mounts = host.get("Mounts", [])
-                if isinstance(raw_mounts, list):
-                    for item in cast(list[object], raw_mounts):
-                        if isinstance(item, dict):
-                            vol_name = str(cast(JsonObject, item).get("Source", ""))
-                            if vol_name:
-                                with state.lock:
-                                    state.volumes.setdefault(
-                                        vol_name,
-                                        {"Name": vol_name, "Driver": "local"},
-                                    )
-                state.add_container_record(
-                    container_id,
-                    name,
-                    body,
-                    image_id=str(image_record.get("Id", image)),
-                )
-                self._send_json(201, {"Id": container_id, "Warnings": []})
+                self._create_container(query, body)
                 return
             if method == "GET" and route == "containers/json":
-                include_all = query.get("all", ["0"])[0] == "1"
-                raw_filters = query.get("filters", ["{}"])[0]
-                filters = cast(JsonObject, json.loads(raw_filters))
-                label_filters = cast(list[str], filters.get("label", []))
-                matches: list[JsonObject] = []
-                with state.lock:
-                    for item in state.containers.values():
-                        st = cast(JsonObject, item["State"])
-                        if not include_all and st.get("Status") != "running":
-                            continue
-                        cfg = cast(JsonObject, item["Config"])
-                        labels = cast(dict[str, str], cfg.get("Labels", {}))
-                        ok = True
-                        for expr in label_filters:
-                            k, v = expr.split("=", 1)
-                            if labels.get(k) != v:
-                                ok = False
-                                break
-                        if ok:
-                            matches.append(
-                                {
-                                    "Id": item["Id"],
-                                    "Names": [item["Name"]],
-                                    "Labels": labels,
-                                    "State": st.get("Status"),
-                                }
-                            )
-                self._send_json(200, matches)
+                self._list_containers(query)
                 return
             if route.startswith("containers/"):
                 remainder = route.removeprefix("containers/")
@@ -386,30 +428,7 @@ def _build_handler(
                     self._send_empty(status_code)
                     return
                 if method == "DELETE":
-                    target = unquote(remainder)
-                    with state.lock:
-                        record = state.containers.get(target)
-                        if record is None:
-                            self._send_json(404, {"message": "container not found"})
-                            return
-                        remove_volumes = query.get("v", ["0"])[0] == "1"
-                        if (
-                            query.get("force", ["0"])[0] != "1"
-                            and cast(JsonObject, record["State"])["Status"] == "running"
-                        ):
-                            self._send_json(409, {"message": "running"})
-                            return
-                        if not state.keep_container_on_delete:
-                            name = str(record["Name"]).lstrip("/")
-                            state.containers.pop(target, None)
-                            if state.container_names.get(name) == target:
-                                state.container_names.pop(name, None)
-                        if remove_volumes and not state.keep_volume_on_delete:
-                            mounts = cast(list[JsonObject], record.get("Mounts", []))
-                            for mount in mounts:
-                                vol_name = str(mount.get("Name", ""))
-                                state.volumes.pop(vol_name, None)
-                    self._send_empty(204)
+                    self._delete_container(remainder, query)
                     return
             self._send_json(404, {"message": "route not found"})
 
