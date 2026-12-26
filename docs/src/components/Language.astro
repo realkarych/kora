@@ -9,7 +9,7 @@ const labels = { en: 'English', ru: 'Русский' }
 <details class="language">
   <summary>
     <Icon name="translate" class="globe" />
-    <span class="sr-only">{Astro.locals.t('languageSelect.accessibleLabel')}</span>
+    <span class="sr-only">{Astro.locals.t('languageSelect.accessibleLabel')}{' '}</span>
     {lang === 'ru' ? labels.ru : labels.en}
     <Icon name="down-caret" size="1.25rem" />
   </summary>

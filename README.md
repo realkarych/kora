@@ -32,17 +32,17 @@
 
 Even when coding agents write most PRs, a flaky CI test can block a merge until someone notices the failure, opens a local chat, pastes the logs, works around a stale skill, watches CI, and finishes the merge. As skills and MCP servers spread across laptops, it gets harder to tell which ones people use, what failed attempts cost, or who can fix them.
 
-With Kora, your team keeps its **workflow graphs in Git** alongside the app. These graphs are the team's second product. The goal is to automate recurring jobs such as fixing flaky tests, handling breaking security upgrades, removing stale feature flags and routing support tickets.
+With Kora, your team keeps its **workflow graphs in Git** alongside the app. These graphs are the team's second product. Each describes a recurring job, from fixing flaky tests and handling breaking security upgrades to removing stale feature flags and routing support tickets.
 
-Kora parses the Python file statically, checks each agent response against a schema, picks the next step, and saves the run. When an agent gets something wrong, you fix the prompt, skill, or check once in Git so the next engineer gets the fix too.
+Kora parses the Python graph statically, checks each agent response against a schema, picks the next step, and saves the run. When an agent gets something wrong, you fix the prompt, schema, or check once in Git so the next engineer gets the fix too.
 
-On a shared server, a webhook or schedule starts the graph without anyone having to open a local session. The team can see which version ran, what changed, where it failed and how much each attempt cost, including retries. People step in when a decision or a fix is needed. New teammates inherit the graphs straight from the repo.
+The goal is a shared server that starts these graphs from a webhook or schedule without anyone having to open a local session. The team can see which version ran, what changed, where it failed and how many tokens each attempt used, including retries. People step in when a decision or a fix is needed. New teammates inherit the graphs straight from the repo.
 
 **How much team time goes into one accepted result?** Count all of it, from writing the graph and reviewing outputs to maintaining it and handling failed runs.
 
 <h2 align="center"><a name="how-the-operating-model-works"></a>🧭 How the operating model works</h2>
 
-This is the target workflow for Git changes. The [personal examples](#personal-cli-quickstart) run text-only workflows locally. Opening pull requests is planned.
+This is the target workflow for Git changes. Today, you can run text-only workflows on an Apple silicon Mac [from the CLI](#personal-cli-quickstart), [on a schedule](https://realkarych.github.io/kora/automation/), or [from a webhook](#receive-a-signed-webhook-locally). Opening pull requests is planned.
 
 1. **Define the boundary.** Put a repeatable task into a versioned graph triggered by a webhook, schedule, or manual start.
 2. **Earn autonomy with evidence.** Start with human approval locked to the verified diff and check hashes. Once independent checks and regression evals prove a graph reliable, the team can let it open PRs without manual approval so engineers step in only on exceptions. If a release or model regresses, switch the default version back immediately or restore the approval gate.
