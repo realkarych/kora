@@ -190,7 +190,7 @@ clients="$HOME/.local/share/kora"
 
 Each check creates a synthetic Git project, pins its commit in the [repair example](../examples/local-coding/graph.py), compiles and deploys the graph and starts its exact release. The answer must identify the screenshot's button and the title of `https://example.com/`. Check the source stayed unchanged, the agent fixed the calculation, the original test remains intact, the skill produced its marker and the patch passes `git apply --check`. A restart with coding disabled must return the same result and subscription usage. The fixture directories contain private service credentials. Retain them privately or remove them after reviewing and removing the corresponding worktrees.
 
-For deterministic checks, use `uv run --no-sync pytest tests/cli/test_compile_coding.py tests/plugins/vcs/test_personal_worktree.py tests/plugins/harness/{codex,pi}/test_coding.py tests/plugins/harness/pi/test_coding_stream.py tests/api/test_coding_{scenario,clients}.py` in a shell with brace expansion. These checks never require real provider access.
+For deterministic checks, use `uv run --no-sync pytest tests/cli/test_compile_coding.py tests/engine/test_coding_session.py tests/plugins/vcs/test_personal_worktree.py tests/plugins/harness/test_coding_media.py tests/plugins/harness/{codex,pi}/test_coding.py tests/plugins/harness/pi/test_coding_stream.py tests/api/test_coding_{scenario,clients}.py` in a shell with brace expansion. These checks never require real provider access.
 
 ### Create a personal graph through MCP
 

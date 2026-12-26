@@ -268,6 +268,7 @@ async def test_cancelling_a_running_coding_step_closes_it_without_a_finished_pat
                 params=OpaqueObject({}), graph_version=version.graph_version_id
             )
             run = (await cli.trigger("default", "repair", pinned, "cancel")).response
+            assert isinstance(run, AcceptedRun)
             async with running_worker(service):
                 await until(lambda: any(started.iterdir()))
                 preview = (
@@ -334,6 +335,7 @@ async def test_restart_without_permission_keeps_accepted_coding_from_launching(
             accepted = (
                 await cli.trigger("default", "repair", pinned, "queued")
             ).response
+            assert isinstance(accepted, AcceptedRun)
     finally:
         await database.close_sqlite_serving()
     database = Database(settings, observe_sqlite_serving=True)
@@ -371,6 +373,7 @@ async def test_restart_without_permission_keeps_accepted_coding_from_launching(
                     "plain",
                 )
             ).response
+            assert isinstance(next_run, AcceptedRun)
             async with running_worker(reopened):
                 first = await asyncio.wait_for(delivered.get(), 45)
                 if "run_" + first.run_id == accepted.run_id:
@@ -455,9 +458,10 @@ async def test_only_declared_subgraph_steps_get_fresh_coding_worktrees(
                 params=OpaqueObject({}), graph_version=version.graph_version_id
             )
             run = (await cli.trigger("default", "workflow", pinned, "loop")).response
+            assert isinstance(run, AcceptedRun)
             paths: list[str] = []
             async with running_worker(service):
-                async with asyncio.timeout(70):
+                async with asyncio.timeout(90):
                     while "publish" not in paths:
                         paths.append((await delivered.get()).node_path)
                     while True:

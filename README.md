@@ -199,7 +199,7 @@ cd examples/feedback
 
 #### Let an agent edit a project
 
-Use the [coding guide](docs/src/content/docs/coding.md) to register a repository and its exact commit with `KORA_PERSONAL_CODING`. Add `coding` to a selected `node.agent` and run the graph with `kora run`. The [repair example](examples/local-coding/graph.py) uses a screenshot, a repository skill, a web request and Python checks. Review the worktree and patch before applying changes. Git worktrees share repository metadata and provide no security isolation. Only use projects, instructions and tools you trust.
+Use the [coding guide](docs/src/content/docs/coding.md) to register a repository and its exact commit with `KORA_PERSONAL_CODING`. Add `coding` to a selected `node.agent` and run the graph with `kora run`. The [repair example](examples/local-coding/README.md) uses a screenshot, a repository skill, a web request and Python checks. Review the worktree and patch before applying changes. Git worktrees share repository metadata and provide no security isolation. Only use projects, instructions and tools you trust.
 
 #### Inspect a personal run
 

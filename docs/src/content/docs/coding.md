@@ -70,7 +70,7 @@ The graph can pass the resulting JSON to other nodes. Each coding attempt, inclu
 
 ## Add screenshots, skills and MCP tools
 
-Replace the `coding` argument above with the fields you need. The [repair example](https://github.com/realkarych/kora/blob/master/examples/local-coding/graph.py) combines an image, a skill, unit tests and a web request.
+Replace the `coding` argument above with the fields you need. The [repair example](https://github.com/realkarych/kora/blob/master/examples/local-coding/README.md) combines an image, a skill, unit tests and a web request.
 
 ```python
 coding={
