@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { checkPhase, failureSite } from './check-phase.ts'
+import { navigationResponse, type ReadResponse } from './navigation-response.ts'
 import { childEnvironment } from './ownership.ts'
 import { parseRunnerMode } from './runner-mode.ts'
 
@@ -37,8 +38,32 @@ async function checkPhaseRecords() {
   assert(lines[3]?.includes('"topology","status":"failed"'))
 }
 
+function checkNavigationResponse() {
+  const prefix = 'https://127.0.0.1/console/api/v1/namespaces/default/runs/other/events?'
+  const url = prefix + 'limit=20'
+  const events = { requestId: 'events', response: { url, status: 200, headers: { 'Content-Length': '420' } } }
+  const access = { requestId: 'access', response: { ...events.response, url: 'https://127.0.0.1/api/v1/auth/current-session' } }
+  const completed: ReadResponse[] = []
+  const observer = navigationResponse(prefix, response => completed.push(response), () => assert.fail())
+  let refusals = 0
+  const duplicate = navigationResponse(prefix, () => assert.fail(), () => { refusals++ })
+
+  observer.received(events)
+  observer.received(access)
+  observer.finished(access)
+  const beforeEvents = completed.length
+  observer.finished(events)
+  duplicate.received(events)
+  duplicate.received({ ...events, requestId: 'repeated' })
+
+  assert.equal(beforeEvents, 0)
+  assert.deepEqual(completed, [{ requestId: 'events', url, status: 200, length: 420 }])
+  assert.equal(refusals, 1)
+}
+
 export async function runnerChecks(): Promise<void> {
   await checkPhaseRecords()
+  checkNavigationResponse()
   const invalid = [['--calibrate'], ['--diagnostic'], ['--control=cycle-8'], ['--smoke', '--smoke'], ['--calibrate', '--smoke'], ['--argument-marker-secret']]
   const spawned = [['--argument-marker-secret'], ['--smoke', '--smoke'], ['--smoke', '--calibrate']]
 
