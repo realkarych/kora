@@ -4,7 +4,7 @@ description: "Choose a Kora package or source install for Apple silicon personal
 sidebar: { label: "Install" }
 ---
 
-Pick the setup that matches your machine.
+Check [GitHub Releases](https://github.com/realkarych/kora/releases) first. If no release is listed there yet, Homebrew, APT, and standalone archives are not published yet. Start with [Install from source](#install-from-source) on an Apple silicon Mac, or [Offline compiler on macOS or Linux](#offline-compiler-on-macos-or-linux) on Intel macOS or Linux.
 
 | Platform | Package channels | Personal local agents | Optional integrations |
 | --- | --- | --- | --- |
@@ -13,8 +13,6 @@ Pick the setup that matches your machine.
 | Linux (`arm64` or `amd64`, glibc `2.36`+) | Homebrew, APT, archive, `.deb` | Unavailable (remote CLI and offline compiler only) | MCP, team auth, GitHub App |
 
 All release bundles include the CLI, static compiler, CPython, native SQLite, web console assets, and `serve`, PostgreSQL, and S3 support. On Intel macOS, MCP, team authentication, and GitHub App integration are unavailable because the locked `cryptography` wheel is not built for that target.
-
-Check [GitHub Releases](https://github.com/realkarych/kora/releases) first. If no release is listed there yet, Homebrew, APT, and standalone archives are not published yet. Start with [Install from source](#install-from-source) on an Apple silicon Mac, or [Offline compiler on macOS or Linux](#offline-compiler-on-macos-or-linux) on Intel macOS or Linux.
 
 ## Install a published package
 
