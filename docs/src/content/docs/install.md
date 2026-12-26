@@ -94,7 +94,9 @@ kora install-agent codex
 "$HOME/.local/share/kora/codex/0.179.0/codex" login
 ```
 
-`kora install-agent` verifies the official archive and extracted binary SHA-256 digests, installs into `$HOME/.local/share/kora/codex/0.179.0/codex` with mode `0500`, and never replaces an existing file or touches other agent installs. `kora doctor --personal` verifies platform, runtime, binary, and service without launching an agent or checking your ChatGPT login.
+`kora install-agent codex` installs `codex` and `codex-code-mode-host` together in `$HOME/.local/share/kora/codex/0.179.0/` with mode `0500` and never overwrites existing files. It verifies the SHA-256 of both downloaded archives and both extracted files. If you installed `codex` earlier, rerun `kora install-agent codex` to add a missing `codex-code-mode-host` for [coding steps](./coding.md).
+
+`kora doctor --personal` verifies platform, runtime, binary, and service without launching an agent or checking your ChatGPT login.
 
 Once signed in, you can opt in to a live test run of the bundled `feedback` graph. `kora demo --run` sends four synthetic messages through your ChatGPT subscription, publishes `feedback` as the default version, and uses idempotency key `kora-demo-feedback-v1` so repeating the command recovers the same run.
 

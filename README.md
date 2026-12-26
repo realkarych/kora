@@ -42,7 +42,7 @@ The goal is a shared server that starts these graphs from a webhook or schedule 
 
 <h2 align="center"><a name="how-the-operating-model-works"></a>🧭 How the operating model works</h2>
 
-On an Apple silicon Mac, Codex and Pi can already [work on trusted Git projects](docs/src/content/docs/coding.md). Start a specific release manually to read screenshots, use skills, search or fetch web pages, edit code, run tests and build. Kora keeps a separate worktree for each attempt and saves a local patch. **Commands run on your Mac with your account’s access.**
+On an Apple silicon Mac, Codex and Pi can already [work on trusted Git projects](https://realkarych.github.io/kora/coding/). Start a specific release manually to read screenshots, use skills, search or fetch web pages, edit code, run tests and build. Kora keeps a separate worktree for each attempt and saves a local patch. **Commands run on your Mac with your account’s access.**
 
 Text-only graphs still run without tools by default. Start them [from the CLI](#personal-cli-quickstart), [on a schedule](https://realkarych.github.io/kora/automation/) or [from a webhook](#receive-a-signed-webhook-locally). The diagram shows the planned team workflow for reviewing and publishing pull requests.
 
@@ -199,7 +199,7 @@ cd examples/feedback
 
 #### Let an agent edit a project
 
-Use the [coding guide](docs/src/content/docs/coding.md) to register a repository and its exact commit with `KORA_PERSONAL_CODING`. Add `coding` to a selected `node.agent` and run the graph with `kora run`. The [repair example](examples/local-coding/README.md) uses a screenshot, a repository skill, a web request and Python checks. Review the worktree and patch before applying changes. Git worktrees share repository metadata and provide no security isolation. Only use projects, instructions and tools you trust.
+Use the [coding guide](https://realkarych.github.io/kora/coding/) to register a repository and its exact commit with `KORA_PERSONAL_CODING`. Add `coding` to a selected `node.agent` and run the graph with `kora run`. The [repair example](examples/local-coding/README.md) uses a screenshot, a repository skill, a web request and Python checks. Review the worktree and patch before applying changes. Git worktrees share repository metadata and provide no security isolation. Only use projects, instructions and tools you trust.
 
 #### Inspect a personal run
 
