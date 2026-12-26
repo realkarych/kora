@@ -1,14 +1,71 @@
+import json
+from html import escape
 from pathlib import Path
 
 import pytest
 
-from scripts.ci.check_docs import Page, check_docs, check_examples, check_links
+from scripts.ci.check_docs import (
+    Page,
+    check_docs,
+    check_examples,
+    check_links,
+    check_search,
+)
+
+CATALOG = Path("docs/src/content/i18n/ru.json")
 
 
 def page_with_links(directory: Path, markup: str) -> Page:
     source = directory / "index.html"
     source.write_text(markup, encoding="utf-8")
     return Page(source)
+
+
+def search_page(directory: Path, labels: dict[str, str]) -> Page:
+    data = escape(json.dumps(labels, ensure_ascii=False))
+    return page_with_links(
+        directory,
+        f'<html lang="ru"><site-search data-translations="{data}">'
+        "</site-search></html>",
+    )
+
+
+def search_labels() -> dict[str, str]:
+    messages: dict[str, str] = json.loads(CATALOG.read_text(encoding="utf-8"))
+    return {key.removeprefix("pagefind."): text for key, text in messages.items()}
+
+
+def test_search_labels_reach_the_russian_guide(tmp_path: Path) -> None:
+    english = page_with_links(tmp_path, '<html lang="en"><site-search></site-search>')
+    russian = search_page(tmp_path, {**search_labels(), "placeholder": "Поиск"})
+
+    check_search(CATALOG, {"install/": english, "ru/install/": russian})
+
+    assert russian.search["clear_search"] == "Очистить"
+    assert "[COUNT]" in russian.search["many_results"]
+
+
+@pytest.mark.parametrize("fallback", [None, "[COUNT] results for [SEARCH_TERM]"])
+def test_search_rejects_missing_or_english_counts(
+    tmp_path: Path, fallback: str | None
+) -> None:
+    labels = search_labels()
+    labels.pop("many_results")
+    if fallback is not None:
+        labels["many_results"] = fallback
+    translation = search_page(tmp_path, labels)
+
+    with pytest.raises(ValueError, match="ru/install/.*Russian search messages"):
+        check_search(CATALOG, {"ru/install/": translation})
+
+
+def test_search_rejects_an_empty_catalog(tmp_path: Path) -> None:
+    catalog = tmp_path / "ru.json"
+    catalog.write_text("{}", encoding="utf-8")
+    translation = search_page(tmp_path, {"placeholder": "Поиск"})
+
+    with pytest.raises(ValueError, match="Incomplete Russian search messages"):
+        check_search(catalog, {"ru/": translation})
 
 
 @pytest.mark.parametrize("symlink", [False, True])

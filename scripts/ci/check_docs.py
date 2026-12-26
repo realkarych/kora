@@ -5,9 +5,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urljoin, urlsplit
 
+from pydantic import TypeAdapter
+
 from kora.dsl import CompileFindings, compile_graph
 
 SITE = "https://realkarych.github.io/kora/"
+MESSAGES: TypeAdapter[dict[str, str]] = TypeAdapter(dict[str, str])
 FENCE = re.compile(r"^```([\w+-]+)[^\n]*\n(.*?)^```[ \t]*$", re.MULTILINE | re.DOTALL)
 
 
@@ -17,6 +20,7 @@ class Page(HTMLParser):
         self.ids: set[str] = set()
         self.links: set[str] = set()
         self.language = ""
+        self.search: dict[str, str] = {}
         self.feed(file.read_text(encoding="utf-8"))
         self.close()
 
@@ -30,6 +34,23 @@ class Page(HTMLParser):
                 self.links.add(value)
             if tag == "html" and name == "lang":
                 self.language = value
+            if tag == "site-search" and name == "data-translations":
+                self.search = MESSAGES.validate_json(value, strict=True)
+
+
+def check_search(catalog: Path, pages: dict[str, Page]) -> None:
+    messages = MESSAGES.validate_json(catalog.read_bytes(), strict=True)
+    expected = {
+        key.removeprefix("pagefind."): value
+        for key, value in messages.items()
+        if key.startswith("pagefind.")
+    }
+    required = {"clear_search", "zero_results", "one_result", "many_results"}
+    if not required <= expected.keys() or not all(s.strip() for s in expected.values()):
+        raise ValueError("Incomplete Russian search messages")
+    for route, page in pages.items():
+        if page.language == "ru" and not expected.items() <= page.search.items():
+            raise ValueError(f"{route}: missing or incorrect Russian search messages")
 
 
 def check_examples(source: Path, translation: Path) -> None:
@@ -100,6 +121,7 @@ def check_docs(directory: Path) -> None:
             if path not in pages[prefix].links:
                 raise ValueError(f"Missing from navigation: {path}")
     check_links(output, pages)
+    check_search(directory / "src/content/i18n/ru.json", pages)
     index = (output / "pagefind/pagefind-entry.json").read_text(encoding="utf-8")
     languages = json.loads(index)["languages"]
     for language in ("en", "ru"):
