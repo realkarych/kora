@@ -6,8 +6,13 @@ from pathlib import Path
 import pytest
 
 from kora.ir.coding import CodingRequest
-from kora.plugins.vcs.git.personal import WorktreeError
-from kora.standalone.personal_coding import CodingConfigurationError, PersonalCoding
+from kora.plugins.harness.coding_media import MAX_IMAGE_BYTES
+from kora.plugins.vcs.git.personal import MAX_PATCH_BYTES, WorktreeError
+from kora.standalone.personal_coding import (
+    SKILL_BYTES,
+    CodingConfigurationError,
+    PersonalCoding,
+)
 from tests.plugins.vcs.git_support import git
 
 ATTEMPT = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
@@ -200,3 +205,67 @@ def test_missing_checkout_in_registration_has_a_bounded_error(tmp_path: Path) ->
         PersonalCoding.configured(value, "/bin", tmp_path)
 
     assert str(caught.value) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["images", "skills", "nul", "empty", "encoding"])
+async def test_shared_input_budgets_and_skill_text_are_checked_before_checkout(
+    tmp_path: Path, case: str
+) -> None:
+    home = tmp_path.resolve()
+    _, request = checkout(home)
+    source = home / "demo"
+    if case == "images":
+        image = SCREEN.read_bytes()
+        padding = bytes(MAX_IMAGE_BYTES - len(image))
+        name = "full.png"
+        (source / name).write_bytes(image[:-12] + padding + image[-12:])
+        request = replace(request, images=(name, "screen.png"))
+    else:
+        name = "extra/SKILL.md"
+        (source / name).parent.mkdir()
+        (source / name).write_bytes(
+            {
+                "skills": b"x" * SKILL_BYTES,
+                "nul": b"bad\0text",
+                "empty": b" \n\t",
+                "encoding": b"\xff",
+            }[case]
+        )
+        request = replace(request, skills=(name, SKILL))
+    git(home, "add", name, cwd=source)
+    git(home, "commit", "-m", "extra inputs", cwd=source)
+    revision = git(home, "rev-parse", "HEAD", cwd=source)
+    profile = PersonalCoding.configured(
+        json.dumps({"site": {"path": str(source), "rev": revision}}), "/bin", home
+    )
+    request = replace(request, rev=revision)
+    deadline = asyncio.get_running_loop().time() + 30
+
+    with pytest.raises(WorktreeError):
+        await profile.prepare(request, ATTEMPT, stop=asyncio.Event(), deadline=deadline)
+
+    assert not (home / "src").exists()
+    assert (source / "data").read_text() == "personal change\n"
+
+
+@pytest.mark.asyncio
+async def test_oversized_patch_preserves_edits_without_saving_a_partial_diff(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path.resolve()
+    profile, request = checkout(home)
+    stop = asyncio.Event()
+    deadline = asyncio.get_running_loop().time() + 30
+    repo, workspace = await profile.prepare(
+        request, ATTEMPT, stop=stop, deadline=deadline
+    )
+    generated = workspace.root / "generated"
+    generated.write_bytes(b"x" * MAX_PATCH_BYTES)
+
+    with pytest.raises(WorktreeError):
+        await repo.save_patch(workspace.root, deadline=deadline, stop=stop)
+
+    assert generated.stat().st_size == MAX_PATCH_BYTES
+    assert not workspace.root.with_suffix(".patch").exists()
+    assert not (home / "demo" / "generated").exists()
