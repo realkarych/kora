@@ -214,6 +214,15 @@ class ObjectPeer:
             reported = len(chosen_payload) if self.head_size is None else self.head_size
             write_head_response(writer, reported, headers)
             return
+        if b"\r\nrange: bytes=8192-16383\r\n" in request.lower():
+            extent = f"Content-Range: bytes 8192-16383/{len(chosen_payload)}".encode()
+            reply(
+                writer,
+                chosen_payload[8192:16384],
+                b"HTTP/1.1 206 Partial Content",
+                headers=headers + (extent,),
+            )
+            return
         reply(writer, chosen_payload, headers=headers)
 
 
@@ -261,6 +270,26 @@ class UnpinnedGetStore:
     async def get_async(self, path: str) -> object:
         self.get_calls += 1
         raise AssertionError("unpinned fallback must not run")
+
+
+@pytest.mark.asyncio
+async def test_range_verifies_incarnation_and_object_size(
+    kora_capture: Capture,
+) -> None:
+    ctx = context_for(kora_capture)
+    server = ObjectPeer()
+    async with peer(server.serve) as endpoint:
+        client = objects(endpoint.url, ctx.namespace_id)
+        copied = await client.copy(ctx, SOURCE, DATA)
+
+        section = await client.read_range(ctx, copied, 8192, 8192)
+        server.version = b"replacement"
+        with pytest.raises(KoraProtocolError) as failure:
+            await client.read_range(ctx, copied, 8192, 8192)
+
+    assert section == DATA[8192:16384]
+    assert failure.value.code == "storage_identity"
+    assert len(server.requests) == 4
 
 
 @pytest.mark.asyncio

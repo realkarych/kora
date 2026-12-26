@@ -23,6 +23,8 @@ def attempt_trace_elements() -> tuple[SchemaItem, ...]:
         Column("format_version", collated_text(16), nullable=False),
         *(Column(name, collated_text(11), nullable=False) for name in _AVAILABILITY),
         Column("blob_digest", collated_text(64)),
+        Column("receipt", collated_text(8192)),
+        Column("payload_state", collated_text(8), nullable=False, default="present"),
         *(Column(name, Integer) for name in _COUNTS),
         *(
             Column(

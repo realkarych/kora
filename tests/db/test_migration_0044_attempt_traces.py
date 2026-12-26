@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.agent_execution import AgentExecution, AgentExecutionRefused
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.routes import RouteName
 from kora.db.attempt_traces_v1 import ATTEMPT_TRACES_REVISION
 from kora.db.connection import (
     Database,
@@ -448,6 +449,42 @@ async def test_head_requires_recorded_claim_replay_and_dispatch_on_both_arms(
                 performed = await recorded_turn(pilot)
             experiments.append((receipt.arm, receipt.run_id, performed))
 
+        async with case.service.database.read_snapshot() as reader:
+            assignments = [entry[2] for entry in experiments]
+            statement = (
+                select(
+                    node_instance.c.run_id,
+                    attempt.c.id,
+                    attempt.c.execution_request,
+                    attempt_trace.c.attempt_id,
+                )
+                .join(node_instance, attempt.c.node_instance_id == node_instance.c.id)
+                .outerjoin(attempt_trace, attempt_trace.c.attempt_id == attempt.c.id)
+                .where(node_instance.c.run_id.in_(assignments))
+            )
+            arms = (await reader.execute(statement)).all()
+
+        hidden = [
+            await pilot.browser.get(
+                RouteName.ATTEMPT_TRACE.format(
+                    ns="default", run="run_" + run_id, attempt="att_" + identity
+                )
+                + "?view="
+                + view,
+                headers=pilot.maker,
+            )
+            for run_id, identity, _, _ in arms
+            for view in ("outline", "raw_output", "turns")
+        ]
+
+        assert len(arms) == 2
+        for response in hidden:
+            assert response.status_code == 404
+            assert response.json()["error"]["code"] == "API001"
+        for _, _, descriptor, retained in arms:
+            assert descriptor is not None
+            assert "attempt_trace_version" not in descriptor
+            assert retained is None
         assert report.eligible
         assert {report.pairs[0].baseline.run_id, report.pairs[0].candidate.run_id} == {
             "run_" + identity for identity in evaluations

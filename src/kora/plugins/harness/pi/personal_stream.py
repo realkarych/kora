@@ -19,6 +19,7 @@ from kora.plugins.harness.codex.personal_result import (
     PersonalResultError,
 )
 from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
+from kora.plugins.harness.trace_capture import observe_stdout
 from kora.protocols.harness import (
     DenialSample,
     OutputCandidate,
@@ -175,6 +176,7 @@ async def _read(
         _require(remaining >= 0 and events >= 0 and line.endswith(b"\n"))
         event = _object(decode_json(line, max_bytes=FRAME_BYTES))
         _require(event.get("type") in kinds)
+        observe_stdout(line)
         return event
 
     version = (await expect("session")).get("version")

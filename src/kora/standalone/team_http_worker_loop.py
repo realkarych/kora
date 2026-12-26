@@ -34,6 +34,8 @@ from kora.observability import (
     ProcessDiagnostics,
     SecretAdmissionError,
 )
+from kora.plugins.harness.trace_capture import observing
+from kora.protocols.attempt_trace import TRACE_VERSION
 from kora.protocols.deadline_records import parsed_instant
 from kora.protocols.evidence import (
     ClosureEvidence,
@@ -43,6 +45,7 @@ from kora.protocols.evidence import (
 )
 from kora.protocols.identity import Identifier, ProcessIdentity
 from kora.protocols.time import Clock, SystemClock
+from kora.standalone.trace_capture import capture_for
 from kora.standalone.worker_cancellation import (
     cancelled_completion,
     cancelled_grant,
@@ -422,6 +425,7 @@ class TeamHttpWorkerLoop:
                     dispatcher_id=grant.dispatcher_id,
                     lease_epoch=grant.lease_epoch,
                     request_digest=digest_hex,
+                    attempt_trace_version=TRACE_VERSION,
                 ),
             )
         except ApiError as error:
@@ -472,6 +476,12 @@ class TeamHttpWorkerLoop:
             return None
 
         deadline = asyncio.get_running_loop().time() + budget
+        capture = capture_for(
+            seal_response.attempt_trace_version,
+            claim.resolved_config.get("harness"),
+            team=True,
+            attached=docker is not None,
+        )
         cancellation = False
         try:
             if docker is not None:
@@ -480,15 +490,17 @@ class TeamHttpWorkerLoop:
                 execution = DockerExecution(
                     self.control, docker, claim, deadline, self.stop, self.poll_interval
                 )
-                outcome = await execution.run(payload)
+                with observing(capture):
+                    outcome = await execution.run(payload)
                 if outcome is None:
                     return None
                 cancellation = execution.cancelled
             else:
-                async with asyncio.timeout_at(deadline):
-                    outcome = await self.executor.execute(
-                        claim, payload, deadline=deadline, stop=self.stop
-                    )
+                with observing(capture):
+                    async with asyncio.timeout_at(deadline):
+                        outcome = await self.executor.execute(
+                            claim, payload, deadline=deadline, stop=self.stop
+                        )
         except asyncio.CancelledError:
             self.stop.set()
             raise
@@ -559,19 +571,20 @@ class TeamHttpWorkerLoop:
             outcome = WorkerExecutionOutcome(error_class="infrastructure")
 
         try:
-            return await self.worker_http.complete(
-                attempt_id,
-                WorkerAgentCompleteRequest(
-                    worker_id=grant.worker_id,
-                    incarnation_id=grant.incarnation_id,
-                    execution_domain_id=grant.execution_domain_id,
-                    dispatcher_id=grant.dispatcher_id,
-                    lease_epoch=grant.lease_epoch,
-                    request_digest=digest_hex,
-                    result=outcome.result,
-                    error_class=outcome.error_class,
-                ),
+            completion = WorkerAgentCompleteRequest(
+                worker_id=grant.worker_id,
+                incarnation_id=grant.incarnation_id,
+                execution_domain_id=grant.execution_domain_id,
+                dispatcher_id=grant.dispatcher_id,
+                lease_epoch=grant.lease_epoch,
+                request_digest=digest_hex,
+                result=outcome.result,
+                error_class=outcome.error_class,
             )
+            trace = capture.finish() if capture else None
+            if trace is not None:
+                completion = completion.with_attempt_trace(seal_response, trace)
+            return await self.worker_http.complete(attempt_id, completion)
         except ApiError as error:
             if not cancelled_completion(error):
                 raise

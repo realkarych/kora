@@ -1,11 +1,19 @@
 from dataclasses import dataclass
+from datetime import datetime
 from hashlib import sha256
-from typing import Literal
+from typing import Annotated, Literal
 
+from pydantic import Field, StrictBool
+from sqlalchemy import insert
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.db.attempt_trace import DIAGNOSIS_BYTES, trace_models, trace_producers
+from kora.db.attempt_trace import (
+    DIAGNOSIS_BYTES,
+    captured_row,
+    trace_models,
+    trace_producers,
+)
 from kora.db.cost_reads import payload, required_text
 from kora.db.run_input_reads import (
     RunInputBinding,
@@ -13,6 +21,7 @@ from kora.db.run_input_reads import (
     RunInputReadLimits,
     acquire_run_input_on_connection,
 )
+from kora.db.tables import attempt_trace
 from kora.db.worker_heartbeats import HEARTBEAT_VALUE_BYTES
 from kora.engine.agent_records import AgentRecordsRefused, read_agent_version
 from kora.engine.attempt_inputs import read_attempt_inputs, split_attempt_inputs
@@ -30,8 +39,19 @@ from kora.ir.structured_output import same_descriptor
 from kora.ir.transforms import project
 from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.ir.vcs_ref_json import canonical_bytes
+from kora.protocols.attempt_trace import (
+    DEFAULT_MAX_TRACE_BYTES,
+    TRACE_VERSION,
+    AttemptTrace,
+    TraceIndex,
+    TraceRefused,
+    TraceSummary,
+)
+from kora.protocols.boundary import BoundaryModel
 from kora.protocols.evidence import EvidenceScope
 from kora.protocols.first_agent import SummaryReference
+from kora.protocols.identity import Count, Identifier, Sha256
+from kora.protocols.storage_models import ContentRef
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.protocols.worker_claim_wire import MAX_REQUEST_DESCRIPTOR_BYTES
 
@@ -308,4 +328,167 @@ def verified_prompt(
         harness,
         sha256(instruction.encode()).hexdigest(),
         sha256(canonical_bytes(schema)).hexdigest(),
+    )
+
+
+class TraceReceipt(BoundaryModel):
+    namespace: Identifier
+    run_id: Identifier
+    attempt_id: Identifier
+    dispatcher_id: Identifier
+    request_digest: Sha256
+    content: ContentRef
+    blocks: Annotated[tuple[Sha256, ...], Field(min_length=1, max_length=32)]
+    gaps: StrictBool
+    raw_source_bytes: Count
+    raw_retained_bytes: Count
+
+    @classmethod
+    def staged(
+        cls,
+        namespace: str,
+        run_id: str,
+        attempt_id: str,
+        dispatcher_id: str,
+        request_digest: str,
+        content: ContentRef,
+        trace: AttemptTrace,
+    ) -> "TraceReceipt":
+        if (
+            content.total_size != trace.index.size
+            or content.address.payload_digest != "sha256:" + trace.digest
+        ):
+            raise TraceRefused()
+        receipt = cls(
+            namespace=namespace,
+            run_id=run_id,
+            attempt_id=attempt_id,
+            dispatcher_id=dispatcher_id,
+            request_digest=request_digest.removeprefix("sha256:"),
+            content=content,
+            blocks=tuple(block.hex() for block in trace.index.blocks),
+            gaps=trace.summary.gaps_detected,
+            raw_source_bytes=sum(item.source_bytes for item in trace.candidates),
+            raw_retained_bytes=sum(item.retained_bytes for item in trace.candidates),
+        )
+        if len(receipt.model_dump_json().encode()) > 8192:
+            raise TraceRefused()
+        return receipt
+
+
+@dataclass(frozen=True, slots=True)
+class CapturedTrace:
+    state: Literal["present", "expired", "missing"]
+    receipt: TraceReceipt
+    index: TraceIndex
+
+
+async def captured_trace(
+    connection: AsyncConnection,
+    namespace: str,
+    run_id: str,
+    attempt_id: str,
+    request: ClaimRequestDescriptor | None,
+    *,
+    expired: bool,
+) -> CapturedTrace | None:
+    row = await captured_row(connection, attempt_id)
+    if (
+        row is None
+        or row["availability"] == "unavailable"
+        and row["blob_digest"] is None
+    ):
+        return None
+    receipt = TraceReceipt.model_validate_json(required_text(row["receipt"]))
+    state = required_text(row["payload_state"])
+    digest = required_text(row["blob_digest"])
+    size = receipt.content.total_size
+    if (
+        not expired
+        and (
+            request is None
+            or request.attempt_trace_version != TRACE_VERSION
+            or request.digest != "sha256:" + receipt.request_digest
+        )
+        or row["format_version"] != TRACE_VERSION
+        or (receipt.namespace, receipt.run_id, receipt.attempt_id)
+        != (namespace, run_id, attempt_id)
+        or receipt.content.address.payload_digest != "sha256:" + digest
+        or not 0 < size <= DEFAULT_MAX_TRACE_BYTES
+        or len(receipt.blocks) != (size + 8191) // 8192
+        or state not in ("present", "missing", "expired", "expiring")
+        or row["availability"] not in ("present", "masked", "truncated")
+        or row["turns_availability"] != row["availability"]
+        or row["raw_output_availability"]
+        not in ("present", "masked", "truncated", "unavailable")
+        or any(
+            type(row[key]) is not int
+            for key in (
+                "turn_count",
+                "tool_call_count",
+                "candidate_count",
+                "source_bytes",
+                "retained_bytes",
+            )
+        )
+        or not 0 < row["turn_count"] <= 8192
+        or not 0 <= row["tool_call_count"] + row["candidate_count"] <= row["turn_count"]
+        or (row["candidate_count"] == 0)
+        != (row["raw_output_availability"] == "unavailable")
+        or not receipt.raw_retained_bytes <= row["retained_bytes"] <= size
+        or receipt.raw_source_bytes > row["source_bytes"]
+    ):
+        raise TraceRefused()
+    summary = TraceSummary(
+        row["availability"],
+        row["raw_output_availability"],
+        row["turns_availability"],
+        row["source_bytes"],
+        row["retained_bytes"],
+        row["turn_count"],
+        row["tool_call_count"],
+        row["candidate_count"],
+        row["masked"],
+        row["truncated"],
+        receipt.gaps,
+    )
+    blocks = tuple(bytes.fromhex(block) for block in receipt.blocks)
+    return CapturedTrace(
+        "present"
+        if state == "present"
+        else "missing"
+        if state == "missing"
+        else "expired",
+        receipt,
+        TraceIndex(digest, size, blocks, summary),
+    )
+
+
+async def publish_trace(
+    connection: AsyncConnection,
+    attempt_id: str,
+    index: TraceIndex,
+    receipt: str,
+    captured_at: datetime,
+) -> None:
+    summary = index.summary
+    await connection.execute(
+        insert(attempt_trace).values(
+            attempt_id=attempt_id,
+            format_version=TRACE_VERSION,
+            blob_digest=index.digest,
+            receipt=receipt,
+            captured_at=captured_at,
+            payload_state="present",
+            availability=summary.availability,
+            raw_output_availability=summary.raw_output_availability,
+            turns_availability=summary.turns_availability,
+            source_bytes=summary.source_bytes,
+            retained_bytes=summary.retained_bytes,
+            turn_count=summary.turn_count,
+            tool_call_count=summary.tool_call_count,
+            candidate_count=summary.candidate_count,
+            masked=summary.masked,
+            truncated=summary.truncated,
+        )
     )

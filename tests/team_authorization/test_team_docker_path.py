@@ -230,6 +230,20 @@ async def team_execution(
                 headers=site.viewer,
             )
             assert saved.status_code == 200, saved.text
+            trace_path = (
+                f"/api/v1/namespaces/default/runs/{run.run_id}"
+                f"/attempts/att_{claim.attempt_id}/trace"
+            )
+            raw = await site.browser.get(
+                trace_path, params={"view": "raw_output"}, headers=site.viewer
+            )
+            turns = await site.browser.get(
+                trace_path, params={"view": "turns"}, headers=site.viewer
+            )
+            assert raw.status_code == turns.status_code == 200
+            assert raw.json()["content_chunk"] == '{"ok":true}'
+            assert turns.json()["turns"][-1]["text"] == raw.json()["content_chunk"]
+            assert "private-stderr" not in turns.text
             return RunResult.model_validate_json(saved.content)
 
 

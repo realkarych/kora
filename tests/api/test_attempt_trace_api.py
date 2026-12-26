@@ -56,7 +56,7 @@ async def test_agent_failure_exposes_only_verified_fields(
         events = await client.get(
             path.partition("/attempts/")[0] + "/events", headers=headers
         )
-        unavailable = [
+        captured = [
             await client.get(path + "?view=" + view, headers=headers)
             for view in ("raw_output", "turns")
         ]
@@ -82,7 +82,8 @@ async def test_agent_failure_exposes_only_verified_fields(
         == sha256(page.prompt_chunk.encode()).hexdigest()
     )
     assert header.sections["validation"].availability == "present"
-    assert header.turn_count is header.tool_call_count is None
+    assert header.turn_count == 1
+    assert header.tool_call_count == 0
     assert header.next_recommended_view == "validation"
     assert len(header.spans) == 1
     assert header.spans[0].status == "error"
@@ -100,17 +101,15 @@ async def test_agent_failure_exposes_only_verified_fields(
     assert not page.resolved_inputs_truncated
     assert all(
         item.headers["cache-control"] == "no-store"
-        for item in (outline, prompt, validation, *unavailable)
+        for item in (outline, prompt, validation, *captured)
     )
     assert all(
-        header.sections[key].availability == "unavailable"
+        header.sections[key].availability == "present"
         for key in ("turns", "raw_output")
     )
-    assert all(
-        item.status_code == 404
-        and item.json()["error"]["details"] == {"reason": "trace_unavailable"}
-        for item in unavailable
-    )
+    assert [item.status_code for item in captured] == [200, 200]
+    assert "rejected-value" in captured[0].json()["content_chunk"]
+    assert captured[1].json()["turns"][0]["text"] == captured[0].json()["content_chunk"]
     assert "validation_diagnosis" not in events.text
     assert "/groups/" not in events.text
     for marker in (CANARY, "rejected-value", "delivery"):

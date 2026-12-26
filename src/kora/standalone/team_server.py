@@ -916,7 +916,9 @@ def build_team_server_apps(
         run_cancellation=RunCancellationRoutes(database, identifiers, limits),
         run_cost=RunCostRoute(database, clock),
         run_inputs=RunInputsRoute(database),
-        attempt_trace=AttemptTraceRoute(database, records.trace_request),
+        attempt_trace=AttemptTraceRoute(
+            database, records.trace_request, records.trace_range
+        ),
         run_actions=RunActionsRoute(database, clock),
         run_events=RunEventRoute(database, clock),
         run_result=RunResultRoute(database, records.read),

@@ -59,6 +59,7 @@ from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.first_agent import FirstAgentMismatch
 from kora.protocols.inbox import InboxItem
+from kora.protocols.storage_models import ContentRef
 from kora.protocols.time import Clock
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.standalone.agent_artifacts import AgentArtifactError, AgentArtifacts
@@ -167,6 +168,31 @@ class AgentRecords:
             request_digest=None,
             deadline=None,
         )
+
+    async def stage_trace(
+        self, claim: WorkerClaim, request: ClaimRequestDescriptor, payload: bytes
+    ) -> ContentRef:
+        try:
+            ctx = self._protocol(claim.namespace_id, claim.run_id, claim.attempt_id)
+            await self.storage.read_request(ctx, request)
+            return await self.storage.save_trace(ctx, claim, payload)
+        except _READ_FAILURES:
+            raise_safe(RunResultUnavailable())
+
+    async def trace_range(
+        self,
+        namespace_id: str,
+        run_id: str,
+        attempt_id: str,
+        content: ContentRef,
+        offset: int,
+        length: int,
+    ) -> bytes:
+        try:
+            ctx = self._protocol(namespace_id, run_id, attempt_id)
+            return await self.storage.trace_range(ctx, content, offset, length)
+        except _READ_FAILURES:
+            raise_safe(RunResultUnavailable())
 
     async def trace_request(
         self,

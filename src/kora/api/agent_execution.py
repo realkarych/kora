@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.run_result_route import RunResultUnavailable
+from kora.db.attempt_trace import trace_allowed
 from kora.db.claim_source_values import prepare_claim_sources
 from kora.db.claim_sources import acquire_claim_sources
 from kora.db.claim_sources_v1 import SOURCE_FIELDS
@@ -26,9 +27,14 @@ from kora.db.first_claim_basis import (
 )
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.transactions import writer_transaction
-from kora.engine.agent_completion import cancelled_completion_matches, finish_agent
+from kora.engine.agent_completion import (
+    cancelled_completion_matches,
+    finish_agent,
+    verify_trace_authority,
+)
 from kora.engine.agent_records import AgentArtifact, BranchSourcesPublished
 from kora.engine.attempt_claims import claim_policy_current
+from kora.engine.attempt_trace import TraceReceipt, publish_trace
 from kora.engine.branch_selection import BranchInputs
 from kora.engine.claim_context import ClaimTarget, claim_body
 from kora.engine.claim_sources import (
@@ -60,8 +66,16 @@ from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.models.team_http_worker import WorkerAgentBinding
 from kora.models.worker_claims import WorkerClaim
 from kora.observability.errors import raise_safe
+from kora.protocols.attempt_trace import (
+    TRACE_VERSION,
+    AttemptTrace,
+    TraceIndex,
+    TraceVersion,
+    decode_trace,
+)
 from kora.protocols.authentication import Principal
 from kora.protocols.history import chain_step, record_bytes
+from kora.protocols.storage_models import ContentRef
 from kora.protocols.time import Clock
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.protocols.worker_heartbeats import WorkerHeartbeat
@@ -72,7 +86,15 @@ class AgentExecutionRefused(ValueError):
         super().__init__("agent execution was refused")
 
 
+class _TraceOmitted(RuntimeError):
+    pass
+
+
 class AgentPublisher(Protocol):
+    async def stage_trace(
+        self, claim: WorkerClaim, request: ClaimRequestDescriptor, payload: bytes
+    ) -> ContentRef: ...
+
     async def stage_branch_value(
         self, namespace: str, producer: str, artifact: AgentArtifact
     ) -> BranchValue: ...
@@ -192,6 +214,18 @@ class AgentExecution:
             raise AgentExecutionRefused()
 
     async def _authorized(self, authority: ExpiryContext, claim: WorkerClaim) -> bool:
+        return await self._permitted(
+            authority.connection, authority.scope.graph_id, claim, lock=True
+        )
+
+    async def _permitted(
+        self,
+        connection: AsyncConnection,
+        graph_id: str,
+        claim: WorkerClaim,
+        *,
+        lock: bool,
+    ) -> bool:
         team = self.team
         grant = claim.current_grant
         if team is not None and (
@@ -205,13 +239,13 @@ class AgentExecution:
         ):
             raise AgentExecutionRefused()
         permitted = await GraphAccounts().permits_claim(
-            authority.connection,
+            connection,
             claim.namespace_id,
-            authority.scope.graph_id,
+            graph_id,
             claim.run_id,
             team=team is not None,
             recorded=team.recorded_claim if team else None,
-            lock=True,
+            lock=lock,
         )
         if team is None:
             if not permitted:
@@ -219,9 +253,7 @@ class AgentExecution:
             return True
         return (
             permitted
-            and await team.available_for(
-                authority.connection, claim.namespace_id, lock=True
-            )
+            and await team.available_for(connection, claim.namespace_id, lock=lock)
             and team.confirmed() is True
         )
 
@@ -321,7 +353,9 @@ class AgentExecution:
         claim: WorkerClaim,
         principal: Principal,
         descriptor: ClaimRequestDescriptor,
-    ) -> None:
+        *,
+        trace_version: TraceVersion | None = None,
+    ) -> ClaimRequestDescriptor:
         async with self._transaction(claim, principal, sealed=False) as (
             authority,
             current,
@@ -349,6 +383,25 @@ class AgentExecution:
                 or not 0 < descriptor.storage_ref.total_size <= 1024**2
             ):
                 raise AgentExecutionRefused()
+            if descriptor.attempt_trace_version is not None:
+                raise AgentExecutionRefused()
+            if (
+                trace_version == TRACE_VERSION
+                and claim.execution_context.kind == "agent"
+                and claim.resolved_config.get("harness") in ("codex", "pi")
+                and await trace_allowed(
+                    authority.connection, claim.namespace_id, claim.run_id
+                )
+            ):
+                try:
+                    descriptor = ClaimRequestDescriptor.model_validate(
+                        {
+                            **descriptor.model_dump(),
+                            "attempt_trace_version": TRACE_VERSION,
+                        }
+                    )
+                except ValidationError:
+                    pass
             limits = self.limits.snapshot.sources
             values: JsonObject = {
                 "execution_request": descriptor.model_dump(mode="json")
@@ -379,6 +432,8 @@ class AgentExecution:
             )
             if self.team is not None:
                 writer_transaction(authority.connection).before_commit(self._confirm)
+
+        return descriptor
 
     async def require_team_dispatch(
         self, claim: WorkerClaim, principal: Principal, digest: str
@@ -412,6 +467,97 @@ class AgentExecution:
                 raise AgentExecutionRefused()
             writer_transaction(authority.connection).before_commit(self._confirm)
 
+    async def _stage_trace(
+        self,
+        claim: WorkerClaim,
+        principal: Principal,
+        descriptor: ClaimRequestDescriptor,
+        trace: AttemptTrace | None,
+        error: ErrorClass | None,
+    ) -> tuple[TraceReceipt, TraceIndex] | None:
+        if (
+            trace is None
+            or descriptor.attempt_trace_version != TRACE_VERSION
+            or claim.execution_context.kind != "agent"
+            or claim.resolved_config.get("harness") not in ("codex", "pi")
+        ):
+            return None
+        deadline = asyncio.get_running_loop().time() + min(
+            2.0, self.limits.read_seconds
+        )
+        try:
+            async with asyncio.timeout_at(deadline):
+                checked = decode_trace(trace.payload, digest=trace.digest)
+                if not checked.turns:
+                    return None
+                async with self.db.read_snapshot(deadline=deadline) as reader:
+                    current = await heartbeat_context(
+                        reader,
+                        claim.attempt_id,
+                        WorkerHeartbeat(
+                            lease_epoch=claim.lease_epoch,
+                            dispatcher_id=claim.dispatcher_id,
+                        ),
+                        principal,
+                        self.clock.now,
+                        self.limits.history,
+                        self.limits.worker_bytes,
+                    )
+                    _check_identity(claim, current, self.team)
+                    if (
+                        current.run.id != claim.run_id
+                        or not await trace_allowed(
+                            reader, claim.namespace_id, claim.run_id
+                        )
+                        or not await self._permitted(
+                            reader, current.run.graph_id, claim, lock=False
+                        )
+                    ):
+                        return None
+                    await verify_trace_authority(
+                        reader,
+                        current,
+                        descriptor,
+                        claim.current_grant,
+                        error,
+                        self.clock.now(),
+                        personal=self.team is None,
+                        image=self.team.docker_image_digest if self.team else None,
+                    )
+                if self.team is not None:
+                    self._confirm()
+                now = self.clock.now()
+                if any(
+                    cutoff is not None and (cutoff - now).total_seconds() < 3
+                    for cutoff in (
+                        current.attempt.deadline,
+                        current.attempt.lease_until,
+                    )
+                ):
+                    return None
+                content = await self.records.stage_trace(
+                    claim, descriptor, checked.payload
+                )
+                receipt = TraceReceipt.staged(
+                    claim.namespace_id,
+                    claim.run_id,
+                    claim.attempt_id,
+                    claim.dispatcher_id,
+                    descriptor.digest,
+                    content,
+                    checked,
+                )
+                return receipt, checked.index
+        except (
+            DatabaseSnapshotRejected,
+            SQLAlchemyError,
+            RunResultUnavailable,
+            OSError,
+            ValueError,
+            RecursionError,
+        ):
+            return None
+
     async def complete(
         self,
         claim: WorkerClaim,
@@ -423,12 +569,14 @@ class AgentExecution:
         *,
         reason: ExecutionFailureReason | None = None,
         diagnosis: ValidationDiagnosis | None = None,
+        trace: AttemptTrace | None = None,
     ) -> None:
+        staged = await self._stage_trace(claim, principal, descriptor, trace, error)
         source = artifacts[0].draft_source if artifacts is not None else None
         pending: frozenset[str] = (
             source.branch_pending if source is not None else frozenset()
         )
-        for _ in range(len(pending) + 1):
+        for _ in range(len(pending) + 1 + int(staged is not None)):
             try:
                 await self._complete_once(
                     claim,
@@ -439,8 +587,11 @@ class AgentExecution:
                     error,
                     reason=reason,
                     diagnosis=diagnosis,
+                    staged=staged,
                 )
                 return
+            except _TraceOmitted:
+                staged = None
             except BranchSourcesPublished as changed:
                 if (
                     self.team is not None
@@ -480,6 +631,7 @@ class AgentExecution:
         *,
         reason: ExecutionFailureReason | None = None,
         diagnosis: ValidationDiagnosis | None = None,
+        staged: tuple[TraceReceipt, TraceIndex] | None = None,
     ) -> None:
         inputs = None
         if (
@@ -508,6 +660,7 @@ class AgentExecution:
                 source_binding_digest = None
                 error = ErrorClass.INFRASTRUCTURE
                 diagnosis = None
+                staged = None
                 if reason is not ExecutionFailureReason.WORKER_SHUTDOWN:
                     reason = None
             if error is None:
@@ -521,6 +674,25 @@ class AgentExecution:
                 )
             elif artifacts is not None or source_binding_digest is not None:
                 raise AgentExecutionRefused()
+            if staged is not None:
+                try:
+                    if not await trace_allowed(
+                        authority.connection, claim.namespace_id, claim.run_id
+                    ):
+                        staged = None
+                    else:
+                        await verify_trace_authority(
+                            authority.connection,
+                            current,
+                            saved,
+                            claim.current_grant,
+                            error,
+                            self.clock.now(),
+                            personal=self.team is None,
+                            image=self.team.docker_image_digest if self.team else None,
+                        )
+                except ValueError:
+                    staged = None
             await finish_agent(
                 authority,
                 current,
@@ -548,5 +720,31 @@ class AgentExecution:
                 else None,
                 inputs=inputs if artifacts is not None else None,
             )
-            if self.team is not None and (error is None or diagnosis is not None):
+            if staged is not None:
+                receipt, index = staged
+                try:
+                    await publish_trace(
+                        authority.connection,
+                        claim.attempt_id,
+                        index,
+                        receipt.model_dump_json(),
+                        self.clock.now(),
+                    )
+                except (SQLAlchemyError, ValueError):
+                    raise _TraceOmitted() from None
+
+                def confirm_trace() -> None:
+                    now = self.clock.now()
+                    if (
+                        self.team is not None
+                        and self.team.confirmed() is not True
+                        or current.attempt.lease_until is None
+                        or current.attempt.lease_until <= now
+                        or current.attempt.deadline is not None
+                        and current.attempt.deadline <= now
+                    ):
+                        raise _TraceOmitted()
+
+                writer_transaction(authority.connection).before_commit(confirm_trace)
+            elif self.team is not None and (error is None or diagnosis is not None):
                 writer_transaction(authority.connection).before_commit(self._confirm)

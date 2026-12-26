@@ -448,6 +448,39 @@ class AgentArtifacts:
         async with self._open() as storage:
             return await _Stage(storage, ctx, stage_id).publish(payload, digest)
 
+    async def save_trace(
+        self, ctx: ProtocolContext, claim: WorkerClaim, payload: bytes
+    ) -> ContentRef:
+        async with self._lock:
+            return await self._publish(
+                ctx,
+                claim,
+                "attempt_trace",
+                claim.execution_context.execution_contract_digest,
+                payload,
+            )
+
+    async def trace_range(
+        self, ctx: ProtocolContext, content: ContentRef, offset: int, length: int
+    ) -> bytes:
+        data = bytearray()
+        async with self._lock, self._open() as storage:
+            if storage.identity() != content.address.storage_identity:
+                raise AgentArtifactError()
+            while len(data) < length:
+                count = min(MAX_CHUNK_BYTES, length - len(data))
+                start = len(data)
+                async with await storage.get_range(
+                    content, offset + start, count, ctx
+                ) as stream:
+                    async for chunk in stream:
+                        if len(data) + len(chunk) > start + count:
+                            raise AgentArtifactError()
+                        data.extend(chunk)
+                if len(data) != start + count:
+                    raise AgentArtifactError()
+        return bytes(data)
+
     async def save_request(
         self, ctx: ProtocolContext, claim: WorkerClaim, request: bytes
     ) -> ClaimRequestDescriptor:

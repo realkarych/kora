@@ -79,13 +79,20 @@ class HarnessTrace:
         self.harness = harness
         self.team = team
         self.writer = writer or TraceWriter()
-        self._thread = message_identity(thread_id) if harness == "codex" else ""
-        self._turn = message_identity(turn_id) if harness == "codex" else ""
+        try:
+            self._thread = message_identity(thread_id) if harness == "codex" else ""
+            self._turn = message_identity(turn_id) if harness == "codex" else ""
+        except MessageRefused:
+            raise TraceRefused() from None
         self._messages: dict[str, tuple[bytes, bool]] = {}
         self._pending: set[str] = set()
         self._calls: dict[str, str] = {}
         self._done = False
         self._events = 0
+
+    def feed(self, stream: int, data: bytes) -> None:
+        if stream == 1:
+            self.line(data)
 
     def line(self, line: bytes) -> None:
         if self.harness == "claude":

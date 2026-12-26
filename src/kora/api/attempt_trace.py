@@ -40,7 +40,9 @@ from kora.db.retention_reads import PayloadRetention, read_payload_retentions
 from kora.engine.attempt_trace import (
     BINDING_BYTES,
     PROFILE,
+    CapturedTrace,
     VerifiedPrompt,
+    captured_trace,
     observed_request,
     prompt_basis,
     request_descriptor,
@@ -58,18 +60,29 @@ from kora.models.attempt_trace import (
     AttemptTraceOutlineResponse,
     AttemptTracePromptResponse,
     AttemptTraceQuery,
+    AttemptTraceRawOutputResponse,
     AttemptTraceResponse,
+    AttemptTraceTurnsResponse,
     AttemptTraceValidationResponse,
     RequestState,
+    Retained,
     SectionStatus,
     TraceSection,
     TraceSpanSummary,
+    TraceTurnItem,
     ValidationDiagnosis,
 )
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope, TraceUnavailableDetails
 from kora.models.run_events import PAGE_BYTES, ULID_PATTERN
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
+from kora.protocols.attempt_trace import (
+    TraceCursorScope,
+    TracePage,
+    TraceRefused,
+    read_trace_page,
+)
 from kora.protocols.authentication import Authenticator, Principal
+from kora.protocols.storage_models import ContentRef
 from kora.protocols.time import Clock
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.protocols.worker_claim_wire import MAX_REQUEST_DESCRIPTOR_BYTES
@@ -93,7 +106,10 @@ WRAPPER_NOTE = (
     "and may supply the schema separately."
 )
 Reader = Callable[[str, str, str, ClaimRequestDescriptor], Awaitable[JsonObject]]
-Availability = Literal["present", "unavailable", "missing", "expired"]
+RangeReader = Callable[[str, str, str, ContentRef, int, int], Awaitable[bytes]]
+Availability = Literal[
+    "present", "unavailable", "missing", "expired", "masked", "truncated"
+]
 
 
 def _query(raw: bytes) -> AttemptTraceQuery:
@@ -254,6 +270,78 @@ class _Snapshot:
     diagnosis: ValidationDiagnosis | None = None
     state: RequestState = "unknown"
     model: str | None = None
+    captured: CapturedTrace | None = None
+    continuation: TraceCursorScope | None = None
+    offset: int = 0
+
+    def capture_status(self, raw: bool, expired: bool) -> SectionStatus:
+        if self.captured is None:
+            return SectionStatus(availability="unavailable")
+        index = self.captured.index
+        summary = index.summary
+        status = summary.raw_output_availability if raw else summary.turns_availability
+        if status == "unavailable":
+            return SectionStatus(availability="unavailable")
+        if expired or self.captured.state != "present":
+            return SectionStatus(
+                availability="expired" if expired else self.captured.state
+            )
+        receipt = self.captured.receipt
+        return SectionStatus(
+            availability=status,
+            digest=index.digest,
+            source_bytes=receipt.raw_source_bytes if raw else summary.source_bytes,
+            retained_bytes=receipt.raw_retained_bytes
+            if raw
+            else summary.retained_bytes,
+        )
+
+    def captured_page(
+        self, page: TracePage | None, status: Retained
+    ) -> AttemptTraceResponse | Response:
+        if page is None or self.continuation is None or self.captured is None:
+            return refusal(ApiErrorCode.UNAVAILABLE)
+        following = (
+            self.continuation.encode(self.cursor.key, page.next_offset)
+            if page.next_offset is not None
+            else None
+        )
+        if self.header.view == "raw_output":
+            candidate = page.candidate
+            if candidate is None:
+                return refusal(ApiErrorCode.UNAVAILABLE)
+            return AttemptTraceRawOutputResponse(
+                **self.header.model_dump(),
+                candidate_index=candidate.candidate_index,
+                availability=status,
+                content_chunk=candidate.text,
+                offset_bytes=page.offset_bytes,
+                total_bytes=candidate.retained_bytes,
+                masked=candidate.masked,
+                truncated=candidate.truncated,
+                next_cursor=following,
+            )
+        return AttemptTraceTurnsResponse(
+            **self.header.model_dump(),
+            availability=status,
+            turns=[
+                TraceTurnItem(
+                    seq=item.seq,
+                    role=item.role,
+                    kind=item.kind,
+                    call_id=item.call_id,
+                    tool_name=item.tool_name,
+                    is_error=item.is_error,
+                    text=item.text,
+                    truncated=item.truncated,
+                    masked=item.masked,
+                    timestamp=item.timestamp.isoformat() if item.timestamp else None,
+                )
+                for item in page.turns
+            ],
+            next_cursor=following,
+            truncated=self.captured.index.summary.truncated,
+        )
 
     def prompt_availability(self, expired: bool) -> Availability:
         if self.header.node_kind != "agent" or not self.row["has_request"]:
@@ -271,7 +359,13 @@ class _Snapshot:
         query: AttemptTraceQuery,
         prompt: VerifiedPrompt | None,
         expired: bool,
+        page: TracePage | None,
     ) -> AttemptTraceResponse | Response:
+        raw = self.capture_status(True, expired)
+        turns = self.capture_status(False, expired)
+        summary = (
+            self.captured.index.summary if self.captured and turns.digest else None
+        )
         availability: dict[TraceSection, Availability] = {
             "prompt": self.prompt_availability(expired),
             "validation": "expired"
@@ -279,15 +373,19 @@ class _Snapshot:
             else "present"
             if not expired and self.diagnosis is not None
             else "unavailable",
-            "raw_output": "unavailable",
-            "turns": "unavailable",
+            "raw_output": raw.availability,
+            "turns": turns.availability,
         }
         if availability["prompt"] != "present":
             prompt = None
         diagnosis = self.diagnosis if availability["validation"] == "present" else None
         header = self.header
-        if query.view != "outline" and availability[query.view] != "present":
-            return _unavailable(availability[query.view] == "expired")
+        if query.view != "outline":
+            status = availability[query.view]
+            if status in ("expired", "missing", "unavailable"):
+                return _unavailable(status == "expired")
+            if query.view in ("raw_output", "turns"):
+                return self.captured_page(page, status)
         if query.view == "prompt":
             if prompt is None or self.descriptor is None:
                 return refusal(ApiErrorCode.UNAVAILABLE)
@@ -298,13 +396,17 @@ class _Snapshot:
             return AttemptTraceValidationResponse(
                 **header.model_dump(),
                 diagnosis=diagnosis,
-                candidate_index=None,
+                candidate_index=summary.candidate_count - 1
+                if summary and summary.candidate_count and not summary.gaps_detected
+                else None,
                 schema_digest=prompt.schema_digest if prompt else None,
             )
         sections: dict[TraceSection, SectionStatus] = {
             name: SectionStatus(availability=state)
             for name, state in availability.items()
         }
+        sections["raw_output"] = raw
+        sections["turns"] = turns
         if prompt is not None:
             sections["prompt"] = _section(prompt.prompt)
         if diagnosis is not None:
@@ -320,10 +422,14 @@ class _Snapshot:
             sections=sections,
             validation_diagnosis=diagnosis,
             spans=[_span(header, self.row["started_at"], self.row["finished_at"])],
-            turn_count=None,
-            tool_call_count=None,
+            turn_count=summary.turn_count if summary else None,
+            tool_call_count=summary.tool_call_count if summary else None,
             next_recommended_view="validation"
             if diagnosis
+            else "raw_output"
+            if raw.digest
+            else "turns"
+            if turns.digest
             else "prompt"
             if prompt
             else None,
@@ -334,6 +440,7 @@ class _Snapshot:
 class AttemptTraceRoute:
     database: Database
     reader: Reader
+    range_reader: RangeReader | None = None
     key: bytes = field(
         default_factory=lambda: secrets.token_bytes(32), repr=False, init=False
     )
@@ -424,6 +531,7 @@ class _TraceRead:
             scope = canonical_bytes(
                 {
                     "scope": [
+                        self.request.url.path,
                         principal.owner,
                         principal.token_id,
                         namespace,
@@ -434,7 +542,11 @@ class _TraceRead:
                 }
             )
             cursor = _Cursor(self.route.key, scope)
-            if query.cursor is not None and not cursor.accepts(query.cursor):
+            if (
+                query.cursor is not None
+                and query.view == "prompt"
+                and not cursor.accepts(query.cursor)
+            ):
                 return page_refusal(INVALID_CURSOR)
             policies = await read_payload_retentions(connection, namespace, {run_id})
             policy = policies.get(run_id)
@@ -446,7 +558,9 @@ class _TraceRead:
                 identity,
                 expired=expired,
                 descriptor_bytes=MAX_REQUEST_DESCRIPTOR_BYTES,
-                binding_bytes=BINDING_BYTES,
+                binding_bytes=None
+                if query.view in ("raw_output", "turns")
+                else BINDING_BYTES,
             )
             status = row["status"]
             header = AttemptTraceHeader(
@@ -469,9 +583,48 @@ class _TraceRead:
                 else None,
                 view=query.view,
             )
+            descriptor = (
+                request_descriptor(row)
+                if not expired and row["kind"] == "agent"
+                else None
+            )
+            captured = None
+            if row["kind"] == "agent" and query.view != "prompt":
+                captured = await captured_trace(
+                    connection, namespace, run_id, identity, descriptor, expired=expired
+                )
             if expired or query.view in ("raw_output", "turns"):
-                return _Snapshot(namespace, header, row, policy, expired, cursor)
-            descriptor = request_descriptor(row) if row["kind"] == "agent" else None
+                continuation = None
+                offset = 0
+                if query.view in ("raw_output", "turns"):
+                    if captured is not None:
+                        continuation = TraceCursorScope(
+                            reader_identity=sha256(scope).hexdigest(),
+                            namespace_id=namespace,
+                            run_id=run_id,
+                            attempt_id=identity,
+                            view=query.view,
+                            evidence_digest=captured.index.digest,
+                        )
+                    if query.cursor is not None:
+                        if continuation is None:
+                            return page_refusal(INVALID_CURSOR)
+                        try:
+                            offset = continuation.decode(cursor.key, query.cursor)
+                        except TraceRefused:
+                            return page_refusal(INVALID_CURSOR)
+                return _Snapshot(
+                    namespace,
+                    header,
+                    row,
+                    policy,
+                    expired,
+                    cursor,
+                    descriptor,
+                    captured=captured,
+                    continuation=continuation,
+                    offset=offset,
+                )
             basis = None
             state: RequestState = "unknown"
             model = None
@@ -499,7 +652,46 @@ class _TraceRead:
                 diagnosis,
                 state,
                 model,
+                captured,
             )
+
+    async def read_page(
+        self, before: _Snapshot, query: AttemptTraceQuery
+    ) -> TracePage | None:
+        captured = before.captured
+        reader = self.route.range_reader
+        if (
+            query.view not in ("turns", "raw_output")
+            or reader is None
+            or captured is None
+            or before.expired
+            or _expired(before.policy, self.clock)
+            or not before.capture_status(query.view == "raw_output", False).digest
+        ):
+            return None
+        receipt = captured.receipt
+
+        async def read(offset: int, length: int) -> bytes:
+            return await reader(
+                receipt.namespace,
+                receipt.run_id,
+                receipt.attempt_id,
+                receipt.content,
+                offset,
+                length,
+            )
+
+        try:
+            return await read_trace_page(
+                captured.index,
+                read,
+                query.view,
+                offset=before.offset,
+                limit=query.limit,
+                max_bytes=query.max_bytes,
+            )
+        except (RunResultUnavailable, OSError, ValueError, RecursionError):
+            return None
 
     async def reauthenticate(
         self, before: Principal, namespace: str
@@ -551,6 +743,7 @@ class _TraceRead:
                 principal = current_exchange().principal
                 if principal is None:
                     return refusal(ApiErrorCode.UNAUTHENTICATED), 0
+                page = await self.read_page(before, query)
                 prompt = None
                 if (
                     before.basis
@@ -602,7 +795,9 @@ class _TraceRead:
                     )
                 ):
                     return refusal(ApiErrorCode.UNAVAILABLE), 0
-                response = after.project(query, prompt, expired)
+                if before.captured != after.captured:
+                    page = None
+                response = after.project(query, prompt, expired, page)
                 if isinstance(response, Response):
                     return response, 0
                 content = response.model_dump_json().encode()

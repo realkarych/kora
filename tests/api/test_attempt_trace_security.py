@@ -24,6 +24,7 @@ from kora.models.console import LOGIN_LINK_PATH
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.plugins.storage.content_files import content_path
 from kora.protocols.authentication import AuthenticationContext, Principal, RequestInfo
+from kora.protocols.storage_models import ContentRef
 from kora.protocols.time import SystemClock
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.standalone.agent_artifacts import AgentArtifacts
@@ -164,6 +165,7 @@ class PausedReader:
     resume: asyncio.Event = field(default_factory=asyncio.Event)
     released: asyncio.Event = field(default_factory=asyncio.Event)
     reads: int = 0
+    ranges: list[tuple[int, int]] = field(default_factory=list[tuple[int, int]])
 
     async def read(
         self,
@@ -176,12 +178,32 @@ class PausedReader:
         document = await self.records.trace_request(
             namespace, run_id, attempt_id, descriptor
         )
+        await self.pause()
+        return document
+
+    async def read_range(
+        self,
+        namespace: str,
+        run_id: str,
+        attempt_id: str,
+        content: ContentRef,
+        offset: int,
+        length: int,
+    ) -> bytes:
+        self.reads += 1
+        self.ranges.append((offset, length))
+        block = await self.records.trace_range(
+            namespace, run_id, attempt_id, content, offset, length
+        )
+        await self.pause()
+        return block
+
+    async def pause(self) -> None:
         self.entered.set()
         try:
             await self.resume.wait()
         finally:
             self.released.set()
-        return document
 
 
 def reader_for(flow: Scenario) -> PausedReader:
@@ -404,12 +426,18 @@ async def test_continuation_reports_unavailable_evidence_only_for_its_reader(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("browser", [True, False])
+@pytest.mark.parametrize("view", ["prompt", "raw_output", "turns"])
 async def test_reauthenticate_reader_after_storage(
     scenario: Scenario,
     api_capture: Capture,
     browser: bool,
+    view: str,
 ) -> None:
-    await scenario.execute(AGENT, {"input": CANARY * 140}, {"triage": {"groups": []}})
+    await scenario.execute(
+        AGENT,
+        {"input": CANARY * 140},
+        {"triage": {"groups": [{"topic": "billing"} for _ in range(75)]}},
+    )
     path = await trace_path(scenario, "triage")
     reader = reader_for(scenario)
     database = scenario.database
@@ -424,7 +452,7 @@ async def test_reauthenticate_reader_after_storage(
         clock,
         RequestIds(),
         run_events=RunEventRoute(database, clock),
-        attempt_trace=AttemptTraceRoute(database, reader.read),
+        attempt_trace=AttemptTraceRoute(database, reader.read, reader.read_range),
         console=console,
     )
     bearer = authorization(scenario.credential)
@@ -442,7 +470,7 @@ async def test_reauthenticate_reader_after_storage(
             )
             await client.get(link.json()["url"], headers=REDEMPTION)
             headers = SAME_ORIGIN
-        url = path + "?view=prompt&max_bytes=1024"
+        url = path + f"?view={view}&max_bytes=1024"
         reader.resume.set()
         first = await client.get(url, headers=headers)
         reader.resume.clear()
@@ -499,8 +527,8 @@ def assert_cutoff_sections(
     expected = {
         "prompt": "expired",
         "validation": "expired" if diagnosis else "unavailable",
-        "raw_output": "unavailable",
-        "turns": "unavailable",
+        "raw_output": "expired",
+        "turns": "expired",
     }
     assert outline.status_code == 200
     assert outline.json()["validation_diagnosis"] is None
@@ -553,11 +581,13 @@ async def test_cutoff_only_expires_captured_sections_of_a_successful_attempt(
     ("shorter", "status"),
     [("transcripts", "failed"), ("artifact_payloads", "cancelled")],
 )
+@pytest.mark.parametrize("view", ["prompt", "raw_output", "turns"])
 async def test_mixed_evidence_expires_exactly_at_earliest_cutoff_without_session(
     scenario: Scenario,
     api_capture: Capture,
     shorter: str,
     status: str,
+    view: str,
 ) -> None:
     await scenario.execute(
         AGENT, {"input": CANARY}, {"triage": {"groups": [{}]}}, fails=True
@@ -583,13 +613,13 @@ async def test_mixed_evidence_expires_exactly_at_earliest_cutoff_without_session
         api_capture.diagnostics,
         clock,
         RequestIds(),
-        attempt_trace=AttemptTraceRoute(database, reader.read),
+        attempt_trace=AttemptTraceRoute(database, reader.read, reader.read_range),
     )
     headers = authorization(scenario.credential)
 
     async with client_for(app) as client, asyncio.timeout(10):
         pending = asyncio.create_task(
-            client.get(path + "?view=prompt", headers=headers)
+            client.get(path + "?view=" + view, headers=headers)
         )
         await reader.entered.wait()
         async with database.transaction() as writer:
