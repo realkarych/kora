@@ -6,6 +6,7 @@ from sqlalchemy import Connection, event, func, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.client import KoraClient
 from kora.conformance.capture import Capture
 from kora.db.tables import artifact_version, attempt_trace, usage_record
 from kora.models.attempt_trace import (
@@ -28,6 +29,45 @@ from tests.api.test_attempt_trace_api import AGENT, trace_path
 from tests.api.test_attempt_trace_retries import RejectedRetry
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
+
+
+MAX_CANDIDATE_PAGES = 8
+
+
+async def candidate_text(
+    client: KoraClient,
+    run_id: str,
+    attempt_id: str,
+    view: Literal["raw_output", "turns"],
+) -> str:
+    cursor = None
+    text = ""
+    for _ in range(MAX_CANDIDATE_PAGES):
+        page = (
+            await client.attempt_trace(
+                "default",
+                run_id,
+                attempt_id,
+                view=view,
+                limit=1 if view == "turns" else None,
+                max_bytes=1024,
+                cursor=cursor,
+            )
+        ).response
+        if view == "raw_output":
+            assert isinstance(page, AttemptTraceRawOutputResponse)
+            assert page.offset_bytes == len(text.encode())
+            assert page.candidate_index == 0
+            text += page.content_chunk
+        else:
+            assert isinstance(page, AttemptTraceTurnsResponse)
+            (turn,) = page.turns
+            if turn.kind == "candidate":
+                text += turn.text
+        cursor = page.next_cursor
+        if cursor is None:
+            return text
+    raise AssertionError(f"{view} pagination did not finish")
 
 
 @pytest.mark.asyncio
@@ -58,36 +98,12 @@ async def test_rejected_candidate_and_retry_have_separate_evidence(
             ).response
             assert isinstance(outline, AttemptTraceOutlineResponse)
             outlines.append(outline)
-            raw, turns = "", ""
-            for view in ("raw_output", "turns"):
-                cursor = None
-                for _ in range(8):
-                    page = (
-                        await client.attempt_trace(
-                            "default",
-                            flow.run_id,
-                            identity,
-                            view="raw_output" if view == "raw_output" else "turns",
-                            limit=1 if view == "turns" else None,
-                            max_bytes=1024,
-                            cursor=cursor,
-                        )
-                    ).response
-                    if isinstance(page, AttemptTraceRawOutputResponse):
-                        assert page.offset_bytes == len(raw.encode())
-                        assert page.candidate_index == 0
-                        raw += page.content_chunk
-                    else:
-                        assert isinstance(page, AttemptTraceTurnsResponse)
-                        (turn,) = page.turns
-                        if turn.kind == "candidate":
-                            turns += turn.text
-                    cursor = page.next_cursor
-                    if cursor is None:
-                        break
-                assert cursor is None
-            candidates.append(raw)
-            messages.append(turns)
+            candidates.append(
+                await candidate_text(client, flow.run_id, identity, "raw_output")
+            )
+            messages.append(
+                await candidate_text(client, flow.run_id, identity, "turns")
+            )
         async with database.read_snapshot() as reader:
             metadata = (await reader.execute(select(attempt_trace))).all()
             artifacts = (

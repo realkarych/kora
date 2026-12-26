@@ -92,3 +92,28 @@ async def test_only_requested_blocks_are_read_after_cursor_verification(
     for response in (first, wrong, malformed, corrupt, missing, outline):
         assert response.headers["cache-control"] == "no-store"
         assert CANARY not in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "inconsistent",
+    [
+        pytest.param({"turn_count": 8193}, id="turn-limit"),
+        pytest.param({"raw_output_availability": "unavailable"}, id="hidden-candidate"),
+        pytest.param({"retained_bytes": 0}, id="retained-bytes"),
+    ],
+)
+async def test_inconsistent_trace_summary_is_unavailable(
+    scenario: Scenario, inconsistent: dict[str, str | int]
+) -> None:
+    await scenario.execute(AGENT, {"input": CANARY}, {"triage": {"groups": []}})
+    path = await trace_path(scenario, "triage")
+    headers = authorization(scenario.credential)
+    async with scenario.database.transaction() as writer:
+        await writer.execute(update(attempt_trace).values(inconsistent))
+
+    async with client_for(scenario.application) as client:
+        response = await client.get(path, headers=headers)
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "API011"

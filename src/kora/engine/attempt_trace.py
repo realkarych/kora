@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.attempt_trace import (
     DIAGNOSIS_BYTES,
+    TRACE_RECEIPT_BYTES,
     captured_row,
     trace_models,
     trace_producers,
@@ -41,11 +42,13 @@ from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.protocols.attempt_trace import (
     DEFAULT_MAX_TRACE_BYTES,
+    MAX_TRACE_TURNS,
     TRACE_VERSION,
     AttemptTrace,
     TraceIndex,
     TraceRefused,
     TraceSummary,
+    trace_block_count,
 )
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.evidence import EvidenceScope
@@ -338,7 +341,10 @@ class TraceReceipt(BoundaryModel):
     dispatcher_id: Identifier
     request_digest: Sha256
     content: ContentRef
-    blocks: Annotated[tuple[Sha256, ...], Field(min_length=1, max_length=32)]
+    blocks: Annotated[
+        tuple[Sha256, ...],
+        Field(min_length=1, max_length=trace_block_count(DEFAULT_MAX_TRACE_BYTES)),
+    ]
     gaps: StrictBool
     raw_source_bytes: Count | None
     raw_retained_bytes: Count
@@ -371,16 +377,79 @@ class TraceReceipt(BoundaryModel):
             raw_source_bytes=trace.summary.raw_source_bytes,
             raw_retained_bytes=sum(item.retained_bytes for item in trace.candidates),
         )
-        if len(receipt.model_dump_json().encode()) > 8192:
+        if len(receipt.model_dump_json().encode()) > TRACE_RECEIPT_BYTES:
             raise TraceRefused()
         return receipt
 
 
+_CapturedState = Literal["present", "expired", "missing"]
+
+
 @dataclass(frozen=True, slots=True)
 class CapturedTrace:
-    state: Literal["present", "expired", "missing"]
+    state: _CapturedState
     receipt: TraceReceipt
     index: TraceIndex
+
+
+def _captured_state(state: str) -> _CapturedState:
+    if state in ("expired", "expiring"):
+        return "expired"
+    if state == "present" or state == "missing":
+        return state
+    raise TraceRefused()
+
+
+def _check_trace_counts(row: RowMapping, receipt: TraceReceipt) -> None:
+    counters = (
+        "turn_count",
+        "tool_call_count",
+        "candidate_count",
+        "source_bytes",
+        "retained_bytes",
+    )
+    if any(type(row[key]) is not int for key in counters):
+        raise TraceRefused()
+    if (
+        not 0 < row["turn_count"] <= MAX_TRACE_TURNS
+        or not 0 <= row["tool_call_count"] + row["candidate_count"] <= row["turn_count"]
+        or (row["candidate_count"] == 0)
+        != (row["raw_output_availability"] == "unavailable")
+    ):
+        raise TraceRefused()
+    retained = row["retained_bytes"]
+    if not receipt.raw_retained_bytes <= retained <= receipt.content.total_size:
+        raise TraceRefused()
+    if receipt.raw_source_bytes is None:
+        if not receipt.gaps or not row["truncated"]:
+            raise TraceRefused()
+    elif receipt.raw_source_bytes > row["source_bytes"]:
+        raise TraceRefused()
+
+
+def _captured_summary(row: RowMapping, receipt: TraceReceipt) -> TraceSummary:
+    if (
+        row["availability"] not in ("present", "masked", "truncated")
+        or row["turns_availability"] != row["availability"]
+        or row["raw_output_availability"]
+        not in ("present", "masked", "truncated", "unavailable")
+    ):
+        raise TraceRefused()
+    _check_trace_counts(row, receipt)
+    return TraceSummary(
+        availability=row["availability"],
+        raw_output_availability=row["raw_output_availability"],
+        turns_availability=row["turns_availability"],
+        source_bytes=row["source_bytes"],
+        retained_bytes=row["retained_bytes"],
+        turn_count=row["turn_count"],
+        tool_call_count=row["tool_call_count"],
+        candidate_count=row["candidate_count"],
+        masked=row["masked"],
+        truncated=row["truncated"],
+        gaps_detected=receipt.gaps,
+        raw_source_bytes=receipt.raw_source_bytes,
+    )
 
 
 async def captured_trace(
@@ -393,83 +462,33 @@ async def captured_trace(
     expired: bool,
 ) -> CapturedTrace | None:
     row = await captured_row(connection, attempt_id)
-    if (
-        row is None
-        or row["availability"] == "unavailable"
-        and row["blob_digest"] is None
-    ):
+    if row is None:
+        return None
+    if row["availability"] == "unavailable" and row["blob_digest"] is None:
         return None
     receipt = TraceReceipt.model_validate_json(required_text(row["receipt"]))
-    state = required_text(row["payload_state"])
+    payload_state = required_text(row["payload_state"])
     digest = required_text(row["blob_digest"])
     size = receipt.content.total_size
+    if not expired and (
+        request is None
+        or request.attempt_trace_version != TRACE_VERSION
+        or request.digest != "sha256:" + receipt.request_digest
+    ):
+        raise TraceRefused()
     if (
-        not expired
-        and (
-            request is None
-            or request.attempt_trace_version != TRACE_VERSION
-            or request.digest != "sha256:" + receipt.request_digest
-        )
-        or row["format_version"] != TRACE_VERSION
+        row["format_version"] != TRACE_VERSION
         or (receipt.namespace, receipt.run_id, receipt.attempt_id)
         != (namespace, run_id, attempt_id)
         or receipt.content.address.payload_digest != "sha256:" + digest
         or not 0 < size <= DEFAULT_MAX_TRACE_BYTES
-        or len(receipt.blocks) != (size + 8191) // 8192
-        or state not in ("present", "missing", "expired", "expiring")
-        or row["availability"] not in ("present", "masked", "truncated")
-        or row["turns_availability"] != row["availability"]
-        or row["raw_output_availability"]
-        not in ("present", "masked", "truncated", "unavailable")
-        or any(
-            type(row[key]) is not int
-            for key in (
-                "turn_count",
-                "tool_call_count",
-                "candidate_count",
-                "source_bytes",
-                "retained_bytes",
-            )
-        )
-        or not 0 < row["turn_count"] <= 8192
-        or not 0 <= row["tool_call_count"] + row["candidate_count"] <= row["turn_count"]
-        or (row["candidate_count"] == 0)
-        != (row["raw_output_availability"] == "unavailable")
-        or not receipt.raw_retained_bytes <= row["retained_bytes"] <= size
-        or (
-            receipt.raw_source_bytes is None
-            and (not receipt.gaps or not row["truncated"])
-        )
-        or (
-            receipt.raw_source_bytes is not None
-            and receipt.raw_source_bytes > row["source_bytes"]
-        )
+        or len(receipt.blocks) != trace_block_count(size)
     ):
         raise TraceRefused()
-    summary = TraceSummary(
-        row["availability"],
-        row["raw_output_availability"],
-        row["turns_availability"],
-        row["source_bytes"],
-        row["retained_bytes"],
-        row["turn_count"],
-        row["tool_call_count"],
-        row["candidate_count"],
-        row["masked"],
-        row["truncated"],
-        receipt.gaps,
-        receipt.raw_source_bytes,
-    )
+    state = _captured_state(payload_state)
+    summary = _captured_summary(row, receipt)
     blocks = tuple(bytes.fromhex(block) for block in receipt.blocks)
-    return CapturedTrace(
-        "present"
-        if state == "present"
-        else "missing"
-        if state == "missing"
-        else "expired",
-        receipt,
-        TraceIndex(digest, size, blocks, summary),
-    )
+    return CapturedTrace(state, receipt, TraceIndex(digest, size, blocks, summary))
 
 
 async def publish_trace(
