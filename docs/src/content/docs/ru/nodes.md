@@ -25,7 +25,7 @@ sidebar:
 
 Если вы указали своё имя выхода в `outputs=[StructuredOutput("matches")]`, обращайтесь к нему через `search.port`. Kora сохранит имя `matches` в графе. Для выхода по умолчанию используйте `search.summary`.
 
-Каждый агент создает два порта — системный `session` (`AgentSession`) и один порт `StructuredOutput` (по умолчанию `summary`). Агент получает разрешенные JSON-входы под объявленными ключами общим размером до 64 KiB, а вся конфигурация узла ограничена 64 KiB.
+Каждый агент создаёт два порта — системный `session` (`AgentSession`) и один порт `StructuredOutput` (по умолчанию `summary`). Агент получает разрешённые JSON-входы под объявленными ключами общим размером до 64 KiB, а вся конфигурация узла ограничена 64 KiB.
 
 В персональных графах не указывайте `tool_policy`, `permission_mode`, `sandbox` и `network_policy`. Любое переопределение блокирует публикацию с ошибкой `IR028`. Kora не передаёт агенту секреты графа. Шаг `coding` может запускать команды и читать файлы с правами локального пользователя.
 
@@ -43,7 +43,7 @@ sidebar:
 | `retry` | Нет | 1 попытка | `Retry(max_attempts=2)` разрешает две попытки с учётом первой. Максимум — три. |
 | `attempt_invariant` | Нет | Не задан | Только `True` внутри тела `@subgraph` |
 
-Каждая трансформация создает два порта — системный `result` (`CommandResult`) и один порт `StructuredOutput` (по умолчанию `output`). Входной JSON ограничен 1 MiB, выходной файл — 256 KiB. Компилятор фиксирует порядок входных портов в конфигурации команды, поэтому порядок завершения предыдущих узлов на него не влияет.
+Каждая трансформация создаёт два порта — системный `result` (`CommandResult`) и один порт `StructuredOutput` (по умолчанию `output`). Входной JSON ограничен 1 MiB, выходной файл — 256 KiB. Компилятор фиксирует порядок входных портов в конфигурации команды, поэтому порядок завершения предыдущих узлов на него не влияет.
 
 ### Операция project
 
@@ -132,9 +132,9 @@ best = node.transform(
 )
 ```
 
-## Фиксированная команда отчета обратной связи
+## <span id="фиксированная-команда-отчета-обратной-связи"></span>Встроенная команда feedback_report
 
-Закрепленная команда `cmd=["python", "-m", "kora.standalone.feedback_report"]` обслуживает фиксированные персональные отчеты из примеров [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py) и [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py). Последующий узел `node.transform` может читать ее порт `.report`.
+Передайте `cmd=["python", "-m", "kora.standalone.feedback_report"]` в `node.command`, чтобы сформировать встроенный отчёт. Примеры использования — [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py) и [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py). Следующий шаг `node.transform` может прочитать результат из порта `.report`.
 
 ```python
 _rank = node.command(

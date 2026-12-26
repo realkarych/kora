@@ -132,9 +132,9 @@ best = node.transform(
 )
 ```
 
-## Fixed feedback report command
+## <span id="fixed-feedback-report-command"></span>Built-in feedback_report command
 
-The command `cmd=["python", "-m", "kora.standalone.feedback_report"]` runs the personal reports in [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), and [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py). A later `node.transform` can read its `.report` output.
+Pass `cmd=["python", "-m", "kora.standalone.feedback_report"]` to `node.command` to generate this built-in report. See [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), and [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py). A later `node.transform` can read its `.report` output.
 
 ```python
 _rank = node.command(
