@@ -36,35 +36,33 @@ printf '%s\n' "$rev"
 
 ## Опишите шаг
 
-Сохраните пример в `graph.py`. Подставьте идентификатор коммита, который напечатала предыдущая команда, и уточните задачу для своего проекта. Для Pi укажите `harness="pi"`. Все агенты графа должны использовать один клиент.
+Сохраните пример в `graph.py`. Подставьте идентификатор коммита, который напечатала предыдущая команда, и уточните задачу для своего проекта. Для Pi укажите `harness=Harness.PI`. Все агенты графа должны использовать один клиент.
 
 ```python
-from kora.artifacts import StructuredOutput
+from pydantic import BaseModel
 
-from kora import graph, node
+from kora.dsl import PARAMS, Coding, Harness, Input, Runtime, graph, node
 
 
-@graph(namespace="default", runtime="local", params={"type": "object"})
+class Summary(BaseModel):
+    report: str
+
+
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def verify_change() -> None:
     _check = node.agent(
         "check",
-        harness="codex",
-        coding={
-            "repo": "app",
-            "rev": "0123456789abcdef0123456789abcdef01234567",
-        },
+        harness=Harness.CODEX,
+        coding=Coding(
+            repo="app",
+            rev="0123456789abcdef0123456789abcdef01234567",
+        ),
         prompt="""Read the project instructions. Find and run the relevant tests.
 Fix one failing test by correcting the implementation. Do not change tests.
 Run the tests again and build the project. Do not commit or push.
 Report the commands, any failures and what changed.""",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
-        output_schema={
-            "type": "object",
-            "properties": {"report": {"type": "string"}},
-            "required": ["report"],
-            "additionalProperties": False,
-        },
+        inputs=[Input("data", PARAMS)],
+        output_schema=Summary,
     )
 ```
 
@@ -75,19 +73,19 @@ JSON-ответ можно передать следующим шагам гра
 Замените аргумент `coding` в примере выше, оставив нужные поля. В [примере исправления ошибки](https://github.com/realkarych/kora/blob/master/examples/local-coding/README.md) агент использует изображение, навык, тесты и веб-запрос.
 
 ```python
-coding={
-    "repo": "app",
-    "rev": "0123456789abcdef0123456789abcdef01234567",
-    "images": ["design/form.png"],
-    "skills": [".agents/skills/frontend/SKILL.md"],
-    "mcp": True,
-}
+coding=Coding(
+    repo="app",
+    rev="0123456789abcdef0123456789abcdef01234567",
+    images=["design/form.png"],
+    skills=[".agents/skills/frontend/SKILL.md"],
+    mcp=True,
+),
 ```
 
 - **Изображения.** Выберите до четырёх файлов PNG, JPEG или WebP из коммита общим размером до 1 МиБ. Максимальная длина стороны составляет 8192 пикселя, площадь до 16 777 216 пикселей. Kora передаёт изображения прямо в клиент.
 - **Навыки.** Укажите до 16 файлов `SKILL.md` из коммита в кодировке UTF-8 общим размером до 256 КиБ. Назовите навык в запросе и опишите ожидаемые проверки. В обоих списках используйте пути от корня проекта. Символические ссылки и переходы в родительский каталог запрещены.
 - **Веб.** Codex умеет искать в интернете. Оба клиента могут запускать сетевые утилиты, например `curl`. В Pi можно подключить поисковый сервер. Фильтрации доменов в этом режиме нет.
-- **MCP.** По умолчанию выключен. Для подключения серверов клиента добавьте `"mcp": True` в настройки проекта в первом фрагменте Python и в узел графа. Codex использует включённые серверы пользователя. Pi читает ваш приватный файл `~/.pi/agent/mcp.json`, если он есть. Убедитесь, что это обычный файл, который принадлежит вам. При необходимости выполните `chmod 600 ~/.pi/agent/mcp.json`. Проверьте возможности серверов перед подключением. Настройка управляет интеграцией клиента с MCP. Через оболочку по-прежнему можно вызвать внешние программы.
+- **MCP.** По умолчанию выключен. Для подключения серверов клиента добавьте `"mcp": True` в настройки проекта в первом фрагменте Python и укажите `mcp=True` в `Coding(...)`. Codex использует включённые серверы пользователя. Pi читает ваш приватный файл `~/.pi/agent/mcp.json`, если он есть. Убедитесь, что это обычный файл, который принадлежит вам. При необходимости выполните `chmod 600 ~/.pi/agent/mcp.json`. Проверьте возможности серверов перед подключением. Настройка управляет интеграцией клиента с MCP. Через оболочку по-прежнему можно вызвать внешние программы.
 
 ## Запустите граф и проверьте изменения
 

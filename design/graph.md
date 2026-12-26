@@ -233,7 +233,7 @@ Declare the producing node and type of each input. Reject unknown references, cy
 
 ### Work on a trusted project
 
-A personal `node.agent` can opt into [local coding](../docs/src/content/docs/coding.md). The [repair graph](../examples/local-coding/graph.py) supplies `coding={"repo": "demo", "rev": "...", "images": ["sample.png"], "skills": [".agents/skills/qa-check/SKILL.md"]}` with a full commit ID. This is a literal Python dictionary. The compiler does no checkout or file reads for this field.
+A personal `node.agent` can opt into [local coding](../docs/src/content/docs/coding.md). The [repair graph](../examples/local-coding/graph.py) supplies `coding=Coding(repo="demo", rev="...", images=["sample.png"], skills=[".agents/skills/qa-check/SKILL.md"])` with a full commit ID. Import `Coding` from `kora.dsl`. The compiler does no checkout or file reads for this field.
 
 The [compiler](../src/kora/dsl/syntax.py) maps `repo` and `rev` to the existing `config.workspace`, skill paths to `config.skills`, and the other choices to `config.coding`. Even an empty `coding` object in IR requests coding. Omission keeps the text-only contract. The [same checks](../src/kora/ir/coding.py) apply to direct IR submissions. Apart from `workspace`, `skills` and `coding`, the agent declares only its harness, literal prompt and output schema. Project names are 1–64 ASCII letters, digits, periods, underscores or hyphens, starting with a letter or digit. `local` is reserved. Use a lowercase commit object ID of 40 or 64 hex digits.
 

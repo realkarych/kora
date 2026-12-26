@@ -36,35 +36,33 @@ The service reads this local mapping at startup. The graph refers to `app` and t
 
 ## Write a coding step
 
-Save this as `graph.py`. Replace the example commit with the value printed above and adapt the prompt to your project. For Pi, use `harness="pi"`. All agents in a graph must use the same client.
+Save this as `graph.py`. Replace the example commit with the value printed above and adapt the prompt to your project. For Pi, use `harness=Harness.PI`. All agents in a graph must use the same client.
 
 ```python
-from kora.artifacts import StructuredOutput
+from pydantic import BaseModel
 
-from kora import graph, node
+from kora.dsl import PARAMS, Coding, Harness, Input, Runtime, graph, node
 
 
-@graph(namespace="default", runtime="local", params={"type": "object"})
+class Summary(BaseModel):
+    report: str
+
+
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def verify_change() -> None:
     _check = node.agent(
         "check",
-        harness="codex",
-        coding={
-            "repo": "app",
-            "rev": "0123456789abcdef0123456789abcdef01234567",
-        },
+        harness=Harness.CODEX,
+        coding=Coding(
+            repo="app",
+            rev="0123456789abcdef0123456789abcdef01234567",
+        ),
         prompt="""Read the project instructions. Find and run the relevant tests.
 Fix one failing test by correcting the implementation. Do not change tests.
 Run the tests again and build the project. Do not commit or push.
 Report the commands, any failures and what changed.""",
-        inputs={"data": "$params"},
-        output={"summary": StructuredOutput},
-        output_schema={
-            "type": "object",
-            "properties": {"report": {"type": "string"}},
-            "required": ["report"],
-            "additionalProperties": False,
-        },
+        inputs=[Input("data", PARAMS)],
+        output_schema=Summary,
     )
 ```
 
@@ -75,19 +73,19 @@ The graph can pass the resulting JSON to other nodes. Each coding attempt, inclu
 Replace the `coding` argument above with the fields you need. The [repair example](https://github.com/realkarych/kora/blob/master/examples/local-coding/README.md) combines an image, a skill, unit tests and a web request.
 
 ```python
-coding={
-    "repo": "app",
-    "rev": "0123456789abcdef0123456789abcdef01234567",
-    "images": ["design/form.png"],
-    "skills": [".agents/skills/frontend/SKILL.md"],
-    "mcp": True,
-}
+coding=Coding(
+    repo="app",
+    rev="0123456789abcdef0123456789abcdef01234567",
+    images=["design/form.png"],
+    skills=[".agents/skills/frontend/SKILL.md"],
+    mcp=True,
+),
 ```
 
 - **Images.** Choose up to four committed PNG, JPEG or WebP files, at most 1 MiB combined. Each side is limited to 8,192 pixels and the area to 16,777,216 pixels. Kora supplies the images directly to the client.
 - **Skills.** Choose up to 16 committed UTF-8 files named `SKILL.md`, at most 256 KiB combined. Name the skill in the prompt and specify the expected checks. Use relative paths inside this commit for both lists. Symlinks and parent paths are rejected.
 - **Web.** Codex supports native web search. Both clients can run network tools such as `curl`. Pi can also use a configured search server. This mode has no domain filter.
-- **MCP.** The default is off. To allow your native servers, add `"mcp": True` to the Python project mapping above as well as the node. Codex uses enabled user servers. Pi uses your private `~/.pi/agent/mcp.json` if present. Check that it is your regular file and run `chmod 600 ~/.pi/agent/mcp.json` if needed. Review what these servers can do before enabling them. This setting controls integration with the client. A shell command can still call external programs.
+- **MCP.** The default is off. To allow your native servers, add `"mcp": True` to the Python project mapping above and set `mcp=True` in `Coding(...)`. Codex uses enabled user servers. Pi uses your private `~/.pi/agent/mcp.json` if present. Check that it is your regular file and run `chmod 600 ~/.pi/agent/mcp.json` if needed. Review what these servers can do before enabling them. This setting controls integration with the client. A shell command can still call external programs.
 
 ## Run and review
 

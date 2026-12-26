@@ -53,6 +53,7 @@ from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, n
 | --- | --- | --- |
 | `kora.dsl` | `graph`, `node`, `Runtime` | В каждом графе |
 | `kora.dsl` | `Harness`, `Input`, `PARAMS`, `StructuredOutput` | Для выбора агента, передачи данных и именования выходов. Если опустить `outputs`, агенты в персональных графах и в графах с Inbox используют выход `.summary`. |
+| `kora.dsl` | `Coding` | Для [работы с доверенным проектом](./coding.md) на выбранном коммите Git |
 | `kora.dsl` | `select`, `optional`, `branch`, `Case`, `TriggerRule` | Для выбора полей, ветвления и слияния веток |
 | `kora.dsl` | `Project`, `Copy`, `Constant`, `Coalesce`, `Merge`, `MergeMode`, `CompareSets`, `PickWinner` | Для подготовки, объединения и сравнения результатов |
 | `kora.dsl` | `Retry`, `RetryOn`, `subgraph`, `FAIL_ATTEMPT`, `Export` | Для повтора шагов и возврата результата подграфа |

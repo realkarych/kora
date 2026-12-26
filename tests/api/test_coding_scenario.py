@@ -351,7 +351,7 @@ async def test_restart_without_permission_keeps_accepted_coding_from_launching(
     )
     app = reopened.application(preparer)
     source = storage_dir / "plain.py"
-    source.write_text(graph_source("codex", {}).replace("coding={},", ""))
+    source.write_text(graph_source("codex", None))
     compiled = compile_graph(source)
     assert isinstance(compiled, CompiledGraph)
     plain = DeployRequest(
@@ -407,9 +407,11 @@ async def test_only_declared_subgraph_steps_get_fresh_coding_worktrees(
     assert issued.cli_credential is not None
     projects, request = checkout(storage_dir.resolve())
     source = storage_dir / "workflow.py"
-    project = {"repo": "site", "rev": request.rev}
+    project = f'Coding(repo="site", rev="{request.rev}")'
     source.write_text(
-        LOOP.replace('prompt="draft",', f'prompt="draft", coding={project!r},')
+        LOOP.replace("PARAMS, Copy,", "PARAMS, Coding, Copy,").replace(
+            'prompt="draft",', f'prompt="draft", coding={project},'
+        )
     )
     compiled = compile_graph(source)
     assert isinstance(compiled, CompiledGraph)

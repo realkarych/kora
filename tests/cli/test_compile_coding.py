@@ -22,28 +22,30 @@ OPTIONS: JsonObject = {
 }
 
 
-def graph_source(harness: str, options: JsonObject) -> str:
-    return f'''from kora import graph, node
-from kora.artifacts import StructuredOutput
+def graph_source(harness: str, options: JsonObject | None) -> str:
+    declaration = ""
+    if options is not None:
+        fields = ", ".join(f"{key}={value!r}" for key, value in options.items())
+        declaration = f"\n        coding=Coding({fields}),"
+    return f"""from pydantic import BaseModel
+
+from kora.dsl import PARAMS, Coding, Harness, Input, Runtime, graph, node
 
 
-@graph(namespace="default", runtime="local", params={{"type": "object"}})
+class Status(BaseModel):
+    tested: bool
+
+
+@graph(namespace="default", runtime=Runtime.LOCAL)
 def repair() -> None:
     change = node.agent(
         "change",
-        harness="{harness}",
-        coding={options!r},
+        harness=Harness.{harness.upper()},{declaration}
         prompt="Fix the layout, build the app and run the tests.",
-        inputs={{"data": "$params"}},
-        output={{"summary": StructuredOutput}},
-        output_schema={{
-            "type": "object",
-            "properties": {{"tested": {{"type": "boolean"}}}},
-            "required": ["tested"],
-            "additionalProperties": False,
-        }},
+        inputs=[Input("data", PARAMS)],
+        output_schema=Status,
     )
-'''
+"""
 
 
 @pytest.mark.parametrize("harness", ["codex", "pi"])
@@ -115,6 +117,29 @@ def test_invalid_coding_options_are_source_errors(
 ) -> None:
     source = tmp_path / "graph.py"
     source.write_text(graph_source("pi", OPTIONS | changes))
+
+    result = compile_graph(source)
+
+    assert isinstance(result, CompileFindings)
+    assert result.diagnostics.errors
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        f'{{"repo": "frontend", "rev": "{REVISION}"}}',
+        f'Coding("frontend", "{REVISION}")',
+        'Coding(repo="frontend")',
+        f'Coding(repo="frontend", rev="{REVISION}", mcp=True, mcp=False)',
+        f'Coding(repo="frontend", rev="{REVISION}", images=get_images())',
+        f'Coding(repo="frontend", rev="{REVISION}", **{{}})',
+    ],
+)
+def test_coding_requires_an_explicit_static_declaration(
+    tmp_path: Path, argument: str
+) -> None:
+    source = tmp_path / "graph.py"
+    source.write_text(graph_source("codex", {}).replace("Coding()", argument))
 
     result = compile_graph(source)
 

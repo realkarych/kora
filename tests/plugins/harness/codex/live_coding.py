@@ -105,7 +105,7 @@ def main() -> None:
     mapping = json.dumps({"demo": {"path": str(project), "rev": revision}})
     source = (ROOT / "examples/local-coding/graph.py").read_text()
     if pi:
-        source = source.replace('harness="codex"', 'harness="pi"')
+        source = source.replace("harness=Harness.CODEX", "harness=Harness.PI")
     graph = directory / "graph.py"
     graph.write_text(source.replace(PLACEHOLDER, revision))
     compiled = cli(directory, environment(), "compile", str(graph), "--format", "json")

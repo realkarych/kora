@@ -53,6 +53,7 @@ The compiler accepts only the names below. Use one absolute `from` statement per
 | --- | --- | --- |
 | `kora.dsl` | `graph`, `node`, `Runtime` | Every graph |
 | `kora.dsl` | `Harness`, `Input`, `PARAMS`, `StructuredOutput` | To choose an agent, pass inputs, and name outputs. If you omit `outputs`, personal and Inbox agents default to `.summary`. |
+| `kora.dsl` | `Coding` | To [work on a trusted local project](./coding.md) at a specific commit |
 | `kora.dsl` | `select`, `optional`, `branch`, `Case`, `TriggerRule` | To select fields, choose a path, or join paths |
 | `kora.dsl` | `Project`, `Copy`, `Constant`, `Coalesce`, `Merge`, `MergeMode`, `CompareSets`, `PickWinner` | To build, combine, or compare results |
 | `kora.dsl` | `Retry`, `RetryOn`, `subgraph`, `FAIL_ATTEMPT`, `Export` | To repeat steps and return a subgraph result |
