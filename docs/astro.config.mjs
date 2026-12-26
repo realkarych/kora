@@ -17,8 +17,9 @@ copyFileSync(
 
 function keepTogether(text) {
   return text
-    .replace(/(\d) (?=(?:KiB|MiB|GiB|bytes)\b|байт|\d{3}(?!\d))/g, '$1\u00a0')
-    .replace(/(^|\s)([авикосу]) (?=\p{Script=Cyrillic})/giu, '$1$2\u00a0')
+    .replace(/(\d) (?=[KMG]iB\b|[КМГ]иБ|bytes?\b|байт|\d{3}(?!\d))/g, '$1\u00a0')
+    .replace(/(\d) (?=(?:second|minute|hour|day|token|pixel)s?\b|секунд|минут|час|дней|токен|пиксел)/g, '$1\u00a0')
+    .replace(/(?<![\p{L}\p{N}_])([авикосу]) (?=\p{L})/giu, '$1\u00a0')
 }
 
 const guideMarkup = {

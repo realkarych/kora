@@ -5,7 +5,7 @@ sidebar: { label: "Overview" }
 tableOfContents: false
 next: false
 hero:
-  tagline: "Self-hosted orchestration for coding agents. The graph is the team's second product, kept in Git beside the app."
+  tagline: "Self-hosted orchestration for coding agents. The graph is the team's second product, kept in Git beside the app."
   actions:
     - text: Install Kora
       link: ./install/
