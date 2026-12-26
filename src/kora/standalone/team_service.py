@@ -72,7 +72,7 @@ from kora.plugins.authentication.static_token import (
 )
 from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
 from kora.plugins.runtime.local.team_codex import OfflineResponses
-from kora.protocols.authentication import NamespaceGrant
+from kora.protocols.authentication import NamespaceGrant, Principal
 from kora.protocols.time import Clock
 from kora.runner.identity import complete_identity
 from kora.scheduler.loop import Scheduler, first_claim_scheduler
@@ -89,6 +89,20 @@ from kora.standalone.recorded_topics import RecordedTopics
 from kora.standalone.team_supervisor import qualify_offline_codex, qualify_offline_pi
 from kora.standalone.team_worker import TeamSupervisor, TeamWorker
 from kora.standalone.webhook_keys import webhook_keys
+
+
+def _require_worker_principal(
+    principal: Principal, registration: WorkerRegistration, grant: NamespaceGrant
+) -> None:
+    if (
+        principal.kind != "service"
+        or principal.owner != registration.name
+        or principal.namespaces != (grant,)
+        or principal.runtime != registration.runtime
+        or principal.approve
+        or principal.platform
+    ):
+        raise AgentExecutionRefused()
 
 
 class TeamService:
@@ -288,14 +302,10 @@ class TeamService:
                 type(supervisor) is RecordedTopics
                 and (self.harness != "codex" or self.selection.harness != "codex")
             )
-            or principal.kind != "service"
-            or principal.owner != registration.name
-            or principal.namespaces != (grant,)
-            or principal.runtime != registration.runtime
-            or principal.approve
-            or principal.platform
-            or supervisor.confirmed(installation, registration) is not True
         ):
+            raise AgentExecutionRefused()
+        _require_worker_principal(principal, registration, grant)
+        if supervisor.confirmed(installation, registration) is not True:
             raise AgentExecutionRefused()
         stop = asyncio.Event()
 
