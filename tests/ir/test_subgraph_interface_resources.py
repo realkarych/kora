@@ -29,15 +29,18 @@ def test_subgraph_interface_resource_observations(
     record_testsuite_property: Callable[[str, object], None],
 ) -> None:
     workloads = {
-        "wrappers_1": interfaces(1),
-        "wrappers_100": interfaces(100),
-        "wrappers_1000": interfaces(1000),
-        "lists_1000": interfaces(1000, depth=2),
-        "ancestry_5000": deep_ancestry_interfaces(5000, 1000),
-        "unknown_ancestry_1000": deep_ancestry_interfaces(1000, 1000, invalid=True),
-        "unused_bodies_1000": unused_interfaces(1000),
-        "deep_lists_100": interfaces(100, depth=2000),
-        "faults_3000": interfaces(3000, invalid=True),
+        "wrappers_1": (interfaces(1), 1),
+        "wrappers_100": (interfaces(100), 100),
+        "wrappers_1000": (interfaces(1000), 1000),
+        "lists_1000": (interfaces(1000, depth=2), 1000),
+        "ancestry_5000": (deep_ancestry_interfaces(5000, 1000), 1000),
+        "unknown_ancestry_1000": (
+            deep_ancestry_interfaces(1000, 1000, invalid=True),
+            1000,
+        ),
+        "unused_bodies_1000": (unused_interfaces(1000), 1000),
+        "deep_lists_100": (interfaces(100, depth=2000), 100),
+        "faults_3000": (interfaces(3000, invalid=True), 3000),
     }
     report = new_report()
     if not report.revision:
@@ -53,10 +56,10 @@ def test_subgraph_interface_resource_observations(
         intentional_cache="per-call saved ancestry intervals",
         peak_scope="cumulative since tracing start",
     )
-    for document in workloads.values():
+    for document, _ in workloads.values():
         validate_subgraph_interfaces(document)
 
-    for name, document in workloads.items():
+    for name, (document, wrappers) in workloads.items():
         for repeat in range(3):
             started = time.perf_counter()
             result = validate_subgraph_interfaces(document)
@@ -77,19 +80,11 @@ def test_subgraph_interface_resource_observations(
                 )
             )
             assert result.interfaces_valid is (name != "faults_3000")
-            assert result.wrappers_checked == (
-                1
-                if name == "wrappers_1"
-                else 100
-                if name in ("wrappers_100", "deep_lists_100")
-                else 3000
-                if name == "faults_3000"
-                else 1000
-            )
             assert (
                 result.inputs_checked
                 == result.outputs_checked
                 == result.wrappers_checked
+                == wrappers
             )
             assert (
                 result.types_compared + result.types_unresolved
@@ -108,7 +103,7 @@ def test_subgraph_interface_resource_observations(
         baseline = tracemalloc.get_traced_memory()[0]
         report.environment["rss_before_bytes"] = current_rss_bytes()
         for batch in range(6):
-            for document in workloads.values():
+            for document, _ in workloads.values():
                 validate_subgraph_interfaces(document)
             gc.collect()
             current, peak = tracemalloc.get_traced_memory()
