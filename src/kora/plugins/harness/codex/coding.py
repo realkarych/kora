@@ -229,11 +229,12 @@ class _McpStartup:
         if notice.method != "mcpServer/startupStatus/updated":
             return
         params = fields(notice.params)
-        name, status = params.get("serverName"), params.get("status")
+        name, status = params.get("name"), params.get("status")
         source = params.get("threadId")
         if (
             not isinstance(name, str)
             or name not in self.pending
+            or params.get("environmentId") not in (None, "local")
             or not isinstance(source, str)
             or self.thread_id not in (None, source)
             or status not in ("starting", "ready", "failed", "cancelled")
@@ -258,11 +259,21 @@ class _McpStartup:
         if self.servers:
             await call.wait_until(lambda: not self.pending)
             listing["detail"] = "toolsAndAuthOnly"
-        inventory = check_servers(
-            await call("mcpServerStatus/list", listing),
-            names,
-            enabled=frozenset(self.servers),
-        )
+        enabled = frozenset(self.servers)
+        inventory: dict[str, frozenset[str]]
+        if self.servers.keys() == self.ready:
+            inventory = check_servers(
+                await call("mcpServerStatus/list", listing), names, enabled=enabled
+            )
+        else:
+            inventory = {}
+            for name in sorted(names):
+                result = await call(
+                    "mcpServerStatus/list", {**listing, "serverName": name}
+                )
+                inventory.update(
+                    check_servers(result, frozenset({name}), enabled=enabled)
+                )
         if inventory.keys() != self.ready:
             raise ChatGPTRefused(ChatGPTFailure.TOOLS)
         for name, tools in inventory.items():

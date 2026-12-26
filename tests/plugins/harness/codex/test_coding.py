@@ -248,13 +248,20 @@ def thread(fault: str) -> dict[str, object]:
     }
 
 
-def mcp_update(name: str, status: str, *, thread_id: str = THREAD_ID) -> bytes:
+def mcp_update(
+    name: str,
+    status: str,
+    *,
+    thread_id: str = THREAD_ID,
+    environment: str | None = None,
+) -> bytes:
     return frame(
         {
             "method": "mcpServer/startupStatus/updated",
             "params": {
                 "threadId": thread_id,
-                "serverName": name,
+                "name": name,
+                "environmentId": environment,
                 "status": status,
                 "error": PRIVATE_CANARY if status == "failed" else None,
             },
@@ -262,7 +269,9 @@ def mcp_update(name: str, status: str, *, thread_id: str = THREAD_ID) -> bytes:
     )
 
 
-def server_status(disabled: set[str], fault: str) -> dict[str, object]:
+def server_status(
+    disabled: set[str], fault: str, *, optional_failed: bool
+) -> dict[str, dict[str, object]]:
     servers: dict[str, dict[str, object]] = {
         name: {"name": name, "runtimeStatus": "disabled", "tools": {}}
         for name in disabled
@@ -276,7 +285,7 @@ def server_status(disabled: set[str], fault: str) -> dict[str, object]:
         }
         servers["optional"] = {
             "name": "optional",
-            "runtimeStatus": "failed",
+            "runtimeStatus": "failed" if optional_failed else "connected",
             "tools": {},
         }
     if fault in disabled:
@@ -293,11 +302,15 @@ def server_status(disabled: set[str], fault: str) -> dict[str, object]:
         servers["owner"]["name"] = "unknown"
     elif fault == "unexpected":
         servers["optional"]["runtimeStatus"] = "connected"
-    return {"data": list(servers.values()), "nextCursor": None}
+    return servers
 
 
 async def startup(
-    connection: Wire, coding: CodingWorkspace = CODING, *, fault: str = ""
+    connection: Wire,
+    coding: CodingWorkspace = CODING,
+    *,
+    fault: str = "",
+    optional_failed: bool = False,
 ) -> None:
     ids = count(1)
 
@@ -378,16 +391,41 @@ async def startup(
     await respond(thread(fault))
     if fault in ("environment", "extra", "raw", "required"):
         return
+    optional_failed = optional_failed or fault in (
+        "failed_tools",
+        "unexpected",
+        "wrong_named_server",
+        "paged",
+    )
     if coding.mcp:
         if fault == "pending":
             return
-        await connection.send(mcp_update("optional", "failed"))
-    assert await request(connection, "mcpServerStatus/list") == {
+        await connection.send(
+            mcp_update("optional", "failed" if optional_failed else "ready")
+        )
+    listing = {
         "threadId": THREAD_ID,
         "limit": 128,
         **({"detail": "toolsAndAuthOnly"} if coding.mcp else {}),
     }
-    await respond(server_status(disabled, fault))
+    servers = server_status(disabled, fault, optional_failed=optional_failed)
+    if optional_failed:
+        for name in sorted(servers):
+            assert await request(connection, "mcpServerStatus/list") == {
+                **listing,
+                "serverName": name,
+            }
+            row = servers["mixed"] if fault == "wrong_named_server" else servers[name]
+            await respond(
+                {"data": [row], "nextCursor": "more" if fault == "paged" else None}
+            )
+            if fault in ("wrong_named_server", "paged") or (
+                fault == "failed_tools" and name == "optional"
+            ):
+                return
+    else:
+        assert await request(connection, "mcpServerStatus/list") == listing
+        await respond({"data": list(servers.values()), "nextCursor": None})
     if fault:
         return
     assert await request(connection, "turn/start") == {
@@ -506,6 +544,8 @@ async def test_native_coding_uses_local_inputs_and_only_the_terminal_answer(
         ("missing", ChatGPTFailure.TOOLS),
         ("substituted", ChatGPTFailure.TOOLS),
         ("unexpected", ChatGPTFailure.TOOLS),
+        ("wrong_named_server", ChatGPTFailure.TOOLS),
+        ("paged", ChatGPTFailure.TOOLS),
         ("unstable", ChatGPTFailure.TOOLS),
         ("plugin", ChatGPTFailure.TOOLS),
     ],
@@ -528,6 +568,23 @@ async def test_coding_fails_closed_before_sending_the_prompt(
 
         assert refused.value.reason is reason
         assert PRIVATE_CANARY not in "".join(traceback.format_exception(refused.value))
+        assert await remaining_bytes(connection) == b""
+
+
+@pytest.mark.asyncio
+async def test_optional_failure_uses_named_status_and_keeps_healthy_tools() -> None:
+    coding = replace(CODING, mcp=True)
+    call = observed(
+        {"id": "call", "type": "mcpToolCall", "server": "owner", "tool": "echo"}
+    )
+    async with wire() as connection:
+        task = start(connection, PersonalUsageSink(), coding=coding)
+
+        await startup(connection, coding, optional_failed=True)
+        await connection.send(call, ANSWER)
+        turn = await task
+
+        assert turn.result.output is not None
         assert await remaining_bytes(connection) == b""
 
 
@@ -580,7 +637,18 @@ async def test_discovery_waits_for_every_enabled_server_before_listing(
 @pytest.mark.parametrize(
     "message",
     [
+        frame(
+            {
+                "method": "mcpServer/startupStatus/updated",
+                "params": {
+                    "serverName": "optional",
+                    "status": "ready",
+                    "threadId": THREAD_ID,
+                },
+            }
+        ),
         mcp_update("optional", "ready", thread_id="other"),
+        mcp_update("optional", "ready", environment="other"),
         mcp_update("project", "starting"),
         mcp_update("inactive", "ready"),
         mcp_update("unknown", "ready"),
@@ -627,7 +695,7 @@ async def test_native_mcp_calls_require_a_discovered_tool_on_that_server(
     }
     async with wire() as connection:
         task = start(connection, PersonalUsageSink(), coding=coding)
-        await startup(connection, coding)
+        await startup(connection, coding, optional_failed=server == "optional")
 
         await connection.send(observed(call, started=True, thread_id=thread_id))
         with pytest.raises(ChatGPTRefused) as refused:
