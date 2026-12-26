@@ -18,14 +18,14 @@ printf '%s\n' "$checks"
 
 Choose one client. The [example runner](../../tests/plugins/harness/codex/live_coding.py) creates a new practice repository containing the screenshot, skill and broken code. It inserts the actual commit ID into a copy of the graph and runs a private service for the check.
 
-**Codex**
+### Codex
 
 ```sh
 "$app/bin/python" -I -B tests/plugins/harness/codex/live_coding.py \
   "$clients/codex/0.179.0/codex" "$checks/codex"
 ```
 
-**Pi**
+### Pi
 
 ```sh
 "$app/bin/python" -I -B tests/plugins/harness/codex/live_coding.py --pi \
