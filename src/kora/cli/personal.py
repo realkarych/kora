@@ -2,7 +2,6 @@ import asyncio
 import fcntl
 import json
 import os
-import shutil
 import signal
 import sys
 from collections.abc import Callable, Mapping
@@ -17,6 +16,20 @@ from uuid import uuid4
 import httpx
 import typer
 
+from kora.cli.doctor import CheckName, CheckResult
+from kora.cli.first_use import (
+    CODEX,
+    CONFLICT,
+    EXECUTABLE_ISSUES,
+    PI,
+    PLATFORM_HINT,
+    REMOTE_HINT,
+    BinaryCheck,
+    Harness,
+    local_only,
+    select_harness,
+    supported_platform,
+)
 from kora.cli.output import safe_text
 from kora.cli.wait import state_option
 from kora.client import ApiError, ClientError, KoraClient
@@ -30,7 +43,6 @@ from kora.client.personal import (
     STATE_VARIABLE,
     PersonalRuntime,
     binding,
-    executable_refusal,
     personal_directory,
     personal_token,
     private_descriptor,
@@ -83,24 +95,12 @@ SERVICE_LAUNCHER = (
 START_TIMEOUT = 20.0
 STOP_TIMEOUT = 20.0
 CONFIGURATION = 78
-CODEX = "KORA_PERSONAL_CODEX"
-PI = "KORA_PERSONAL_PI"
-PI_VERSION = "1.10.0"
-CODEX_VERSION = "0.179.0"
 LOG_LIMIT = 65536
 LOG_HINT = (
     f"Check the private {LOG} in the selected state directory before retrying. "
     "The next start replaces it. Use --state-dir, KORA_STATE_DIR or the default "
     "$HOME/.local/share/kora/personal."
 )
-EXECUTABLE_ISSUES = {
-    Refusal.EXECUTABLE_MISSING: "executable is missing.",
-    Refusal.EXECUTABLE_SYMLINK: "path is a symlink. Use realpath.",
-    Refusal.EXECUTABLE_RELATIVE: "path must be absolute.",
-    Refusal.EXECUTABLE_NOT_FILE: "path is not a regular file.",
-    Refusal.EXECUTABLE_PERMISSION_DENIED: "executable access denied.",
-    Refusal.BINARY_MISMATCH: "binary mismatch.",
-}
 CREATE = os.O_CREAT | os.O_EXCL | os.O_WRONLY
 
 
@@ -119,31 +119,27 @@ def _startup_hint(reason: Refusal | None, *, pi: bool) -> str:
             "kora db upgrade"
         )
     if reason is Refusal.UNSUPPORTED_PLATFORM:
-        return "The personal service requires macOS on Apple silicon."
+        return PLATFORM_HINT
     if reason is Refusal.INSTALLATION_REFUSED:
-        return "Check the personal installation made by scripts/install_personal.sh."
-    issue = EXECUTABLE_ISSUES.get(reason) if reason is not None else None
-    if issue is None:
-        return ""
-    name, version = ("Pi", PI_VERSION) if pi else ("Codex", CODEX_VERSION)
-    selector = PI if pi else f"--codex or {CODEX}"
-    return (
-        f"{name} {issue} Set {selector} to the absolute path of the pinned native "
-        f"{name} {version} executable."
-    )
-
-
-def _executable(environment: Mapping[str, str], codex: str | None) -> str:
-    pi = PI in environment
-    selected = codex if codex is not None else environment.get(PI if pi else CODEX)
-    if selected is None:
-        found = shutil.which("codex", path=environment.get("PATH", os.defpath))
-        selected = os.path.realpath(found) if found else ""
-    reason = executable_refusal(selected) if selected else Refusal.EXECUTABLE_MISSING
-    if reason is not None:
-        raise PersonalError(
-            _startup_hint(reason, pi=pi) or "Cannot inspect the native executable."
+        return (
+            "The personal installation could not be verified. Reinstall Kora "
+            "from a trusted personal distribution and run kora doctor --personal."
         )
+    if (
+        reason is not None
+        and reason in EXECUTABLE_ISSUES
+        and reason is not Refusal.OS_ERROR
+    ):
+        return Harness(pi).hint(reason)
+    return ""
+
+
+def _executable(
+    environment: Mapping[str, str], harness: Harness, check: BinaryCheck | None
+) -> str:
+    selected = harness.discover(environment, check)
+    if isinstance(selected, Refusal):
+        raise PersonalError(harness.hint(selected))
     return selected
 
 
@@ -188,6 +184,83 @@ async def _verify(root: int, service: PersonalRuntime) -> None:
             ):
                 raise PersonalError("Personal namespace unavailable.")
     _check_service(root, service)
+
+
+async def _service_check(
+    environment: Mapping[str, str],
+) -> tuple[CheckResult, PersonalRuntime | None]:
+    name = CheckName.SERVICE
+    if not local_only(environment):
+        return CheckResult.failed(
+            name, "remote_configuration", detail=REMOTE_HINT
+        ), None
+    try:
+        directory = personal_directory(environment)
+        with state_root(directory) as root:
+            service = read_runtime(root)
+            try:
+                await _verify(root, service)
+            except (
+                PersonalError,
+                ApiError,
+                ClientError,
+                httpx.HTTPError,
+                TimeoutError,
+                OSError,
+            ):
+                return CheckResult.failed(
+                    name,
+                    "unverified",
+                    detail="Check service ownership and the private service.log.",
+                ), None
+    except FileNotFoundError:
+        return CheckResult.failed(
+            name, "stopped", detail="Start the personal service with kora setup."
+        ), None
+    except (OSError, ValueError):
+        return CheckResult.failed(
+            name,
+            "unsafe_profile",
+            detail="Check HOME, KORA_STATE_DIR, 0700 directories and 0600 files.",
+        ), None
+    return CheckResult.passed(name, f"{service.harness} session verified"), service
+
+
+async def personal_checks(
+    environment: Mapping[str, str], codex: str | None, pi: bool, check: BinaryCheck
+) -> tuple[CheckResult, CheckResult]:
+    service, active = await _service_check(environment)
+    if (
+        active is not None
+        and active.harness == "pi"
+        and codex is None
+        and CODEX not in environment
+    ):
+        pi = True
+    harness = select_harness(environment, codex, pi)
+    if harness is None:
+        return CheckResult.failed(
+            CheckName.HARNESS, "conflicting_selectors", detail=CONFLICT
+        ), service
+    if active is not None and active.harness != harness.name:
+        service = CheckResult.failed(
+            CheckName.SERVICE,
+            "harness_mismatch",
+            detail=f"{active.harness} is running. Use kora down before switching.",
+        )
+    executable = await asyncio.to_thread(harness.discover, environment, check)
+    if isinstance(executable, Refusal):
+        binary = CheckResult.failed(
+            CheckName.HARNESS,
+            executable.value,
+            harness.name,
+            detail=harness.hint(executable),
+        )
+    else:
+        binary = CheckResult.passed(
+            CheckName.HARNESS, f"{harness.version}. {harness.login}", harness.name
+        )
+    return binary, service
 
 
 async def _existing(root: int) -> PersonalRuntime | None:
@@ -371,8 +444,9 @@ async def _start(
     directory: Path,
     environment: Mapping[str, str],
     port: int,
-    codex: str | None,
+    harness: Harness,
     launch: Launch,
+    check: BinaryCheck | None,
 ) -> PersonalRuntime:
     if state_locked(root):
         raise PersonalError("The state directory is in use by another service.")
@@ -381,7 +455,7 @@ async def _start(
         for key in ("HOME", "PATH", "TMPDIR", "LANG")
         if key in environment
     }
-    variables[PI if PI in environment else CODEX] = _executable(environment, codex)
+    variables[PI if harness.pi else CODEX] = _executable(environment, harness, check)
     variables[MANAGED] = str(directory)
     with ExitStack() as files:
         data = files.enter_context(
@@ -443,8 +517,9 @@ async def _manage(
     environment: Mapping[str, str],
     directory: Path,
     port: int | None,
-    codex: str | None,
+    harness: Harness,
     launch: Launch,
+    check: BinaryCheck | None,
 ) -> tuple[PersonalRuntime | None, bool]:
     if port is None and not directory.exists():
         return None, False
@@ -461,8 +536,8 @@ async def _manage(
                 await _stop(root, service)
             return None, service is not None
         if service is not None:
-            if service.harness != ("pi" if PI in environment else "codex"):
-                requested = "Pi" if PI in environment else "Codex"
+            if service.harness != harness.name:
+                requested = harness.name.title()
                 active = "Pi" if service.harness == "pi" else "Codex"
                 raise PersonalError(
                     f"Requested {requested}, but {active} is already running. "
@@ -470,18 +545,23 @@ async def _manage(
                     "another --state-dir and port."
                 )
             return service, False
-        return await _start(root, directory, environment, port, codex, launch), True
+        return await _start(
+            root, directory, environment, port, harness, launch, check
+        ), True
 
 
 async def _lifecycle(
     environment: Mapping[str, str],
     directory: Path,
     port: int | None,
-    codex: str | None,
+    harness: Harness,
     launch: Launch,
+    check: BinaryCheck | None,
 ) -> tuple[PersonalRuntime | None, bool]:
     loop = asyncio.get_running_loop()
-    task = asyncio.create_task(_manage(environment, directory, port, codex, launch))
+    task = asyncio.create_task(
+        _manage(environment, directory, port, harness, launch, check)
+    )
     interrupted = 0
 
     def interrupt(number: int, frame: FrameType | None) -> None:
@@ -513,20 +593,24 @@ def personal_command(
     codex: str | None = None,
     pi: bool = False,
     launch: Launch = _launch,
+    setup: BinaryCheck | None = None,
 ) -> None:
     try:
+        harness = (
+            select_harness(environment, codex, pi)
+            if port is not None
+            else Harness(False)
+        )
+        if harness is None:
+            raise PersonalError(CONFLICT)
+        if setup is not None:
+            if not local_only(environment):
+                raise PersonalError(REMOTE_HINT)
+            if not supported_platform():
+                raise PersonalError(PLATFORM_HINT)
         directory = personal_directory(environment)
-        if port is not None and (pi or PI in environment):
-            if codex is not None or CODEX in environment:
-                raise PersonalError("Select only one personal harness, Pi or Codex.")
-            if PI not in environment:
-                home = Path(environment.get("HOME", ""))
-                environment = {
-                    **environment,
-                    PI: str(home / f".local/share/kora/pi/{PI_VERSION}/pi"),
-                }
         service, changed = asyncio.run(
-            _lifecycle(environment, directory, port, codex, launch)
+            _lifecycle(environment, directory, port, harness, launch, setup)
         )
     except PersonalError as error:
         typer.echo(f"kora: {error}", err=True)
@@ -558,4 +642,11 @@ def personal_command(
             f"Run a graph with kora run graph.py{option} --param KEY=JSON.\n"
             f"Stop the service with kora down{option}."
         )
+        if setup is not None:
+            info.update(harness=service.harness, version=harness.version)
+            message += (
+                f"\n{harness.name.title()} {harness.version}. {harness.login}\n"
+                f"Preview sample inputs with kora demo{option}. "
+                "No agent run was requested."
+            )
     typer.echo(json.dumps(info) if as_json else message)
