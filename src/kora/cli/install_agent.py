@@ -23,9 +23,8 @@ from kora.cli.first_use import (
     PI_VERSION,
     PLATFORM_HINT,
     Harness,
-    supported_platform,
 )
-from kora.client.personal import state_root
+from kora.client.personal import state_root, supported_platform
 
 RELEASES = "https://github.com/realkarych/kora/releases"
 CHUNK = 1024 * 1024

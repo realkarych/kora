@@ -51,6 +51,7 @@ from kora.client.personal import (
     PersonalStartupRefusal,
     classify_executable_error,
     executable_refusal,
+    supported_platform,
 )
 from kora.db.connection import Database
 from kora.db.identifiers import IdentifierGenerator
@@ -483,7 +484,7 @@ def serve_personal(
         return service.application(preparer, console, webhook_secrets=webhook_secrets)
 
     try:
-        if sys.platform != "darwin":
+        if not supported_platform():
             return _refuse_personal(
                 diagnostics, log, PersonalStartupRefusal.UNSUPPORTED_PLATFORM
             )

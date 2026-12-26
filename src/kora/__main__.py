@@ -1392,8 +1392,9 @@ async def doctor_checks(
     )
     record(cel_check())
     if settings.personal:
-        from kora.cli.first_use import PLATFORM_HINT, supported_platform
+        from kora.cli.first_use import PLATFORM_HINT
         from kora.cli.personal import personal_checks
+        from kora.client.personal import supported_platform
 
         if supported_platform():
             record(CheckResult.passed(CheckName.PLATFORM, "macOS on Apple silicon"))

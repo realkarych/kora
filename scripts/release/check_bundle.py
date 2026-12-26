@@ -17,7 +17,9 @@ from kora.standalone.personal_installation import (
 
 def main(bundle: Path, example: Path) -> None:
     runtime = bundle / "runtime"
-    if Path(sys.prefix) != runtime or not Path(_native.__file__).is_relative_to(runtime):
+    if Path(sys.prefix) != runtime or not Path(_native.__file__).is_relative_to(
+        runtime
+    ):
         raise RuntimeError("Package uses an external runtime.")
     compiled = parse_json_object(json.loads(example.read_bytes()))
     if not _native.sqlite_version or not compiled["graph"]:

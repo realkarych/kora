@@ -46,6 +46,10 @@ class PersonalStartupRefusal(StrEnum):
     OS_ERROR = "os_error"
 
 
+def supported_platform() -> bool:
+    return sys.platform == "darwin" and os.uname().machine == "arm64"
+
+
 def classify_executable_error(error: OSError) -> PersonalStartupRefusal:
     """Map an executable inspection OS error to a bounded startup refusal code."""
     if error.errno == errno.ELOOP:

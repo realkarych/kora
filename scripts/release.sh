@@ -57,7 +57,7 @@ if [[ $action == bump ]]; then
   branch="release/v$next"
   tree="$HOME/src/worktrees/kora/release-$next"
   mkdir -p "$(dirname "$tree")"
-  git worktree add "$tree" -b "$branch" origin/master
+  git worktree add --no-track "$tree" -b "$branch" origin/master
   cd "$tree"
   uv version --bump "$2" --no-sync
   bumped=$(version_tool sync "$version")
@@ -239,6 +239,7 @@ jq -e --arg tag "$tag" '
   and ([.[] | select(.tag_name == $tag)] | length <= 1)
 ' "$work/releases" >/dev/null || fail 'A newer or conflicting release exists'
 marker="Reviewed candidate $review"
+fingerprint="APT signing key $(printf '%s' "$KORA_APT_FINGERPRINT" | tr 'a-f' 'A-F')"
 existing=$(jq -r --arg tag "$tag" '.[] | select(.tag_name == $tag) | .id' "$work/releases")
 check_tag() {
   ref=$(git ls-remote --refs origin "refs/tags/$tag")
@@ -251,14 +252,18 @@ check_tag() {
 check_tag draft
 if [[ -z $existing ]]; then
   gh release create "$tag" --repo "$repo" --draft --target "$sha" --title "Kora $version" \
-    --generate-notes --notes "$marker"
+    --generate-notes --notes "[Install Kora](https://github.com/$repo/blob/$tag/design/releases.md)
+
+$fingerprint
+
+$marker"
 fi
 
 release_snapshot() {
   gh release view "$tag" --repo "$repo" --json tagName,targetCommitish,isDraft,isPrerelease,assets,body > "$work/release"
-  jq -e --arg sha "$sha" --arg tag "$tag" --arg marker "$marker" '
+  jq -e --arg sha "$sha" --arg tag "$tag" --arg marker "$marker" --arg key "$fingerprint" '
     .tagName == $tag and .targetCommitish == $sha and .isPrerelease == false
-    and (.body | split("\n") | map(rtrimstr("\r")) | index($marker) != null)
+    and (.body | split("\n") | map(rtrimstr("\r")) | index($marker) != null and index($key) != null)
   ' "$work/release" >/dev/null || fail 'Release does not match the approved candidate'
 }
 

@@ -1,6 +1,5 @@
 import os
 import shutil
-import sys
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,10 +41,6 @@ EXECUTABLE_ISSUES = {
     Refusal.OS_ERROR: "executable verification failed.",
 }
 BinaryCheck = Callable[[Path, bool], Refusal | None]
-
-
-def supported_platform() -> bool:
-    return sys.platform == "darwin" and os.uname().machine == "arm64"
 
 
 def local_only(environment: Mapping[str, str]) -> bool:

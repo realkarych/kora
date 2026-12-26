@@ -28,7 +28,6 @@ from kora.cli.first_use import (
     Harness,
     local_only,
     select_harness,
-    supported_platform,
 )
 from kora.cli.output import safe_text
 from kora.cli.wait import state_option
@@ -50,6 +49,7 @@ from kora.client.personal import (
     security,
     state_locked,
     state_root,
+    supported_platform,
     verify_service,
 )
 from kora.client.personal import PersonalStartupRefusal as Refusal
