@@ -1,7 +1,7 @@
 import asyncio
 import json
 from collections.abc import Iterator
-from dataclasses import FrozenInstanceError, fields
+from dataclasses import FrozenInstanceError, fields, replace
 from hashlib import sha256
 
 import pytest
@@ -191,6 +191,25 @@ async def test_many_small_turns_do_not_require_a_linear_seek() -> None:
 
     assert [turn.text for turn in last.turns] == ["950", "951"]
     assert sum(size for _, size in ranges.calls) <= 24_576
+
+
+@pytest.mark.asyncio
+async def test_authenticated_raw_pointer_must_reference_a_candidate() -> None:
+    writer = TraceWriter()
+    writer.append("assistant", "message", [b"commentary"])
+    writer.append("assistant", "candidate", [b"{}"])
+    trace = writer.finish()
+    table = len(TRACE_VERSION.encode()) + 1 + 17
+    data = bytearray(trace.payload)
+    data[table + 8 : table + 12] = data[table : table + 4]
+    digest = sha256(data)
+    index = replace(trace.index, digest=digest.hexdigest(), blocks=(digest.digest(),))
+    reader = Ranges(bytes(data))
+
+    with pytest.raises(TraceRefused):
+        await read_trace_page(index, reader.read, "raw_output")
+
+    assert reader.calls == [(0, len(data))]
 
 
 @pytest.mark.parametrize("defect", ["short", "tampered"])

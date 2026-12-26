@@ -290,7 +290,7 @@ class _Snapshot:
         return SectionStatus(
             availability=status,
             digest=index.digest,
-            source_bytes=receipt.raw_source_bytes if raw else summary.source_bytes,
+            source_bytes=summary.raw_source_bytes if raw else summary.source_bytes,
             retained_bytes=receipt.raw_retained_bytes
             if raw
             else summary.retained_bytes,
@@ -396,8 +396,14 @@ class _Snapshot:
             return AttemptTraceValidationResponse(
                 **header.model_dump(),
                 diagnosis=diagnosis,
-                candidate_index=summary.candidate_count - 1
-                if summary and summary.candidate_count and not summary.gaps_detected
+                candidate_index=0
+                if (
+                    summary
+                    and summary.candidate_count == 1
+                    and not summary.gaps_detected
+                    and diagnosis is not None
+                    and diagnosis.stage in ("parse", "schema")
+                )
                 else None,
                 schema_digest=prompt.schema_digest if prompt else None,
             )

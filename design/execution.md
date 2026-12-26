@@ -54,6 +54,8 @@ The personal and team workers preserve the [terminal Codex failure](../src/kora/
 
 Personal and team Codex and Pi workers collect [optional evidence](attempt-trace.md) from the active invocation before JSON parsing and schema checks. Both a failed candidate and a successful retry can retain independent evidence. Seal records the negotiated version on the request descriptor without changing the request bytes. The HTTP worker attaches evidence only after a matching seal response and only within the existing completion budget. Blind experiment runs never negotiate capture.
 
+Upgrade the team server before the HTTP workers. Stop previous writers, [migrate the database](data.md#attempt-evidence) to `attempt_traces_0044` and deploy the new server on every endpoint serving worker traffic. Older workers can keep using the legacy seal request with the upgraded server. Upgrade workers only after all servers accept the [trace offer](attempt-trace.md#worker-handoff). An older server rejects that field at seal, before execution.
+
 A trace contributes zero published artifact versions. A successful agent still publishes its result and `AgentSession` v1 together. A failed attempt publishes neither. Failure to capture, validate, stage or publish optional evidence leaves usage accounting, settlement and retries to the ordinary completion path.
 
 ### Docker worker closure contract

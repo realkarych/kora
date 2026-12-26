@@ -691,6 +691,8 @@ class AgentExecution:
                             personal=self.team is None,
                             image=self.team.docker_image_digest if self.team else None,
                         )
+                except SQLAlchemyError:
+                    raise _TraceOmitted() from None
                 except ValueError:
                     staged = None
             await finish_agent(

@@ -112,6 +112,7 @@ class TraceSummary:
     masked: bool
     truncated: bool
     gaps_detected: bool
+    raw_source_bytes: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +189,17 @@ def _pointer(data: bytes, index: int) -> int:
     return int.from_bytes(data[index : index + _POINTER.size], "big")
 
 
+def _header(data: bytes) -> tuple[int, int, int, int]:
+    _require(len(data) >= _START and data.startswith(_MAGIC))
+    flags, source, count, raw_count = _HEADER.unpack_from(data, len(_MAGIC))
+    _require(
+        0 <= raw_count <= count <= _MAX_TURNS
+        and flags in (0, _GAP, _GAP | _DROPPED, _GAP | _DROPPED | _DROPPED_CANDIDATE)
+        and source <= _MAX_SOURCE_BYTES
+    )
+    return flags, source, count, raw_count
+
+
 def decode_trace(
     payload: bytes,
     *,
@@ -199,16 +211,10 @@ def decode_trace(
     _check_cap(max_bytes)
     _require(
         type(payload) is bytes
-        and _START <= len(payload) <= max_bytes
-        and payload.startswith(_MAGIC)
+        and len(payload) <= max_bytes
         and sha256(payload).hexdigest() == digest
     )
-    flags, source, count, raw_count = _HEADER.unpack_from(payload, len(_MAGIC))
-    _require(
-        0 <= raw_count <= count <= _MAX_TURNS
-        and flags in (0, _GAP, _GAP | _DROPPED, _GAP | _DROPPED | _DROPPED_CANDIDATE)
-        and source <= _MAX_SOURCE_BYTES
-    )
+    flags, source, count, raw_count = _header(payload)
     offset = _START + (count + raw_count) * _POINTER.size
     turns: list[TraceTurn] = []
     candidates: list[TraceCandidate] = []
@@ -285,6 +291,7 @@ def decode_trace(
         masked,
         truncated,
         bool(flags & _GAP or incomplete or calls),
+        None if flags & _DROPPED_CANDIDATE else sum(c.source_bytes for c in candidates),
     )
     blocks = tuple(
         sha256(payload[i : i + _BLOCK]).digest() for i in range(0, len(payload), _BLOCK)
@@ -489,18 +496,25 @@ async def read_trace_page(
         and type(offset) is int
         and offset >= 0
     )
+    reader = _PageReader(index, read)
+    _, source, turn_count, raw_count = _header(await reader.get(0, _START))
+    _require(
+        source == index.summary.source_bytes
+        and turn_count == index.summary.turn_count
+        and raw_count == index.summary.candidate_count
+    )
     raw = view == "raw_output"
-    count = index.summary.candidate_count if raw else index.summary.turn_count
+    count = raw_count if raw else turn_count
     row, within = divmod(offset, _STRIDE)
     _require(row < count)
-    reader = _PageReader(index, read)
     turns: list[TraceTurn] = []
     candidate = None
     remaining = min(max_bytes, _MAX_ESCAPED_PAGE_TEXT)
     first_offset = within
     while row < count and remaining and len(turns) < limit:
-        entry = row + index.summary.turn_count if raw else row
+        entry = row + turn_count if raw else row
         fields, start, size = await reader.frame(entry)
+        _require(not raw or fields.kind == "candidate")
         _require(within < size or within == size == 0)
         data = await reader.get(start + within, min(remaining + 1, size - within))
         piece = utf8_prefix(data, remaining)

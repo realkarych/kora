@@ -340,7 +340,7 @@ class TraceReceipt(BoundaryModel):
     content: ContentRef
     blocks: Annotated[tuple[Sha256, ...], Field(min_length=1, max_length=32)]
     gaps: StrictBool
-    raw_source_bytes: Count
+    raw_source_bytes: Count | None
     raw_retained_bytes: Count
 
     @classmethod
@@ -368,7 +368,7 @@ class TraceReceipt(BoundaryModel):
             content=content,
             blocks=tuple(block.hex() for block in trace.index.blocks),
             gaps=trace.summary.gaps_detected,
-            raw_source_bytes=sum(item.source_bytes for item in trace.candidates),
+            raw_source_bytes=trace.summary.raw_source_bytes,
             raw_retained_bytes=sum(item.retained_bytes for item in trace.candidates),
         )
         if len(receipt.model_dump_json().encode()) > 8192:
@@ -436,7 +436,14 @@ async def captured_trace(
         or (row["candidate_count"] == 0)
         != (row["raw_output_availability"] == "unavailable")
         or not receipt.raw_retained_bytes <= row["retained_bytes"] <= size
-        or receipt.raw_source_bytes > row["source_bytes"]
+        or (
+            receipt.raw_source_bytes is None
+            and (not receipt.gaps or not row["truncated"])
+        )
+        or (
+            receipt.raw_source_bytes is not None
+            and receipt.raw_source_bytes > row["source_bytes"]
+        )
     ):
         raise TraceRefused()
     summary = TraceSummary(
@@ -451,6 +458,7 @@ async def captured_trace(
         row["masked"],
         row["truncated"],
         receipt.gaps,
+        receipt.raw_source_bytes,
     )
     blocks = tuple(bytes.fromhex(block) for block in receipt.blocks)
     return CapturedTrace(

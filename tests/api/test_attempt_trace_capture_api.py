@@ -152,20 +152,54 @@ async def test_trace_storage_refusal_never_changes_settlement(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [True, False])
-async def test_trace_insert_rollback_settles_exactly_once(
-    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer, failure: bool
+@pytest.mark.parametrize("fault", ["eligibility", "authority", "insert"])
+async def test_trace_writer_rollback_settles_exactly_once(
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+    failure: bool,
+    fault: str,
 ) -> None:
-    inserts = 0
+    staged = False
+    eligible = False
+    interruptions = 0
+
+    class Staged(AgentArtifacts):
+        async def save_trace(
+            self, ctx: ProtocolContext, claim: WorkerClaim, payload: bytes
+        ) -> ContentRef:
+            nonlocal staged
+            ref = await super().save_trace(ctx, claim, payload)
+            staged = True
+            return ref
 
     def interrupt(
         connection: Connection, cursor: object, statement: str, *args: object
     ) -> None:
-        nonlocal inserts
-        if statement.lstrip().startswith("INSERT INTO attempt_trace "):
-            inserts += 1
-            raise SQLAlchemyError("private-trace-insert-marker")
+        nonlocal eligible, interruptions
+        if not staged:
+            return
+        if "run.idempotency_key NOT LIKE" in statement:
+            eligible = True
+            operation = "eligibility"
+        elif (
+            eligible
+            and "attempt.execution_request" in statement
+            and statement.lstrip().startswith("SELECT")
+        ):
+            operation = "authority"
+        elif statement.lstrip().startswith("INSERT INTO attempt_trace "):
+            operation = "insert"
+        else:
+            return
+        if operation == fault:
+            eligible = False
+            interruptions += 1
+            raise SQLAlchemyError("private-trace-writer-marker")
 
-    async with running_scenario(storage_dir, api_capture, preparer) as flow:
+    async with running_scenario(
+        storage_dir, api_capture, preparer, storage=Staged
+    ) as flow:
         engine = flow.database.writer_engine.sync_engine
         event.listen(engine, "after_cursor_execute", interrupt)
 
@@ -186,9 +220,9 @@ async def test_trace_insert_rollback_settles_exactly_once(
             )
         cost = (await flow.client.get_run_cost("default", flow.run_id)).response
 
-    assert inserts == 1
+    assert interruptions == 1
     assert retained is None
     assert usage == 1
     assert outputs == (0 if failure else 2)
     assert cost.token_totals.input_tokens == 50
-    assert b"private-trace-insert-marker" not in api_capture.reader.data
+    assert b"private-trace-writer-marker" not in api_capture.reader.data
