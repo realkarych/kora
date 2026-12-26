@@ -1,6 +1,7 @@
 import asyncio
 import os
 import stat
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from kora.ir.json import JsonObject
@@ -42,7 +43,14 @@ def verify_pi(source: Path, target: Path | None = None) -> None:
     verify_binary(source, target, 103773026, DARWIN_ARM64)
 
 
-def pi_launch(executable: Path, home: Path, root: Path) -> ProcessLaunch:
+def profile_launch(
+    executable: Path,
+    home: Path,
+    root: Path,
+    *,
+    options: tuple[str, ...],
+    search_path: str,
+) -> ProcessLaunch:
     auth = home / "auth.json"
     info = auth.lstat()
     if (
@@ -68,6 +76,29 @@ def pi_launch(executable: Path, home: Path, root: Path) -> ProcessLaunch:
             "--thinking",
             "low",
             "--no-session",
+            *options,
+        ),
+        environment=(
+            EnvironmentVariable(name="HOME", value=str(root)),
+            EnvironmentVariable(name="TMPDIR", value=str(root)),
+            EnvironmentVariable(name="PATH", value=search_path),
+            EnvironmentVariable(name="PI_CODING_AGENT_DIR", value=str(agent)),
+        ),
+        working_directory_resource_id=new_operation_id(),
+        stdin=None,
+        stdout=None,
+        stderr=None,
+        domain=ProcessDomain.DETACHED,
+    )
+
+
+def pi_launch(executable: Path, home: Path, root: Path) -> ProcessLaunch:
+    return profile_launch(
+        executable,
+        home,
+        root,
+        search_path="/usr/bin:/bin",
+        options=(
             "--no-approve",
             "--no-tools",
             "--no-mcp",
@@ -79,22 +110,20 @@ def pi_launch(executable: Path, home: Path, root: Path) -> ProcessLaunch:
             "--system-prompt",
             "Return one JSON object matching the provided schema. No Markdown.",
         ),
-        environment=(
-            EnvironmentVariable(name="HOME", value=str(root)),
-            EnvironmentVariable(name="TMPDIR", value=str(root)),
-            EnvironmentVariable(name="PATH", value="/usr/bin:/bin"),
-            EnvironmentVariable(name="PI_CODING_AGENT_DIR", value=str(agent)),
-        ),
-        working_directory_resource_id=new_operation_id(),
-        stdin=None,
-        stdout=None,
-        stderr=None,
-        domain=ProcessDomain.DETACHED,
     )
 
 
+_ReadTurn = Callable[
+    [asyncio.StreamReader, PersonalUsageSink], Awaitable[SessionResult]
+]
+
+
 async def _exchange(
-    gate: GatedProcess, payload: bytes, sink: PersonalUsageSink, stop: asyncio.Event
+    gate: GatedProcess,
+    payload: bytes,
+    sink: PersonalUsageSink,
+    stop: asyncio.Event,
+    read_turn: _ReadTurn,
 ) -> SessionResult:
     if stop.is_set():
         raise PersonalTurnError("turn_stop_before_start")
@@ -105,7 +134,7 @@ async def _exchange(
     writer.write(payload)
     await writer.drain()
     writer.write_eof()
-    return await read_pi_turn(reader, sink)
+    return await read_turn(reader, sink)
 
 
 async def run_gated_pi_turn(
@@ -117,6 +146,7 @@ async def run_gated_pi_turn(
     deadline: float,
     stop: asyncio.Event,
     closure: PersonalClosure | None = None,
+    read_turn: _ReadTurn | None = None,
 ) -> SessionResult:
     registered = None
     finished = False
@@ -132,7 +162,9 @@ async def run_gated_pi_turn(
             + prompt.encode()
         )
         async with asyncio.timeout_at(deadline):
-            work = asyncio.create_task(_exchange(gate, payload, sink, stop))
+            work = asyncio.create_task(
+                _exchange(gate, payload, sink, stop, read_turn or read_pi_turn)
+            )
             stopping = asyncio.create_task(stop.wait())
             try:
                 await asyncio.wait(
@@ -140,7 +172,7 @@ async def run_gated_pi_turn(
                 )
                 if stop.is_set() or not work.done():
                     raise PersonalTurnError("turn_stopped")
-                finished = True
+                finished = read_turn is None or work.exception() is None
                 return work.result()
             finally:
                 work.cancel()
