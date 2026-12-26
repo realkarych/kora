@@ -1,0 +1,105 @@
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.conformance.capture import Capture
+from kora.db.connection import Database
+from kora.ir.json import JsonObject
+from kora.models.run_result import RunResult
+from kora.models.worker_claims import WorkerClaim
+from kora.plugins.harness.coding import CodingWorkspace
+from kora.protocols.time import SystemClock
+from kora.standalone._startup import prepare_database, prepare_directory
+from tests.api.deployment_cases import preparer, write_graph
+from tests.api.personal_mcp import running_worker, saved_result, tool, tools
+from tests.api.support import api_capture, storage_dir
+from tests.api.test_report_scenario import recorded_service
+from tests.cli.process import kora
+from tests.cli.test_compile_coding import graph_source
+from tests.client.support import running_app
+from tests.engine.graph_output_cases import child
+from tests.plugins.vcs.test_personal_worktree import checkout
+
+__all__ = ["api_capture", "preparer", "storage_dir"]
+
+
+@pytest.mark.asyncio
+async def test_cli_runs_a_release_that_mcp_can_compile_and_read_but_not_launch(
+    tmp_path: Path,
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    clock = SystemClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    cli = issued.cli_credential
+    assert cli is not None
+    projects, request = checkout(storage_dir.resolve())
+    source = tmp_path / "graph.py"
+    source.write_text(graph_source("pi", {"repo": "site", "rev": request.rev}))
+    turns: list[str] = []
+    edited: list[CodingWorkspace] = []
+    delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
+    database = Database(settings, observe_sqlite_serving=True)
+    service = recorded_service(
+        storage_dir,
+        database,
+        clock,
+        api_capture,
+        ['{"tested":true}'],
+        turns,
+        delivered,
+        harness="pi",
+        projects=projects,
+        edit=edited.append,
+    )
+    target: JsonObject = {"namespace": "default", "graph": "repair"}
+
+    try:
+        async with (
+            running_app(service.application(preparer)) as origin,
+            tools(
+                origin, issued, "authoring", str(projects.repositories[0].source)
+            ) as author,
+            tools(
+                origin, issued, "operating", str(projects.repositories[0].source)
+            ) as operator,
+        ):
+            await service.recover()
+            compiled = await author.compile(source)
+            document = child(compiled, "structuredContent")
+            plan = write_graph(tmp_path, "graph.json", document)
+            await tool(author, "kora_deploy", {"path": str(plan)}, error="API003")
+            env = {"KORA_URL": origin, "KORA_TOKEN": cli, "KORA_NAMESPACE": "default"}
+            async with running_worker(service):
+                result = await kora(["run", str(plan), "--json"], env)
+                assert result.code == 0, result.stderr
+                report = RunResult.model_validate_json(result.stdout)
+                await asyncio.wait_for(delivered.get(), 40)
+            card = await tool(operator, "kora_launchable_graphs", target)
+            await tool(
+                operator,
+                "kora_trigger",
+                {
+                    **target,
+                    "graph_version": report.graph_version_id,
+                    "idempotency_key": "mcp-start",
+                    "params": {},
+                },
+                error="API003",
+            )
+            saved = RunResult.model_validate(
+                await saved_result(operator, report.run_id)
+            )
+    finally:
+        await database.close_sqlite_serving()
+
+    assert len(turns) == 1
+    assert len(edited) == 1
+    assert saved == report
+    assert report.output == {"tested": True}
+    assert card["graph_version_id"] == report.graph_version_id
+    assert edited[0].root.with_suffix(".patch").read_bytes() == b""

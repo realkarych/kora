@@ -13,6 +13,9 @@
           "title": "Harness",
           "type": "string"
         },
+        "coding": {
+          "$ref": "#/$defs/CodingOptions"
+        },
         "model": {
           "title": "Model",
           "type": "string"
@@ -452,6 +455,28 @@
         "builtin_revision"
       ],
       "title": "BuiltinTypeContract",
+      "type": "object"
+    },
+    "CodingOptions": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "properties": {
+        "images": {
+          "items": {
+            "type": "string"
+          },
+          "maxLength": 4,
+          "title": "Images",
+          "type": "array"
+        },
+        "mcp": {
+          "title": "Mcp",
+          "type": "boolean"
+        }
+      },
+      "title": "CodingOptions",
       "type": "object"
     },
     "CommandConfig": {

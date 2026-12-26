@@ -49,6 +49,7 @@ def test_coding_launch_uses_private_profile_and_explicit_resources(
 ) -> None:
     home = profile(tmp_path)
     (home / "mcp.json").write_text("{}")
+    (home / "mcp.json").chmod(0o600)
     (home / "settings.json").write_text("private")
     coding = _workspace(tmp_path, mcp=mcp)
     agent = tmp_path / "agent"
@@ -70,7 +71,7 @@ def test_coding_launch_uses_private_profile_and_explicit_resources(
         "--no-extensions",
         "--no-skills",
         "--append-system-prompt",
-        "--approve",
+        "--no-approve",
         "--no-session",
     } <= set(launch.argv)
     assert not {"--no-tools", "--no-context-files", "--system-prompt"} & set(
@@ -84,6 +85,27 @@ def test_coding_launch_uses_private_profile_and_explicit_resources(
         "--",
         f"@{coding.images[0]}",
     )
+
+
+@pytest.mark.parametrize("unsafe", ["symlink", "shared", "hardlink", "public"])
+def test_coding_rejects_unsafe_mcp_settings(tmp_path: Path, unsafe: str) -> None:
+    home = profile(tmp_path)
+    coding = _workspace(tmp_path, mcp=True)
+    destination = home / "mcp.json"
+    if unsafe == "symlink":
+        destination.symlink_to(home / "auth.json")
+    elif unsafe == "hardlink":
+        destination.write_text("{}")
+        destination.chmod(0o600)
+        (home / "copy").hardlink_to(destination)
+    else:
+        destination.write_text("{}")
+        destination.chmod(0o644 if unsafe == "public" else 0o640)
+
+    with pytest.raises(PersonalTurnError, match="pi_mcp_configuration"):
+        coding_launch(tmp_path / "pi", home, tmp_path, coding=coding)
+
+    assert not (tmp_path / "agent" / "mcp.json").exists()
 
 
 @pytest.mark.asyncio

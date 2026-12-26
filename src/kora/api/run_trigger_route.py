@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from functools import partial
 from weakref import WeakValueDictionary
 
@@ -124,8 +125,16 @@ async def prepare_facts(
 
 
 def manual_start_preparation(
-    services: GraphServices, request: PreparedManualStartRequest, key: str
+    services: GraphServices,
+    request: PreparedManualStartRequest,
+    key: str,
+    *,
+    operator: bool = False,
 ) -> StartPreparation:
+    selection = services.selection
+    if not operator or request.graph_version_id is None:
+        selection = replace(selection, coding_projects=())
+
     async def prepare(
         candidate: StartCandidate, deadline: float
     ) -> StartAcceptance | StartFactsResult | None:
@@ -147,7 +156,7 @@ def manual_start_preparation(
                     prepare_facts,
                     selected,
                     request,
-                    services.selection,
+                    selection,
                     key,
                     services.team_execution,
                 )
@@ -215,7 +224,7 @@ async def _trigger(
     request: Request,
     principal: Principal,
     names: tuple[str, str],
-    body: TriggerRequest | None,
+    console_body: TriggerRequest | None,
     browser: BrowserStart | None,
 ) -> ApiErrorEnvelope | Response:
     request_id = current_exchange().request_id
@@ -228,6 +237,7 @@ async def _trigger(
     key = idempotency_key(request)
     if isinstance(key, RequestRejection):
         return request_rejection(key, request_id=request_id)
+    body = console_body
     if body is None:
         try:
             body = await read_json_body(
@@ -258,7 +268,12 @@ async def _trigger(
     key = services.identifiers.new() if key is None else key
     deadline = asyncio.get_running_loop().time() + START_READ_SECONDS
     gate = pending.setdefault((namespace_id, graph_id, key), asyncio.Lock())
-    prepare = manual_start_preparation(services, start, key)
+    prepare = manual_start_preparation(
+        services,
+        start,
+        key,
+        operator=principal.platform and console_body is None and browser is None,
+    )
     acquired = False
 
     async def prepare_once(

@@ -56,7 +56,7 @@ from tests.plugins.harness.codex.wire_fixture import Wire, future_deadline, wire
 SCRATCH = Path("/private/scratch")
 PATH = "/opt/developer/bin:/usr/bin:/bin"
 CODING = CodingWorkspace(WORK, (), (), PATH, False)
-ENABLED = {"shell_tool", "unified_exec", "view_image"}
+ENABLED = {"shell_tool", "unified_exec", "view_image", "code_mode_host"}
 DISABLED = {
     "apps",
     "plugins",
@@ -66,7 +66,6 @@ DISABLED = {
     "shell_snapshot",
     "shell_snapshot_v2",
     "code_mode",
-    "code_mode_host",
     "plugin_discovery_prefetch",
     "skill_mcp_dependency_install",
     "mcp_connection_sharing",
@@ -118,6 +117,7 @@ def test_launch_gives_codex_only_the_profile_and_shell_a_private_home(
         'approvals_reviewer="user"',
         'web_search="live"',
         'shell_environment_policy.inherit="none"',
+        'shell_environment_policy.include_only=["PATH", "HOME", "SHELL", "TMPDIR"]',
         f'shell_environment_policy.set.PATH="{PATH}"',
         f'shell_environment_policy.set.HOME="{scratch}"',
         "allow_login_shell=false",
@@ -178,8 +178,13 @@ def configuration(fault: str) -> dict[str, object]:
             "allow_login_shell": False,
             "shell_environment_policy": {
                 "inherit": "all" if fault == "env" else "none",
+                "include_only": ["*"]
+                if fault == "wildcard"
+                else ["PATH", "HOME", "SHELL", "TMPDIR"],
                 "experimental_use_profile": False,
                 "set": {
+                    "OTHER": PRIVATE_CANARY,
+                    **({"pATH": "/"} if fault == "alias" else {}),
                     "HOME": str(SCRATCH),
                     "TMPDIR": str(SCRATCH),
                     "SHELL": "/bin/bash",
@@ -259,7 +264,7 @@ async def startup(
         "includeLayers": False,
     }
     await respond(configuration(fault))
-    if fault in ("env", "hooks", "notify", "roots"):
+    if fault in ("env", "hooks", "notify", "roots", "wildcard", "alias"):
         return
     if coding.skills:
         assert await request(connection, "skills/extraRoots/set") == {
@@ -405,6 +410,8 @@ async def test_native_coding_uses_local_inputs_and_only_the_terminal_answer(
         ("roots", ChatGPTFailure.CONFIG),
         ("notify", ChatGPTFailure.CONFIG),
         ("env", ChatGPTFailure.CONFIG),
+        ("wildcard", ChatGPTFailure.CONFIG),
+        ("alias", ChatGPTFailure.CONFIG),
         ("skill", ChatGPTFailure.TOOLS),
         ("raw", ChatGPTFailure.THREAD),
         ("extra", ChatGPTFailure.THREAD),

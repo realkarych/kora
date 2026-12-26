@@ -13,12 +13,18 @@ import pytest
 
 from kora.__main__ import main
 from kora.cli.install_agent import (
+    CODEX_HOST,
     DISTRIBUTIONS,
     RELEASES,
     Distribution,
     install,
     latest_release,
     upgrade_hint,
+)
+from kora.plugins.harness.codex.coding import (
+    CODEX_HOST_BYTES,
+    CODEX_HOST_NAME,
+    CODEX_HOST_SHA256,
 )
 from kora.plugins.harness.codex.personal import DARWIN_ARM64 as CODEX
 from kora.plugins.harness.pi.personal import DARWIN_ARM64 as PI
@@ -60,6 +66,10 @@ def test_downloaded_executable_must_match_the_personal_runtime_pin() -> None:
     pins = {agent: package.binary_digest for agent, package in DISTRIBUTIONS.items()}
 
     assert pins == trusted
+    assert CODEX_HOST.binary_digest == CODEX_HOST_SHA256
+    assert CODEX_HOST.binary_size == CODEX_HOST_BYTES
+    assert CODEX_HOST.member == f"{CODEX_HOST_NAME}-aarch64-apple-darwin"
+    assert CODEX_HOST.url.endswith(f"/{CODEX_HOST.member}.tar.gz")
 
 
 def test_installs_one_member_and_reuses_it_without_network(

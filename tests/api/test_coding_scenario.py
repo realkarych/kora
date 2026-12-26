@@ -1,0 +1,393 @@
+import asyncio
+from pathlib import Path
+from typing import Literal
+
+import httpx
+import pytest
+from sqlalchemy import select
+
+from kora.api.console_assets import ConsoleAssets
+from kora.api.console_routes import CSRF, REDEMPTION
+from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.client import KoraClient
+from kora.client.errors import ApiError
+from kora.conformance.capture import Capture
+from kora.db.connection import Database
+from kora.db.tables import attempt_dispatcher
+from kora.dsl import CompiledGraph, compile_graph
+from kora.ir.json import JsonObject
+from kora.models.console import LOGIN_LINK_PATH
+from kora.models.graphs import DeployRequest, OpaqueObject
+from kora.models.run_cancellation import CancelRunRequest
+from kora.models.runs import AcceptedRun, TriggerRequest
+from kora.models.schedules import ScheduleCommand
+from kora.models.worker_claims import WorkerClaim
+from kora.plugins.harness.coding import CodingWorkspace
+from kora.standalone._startup import prepare_database, prepare_directory
+from kora.standalone.console import InstalledConsole
+from tests.api.deployment_cases import preparer
+from tests.api.personal_mcp import running_worker
+from tests.api.run_read_support import authorization
+from tests.api.support import api_capture, lifespan, storage_dir
+from tests.api.test_console_graphs import DETAILS, START
+from tests.api.test_console_sessions import ORIGIN, SAME_ORIGIN
+from tests.api.test_report_scenario import recorded_service
+from tests.api.test_webhooks import HOOK, MANAGE, install, signed
+from tests.cli.test_compile_coding import graph_source
+from tests.db.closing import until
+from tests.plugins.authentication.support import AuthorityClock
+from tests.plugins.vcs.test_personal_worktree import SCREEN, SKILL, checkout
+
+__all__ = ["api_capture", "preparer", "storage_dir"]
+
+
+def release(storage: Path, harness: str, revision: str, image: str) -> DeployRequest:
+    options: JsonObject = {
+        "repo": "site",
+        "rev": revision,
+        "images": [image],
+        "skills": [SKILL],
+    }
+    graph = storage / "repair.py"
+    graph.write_text(graph_source(harness, options))
+    compiled = compile_graph(graph)
+    assert isinstance(compiled, CompiledGraph)
+    return DeployRequest(
+        graph="repair", ir=OpaqueObject(compiled.document), resources=()
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", ["codex", "pi"])
+async def test_manual_coding_binds_the_release_and_closes_bad_inputs_before_launch(
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+    harness: Literal["codex", "pi"],
+) -> None:
+    clock = AuthorityClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential is not None
+    assert issued.mcp_credential is not None
+    projects, request = checkout(storage_dir.resolve())
+    delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
+    turns: list[str] = []
+    edits: list[CodingWorkspace] = []
+
+    def edit(workspace: CodingWorkspace) -> None:
+        edits.append(workspace)
+        (workspace.root / "data").write_text("tested\n")
+
+    database = Database(settings, observe_sqlite_serving=True)
+    service = recorded_service(
+        storage_dir,
+        database,
+        clock,
+        api_capture,
+        ['{"tested":true}'],
+        turns,
+        delivered,
+        harness=harness,
+        projects=projects,
+        edit=edit,
+    )
+    console = InstalledConsole(ORIGIN, ConsoleAssets(b"document", {}))
+    hooks = storage_dir / "hooks"
+    hooks.mkdir(mode=0o700)
+    app = service.application(preparer, console, webhook_secrets=hooks)
+    params = OpaqueObject({})
+
+    try:
+        async with (
+            lifespan(app),
+            KoraClient(
+                "http://127.0.0.1", issued.cli_credential, asgi_app=app
+            ) as operator,
+            KoraClient(
+                "http://127.0.0.1", issued.mcp_credential, asgi_app=app
+            ) as author,
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=ORIGIN, trust_env=False
+            ) as http,
+        ):
+            await service.recover()
+            submission = release(storage_dir, harness, request.rev, "screen.png")
+            with pytest.raises(ApiError) as denied_deploy:
+                await author.deploy("default", submission)
+            bad = (
+                await operator.deploy(
+                    "default", release(storage_dir, harness, request.rev, "missing.png")
+                )
+            ).response
+            good = (await operator.deploy("default", submission)).response
+            version = good.graph_version_id
+            pinned = TriggerRequest(params=params, graph_version=version)
+            with pytest.raises(ApiError) as unpinned:
+                await operator.trigger(
+                    "default", "repair", TriggerRequest(params=params), "unpinned"
+                )
+            with pytest.raises(ApiError) as denied:
+                await author.trigger("default", "repair", pinned, "mcp")
+            link = await http.post(
+                LOGIN_LINK_PATH,
+                headers=authorization(issued.cli_credential),
+                json={"destination": "session"},
+            )
+            await http.get(link.json()["url"], headers=REDEMPTION)
+            details = await http.get(
+                DETAILS.replace("report", "repair"), headers=SAME_ORIGIN
+            )
+            browser = await http.post(
+                START.replace("report", "repair"),
+                json={"graph_version": version, "params": {}},
+                headers={
+                    **SAME_ORIGIN,
+                    "origin": ORIGIN,
+                    "x-csrf-token": http.cookies[CSRF],
+                    "idempotency-key": "console",
+                },
+            )
+            http.cookies.clear()
+            with pytest.raises(ApiError) as schedule:
+                await operator.schedule(
+                    ScheduleCommand(
+                        action="set",
+                        namespace="default",
+                        graph="repair",
+                        graph_version=version,
+                        day="fri",
+                        time="09:00",
+                        timezone="Europe/Moscow",
+                        params=params,
+                    )
+                )
+            binding = await http.put(
+                MANAGE.replace("report", "repair"),
+                headers=authorization(issued.cli_credential),
+            )
+            install(hooks, binding.json()["items"][0]["binding_id"])
+            hook = await http.post(
+                HOOK.replace("report", "repair"),
+                content=b"{}",
+                headers=signed(clock, b"{}"),
+            )
+            async with running_worker(service):
+                failed = (
+                    await operator.trigger(
+                        "default",
+                        "repair",
+                        TriggerRequest(
+                            params=params, graph_version=bad.graph_version_id
+                        ),
+                        "bad",
+                    )
+                ).response
+                first = await asyncio.wait_for(delivered.get(), 45)
+                started = (
+                    await operator.trigger("default", "repair", pinned, "accepted")
+                ).response
+                claim = await asyncio.wait_for(delivered.get(), 45)
+                replayed = (
+                    await operator.trigger("default", "repair", pinned, "accepted")
+                ).response
+            assert isinstance(started, AcceptedRun)
+            result = (await operator.get_run_result("default", started.run_id)).response
+    finally:
+        await database.close_sqlite_serving()
+
+    assert unpinned.value.status == 422
+    assert denied_deploy.value.status == 422
+    assert denied.value.status == 422
+    assert details.headers["X-Kora-Start"] == "unavailable"
+    assert browser.status_code == 422
+    assert schedule.value.status == 422
+    assert hook.status_code == 422
+    assert isinstance(failed, AcceptedRun)
+    assert "run_" + first.run_id == failed.run_id
+    assert "run_" + claim.run_id == started.run_id
+    assert result.graph_version_id == version
+    assert result.output == {"tested": True}
+    assert result.usage
+    assert result.usage[0].billing_class == "subscription"
+    assert replayed.run_id == started.run_id
+    assert len(turns) == 1
+    assert len(edits) == 1
+    workspace = edits[0]
+    assert workspace.images[0].read_bytes() == SCREEN.read_bytes()
+    assert workspace.skills == (workspace.root / SKILL,)
+    assert workspace.root.name == "kora-" + claim.attempt_id
+    assert "+tested" in workspace.root.with_suffix(".patch").read_text()
+    assert (storage_dir / "demo" / "data").read_text() == "personal change\n"
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_running_coding_step_closes_it_without_a_finished_patch(
+    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
+) -> None:
+    clock = AuthorityClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential is not None
+    projects, request = checkout(storage_dir.resolve())
+    database = Database(settings, observe_sqlite_serving=True)
+    started = storage_dir / "started"
+    started.mkdir()
+    delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
+    turns: list[str] = []
+    edits: list[CodingWorkspace] = []
+
+    def edit(workspace: CodingWorkspace) -> None:
+        edits.append(workspace)
+        (workspace.root / "data").write_text("partial change\n")
+
+    service = recorded_service(
+        storage_dir,
+        database,
+        clock,
+        api_capture,
+        lambda _: ("{}", (str(started), 1)),
+        turns,
+        delivered,
+        projects=projects,
+        edit=edit,
+        interrupt=True,
+    )
+    app = service.application(preparer)
+    submission = release(storage_dir, "codex", request.rev, "screen.png")
+
+    try:
+        async with (
+            lifespan(app),
+            KoraClient("http://127.0.0.1", issued.cli_credential, asgi_app=app) as cli,
+        ):
+            await service.recover()
+            version = (await cli.deploy("default", submission)).response
+            pinned = TriggerRequest(
+                params=OpaqueObject({}), graph_version=version.graph_version_id
+            )
+            run = (await cli.trigger("default", "repair", pinned, "cancel")).response
+            async with running_worker(service):
+                await until(lambda: any(started.iterdir()))
+                preview = (
+                    await cli.preview_run_cancellation("default", run.run_id)
+                ).response
+                await cli.cancel_run(
+                    "default", run.run_id, CancelRunRequest(revision=preview.revision)
+                )
+                claim = await asyncio.wait_for(delivered.get(), 40)
+            final = (await cli.preview_run_cancellation("default", run.run_id)).response
+            async with database.read_transaction() as reader:
+                closed_at = await reader.scalar(
+                    select(attempt_dispatcher.c.closed_at).where(
+                        attempt_dispatcher.c.attempt_id == claim.attempt_id
+                    )
+                )
+    finally:
+        await database.close_sqlite_serving()
+
+    assert final.run_status == "cancelled"
+    assert closed_at is not None
+    assert len(turns) == len(edits) == 1
+    assert (edits[0].root / "data").read_text() == "partial change\n"
+    assert not edits[0].root.with_suffix(".patch").exists()
+    assert (storage_dir / "demo" / "data").read_text() == "personal change\n"
+
+
+@pytest.mark.asyncio
+async def test_restart_without_permission_keeps_accepted_coding_from_launching(
+    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
+) -> None:
+    clock = AuthorityClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential is not None
+    projects, request = checkout(storage_dir.resolve())
+    database = Database(settings, observe_sqlite_serving=True)
+    turns: list[str] = []
+    delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
+    edits: list[CodingWorkspace] = []
+    service = recorded_service(
+        storage_dir,
+        database,
+        clock,
+        api_capture,
+        [],
+        turns,
+        delivered,
+        projects=projects,
+        edit=edits.append,
+    )
+    app = service.application(preparer)
+    submission = release(storage_dir, "codex", request.rev, "screen.png")
+    try:
+        async with (
+            lifespan(app),
+            KoraClient("http://127.0.0.1", issued.cli_credential, asgi_app=app) as cli,
+        ):
+            await service.recover()
+            version = (await cli.deploy("default", submission)).response
+            pinned = TriggerRequest(
+                params=OpaqueObject({}), graph_version=version.graph_version_id
+            )
+            accepted = (
+                await cli.trigger("default", "repair", pinned, "queued")
+            ).response
+    finally:
+        await database.close_sqlite_serving()
+    database = Database(settings, observe_sqlite_serving=True)
+    reopened = recorded_service(
+        storage_dir,
+        database,
+        clock,
+        api_capture,
+        ['{"tested":true}'],
+        turns,
+        delivered,
+        edit=edits.append,
+    )
+    app = reopened.application(preparer)
+    source = storage_dir / "plain.py"
+    source.write_text(graph_source("codex", {}).replace("coding={},", ""))
+    compiled = compile_graph(source)
+    assert isinstance(compiled, CompiledGraph)
+    plain = DeployRequest(
+        graph="repair", ir=OpaqueObject(compiled.document), resources=()
+    )
+
+    try:
+        async with (
+            lifespan(app),
+            KoraClient("http://127.0.0.1", issued.cli_credential, asgi_app=app) as cli,
+        ):
+            await reopened.recover()
+            await cli.deploy("default", plain)
+            next_run = (
+                await cli.trigger(
+                    "default",
+                    "repair",
+                    TriggerRequest(params=OpaqueObject({})),
+                    "plain",
+                )
+            ).response
+            async with running_worker(reopened):
+                first = await asyncio.wait_for(delivered.get(), 45)
+                if "run_" + first.run_id == accepted.run_id:
+                    await asyncio.wait_for(delivered.get(), 45)
+            previous = (await cli.list_run_events("default", accepted.run_id)).response
+            result = (await cli.get_run_result("default", next_run.run_id)).response
+            async with database.read_transaction() as reader:
+                open_grant = await reader.scalar(
+                    select(attempt_dispatcher.c.id).where(
+                        attempt_dispatcher.c.closed_at.is_(None)
+                    )
+                )
+    finally:
+        await database.close_sqlite_serving()
+
+    assert result.output == {"tested": True}
+    assert not any(event.kind == "run.succeeded" for event in previous.items)
+    assert open_grant is None
+    assert not edits
+    assert len(turns) == 1
+    assert not projects.repositories[0].parent.exists()

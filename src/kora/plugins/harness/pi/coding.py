@@ -14,6 +14,7 @@ from kora.plugins.harness.codex.personal_result import PersonalUsageSink
 from kora.plugins.harness.coding import CodingWorkspace
 from kora.plugins.harness.pi.coding_stream import read_coding_turn
 from kora.plugins.harness.pi.personal import (
+    check_profile_file,
     profile_launch,
     run_gated_pi_turn,
     verified_pi_copy,
@@ -22,11 +23,21 @@ from kora.protocols.harness import SessionResult
 from kora.protocols.lifetime import ProcessLaunch
 
 
+def mcp_config(home: Path) -> Path | None:
+    config = home / "mcp.json"
+    try:
+        check_profile_file(config, "pi_mcp_configuration")
+    except FileNotFoundError:
+        return None
+    return config
+
+
 def coding_launch(
     executable: Path, home: Path, root: Path, *, coding: CodingWorkspace
 ) -> ProcessLaunch:
+    mcp = mcp_config(home) if coding.mcp else None
     options = [
-        "--approve",
+        "--no-approve",
         "--no-extensions",
         "--no-skills",
         "--no-prompt-templates",
@@ -57,8 +68,8 @@ def coding_launch(
             }
         )
     )
-    if coding.mcp and (home / "mcp.json").is_file():
-        (agent / "mcp.json").symlink_to(home / "mcp.json")
+    if mcp is not None:
+        (agent / "mcp.json").symlink_to(mcp)
     return launch
 
 

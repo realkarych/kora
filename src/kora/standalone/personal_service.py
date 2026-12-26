@@ -67,8 +67,10 @@ from kora.observability import (
     ProcessDiagnostics,
 )
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
+from kora.plugins.harness.codex.coding import verify_coding_host
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal import PersonalTurnError, verify_codex
+from kora.plugins.harness.pi.coding import mcp_config
 from kora.plugins.harness.pi.personal import verify_pi
 from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
@@ -95,6 +97,7 @@ from kora.standalone.agent_artifacts import AgentArtifacts
 from kora.standalone.agent_installation import InstallationRefused
 from kora.standalone.agent_records import AgentRecords
 from kora.standalone.console import InstalledConsole
+from kora.standalone.personal_coding import CodingConfigurationError, PersonalCoding
 from kora.standalone.personal_exchange import (
     PersonalChannel,
     PersonalClaims,
@@ -124,7 +127,9 @@ class PersonalService:
         diagnostics: ProcessDiagnostics,
         *,
         harness: Literal["codex", "pi"] = "codex",
+        coding: PersonalCoding | None = None,
     ) -> None:
+        self.coding = coding or PersonalCoding()
         self.harness: Literal["codex", "pi"] = harness
         self.database = database
         self.clock = clock
@@ -144,6 +149,7 @@ class PersonalService:
         self.selection = replace(
             deployment_selection(harness, self.capabilities),
             personal=True,
+            coding_projects=self.coding.projects,
             report_parameter_issue=report_parameter_issue,
             selection_parameter_issue=selection_parameter_issue,
         )
@@ -161,10 +167,17 @@ class PersonalService:
             if harness == "pi"
             else self.worker_type.turn is PersonalWorker.turn
         )
+        native_coding = (
+            self.worker_type.pi_coding_turn is PersonalWorker.pi_coding_turn
+            if harness == "pi"
+            else self.worker_type.coding_turn is PersonalWorker.coding_turn
+        )
         if (
             type(capacity) is not int
             or not 1 <= capacity <= MAX_SLOTS
-            or (capacity > 1 and native_turn)
+            or (
+                capacity > 1 and (native_turn or self.coding.projects and native_coding)
+            )
         ):
             raise ServingFailure(ServingRefusal.WORKER_CONFIGURATION)
         self.capacity = capacity
@@ -308,7 +321,7 @@ class PersonalService:
         limits = self.profile.limits
         runtimes = {"local": self.capabilities}
         registration = dispatch.registration
-        channel = PersonalChannel(harness=self.harness)
+        channel = PersonalChannel(harness=self.harness, coding=self.coding)
         async with AsyncExitStack() as resources:
             claims = PersonalClaims(
                 poll,
@@ -462,6 +475,8 @@ def serve_personal(
     harness: Literal["codex", "pi"] = "codex",
     webhook_secrets: Path | None = None,
     managed_binding: str | None = None,
+    coding_projects: str | None = None,
+    search_path: str = os.defpath,
 ) -> int:
     service: PersonalService | None = None
     console: InstalledConsole | None = None
@@ -469,7 +484,7 @@ def serve_personal(
     def scheduler(database: Database) -> PersonalService:
         nonlocal service
         service = PersonalService(
-            database, executable, clock, diagnostics, harness=harness
+            database, executable, clock, diagnostics, harness=harness, coding=coding
         )
         return service
 
@@ -487,6 +502,16 @@ def serve_personal(
         if refusal is not None:
             return _refuse_personal(diagnostics, log, refusal, harness)
         verify_personal_installation()
+        try:
+            coding = PersonalCoding.configured(
+                coding_projects, search_path, Path.home()
+            )
+        except (CodingConfigurationError, OSError, UnicodeError):
+            write_stderr(
+                "kora: Invalid KORA_PERSONAL_CODING. Map each trusted project name "
+                "to its absolute Git path, full rev and optional mcp boolean.\n"
+            )
+            return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)
         if console_settings is not None:
             console = InstalledConsole.load(console_settings.origin)
         try:
@@ -496,6 +521,24 @@ def serve_personal(
             return _refuse_personal(
                 diagnostics, log, classify_executable_error(error), harness
             )
+        if coding.projects and harness == "codex":
+            try:
+                verify_coding_host(Path(executable))
+            except (OSError, PersonalTurnError):
+                write_stderr(
+                    "kora: Coding requires the matching codex-code-mode-host next "
+                    "to Codex. Run kora install-agent codex.\n"
+                )
+                return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)
+        if harness == "pi" and any(project.mcp for project in coding.projects):
+            try:
+                mcp_config(Path.home() / ".pi/agent")
+            except (OSError, PersonalTurnError):
+                write_stderr(
+                    "kora: Native Pi MCP requires a private, regular file you own. "
+                    "Check ~/.pi/agent/mcp.json and set its mode to 0600.\n"
+                )
+                return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)
         with own_personal_state(
             Path.cwd(), clock, diagnostics, sys.stdout, managed_binding=managed_binding
         ) as settings:

@@ -33,6 +33,7 @@ from kora.cli.output import safe_text
 from kora.cli.wait import state_option
 from kora.client import ApiError, ClientError, KoraClient
 from kora.client.personal import (
+    CODING,
     CREDENTIALS,
     DATA,
     LOG,
@@ -452,7 +453,7 @@ async def _start(
         raise PersonalError("The state directory is in use by another service.")
     variables = {
         key: environment[key]
-        for key in ("HOME", "PATH", "TMPDIR", "LANG")
+        for key in ("HOME", "PATH", "TMPDIR", "LANG", CODING)
         if key in environment
     }
     variables[PI if harness.pi else CODEX] = _executable(environment, harness, check)

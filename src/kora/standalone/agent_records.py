@@ -100,9 +100,17 @@ def _sealed_inputs(
         expected = (
             prompt + "\n\nInput data (JSON)\n" + canonical_bytes(inputs.params).decode()
         )
+    config = original.get("config")
+    workspace = config.get("workspace") if isinstance(config, dict) else None
     return same_descriptor(
         original.get("rendered"),
-        {"prompt": expected, "system_prompt_append": None, "workspace_revision": None},
+        {
+            "prompt": expected,
+            "system_prompt_append": None,
+            "workspace_revision": workspace.get("rev")
+            if isinstance(workspace, dict)
+            else None,
+        },
     )
 
 

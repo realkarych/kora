@@ -2,6 +2,7 @@ import asyncio
 import base64
 import re
 
+from kora.ir.coding import MAX_CODING_TURNS
 from kora.ir.cost import MAX_TOKEN, TokenField
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.structured_json import (
@@ -22,7 +23,6 @@ from kora.plugins.harness.pi.personal_stream import (
 )
 from kora.protocols.harness import SessionResult
 
-_MAX_TURNS = 128
 _BUILTINS = frozenset(("read", "bash", "edit", "write"))
 _MCP_TOOL = re.compile(r"mcp__[\w.-]+__[\w.-]+")
 _INVALID = "pi_invalid_stream"
@@ -352,7 +352,7 @@ async def _read(
     tools: set[str] = set()
     ids: set[str] = set()
     responses: set[str] = set()
-    for turn in range(1, _MAX_TURNS + 1):
+    for turn in range(1, MAX_CODING_TURNS + 1):
         await stream.expect("turn_start")
         start = _object((await stream.expect("message_start")).get("message"))
         if start.get("role") == "system":

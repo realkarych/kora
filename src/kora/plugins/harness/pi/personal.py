@@ -43,6 +43,17 @@ def verify_pi(source: Path, target: Path | None = None) -> None:
     verify_binary(source, target, 103773026, DARWIN_ARM64)
 
 
+def check_profile_file(source: Path, reason: str) -> None:
+    info = source.lstat()
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_mode & 0o077
+        or info.st_nlink != 1
+    ):
+        raise PersonalTurnError(reason)
+
+
 def profile_launch(
     executable: Path,
     home: Path,
@@ -52,14 +63,7 @@ def profile_launch(
     search_path: str,
 ) -> ProcessLaunch:
     auth = home / "auth.json"
-    info = auth.lstat()
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or info.st_uid != os.getuid()
-        or info.st_mode & 0o077
-        or info.st_nlink != 1
-    ):
-        raise PersonalTurnError("chatgpt_login_required")
+    check_profile_file(auth, "chatgpt_login_required")
     agent = root / "agent"
     agent.mkdir(mode=0o700)
     (agent / "auth.json").symlink_to(auth)

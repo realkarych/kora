@@ -248,8 +248,14 @@ class SubagentConfig(IrRecord):
     tools: Strings | MISSING = MISSING
 
 
+class CodingOptions(IrRecord):
+    images: Annotated[Strings, Field(max_length=4)] | MISSING = MISSING
+    mcp: StrictBool | MISSING = MISSING
+
+
 class AgentConfig(IrRecord):
     harness: HarnessName
+    coding: CodingOptions | MISSING = MISSING
     model: StrictStr | MISSING = MISSING
     prompt: StrictStr
     system_prompt_append: StrictStr | MISSING = MISSING

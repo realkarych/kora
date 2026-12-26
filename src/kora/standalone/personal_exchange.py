@@ -15,6 +15,7 @@ from kora.client import KoraClient
 from kora.engine.report_inputs import SummarySource, report_digest
 from kora.engine.worker_claim_poll import WorkerClaimPoll
 from kora.ir import ErrorClass
+from kora.ir.coding import coding_request
 from kora.ir.command_result import CommandResultValidationError
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonShapeError
@@ -48,6 +49,7 @@ from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.standalone.agent_artifacts import AgentArtifactError
 from kora.standalone.agent_records import AgentRecords, SelectionUnavailable
 from kora.standalone.feedback_report import FeedbackInvalid
+from kora.standalone.personal_coding import PersonalCoding
 from kora.standalone.personal_diagnostics import log_artifact_issue, schema_issue
 from kora.standalone.report_result import ReportRequest, ReportResult, UnavailableReport
 
@@ -71,6 +73,7 @@ class PersonalChannel:
     claim: WorkerClaim | None = None
     descriptor: ClaimRequestDescriptor | None = None
     harness: Literal["codex", "pi"] = "codex"
+    coding: PersonalCoding = PersonalCoding()
 
     @property
     def version(self) -> str:
@@ -176,6 +179,12 @@ class PersonalClaims(WorkerClaimsRoute):
                 and self.execution.team is None
                 and self.channel.claim.execution_context.kind == "agent"
             ):
+                coding = coding_request(self.channel.claim.resolved_config)
+                if coding is not None and not any(
+                    project.permits(coding) for project in self.channel.coding.projects
+                ):
+                    self.channel.draft = UnavailableDraft(self.channel.claim.attempt_id)
+                    return response
                 try:
                     self.channel.draft, _ = await self.records.prepare_draft(
                         self.channel.claim
@@ -201,6 +210,7 @@ class PersonalClaims(WorkerClaimsRoute):
             version=self.channel.version,
             harness=self.channel.harness,
             draft=fresh,
+            projects=self.channel.coding.projects,
         )
         try:
             stored = await self.storage.read_request(context, descriptor)
@@ -252,6 +262,7 @@ class PersonalClaims(WorkerClaimsRoute):
                         version=self.channel.version,
                         harness=self.channel.harness,
                         draft=self.channel.draft,
+                        projects=self.channel.coding.projects,
                     ).payload
                 if (
                     self.channel.descriptor is not None
@@ -262,7 +273,14 @@ class PersonalClaims(WorkerClaimsRoute):
                 if descriptor.digest != digest:
                     return self.refuse()
                 descriptor = await self.execution.seal(
-                    claim, self.principal, descriptor, trace_version=TRACE_VERSION
+                    claim,
+                    self.principal,
+                    descriptor,
+                    trace_version=(
+                        None
+                        if coding_request(claim.resolved_config) is not None
+                        else TRACE_VERSION
+                    ),
                 )
                 self.channel.descriptor = descriptor
                 if isinstance(self.channel.draft, PersonalDraft | NamedInputs):

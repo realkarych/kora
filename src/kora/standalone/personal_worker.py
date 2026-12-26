@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from typing import ClassVar
@@ -10,17 +11,21 @@ from kora.api.agent_execution import AgentExecutionRefused
 from kora.client.errors import ApiError, ClientError
 from kora.db.completion import complete
 from kora.ir import ErrorClass
+from kora.ir.coding import CodingRequest
 from kora.ir.node import ExecutionFailureReason
 from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.models.errors import ApiErrorCode
 from kora.models.first_agent import (
     FirstAgentInstallation,
+    PersonalRequest,
     UnavailableDraft,
     prepare_personal_request,
 )
 from kora.models.worker_claims import WorkerClaim
 from kora.models.worker_usage import UsageReport
 from kora.models.workers import WorkerRegistration
+from kora.plugins.harness.codex.chatgpt import ChatGPTTurn
+from kora.plugins.harness.codex.coding import run_coding_turn as run_codex_coding_turn
 from kora.plugins.harness.codex.personal import (
     PersonalClosure,
     PersonalTurnError,
@@ -33,9 +38,11 @@ from kora.plugins.harness.codex.personal_result import (
     prepare_agent_artifacts,
     prepare_personal_result,
 )
+from kora.plugins.harness.pi.coding import run_coding_turn as run_pi_coding_turn
 from kora.plugins.harness.pi.personal import PiUsageSink, run_pi_turn
 from kora.plugins.harness.pi.personal_stream import MODEL as PI_MODEL
 from kora.plugins.harness.trace_capture import observing
+from kora.plugins.vcs.git.personal import WorktreeError
 from kora.protocols.deadline_records import parsed_instant
 from kora.protocols.harness import SessionResult
 from kora.protocols.time import Clock
@@ -78,12 +85,88 @@ class PersonalWorker:
     capacity: ClassVar[int] = 1
     turn = staticmethod(run_personal_turn)
     pi_turn = staticmethod(run_pi_turn)
+    coding_turn = staticmethod(run_codex_coding_turn)
+    pi_coding_turn = staticmethod(run_pi_coding_turn)
+
+    def _unstarted(self, closure: PersonalClosure) -> None:
+        closure.reserve()
+        closure.not_started(self.clock.now())
+
+    async def _coding_attempt(
+        self,
+        attempt: str,
+        request: PersonalRequest,
+        coding: CodingRequest,
+        sink: PersonalUsageSink,
+        deadline: float,
+        stop: asyncio.Event,
+        closure: PersonalClosure,
+    ) -> ChatGPTTurn | SessionResult:
+        try:
+            repo, workspace = await self.channel.coding.prepare(
+                coding, attempt, stop=stop, deadline=deadline
+            )
+        except asyncio.CancelledError:
+            await complete(asyncio.to_thread(self._unstarted, closure))
+            raise
+        except (OSError, WorktreeError):
+            await complete(asyncio.to_thread(self._unstarted, closure))
+            raise PersonalTurnError("coding_workspace_unavailable") from None
+        operation = (
+            self.pi_coding_turn if self.channel.harness == "pi" else self.coding_turn
+        )
+        turn = await operation(
+            executable=self.executable,
+            prompt=request.prompt,
+            output_schema=request.schema,
+            sink=sink,
+            deadline=deadline,
+            stop=stop,
+            closure=closure,
+            coding=workspace,
+        )
+        if isinstance(turn, SessionResult):
+            success = turn.error_class is None and turn.output is not None
+        else:
+            success = (
+                turn.result.failure_class is None and turn.result.output is not None
+            )
+        if not success:
+            return turn
+        if stop.is_set():
+            raise PersonalTurnError("coding_stopped")
+        try:
+            await repo.save_patch(workspace.root, deadline=deadline, stop=stop)
+        except (OSError, WorktreeError):
+            if stop.is_set():
+                raise PersonalTurnError("coding_stopped") from None
+            raise PersonalResultError(ErrorClass.ARTIFACT_INVALID) from None
+        return turn
 
     @asynccontextmanager
     async def _attempt_stop(
-        self, client: PersonalClient, attempt: str, heartbeat: WorkerHeartbeat
+        self,
+        client: PersonalClient,
+        attempt: str,
+        heartbeat: WorkerHeartbeat,
+        *,
+        lease_until: datetime | None = None,
     ) -> AsyncGenerator[asyncio.Event, None]:
         stop = asyncio.Event()
+        timer: asyncio.TimerHandle | None = None
+
+        def renew(until: datetime) -> None:
+            nonlocal timer
+            if timer is not None:
+                timer.cancel()
+            remaining = (until - self.clock.now()).total_seconds() - 15
+            if remaining <= 0:
+                stop.set()
+            else:
+                timer = asyncio.get_running_loop().call_later(remaining, stop.set)
+
+        if lease_until is not None:
+            renew(lease_until)
         if self.stop.is_set():
             stop.set()
 
@@ -115,6 +198,8 @@ class PersonalWorker:
                         raise
                     if lease.desired_state != "run" or lease.mode != "execute":
                         return
+                    if lease_until is not None:
+                        renew(lease.lease_until)
             finally:
                 if active:
                     stop.set()
@@ -127,6 +212,8 @@ class PersonalWorker:
         finally:
             active = False
             stop.set()
+            if timer is not None:
+                timer.cancel()
             stop_watcher.cancel()
             await complete(
                 asyncio.gather(stop_watcher, lease_watcher, return_exceptions=True)
@@ -161,6 +248,7 @@ class PersonalWorker:
                 version=self.channel.version,
                 harness=self.channel.harness,
                 draft=self.channel.draft,
+                projects=self.channel.coding.projects,
             )
             payload = request.payload
         attempt = claim.attempt_id
@@ -195,7 +283,12 @@ class PersonalWorker:
             raise AgentExecutionRefused()
         digest = "sha256:" + sha256(payload).hexdigest()
         now = self.clock.now()
-        budget = min(90.0, (lease.lease_until - now).total_seconds() - 15)
+        coding = request.coding if request is not None else None
+        budget = (
+            900.0
+            if coding is not None
+            else min(90.0, (lease.lease_until - now).total_seconds() - 15)
+        )
         stall = claim.limits.get("stall_after_us")
         if isinstance(stall, str) and stall.isdecimal():
             budget = min(budget, int(stall) / 1_000_000)
@@ -212,12 +305,10 @@ class PersonalWorker:
         reason = None
         diagnosis = None
         if isinstance(self.channel.draft, UnavailableDraft):
-            await complete(asyncio.to_thread(closure.reserve))
-            await complete(asyncio.to_thread(closure.not_started, self.clock.now()))
+            await complete(asyncio.to_thread(self._unstarted, closure))
             outcome = ErrorClass.HARNESS_ERROR
         elif isinstance(report, UnavailableReport):
-            await complete(asyncio.to_thread(closure.reserve))
-            await complete(asyncio.to_thread(closure.not_started, self.clock.now()))
+            await complete(asyncio.to_thread(self._unstarted, closure))
             outcome = ErrorClass.ARTIFACT_INVALID
         elif report is not None:
             try:
@@ -258,28 +349,44 @@ class PersonalWorker:
                 )
         elif request is not None:
             descriptor = self.channel.descriptor
-            capture = capture_for(
-                descriptor.attempt_trace_version if descriptor else None,
-                self.channel.harness,
-                team=False,
-            )
+            if coding is None:
+                capture = capture_for(
+                    descriptor.attempt_trace_version if descriptor else None,
+                    self.channel.harness,
+                    team=False,
+                )
             pi = self.channel.harness == "pi"
             sink = PiUsageSink() if pi else PersonalUsageSink()
             try:
                 async with self._attempt_stop(
-                    client, attempt, heartbeat
+                    client,
+                    attempt,
+                    heartbeat,
+                    lease_until=lease.lease_until if coding is not None else None,
                 ) as attempt_stop:
-                    operation = self.pi_turn if pi else self.turn
-                    with observing(capture):
-                        turn = await operation(
-                            executable=self.executable,
-                            prompt=request.prompt,
-                            output_schema=request.schema,
-                            sink=sink,
-                            deadline=asyncio.get_running_loop().time() + budget,
-                            stop=attempt_stop,
-                            closure=closure,
+                    cutoff = asyncio.get_running_loop().time() + budget
+                    if coding is not None:
+                        turn = await self._coding_attempt(
+                            attempt,
+                            request,
+                            coding,
+                            sink,
+                            cutoff,
+                            attempt_stop,
+                            closure,
                         )
+                    else:
+                        operation = self.pi_turn if pi else self.turn
+                        with observing(capture):
+                            turn = await operation(
+                                executable=self.executable,
+                                prompt=request.prompt,
+                                output_schema=request.schema,
+                                sink=sink,
+                                deadline=cutoff,
+                                stop=attempt_stop,
+                                closure=closure,
+                            )
                 if isinstance(turn, SessionResult):
                     if (
                         not pi
@@ -362,8 +469,7 @@ class PersonalWorker:
             ErrorClass.HARNESS_ERROR if agent else ErrorClass.COMMAND_FAILED,
         )
         try:
-            await complete(asyncio.to_thread(closure.reserve))
-            await complete(asyncio.to_thread(closure.not_started, self.clock.now()))
+            await complete(asyncio.to_thread(self._unstarted, closure))
             await self._finish(
                 client,
                 claim,

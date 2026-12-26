@@ -24,6 +24,7 @@ from kora.plugins.harness.codex.personal import (
     run_gated_chatgpt_turn,
     shell_environment,
     verified_copy,
+    verify_binary,
 )
 from kora.plugins.harness.codex.personal_closure import PersonalClosure
 from kora.plugins.harness.codex.personal_result import PersonalUsageSink
@@ -31,7 +32,10 @@ from kora.plugins.harness.codex.selected_startup import fields, single_entry
 from kora.plugins.harness.coding import CodingWorkspace
 from kora.protocols.lifetime import ProcessLaunch
 
-_ENABLED = ("shell_tool", "unified_exec", "view_image")
+CODEX_HOST_NAME = "codex-code-mode-host"
+CODEX_HOST_BYTES = 59678976
+CODEX_HOST_SHA256 = "688664cd7a94fd10e14f5620356fef2114141ddd419e0da50c7d6aacffd332cf"
+_ENABLED = ("shell_tool", "unified_exec", "view_image", "code_mode_host")
 _DISABLED = (
     *(name for name in DISABLED_FEATURES if name not in _ENABLED),
     "skill_mcp_dependency_install",
@@ -54,11 +58,26 @@ _NATIVE_ITEMS = (
 )
 
 
+def verify_coding_host(source: Path, root: Path | None = None) -> None:
+    verify_binary(
+        source.with_name(CODEX_HOST_NAME),
+        root / CODEX_HOST_NAME if root is not None else None,
+        CODEX_HOST_BYTES,
+        CODEX_HOST_SHA256,
+    )
+
+
+def _coding_copy(source: Path, root: Path) -> Path:
+    verify_coding_host(source, root)
+    return verified_copy(source, root)
+
+
 def coding_launch(
     executable: Path, home: Path, root: Path, *, coding: CodingWorkspace, scratch: Path
 ) -> ProcessLaunch:
     scratch.mkdir(mode=0o700)
     project = json.dumps(str(coding.root), ensure_ascii=False)
+    shell = shell_environment(coding.search_path, scratch)
     options = (
         "projects={" + project + '={trust_level="trusted"}}',
         'model_provider="openai"',
@@ -77,11 +96,12 @@ def coding_launch(
         "skills.bundled.enabled=false",
         "allow_login_shell=false",
         'shell_environment_policy.inherit="none"',
+        "shell_environment_policy.include_only=" + json.dumps(list(shell)),
         "shell_environment_policy.experimental_use_profile=false",
         *(
             f"shell_environment_policy.set.{key}="
             + json.dumps(value, ensure_ascii=False)
-            for key, value in shell_environment(coding.search_path, scratch).items()
+            for key, value in shell.items()
         ),
         "notify=[]",
         "analytics.enabled=false",
@@ -114,6 +134,11 @@ def _check_config(config: dict[str, object], shell: dict[str, str]) -> None:
     features = fields(config.get("features"))
     sandbox = fields(config.get("sandbox_workspace_write"))
     policy = fields(config.get("shell_environment_policy"))
+    selected = {
+        name: value
+        for name, value in fields(policy.get("set")).items()
+        if name.upper() in shell
+    }
     if (
         config.get("approval_policy") != "never"
         or config.get("approvals_reviewer") != "user"
@@ -126,7 +151,9 @@ def _check_config(config: dict[str, object], shell: dict[str, str]) -> None:
         or config.get("notify") != []
         or config.get("allow_login_shell") is not False
         or policy.get("inherit") != "none"
-        or policy.get("set") != shell
+        or policy.get("include_only") != list(shell)
+        or policy.get("filters") not in (None, {})
+        or selected != shell
         or policy.get("experimental_use_profile") is not False
         or any(features.get(name) is not False for name in _DISABLED)
         or any(features.get(name) is not True for name in _ENABLED)
@@ -299,7 +326,7 @@ async def run_coding_turn(
         async with personal_process(
             executable=executable,
             profile=".codex",
-            copy=verified_copy,
+            copy=_coding_copy,
             build_launch=build_launch,
             deadline=deadline,
             stop=stop,

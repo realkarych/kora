@@ -993,7 +993,7 @@ def serve_api(
         except ServingFailure as error:
             return refuse(log, error.reason, EXIT_CONFIGURATION)
         from kora.cli.personal_service import managed_service
-        from kora.client.personal import MANAGED, MANAGED_BINDING
+        from kora.client.personal import CODING, MANAGED, MANAGED_BINDING
 
         clock = SystemClock()
         managed = environment.get(MANAGED)
@@ -1014,6 +1014,8 @@ def serve_api(
                 harness="pi" if pi is not None else "codex",
                 webhook_secrets=Path(hook_directory) if hook_directory else None,
                 managed_binding=expected if managed is not None else None,
+                coding_projects=environment.get(CODING),
+                search_path=environment.get("PATH", os.defpath),
             )
 
     try:

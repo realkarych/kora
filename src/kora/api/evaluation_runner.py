@@ -1,5 +1,5 @@
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from functools import partial
 
@@ -319,7 +319,7 @@ class EvaluationRunner:
                     prepare_facts,
                     selected,
                     request,
-                    env.services.selection,
+                    replace(env.services.selection, coding_projects=()),
                     occurrence,
                     env.team,
                 )
