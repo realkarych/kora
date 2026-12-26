@@ -1,0 +1,125 @@
+name: Release packages
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/packages.yml
+      - .python-version
+      - hatch_build.py
+      - pyproject.toml
+      - uv.lock
+      - web/.node-version
+      - web/package.json
+      - web/pnpm-lock.yaml
+      - scripts/ci/acquire.py
+      - scripts/install_personal.py
+      - scripts/release.sh
+      - scripts/release/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Bundle ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: darwin-arm64, runner: macos-15 }
+          - { target: darwin-amd64, runner: macos-15-intel }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm }
+          - { target: linux-amd64, runner: ubuntu-24.04 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and relocate the native package
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            docker run --rm -v "$PWD:/src" -w /src -e CI=true \
+              python@sha256:44a0a52367a650db49c0a09d2ecf3abf3940061538a3ec6ae456ba251bd3b149 \
+              bash scripts/release/build.sh build/packages
+          else
+            bash scripts/release/build.sh build/packages
+          fi
+          test -s build/packages/kora-*-${{ matrix.target }}.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bundle-${{ github.run_attempt }}-${{ matrix.target }}
+          path: build/packages/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  install:
+    name: Install on ${{ matrix.runner }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel, ubuntu-24.04-arm, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: bundle-${{ github.run_attempt }}-*
+          merge-multiple: true
+          path: build/packages
+      - name: Install from a disposable tap or signed APT repository
+        run: |
+          version=$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' pyproject.toml)
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            docker pull python@sha256:44a0a52367a650db49c0a09d2ecf3abf3940061538a3ec6ae456ba251bd3b149
+            docker pull ubuntu@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
+            scripts/release/test-apt.sh "$version" build/packages
+          else
+            scripts/release/test-brew.sh "$version" build/packages
+          fi
+
+  candidate:
+    name: Assemble release candidate
+    needs: install
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: bundle-${{ github.run_attempt }}-*
+          merge-multiple: true
+          path: build/candidate/assets
+      - name: Index and checksum the tested bytes
+        run: |
+          dir=build/candidate
+          version=$(python3 -I scripts/release/version.py check)
+          git rev-parse HEAD > "$dir/revision"
+          scripts/release/brew.sh "$version" "$dir/assets" > "$dir/kora.rb"
+          scripts/release/apt.sh "$version" "$dir/assets" "$dir/apt"
+          (cd "$dir/assets" && sha256sum -- *.tar.gz *.deb > SHA256SUMS)
+          python3 -I scripts/release/version.py verify "$dir" "$GITHUB_SHA"
+          cat "$dir/assets/SHA256SUMS" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: kora-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            build/candidate/assets/
+            build/candidate/apt/dists/
+            build/candidate/revision
+            build/candidate/kora.rb
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

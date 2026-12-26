@@ -64,8 +64,7 @@ cat <<'RUBY'
   def install
     archive = File.basename(stable.url)
     libexec.install archive
-    (bin/"kora").write <<~BASH
-      #!/bin/bash
+    (bin/"kora").write "#!/bin/bash\n" + <<~BASH
       set -euo pipefail
       command=${0##*/}
       if [[ $command == kora && $# == 1 && $1 == --version ]]; then
@@ -100,7 +99,11 @@ cat <<'RUBY'
               stage=$(mktemp -d "$base/.install.XXXXXXXX")
               trap 'rm -rf "$stage"' EXIT
               cp "$archive" "$stage/archive"
-              actual=$(#{OS.mac? ? "shasum -a 256" : "sha256sum"} < "$stage/archive")
+              if [[ -x /usr/bin/sha256sum ]]; then
+                  actual=$(sha256sum < "$stage/archive")
+              else
+                  actual=$(shasum -a 256 < "$stage/archive")
+              fi
               [[ ${actual%% *} == "$digest" ]] || refuse
               unset TAR_OPTIONS
               mkdir "$stage/$name-$digest"
