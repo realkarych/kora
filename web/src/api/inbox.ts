@@ -1,7 +1,7 @@
 import { answer, facts, proof, type Answer, type Proof, type QuoteFacts } from './quoteEvidence'
 import { csrfToken, sessionRequest } from './currentSession'
 import { apiFailure, allowedBrowserOrigin, exactMatch, hasExactKeys, instant, isRecord, localFailure, namespacePattern,
-  readResponse, runBudget, validJsonUnicode, validRunEventsScope, type ReadFailure } from './runEvents'
+  prefixedId, readResponse, runBudget, validJsonUnicode, validRunEventsScope, type ReadFailure } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
 import { localMessages } from '../historyFailure'
 import { validResult, type RunResult } from './runResult'
@@ -22,23 +22,23 @@ export type View = Review | { kind: 'page'; items: Item[]; next: string | null }
 export type Action = { kind: 'list'; cursor?: string } | { kind: 'read'; id: string }
   | { kind: 'submit'; id: string; run: string; revision: string; decision: 'approve' | 'reject'; comments: string }
 
-function key(value: unknown): value is string {
-  return typeof value === 'string' && exactMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u, value)
-}
-
 function digest(value: unknown): value is string {
   return typeof value === 'string' && exactMatch(/^[0-9a-f]{64}$/u, value)
 }
 
 function item(ns: string, value: unknown): value is Item {
-  return isRecord(value) && (value.version === 1 || (value.version === 3 && proof(value.proof)
-    && value.graph === 'support_topic' && value.agent === 'classify' && value.step === 'review')) && hasExactKeys(value,
-    ['version', 'question', 'deadline', 'run_id', 'graph_version_id', ...digests, ...ids, ...names, ...(value.version === 3 ? ['proof'] : [])])
-    && ids.every(id => key(value[id])) && digests.every(field => digest(value[field]))
+  if (!isRecord(value)) return false
+  if (value.version === 3) {
+    if (!proof(value.proof) || value.graph !== 'support_topic' || value.agent !== 'classify' || value.step !== 'review') return false
+  } else if (value.version !== 1) return false
+  const fields = ['version', 'question', 'deadline', 'run_id', 'graph_version_id', ...digests, ...ids, ...names]
+  if (value.version === 3) fields.push('proof')
+  return hasExactKeys(value, fields)
+    && ids.every(id => prefixedId(value[id])) && digests.every(field => digest(value[field]))
     && names.every(field => typeof value[field] === 'string' && exactMatch(namespacePattern, value[field]))
     && typeof value.question === 'string' && value.question.trim() !== '' && Array.from(value.question).length <= 512
     && typeof value.run_id === 'string' && validRunEventsScope(ns, value.run_id)
-    && typeof value.graph_version_id === 'string' && value.graph_version_id.startsWith('gv_') && key(value.graph_version_id.slice(3))
+    && prefixedId(value.graph_version_id, 'gv_')
     && instant(value.deadline)
 }
 
@@ -59,7 +59,7 @@ function decode(ns: string, action: Action, text: string): View {
   if (isRecord(data) && validJsonUnicode(data)) {
     if (action.kind === 'list' && Array.isArray(data.items) && data.items.length <= 25
       && data.items.every((entry: unknown): entry is Item => item(ns, entry))
-      && (data.next_cursor === null || (key(data.next_cursor) && data.next_cursor !== action.cursor))) {
+      && (data.next_cursor === null || (prefixedId(data.next_cursor) && data.next_cursor !== action.cursor))) {
       return { kind: 'page', items: data.items, next: data.next_cursor }
     }
     if (action.kind === 'read' && item(ns, data.item) && data.item.id === action.id && digest(data.revision)
@@ -117,7 +117,7 @@ export async function request(ns: string, action: Action, marker: string, signal
   try {
     if (csrfToken() !== marker) return { kind: 'expired' }
     if (!allowedBrowserOrigin(origin) || !exactMatch(namespacePattern, ns)
-      || (action.kind === 'list' ? action.cursor !== undefined && !key(action.cursor) : !key(action.id))) {
+      || (action.kind === 'list' ? action.cursor !== undefined && !prefixedId(action.cursor) : !prefixedId(action.id))) {
       throw new RunEventsFailure('destination_policy')
     }
     const path = action.kind === 'list' ? (action.cursor ? '?cursor=' + action.cursor : '')

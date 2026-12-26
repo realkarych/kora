@@ -2,6 +2,7 @@ import math
 from collections.abc import Mapping
 from typing import cast
 
+from kora.ir.graph_json import plain_ascii_text, quoted_character_width, utf8_width
 from kora.ir.schema_locations import Position, schema_child_position
 from kora.ir.standard_schema_policy import SchemaDomain, require
 from kora.ir.standard_schema_values import (
@@ -10,6 +11,18 @@ from kora.ir.standard_schema_values import (
     integer_repr,
     numeric_score,
 )
+
+
+def _string_widths(value: str, *, ascii_only: bool) -> tuple[int, int]:
+    if plain_ascii_text(value):
+        return len(value), len(value) + 2
+    utf8, encoded = 0, 2
+    for character in value:
+        point = ord(character)
+        require(not 0xD800 <= point <= 0xDFFF)
+        utf8 += utf8_width(point)
+        encoded += quoted_character_width(character, ascii_only=ascii_only)
+    return utf8, encoded
 
 
 class SourceScan:
@@ -33,20 +46,7 @@ class SourceScan:
 
     def text(self, value: str) -> tuple[int, int]:
         self.bound("string_bytes", len(value))
-        utf8, encoded = 0, 2
-        for character in value:
-            point = ord(character)
-            require(not 0xD800 <= point <= 0xDFFF)
-            width = (
-                1 if point < 128 else 2 if point < 2048 else 3 if point < 65536 else 4
-            )
-            utf8 += width
-            if character in '"\\\b\f\n\r\t':
-                encoded += 2
-            elif point < 32 or (self.schema and point >= 127):
-                encoded += 6 if point < 65536 else 12
-            else:
-                encoded += width
+        utf8, encoded = _string_widths(value, ascii_only=self.schema)
         self.bound("string_bytes", utf8)
         self.stats.representations += 12 * len(value) + 2
         self.stats.owned_bytes += 8 * len(value)

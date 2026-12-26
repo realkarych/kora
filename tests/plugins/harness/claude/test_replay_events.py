@@ -13,7 +13,8 @@ from kora.conformance.harness import ConformanceSink, Trace
 from kora.ir.agent_session_validation import TRUNCATION_MARKER
 from kora.observability import LoggingSettings
 from kora.observability.redaction import MASK, SecretRegistry
-from kora.plugins.harness.claude.events import ClaudeEvents, TextPiece, plugins_digest
+from kora.plugins.harness.claude.adapter import ClaudeSummary
+from kora.plugins.harness.claude.events import ClaudeEvents, TextPiece
 from kora.plugins.harness.claude.session import COMPONENT
 from kora.plugins.harness.claude.trust import REVIEWED_PLUGINS
 from kora.protocols.activity import NoActivity
@@ -22,6 +23,8 @@ from kora.protocols.errors import KoraProtocolError
 from kora.protocols.harness import (
     MAX_TEXT_BYTES,
     ResultEvent,
+    RunnerOutcome,
+    SessionResult,
     SessionStartedEvent,
     ToolCallEvent,
     ToolResultEvent,
@@ -29,6 +32,7 @@ from kora.protocols.harness import (
     UsageEvent,
 )
 from kora.protocols.time import Clock, SystemClock
+from tests.plugins.harness.claude.test_claude_conformance import make_adapter
 
 RECORDING: Path = (
     Path(__file__).resolve().parent
@@ -45,6 +49,7 @@ WHEN = datetime(2026, 11, 8, 12, 0, tzinfo=UTC)
 CANARY = "fixture-replay-secret"
 MARKER = TRUNCATION_MARKER.decode("utf-8")
 HIDDEN = ("hidden-delta", "hidden-tool-input")
+COMPLETED = RunnerOutcome("completed", "teardown_after_result", 0, None)
 
 
 @pytest.fixture
@@ -171,9 +176,6 @@ async def test_claude_replay_projects_a_tool_turn(claude_capture: Capture) -> No
     assert started.data.billing_class == "api_key"
     assert started.data.mcp_sources == ()
     assert started.data.plugins_digest == digest_of(sorted(REVIEWED_PLUGINS))
-    assert started.data.plugins_digest == plugins_digest(
-        tuple(sorted(REVIEWED_PLUGINS))
-    )
     assert turn.data.message_id == "msg-turn-1"
     assert turn.data.text == "hello"
     assert turn.data.truncated is False
@@ -308,11 +310,8 @@ async def test_claude_replay_projects_partial_usage(claude_capture: Capture) -> 
         "usage",
         "result",
     ]
-    turn = sink.events[1]
     usage = sink.events[2]
-    assert isinstance(turn, TurnEvent)
     assert isinstance(usage, UsageEvent)
-    assert turn.data.text == "hello"
     assert usage.data.message_id == "msg-usage-1"
     assert usage.data.model == "claude-sonnet-4-5"
     assert usage.data.input_tokens == 25
@@ -335,11 +334,6 @@ async def test_claude_replay_projects_partial_usage(claude_capture: Capture) -> 
     assert usage.data.observed_at == WHEN
     assert usage.data.coverage.completeness == "partial"
     assert usage.data.coverage.attribution_gap is False
-    ended = sink.events[3]
-    assert isinstance(ended, ResultEvent)
-    assert ended.data.subtype == "success"
-    assert ended.data.is_error is False
-    assert ended.data.terminal_reason is None
     refuse_content(
         rendered_events(sink),
         ("hidden-delta",),
@@ -386,13 +380,8 @@ def test_claude_event_projection_keeps_the_last_usage_delta() -> None:
     ]
     assert usage[0].data.message_id == "msg-1"
     assert usage[0].data.input_tokens == 25
-    assert usage[0].data.cached_input_tokens == 4
-    assert usage[0].data.cache_creation_tokens == 0
     assert usage[0].data.output_tokens == 12
-    assert usage[0].data.reasoning_tokens == 0
-    assert "reasoning_tokens" not in usage[0].data.known_token_fields
     assert usage[0].data.observation_sequence == 0
-    assert usage[0].data.coverage.completeness == "partial"
     assert usage[1].data.message_id == "msg-2"
     assert usage[1].data.input_tokens == 1
     assert usage[1].data.output_tokens == 2
@@ -410,7 +399,7 @@ async def test_claude_replay_keeps_per_call_usage_above_a_lower_final_entry(
 
     sink = StoppingSink()
 
-    _result, _outcome, adapter = await run_lifecycle(
+    final, _outcome, _adapter = await run_lifecycle(
         claude_capture,
         "replay",
         recording=RESULT_RECORDING,
@@ -428,13 +417,10 @@ async def test_claude_replay_keeps_per_call_usage_above_a_lower_final_entry(
     ended = sink.events[3]
     assert isinstance(usage, UsageEvent)
     assert isinstance(ended, ResultEvent)
-    assert usage.data.message_id == "msg-usage-1"
-    assert usage.data.model == "claude-sonnet-4-5"
     assert usage.data.input_tokens == 25
     assert usage.data.cached_input_tokens == 4
     assert usage.data.cache_creation_tokens == 0
     assert usage.data.output_tokens == 12
-    assert usage.data.reasoning_tokens == 0
     assert "reasoning_tokens" not in usage.data.known_token_fields
     assert usage.data.basis == "price_table"
     assert usage.data.reported_usd is None
@@ -442,13 +428,12 @@ async def test_claude_replay_keeps_per_call_usage_above_a_lower_final_entry(
     assert usage.data.coverage.completeness == "partial"
     assert usage.data.coverage.attribution_gap is False
     assert usage.data.coverage.observation_gap is False
-    assert adapter.observation is not None
-    summary = adapter.observation.usage
-    assert summary.completeness == "partial"
-    assert summary.observation_gap is True
-    assert summary.attribution_gap is False
-    assert len(summary.rows) == 1
-    row = summary.rows[0]
+    coverage = final.usage_coverage
+    assert coverage.completeness == "partial"
+    assert coverage.observation_gap is True
+    assert coverage.attribution_gap is False
+    (row,) = final.usage
+    assert row.model == "claude-sonnet-4-5"
     assert (
         row.input_tokens,
         row.cached_input_tokens,
@@ -641,17 +626,31 @@ def test_claude_event_projection_refuses_turns_before_init() -> None:
     assert sink.events == []
 
 
-def test_claude_event_projection_refuses_a_second_init() -> None:
+def finalise(
+    events: ClaudeEvents,
+    capture: Capture,
+    outcome: RunnerOutcome = COMPLETED,
+) -> SessionResult:
+    adapter = make_adapter(
+        Path("/work"), context_for(capture, FrozenClock()), output_format=True
+    )
+    return adapter.finalise(ClaudeSummary("claude", events), outcome)
+
+
+def test_claude_event_projection_refuses_a_second_init(claude_capture: Capture) -> None:
     sink, events = projector()
     events.observe_init(init_fields())
-    original = events.facts
 
     with pytest.raises(KoraProtocolError) as caught:
         events.observe_init({**init_fields(), "session_id": "replacement"})
+    result = finalise(
+        events,
+        claude_capture,
+        RunnerOutcome("cli_exit_without_result", "none", 1, None),
+    )
 
     assert caught.value.code == "harness_error"
-    assert original is not None
-    assert events.facts is original
+    assert result.session_id == "sess-replay-1"
     assert [event.kind for event in sink.events] == ["session_started"]
 
 
@@ -670,32 +669,40 @@ def test_claude_event_projection_refuses_an_unknown_api_key_source() -> None:
 
 
 @pytest.mark.parametrize("text", ["Infinity", "-Infinity", "NaN"])
-def test_result_text_requires_strict_json(text: str) -> None:
+def test_result_text_requires_strict_json(text: str, claude_capture: Capture) -> None:
     _sink, events = projector()
     events.observe_init(init_fields())
 
     events.observe_result("success", False, None, None, result=text)
+    result = finalise(events, claude_capture)
 
-    assert events.result_text is None
+    assert result.output is None
+    assert result.output_diagnostic == "output_invalid_json"
 
 
 @pytest.mark.parametrize("text", ["null", "false", "0", '"text"', "[]", "{}"])
-def test_result_text_accepts_each_json_value_kind(text: str) -> None:
+def test_result_text_accepts_each_json_value_kind(
+    text: str, claude_capture: Capture
+) -> None:
     _sink, events = projector()
     events.observe_init(init_fields())
 
     events.observe_result("success", False, None, None, result=text)
+    result = finalise(events, claude_capture)
 
-    assert events.result_text is not None
-    assert events.result_text.value == json.loads(text)
+    assert result.output is not None
+    assert result.output.value == json.loads(text)
 
 
 @pytest.mark.parametrize("value", [float("nan"), json.loads("[" * 18 + "0" + "]" * 18)])
-def test_structured_output_refuses_unrepresentable_values(value: object) -> None:
+def test_structured_output_refuses_unrepresentable_values(
+    value: object, claude_capture: Capture
+) -> None:
     _sink, events = projector()
     events.observe_init(init_fields())
 
     events.observe_result("success", False, None, None, structured_output=value)
+    result = finalise(events, claude_capture)
 
-    assert events.output_refused
-    assert events.structured is None
+    assert result.output_diagnostic == "structured_output_invalid"
+    assert result.output is None

@@ -45,6 +45,20 @@ from tests.measurements.storage_lifetime_workload import cycle
 from tests.plugins.storage.pressure_native import command
 
 
+def _check_settled_counts(
+    numbers: "array[float]", width: int, baseline: int, selected: int
+) -> None:
+    current = selected * width + 1
+    initial = baseline * width + 1
+    for counter in ("threads", "descriptors", "tasks"):
+        offset = RESOURCE_FIELDS.index(counter)
+        if numbers[current + offset] != numbers[initial + offset]:
+            raise AssertionError(f"the settled {counter} count grew")
+    for counter in ("private_files", "payload_links", "unlinked_bytes"):
+        if numbers[current + RESOURCE_FIELDS.index(counter)] != 0:
+            raise AssertionError(f"settled {counter} remain")
+
+
 async def measure(
     report: Report,
     output: Path,
@@ -226,28 +240,7 @@ async def measure(
                 if measured in {50, 100}:
                     retaining_paths(output, f"{workload.name}-{measured}")
                 if point:
-                    for counter in ("threads", "descriptors", "tasks"):
-                        if (
-                            numbers[
-                                selected * width + 1 + RESOURCE_FIELDS.index(counter)
-                            ]
-                            != numbers[
-                                baseline * width + 1 + RESOURCE_FIELDS.index(counter)
-                            ]
-                        ):
-                            raise AssertionError(f"the settled {counter} count grew")
-                    for counter in (
-                        "private_files",
-                        "payload_links",
-                        "unlinked_bytes",
-                    ):
-                        if (
-                            numbers[
-                                selected * width + 1 + RESOURCE_FIELDS.index(counter)
-                            ]
-                            != 0
-                        ):
-                            raise AssertionError(f"settled {counter} remain")
+                    _check_settled_counts(numbers, width, baseline, selected)
                 append_checkpoint(
                     checkpoint_descriptor, selected, numbers, executed, captured
                 )

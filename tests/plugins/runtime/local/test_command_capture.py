@@ -79,6 +79,7 @@ from tests.plugins.runtime.local.test_command import (
 from tests.plugins.runtime.local.test_transfer import (
     installed_deadline,
     live_descriptors,
+    seal_logged,
     unlinked_spool,
 )
 from tests.protocols.runtime_documents import workload
@@ -839,8 +840,9 @@ LOGGING = "\n".join(
 )
 
 
-def captures_logged(attempt: Path) -> bool:
-    return len(runtime_outcomes(attempt / "runner.log", "runtime.local.capture")) == 2
+def logs_and_snapshot_ready(attempt: Path) -> bool:
+    outcomes = runtime_outcomes(attempt / "runner.log", "runtime.local.capture")
+    return len(outcomes) == 2 and seal_logged(attempt)
 
 
 async def read_log_as_observer(
@@ -998,7 +1000,7 @@ async def test_read_log_streams_retained_bytes(
         )
         attempt = attempt_directory(root, runtime, "attempt-1")
         await runtime.start(handle, ctx)
-        await until(lambda: captures_logged(attempt))
+        await until(lambda: logs_and_snapshot_ready(attempt))
         (out_frames, out_bytes), (err_frames, err_bytes) = await asyncio.gather(
             log_bytes(runtime, handle, ctx, "stdout", 0),
             log_bytes(runtime, handle, ctx, "stderr", 0),
@@ -1278,7 +1280,7 @@ async def released_after_disconnect(tmp_path: Path, capture: Capture) -> None:
         )
         attempt = attempt_directory(root, runtime, "attempt-1")
         await runtime.start(handle, ctx)
-        await until(lambda: captures_logged(attempt))
+        await until(lambda: logs_and_snapshot_ready(attempt))
         entry = await recorded(runtime, "attempt-1")
         assert isinstance(entry, Running)
         pid = entry.runner.pid

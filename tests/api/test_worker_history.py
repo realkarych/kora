@@ -1,16 +1,14 @@
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
 
 from kora.api.exchange import ApiExchange
 from kora.client import KoraClient
 from kora.db.connection import Database
-from kora.ir.json import parse_json_object
-from kora.models.worker_history import WorkerHistoryQuery
 from tests.api.claim_support import BEARER, request
 from tests.api.deployment_cases import evaluator
 from tests.api.history_support import history_api, history_query
+from tests.api.openapi import openapi_paths
 from tests.client.support import running_app
 from tests.db.closing import ConnectionLedger
 from tests.engine.claim_support import (
@@ -58,22 +56,19 @@ async def test_claim_history_page_and_replay_are_read_only(
 
 @pytest.mark.asyncio
 async def test_history_openapi_has_exact_query_and_worker_only_parity(
-    history_api: tuple[ClaimCase, AuthorityClock, ApiExchange],
+    database: Database, history_api: tuple[ClaimCase, AuthorityClock, ApiExchange]
 ) -> None:
     _, _, app = history_api
-    assert isinstance(app.application, FastAPI)
 
-    schema = parse_json_object(app.application.openapi())
-    paths = schema["paths"]
-    assert isinstance(paths, dict)
+    paths = await openapi_paths(database, app)
     operation_path = paths["/api/v1/attempts/{att}/grants"]
     assert isinstance(operation_path, dict)
     operation = operation_path["get"]
     assert isinstance(operation, dict)
     parameters = operation["parameters"]
     assert isinstance(parameters, list)
-    queries = {
-        parameter["name"]: parameter
+    required_by_name = {
+        parameter["name"]: parameter["required"]
         for parameter in parameters
         if isinstance(parameter, dict)
         and isinstance(parameter["name"], str)
@@ -81,10 +76,17 @@ async def test_history_openapi_has_exact_query_and_worker_only_parity(
     }
     source = Path(__file__).resolve().parents[2] / "src"
 
-    assert set(queries) == set(WorkerHistoryQuery.model_fields)
-    assert {
-        name for name, parameter in queries.items() if parameter["required"]
-    } == set(WorkerHistoryQuery.model_fields) - {"after_epoch", "snapshot_upper_epoch"}
+    assert required_by_name == {
+        "lease_epoch": True,
+        "dispatcher_id": True,
+        "snapshot_version": True,
+        "snapshot_upper_epoch": False,
+        "snapshot_count": True,
+        "snapshot_digest": True,
+        "after_epoch": False,
+        "received_count": True,
+        "prefix_digest": True,
+    }
     assert ("GET", "/api/v1/attempts/{}/grants") in schema_operations(paths)
     assert uncovered_operations(paths, source) == []
     assert uncovered_operations(

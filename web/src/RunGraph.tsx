@@ -29,19 +29,28 @@ type Props = {
   filtered: string | null
 }
 
+const focusRank = { absent: 0, observed: 1, progressed: 2, active: 3, review: 4, failed: 5 } as const
+
+function stepRank(data: ReturnType<Overlay>) {
+  if (!data) return focusRank.absent
+  if (data.state === 'failed') return focusRank.failed
+  if (data.review) return focusRank.review
+  if (data.state === 'running' || data.state === 'waiting') return focusRank.active
+  if (data.state && data.state !== 'skipped') return focusRank.progressed
+  return focusRank.observed
+}
+
 function suggested(layout: Layout, evidence: Overlay) {
-  let best = 0, selected: string | undefined
+  let best: number = focusRank.absent
+  let selected: string | undefined
   for (const id of layout.nodes.keys()) {
-    const data = evidence(id)
-    const active = data?.state === 'running' || data?.state === 'waiting'
-    const priority = data?.state === 'failed' ? 5 : data?.review ? 4 : active ? 3
-      : data?.state && data.state !== 'skipped' ? 2 : data ? 1 : 0
-    if (priority > best || (priority === best && priority === 2)) {
+    const rank = stepRank(evidence(id))
+    if (rank > best || (rank === best && rank === focusRank.progressed)) {
       selected = id
-      best = priority
+      best = rank
     }
   }
-  return { selected, priority: best >= 3 ? selected : undefined }
+  return { selected, priority: best >= focusRank.active ? selected : undefined }
 }
 
 type Details = Pick<Props, 'historical' | 'paging' | 'inspect' | 'filtered' | 'filter' | 'queues' | 'stepActions'> & {

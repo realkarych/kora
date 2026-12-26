@@ -560,6 +560,16 @@ export default function RunTimeline({
     select({ event: event.id, node: event.node_instance_id, recorded: event.attempt_id, attempt: null, stepId })
   }
 
+  function historyNotice() {
+    if (view.kind === 'failed') return <Notice failure={view} canPoll={canPoll} />
+    if (view.kind === 'unlisted') return 'This namespace is no longer in your session.'
+    if (busy) return view.label
+    const missing = view.missing
+    if (missing != null) return missing
+    if (inspection === 'event-missing') return missingEvent
+    return page?.items.length === 0 ? 'No events yet.' : null
+  }
+
   return <>
     <div className="run-graph">
       <RunIdentity run={run} page={page} historical={historical} finished={finished} />
@@ -638,10 +648,7 @@ export default function RunTimeline({
             </>}
           </div>}
           <div className="history-notice" role="status" aria-atomic="true">
-            {view.kind === 'failed' ? <Notice failure={view} canPoll={canPoll} />
-              : view.kind === 'unlisted' ? 'This namespace is no longer in your session.'
-                : busy ? view.label : view.missing ?? (inspection === 'event-missing' ? missingEvent
-                  : page?.items.length === 0 ? 'No events yet.' : null)}
+            {historyNotice()}
           </div>
           {retry && <button type="button" ref={retryButton} aria-disabled={busy}
             onClick={() => { if (!busy) void load(requested.current) }}>Retry page</button>}

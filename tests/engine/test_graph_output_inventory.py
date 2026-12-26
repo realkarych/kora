@@ -161,6 +161,18 @@ def test_saved_inventory_preserves_late_policy_refusal_before_digest_comparison(
     assert failure.value.reason is GraphValueFailure.VERSION
 
 
+def test_inventory_rechecks_type_contracts_on_each_read() -> None:
+    arguments = inventory_arguments(output_document("command"))
+    saved = entries(complete_inventory(arguments))
+    read_graph_output_inventory(*arguments, saved, max_encoded_bytes=LIMIT)
+    cast(JsonObject, arguments[1][0])["builtin_revision"] = "2"
+
+    with pytest.raises(GraphValueRejected) as failure:
+        read_graph_output_inventory(*arguments, saved, max_encoded_bytes=LIMIT)
+
+    assert failure.value.reason is GraphValueFailure.INVALID
+
+
 def test_inventory_uses_saved_structured_ancestry() -> None:
     raw = output_document()
     child(raw, "type_contracts")["example/Specific"] = declaration({"type": "string"})

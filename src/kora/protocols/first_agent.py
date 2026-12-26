@@ -310,9 +310,7 @@ def project_first_agent_request(
         raise FirstAgentMismatch() from None
 
 
-def project_first_agent_workload(
-    workload: Workload, source: FirstAgentSource
-) -> FirstAgentProjection:
+def _require_local_checkout(workload: Workload) -> None:
     checkout = workload.checkout_request
     if (
         checkout is None
@@ -323,7 +321,16 @@ def project_first_agent_workload(
         or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", checkout.rev)
         or not isinstance(workload.checkout, CheckoutPlan)
         or workload.checkout.credentials
-        or workload.plan_executor != "runner"
+    ):
+        raise FirstAgentMismatch()
+
+
+def project_first_agent_workload(
+    workload: Workload, source: FirstAgentSource
+) -> FirstAgentProjection:
+    _require_local_checkout(workload)
+    if (
+        workload.plan_executor != "runner"
         or workload.publish is not None
         or workload.env
         or workload.secret_refs

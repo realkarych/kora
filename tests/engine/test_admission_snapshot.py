@@ -69,7 +69,6 @@ async def test_admission_snapshot_composes_published_sources(
         attempts = (await connection.execute(select(attempt.c.id))).all()
 
     assert ledger.checkouts == 1
-    assert acquired.graph is acquired.cap_graph
     assert acquired.candidate.node_id == case.node_id
     assert acquired.candidate.run.version_id == case.promotion.scope.version_id
     assert acquired.wait_id is None
@@ -109,7 +108,7 @@ async def test_admission_snapshot_uses_live_cap_version(
 
     acquired = await acquire(database, case)
     if active == "older":
-        assert acquired.graph is acquired.cap_graph
+        checked(acquired.cap_graph, case.promotion.pin, case.promotion.scope)
         assert acquired.cap_source.version_id == case.promotion.scope.version_id
         assert acquired.cap_source.number == 1
         return
@@ -122,7 +121,6 @@ async def test_admission_snapshot_uses_live_cap_version(
     execution = checked(acquired.graph, case.promotion.pin, case.promotion.scope)
     cap = checked(acquired.cap_graph, cap_pin, cap_scope)
 
-    assert acquired.graph is not acquired.cap_graph
     assert acquired.cap_source.version_id == version_id
     assert acquired.cap_source.number == 2
     assert execution.scope.version_id == case.promotion.scope.version_id

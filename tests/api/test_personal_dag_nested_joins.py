@@ -51,11 +51,12 @@ async def test_nested_optional_join_skips_only_the_inactive_subtree(
         trigger_rule="one_success", output_schema=Note,
     )
     """
+    version = await scenario.deploy(body)
 
-    first = await scenario.execute(body, {"ids": []}, {})
+    first = await scenario.run_version(version, {"ids": []}, {})
     skipped = scenario.states
-    second = await scenario.execute(body, {"ids": ["a"]}, {})
-    third = await scenario.execute(body, {"ids": ["a", "b"]}, {})
+    second = await scenario.run_version(version, {"ids": ["a"]}, {})
+    third = await scenario.run_version(version, {"ids": ["a", "b"]}, {})
 
     assert [first, second, third] == [{"text": name} for name in "xyz"]
     assert all(skipped[name] == "skipped" for name in ("inner", "y", "z", "yz"))

@@ -11,9 +11,11 @@ import pytest
 from kora.conformance.lifetime import ParentLifetime
 from tests.conformance.lifetime_support import (
     ControlledLifetimeClock,
+    ProbeReadiness,
     dispose_test_owner,
     installed_launcher,
     limits,
+    stage_progress,
 )
 from tests.conformance.progress_guard import Progress, ProgressLauncher, progress_run
 from tests.support.event_loop import turn
@@ -138,6 +140,42 @@ async def next_progress(progress: SignalledProgress) -> None:
     async with asyncio.timeout(10):
         await progress.observed.wait()
     progress.observed.clear()
+
+
+def test_probe_readiness_outlives_five_seconds_of_reported_stages() -> None:
+    loop = SteppedLoop()
+    progress = SignalledProgress()
+    readiness = ProbeReadiness(progress)
+
+    async def report_stages(writer: int) -> None:
+        for _ in range(2):
+            loop.advance(3)
+            os.write(writer, b"s")
+            await next_progress(progress)
+        readiness.signal()
+
+    async def exercise() -> None:
+        with stage_progress(progress) as writer:
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(report_stages(writer))
+                await readiness.wait()
+
+    with asyncio.Runner(loop_factory=lambda: loop) as runner:
+        runner.run(exercise())
+
+
+def test_probe_readiness_rejects_a_silent_probe() -> None:
+    loop = SteppedLoop()
+    readiness = ProbeReadiness()
+
+    async def exercise() -> None:
+        loop.call_later(7, readiness.signal)
+        loop.call_soon(loop.advance, 6)
+        await readiness.wait()
+
+    with asyncio.Runner(loop_factory=lambda: loop) as runner:
+        with pytest.raises(TimeoutError):
+            runner.run(exercise())
 
 
 class InputPipe:

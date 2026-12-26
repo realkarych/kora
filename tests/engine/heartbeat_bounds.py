@@ -29,7 +29,8 @@ MAX_INSTANT = datetime(9999, 12, 31, 23, 59, 59, 999999, UTC)
 def object_bound(
     model: type[BoundaryModel] | type[UsageCoverage], sizes: dict[str, int]
 ) -> int:
-    assert set(sizes) == set(model.model_fields)
+    schema = model.model_json_schema(by_alias=False, mode="serialization")
+    assert set(sizes) == set(schema["properties"])
     return (
         2
         + sum(len(json.dumps(key)) + 2 + value for key, value in sizes.items())

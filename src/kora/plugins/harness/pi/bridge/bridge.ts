@@ -77,6 +77,21 @@ function installed(profile: Profile | "files-observed" | undefined): boolean {
   return profile === "installed" || profile === "qualification";
 }
 
+function initialProfile(count: number, profile: string | undefined, cutoff: string | undefined): Profile | "files-observed" {
+  if (count === 4 && profile === undefined && cutoff === undefined) return "text";
+  if (count !== 6 || cutoff === undefined || !cutoffText.test(cutoff)) throw new Error();
+  if (profile === "bash" || profile === "files" || profile === "files-observed"
+    || profile === "mcp-witness" || profile === "installed" || profile === "qualification") return profile;
+  throw new Error();
+}
+
+function validEndpoint(profile: Profile | "files-observed", origin: string, model: string): boolean {
+  const allowed = installed(profile)
+    ? origin === "https://api.anthropic.com" && model === "claude-sonnet-5-5"
+    : /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin);
+  return allowed && new URL(origin).origin === origin && /^[a-z0-9][a-z0-9-]{0,127}$/.test(model);
+}
+
 function namesFor(profile: Profile, witness: WitnessTool | undefined): readonly ToolName[] {
   if (profile === "mcp-witness" && witness) return [witness.name];
   if (installed(profile)) return [...fileNames, "bash"];
@@ -751,19 +766,14 @@ class Bridge {
     }
 
     if (this.staged) throw new Error();
-    if (this.phase === "init" && kind === "init"
-      && (count === 4 && profile === undefined && cutoff === undefined
-        || count === 6 && (profile === "bash" || profile === "files" || profile === "files-observed" || profile === "mcp-witness" || profile === "installed" || profile === "qualification")
-          && cutoff !== undefined && cutoffText.test(cutoff))
-      && origin && model && (installed(profile)
-        ? origin === "https://api.anthropic.com" && model === "claude-sonnet-5-5"
-        : /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin))
-      && new URL(origin).origin === origin && /^[a-z0-9][a-z0-9-]{0,127}$/.test(model)) {
+    if (this.phase === "init" && kind === "init") {
+      const selected = initialProfile(count, profile, cutoff);
+      if (!origin || !model || !validEndpoint(selected, origin, model)) throw new Error();
       this.nonce = nonce;
-      this.observeTurns = profile === "files-observed";
+      this.observeTurns = selected === "files-observed";
       const deadline = cutoff === undefined ? undefined : BigInt(cutoff);
       if (deadline !== undefined && deadline > (1n << 63n) - 1n) throw new Error();
-      this.stage("starting", () => this.start(origin, model, profile === "files-observed" ? "files" : profile ?? "text", deadline), "startup");
+      this.stage("starting", () => this.start(origin, model, selected === "files-observed" ? "files" : selected, deadline), "startup");
     } else if (this.phase === "credential" && kind === "credential" && count === 3 && key !== undefined) {
       this.stage("installing", () => this.installCredential(key), "credential");
     } else if (this.phase === "prompt" && kind === "prompt" && text !== undefined

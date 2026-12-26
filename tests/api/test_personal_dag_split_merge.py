@@ -83,12 +83,17 @@ async def test_g43_static_split_and_exactly_once_merge(scenario: Scenario) -> No
         "b": {"ids": ["B"]},
         "c": {"ids": ["C"]},
     }
+    version = await scenario.deploy(body)
 
-    result = await scenario.execute(body, params, answers)
+    result = await scenario.run_version(version, params, answers)
     states = scenario.states
-    await scenario.execute(body, params, {**answers, "b": {"ids": ["A"]}}, fails=True)
+    await scenario.run_version(
+        version, params, {**answers, "b": {"ids": ["A"]}}, fails=True
+    )
     duplicate = scenario.states
-    await scenario.execute(body, params, {**answers, "b": {"ids": []}}, fails=True)
+    await scenario.run_version(
+        version, params, {**answers, "b": {"ids": []}}, fails=True
+    )
 
     assert result == params
     assert states["review"] == "skipped"

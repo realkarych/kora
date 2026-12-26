@@ -317,6 +317,50 @@ def _exec_aug_assign(
     return _dedupe(updated)
 
 
+def _exec_try(
+    stmt: ast.Try | ast.TryStar,
+    current: list[BranchState],
+    found: set[tuple[str, str]],
+    exits: list[BranchState] | None,
+    after_live: frozenset[str],
+) -> list[BranchState]:
+    final_live = _live_names(stmt.finalbody)
+    handler_live = _live_names(
+        [node for handler in stmt.handlers for node in handler.body]
+    )
+    body_live = after_live | final_live | handler_live | _live_names(stmt.orelse)
+    branch_live = after_live | final_live
+    try_exits: list[BranchState] = []
+    after_body = _exec_block(stmt.body, current, found, try_exits, body_live)
+    after_else = _exec_block(stmt.orelse, after_body, found, try_exits, branch_live)
+    handler_states: list[BranchState] = []
+    for handler in stmt.handlers:
+        entry = (
+            _dedupe([_clear_names(state, [handler.name]) for state in current])
+            if handler.name is not None
+            else current
+        )
+        handler_states.extend(
+            _exec_block(handler.body, entry, found, try_exits, branch_live)
+        )
+    combined = _prune_facts([*after_else, *handler_states], branch_live)
+    deduped_exits = _prune_facts(try_exits, branch_live)
+    if stmt.finalbody:
+        current = _prune_facts(
+            _exec_block(stmt.finalbody, combined, found, exits, after_live),
+            after_live,
+        )
+        if deduped_exits:
+            _exec_block(stmt.finalbody, deduped_exits, found, exits, after_live)
+            if exits is not None:
+                exits.extend(deduped_exits)
+    else:
+        if exits is not None and deduped_exits:
+            exits.extend(deduped_exits)
+        current = _prune_facts(combined, after_live)
+    return current
+
+
 def _exec_block(
     statements: Sequence[ast.stmt],
     states: list[BranchState],
@@ -445,44 +489,7 @@ def _exec_block(
             )
             continue
         if isinstance(stmt, (ast.Try, ast.TryStar)):
-            final_live = _live_names(stmt.finalbody)
-            handler_live = _live_names(
-                [node for handler in stmt.handlers for node in handler.body]
-            )
-            body_live = (
-                after_live | final_live | handler_live | _live_names(stmt.orelse)
-            )
-            branch_live = after_live | final_live
-            try_exits: list[BranchState] = []
-            after_body = _exec_block(stmt.body, current, found, try_exits, body_live)
-            after_else = _exec_block(
-                stmt.orelse, after_body, found, try_exits, branch_live
-            )
-            handler_states: list[BranchState] = []
-            for handler in stmt.handlers:
-                entry = (
-                    _dedupe([_clear_names(state, [handler.name]) for state in current])
-                    if handler.name is not None
-                    else current
-                )
-                handler_states.extend(
-                    _exec_block(handler.body, entry, found, try_exits, branch_live)
-                )
-            combined = _prune_facts([*after_else, *handler_states], branch_live)
-            deduped_exits = _prune_facts(try_exits, branch_live)
-            if stmt.finalbody:
-                current = _prune_facts(
-                    _exec_block(stmt.finalbody, combined, found, exits, after_live),
-                    after_live,
-                )
-                if deduped_exits:
-                    _exec_block(stmt.finalbody, deduped_exits, found, exits, after_live)
-                    if exits is not None:
-                        exits.extend(deduped_exits)
-            else:
-                if exits is not None and deduped_exits:
-                    exits.extend(deduped_exits)
-                current = _prune_facts(combined, after_live)
+            current = _exec_try(stmt, current, found, exits, after_live)
             continue
     return current
 

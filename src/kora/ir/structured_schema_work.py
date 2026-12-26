@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal, Never, Protocol, TypeVar
 
+from kora.ir.graph_json import plain_ascii_text, quoted_character_width
+
 Reason = Literal["unsupported_binding", "unsupported_schema", "preparation_exhausted"]
 PARAMETERS: Mapping[str, int] = MappingProxyType(
     {
@@ -72,24 +74,13 @@ class PreparationMeter:
 
     def string_size(self, value: str) -> int:
         self.reserve(1 + len(value))
+        if plain_ascii_text(value):
+            return len(value) + 2
         size = 2
         for character in value:
-            point = ord(character)
-            if 0xD800 <= point <= 0xDFFF:
+            if 0xD800 <= ord(character) <= 0xDFFF:
                 refuse()
-            size += (
-                2
-                if character in '"\\\b\f\n\r\t'
-                else 6
-                if point < 32
-                else 1
-                if point < 128
-                else 2
-                if point < 2048
-                else 3
-                if point < 65536
-                else 4
-            )
+            size += quoted_character_width(character, ascii_only=False)
         return size
 
     def integer(self, value: int) -> str:

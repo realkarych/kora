@@ -1,4 +1,4 @@
-import ast
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -28,7 +28,7 @@ from kora.db.connection import Database
 from kora.db.identifiers import IdentifierGenerator
 from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.worker_claim_poll import WorkerClaimPoll
-from kora.ir.json import parse_json_object
+from kora.ir.json import JsonObject, parse_json_object
 from kora.plugins.authentication.oidc_identity import OidcClient
 from kora.standalone.agent_artifacts import AgentArtifacts
 from kora.standalone.team_authentication import team_routes
@@ -39,16 +39,19 @@ from tests.api.deployment_cases import LOCAL_CAPABILITIES, preparer
 from tests.api.support import RequestIds, api_capture, storage_dir
 from tests.api.test_console_bound_inbox import BoundConsole, bound_console
 from tests.api.test_console_sessions import ORIGIN
+from tests.cli.process import kora
+from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
 from tests.db.seed import Seeder
+from tests.engine.graph_output_cases import child
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.test_oidc import client, signer
-from tests.support.ast_modules import SourceModule, parse_module
 from tests.support.parity import (
     FRONTEND_AUTH_OPERATIONS,
     normalized,
     schema_operations,
     uncovered_operations,
 )
+from tests.team_authorization.test_git_release import tools
 from tests.team_authorization.test_team_browser import CALLBACK
 
 __all__ = [
@@ -219,84 +222,6 @@ def _operation_ids(paths: Mapping[str, object]) -> list[str]:
             assert operation_id
             identifiers.append(operation_id)
     return identifiers
-
-
-def _load_tree(module_name: str) -> ast.Module:
-    path = SOURCE_ROOT.joinpath(*module_name.split(".")).with_suffix(".py")
-    return parse_module(SourceModule(path, module_name))
-
-
-def _is_name(node: ast.expr, expected: str) -> bool:
-    return isinstance(node, ast.Name) and node.id == expected
-
-
-def _cli_inbox_handlers(tree: ast.Module) -> dict[str, int]:
-    handlers: dict[str, int] = {}
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.FunctionDef):
-            continue
-        command_name: str | None = None
-        for decorator in node.decorator_list:
-            if (
-                isinstance(decorator, ast.Call)
-                and isinstance(decorator.func, ast.Attribute)
-                and decorator.func.attr == "command"
-            ):
-                for keyword in decorator.keywords:
-                    if (
-                        keyword.arg == "name"
-                        and isinstance(keyword.value, ast.Constant)
-                        and isinstance(keyword.value.value, str)
-                        and keyword.value.value in {"inbox", "respond"}
-                    ):
-                        command_name = keyword.value.value
-        if command_name is None:
-            continue
-        for child in ast.walk(node):
-            if isinstance(child, ast.Call) and _is_name(child.func, "inbox_command"):
-                handlers[command_name] = len(child.args)
-    return handlers
-
-
-def _mcp_inbox_tools(tree: ast.Module) -> tuple[set[str], dict[str, bool]]:
-    declared: set[str] = set()
-    dispatched: dict[str, bool] = {}
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "Tool"
-        ):
-            for keyword in node.keywords:
-                if (
-                    keyword.arg == "name"
-                    and isinstance(keyword.value, ast.Constant)
-                    and isinstance(keyword.value.value, str)
-                    and keyword.value.value in {"kora_inbox", "kora_respond"}
-                ):
-                    declared.add(keyword.value.value)
-        if (
-            isinstance(node, ast.If)
-            and isinstance(node.test, ast.Compare)
-            and len(node.test.ops) == 1
-            and isinstance(node.test.ops[0], ast.Eq)
-            and len(node.test.comparators) == 1
-            and isinstance(node.test.comparators[0], ast.Constant)
-            and isinstance(node.test.comparators[0].value, str)
-            and node.test.comparators[0].value in {"kora_inbox", "kora_respond"}
-        ):
-            for stmt in node.body:
-                for child in ast.walk(stmt):
-                    if (
-                        isinstance(child, ast.Call)
-                        and isinstance(child.func, ast.Attribute)
-                        and child.func.attr == "inbox"
-                    ):
-                        has_answer = any(
-                            keyword.arg == "answer" for keyword in child.keywords
-                        )
-                        dispatched[node.test.comparators[0].value] = has_answer
-    return declared, dispatched
 
 
 async def _unexpected_transition(att: str, body: AgentTransition) -> Response:
@@ -572,26 +497,81 @@ async def test_optional_bound_routes_only_expose_bearer_operations(
     assert uncovered_operations(paths, SOURCE_ROOT) == EXPECTED_STATIC_PARITY_GAPS
 
 
-def test_team_inbox_operations_have_cli_and_mcp_wiring() -> None:
-    cli_inbox_tree = _load_tree("kora.cli.inbox")
-    cli_main_tree = _load_tree("kora.__main__")
-    mcp_operating_tree = _load_tree("kora.mcp.operating")
+@pytest.mark.asyncio
+async def test_team_inbox_operations_have_cli_and_mcp_wiring() -> None:
+    item = "2" * 26
+    revision = "a" * 64
+    answer: JsonObject = {
+        "revision": revision,
+        "decision": "reject",
+        "comments": "Check the totals",
+    }
+    page: JsonObject = {"items": [], "next_cursor": None}
+    receipt = {"id": item, "decision": "reject", "run_status": "failed"}
+    requests: list[tuple[str, str, JsonObject | None]] = []
 
-    cli_handlers = _cli_inbox_handlers(cli_main_tree)
-    cli_calls_inbox = any(
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "inbox"
-        and _is_name(node.func.value, "client")
-        and any(keyword.arg == "answer" for keyword in node.keywords)
-        for node in ast.walk(cli_inbox_tree)
+    async def handle(reader: Reader, writer: Writer) -> None:
+        headers, _, body = (await read_request(reader)).partition(b"\r\n\r\n")
+        method, path, _ = headers.partition(b"\r\n")[0].decode("ascii").split()
+        requests.append(
+            (method, path, parse_json_object(json.loads(body)) if body else None)
+        )
+        reply(writer, json.dumps(page if method == "GET" else receipt).encode())
+
+    async with peer(handle) as api:
+        env = {"KORA_URL": api.url, "KORA_NAMESPACE": "support"}
+        cli = {**env, "KORA_TOKEN": CREDENTIAL}
+        async with tools({**env, "KORA_MCP_TOKEN": CREDENTIAL}, "operating") as session:
+            catalog = await session.request("tools/list", {})
+            listed = await kora(["inbox", "--json"], cli)
+            opened = await session.request(
+                "tools/call",
+                {"name": "kora_inbox", "arguments": {"namespace": "support"}},
+            )
+            submitted = await kora(
+                [
+                    "respond",
+                    item,
+                    "--revision",
+                    revision,
+                    "--decision",
+                    "reject",
+                    "--comments",
+                    "Check the totals",
+                    "--json",
+                ],
+                cli,
+            )
+            decided = await session.request(
+                "tools/call",
+                {
+                    "name": "kora_respond",
+                    "arguments": {"namespace": "support", "item": item, **answer},
+                },
+            )
+
+    advertised = cast("list[JsonObject]", child(catalog, "result")["tools"])
+    assert {"kora_inbox", "kora_respond"} <= {
+        tool["name"] for tool in advertised if isinstance(tool["name"], str)
+    }
+    path = "/api/v1/namespaces/support/inbox"
+    assert requests == [
+        ("GET", path, None),
+        ("GET", path, None),
+        ("POST", f"{path}/{item}/respond", answer),
+        ("POST", f"{path}/{item}/respond", answer),
+    ]
+    assert listed.code == submitted.code == 0
+    assert (
+        json.loads(listed.stdout)
+        == child(opened, "result", "structuredContent")
+        == page
     )
-    declared_tools, dispatched_tools = _mcp_inbox_tools(mcp_operating_tree)
-
-    assert cli_handlers == {"inbox": 6, "respond": 7}
-    assert cli_calls_inbox is True
-    assert declared_tools == {"kora_inbox", "kora_respond"}
-    assert dispatched_tools == {"kora_inbox": False, "kora_respond": True}
+    assert (
+        json.loads(submitted.stdout)
+        == child(decided, "result", "structuredContent")
+        == receipt
+    )
 
 
 @pytest.mark.asyncio

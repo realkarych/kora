@@ -1,11 +1,9 @@
 import gc
 import math
-from traceback import format_exception, walk_tb
-from typing import cast
+import sys
 
 import pytest
 
-from kora.engine import parameter_schema_source
 from kora.engine.parameter_schema_references import (
     ParameterReferenceBudget,
     ParameterSchemaArena,
@@ -17,6 +15,7 @@ from kora.engine.parameter_schema_source import (
     build_parameter_schema_arena,
 )
 from kora.ir.json import JsonObject
+from tests.engine.parameter_schema_diagnostics import assert_private_source_released
 from tests.engine.test_parameter_schema_references import ample, sources_for
 
 PRIVATE = "private-parameter-schema-source"
@@ -142,12 +141,12 @@ def test_schema_source_refuses_an_independently_short_bound(
 def test_schema_source_keeps_integer_width_separate() -> None:
     parameters: JsonObject = {"a": [PRIVATE], "minimum": 2**80}
     limited = ample()
-    builder = cast("type[object]", vars(parameter_schema_source)["_Builder"])
     collecting = gc.isenabled()
 
     arena = build_parameter_schema_arena(
         parameters, [], budget=ample(), max_container_depth=2, max_integer_bits=81
     )
+    references = sys.getrefcount(limited)
     gc.disable()
     try:
         with pytest.raises(ParameterSchemaSourceRejected) as refusal:
@@ -158,18 +157,14 @@ def test_schema_source_keeps_integer_width_separate() -> None:
                 max_container_depth=2,
                 max_integer_bits=80,
             )
-        retained = any(
-            type(candidate) is builder
-            and object.__getattribute__(candidate, "budget") is limited
-            for candidate in gc.get_objects()
-        )
+        after = sys.getrefcount(limited)
     finally:
         if collecting:
             gc.enable()
 
     assert arena.nodes[member(arena, arena.root, "minimum")].value == 2**80
     assert refusal.value.reason is ParameterSchemaSourceFailure.CAPACITY
-    assert not retained
+    assert after == references
 
 
 INVALID_SOURCES: list[tuple[object, object]] = [
@@ -230,15 +225,6 @@ def test_schema_source_refuses_late_cycle_without_retaining_private_state() -> N
                 max_container_depth=20,
                 max_integer_bits=0,
             )
-    frames = {
-        frame.f_code.co_name: frame.f_locals
-        for frame, _ in walk_tb(refusal.value.__traceback__)
-    }
 
     assert refusal.value.reason is ParameterSchemaSourceFailure.INVALID
-    assert refusal.value.__cause__ is refusal.value.__context__ is None
-    assert frames["build_parameter_schema_arena"] == {
-        "reason": ParameterSchemaSourceFailure.INVALID
-    }
-    assert {"_build", "_open", "document", "named_table"}.isdisjoint(frames)
-    assert PRIVATE not in "".join(format_exception(refusal.value))
+    assert_private_source_released(refusal.value, PRIVATE)

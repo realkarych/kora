@@ -32,57 +32,40 @@ async def test_control_connection_cancelled_before_handler_start_closes_socket(
     kora_capture: Capture,
 ) -> None:
     clock = AcceptanceClock()
-    accepted: list[socket.socket] = []
-    states: list[str] = []
-    peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    peer.setblocking(False)
+    cancelled = asyncio.Event()
+    with (
+        short_directory() as base,
+        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer,
+    ):
+        peer.setblocking(False)
+        async with served(
+            base / "control",
+            clock,
+            kernel_source(NativeIdentityReader()),
+            kora_capture,
+        ) as (server, path):
+            descriptors = open_descriptors()
 
-    try:
-        with short_directory() as base:
-            async with served(
-                base / "control",
-                clock,
-                kernel_source(NativeIdentityReader()),
-                kora_capture,
-            ) as (server, path):
-
-                def cancel_before_start() -> None:
-                    if accepted:
-                        return
-                    for task in asyncio.all_tasks():
-                        coroutine = task.get_coro()
-                        if not inspect.iscoroutine(coroutine):
-                            continue
-                        frame = coroutine.cr_frame
-                        if (
-                            frame is None
-                            or frame.f_code.co_name != "_serve"
-                            or frame.f_locals.get("self") is not server
-                        ):
-                            continue
-                        endpoint: object = frame.f_locals["endpoint"]
-                        assert isinstance(endpoint, socket.socket)
-                        accepted.append(endpoint)
-                        states.append(inspect.getcoroutinestate(coroutine))
+            def cancel_before_start() -> None:
+                for task in server.tracked_connections():
+                    handler = task.get_coro()
+                    if (
+                        inspect.iscoroutine(handler)
+                        and inspect.getcoroutinestate(handler) == inspect.CORO_CREATED
+                    ):
                         task.cancel()
                         clock.on_read = None
+                        cancelled.set()
 
-                clock.on_read = cancel_before_start
-                await asyncio.get_running_loop().sock_connect(peer, path)
-                await until(lambda: bool(accepted) and server.connections == 0)
+            clock.on_read = cancel_before_start
+            await asyncio.get_running_loop().sock_connect(peer, path)
+            await until(lambda: cancelled.is_set() and server.connections == 0)
+            reply = await asyncio.wait_for(
+                asyncio.get_running_loop().sock_recv(peer, 1), 5
+            )
 
-                assert states == [inspect.CORO_CREATED]
-                assert accepted[0].fileno() == -1
-                assert (
-                    await asyncio.wait_for(
-                        asyncio.get_running_loop().sock_recv(peer, 1), 5
-                    )
-                    == b""
-                )
-    finally:
-        peer.close()
-        for endpoint in accepted:
-            endpoint.close()
+            assert reply == b""
+            assert open_descriptors() == descriptors
 
 
 @pytest.fixture

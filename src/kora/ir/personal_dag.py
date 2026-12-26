@@ -1,6 +1,7 @@
 import re
 from dataclasses import dataclass, replace
 from graphlib import TopologicalSorter
+from itertools import chain
 from typing import Literal
 
 from pydantic import MISSING
@@ -50,6 +51,7 @@ DEFAULT_RETRY = (
 RETRYABLE = (*DEFAULT_RETRY, ErrorClass.COMMAND_FAILED)
 MAX_NODES = 32
 MAX_PORTS = 32
+FAIL_ATTEMPT = "$fail_attempt"
 RULES = ("all_success", "none_failed_min_one_success", "one_success")
 BUILTIN = "kora-builtin"
 PROJECT_PATH = ("config", "cmd", 2)
@@ -339,6 +341,23 @@ def _check_row(row: JsonObject, key: JsonValue) -> None:
         raise InvalidTransform("Expected a string identifier or grouping key.")
 
 
+def _check_input_rows(schema: JsonObject, port: str, op: str, spec: JsonObject) -> None:
+    if schema.get("type") not in (None, "array"):
+        raise InvalidTransform("Expected array inputs. Select the list field.")
+    prefix = schema.get("prefixItems")
+    rows = [schema.get("items"), *(prefix if isinstance(prefix, list) else [])]
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if op == "compare" or "coverage" in spec:
+            _check_row(row, spec.get("id", "id"))
+        if port == spec.get("coverage"):
+            continue
+        for key in ("dedup_by", "group_count", "distinct_count"):
+            if key in spec:
+                _check_row(row, spec[key])
+
+
 def check_operation_types(
     op: str,
     spec: JsonObject,
@@ -378,18 +397,7 @@ def check_operation_types(
                 raise InvalidTransform("Expected a numeric candidate score.")
         return
     for port, value in schemas.items():
-        if value.get("type") not in (None, "array"):
-            raise InvalidTransform("Expected array inputs. Select the list field.")
-        prefix = value.get("prefixItems")
-        for row in [value.get("items"), *(prefix if isinstance(prefix, list) else [])]:
-            if not isinstance(row, dict):
-                continue
-            if op == "compare" or "coverage" in spec:
-                _check_row(row, spec.get("id", "id"))
-            if port != spec.get("coverage"):
-                for key in ("dedup_by", "group_count", "distinct_count"):
-                    if key in spec:
-                        _check_row(row, spec[key])
+        _check_input_rows(value, port, op, spec)
     if op == "merge":
         _check_type(_field(schema, path_text(spec.get("field", "items"))), "array")
         for key, kind in (("group_count", "object"), ("distinct_count", "integer")):
@@ -547,14 +555,10 @@ def _validate_node(
         if (
             node.outputs is not MISSING
             or node.config.else_reason
-            != (
-                "'attempt_failed'"
-                if node.config.else_ == ("$fail_attempt",)
-                else MISSING
-            )
+            != ("'attempt_failed'" if node.config.else_ == (FAIL_ATTEMPT,) else MISSING)
             or any(
                 case.reason
-                != ("'attempt_failed'" if case.to == ("$fail_attempt",) else MISSING)
+                != ("'attempt_failed'" if case.to == (FAIL_ATTEMPT,) else MISSING)
                 for case in node.config.cases
             )
             or any(
@@ -679,6 +683,17 @@ def dag_issue(
     return _scope_issue(graph, graph.params, replay_skipped=replay_skipped)
 
 
+def _valid_exit_branch(node: BranchNode, groups: tuple[tuple[str, ...], ...]) -> bool:
+    return (
+        len(groups) == 2
+        and all(len(group) == 1 for group in groups)
+        and groups.count((FAIL_ATTEMPT,)) == 1
+        and node.inputs is not MISSING
+        and len(node.inputs) == 1
+        and next(iter(node.inputs.values())).path is MISSING
+    )
+
+
 def _scope_issue(
     graph: Graph | Subgraph,
     params: JsonObject | MISSING,
@@ -693,33 +708,24 @@ def _scope_issue(
         branches = 0
         for name in sorted(graph.nodes):
             node = graph.nodes[name]
-            if isinstance(node, BranchNode):
-                branches += 1
-                groups = target_groups(node)
-                if isinstance(graph, Subgraph):
-                    if (
-                        len(groups) != 2
-                        or any(len(group) != 1 for group in groups)
-                        or groups.count(("$fail_attempt",)) != 1
-                        or node.inputs is MISSING
-                        or len(node.inputs) != 1
-                        or next(iter(node.inputs.values())).path is not MISSING
-                    ):
-                        return DagIssue(
-                            name,
-                            "Branch on one complete output and include $fail_attempt.",
-                        )
-                elif graph.subgraphs is not MISSING:
-                    return DagIssue(name, "Place the branch inside the bounded body.")
-                for group in groups:
-                    for target in group:
-                        if isinstance(graph, Subgraph) and target == "$fail_attempt":
-                            continue
-                        if target in controlled or target not in graph.nodes:
-                            raise InvalidTransform(
-                                "Use distinct declared branch targets."
-                            )
-                        controlled[target] = name
+            if not isinstance(node, BranchNode):
+                continue
+            branches += 1
+            groups = target_groups(node)
+            if isinstance(graph, Subgraph):
+                if not _valid_exit_branch(node, groups):
+                    return DagIssue(
+                        name,
+                        "Branch on one complete output and include $fail_attempt.",
+                    )
+            elif graph.subgraphs is not MISSING:
+                return DagIssue(name, "Place the branch inside the bounded body.")
+            for target in chain.from_iterable(groups):
+                if isinstance(graph, Subgraph) and target == FAIL_ATTEMPT:
+                    continue
+                if target in controlled or target not in graph.nodes:
+                    raise InvalidTransform("Use distinct declared branch targets.")
+                controlled[target] = name
         if isinstance(graph, Subgraph) and branches != 1:
             return DagIssue(name, "Declare one exit branch in the body.")
         edges: dict[str, set[str]] = {}
@@ -810,7 +816,7 @@ def _route_issue(
             raise InvalidTransform("Declare the exit output.")
         exit_node = next(iter(graph.outputs.values())).from_
         for completed, selected in routes:
-            if "$fail_attempt" in selected:
+            if FAIL_ATTEMPT in selected:
                 continue
             if exit_node not in completed or ancestors[exit_node] != set(
                 graph.nodes
@@ -828,7 +834,7 @@ def _route_issue(
             return DagIssue(branch, "Complete invariant steps before branching.")
     guaranteed = set(graph.nodes)
     for completed, selected in routes:
-        if "$fail_attempt" in selected:
+        if FAIL_ATTEMPT in selected:
             continue
         guaranteed.intersection_update(completed)
         sinks = completed & data_nodes

@@ -134,6 +134,18 @@ static int approveMain(void *context, int descriptor, int empty) {
   return approved;
 }
 
+static int validJournalAndMarker(int readOnly, PyObject *journal, int directory,
+                                 int custody, int authorityJournal, int marker) {
+  if (authorityJournal && (!custody || journal == Py_None || directory < 0 || readOnly))
+    return 0;
+  if (marker == KORA_MARKER_NONE) return 1;
+  if (marker < KORA_MARKER_METADATA || marker > KORA_MARKER_METADATA_READ) return 0;
+  if (!custody || !!readOnly != (marker == KORA_MARKER_METADATA_READ)) return 0;
+  if (journal == Py_None || directory < 0) return 0;
+  return authorityJournal == (marker == KORA_MARKER_JOURNAL ||
+                              marker == KORA_MARKER_JOURNAL_REOPEN);
+}
+
 static PyObject *openDatabaseOwner(PyObject *module, PyObject *args) {
   PyObject *capsule, *admit, *journal;
   const char *path;
@@ -150,11 +162,7 @@ static PyObject *openDatabaseOwner(PyObject *module, PyObject *args) {
       path[0] != '/' || !PyCallable_Check(admit) ||
       (journal != Py_None && !PyCallable_Check(journal)) ||
       (custody && (pool || prepare || reuseOnly)) ||
-      (authorityJournal && (!custody || journal == Py_None || directory < 0 || readOnly)) ||
-      (marker && (marker < KORA_MARKER_METADATA || marker > KORA_MARKER_METADATA_READ ||
-                  !custody || (!!readOnly != (marker == KORA_MARKER_METADATA_READ)) ||
-                  journal == Py_None || directory < 0 ||
-                  authorityJournal != (marker == KORA_MARKER_JOURNAL || marker == KORA_MARKER_JOURNAL_REOPEN)))) {
+      !validJournalAndMarker(readOnly, journal, directory, custody, authorityJournal, marker)) {
     return dbError(SQLITE_MISUSE, "SQLite main admission is unavailable");
   }
   int flags = (readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE) |

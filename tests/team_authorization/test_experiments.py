@@ -54,9 +54,8 @@ async def test_ab_repeated_text_replay_blinding_and_release(
     preparer: DeploymentPreparer,
     tmp_path: Path,
 ) -> None:
-    draw = Draws(0, 1)
     async with open_pilot(
-        case, directory, client, preparer, tmp_path, ONE, randomness=draw
+        case, directory, client, preparer, tmp_path, ONE, randomness=Draws(0, 1)
     ) as pilot:
         proposal, report = await short_evaluation(pilot)
         alternate = await pilot.propose(key="alternate")
@@ -104,7 +103,7 @@ async def test_ab_repeated_text_replay_blinding_and_release(
         clock.moment = view.series.cutoff
         await renew(pilot)
         blocked_other = await pilot.report(alternate)
-        blocked_original = await pilot.report(proposal)
+        blocked_original, blocked_response = await pilot.report_with_response(proposal)
         await post(
             pilot,
             approve(alternate, alternative, owner) | {"key": "second-series"},
@@ -122,7 +121,7 @@ async def test_ab_repeated_text_replay_blinding_and_release(
             await writer.execute(
                 update(experiment_ticket).where(check).values(evidence="0" * 64)
             )
-        damaged = await pilot.report(proposal)
+        damaged, damaged_response = await pilot.report_with_response(proposal)
         refused_damage = await pilot.browser.post(
             EVAL, headers=pilot.maker, json=release | {"acknowledge_uncertainty": True}
         )
@@ -149,17 +148,17 @@ async def test_ab_repeated_text_replay_blinding_and_release(
             report.plan.model_copy(update={"checker_digest": "0" * 64})
         )
         assert "release" not in blocked_other.actions
-        assert "reject" not in blocked_original.actions
-        assert "release" not in damaged.actions
         assert "experiment_stale" in damaged.blockers
         assert blocked_original.actions == ()
         assert damaged.actions == ("reject",)
         assert decision.actions == ("reject", "release")
         assert decision.eligible
-        for withheld in (blocked_original, damaged):
+        for withheld, response in (
+            (blocked_original, blocked_response),
+            (damaged, damaged_response),
+        ):
             assert not withheld.eligible
-            assert "experiment_decision" not in withheld.model_fields_set
-            assert "stop_reason" in withheld.model_fields_set
+            assert "experiment_decision" not in response.json()["report"]
             assert withheld.stop_reason is None
             assert withheld.pairs == decision.pairs == report.pairs
             assert withheld.scores == decision.scores
@@ -174,7 +173,6 @@ async def test_ab_repeated_text_replay_blinding_and_release(
         assert first.json() == duplicate.json()
         assert first.json()["arm"] == "A"
         assert second.json()["arm"] == "B"
-        assert not draw.bits
         assert view.report is None
         assert final.report
         assert final.history

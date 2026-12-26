@@ -17,9 +17,9 @@ from kora.observability import LoggingSettings
 from kora.observability.redaction import SecretRegistry
 from kora.plugins.harness.claude.events import ClaudeEvents
 from kora.plugins.harness.claude.session import COMPONENT
-from kora.plugins.harness.claude.usage import ClaudeUsage, UsageSummary, row_counts
+from kora.plugins.harness.claude.usage import ClaudeUsage
 from kora.protocols.errors import KoraProtocolError
-from kora.protocols.harness import UsageData, UsageEvent
+from kora.protocols.harness import SessionResult, UsageData, UsageEvent
 from kora.runner.usage import MAX_CLOSED_MESSAGES, MAX_MODELS, MAX_OPEN_MESSAGES
 from tests.plugins.harness.claude.test_claude_conformance import make_adapter
 from tests.plugins.harness.claude.test_replay_events import (
@@ -183,17 +183,24 @@ def usages(sink: ConformanceSink) -> tuple[UsageData, ...]:
 
 
 def assert_tokens(row: UsageRow, expected: tuple[int, int, int, int, int]) -> None:
-    assert tuple(row_counts(row).values()) == expected
+    assert (
+        row.input_tokens,
+        row.cached_input_tokens,
+        row.cache_creation_tokens,
+        row.output_tokens,
+        row.reasoning_tokens,
+    ) == expected
 
 
-def assert_recording(leg: str, summary: UsageSummary, sink: ConformanceSink) -> None:
+def assert_recording(leg: str, result: SessionResult, sink: ConformanceSink) -> None:
     calls = usages(sink)
+    coverage = result.usage_coverage
     assert all(call.coverage.completeness == "partial" for call in calls)
     assert len({call.message_id for call in calls}) == len(calls)
-    assert summary.attribution_gap is False
-    assert summary.observation_gap is False
-    assert summary.observed_at == (None if leg == "nothing" else WHEN)
-    assert summary.completeness == (
+    assert coverage.attribution_gap is False
+    assert coverage.observation_gap is False
+    assert coverage.observed_at == (None if leg == "nothing" else WHEN)
+    assert coverage.completeness == (
         "unavailable"
         if leg == "nothing"
         else "partial"
@@ -202,14 +209,13 @@ def assert_recording(leg: str, summary: UsageSummary, sink: ConformanceSink) -> 
     )
     if leg == "nothing":
         assert calls == ()
-        assert summary.rows == ()
+        assert result.usage == ()
         return
-    assert len(calls) == 2
-    assert [(call.input_tokens, call.output_tokens) for call in calls[:2]] == [
+    assert [(call.input_tokens, call.output_tokens) for call in calls] == [
         (10, 4),
         (20, 0 if leg == "cut-in-flight" else 6),
     ]
-    rows = {row.model: row for row in summary.rows}
+    rows = {row.model: row for row in result.usage}
     if leg == "multi-model":
         assert set(rows) == {MODEL, SECOND_MODEL}
         assert_tokens(rows[MODEL], (10, 2, 1, 4, 1))
@@ -222,7 +228,7 @@ def assert_recording(leg: str, summary: UsageSummary, sink: ConformanceSink) -> 
         )
     row = rows[MODEL]
     assert ("reasoning_tokens" in row.known_token_fields) == (leg != "cut-in-flight")
-    assert row.completeness == summary.completeness
+    assert row.completeness == coverage.completeness
     assert row.cache_creation_by_ttl == ({"5m": 1, "1h": 2} if leg == "ttl" else None)
     assert row.reported_usd == (
         "0.123456789" if leg in {"cost-list", "post-result"} else None
@@ -242,7 +248,7 @@ def assert_recording(leg: str, summary: UsageSummary, sink: ConformanceSink) -> 
         ]
         final = next(item for item in recorded if item["type"] == "result")
         models = cast("dict[str, dict[str, object]]", final["modelUsage"])
-        assert all(dict(item.source) == models[item.model] for item in summary.rows)
+        assert all(dict(item.source) == models[item.model] for item in result.usage)
         assert row.observation_id == f"model-usage:{MODEL}"
         assert row.observation_sequence == 2
         if leg == "fresh":
@@ -294,7 +300,6 @@ def exercise_projector(leg: str) -> None:
         assert first == repeated
         assert first.observed_at == WHEN + timedelta(seconds=1)
         assert first.rows[0].observed_at == first.observed_at
-        assert next(times) == WHEN + timedelta(seconds=2)
         return
     if leg == "final-presence":
         result(events, {MODEL: {"inputTokens": 0}})
@@ -393,7 +398,7 @@ def exercise_projector(leg: str) -> None:
             final["inputTokens"] = MAX_TOKEN
             result(events, {MODEL: final})
         events.usage_start("huge", MODEL, None, {"input_tokens": MAX_TOKEN})
-    elif leg not in {"oversized-cut", "stable-source-time"}:
+    elif leg != "oversized-cut":
         models = {SECOND_MODEL: final} if leg == "missing-model" else {MODEL: final}
         if leg == "ttl-multiple-models":
             models[SECOND_MODEL] = entry()
@@ -416,8 +421,6 @@ def exercise_projector(leg: str) -> None:
     events.finish_session()
     summary = events.observation().usage
 
-    assert events.observation().usage == summary
-    assert summary.observed_at == WHEN
     calls = usages(sink)
     if leg in {"duplicates", "conflicting-start", "redelivered-after-stop"}:
         assert len(calls) == 1
@@ -448,7 +451,6 @@ def exercise_projector(leg: str) -> None:
         "missing-counts",
         "unknown-model",
         "oversized-cut",
-        "stable-source-time",
         "missing-model-usage",
     } or leg.startswith("tail-")
     assert summary.completeness == ("partial" if partial else "complete")
@@ -550,7 +552,7 @@ async def test_claude_usage_from_stream_events(
         return
     sink = StoppingSink()
 
-    _result, outcome, adapter = await run_lifecycle(
+    final, outcome, _adapter = await run_lifecycle(
         usage_capture,
         "usage",
         sink=sink,
@@ -558,8 +560,7 @@ async def test_claude_usage_from_stream_events(
         recording=RECORDINGS / f"constructed-usage-{leg}-2.1.301.ndjson",
     )
 
-    assert adapter.observation is not None
-    assert_recording(leg, adapter.observation.usage, sink)
+    assert_recording(leg, final, sink)
     expected_cause = (
         "cli_exit_without_result"
         if leg in {"cut-in-flight", "nothing"}

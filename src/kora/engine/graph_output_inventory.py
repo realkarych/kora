@@ -7,7 +7,11 @@ from kora.db.graph_value_json import (
     ObjectReader,
     TextBudget,
 )
-from kora.engine.graph_native_outputs import build_graph_native_output_contract
+from kora.db.types import DIGEST_LENGTH
+from kora.engine.graph_native_outputs import (
+    build_graph_native_output_contract,
+    derive_native_output,
+)
 from kora.engine.graph_native_sources import VIEW_BYTES
 from kora.engine.graph_output_policy import (
     GraphOutputRefusal,
@@ -16,7 +20,9 @@ from kora.engine.graph_output_policy import (
 )
 from kora.engine.graph_output_sources import object_at
 from kora.engine.graph_output_values import (
-    admit_output_inputs,
+    CheckedInventorySources,
+    GraphOutputContract,
+    OutputInputs,
     check_inventory_sources,
     read_output_source_records,
     saved_array,
@@ -30,6 +36,9 @@ from kora.engine.graph_type_references import array_text
 from kora.engine.graph_types import read_document
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.personal_dag import supported_dag
+
+_NATIVE_OUTPUT_TYPES = frozenset({"AgentSession", "CommandResult", "VcsRef"})
+_ENTRY_OVERHEAD = len('{"path":,"contract":,"contract_digest":""}') + DIGEST_LENGTH
 
 
 def capture_inventory_types(
@@ -70,6 +79,42 @@ def structured_ancestry(name: str, records: dict[str, JsonObject]) -> bool:
     return False
 
 
+def _saved_contract(
+    saved: list[JsonValue], index: int, path: list[str], name: str
+) -> JsonObject:
+    if index >= len(saved):
+        raise GraphValueRejected(GraphValueFailure.INVALID)
+    entry = saved[index]
+    if not isinstance(entry, dict) or tuple(entry) != (
+        "path",
+        "contract",
+        "contract_digest",
+    ):
+        raise GraphValueRejected(GraphValueFailure.INVALID)
+    contract = entry["contract"]
+    if (
+        entry["path"] != path
+        or not isinstance(contract, dict)
+        or contract.get("declared_type") != name
+    ):
+        raise GraphValueRejected(GraphValueFailure.INVALID)
+    return contract
+
+
+def _restore_output(
+    inputs: OutputInputs,
+    contract: JsonObject,
+    checked: CheckedInventorySources | None,
+    limit: int,
+) -> GraphOutputContract | GraphOutputRefusal:
+    if contract["declared_type"] in _NATIVE_OUTPUT_TYPES:
+        text = derive_native_output(inputs, checked=checked)
+        return GraphOutputContract.from_text(text)
+    policy = read_output_policy(contract.get("schema_validation"))
+    text, records = derive_output(inputs, policy, checked=checked)
+    return prepared_output(inputs.ir_text, records, text, limit, checked=checked)
+
+
 def derive_inventory(
     ir_text: str,
     types_text: str,
@@ -85,22 +130,14 @@ def derive_inventory(
     source_size = len(ir_text) + len(types_text)
     raw = ObjectReader(ir_text).object()
     by_name = {cast(str, record["name"]): record for record in records}
-    paths: list[str] = []
+    paths = sorted(array_text(path, budget) for path in inventory_paths(raw))
     personal_exports = False
-    for path in inventory_paths(raw):
-        paths.append(array_text(path, budget))
-    paths.sort()
     budget.reserve(2)
     entries: list[str] = []
     for index, path_text in enumerate(paths):
-        budget.reserve(
-            len('{"path":,"contract":,"contract_digest":""}')
-            + 64
-            + len(path_text)
-            + int(bool(entries))
-        )
-        prepaid = source_size + len(path_text)
-        budget.reserve(prepaid)
+        budget.reserve(_ENTRY_OVERHEAD + len(path_text) + int(index > 0))
+        input_size = source_size + len(path_text)
+        budget.reserve(input_size)
         selected = cast(list[str], saved_array(path_text))
         if len(selected) == 5 and selected[1] == "subgraphs" and not personal_exports:
             if not supported_dag(
@@ -109,52 +146,28 @@ def derive_inventory(
                 raise GraphValueRejected(GraphValueFailure.VERSION)
             personal_exports = True
         name = cast(str, object_at(raw, selected)["type"])
-        if binding is None:
-            if index >= len(saved):
-                raise GraphValueRejected(GraphValueFailure.INVALID)
-            entry = saved[index]
-            if (
-                not isinstance(entry, dict)
-                or tuple(entry) != ("path", "contract", "contract_digest")
-                or entry["path"] != selected
-                or not isinstance(entry["contract"], dict)
-                or entry["contract"].get("declared_type") != name
-            ):
-                raise GraphValueRejected(GraphValueFailure.INVALID)
+        source = (
+            binding
+            if binding is not None
+            else _saved_contract(saved, index, selected, name)
+        )
+        remaining = budget.remaining
+        limit = input_size + remaining
         if name == "AgentSession":
             budget.reserve(VIEW_BYTES)
-            prepaid += VIEW_BYTES
-        limit = prepaid + budget.remaining
-        if name in {"AgentSession", "CommandResult", "VcsRef"}:
-            result = build_graph_native_output_contract(
-                ir_text, records, selected, max_encoded_bytes=limit, checked=checked
-            )
-        elif structured_ancestry(name, by_name):
-            if binding is not None:
-                result = build_graph_output_contract(
-                    ir_text,
-                    records,
-                    selected,
-                    binding=binding,
-                    max_encoded_bytes=limit,
-                )
-            else:
-                entry = saved[index]
-                if not isinstance(entry, dict) or not isinstance(
-                    entry.get("contract"), dict
-                ):
-                    raise GraphValueRejected(GraphValueFailure.INVALID)
-                contract = cast(JsonObject, entry["contract"])
-                policy = read_output_policy(contract.get("schema_validation"))
-                inputs = admit_output_inputs(
-                    ir_text, records, selected, TextBudget(limit)
-                )
-                text, leaf_records = derive_output(inputs, policy, checked=checked)
-                result = prepared_output(
-                    ir_text, leaf_records, text, limit, checked=checked
-                )
-        else:
+        if name not in _NATIVE_OUTPUT_TYPES and not structured_ancestry(name, by_name):
             raise GraphValueRejected(GraphValueFailure.VERSION)
+        if isinstance(source, dict):
+            inputs = OutputInputs(ir_text, types_text, path_text, remaining)
+            result = _restore_output(inputs, source, checked, limit)
+        elif name in _NATIVE_OUTPUT_TYPES:
+            result = build_graph_native_output_contract(
+                ir_text, records, selected, max_encoded_bytes=limit
+            )
+        else:
+            result = build_graph_output_contract(
+                ir_text, records, selected, binding=source, max_encoded_bytes=limit
+            )
         if isinstance(result, GraphOutputRefusal):
             return result
         budget.reserve(len(result.text))

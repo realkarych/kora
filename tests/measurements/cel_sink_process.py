@@ -122,39 +122,42 @@ def run_sink_child(
                             break
                         for key, _ in selector.select(remaining):
                             name = str(key.data)
+                            awaiting_ready = (
+                                name == "stdout" and cleanup_started is None
+                            )
                             limit = min(65536, output_limit - received[name] + 1)
-                            if name == "stdout" and cleanup_started is None:
+                            if awaiting_ready:
                                 limit = min(limit, READY_LIMIT - len(readiness) + 1)
                             chunk = os.read(key.fd, limit)
                             if not chunk:
                                 selector.unregister(key.fileobj)
-                                if name == "stdout" and cleanup_started is None:
+                                if awaiting_ready:
                                     protocol_error = True
                                     break
                                 continue
                             available = output_limit - received[name]
                             received[name] += len(chunk)
                             kept = chunk[:available]
-                            if name == "stdout" and cleanup_started is None:
+                            if awaiting_ready:
                                 readiness.extend(kept)
                                 if not READY.startswith(readiness):
                                     protocol_error = True
                                     break
-                                if len(readiness) == len(READY):
-                                    observed = time.monotonic()
-                                    if observed >= deadline:
-                                        timed_out = True
-                                        break
-                                    cleanup_started = observed
-                                    deadline = min(deadline, observed + exit_seconds)
-                                    try:
-                                        if os.write(child.stdin.fileno(), ACK) != 1:
-                                            protocol_error = True
-                                    except BrokenPipeError:
-                                        protocol_error = True
-                                    child.stdin.close()
                             else:
                                 outputs[name].extend(kept)
+                            if awaiting_ready and len(readiness) == len(READY):
+                                observed = time.monotonic()
+                                if observed >= deadline:
+                                    timed_out = True
+                                    break
+                                cleanup_started = observed
+                                deadline = min(deadline, observed + exit_seconds)
+                                try:
+                                    if os.write(child.stdin.fileno(), ACK) != 1:
+                                        protocol_error = True
+                                except BrokenPipeError:
+                                    protocol_error = True
+                                child.stdin.close()
                             if len(chunk) > available:
                                 overflow = True
                                 break

@@ -159,6 +159,33 @@ export default function RunList({ namespace, marker, expire, close, position, vi
       {invalid && <p id="filter-error" role="alert">{error.message}</p>}
     </div>
   }
+
+  function results() {
+    if (!view) return <p role="status">Checking runs…</p>
+    if (view.kind === 'problem') return <div role="alert">
+      <p>{view.status === 403 ? 'You don’t have access to runs in this namespace. Check your session.'
+        : view.status === 422 ? 'Check the filters or return to the first page.' : view.message}</p>
+      <code>{view.code}</code>{view.ids.map(id => <code key={id}>Request {id}</code>)}
+    </div>
+    if (view.items.length === 0) {
+      if (cursor) return <p role="status">No further runs.</p>
+      if (filtered) return <p role="status">No runs match these filters. Clear or change the filters.</p>
+      return <p role="status">No runs in this namespace yet. <button type="button" onClick={graphs}>Published graphs</button></p>
+    }
+    return <>
+      <div className="runs-columns" aria-hidden="true">
+        <span>Status / Created ↓</span><span>Graph / Run / Version</span>{!personal && <span>Target history</span>}
+        <span className="initiator">Initiator</span>{!personal && <span>Graph service account</span>}
+      </div>
+      <ol aria-label="Runs by creation time, newest first">{view.items.map(row =>
+        <Row personal={personal} key={row.run_id} row={row} selected={selected === row.run_id}
+          history={target => { apply({ ...empty, target }) }} open={() => {
+            if (marker !== csrfToken()) { expire(); return }
+            if (!visit({ namespace, filters, cursor, selected: row.run_id, offset: window.scrollY })) warn({ message: 'Could not open this run.' })
+          }} />)}</ol>
+    </>
+  }
+
   return <section ref={section} className="run-list" data-local={personal} data-personal="" aria-label="Namespace runs"
     onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) close() }}>
     <div className="runs-toolbar">
@@ -200,25 +227,7 @@ export default function RunList({ namespace, marker, expire, close, position, vi
         : filtered ? 'Filtered runs' : 'All runs'}</h2>
       {view?.kind === 'page' && <span>{view.items.length} on this page · Observed <HistoryTime timestamp={view.observed_at} /> · Choose Refresh for updates</span>}
     </div>
-    {!view ? <p role="status">Checking runs…</p> : view.kind === 'problem' ? <div role="alert">
-      <p>{view.status === 403 ? 'You don’t have access to runs in this namespace. Check your session.'
-        : view.status === 422 ? 'Check the filters or return to the first page.' : view.message}</p>
-      <code>{view.code}</code>{view.ids.map(id => <code key={id}>Request {id}</code>)}
-    </div> : view.items.length === 0
-      ? <p role="status">{cursor ? 'No further runs.' : filtered ? 'No runs match these filters. Clear or change the filters.'
-        : <>No runs in this namespace yet. <button type="button" onClick={graphs}>Published graphs</button></>}</p>
-      : <>
-        <div className="runs-columns" aria-hidden="true">
-          <span>Status / Created ↓</span><span>Graph / Run / Version</span>{!personal && <span>Target history</span>}
-          <span className="initiator">Initiator</span>{!personal && <span>Graph service account</span>}
-        </div>
-        <ol aria-label="Runs by creation time, newest first">{view.items.map(row =>
-          <Row personal={personal} key={row.run_id} row={row} selected={selected === row.run_id}
-            history={target => { apply({ ...empty, target }) }} open={() => {
-              if (marker !== csrfToken()) { expire(); return }
-              if (!visit({ namespace, filters, cursor, selected: row.run_id, offset: window.scrollY })) warn({ message: 'Could not open this run.' })
-            }} />)}</ol>
-      </>}
+    {results()}
     <div className="graph-pages">
       {view?.kind === 'page' && view.next_cursor &&
         <button type="button" data-focus="next" onClick={() => { apply(filters, view.next_cursor) }}>Next page</button>}

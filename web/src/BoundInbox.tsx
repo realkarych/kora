@@ -13,6 +13,7 @@ type Props = { namespace: string; marker: string; expire: () => void; close: () 
 type List = Extract<Selection, { kind: 'list' }>
 type Draft = { review: Review; comments: string }
 type Notice = { message: string; problem?: Problem }
+type BoundResult = Awaited<ReturnType<typeof requestBound>>
 type View = Page | Review | Problem
 type Position = { offset: number; focus: string | undefined }
 type Recheck = { restore: () => void; disclosures: ReadonlyMap<string, boolean> }
@@ -36,6 +37,15 @@ function outcome(problem: Problem) {
   if (problem.status === 404 || problem.status === 405) return 'This server could not accept a decision. The request or response route is unavailable.'
   if (problem.status === 503) return 'The service could not confirm the decision. Check the request before trying again.'
   return 'Delivery is uncertain. Check the current request before trying again.'
+}
+
+function decisionNotice(receipt: BoundResult): Notice | null {
+  if (receipt.kind === 'receipt') {
+    return { message: receipt.status === 'approved' ? 'Commit approved. The step succeeded. The run may continue.'
+      : 'Commit rejected. The step failed.' }
+  }
+  if (receipt.kind === 'problem') return { message: outcome(receipt), problem: receipt }
+  return null
 }
 
 function Diagnostic({ problem }: { problem: Problem }) {
@@ -71,7 +81,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
     }
     show(null)
     inform(null)
-    const valid = (result: Awaited<ReturnType<typeof requestBound>>) => {
+    const valid = (result: BoundResult) => {
       if (controller.signal.aborted) return false
       if (marker !== csrfToken() || (result.kind === 'problem' && result.status === 401)) { expire(); return false }
       return true
@@ -91,12 +101,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
         if (receipt.kind === 'problem' && receipt.status === 403) {
           result = receipt
         } else {
-          if (receipt.kind === 'receipt') {
-            note = { message: receipt.status === 'approved' ? 'Commit approved. The step succeeded. The run may continue.'
-              : 'Commit rejected. The step failed.' }
-          } else if (receipt.kind === 'problem') {
-            note = { message: outcome(receipt), problem: receipt }
-          }
+          note = decisionNotice(receipt)
           result = await requestBound(namespace, selection, marker, controller.signal)
           if (!valid(result)) return
         }

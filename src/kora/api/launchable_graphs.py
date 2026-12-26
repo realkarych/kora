@@ -402,30 +402,9 @@ class LaunchableGraphsRoute:
                     if isinstance(details, ApiErrorCode):
                         return refusal(details), 0
                     if name is not None:
-                        response = Response(
-                            details.content, media_type="application/json"
+                        response = self._details_response(
+                            entry, details, principal, namespace, topology=topology
                         )
-                        if (
-                            not topology
-                            and current_exchange().authorize_run_read is not None
-                        ):
-                            if (
-                                not entry.retired
-                                and self.experiments
-                                and self.experiments(
-                                    entry.graph_id, details.canonical_ir
-                                )
-                            ):
-                                response.headers["X-Kora-Experiments"] = "recorded"
-                            response.headers["X-Kora-Start"] = (
-                                "unavailable"
-                                if entry.retired
-                                else "request"
-                                if permits(
-                                    principal, namespace, NamespaceOperation.START
-                                )
-                                else "denied"
-                            )
                         return response, 1
                     items.append(row)
                     del details
@@ -452,6 +431,30 @@ class LaunchableGraphsRoute:
             return refusal(ApiErrorCode.INTERNAL), 0
         except (InvalidGraphEntry, ValidationError):
             return refusal(ApiErrorCode.INTERNAL), 0
+
+    def _details_response(
+        self,
+        entry: GraphEntry,
+        details: CheckedDetails,
+        principal: Principal,
+        namespace: str,
+        *,
+        topology: bool,
+    ) -> Response:
+        response = Response(details.content, media_type="application/json")
+        if topology or current_exchange().authorize_run_read is None:
+            return response
+        if entry.retired:
+            response.headers["X-Kora-Start"] = "unavailable"
+            return response
+        if self.experiments and self.experiments(entry.graph_id, details.canonical_ir):
+            response.headers["X-Kora-Experiments"] = "recorded"
+        response.headers["X-Kora-Start"] = (
+            "request"
+            if permits(principal, namespace, NamespaceOperation.START)
+            else "denied"
+        )
+        return response
 
     async def checked_details(
         self,

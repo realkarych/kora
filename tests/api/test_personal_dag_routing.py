@@ -60,12 +60,13 @@ async def test_g35_audit_only_the_active_branch(scenario: Scenario) -> None:
         "search": {"ids": ["A", "B"]},
         "review": {"text": "review"},
     }
+    version = await scenario.deploy(body)
 
-    linked = await scenario.execute(body, {}, single)
+    linked = await scenario.run_version(version, {}, single)
     linked_states = scenario.states
-    reviewed = await scenario.execute(body, {}, many)
+    reviewed = await scenario.run_version(version, {}, many)
     review_states = scenario.states
-    await scenario.execute(body, {}, {**single, "link": {}}, fails=True)
+    await scenario.run_version(version, {}, {**single, "link": {}}, fails=True)
 
     assert linked == single["link"]
     assert linked_states["review"] == "skipped"

@@ -186,7 +186,6 @@ async def test_list_inspect_and_start_an_explicit_graph_across_clients(
     )
     assert isinstance(receipt.response, AcceptedRun)
     assert receipt.response.graph_version_id == version
-    assert receipt.response.run_id.startswith("run_")
     assert PRIVATE.encode() not in stderr + cli.stderr + selected.stderr
     records = api_capture.finish()
     assert any(

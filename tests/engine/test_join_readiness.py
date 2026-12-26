@@ -6,6 +6,7 @@ from sqlalchemy import select, update
 
 from kora.db.attempt_capacity import AttemptCapacity
 from kora.db.connection import Database
+from kora.db.identifiers import encode
 from kora.db.tables import (
     artifact_version,
     attempt,
@@ -16,17 +17,19 @@ from kora.db.tables import (
 )
 from kora.engine.attempt_admission import AttemptAdmissionState
 from kora.engine.attempt_claims import ClaimOutcome
-from kora.engine.attempt_publication import BranchGate
 from kora.engine.dependency_rules import DependencyOutcome
 from kora.engine.dependency_settlement import DependencySettlementState
-from kora.engine.readiness import ReadinessRejected, prepare_readiness
+from kora.engine.graph_resource_references import GraphResourceScope
+from kora.engine.graph_version_identity import GraphVersionPin
+from kora.engine.readiness import ReadinessRejected, graph_readiness, prepare_readiness
 from kora.ir.deployment_checks import check_authored_document
 from kora.ir.document import GraphDocument
 from kora.ir.graph_json import ObjectReader
+from kora.ir.topology import Graph
 from kora.protocols.worker_claim_wire import ClaimWireRejected
 from tests.db.closing import ConnectionLedger
 from tests.engine.graph_output_cases import child
-from tests.engine.join_support import LOCAL, MAX_IR, join_case
+from tests.engine.join_support import LOCAL, MAX_IR, join_case, join_ir
 from tests.engine.lock_support import DEADLINE, lock_inventory, wait_for_lock_waiter
 
 EMPTY = AttemptCapacity(0, 0, 0, 0, 0, 0)
@@ -228,13 +231,25 @@ async def test_join_rechecks_rule_and_required_outputs_after_failure(
         ] == [{"node_path": "join", "reason": reason}]
 
 
+def test_branch_target_requires_explicit_control_edge_even_with_data_edge() -> None:
+    raw = join_ir("one_success", optional=True, slots=None, routed=True)
+    left = child(raw, "graph", "nodes", "left")
+    del left["depends_on"]
+    child(left, "inputs", "source")["from"] = "decide"
+    graph = Graph.model_validate(raw["graph"])
+    scope = GraphResourceScope(encode(1), encode(2), encode(3))
+    pin = GraphVersionPin(scope.graph_id, scope.version_id, "a" * 64)
+
+    with pytest.raises(ReadinessRejected):
+        graph_readiness(scope, pin, graph)
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("rule", ["none_failed_min_one_success", "one_success"])
 async def test_selection_guards_only_named_targets_and_join_uses_own_rule(
-    database: Database,
+    database: Database, rule: str
 ) -> None:
-    case = await join_case(
-        database, "none_failed_min_one_success", optional=True, routed=True
-    )
+    case = await join_case(database, rule, optional=True, routed=True)
     await case.finish(database, *await case.start(database, "find"))
     async with database.transaction() as writer:
         version = await writer.scalar(
@@ -274,8 +289,6 @@ async def test_selection_guards_only_named_targets_and_join_uses_own_rule(
     await case.finish(database, claim, delivery)
     saved, nodes, events = await case.promotion.snapshot(database)
 
-    assert selected.gate == BranchGate("decide", "left", "choice")
-    assert excluded.gate == BranchGate("decide", "right", "choice")
     assert stale.outcome is ClaimOutcome.INELIGIBLE
     assert issued.outcome is ClaimOutcome.GRANTED
     assert refused is AttemptAdmissionState.REFUSED

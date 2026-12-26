@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from typing import cast
 
 import pytest
@@ -43,13 +44,10 @@ def test_ir_public_exports_preserve_canonical_leaf_identity() -> None:
     resolved = {name: getattr(ir, name) for name in ir.__all__}
 
     assert {"GraphDocument", "Node", "export_ir"} <= resolved.keys()
-    assert set(resolved) <= set(dir(ir))
-    assert all(
-        value is getattr(module, name)
-        for module in modules
-        for name, value in resolved.items()
-        if name in vars(module)
-    )
+    assert resolved.keys() <= set(dir(ir))
+    for module in modules:
+        for name in resolved.keys() & set(dir(module)):
+            assert resolved[name] is getattr(module, name)
 
 
 def test_ir_document_models_accept_examples() -> None:
@@ -332,6 +330,76 @@ def test_provenance_open_extras_refuse_alias_amplification_and_mutated_data() ->
         ir.export_ir(parsed)
 
 
+_POPULATED_MAPS = frozenset(
+    {
+        "inputs",
+        "outputs",
+        "nodes",
+        "subgraphs",
+        "mcp_servers",
+        "env",
+        "secret_env",
+        "headers",
+        "aliases",
+        "approval_channels",
+        "presets",
+        "type_contracts",
+    }
+)
+
+
+def _check_fixture_containers(value: dict[str, object]) -> None:
+    pending: list[object] = [value]
+    identities: set[int] = set()
+    while pending:
+        item = pending.pop()
+        if not isinstance(item, dict | list):
+            continue
+        identity = id(cast("object", item))
+        assert identity not in identities
+        identities.add(identity)
+        if isinstance(item, list):
+            children = cast("list[object]", item)
+            assert len(children) == 2
+            pending.extend(children)
+        else:
+            pending.extend(cast("dict[str, object]", item).values())
+
+
+def _fixture_records(
+    root: IrRecord | ir.Provenance,
+) -> Iterator[IrRecord | ir.Provenance]:
+    pending: list[object] = [root]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, IrRecord | ir.Provenance):
+            yield item
+            pending.extend(getattr(item, name) for name in type(item).model_fields)
+        elif isinstance(item, dict):
+            pending.extend(cast("dict[str, object]", item).values())
+        elif isinstance(item, list | tuple):
+            pending.extend(cast("list[object] | tuple[object, ...]", item))
+
+
+def _check_populated_record(record: IrRecord | ir.Provenance) -> None:
+    fields = set(type(record).model_json_schema()["properties"])
+    if isinstance(record, ir.TimerConfig):
+        fields.discard("duration")
+    if isinstance(record, ir.WaitEventConfig):
+        fields.discard("event")
+
+    exported = ir.export_ir(record)
+
+    assert fields <= exported.keys(), type(record).__name__
+    for name in _POPULATED_MAPS.intersection(exported):
+        value = exported[name]
+        if isinstance(value, dict):
+            single = name == "outputs" and isinstance(
+                record, ir.HumanInputNode | ir.WaitEventNode
+            )
+            assert len(value) == (1 if single else 2)
+
+
 def test_populated_document_fixtures_cover_optional_fields_and_small_collections() -> (
     None
 ):
@@ -339,64 +407,11 @@ def test_populated_document_fixtures_cover_optional_fields_and_small_collections
     from tests.measurements.ir_document_workload import parsed_root
 
     for model, value in POPULATED.items():
-        pending: list[object] = [value]
-        identities: set[int] = set()
-        while pending:
-            item = pending.pop()
-            if isinstance(item, dict | list):
-                assert id(cast("object", item)) not in identities
-                identities.add(id(cast("object", item)))
-                if isinstance(item, list):
-                    assert len(cast("list[object]", item)) == 2
-                    pending.extend(cast("list[object]", item))
-                else:
-                    pending.extend(cast("dict[str, object]", item).values())
-        records: list[object] = [parsed_root(model, value)]
-        while records:
-            record = records.pop()
-            if isinstance(record, BaseModel):
-                allowed_absent: set[str] = (
-                    {"duration"}
-                    if isinstance(record, ir.TimerConfig)
-                    else {"event"}
-                    if isinstance(record, ir.WaitEventConfig)
-                    else set()
-                )
-                for name in type(record).model_fields:
-                    if name != "extensions" and name not in allowed_absent:
-                        assert name in record.model_fields_set, (
-                            model.__name__,
-                            type(record).__name__,
-                            name,
-                        )
-                    field_value = getattr(record, name)
-                    named_maps = {
-                        "inputs",
-                        "outputs",
-                        "nodes",
-                        "subgraphs",
-                        "mcp_servers",
-                        "env",
-                        "secret_env",
-                        "headers",
-                        "aliases",
-                        "approval_channels",
-                        "presets",
-                        "type_contracts",
-                    }
-                    if name in named_maps and isinstance(field_value, dict):
-                        expected = (
-                            1
-                            if name == "outputs"
-                            and isinstance(record, ir.HumanInputNode | ir.WaitEventNode)
-                            else 2
-                        )
-                        assert len(cast("dict[str, object]", field_value)) == expected
-                    records.append(cast("object", field_value))
-            elif isinstance(record, dict):
-                records.extend(cast("dict[str, object]", record).values())
-            elif isinstance(record, list | tuple):
-                records.extend(cast("list[object] | tuple[object, ...]", record))
+        root = parsed_root(model, value)
+
+        _check_fixture_containers(value)
+        for record in _fixture_records(root):
+            _check_populated_record(record)
         if model in NODE_MODELS:
             assert len(cast("dict[str, object]", value["inputs"])) == 2
         for field in ("nodes", "subgraphs", "type_contracts"):

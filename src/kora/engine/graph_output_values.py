@@ -1,3 +1,4 @@
+import hashlib
 from dataclasses import dataclass
 from typing import cast
 
@@ -6,7 +7,9 @@ from kora.db.graph_value_json import (
     GraphValueRejected,
     ObjectReader,
     TextBudget,
+    render_object,
 )
+from kora.db.types import DIGEST_LENGTH
 from kora.engine.graph_type_references import array_text
 from kora.engine.graph_types import read_document, read_graph_type_contracts
 from kora.ir.json import JsonObject, JsonValue
@@ -19,6 +22,27 @@ _CHECKED_INVENTORY_SOURCES = object()
 class GraphOutputContract:
     text: str
     digest: str
+
+    @classmethod
+    def from_text(cls, text: str) -> "GraphOutputContract":
+        return cls(text, _output_digest(text))
+
+
+def _output_digest(text: str) -> str:
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def read_output_text(value: object, digest: str, budget: TextBudget) -> str:
+    text = render_object(value, budget)
+    if (
+        type(digest) is not str
+        or len(digest) != DIGEST_LENGTH
+        or any(character not in "0123456789abcdef" for character in digest)
+    ):
+        raise GraphValueRejected(GraphValueFailure.INVALID)
+    if _output_digest(text) != digest:
+        raise GraphValueRejected(GraphValueFailure.INVALID)
+    return text
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -55,10 +79,13 @@ def read_output_source_records(
         return cast(list[JsonObject], saved_array(types_text))
     document = read_document(ir_text, TextBudget(len(ir_text)))
     records = cast(list[JsonObject], saved_array(types_text))
-    read_graph_type_contracts(
+    canonical = read_graph_type_contracts(
         ir_text, records, max_encoded_bytes=len(ir_text) + len(types_text)
     )
-    if not validate_output_schemas(document).output_schemas_valid:
+    if (
+        canonical != types_text
+        or not validate_output_schemas(document).output_schemas_valid
+    ):
         raise GraphValueRejected(GraphValueFailure.INVALID)
     return records
 
