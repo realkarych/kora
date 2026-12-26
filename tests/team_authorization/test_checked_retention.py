@@ -59,9 +59,7 @@ async def test_missing_quote_output_requires_valid_proof_and_lineage(
         recorded=recording(case),
     ) as pilot:
         proposal = await pilot.propose(FIXED)
-        await pilot.start(proposal)
-        await drive(pilot)
-        report = await pilot.finish(proposal)
+        report = await drive(pilot, proposal)
         (pair,) = report.pairs
         candidate = pair.candidate
         assert candidate.evidence is not MISSING
