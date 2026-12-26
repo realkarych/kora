@@ -188,8 +188,7 @@ main :is(h1, h2, h3) {
   white-space: nowrap;
 }
 
-.sl-markdown-content code .unit:not(:first-child, :last-child),
-.expressive-code pre .unit {
+.sl-markdown-content code .unit:not(:first-child, :last-child) {
   display: inline-block;
 }
 

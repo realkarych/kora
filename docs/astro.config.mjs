@@ -88,7 +88,7 @@ function codeParts(text) {
   const children = []
   for (const word of text.split(/(\s+)/)) {
     const parts = word.length > maxUnbrokenWord || word.includes('/')
-      ? word.split(/(?<=[/=|,(])(?=[^/])|(?<=[a-z_]\.)(?=[a-z])/i)
+      ? word.split(/(?<=[/=|,(])(?=[^/)])|(?<=[a-z_)]\.)(?=[a-z])/i)
       : [word]
     for (const [index, value] of parts.entries()) {
       if (index) children.push(breakPoint())
