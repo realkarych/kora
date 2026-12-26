@@ -70,9 +70,14 @@ def _media_type(data: bytes) -> ImageType:
     return media
 
 
-def check_image(name: str, data: bytes) -> None:
-    extension = name.rpartition(".")[2].lower()
+def check_image(name: str, data: bytes) -> ImageType:
+    _, dot, suffix = name.rpartition(".")
+    if not dot:
+        raise InvalidImage()
+    extension = suffix.lower()
     if extension == "jpg":
         extension = "jpeg"
-    if _media_type(data) != "image/" + extension:
+    media = _media_type(data)
+    if media != "image/" + extension:
         raise InvalidImage()
+    return media

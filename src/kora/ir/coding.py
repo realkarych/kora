@@ -1,7 +1,7 @@
 import re
 from dataclasses import dataclass
 
-from kora.ir.json import JsonObject, JsonValue
+from kora.ir.json import JsonObject, JsonValue, fits_utf8
 
 AGENT_FIELDS = frozenset({"harness", "workspace", "output_schema", "prompt"})
 MAX_CODING_TURNS = 128
@@ -50,8 +50,8 @@ def _files(value: JsonValue, maximum: int) -> tuple[str, ...] | None:
         if (
             not isinstance(name, str)
             or name in result
-            or len(name.encode()) > 512
             or not name.isprintable()
+            or not fits_utf8(name, 512)
             or "\\" in name
             or any(part.lower() in {"", ".", "..", ".git"} for part in name.split("/"))
         ):
