@@ -81,14 +81,13 @@ jobs:
       - name: Build and relocate the native package
         env:
           TAG: ${{ needs.source.outputs.tag }}
-          MODE: ${{ github.event_name == 'release' && 'release' || 'check' }}
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
             docker run --rm -v "$PWD:/src" -w /src -e CI=true \
               python@sha256:44a0a52367a650db49c0a09d2ecf3abf3940061538a3ec6ae456ba251bd3b149 \
-              bash scripts/release/build.sh build/packages "$TAG" "$MODE"
+              bash scripts/release/build.sh build/packages "$TAG"
           else
-            bash scripts/release/build.sh build/packages "$TAG" "$MODE"
+            bash scripts/release/build.sh build/packages "$TAG"
           fi
           test -s "build/packages/kora-${TAG#v}-${{ matrix.target }}.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

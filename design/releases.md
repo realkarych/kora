@@ -113,7 +113,7 @@ The publisher then updates only `Formula/kora.rb` in `realkarych/homebrew-tap`, 
 
 ### Recovery
 
-If publication is interrupted, use **Re-run failed jobs** in the same **Publish Kora** run and approve the deployment again when prompted. Matching files and commits are reused. The publisher refuses a moved tag, changed candidate, conflicting upload or channel downgrade. Never replace published files. Fix a bad stable release with a higher patch version. Candidate artifacts expire after 30 days.
+If publication is interrupted, use **Re-run failed jobs** in the same **Publish Kora** run and approve the deployment again when prompted. Matching files and commits are reused. If GitHub left an [empty upload](https://docs.github.com/en/rest/releases/assets#upload-a-release-asset), the publisher removes only its own unfinished placeholder for an expected pre-release asset. The publisher refuses a moved tag, changed candidate, conflicting upload or channel downgrade. Never replace published files. Fix a bad stable release with a higher patch version. Candidate artifacts expire after 30 days.
 
 If the build itself fails, the pre-release stays public and the stable channels stay put. Apply the [CI rerun rules](contributing.md#ci-reruns) to that build. An eligible build retry needs **Re-run all jobs** so every package belongs to one attempt. For a source fix, merge the fix and choose a new tag.
 

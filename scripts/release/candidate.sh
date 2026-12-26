@@ -16,13 +16,13 @@ attempt=$(jq -er '.workflow_run.run_attempt' "$GITHUB_EVENT_PATH")
 sha=$(jq -er '.workflow_run.head_sha' "$GITHUB_EVENT_PATH")
 [[ $run =~ ^[1-9][0-9]*$ && $attempt =~ ^[1-9][0-9]*$ && $sha =~ ^[a-f0-9]{40}$ ]]
 git merge-base --is-ancestor "$sha" HEAD || fail 'The release is outside master'
-gh api "repos/$repo/actions/runs/$run" |
-  jq -e --arg repo "$repo" --arg sha "$sha" --argjson attempt "$attempt" '
-    .event == "release" and .path == ".github/workflows/packages.yml"
+run_tag=$(gh api "repos/$repo/actions/runs/$run" |
+  jq -er --arg repo "$repo" --arg sha "$sha" --argjson attempt "$attempt" '
+    select(.event == "release" and .path == ".github/workflows/packages.yml"
     and .head_repository.full_name == $repo and .head_sha == $sha
     and .run_attempt == $attempt and .status == "completed" and .conclusion == "success"
-    and (.actor.login == "realkarych" or .actor.login == "klukashka")
-  ' >/dev/null || fail 'Expected the successful owner-initiated package build'
+    and (.actor.login == "realkarych" or .actor.login == "klukashka")) | .head_branch
+  ') || fail 'Expected the successful owner-initiated package build'
 
 prefix="kora-$sha-$attempt-"
 artifact=$(gh api "repos/$repo/actions/runs/$run/artifacts?per_page=100" |
@@ -38,6 +38,7 @@ suffix=${name#"$prefix"}
 release=${suffix%%-*}
 tag=${suffix#*-}
 [[ $release =~ ^[1-9][0-9]*$ && $name == "$prefix$release-$tag" ]]
+[[ $tag == "$run_tag" ]] || fail 'The candidate tag differs from the release build'
 version=$(python3 -I scripts/release/version.py tag "$tag")
 review="$run/$attempt/$name/$id/$digest"
 git fetch --quiet --no-tags origin "refs/tags/$tag"

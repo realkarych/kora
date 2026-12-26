@@ -2,10 +2,8 @@
 set -euo pipefail
 umask 022
 
-[[ $# == 3 && ( $3 == release || $3 == check ) ]] ||
-  { echo "usage: $0 OUTPUT_DIRECTORY TAG release|check" >&2; exit 64; }
+[[ $# == 2 ]] || { echo "usage: $0 OUTPUT_DIRECTORY TAG" >&2; exit 64; }
 tag=$2
-mode=$3
 mkdir -p "$1"
 out=$(cd "$1" && pwd -P)
 cd "$(dirname "$0")/../.."
@@ -99,21 +97,19 @@ ln -s "$moved/bin/kora" "$work/kora"
 [[ "$("$work/kora" --version)" == "kora $version" ]]
 [[ "$("$moved/runtime/bin/kora" --version)" == "kora $version" ]]
 [[ "$("$moved/bin/kora-runner" --version)" == "kora-runner $version" ]]
-if [[ $mode == check ]]; then
-  mkdir -m 700 "$work/home"
-  clean=(env -i HOME="$work/home" PATH=/usr/bin:/bin "$work/kora")
-  "${clean[@]}" demo --json > "$work/demo.json"
-  if [[ "$system-$arch" != darwin-arm64 ]]; then
-    if "${clean[@]}" setup 2> "$work/refusal"; then
-      echo "Personal startup accepted an unsupported platform" >&2
-      exit 1
-    fi
-    grep -F 'requires macOS on Apple silicon' "$work/refusal"
-    [[ ! -e "$work/home/.local/share/kora" ]]
+mkdir -m 700 "$work/home"
+clean=(env -i HOME="$work/home" PATH=/usr/bin:/bin "$work/kora")
+"${clean[@]}" demo --json > "$work/demo.json"
+if [[ "$system-$arch" != darwin-arm64 ]]; then
+  if "${clean[@]}" setup 2> "$work/refusal"; then
+    echo "Personal startup accepted an unsupported platform" >&2
+    exit 1
   fi
-  "$work/kora" compile examples/feedback/graph.py --format json > "$work/feedback.json"
-  "$moved/runtime/bin/python3.11" -I -B scripts/release/check_bundle.py "$moved" "$work/feedback.json"
+  grep -F 'requires macOS on Apple silicon' "$work/refusal"
+  [[ ! -e "$work/home/.local/share/kora" ]]
 fi
+"$work/kora" compile examples/feedback/graph.py --format json > "$work/feedback.json"
+"$moved/runtime/bin/python3.11" -I -B scripts/release/check_bundle.py "$moved" "$work/feedback.json"
 if [[ "$system" == linux ]]; then
   bash scripts/release/deb.sh "$version" "$arch" "$moved" "$out"
 fi

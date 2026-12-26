@@ -140,11 +140,22 @@ check_uploads() {
   [[ ! -s $work/unexpected ]] || fail 'The release has conflicting assets'
 }
 LC_ALL=C sort -o "$work/expected" "$work/expected"
+unfinished=$(jq -r 'select(.prerelease == true) | .assets[] |
+  select(.state == "starter" and .size == 0 and .digest == null and
+    .uploader.login == "github-actions[bot]") | [.id, .name] | @tsv' "$work/release")
+if [[ -n $unfinished ]]; then
+  IFS=$'\t' read -r id name <<< "$unfinished"
+  [[ $id =~ ^[1-9][0-9]*$ && $name =~ ^[A-Za-z0-9_.-]+$ && -f $assets/$name ]] ||
+    fail 'Unexpected incomplete upload'
+  gh api "repos/$repo/releases/assets/$id" --method DELETE --silent
+  release_snapshot
+fi
 check_uploads
 if [[ $(jq -r .prerelease "$work/release") == true ]]; then
   for asset in "$assets"/*; do
     if ! jq -e --arg name "${asset##*/}" 'any(.assets[]; .name == $name)' "$work/release" >/dev/null; then
-      gh release upload "$tag" --repo "$repo" "$asset"
+      gh api "https://uploads.github.com/repos/$repo/releases/$release/assets?name=${asset##*/}" \
+        --method POST -H 'Content-Type: application/octet-stream' --input "$asset" --silent
     fi
   done
   release_snapshot

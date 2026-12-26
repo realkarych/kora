@@ -49,7 +49,7 @@ sha=$(cat "$HOME/revision")
 case "$1 $2" in
   'api repos/realkarych/kora/actions/runs/55')
     jq -n --arg sha "$sha" '{event:"release",path:".github/workflows/packages.yml",
-      head_repository:{full_name:"realkarych/kora"},head_sha:$sha,run_attempt:1,
+      head_repository:{full_name:"realkarych/kora"},head_sha:$sha,head_branch:(env.RUN_TAG // env.FIXTURE_TAG),run_attempt:1,
       status:"completed",conclusion:"success",actor:{login:"realkarych"}}' ;;
   'api repos/realkarych/kora/actions/runs/55/artifacts?per_page=100')
     jq -n --arg name "kora-$sha-1-88-$FIXTURE_TAG" --arg hash "$(cat "$HOME/digest")" \
@@ -65,18 +65,29 @@ case "$1 $2" in
     pre=true
     if [[ -e "$HOME/latest" ]]; then pre=false; fi
     shopt -s nullglob
-    for file in "$HOME"/uploads/*; do
-      hash=$(shasum -a 256 < "$file")
-      jq -nc --arg file "${file##*/}" --arg hash "${hash%% *}" \
-        '{name:$file,digest:("sha256:"+$hash),state:"uploaded"}'
-    done | jq -s --arg tag "$FIXTURE_TAG" --argjson pre "$pre" --rawfile notes "$HOME/notes" \
+    {
+      for file in "$HOME"/uploads/*; do
+        hash=$(shasum -a 256 < "$file")
+        jq -nc --arg file "${file##*/}" --arg hash "${hash%% *}" \
+          '{name:$file,digest:("sha256:"+$hash),state:"uploaded"}'
+      done
+      if [[ -e "$HOME/starter" ]]; then cat "$HOME/starter"; fi
+    } | jq -s --arg tag "$FIXTURE_TAG" --argjson pre "$pre" --rawfile notes "$HOME/notes" \
       '{id:88,tag_name:$tag,draft:false,prerelease:$pre,immutable:false,body:$notes,
         target_commitish:"master",author:{login:"realkarych"},assets:.}' ;;
-  'release upload')
-    [[ $3 == "$FIXTURE_TAG" && $5 == realkarych/kora && ! -e $HOME/latest ]]
-    [[ ! -e "$HOME/uploads/${6##*/}" ]]
-    if [[ -e $HOME/interrupt && $6 == *darwin-arm64* ]]; then exit 9; fi
-    cp "$6" "$HOME/uploads/" ;;
+  'api repos/realkarych/kora/releases/assets/99')
+    [[ $3 == --method && $4 == DELETE && ! -e $HOME/latest ]]
+    rm "$HOME/starter" ;;
+  'api https://uploads.github.com/repos/realkarych/kora/releases/88/assets?name='*)
+    [[ $3 == --method && $4 == POST && $6 == 'Content-Type: application/octet-stream' ]]
+    [[ $7 == --input && ${2##*=} == "${8##*/}" && ! -e $HOME/latest && ! -e $HOME/starter ]]
+    [[ ! -e "$HOME/uploads/${8##*/}" ]]
+    if [[ -e $HOME/interrupt && $8 == *darwin-arm64* ]]; then
+      jq -nc --arg name "${8##*/}" '{name:$name,id:99,state:"starter",size:0,
+        uploader:{login:"github-actions[bot]"}}' > "$HOME/starter"
+      exit 9
+    fi
+    cp "$8" "$HOME/uploads/" ;;
   'api --method')
     [[ $3 == PATCH && $4 == repos/realkarych/kora/releases/88 && ! -e $HOME/latest ]]
     jq -er 'select(.prerelease == false and .make_latest == "true") | .body' > "$HOME/notes"
@@ -125,6 +136,7 @@ export APPROVED
 APPROVED=$(sed -n 's/^review=//p' "$GITHUB_OUTPUT")
 grep -Fx "tag=$FIXTURE_TAG" "$GITHUB_OUTPUT"
 if APPROVED=changed scripts/release/candidate.sh download; then exit 1; fi
+if RUN_TAG=other scripts/release/candidate.sh review; then exit 1; fi
 git -C "$root/kora.git" tag -f "$FIXTURE_TAG" HEAD
 if scripts/release/candidate.sh download; then exit 1; fi
 git -C "$root/kora.git" tag -f "$FIXTURE_TAG" HEAD^
@@ -132,10 +144,18 @@ prepare
 touch "$root/interrupt"
 if scripts/release/publish.sh; then exit 1; fi
 test -s "$root/uploads/SHA256SUMS"
+test -s "$root/starter"
 test ! -e "$root/latest"
 rm "$root/interrupt"
+mv "$root/starter" "$root/original"
+jq '.uploader.login = "other"' "$root/original" > "$root/starter"
+prepare
+if scripts/release/publish.sh; then exit 1; fi
+test -s "$root/starter"
+mv "$root/original" "$root/starter"
 prepare
 scripts/release/publish.sh
+test ! -e "$root/starter"
 git -C "$root/tap.git" show HEAD:Formula/kora.rb | cmp - "$input/kora.rb"
 git -C "$root/tap.git" show HEAD:Formula/seqwall.rb | grep -Fx seqwall
 git -C "$root/kora.git" show gh-pages:apt/kora.asc | cmp - "$root/uploads/kora.asc"
