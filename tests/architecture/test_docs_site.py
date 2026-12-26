@@ -2,13 +2,26 @@ from pathlib import Path
 
 import pytest
 
-from scripts.ci.check_docs import Page, check_examples, check_links
+from scripts.ci.check_docs import Page, check_docs, check_examples, check_links
 
 
 def page_with_links(directory: Path, markup: str) -> Page:
     source = directory / "index.html"
     source.write_text(markup, encoding="utf-8")
     return Page(source)
+
+
+@pytest.mark.parametrize("symlink", [False, True])
+def test_docs_cannot_supply_apt_content(tmp_path: Path, symlink: bool) -> None:
+    reserved = tmp_path / "dist/apt"
+    reserved.parent.mkdir()
+    if symlink:
+        reserved.symlink_to("missing")
+    else:
+        reserved.mkdir()
+
+    with pytest.raises(ValueError, match="/apt/"):
+        check_docs(tmp_path)
 
 
 def test_site_resolves_local_documents_anchors_and_screenshots(tmp_path: Path) -> None:

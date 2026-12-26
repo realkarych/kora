@@ -73,6 +73,9 @@ def check_links(output: Path, pages: dict[str, Page]) -> None:
 def check_docs(directory: Path) -> None:
     content = directory / "src/content/docs"
     output = directory / "dist"
+    reserved = output / "apt"
+    if reserved.exists() or reserved.is_symlink():
+        raise ValueError("The /apt/ path is reserved for signed packages")
     names = {path.name for path in content.glob("*.md")}
     translated = {path.name for path in (content / "ru").glob("*.md")}
     if not {"index.md", "first-graph.md", "graphs.md"} <= names:

@@ -1225,11 +1225,13 @@ def test_pages_publishes_only_the_checked_master_build() -> None:
     assert "environment" not in build
     assert "continue-on-error" not in build
     assert all("continue-on-error" not in step for step in steps)
-    assert "if" not in steps[-2]
-    assert steps[-2]["run"] == (
+    assert "if" not in steps[-3]
+    assert steps[-3]["run"] == (
         "uv sync --locked --no-build --no-dev --no-install-project\n"
         "PYTHONPATH=src uv run --no-sync python -m scripts.ci.check_docs\n"
     )
+    assert steps[-2]["if"] == master
+    assert "scripts/release/pages.sh docs/dist" in str(steps[-2]["run"])
     assert steps[-1] == {
         "uses": "actions/upload-pages-artifact@"
         + REVIEWED_ACTION_COMMITS["actions/upload-pages-artifact"],
@@ -1255,6 +1257,38 @@ def test_pages_publishes_only_the_checked_master_build() -> None:
             }
         ],
     }
+
+
+@pytest.mark.parametrize(
+    ("ref", "publish"),
+    [
+        ("", True),
+        ("refs/heads/gh-pages", False),
+        ("refs/tags/v1.2.3", False),
+        (None, False),
+    ],
+)
+def test_pages_without_packaging_tools_requires_an_empty_release_history(
+    tmp_path: Path, ref: str | None, publish: bool
+) -> None:
+    step = step_list(job_of(repository_workflows(), "pages.yml", "build"))[-2]
+    git(tmp_path, "init", "-q", "-b", "master")
+    git(tmp_path, "commit", "-q", "--allow-empty", "-m", "initial")
+    if ref:
+        git(tmp_path, "update-ref", ref, "HEAD")
+    if ref is not None:
+        git(tmp_path, "remote", "add", "origin", str(tmp_path))
+
+    result = subprocess.run(
+        ["/bin/bash", "-e", "-c", str(step["run"])],
+        cwd=tmp_path,
+        env={**git_environment(tmp_path), "GIT_ALLOW_PROTOCOL": "file"},
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+
+    assert (result.returncode == 0) is publish
 
 
 def subscribe_to_pull_request_target(workflows: Workflows) -> None:
