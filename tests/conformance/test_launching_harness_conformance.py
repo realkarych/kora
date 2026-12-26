@@ -16,6 +16,7 @@ from kora.conformance.harness import (
     test_harness_structured_output_and_fallbacks,
     test_harness_usage_completeness,
 )
+from kora.protocols.harness import LaunchInputs
 from kora.runner.filesystem import (
     DirectoryAnchor,
     FilesystemError,
@@ -115,6 +116,30 @@ def test_launching_harness_pytest_uses_case_context(
             not path.is_relative_to(case.workspace) for path in case.placements.values()
         )
     assert_released(exercise.owner)
+
+
+@pytest.mark.asyncio
+async def test_launching_child_ignores_modules_in_its_input_directory(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    owner = ContextOwner(tmp_path)
+    protocol = context_for(kora_capture)
+    async with owner.context(checks.HarnessCase.NO_USAGE, protocol):
+        case = owner.active
+        assert case is not None
+        shadow = case.placements["harness_input"] / "json.py"
+        shadow.write_text("raise RuntimeError('unexpected import')\n")
+        inputs = LaunchInputs({"PATH": os.defpath}, case.workspace)
+        await case.allocate(inputs)
+        assert case.launch is not None
+
+        await case.launch.start(inputs, case.placements)
+        await case.launch.command("exit")
+        ending = await case.launch.ended()
+
+        assert ending.exit_code == 0
+        assert case.launch.handshake is not None
+    assert_released(owner)
 
 
 async def exercise_ending(exercise: Exercise, capture: Capture) -> None:

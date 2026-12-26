@@ -79,6 +79,10 @@ class FixtureLaunch:
         assert not self.closed
         self.starting = asyncio.create_task(
             asyncio.create_subprocess_exec(
+                sys.executable,
+                "-I",
+                "-S",
+                "-B",
                 str(self.cli_path),
                 *(str(path) for path in placements.values()),
                 cwd=inputs.cwd,
