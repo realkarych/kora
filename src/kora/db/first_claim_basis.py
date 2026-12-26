@@ -1,13 +1,23 @@
 from dataclasses import dataclass
 from typing import cast
 
-from sqlalchemy import Boolean, case, insert, literal_column, select, text
+from sqlalchemy import (
+    Boolean,
+    String,
+    bindparam,
+    case,
+    insert,
+    literal_column,
+    select,
+    text,
+)
 from sqlalchemy.dialects.postgresql import dialect as postgres_dialect
 from sqlalchemy.dialects.sqlite import dialect as sqlite_dialect
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.schema import CreateTable
 
 from kora.db.artifact_reads_v1 import ARTIFACT_READS_REVISION
+from kora.db.attempt_traces_v1 import ATTEMPT_TRACES_REVISION
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.deadline_discovery_v1 import PG_CANCEL
 from kora.db.evaluations_v1 import EVALUATIONS_REVISION
@@ -36,32 +46,33 @@ from kora.db.webhook_binding_v1 import WEBHOOK_BINDING_REVISION
 from kora.db.worker_claim_poll_v1 import CANDIDATE_INDEX, CANDIDATE_ROWS
 
 SQLITE_DDL: str = str(CreateTable(basis).compile(dialect=sqlite_dialect())).strip()
-CATALOG_REVISIONS = (
-    FIRST_CLAIM_CATALOG_REVISION,
+EXPERIMENT_REVISIONS = (EXPERIMENTS_REVISION, ATTEMPT_TRACES_REVISION)
+EVALUATION_REVISIONS = (EVALUATIONS_REVISION, *EXPERIMENT_REVISIONS)
+TEAM_REVISIONS = (
     TEAM_AUTHORIZATION_REVISION,
     GRAPH_DEFAULT_REVISION,
     WEBHOOK_BINDING_REVISION,
     ARTIFACT_READS_REVISION,
     RUN_LIST_REVISION,
     PROTECTION_REVISION,
-    EVALUATIONS_REVISION,
-    EXPERIMENTS_REVISION,
+    *EVALUATION_REVISIONS,
+)
+CATALOG_REVISIONS = (FIRST_CLAIM_CATALOG_REVISION, *TEAM_REVISIONS)
+_REVISIONS = bindparam(
+    "revisions",
+    type_=String(),
+    expanding=True,
+    value=("0032", "0033", RUN_EVENT_REVISION, *CATALOG_REVISIONS),
 )
 MIGRATION_REVISION = {
     SQLITE: text("""
-        SELECT CASE WHEN version_num IN
-                    ('0032', '0033', :run_events, :catalog, :team, :defaults,
-                     :webhooks, :artifacts, :runs, :protection, :evaluations,
-                     :experiments)
-                    THEN version_num END FROM main.alembic_version LIMIT 2
-        """),
+        SELECT CASE WHEN version_num IN :revisions THEN version_num END
+        FROM main.alembic_version LIMIT 2
+        """).bindparams(_REVISIONS),
     POSTGRESQL: text("""
-        SELECT CASE WHEN version_num IN
-                    ('0032', '0033', :run_events, :catalog, :team, :defaults,
-                     :webhooks, :artifacts, :runs, :protection, :evaluations,
-                     :experiments)
-                    THEN version_num END FROM alembic_version LIMIT 2
-        """),
+        SELECT CASE WHEN version_num IN :revisions THEN version_num END
+        FROM alembic_version LIMIT 2
+        """).bindparams(_REVISIONS),
 }
 POSTGRES_EVENT_SUCCESSOR = text("""
     SELECT pg_catalog.to_regclass('custody_frontier') IS NULL
@@ -282,21 +293,7 @@ class FirstClaimBasis:
 
 async def claim_basis_revision(connection: AsyncConnection) -> str:
     revision = (
-        await connection.scalars(
-            MIGRATION_REVISION[connection.dialect.name],
-            {
-                "run_events": RUN_EVENT_REVISION,
-                "catalog": FIRST_CLAIM_CATALOG_REVISION,
-                "team": TEAM_AUTHORIZATION_REVISION,
-                "defaults": GRAPH_DEFAULT_REVISION,
-                "webhooks": WEBHOOK_BINDING_REVISION,
-                "artifacts": ARTIFACT_READS_REVISION,
-                "runs": RUN_LIST_REVISION,
-                "protection": PROTECTION_REVISION,
-                "evaluations": EVALUATIONS_REVISION,
-                "experiments": EXPERIMENTS_REVISION,
-            },
-        )
+        await connection.scalars(MIGRATION_REVISION[connection.dialect.name])
     ).all()
     if len(revision) != 1 or not isinstance(revision[0], str):
         raise ClaimSourcesRejected()

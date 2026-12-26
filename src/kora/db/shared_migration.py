@@ -12,6 +12,7 @@ from kora.db.graph_default_schema import graph_default_available
 from kora.db.maintenance import PostgreSQLBackend, postgresql_backend
 from kora.db.run_list_schema import run_list_available
 from kora.db.team_authorization_schema import (
+    attempt_traces_available,
     evaluations_available,
     experiments_available,
     protection_available,
@@ -108,6 +109,7 @@ class SharedMigrationLease:
                 not await connection.run_sync(evaluations_available)
                 or not await connection.run_sync(protection_available)
                 or not await connection.run_sync(experiments_available)
+                or not await connection.run_sync(attempt_traces_available)
             ):
                 raise MigrationLeaseUnavailable()
             if not await connection.run_sync(run_list_available):

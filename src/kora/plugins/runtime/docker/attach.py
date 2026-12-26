@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Final
 
+from kora.plugins.harness.trace_capture import observe_stdout
 from kora.plugins.runtime.docker.engine import ENGINE_API_VERSION, validate_container_id
 from kora.runner.native_io import observed
 from kora.runner.process_stdio import StdioReader
@@ -86,6 +87,7 @@ async def _pump(reader: asyncio.StreamReader, streams: DockerStreams) -> None:
                     raise AttachError()
                 chunk = await reader.readexactly(length)
                 streams.stdout_log.extend(chunk)
+                observe_stdout(chunk, attached=True)
                 streams.stdout.feed_data(chunk)
             else:
                 if length > _MAX_STDERR - len(streams.stderr):

@@ -199,7 +199,9 @@ class PersonalService:
             ),
             run_cost=RunCostRoute(database, self.clock),
             run_inputs=RunInputsRoute(database),
-            attempt_trace=AttemptTraceRoute(database, self.records.trace_request),
+            attempt_trace=AttemptTraceRoute(
+                database, self.records.trace_request, self.records.trace_range
+            ),
             run_actions=RunActionsRoute(database, self.clock),
             run_events=RunEventRoute(database, self.clock),
             run_result=RunResultRoute(database, self.records.read),

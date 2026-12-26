@@ -162,6 +162,11 @@ class S3AgentArtifacts(AgentArtifacts):
         source = await super()._publish(ctx, claim, name, contract, payload)
         return await self.objects.copy(ctx, source, payload)
 
+    async def trace_range(
+        self, ctx: ProtocolContext, content: ContentRef, offset: int, length: int
+    ) -> bytes:
+        return await self.objects.read_range(ctx, content, offset, length)
+
     async def _content(
         self, ctx: ProtocolContext, content: ContentRef, size: int, payload_digest: str
     ) -> bytes:

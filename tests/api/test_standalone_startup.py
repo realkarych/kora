@@ -14,9 +14,9 @@ from sqlalchemy import func, select
 
 from kora.client import ClientError, KoraClient
 from kora.client.errors import Failure, Outcome
+from kora.db.attempt_traces_v1 import ATTEMPT_TRACES_REVISION
 from kora.db.bootstrap import default_credential
 from kora.db.connection import Database
-from kora.db.experiments_v1 import EXPERIMENTS_REVISION
 from kora.db.first_claim_basis import FirstClaimBasis, read_first_claim_basis
 from kora.db.identifiers import encode
 from kora.db.migrations import current_revision
@@ -280,7 +280,7 @@ async def ordinary_claim_state(directory: Path, dispatcher_id: str) -> dict[str,
     finally:
         await database.close_sqlite_serving()
 
-    assert revision == EXPERIMENTS_REVISION
+    assert revision == ATTEMPT_TRACES_REVISION
     [source] = rows["attempt_claim_read_admission"]
     [stored] = rows["attempt_first_claim_basis"]
     assert stored["dispatcher_id"] == dispatcher_id

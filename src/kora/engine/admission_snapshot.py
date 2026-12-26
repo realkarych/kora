@@ -35,12 +35,14 @@ from kora.db.graph_value_json import GraphValueRejected
 from kora.db.graph_version_reads import transport_limit
 from kora.db.identifiers import is_identifier
 from kora.db.run_input_reads import (
+    RunInputBinding,
     RunInputField,
     RunInputReadLimits,
     acquire_run_input_on_connection,
 )
-from kora.db.tables import wait
+from kora.db.tables import node_instance, wait
 from kora.db.types import DIGEST_LENGTH, IDENTIFIER_LENGTH, NAME_LENGTH, PATH_LENGTH
+from kora.engine.dependency_rules import UNFINISHED
 from kora.engine.graph_execution_contract import (
     ExecutionContractReadLimits,
     execution_contract_read_reservation,
@@ -52,7 +54,9 @@ from kora.engine.graph_snapshot import (
     acquire_graph_snapshot,
 )
 from kora.engine.locks import COMPONENT
+from kora.engine.readiness import PreparedReadiness
 from kora.engine.start_records import MAX_PARAMS_BYTES
+from kora.ir.personal_dag import MAX_NODES
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import raise_safe
 
@@ -78,6 +82,42 @@ class AdmissionSnapshotRejected(ValueError):
 
 class AdmissionCandidateUnavailable(AdmissionSnapshotRejected):
     pass
+
+
+class AdmissionDependencies:
+    def __init__(self) -> None:
+        self._run: RunInputBinding | None = None
+        self._predecessors: dict[str, tuple[str, ...]] = {}
+
+    def record(self, run: RunInputBinding, readiness: PreparedReadiness) -> None:
+        self._run = run
+        self._predecessors = (
+            {node.path: node.predecessors for node in readiness.nodes}
+            if len(readiness.nodes) <= MAX_NODES
+            else {}
+        )
+
+    async def blocked(
+        self, connection: AsyncConnection, candidate: AdmissionCandidateBinding
+    ) -> bool:
+        if candidate.run != self._run or candidate.status != "pending":
+            return False
+        paths = self._predecessors.get(candidate.node_path)
+        if not paths:
+            return False
+        node = node_instance.c
+        return bool(
+            await connection.scalar(
+                select(1)
+                .where(
+                    node.run_id == candidate.run.run_id,
+                    node.top_level.is_(True),
+                    node.node_path.in_(paths),
+                    node.status.in_(UNFINISHED),
+                )
+                .limit(1)
+            )
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,6 +233,7 @@ async def _acquire_admission_snapshot(
     deadline: float,
     agent_only: bool,
     body: BodyIteration | None,
+    dependencies: AdmissionDependencies | None,
 ) -> AcquiredAdmissionSnapshot:
     if (
         type(node_id) is not str
@@ -230,6 +271,12 @@ async def _acquire_admission_snapshot(
             wait_id = await _wait_owner(
                 connection, candidate, observed_at, periodic_recheck
             )
+            if (
+                body is None
+                and dependencies is not None
+                and await dependencies.blocked(connection, candidate)
+            ):
+                raise AdmissionCandidateUnavailable()
             scope = candidate.run
             price_id = await read_admission_price_id(
                 connection, scope.namespace_id, observed_at
@@ -302,6 +349,7 @@ async def acquire_admission_snapshot(
     deadline: float,
     agent_only: bool = False,
     body: BodyIteration | None = None,
+    dependencies: AdmissionDependencies | None = None,
 ) -> AcquiredAdmissionSnapshot:
     acquired = False
     try:
@@ -314,6 +362,7 @@ async def acquire_admission_snapshot(
             deadline,
             agent_only,
             body,
+            dependencies,
         )
         acquired = True
         return result
