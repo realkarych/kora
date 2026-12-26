@@ -298,8 +298,12 @@ async def test_tool_callback_failure_keeps_confirmed_prefix_and_releases_staging
         with pytest.raises((ValueError, RpcError)) as caught:
             await operation
         gc.collect()
+        confirmed = session.snapshot()
 
         assert deliveries == ["first-message", "first-tool"]
+        assert confirmed.turn_id == TURN
+        assert confirmed.latest_tool is not None
+        assert confirmed.latest_tool.item_id == "second-tool"
         if end == "raised":
             assert caught.value is injected_error
         else:

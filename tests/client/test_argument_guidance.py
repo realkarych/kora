@@ -219,13 +219,17 @@ async def test_membership_flags_distinguish_false_from_omission_before_transport
             transcripts=False,
         ),
     )
+    refusals: list[ClientError] = []
 
     async with local_clients() as (client, _):
         for command in commands:
             with pytest.raises(ClientError) as caught:
                 await client.admin_members(command)
+            refusals.append(caught.value)
 
-            assert caught.value.reason is Failure.DESTINATION_POLICY
+    for refusal in refusals:
+        assert refusal.reason is Failure.DESTINATION_POLICY
+        assert refusal.outcome is Outcome.NOT_SENT
 
 
 @pytest.mark.asyncio
