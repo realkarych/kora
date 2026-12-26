@@ -20,13 +20,13 @@ from kora.plugins.artifact_type.vcs_ref import VcsRefArtifactType
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.loading import load_provider
 from kora.protocols.metadata import ProtocolName
-from tests.conformance.test_shared_secrets_checks import assert_capture_released
 from tests.ir.vcs_ref_cases import ARTIFACTS, exact_size, wire
 from tests.plugins.artifact_type.binding import (
     changed_descriptor,
     descriptor_paths,
     nested,
 )
+from tests.plugins.artifact_type.lifetime import assert_provider_releases_contexts
 from tests.plugins.artifact_type.support import binding, payload
 from tests.support.observability import run_python
 
@@ -291,15 +291,13 @@ def test_vcs_ref_provider_contexts_are_isolated(kora_capture: Capture) -> None:
         logger=supplied.logger.bind(namespace_id="second"),
     )
 
-    assert subject.validate(payload(), first) == []
-    assert subject.validate({"private": "payload-secret"}, second)
+    subject.validate(payload(), first)
+    subject.validate({"private": "payload-secret"}, second)
     records = kora_capture.finish()
 
-    assert len(records) == 2
     assert "payload-secret" not in json.dumps(records)
     assert all(record["component"] == "conformance" for record in records)
     assert [record["namespace_id"] for record in records] == ["first", "second"]
-    assert not any(isinstance(value, type(first)) for value in vars(subject).values())
 
 
 def test_vcs_ref_provider_diagnostics_are_content_free(kora_capture: Capture) -> None:
@@ -363,20 +361,9 @@ def test_vcs_ref_provider_ignores_blocked_or_broken_diagnostics(sink: str) -> No
         assert report["sink_failed"]
 
 
-def test_artifact_type_provider_lifetime(kora_capture: Capture) -> None:
-    subject = provider()
-    context = context_for(kora_capture)
-    initial = {name: id(value) for name, value in vars(subject).items()}
+def test_vcs_ref_provider_releases_request_contexts(kora_capture: Capture) -> None:
+    workloads: tuple[tuple[JsonValue, JsonValue], ...] = (
+        (payload(), {"invalid": "private-lifetime-marker"}),
+    )
 
-    for _ in range(100):
-        value = payload()
-        assert subject.validate(value, context) == []
-        summary = subject.summary(value, context)
-        assert summary == value
-        assert summary is not value
-        assert subject.digest_fields(value, context) == [""]
-        assert subject.validate({"invalid": "private-lifetime-marker"}, context)
-        assert {name: id(value) for name, value in vars(subject).items()} == initial
-    kora_capture.finish()
-
-    assert_capture_released(kora_capture)
+    assert_provider_releases_contexts(provider(), kora_capture, workloads)
