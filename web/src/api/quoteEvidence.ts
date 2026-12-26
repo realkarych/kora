@@ -1,5 +1,5 @@
-import { hash, id } from './candidates'
-import { exactMatch, hasExactKeys, isRecord } from './runEvents'
+import { hash } from './candidates'
+import { hasExactKeys, isRecord, prefixedId } from './runEvents'
 
 const digests = ['report_digest', 'receipt_digest', 'report_contract', 'receipt_contract', 'execution_contract', 'prompt_digest'] as const
 const fields = ['report_id', 'receipt_id', ...digests] as const
@@ -12,8 +12,8 @@ export type Answer = { topic: 'billing' | 'delivery' | 'other'; quote: string }
 
 export function proof(value: unknown): value is Proof {
   return isRecord(value) && hasExactKeys(value, [...fields]) && digests.every(key => hash(value[key]))
-    && typeof value.report_id === 'string' && exactMatch(id, value.report_id)
-    && typeof value.receipt_id === 'string' && exactMatch(id, value.receipt_id) && value.receipt_id !== value.report_id
+    && prefixedId(value.report_id)
+    && prefixedId(value.receipt_id) && value.receipt_id !== value.report_id
 }
 
 export function answer(value: unknown): value is Answer {

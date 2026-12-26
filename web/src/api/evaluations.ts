@@ -1,6 +1,6 @@
 import { answer, facts, type Answer, type QuoteFacts } from './quoteEvidence'
-import { hash, id, integer } from './candidates'
-import { exactMatch, instant, isRecord } from './runEvents'
+import { hash, integer } from './candidates'
+import { exactMatch, instant, isRecord, prefixedId } from './runEvents'
 
 export type Action = 'propose' | 'confirm' | 'start' | 'stop' | 'reject' | 'release' | 'rollback'
 type Target = { version: string; number: number; deployment_digest: string; prompt_digest: string; contract_digest: string }
@@ -43,14 +43,11 @@ const quoteCheck = 'support_topic.quote.v1'
 function member(value: unknown, choices: string[]) {
   return typeof value === 'string' && choices.includes(value)
 }
-function identifier(value: unknown, prefix = ''): value is string {
-  return typeof value === 'string' && value.startsWith(prefix) && exactMatch(id, value.slice(prefix.length))
-}
 function label(value: unknown): value is string {
   return typeof value === 'string' && exactMatch(key, value)
 }
 function target(value: unknown): value is Target {
-  return isRecord(value) && integer(value.number) && identifier(value.version, 'gv_')
+  return isRecord(value) && integer(value.number) && prefixedId(value.version, 'gv_')
     && hash(value.deployment_digest) && hash(value.prompt_digest) && hash(value.contract_digest)
 }
 function topic(value: unknown) {
@@ -78,14 +75,14 @@ function validOutput(value: Record<string, unknown>, pinned: Target | undefined,
 function observation(value: unknown, pinned: Target | undefined, message?: string): value is Observation {
   if (!isRecord(value) || !label(value.outcome) || !validOutput(value, pinned, message)) return false
   return integer(value.events, 0)
-    && (value.run_id === null || identifier(value.run_id, 'run_')) && (value.cost === null || cost(value.cost))
-    && Array.isArray(value.attempts) && value.attempts.length <= 2 && value.attempts.every(item => identifier(item, 'att_'))
+    && (value.run_id === null || prefixedId(value.run_id, 'run_')) && (value.cost === null || cost(value.cost))
+    && Array.isArray(value.attempts) && value.attempts.length <= 2 && value.attempts.every(item => prefixedId(item, 'att_'))
     && (value.model === null || typeof value.model === 'string') && (value.evidence_digest === null || hash(value.evidence_digest))
-    && [value.summary_id, value.session_id].every(item => item === null || identifier(item))
+    && [value.summary_id, value.session_id].every(item => item === null || prefixedId(item))
     && (member(value.outcome, ['pass', 'fail']) === (value.output !== null))
 }
 export function receipt(value: unknown): value is Receipt {
-  return isRecord(value) && value.environment === 'recorded_staging' && identifier(value.actor_id) && identifier(value.plan_id, 'ev_')
+  return isRecord(value) && value.environment === 'recorded_staging' && prefixedId(value.actor_id) && prefixedId(value.plan_id, 'ev_')
     && hash(value.plan_digest) && member(value.action, [...operations, 'propose', 'rollback']) && instant(value.at)
     && (value.reason === null || (typeof value.reason === 'string' && value.reason.length <= 512))
 }
@@ -121,7 +118,7 @@ function report(value: unknown, namespace: string, planId: string): value is Rep
   const { plan, scores, pairs } = value
   if (plan.environment !== 'recorded_staging' || plan.namespace !== namespace || plan.id !== planId || !integer(plan.revision)
     || !target(plan.baseline) || !target(plan.trial) || !instant(plan.expires_at)) return false
-  if (!isRecord(plan.candidate) || !integer(plan.candidate.number) || !identifier(plan.candidate.candidate_id, 'rc_')
+  if (!isRecord(plan.candidate) || !integer(plan.candidate.number) || !prefixedId(plan.candidate.candidate_id, 'rc_')
     || plan.candidate.graph !== 'support_topic' || !validSuite(plan.suite) || !validRules(plan.rules)) return false
 
   const cases = plan.suite.cases
@@ -139,8 +136,8 @@ function report(value: unknown, namespace: string, planId: string): value is Rep
 }
 
 function validRollback(value: unknown) {
-  return value === null || (isRecord(value) && identifier(value.plan_id, 'ev_') && hash(value.plan_digest)
-    && identifier(value.previous_version, 'gv_') && integer(value.previous_number) && typeof value.can_rollback === 'boolean')
+  return value === null || (isRecord(value) && prefixedId(value.plan_id, 'ev_') && hash(value.plan_digest)
+    && prefixedId(value.previous_version, 'gv_') && integer(value.previous_number) && typeof value.can_rollback === 'boolean')
 }
 
 function validOperatorAction(item: Record<string, unknown>, listing: Record<string, unknown>) {
@@ -154,8 +151,8 @@ function validPlanList(listing: Record<string, unknown>) {
   if (!Array.isArray(listing.items) || listing.items.length > 32 || !validRollback(listing.rollback)) return false
   const seen = new Set<string>()
   for (const item of listing.items) {
-    if (!isRecord(item) || !identifier(item.plan_id, 'ev_') || seen.has(item.plan_id) || !hash(item.plan_digest)
-      || !integer(item.number) || !integer(item.revision) || !identifier(item.candidate_id, 'rc_')
+    if (!isRecord(item) || !prefixedId(item.plan_id, 'ev_') || seen.has(item.plan_id) || !hash(item.plan_digest)
+      || !integer(item.number) || !integer(item.revision) || !prefixedId(item.candidate_id, 'rc_')
       || !member(item.state, states) || !validOperatorAction(item, listing)) return false
     seen.add(item.plan_id)
   }
@@ -164,7 +161,7 @@ function validPlanList(listing: Record<string, unknown>) {
 
 export function checked(value: unknown, namespace: string, plan?: string): value is Evaluations {
   if (!isRecord(value) || value.environment !== 'recorded_staging' || !integer(value.revision)
-    || !identifier(value.selected, 'gv_') || !integer(value.selected_number) || typeof value.available !== 'boolean'
+    || !prefixedId(value.selected, 'gv_') || !integer(value.selected_number) || typeof value.available !== 'boolean'
     || typeof value.can_propose !== 'boolean' || typeof value.can_read !== 'boolean' || (value.can_propose && !value.can_read)) return false
   if (!validPlanList(value)) return false
   return plan ? value.can_read && report(value.report, namespace, plan) : value.report === null
