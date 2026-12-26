@@ -69,14 +69,15 @@ async def test_g39_three_way_intersection_and_audit(scenario: Scenario) -> None:
         "card": {"ids": ["B", "D"]},
         "audit": {"ids": ["B"]},
     }
+    version = await scenario.deploy(body)
 
-    result = await scenario.execute(body, {}, answers)
+    result = await scenario.run_version(version, {}, answers)
     checked = scenario.prompts["audit"]
-    empty = await scenario.execute(
-        body, {}, {**answers, "card": {"ids": []}, "audit": {"ids": []}}
+    empty = await scenario.run_version(
+        version, {}, {**answers, "card": {"ids": []}, "audit": {"ids": []}}
     )
     empty_checked = scenario.prompts["audit"]
-    await scenario.execute(body, {}, {**answers, "card": {}}, fails=True)
+    await scenario.run_version(version, {}, {**answers, "card": {}}, fails=True)
 
     assert result == {"ids": ["B"]}
     assert checked == {"checked": result}

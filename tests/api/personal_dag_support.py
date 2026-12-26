@@ -40,6 +40,9 @@ from tests.api.test_report_scenario import recorded_service
 
 __all__ = ["preparer", "storage_dir"]
 
+RUN_TIMEOUT_SECONDS = 180
+RECORDED_INPUT_TOKENS = 50
+
 HEADER = """from kora import graph, node, branch, select, optional
 from kora.artifacts import StructuredOutput
 from pydantic import BaseModel
@@ -107,6 +110,10 @@ class Scenario:
         *,
         fails: bool = False,
     ) -> JsonObject:
+        version = await self.deploy(body)
+        return await self.run_version(version, params, answers, fails=fails)
+
+    async def deploy(self, body: str) -> str:
         self.path.write_text(
             HEADER
             + "".join(
@@ -121,18 +128,26 @@ class Scenario:
             DEFAULT_POLICY,
         )
         assert not team.deployable
-        self.answers.clear()
-        self.answers.update(answers)
-        self.prompts.clear()
-        self.number += 1
         deploy = DeployRequest(
             graph="workflow", ir=OpaqueObject(compiled.document), resources=()
         )
         release = (await self.client.deploy("default", deploy)).response
-        self.version = release.graph_version_id
-        request = TriggerRequest(
-            params=OpaqueObject(params), graph_version=release.graph_version_id
-        )
+        return release.graph_version_id
+
+    async def run_version(
+        self,
+        version: str,
+        params: JsonObject,
+        answers: dict[str, JsonObject],
+        *,
+        fails: bool = False,
+    ) -> JsonObject:
+        self.answers.clear()
+        self.answers.update(answers)
+        self.prompts.clear()
+        self.number += 1
+        self.version = version
+        request = TriggerRequest(params=OpaqueObject(params), graph_version=version)
 
         accepted = (
             await self.client.trigger(
@@ -141,30 +156,9 @@ class Scenario:
         ).response
         assert isinstance(accepted, AcceptedRun)
         self.run_id = accepted.run_id
-        claims: list[str] = []
-        async with asyncio.timeout(180):
-            while True:
-                claim = await self.delivered.get()
-                claims.append(claim.node_path)
-                async with self.database.read_transaction() as reader:
-                    status = await reader.scalar(
-                        select(run.c.status).where(run.c.id == claim.run_id)
-                    )
-                    rows = (
-                        await reader.execute(
-                            select(
-                                node_instance.c.node_path,
-                                node_instance.c.status,
-                                node_instance.c.attempt_count,
-                            ).where(node_instance.c.run_id == claim.run_id)
-                        )
-                    ).all()
-                if status != "running":
-                    break
-        self.states = {row.node_path: row.status for row in rows}
+        async with asyncio.timeout(RUN_TIMEOUT_SECONDS):
+            status = await self._wait_for_completion()
 
-        assert len(set(claims)) == len(claims)
-        assert all(row.attempt_count == 0 for row in rows if row.status == "skipped")
         if fails:
             assert status == "failed", self.states
             await no_result(self.client, self.run_id)
@@ -175,11 +169,36 @@ class Scenario:
             result
             == (await self.client.get_run_result("default", self.run_id)).response
         )
-        assert result.graph_version_id == release.graph_version_id
+        assert result.graph_version_id == version
         assert len(result.usage) == len(self.prompts)
         cost = (await self.client.get_run_cost("default", self.run_id)).response
-        assert cost.token_totals.input_tokens == 50 * len(self.prompts)
+        expected_tokens = RECORDED_INPUT_TOKENS * len(self.prompts)
+        assert cost.token_totals.input_tokens == expected_tokens
         return dict(result.output)
+
+    async def _wait_for_completion(self) -> str | None:
+        claims: list[str] = []
+        while True:
+            claim = await self.delivered.get()
+            claims.append(claim.node_path)
+            async with self.database.read_transaction() as reader:
+                status = await reader.scalar(
+                    select(run.c.status).where(run.c.id == claim.run_id)
+                )
+                if status == "running":
+                    continue
+                nodes = select(
+                    node_instance.c.node_path,
+                    node_instance.c.status,
+                    node_instance.c.attempt_count,
+                ).where(node_instance.c.run_id == claim.run_id)
+                rows = (await reader.execute(nodes)).all()
+            break
+
+        assert len(set(claims)) == len(claims)
+        assert all(row.attempt_count == 0 for row in rows if row.status == "skipped")
+        self.states = {row.node_path: row.status for row in rows}
+        return status
 
 
 @pytest.fixture

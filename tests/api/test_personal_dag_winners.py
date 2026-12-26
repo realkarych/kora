@@ -95,10 +95,11 @@ async def test_g44_winner_and_tie_use_declared_candidate_order(
         "assess_a": {"score": 1},
         "why_a": {"text": "fast ties"},
     }
+    version = await scenario.deploy(body)
 
-    exact = await scenario.execute(body, {}, answers)
+    exact = await scenario.run_version(version, {}, answers)
     prompts = dict(scenario.prompts)
-    fast = await scenario.execute(body, {}, tie)
+    fast = await scenario.run_version(version, {}, tie)
 
     assert exact == answers["why_b"]
     assert prompts["assess_b"] == {"task": answers["sample"], "answer": answers["b"]}
