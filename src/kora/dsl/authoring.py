@@ -143,8 +143,8 @@ class Coding(Config):
 
     repo: str
     rev: str
-    images: list[str] = field(default_factory=list)
-    skills: list[str] = field(default_factory=list)
+    images: list[str] = field(default_factory=list[str])
+    skills: list[str] = field(default_factory=list[str])
     mcp: bool = False
 
 
