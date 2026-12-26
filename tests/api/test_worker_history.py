@@ -5,7 +5,6 @@ import pytest
 from kora.api.exchange import ApiExchange
 from kora.client import KoraClient
 from kora.db.connection import Database
-from kora.models.worker_history import WorkerHistoryQuery
 from tests.api.claim_support import BEARER, request
 from tests.api.deployment_cases import evaluator
 from tests.api.history_support import history_api, history_query
@@ -68,8 +67,8 @@ async def test_history_openapi_has_exact_query_and_worker_only_parity(
     assert isinstance(operation, dict)
     parameters = operation["parameters"]
     assert isinstance(parameters, list)
-    queries = {
-        parameter["name"]: parameter
+    required_by_name = {
+        parameter["name"]: parameter["required"]
         for parameter in parameters
         if isinstance(parameter, dict)
         and isinstance(parameter["name"], str)
@@ -77,10 +76,17 @@ async def test_history_openapi_has_exact_query_and_worker_only_parity(
     }
     source = Path(__file__).resolve().parents[2] / "src"
 
-    assert set(queries) == set(WorkerHistoryQuery.model_fields)
-    assert {
-        name for name, parameter in queries.items() if parameter["required"]
-    } == set(WorkerHistoryQuery.model_fields) - {"after_epoch", "snapshot_upper_epoch"}
+    assert required_by_name == {
+        "lease_epoch": True,
+        "dispatcher_id": True,
+        "snapshot_version": True,
+        "snapshot_upper_epoch": False,
+        "snapshot_count": True,
+        "snapshot_digest": True,
+        "after_epoch": False,
+        "received_count": True,
+        "prefix_digest": True,
+    }
     assert ("GET", "/api/v1/attempts/{}/grants") in schema_operations(paths)
     assert uncovered_operations(paths, source) == []
     assert uncovered_operations(
