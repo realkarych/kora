@@ -1,0 +1,91 @@
+name: Documentation
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - .github/workflows/pages.yml
+      - docs/**
+      - scripts/ci/check_docs.py
+      - web/.node-version
+      - web/public/IBM-Plex-OFL.txt
+      - web/src/brand/**
+      - web/src/fonts/**
+      - src/kora/dsl/**
+      - src/kora/ir/**
+  push:
+    branches: [master]
+    paths:
+      - .github/workflows/pages.yml
+      - docs/**
+      - scripts/ci/check_docs.py
+      - web/.node-version
+      - web/public/IBM-Plex-OFL.txt
+      - web/src/brand/**
+      - web/src/fonts/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build and check documentation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      ASTRO_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prepare verified Node
+        run: bash scripts/ci/setup_scaffold_node.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: web/.node-version
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          package_json_file: docs/package.json
+          run_install: false
+          cache: false
+      - name: Build the static site and search indexes
+        run: |
+          pnpm --dir docs install --frozen-lockfile
+          pnpm --dir docs run build
+      - name: Prepare verified uv and Python
+        run: bash scripts/ci/setup_uv_cache.sh 3.11.18
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: 0.13.15
+          python-version: 3.11.18
+          enable-cache: false
+      - name: Check links, translations and example graphs
+        run: |
+          uv sync --locked --no-build --no-dev --no-install-project
+          PYTHONPATH=src uv run --no-sync python -m scripts.ci.check_docs
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf
+        if: github.repository == 'realkarych/kora' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        with:
+          path: docs/dist
+
+  deploy:
+    if: github.repository == 'realkarych/kora' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346

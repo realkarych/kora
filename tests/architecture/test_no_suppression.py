@@ -48,6 +48,7 @@ SKIPPED_PATHS: frozenset[str] = frozenset(
         "measurements",
         "dist",
         "build",
+        "docs/dist",
         "web/dist",
         "web/build",
         "web/node_modules",
@@ -1844,6 +1845,7 @@ def test_checker_allows_shebangs_and_listed_generated_files(tmp_path: Path) -> N
     )
     write(tmp_path, "measurements/out.py", "# generated output\n")
     write(tmp_path, "web/node_modules/pkg/index.js", "// eslint-disable\n")
+    write(tmp_path, "docs/dist/bundle.js", "/* @ts-nocheck */\n")
     write(tmp_path, "web/dist/bundle.js", "/* @ts-nocheck */\n")
     write(tmp_path, "src/kora/api/static/app.js", "// @ts-ignore\n")
     write(tmp_path, ".venv/lib/site.py", "# noqa\n")

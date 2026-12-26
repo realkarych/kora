@@ -1,0 +1,42 @@
+---
+import { getRelativeLocaleUrl } from 'astro:i18n'
+const { id, lang } = Astro.locals.starlightRoute
+const target = lang === 'ru' ? 'en' : 'ru'
+const path = id === '404' ? '' : id.replace(/^ru(\/|$)/, '')
+const label = target === 'ru' ? 'Русский' : 'English'
+---
+
+<a
+  class="locale-link"
+  href={getRelativeLocaleUrl(target, path)}
+  lang={target}
+  hreflang={target}
+>
+  {label}
+</a>
+
+<style>
+  a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 2.5rem;
+    min-width: 2.5rem;
+    color: var(--sl-color-gray-2);
+    font-size: 0.9375rem;
+    text-decoration: none;
+    text-underline-offset: 0.2em;
+  }
+
+  a:hover {
+    color: var(--sl-color-text-accent);
+    text-decoration: underline;
+  }
+
+  @media (max-width: 49.99rem) {
+    a {
+      font-size: 0.875rem;
+      font-weight: 700;
+    }
+  }
+</style>

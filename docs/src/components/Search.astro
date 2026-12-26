@@ -1,0 +1,13 @@
+---
+import Search from '@astrojs/starlight/components/Search.astro'
+---
+
+<Search />
+
+<script>
+  const button = document.querySelector<HTMLButtonElement>('site-search [data-open-modal]')
+  if (button?.ariaLabel) {
+    const keys = Array.from(button.querySelectorAll('kbd > kbd'), key => key.textContent)
+    if (keys.length) button.ariaLabel += ' ' + keys.join(' ')
+  }
+</script>

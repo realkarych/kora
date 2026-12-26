@@ -1,0 +1,82 @@
+---
+title: "HTTP, Python, and MCP integrations"
+description: "Read saved runs over raw HTTP, call Kora from the installed async Python KoraClient, and connect local stdio MCP servers."
+sidebar: { label: "Integrations" }
+---
+
+To read the saved result of a completed `classify_support` run from a script, an application, or an MCP-capable coding agent, call Kora through HTTP (`/api/v1`), the installed async Python client (`KoraClient`), or stdio MCP (`kora mcp`). All three authenticate with bearer tokens and enforce the same server permissions.
+
+## Read one result over HTTP
+
+For a personal `kora up` service on the default port, the API listens at `http://127.0.0.1:8000` (if you used `--port 0`, read the port from `$HOME/.local/share/kora/personal/runtime.json`). Tokens live in `$HOME/.local/share/kora/personal/credentials`.
+
+Set `run_id` to a succeeded run ID and pass the `Authorization` header to `curl` over stdin so the bearer token stays out of process arguments.
+
+```sh
+base="$HOME/.local/share/kora"
+run_id="run_01J00000000000000000000001"
+export KORA_URL="http://127.0.0.1:8000"
+export KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' "$base/personal/credentials")"
+printf 'Authorization: Bearer %s\n' "$KORA_TOKEN" | \
+  curl -fsS -H @- "$KORA_URL/api/v1/namespaces/default/runs/$run_id/result"
+```
+
+Expect HTTP `200` with `run_id`, `graph_version_id`, `node_path`, `attempt_id`, `status`, `output`, `usage`, and `usage_coverage`. Active or failed runs return HTTP `409` (`API002`), and missing `transcripts` access returns HTTP `403` (`API005`).
+
+To discover every route and request schema mounted by your running server, fetch its OpenAPI document using the same stdin header pattern.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$KORA_TOKEN" | \
+  curl -fsS -H @- "$KORA_URL/api/v1/openapi.json" | jq '.paths | keys'
+```
+
+Health checks at `/healthz` and signed deliveries at `/api/v1/hooks/...` accept no bearer token. For browser automation without exposing your bearer token to a browser, send `POST /api/v1/auth/login-links` with `{"destination":"session"}` or `{"namespace":"default","run_id":"run_..."}` to get a 60-second single-use `url`.
+
+## Use the async Python client
+
+`kora.client.KoraClient` ships inside Kora's installed Python environment (`$HOME/.local/share/kora/app/bin/python`). Pass `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])` when connecting to a private HTTPS CA.
+
+From the same shell with `KORA_URL`, `KORA_TOKEN`, and `run_id` set, read both the saved result and its attempt trace outline.
+
+```sh
+"$HOME/.local/share/kora/app/bin/python" - "$run_id" <<'PY'
+import asyncio
+import os
+import sys
+
+from kora.client import KoraClient
+
+
+async def main() -> None:
+    namespace = os.environ.get("KORA_NAMESPACE", "default")
+    async with KoraClient(os.environ["KORA_URL"], os.environ["KORA_TOKEN"]) as client:
+        saved = await client.get_run_result(namespace, sys.argv[1])
+        trace = await client.attempt_trace(
+            namespace, saved.response.run_id, saved.response.attempt_id
+        )
+        print(saved.response.status, saved.response.output)
+        if trace.response.view == "outline":
+            print(trace.response.node_path, trace.response.request_state)
+
+
+asyncio.run(main())
+PY
+```
+
+Expect `succeeded` with the saved `output` dictionary on line 1, and `classify` with its `request_state` on line 2. Each method returns typed Pydantic fields on `.response` and the verified raw JSON dictionary on `.document`. Check `KoraClient` in [`src/kora/client/transport.py`](https://github.com/realkarych/kora/blob/master/src/kora/client/transport.py) for the matching methods covering runs, deploys, artifacts, schedules, and comparisons.
+
+## Connect stdio MCP servers
+
+`scripts/install_personal.sh` installs `kora[mcp]` automatically. Configure your local MCP host to launch Kora's two stdio servers using the absolute executable path, setting `KORA_URL` and `KORA_MCP_TOKEN` (from `$HOME/.local/share/kora/personal/credentials`) in each server's environment.
+
+```sh
+"$HOME/.local/share/kora/app/bin/kora" mcp --server authoring
+"$HOME/.local/share/kora/app/bin/kora" mcp --server operating
+```
+
+Keep `KORA_TOKEN`, your state directory, and `credentials` outside the agent's workspace and prompt context. The initial `KORA_MCP_TOKEN` can read schedules with `kora_schedule` (`action="show"`) and cannot create or pause them.
+
+- `authoring` handles local compilation and releases (`kora_compile`, `kora_deploy`, `kora_set_default`, `kora_stage_candidate`). Local file paths stay on the authoring machine.
+- `operating` handles runtime discovery and inspection. Start by calling `kora_session` to list accessible namespaces, then inspect graphs (`kora_launchable_graphs`), start runs (`kora_trigger`), and read results (`kora_result`). Your MCP host lists every available tool and schema on startup.
+
+Both MCP servers reject duplicate JSON keys locally. On personal installations, calling team-only tools such as `kora_inbox` returns `API001`.
