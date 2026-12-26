@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import select
 import signal
@@ -20,6 +21,7 @@ from kora.plugins.harness.codex.chatgpt import (
     run_chatgpt_turn,
 )
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
+from kora.plugins.harness.codex.personal import verify_binary
 from kora.plugins.harness.codex.selected_startup import fields
 from kora.plugins.harness.codex.usage_events import UsageStamp
 from kora.protocols.harness import UsageEvent
@@ -362,6 +364,33 @@ def test_unverified_binary_is_never_executable(tmp_path: Path) -> None:
         verified_copy(source, tmp_path)
 
     assert not (tmp_path / "codex").stat().st_mode & 0o111
+
+
+@pytest.mark.parametrize("copy", [False, True])
+def test_preflight_and_launch_check_the_same_bytes(tmp_path: Path, copy: bool) -> None:
+    source = tmp_path / "agent"
+    data = b"a" * (1 + 2**20)
+    source.write_bytes(data)
+    target = tmp_path / "isolated" if copy else None
+
+    verify_binary(source, target, len(data), hashlib.sha256(data).hexdigest())
+
+    if target is None:
+        assert list(tmp_path.iterdir()) == [source]
+    else:
+        assert target.read_bytes() == data
+        assert target.stat().st_mode & 0o777 == 0o500
+
+
+def test_personal_preflight_rejects_same_size_substitution(tmp_path: Path) -> None:
+    source = tmp_path / "agent"
+    source.write_bytes(b"tampered")
+    expected = b"original"
+
+    with pytest.raises(CheckFailed, match="binary_mismatch"):
+        verify_binary(source, None, len(expected), hashlib.sha256(expected).hexdigest())
+
+    assert list(tmp_path.iterdir()) == [source]
 
 
 def test_shutdown_timeout_reaps_unresponsive_process() -> None:

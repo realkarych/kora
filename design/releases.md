@@ -119,7 +119,7 @@ From clean, up-to-date `master` run **one** command. The initial `0.1.0` candida
 scripts/release.sh bump patch
 ```
 
-Choose `patch` for a fix, `minor` for new functionality or `major` for a breaking release. This creates a task worktree under `~/src/worktrees/kora`, updates the project and lockfile with `uv version`, synchronizes the console and provider fixture, checks the lockfile, commits and opens a PR. Pass `--local` to stop before pushing. The checkout running the command stays on its original branch. Follow the [normal review and merge rules](contributing.md). A version PR never tags or publishes.
+Choose `patch` for a fix, `minor` for new functionality or `major` for a breaking release. This creates a task worktree under `~/src/worktrees/kora`, updates the project and lockfile with `uv version`, synchronizes the console and provider fixture, checks the lockfile, commits and opens a PR. If your `uv` differs, the command fetches a temporary copy of the hash-pinned CI version to avoid lockfile format changes. Pass `--local` to stop before pushing. The checkout running the command stays on its original branch. Follow the [normal review and merge rules](contributing.md). A version PR never tags or publishes.
 
 ### Qualify a candidate
 

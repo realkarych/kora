@@ -87,6 +87,17 @@ moved="$work/moved bundle/$name"
 ln -s "$moved/bin/kora" "$work/kora"
 [[ "$("$work/kora" --version)" == "kora $version" ]]
 [[ "$("$moved/bin/kora-runner" --version)" == "kora-runner $version" ]]
+mkdir -m 700 "$work/home"
+clean=(env -i HOME="$work/home" PATH=/usr/bin:/bin "$work/kora")
+"${clean[@]}" demo --json > "$work/demo.json"
+if [[ "$system-$arch" != darwin-arm64 ]]; then
+  if "${clean[@]}" setup 2> "$work/refusal"; then
+    echo "Personal startup accepted an unsupported platform" >&2
+    exit 1
+  fi
+  grep -F 'requires macOS on Apple silicon' "$work/refusal"
+  [[ ! -e "$work/home/.local/share/kora" ]]
+fi
 "$work/kora" compile examples/feedback/graph.py --format json > "$work/feedback.json"
 "$moved/runtime/bin/python3.11" -I -B scripts/release/check_bundle.py "$moved" "$work/feedback.json"
 if [[ "$system" == linux ]]; then

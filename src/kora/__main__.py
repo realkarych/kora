@@ -1557,16 +1557,13 @@ def personal_access() -> "PersonalSecurity":
 def check_personal_binary(
     executable: Path, pi: bool
 ) -> "PersonalStartupRefusal | None":
-    from tempfile import TemporaryDirectory
-
     from kora.client.personal import PersonalStartupRefusal, classify_executable_error
-    from kora.plugins.harness.codex.personal import PersonalTurnError, verified_copy
-    from kora.plugins.harness.pi.personal import verified_pi_copy
+    from kora.plugins.harness.codex.personal import PersonalTurnError, verify_codex
+    from kora.plugins.harness.pi.personal import verify_pi
 
-    copy = verified_pi_copy if pi else verified_copy
+    verify = verify_pi if pi else verify_codex
     try:
-        with TemporaryDirectory(prefix="kora-personal-verification-") as temporary:
-            copy(executable, Path(temporary))
+        verify(executable)
     except PersonalTurnError:
         return PersonalStartupRefusal.BINARY_MISMATCH
     except OSError as error:

@@ -52,6 +52,21 @@ else
 fi
 
 if [[ $action == bump ]]; then
+  if [[ $(uv --version) != "uv 0.13.15 "* ]]; then
+    case "$(uname -s)-$(uname -m)" in
+      Darwin-arm64) target=aarch64-apple-darwin ;;
+      Darwin-x86_64) target=x86_64-apple-darwin ;;
+      Linux-aarch64) target=aarch64-unknown-linux-gnu ;;
+      Linux-x86_64) target=x86_64-unknown-linux-gnu ;;
+      *) fail 'Install uv 0.13.15 to update the lockfile' ;;
+    esac
+    tools=$(mktemp -d)
+    trap 'rm -rf -- "$tools"' EXIT
+    archive=$(RUNNER_TEMP="$tools" python3 scripts/ci/acquire.py fetch "$tools/cache" "uv-0.13.15-$target")
+    tar -xOzf "$archive" "uv-$target/uv" > "$tools/uv"
+    chmod 700 "$tools/uv"
+    export PATH="$tools:$PATH"
+  fi
   next=$(uv version --bump "$2" --dry-run --no-sync --short)
   [[ $next =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $next != "$version" ]] || fail 'Invalid next version'
   branch="release/v$next"
@@ -63,6 +78,8 @@ if [[ $action == bump ]]; then
   bumped=$(version_tool sync "$version")
   [[ $bumped == "$next" ]] || fail 'Version changed during bump'
   uv lock --check
+  [[ $(git diff --numstat -- uv.lock) == $'1\t1\tuv.lock' ]] ||
+    fail 'Resolve dependency changes separately from the version bump'
   git add pyproject.toml uv.lock web/package.json tests/fixtures/provider_tooling/project.toml
   git diff --cached --check
   title="Bump Kora to $next"
@@ -161,7 +178,11 @@ scripts/release/sign-apt.sh "$apt" "${KORA_APT_FINGERPRINT:?Set the dedicated Ko
 
 tap=realkarych/homebrew-tap
 tap_api="repos/$tap/contents/Formula"
-blob=$(gh api "$tap_api" --jq '.[] | select(.name == "kora.rb") | .sha')
+blob=$(gh api "repos/$tap/git/trees/master?recursive=1" --jq '
+  if .truncated != false then error("Incomplete tap tree")
+  else .tree[] | select(.path == "Formula/kora.rb") |
+    if .mode == "100644" then .sha else error("Expected a regular formula") end
+  end')
 tap_change=true
 tap_args=()
 if [[ -n $blob ]]; then
@@ -294,7 +315,7 @@ fi
 check_tag published
 if [[ $tap_change == true ]]; then
   gh api --method PUT "$tap_api/kora.rb" -f "message=Kora $version" \
-    -f "content=$(base64 < "$work/kora.rb" | tr -d '\n')" ${tap_args[@]+"${tap_args[@]}"} \
+    -f "content=$(base64 < "$work/kora.rb" | tr -d '\n')" -f branch=master ${tap_args[@]+"${tap_args[@]}"} \
     --jq .content.sha | grep -Fx "$(git hash-object "$work/kora.rb")"
 fi
 if [[ $pages_change == true ]]; then
@@ -307,7 +328,7 @@ echo "Published $tag. Waiting for the signed Pages index."
 base=https://realkarych.github.io/kora/apt
 for file in dists/stable/InRelease kora.asc; do
   for attempt in {1..30}; do
-    if curl -qfsS --max-time 20 "$base/$file?v=$version" -o "$work/published" &&
+    if curl -qfsS --max-time 20 "$base/$file?v=$version&attempt=$attempt" -o "$work/published" &&
       cmp -s "$work/published" "$site/apt/$file"; then
       break
     fi

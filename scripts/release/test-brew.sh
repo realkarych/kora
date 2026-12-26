@@ -19,7 +19,8 @@ case $(uname -m) in
 esac
 name=kora-$version-$os-$arch
 repository=$(brew --repository)
-work=$(mktemp -d "${TMPDIR:-/tmp}/kora-brew.XXXXXXXX")
+mkdir -p "$PWD/build"
+work=$(mktemp -d "$PWD/build/kora-brew.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 work=$(cd "$work" && pwd -P)
 prefix=$work/brew
@@ -100,6 +101,7 @@ roots=("$base"/*)
 root=${roots[0]}
 [[ $(env -i HOME="$home" PATH=/usr/bin:/bin TMPDIR="$work/tmp" "$root/bin/kora" --version) == "kora $version" ]]
 [[ -x $root/bin/kora-runner ]]
+[[ $(env -i HOME="$home" PATH=/usr/bin:/bin "$prefix/bin/kora-runner" --version) == "kora-runner $version" ]]
 if [[ $os-$arch == darwin-arm64 ]]; then
     release=$root/runtime/kora-release
     [[ $(find "$root/runtime" -prune -type d -perm 0700) == "$root/runtime" ]]

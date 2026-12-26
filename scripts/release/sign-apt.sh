@@ -32,7 +32,7 @@ primary=$("${gpg[@]}" --with-colons --show-keys "$stage/kora.asc" |
 "${gpg[@]}" --output "$stage/keyring.gpg" --dearmor "$stage/kora.asc"
 
 stable=dists/stable
-sign=("${gpg[@]}" --local-user "$fingerprint" --digest-algo SHA256)
+sign=(gpg --no-options --homedir "$home" --local-user "$fingerprint" --digest-algo SHA256)
 "${sign[@]}" --output "$stage/Release.gpg" --armor --detach-sign "$stage/Release"
 "${sign[@]}" --output "$stage/InRelease" --clearsign "$stage/Release"
 gpgv --keyring "$stage/keyring.gpg" "$stage/Release.gpg" "$stable/Release"
