@@ -48,6 +48,7 @@ from tests.conformance.lifetime_helpers import (
 from tests.conformance.lifetime_support import (
     ControlledLifetimeClock,
     HandoffProgress,
+    ProbeReadiness,
     assert_recovered_processes_absent,
     close_recovered_test_owner,
     dispose_test_owner,
@@ -58,7 +59,6 @@ from tests.conformance.lifetime_support import (
     retained_journal,
     retained_live_invocation,
 )
-from tests.conformance.progress_guard import Progress
 
 
 @pytest.mark.asyncio
@@ -747,7 +747,7 @@ async def test_live_probe_handoff_failure_releases_acquired_processes(
         "cancel_before_ack": "before_ack_barrier",
         "ack_failure": "writing_ack",
     }[phase]
-    entered = asyncio.Event()
+    readiness = ProbeReadiness() if phase in ("partial", "cancel_before_ack") else None
     started: list[subprocess.Popen[bytes]] = []
     observed: list[BaseException] = []
     evidence: list[str] = []
@@ -757,7 +757,7 @@ async def test_live_probe_handoff_failure_releases_acquired_processes(
             tmp_path,
             "pair",
             phase=phase,
-            entered=entered,
+            readiness=readiness,
             started=started,
             evidence=evidence,
         ):
@@ -765,8 +765,8 @@ async def test_live_probe_handoff_failure_releases_acquired_processes(
 
     task = asyncio.create_task(acquire())
     try:
-        if phase in ("partial", "cancel_before_ack"):
-            await asyncio.wait_for(entered.wait(), 5)
+        if readiness is not None:
+            await readiness.wait()
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
@@ -881,7 +881,7 @@ async def test_live_probe_repeated_cancellation_joins_owned_cleanup(
 ) -> None:
     gc.collect()
     baseline = set(os.listdir("/dev/fd"))
-    entered = asyncio.Event()
+    readiness = ProbeReadiness()
     cleanup_entered = asyncio.Event()
     cleanup_release = asyncio.Event()
     started: list[subprocess.Popen[bytes]] = []
@@ -893,20 +893,20 @@ async def test_live_probe_repeated_cancellation_joins_owned_cleanup(
             tmp_path,
             "pair",
             phase="cancel_before_ack" if when == "before_ack" else "complete",
-            entered=entered,
+            readiness=readiness,
             started=started,
             cleanup_entered=cleanup_entered,
             cleanup_release=cleanup_release,
             evidence=evidence,
         ) as acquired:
             observers.extend(acquired.processes)
-            entered.set()
+            readiness.signal()
             waiting: asyncio.Future[None] = asyncio.get_running_loop().create_future()
             await waiting
 
     task = asyncio.create_task(acquire())
     try:
-        await asyncio.wait_for(entered.wait(), 5)
+        await readiness.wait()
         task.cancel("original acquisition")
         await asyncio.wait_for(cleanup_entered.wait(), 5)
         assert not task.done()
@@ -947,7 +947,7 @@ async def test_live_probe_readiness_timeout_retains_joined_diagnostics(
 ) -> None:
     gc.collect()
     baseline = set(os.listdir("/dev/fd"))
-    entered = asyncio.Event()
+    readiness = ProbeReadiness()
     never_ready = asyncio.Event()
     evidence: list[str] = []
     started: list[subprocess.Popen[bytes]] = []
@@ -957,28 +957,25 @@ async def test_live_probe_readiness_timeout_retains_joined_diagnostics(
     expected_phase = (
         "before_ack_barrier" if when == "before_ack" else "consumer_handoff"
     )
-    progress = Progress()
 
     async def acquire() -> None:
         async with retained_live_invocation(
             tmp_path,
             "pair",
             phase="cancel_before_ack" if when == "before_ack" else "complete",
-            entered=entered,
+            readiness=readiness,
             started=started,
             evidence=evidence,
-            progress=progress,
         ) as acquired:
             observers.extend(acquired.processes)
-            entered.set()
+            readiness.signal()
             await never_ready.wait()
 
     async def expire_readiness() -> None:
         nonlocal initial_readiness_reached
         task = asyncio.create_task(acquire())
         try:
-            async with progress.within(5):
-                await entered.wait()
+            await readiness.wait()
             initial_readiness_reached = True
             assert not evidence
             await asyncio.wait_for(never_ready.wait(), 0)
@@ -1000,7 +997,7 @@ async def test_live_probe_readiness_timeout_retains_joined_diagnostics(
     assert "returncode=0 stderr_truncated=False" in evidence[0]
     assert "stage=report_ready" in evidence[0]
     assert "stage=ack_received" in evidence[0]
-    assert progress.advances > 0
+    assert readiness.progress.advances > 0
     assert len(started) == 1
     assert started[0].returncode == 0
     assert NativeIdentityReader().read(started[0].pid).state is IdentityState.ABSENT
