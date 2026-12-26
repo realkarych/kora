@@ -32,7 +32,7 @@ A `DSL016` size diagnostic gives the measured byte or token count and the limit.
 
 ### Rehearse a review offline
 
-After [installing Kora from a trusted checkout](../README.md#install-from-a-trusted-checkout), run this from the repository root. Use your installation path if you chose a different one.
+After [installing Kora from a trusted checkout](../docs/src/content/docs/install.md#install-from-source), run this from the repository root. Use your installation path if you chose a different one.
 
 ```sh
 "$HOME/.local/share/kora/app/bin/python" -I -B examples/checked-review/rehearse.py

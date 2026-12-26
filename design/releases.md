@@ -1,6 +1,6 @@
 # Installing and releasing Kora
 
-The Kora application has its own `X.Y.Z` version. Graph releases, database migrations and pinned agents have separate lifecycles. Check [GitHub Releases](https://github.com/realkarych/kora/releases) for published versions. Before the first release, use the [source installation](../README.md#install-from-a-trusted-checkout).
+The Kora application has its own `X.Y.Z` version. Graph releases, database migrations and pinned agents have separate lifecycles. Check [GitHub Releases](https://github.com/realkarych/kora/releases) for published versions. Before the first release, use the [source installation](../docs/src/content/docs/install.md#install-from-source).
 
 | Operating system | Architecture | Package channels | Personal agents |
 | --- | --- | --- | --- |
@@ -90,7 +90,7 @@ The checksum detects corruption. The archive and its checksum share the GitHub r
 
 ## Personal setup and upgrades
 
-On Apple silicon, run `kora setup` for Codex or `kora setup --pi` for Pi. Kora looks for the pinned native executable under `$HOME/.local/share/kora/<agent>/<version>/` before searching `PATH`. An explicit `--codex`, `KORA_PERSONAL_CODEX` or `KORA_PERSONAL_PI` selects an absolute native path. Kora refuses wrappers. To install a missing agent, run `kora install-agent codex` or `kora install-agent pi` and follow the printed sign-in instructions. Repeat setup and check `kora doctor --personal`. See the [personal example](../README.md#install-kora) for the difference between preview and execution.
+On Apple silicon, run `kora setup` for Codex or `kora setup --pi` for Pi. Kora looks for the pinned native executable under `$HOME/.local/share/kora/<agent>/<version>/` before searching `PATH`. An explicit `--codex`, `KORA_PERSONAL_CODEX` or `KORA_PERSONAL_PI` selects an absolute native path. Kora refuses wrappers. To install a missing agent, run `kora install-agent codex` or `kora install-agent pi` and follow the printed sign-in instructions. Repeat setup and check `kora doctor --personal`. See the [personal example](../docs/src/content/docs/install.md#set-up-personal-runs-on-apple-silicon) for the difference between preview and execution.
 
 `kora update` checks GitHub on demand and shows upgrade advice. It changes no files. Before upgrading, stop the personal service with `kora down` and [back up the data](data.md#personal-sqlite-backups-and-upgrades). Use `brew upgrade realkarych/tap/kora`, `sudo apt update && sudo apt install --only-upgrade kora` or a new archive directory. Follow the database upgrade procedure when required, then check `kora --version`, `kora setup` and `kora doctor --personal`. A software downgrade cannot reverse a schema change. Removing a package preserves personal data, agent installations and private Homebrew copies. Remove unused version directories only after their processes have stopped.
 

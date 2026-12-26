@@ -20,7 +20,7 @@ test -e "$HOME/src/kora" ||
 
 | Пример | Что показывает | Где запускается |
 | --- | --- | --- |
-| [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py) | Один агент размечает `M1`..`M4` как `delivery` или `billing` | Локально на Mac (`kora setup` или `kora demo --run`) |
+| [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/README.md) | Один агент размечает `M1`..`M4` как `delivery` или `billing` | Локально на Mac (`kora setup` или `kora demo --run`) |
 | [`weekly_report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/README.md) | Группировка агентом и проверка Python с подсчётом уникальных клиентов | Локально на Mac (`kora setup`) |
 | [`ci_triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Цепочка из двух агентов, где второй проверяет цитату первого по логу | Локально на Mac (`kora setup`) |
 | [`match_request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py) | Ветвление CEL по числу совпадений между `link` и `review` | Локально на Mac (`kora setup`) |

@@ -11,15 +11,16 @@ from scripts.ci.check_docs import FENCE
 from tests.api.deployment_cases import preparer
 from tests.api.personal_mcp import running_worker
 from tests.api.support import api_capture, storage_dir
-from tests.api.test_readme_examples import README, personal
+from tests.api.test_readme_examples import personal
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
 
-GUIDES = Path(__file__).resolve().parents[2] / "docs/src/content/docs"
+ROOT = Path(__file__).resolve().parents[2]
+GUIDES = ROOT / "docs/src/content/docs"
 
 
 def test_readme_shows_the_first_tutorial_graph() -> None:
-    readme = README.read_text(encoding="utf-8")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
     tutorial = (GUIDES / "first-graph.md").read_text(encoding="utf-8")
 
     (example,) = [code for kind, code in FENCE.findall(readme) if kind == "python"]

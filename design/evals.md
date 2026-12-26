@@ -22,6 +22,10 @@ flowchart LR
 
 **Current status:** [Compare saved runs](#compare-saved-runs) is available today. [ir.schema.json](../knowledge/specs/ir.schema.json) already reserves `skills`, `mcp_servers`, `harness`, `model`, `tool_policy`, `sandbox`, and `network_policy` on `AgentConfig`, and [scenario.schema.json](../knowledge/specs/scenario.schema.json) covers offline deterministic wiring tests with fake outcomes. [Personal coding](graph.md#work-on-a-trusted-project) supports skills from the registered commit and optional native user MCP servers. Independent skill packages, server drift checks, native `EvalRun` execution and the team capabilities below remain planned.
 
+## Planned Git flaky-test workflow
+
+The planned Git workflow described in [`ir.schema.json`](../knowledge/specs/ir.schema.json) and the [authoring roadmap](#3-authoring-dx-and-fleet-ergonomics) extends this same static graph model to code changes. A CI webhook starts a coding agent with pinned local skills and a read-only CI MCP server (ignoring repository configs by default) while holding zero push or merge access. An independent check command with protected verifier and config paths stress-runs the test and rejects added sleeps, retries, or skips. Human approval binds to the exact candidate diff and check digests before a separate privileged publisher opens the PR, and saved failures keep their inputs, traces, artifacts, and recorded cost to feed the next graph version.
+
 ## 1. Skills and MCP capabilities
 
 Teams already maintain shared agent skills (instructions and helper scripts) and MCP servers. Without explicit contracts in the graph release, upstream changes silently alter quality and spend.
@@ -82,7 +86,7 @@ The [read-only operation](interfaces.md#compare-saved-outputs) checks full saved
 
 Suppose `report.json` contains one valid comparison with just the Friday case. Both versions classify the invoice (`M5`) as delivery, so the case is `still_failing`.
 
-- **Are all pairs complete and free of regressions?** Yes. The [README filter](../README.md#gate-a-release-on-saved-runs) exits 0.
+- **Are all pairs complete and free of regressions?** Yes. The [weekly report filter](../examples/weekly-report/README.md#gate-a-release-on-saved-runs) exits 0.
 - **Did the candidate pass every submitted case?** No. The filter below exits 1. It also requires a nonempty comparison with complete pairs.
 
 ```sh
