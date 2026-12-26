@@ -1,4 +1,4 @@
-import { satteri } from '@astrojs/markdown-satteri'
+import { satteri, satteriHeadingIdsPlugin } from '@astrojs/markdown-satteri'
 import starlight from '@astrojs/starlight'
 import { defineConfig } from 'astro/config'
 import { copyFileSync } from 'node:fs'
@@ -23,10 +23,6 @@ function keepTogether(text) {
 
 const guideMarkup = {
   name: 'guide-markup',
-  text(node, context) {
-    const value = keepTogether(node.value)
-    if (value !== node.value) context.setField(node, 'value', value)
-  },
   table(node, context) {
     const [head, ...rows] = node.children
     const labels = head.children.map(cell => keepTogether(context.textContent(cell)))
@@ -56,6 +52,27 @@ const guideMarkup = {
         children: [{ ...node, url }],
       }
     }))
+  },
+}
+
+const prose = new Set(['p', 'li', 'a', 'em', 'strong', 'th', 'td', 'h2', 'h3'])
+
+const typography = {
+  name: 'guide-typography',
+  text(node, context) {
+    if (!prose.has(context.parent(node)?.tagName)) return
+    const value = keepTogether(node.value)
+    if (value !== node.value) context.setField(node, 'value', value)
+  },
+  element: {
+    filter: ['h2', 'h3'],
+    visit(node, context) {
+      const id = node.properties.id
+      const legacy = id.replace(/(^|-)([авикосу])-(?=\p{Script=Cyrillic})/gu, '$1$2')
+      if (legacy === id) return
+      const alias = { type: 'element', tagName: 'span', properties: { id: legacy }, children: [] }
+      context.setField(node, 'children', [alias, ...node.children])
+    },
   },
 }
 
@@ -121,7 +138,12 @@ export default defineConfig({
   site: 'https://realkarych.github.io',
   base,
   trailingSlash: 'always',
-  markdown: { processor: satteri({ mdastPlugins: [guideMarkup], hastPlugins: [inlineCode] }) },
+  markdown: {
+    processor: satteri({
+      mdastPlugins: [guideMarkup],
+      hastPlugins: [satteriHeadingIdsPlugin(), typography, inlineCode],
+    }),
+  },
   integrations: [
     starlight({
       title: { en: 'Kora Docs', ru: 'Kora · Документация' },

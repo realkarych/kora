@@ -38,7 +38,7 @@ On macOS or Linux (`arm64` or `amd64`), follow the [standalone archive instructi
 
 ### Check for updates
 
-Run `kora update` to check GitHub Releases on demand and print upgrade advice for your installation channel. It changes no files. Stop any personal service with `kora down` and back up state before upgrading as described in [Settings and state](./settings.md).
+Run `kora update` to check GitHub Releases on demand and print upgrade advice for your installation channel. It changes no files. Stop any personal service with `kora down` and back up state before upgrading as described in [Settings and state](./settings.md#back-up-and-upgrade-sqlite-state).
 
 ## Install from source
 

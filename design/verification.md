@@ -36,6 +36,8 @@ Edit the [English pages](../docs/src/content/docs) and the matching files in [ru
 
 The documentation check matches each language link to the same article and compares the copy button text with the original code blocks. In the preview, check both languages on narrow and wide screens, especially around the sidebar breakpoints at 800 and 1152 CSS pixels. The menu shows the current language. Inline identifiers stay intact and narrow tables group their values by row, with labels for multiple fields. Try copying a wrapped example.
 
+Add typographic spaces only after Starlight generates heading IDs so bookmarks keep working, and place an empty `<span id="old-id"></span>` at the start of a retitled heading to preserve old fragments.
+
 The documentation check compares the [Russian search messages](../docs/src/content/i18n/ru.json) with the Pagefind labels in every built Russian page. In the preview, searching for `Homebrew` shows a localized result count and links to the installation guide.
 
 From the root with the development environment installed, run the following commands and open `http://localhost:4321/kora/`.
