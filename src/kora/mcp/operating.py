@@ -81,6 +81,8 @@ ADMIN_MEMBERS_TOOL = "kora_admin_members"
 ADMIN_ACCOUNT_TOOL = "kora_admin_account"
 ADMIN_IDENTITIES_TOOL = "kora_admin_identities"
 ADMIN_TOKENS_TOOL = "kora_admin_tokens"
+BOUND_INBOX_TOOL = "kora_bound_inbox"
+BOUND_RESPOND_TOOL = "kora_bound_respond"
 TRIGGER_TOOL = "kora_trigger"
 WEBHOOK_TOOL = "kora_webhook"
 SESSION_TOOL = "kora_session"
@@ -105,6 +107,14 @@ LAUNCHABLE_TOOL = "kora_launchable_graphs"
 RUN_TARGET_TOOLS = frozenset(
     {CANCEL_TOOL, COST_TOOL, INPUTS_TOOL, RESULT_TOOL, ACTIONS_TOOL, ARTIFACTS_TOOL}
 )
+ADMIN_TOOLS = frozenset(
+    {ADMIN_MEMBERS_TOOL, ADMIN_ACCOUNT_TOOL, ADMIN_IDENTITIES_TOOL, ADMIN_TOKENS_TOOL}
+)
+STAGING_TOOLS = frozenset(
+    {EVALUATIONS_TOOL, EVALUATION_ACTION_TOOL, EXPERIMENTS_TOOL, CANDIDATES_TOOL}
+)
+RESPONSE_USAGE = "Pass namespace, item, revision, decision and optional comments."
+TRIGGER_USAGE = f"Call {TRIGGER_TOOL} with a namespace and a graph."
 OPTIONAL_ROUTE = (
     " Optional route. Check authenticated GET /api/v1/openapi.json "
     "for availability. API001 can also mean the route is inactive."
@@ -137,7 +147,7 @@ TRIGGER_DESCRIPTION = (
     "API error object. API003 validation failures do not consume the idempotency key."
 )
 RESULT_HINT = 'Read events with kora_runs using mode="events", namespace and run_id.'
-OPTIONAL = frozenset(
+TRIGGER_OPTIONS = frozenset(
     {"graph_version", "idempotency_key", "allow_unenforced_secrets", "params"}
 )
 
@@ -475,7 +485,7 @@ class OperatingTools:
                     input_schema=AnswerArguments.model_json_schema(),
                 ),
                 types.Tool(
-                    name="kora_bound_inbox",
+                    name=BOUND_INBOX_TOOL,
                     description="List commit-bound approvals or inspect one approval "
                     "by item ID, including invalidation reason and observed head. "
                     "Requires commit-bound review routes, unavailable in personal "
@@ -483,7 +493,7 @@ class OperatingTools:
                     input_schema=BoundInboxArguments.model_json_schema(),
                 ),
                 types.Tool(
-                    name="kora_bound_respond",
+                    name=BOUND_RESPOND_TOOL,
                     description="Submit the user's explicit approval or rejection "
                     "for an exact commit-bound approval revision. "
                     "Requires commit-bound review routes, unavailable in personal "
@@ -521,41 +531,76 @@ class OperatingTools:
         context: ServerRequestContext[object],
         params: types.CallToolRequestParams,
     ) -> types.CallToolResult:
-        arguments = params.arguments or {}
-        if params.name in RUN_TARGET_TOOLS:
-            issue = invalid_path_id("run_id", arguments.get("run_id"))
-            if issue is not None:
-                return tool_result(issue.envelope(), is_error=True)
-        if params.name in (ARTIFACT_TOOL, LINEAGE_TOOL):
-            issue = invalid_path_id("artifact_id", arguments.get("artifact_id"))
-            if issue is not None:
-                return tool_result(issue.envelope(), is_error=True)
-        if params.name == EVAL_COMPARE_TOOL:
-            try:
-                evaluation = EvalArguments.model_validate(arguments)
-            except ValidationError:
-                return usage_error(INVALID_REQUEST)
-            return await self.invoke(
-                EVAL_COMPARE_TOOL,
-                self.client.compare_evals(
-                    evaluation.namespace, evaluation.graph, evaluation.comparison
-                ),
-            )
-        if params.name == SESSION_TOOL:
-            try:
-                session = SessionArguments.model_validate(arguments)
-            except ValidationError:
-                return usage_error("Call kora_session with an optional cursor.")
-            return await self.invoke(
-                SESSION_TOOL, self.client.get_current_session(cursor=session.cursor)
-            )
-        if params.name == SCHEDULE_TOOL:
-            try:
-                command = ScheduleCommand.model_validate(arguments)
-            except ValidationError:
-                return usage_error("Invalid weekly schedule arguments.")
-            return await self.invoke(SCHEDULE_TOOL, self.client.schedule(command))
-        if params.name == ADMIN_MEMBERS_TOOL:
+        name = params.name
+        arguments: dict[str, object] = params.arguments or {}
+        if name in RUN_TARGET_TOOLS:
+            return await self._run_target(name, arguments)
+        if name in (ARTIFACT_TOOL, LINEAGE_TOOL):
+            return await self._artifact(name, arguments)
+        if name in ADMIN_TOOLS:
+            return await self._admin(name, arguments)
+        if name in ("kora_inbox", "kora_respond"):
+            return await self._inbox(name, arguments)
+        if name in STAGING_TOOLS:
+            return await self._staging(name, arguments)
+        handler = {
+            RUNS_TOOL: self._runs,
+            TRACE_TOOL: self._trace,
+            LAUNCHABLE_TOOL: self._launchable_graphs,
+            TRIGGER_TOOL: self._trigger,
+            EVAL_COMPARE_TOOL: self._compare_evals,
+            SESSION_TOOL: self._session,
+            SCHEDULE_TOOL: self._schedule,
+            WEBHOOK_TOOL: self._webhook,
+            BOUND_INBOX_TOOL: self._bound_inbox,
+            BOUND_RESPOND_TOOL: self._bound_respond,
+            EXPERIMENT_ACTION_TOOL: self._experiment_action,
+        }.get(name)
+        if handler is None:
+            return usage_error(TRIGGER_USAGE)
+        return await handler(arguments)
+
+    async def _compare_evals(
+        self, arguments: dict[str, object]
+    ) -> types.CallToolResult:
+        try:
+            evaluation = EvalArguments.model_validate(arguments)
+        except ValidationError:
+            return usage_error(INVALID_REQUEST)
+        return await self.invoke(
+            EVAL_COMPARE_TOOL,
+            self.client.compare_evals(
+                evaluation.namespace, evaluation.graph, evaluation.comparison
+            ),
+        )
+
+    async def _session(self, arguments: dict[str, object]) -> types.CallToolResult:
+        try:
+            session = SessionArguments.model_validate(arguments)
+        except ValidationError:
+            return usage_error("Call kora_session with an optional cursor.")
+        return await self.invoke(
+            SESSION_TOOL, self.client.get_current_session(cursor=session.cursor)
+        )
+
+    async def _schedule(self, arguments: dict[str, object]) -> types.CallToolResult:
+        try:
+            command = ScheduleCommand.model_validate(arguments)
+        except ValidationError:
+            return usage_error("Invalid weekly schedule arguments.")
+        return await self.invoke(SCHEDULE_TOOL, self.client.schedule(command))
+
+    async def _webhook(self, arguments: dict[str, object]) -> types.CallToolResult:
+        try:
+            hook = WebhookCommand.model_validate(arguments)
+        except ValidationError:
+            return usage_error("Invalid webhook arguments.")
+        return await self.invoke(WEBHOOK_TOOL, self.client.webhook(hook))
+
+    async def _admin(
+        self, name: str, arguments: dict[str, object]
+    ) -> types.CallToolResult:
+        if name == ADMIN_MEMBERS_TOOL:
             try:
                 members_cmd = AdminMembersCommand.model_validate(arguments)
             except ValidationError:
@@ -563,7 +608,7 @@ class OperatingTools:
             return await self.invoke(
                 ADMIN_MEMBERS_TOOL, self.client.admin_members(members_cmd)
             )
-        if params.name == ADMIN_ACCOUNT_TOOL:
+        if name == ADMIN_ACCOUNT_TOOL:
             try:
                 account_cmd = AdminAccountCommand.model_validate(arguments)
             except ValidationError:
@@ -571,7 +616,7 @@ class OperatingTools:
             return await self.invoke(
                 ADMIN_ACCOUNT_TOOL, self.client.admin_account(account_cmd)
             )
-        if params.name == ADMIN_IDENTITIES_TOOL:
+        if name == ADMIN_IDENTITIES_TOOL:
             try:
                 identities_cmd = AdminIdentitiesCommand.model_validate(arguments)
             except ValidationError:
@@ -579,7 +624,7 @@ class OperatingTools:
             return await self.invoke(
                 ADMIN_IDENTITIES_TOOL, self.client.admin_identities(identities_cmd)
             )
-        if params.name == ADMIN_TOKENS_TOOL:
+        if name == ADMIN_TOKENS_TOOL:
             try:
                 tokens_cmd = AdminTokensCommand.model_validate(arguments)
             except ValidationError:
@@ -587,13 +632,12 @@ class OperatingTools:
             return await self.invoke(
                 ADMIN_TOKENS_TOOL, self.client.admin_tokens(tokens_cmd)
             )
-        if params.name == WEBHOOK_TOOL:
-            try:
-                hook = WebhookCommand.model_validate(arguments)
-            except ValidationError:
-                return usage_error("Invalid webhook arguments.")
-            return await self.invoke(WEBHOOK_TOOL, self.client.webhook(hook))
-        if params.name == "kora_inbox":
+        raise ValueError("Unknown administration tool.")
+
+    async def _inbox(
+        self, name: str, arguments: dict[str, object]
+    ) -> types.CallToolResult:
+        if name == "kora_inbox":
             try:
                 page = InboxArguments.model_validate(arguments)
             except ValidationError:
@@ -601,79 +645,82 @@ class OperatingTools:
             if page.item is not None and page.cursor is not None:
                 return usage_error("A cursor applies only to the list.")
             return await self.invoke(
-                params.name,
+                name,
                 self.client.inbox(page.namespace, page.item, cursor=page.cursor),
             )
-        if params.name == "kora_respond":
+        if name == "kora_respond":
             try:
                 reply = AnswerArguments.model_validate(arguments)
             except ValidationError:
-                return usage_error(
-                    "Pass namespace, item, revision, decision and optional comments."
-                )
+                return usage_error(RESPONSE_USAGE)
             answer = InboxAnswer(
                 revision=reply.revision,
                 decision=reply.decision,
                 comments=reply.comments,
             )
             return await self.invoke(
-                params.name,
+                name,
                 self.client.inbox(reply.namespace, reply.item, answer=answer),
             )
-        if params.name == "kora_bound_inbox":
-            try:
-                bound_page = BoundInboxArguments.model_validate(arguments)
-            except ValidationError:
-                return usage_error(
-                    "Pass a namespace and optionally an item, cursor, or status."
-                )
-            if bound_page.item is not None:
-                if bound_page.cursor is not None or bound_page.status is not None:
-                    return usage_error("Cursor and status apply only to the list.")
-                return await self.invoke(
-                    params.name,
-                    self.client.get_bound_inbox_item(
-                        bound_page.namespace, bound_page.item
-                    ),
-                )
+        raise ValueError("Unknown inbox tool.")
+
+    async def _bound_inbox(self, arguments: dict[str, object]) -> types.CallToolResult:
+        try:
+            bound_page = BoundInboxArguments.model_validate(arguments)
+        except ValidationError:
+            return usage_error(
+                "Pass a namespace and optionally an item, cursor, or status."
+            )
+        if bound_page.item is not None:
+            if bound_page.cursor is not None or bound_page.status is not None:
+                return usage_error("Cursor and status apply only to the list.")
             return await self.invoke(
-                params.name,
-                self.client.list_bound_inbox(
-                    bound_page.namespace,
-                    cursor=bound_page.cursor,
-                    status=bound_page.status,
-                ),
+                BOUND_INBOX_TOOL,
+                self.client.get_bound_inbox_item(bound_page.namespace, bound_page.item),
             )
-        if params.name == "kora_bound_respond":
-            try:
-                bound_reply = BoundAnswerArguments.model_validate(arguments)
-            except ValidationError:
-                return usage_error(
-                    "Pass namespace, item, revision, decision and optional comments."
-                )
-            bound_answer = BoundInboxAnswer(
-                revision=bound_reply.revision,
-                decision=bound_reply.decision,
-                comments=bound_reply.comments,
-            )
-            return await self.invoke(
-                params.name,
-                self.client.respond_bound_inbox(
-                    bound_reply.namespace, bound_reply.item, bound_answer
-                ),
-            )
-        if params.name == EVALUATIONS_TOOL:
+        return await self.invoke(
+            BOUND_INBOX_TOOL,
+            self.client.list_bound_inbox(
+                bound_page.namespace,
+                cursor=bound_page.cursor,
+                status=bound_page.status,
+            ),
+        )
+
+    async def _bound_respond(
+        self, arguments: dict[str, object]
+    ) -> types.CallToolResult:
+        try:
+            bound_reply = BoundAnswerArguments.model_validate(arguments)
+        except ValidationError:
+            return usage_error(RESPONSE_USAGE)
+        bound_answer = BoundInboxAnswer(
+            revision=bound_reply.revision,
+            decision=bound_reply.decision,
+            comments=bound_reply.comments,
+        )
+        return await self.invoke(
+            BOUND_RESPOND_TOOL,
+            self.client.respond_bound_inbox(
+                bound_reply.namespace, bound_reply.item, bound_answer
+            ),
+        )
+
+    async def _staging(
+        self, name: str, arguments: dict[str, object]
+    ) -> types.CallToolResult:
+        if name == EVALUATIONS_TOOL:
             try:
                 lookup = EvaluationsArguments.model_validate(arguments)
             except ValidationError:
                 return usage_error("Pass namespace, graph and an optional plan.")
             return await self.invoke(
-                params.name,
+                name,
                 self.client.evaluations(
                     lookup.namespace, lookup.graph, plan=lookup.plan
                 ),
             )
-        if params.name == EVALUATION_ACTION_TOOL:
+        if name == EVALUATION_ACTION_TOOL:
             try:
                 decision = EvaluationActionArguments.model_validate(arguments)
             except ValidationError:
@@ -681,79 +728,58 @@ class OperatingTools:
                     "Pass namespace, graph and a valid evaluation command."
                 )
             return await self.invoke(
-                params.name,
+                name,
                 self.client.evaluation_action(
                     decision.namespace, decision.graph, decision.command
                 ),
             )
-        if params.name == EXPERIMENTS_TOOL:
+        if name == EXPERIMENTS_TOOL:
             try:
                 view = ExperimentsArguments.model_validate(arguments)
             except ValidationError:
                 return usage_error("Pass namespace, graph and an optional labels flag.")
             return await self.invoke(
-                params.name,
+                name,
                 self.client.experiments(view.namespace, view.graph, labels=view.labels),
             )
-        if params.name == EXPERIMENT_ACTION_TOOL:
-            try:
-                submit = ExperimentActionArguments.model_validate(arguments)
-            except ValidationError as error:
-                issue = invalid_label(error, arguments.get("command"), nested=True)
-                if issue is not None:
-                    return tool_result(issue.envelope(), is_error=True)
-                return usage_error(
-                    "Pass namespace, graph and a valid experiment action."
-                )
-            return await self.invoke(
-                params.name,
-                self.client.experiment_action(
-                    submit.namespace, submit.graph, submit.command
-                ),
-            )
-        if params.name == CANDIDATES_TOOL:
-            try:
-                query = CandidateArguments.model_validate(arguments)
-            except ValidationError:
-                return usage_error("Invalid namespace or graph.")
-            return await self.invoke(
-                CANDIDATES_TOOL, self.client.candidates(query.namespace, query.graph)
-            )
-        if params.name == LAUNCHABLE_TOOL:
-            try:
-                selected = GraphArguments.model_validate(arguments)
-            except ValidationError:
-                return usage_error(
-                    "Pass a namespace and either a graph or page selectors."
-                )
-            if selected.topology and (
-                selected.graph is None or selected.graph_version is None
-            ):
+        try:
+            query = CandidateArguments.model_validate(arguments)
+        except ValidationError:
+            return usage_error("Invalid namespace or graph.")
+        return await self.invoke(
+            CANDIDATES_TOOL, self.client.candidates(query.namespace, query.graph)
+        )
+
+    async def _experiment_action(
+        self, arguments: dict[str, object]
+    ) -> types.CallToolResult:
+        try:
+            submit = ExperimentActionArguments.model_validate(arguments)
+        except ValidationError as error:
+            issue = invalid_label(error, arguments.get("command"), nested=True)
+            if issue is not None:
+                return tool_result(issue.envelope(), is_error=True)
+            return usage_error("Pass namespace, graph and a valid experiment action.")
+        return await self.invoke(
+            EXPERIMENT_ACTION_TOOL,
+            self.client.experiment_action(
+                submit.namespace, submit.graph, submit.command
+            ),
+        )
+
+    async def _launchable_graphs(
+        self, arguments: dict[str, object]
+    ) -> types.CallToolResult:
+        try:
+            selected = GraphArguments.model_validate(arguments)
+        except ValidationError:
+            return usage_error("Pass a namespace and either a graph or page selectors.")
+        if selected.graph is None or selected.graph_version is None:
+            if selected.topology:
                 return usage_error("Topology needs a graph and graph_version.")
-            if "graph_version" in arguments and (
-                selected.graph is None or selected.graph_version is None
-            ):
+            if "graph_version" in arguments:
                 return usage_error("Pass a graph and a valid graph_version.")
-            if selected.graph is not None:
-                if selected.cursor is not None or selected.limit is not None:
-                    return usage_error("Page selectors apply only to the list.")
-                if selected.topology and selected.graph_version is not None:
-                    return await self.invoke(
-                        LAUNCHABLE_TOOL,
-                        self.client.get_graph_topology(
-                            selected.namespace,
-                            selected.graph,
-                            graph_version=selected.graph_version,
-                        ),
-                    )
-                return await self.invoke(
-                    LAUNCHABLE_TOOL,
-                    self.client.get_launchable_graph(
-                        selected.namespace,
-                        selected.graph,
-                        graph_version=selected.graph_version,
-                    ),
-                )
+        if selected.graph is None:
             return await self.invoke(
                 LAUNCHABLE_TOOL,
                 self.client.list_launchable_graphs(
@@ -762,66 +788,90 @@ class OperatingTools:
                     cursor=selected.cursor,
                 ),
             )
-        if params.name == CANCEL_TOOL:
-            try:
-                cancel = CancelArguments.model_validate(arguments)
-            except ValidationError:
-                return usage_error(
-                    "Pass a namespace, valid run_id and cancellation options."
-                )
-            if cancel.preview:
-                if cancel.reason is not None or cancel.revision is not None:
-                    return usage_error(
-                        "Reason and revision apply only when cancelling."
-                    )
-                return await self.invoke(
-                    CANCEL_TOOL,
-                    self.client.preview_run_cancellation(
-                        cancel.namespace, cancel.run_id, cursor=cancel.cursor
-                    ),
-                )
-            if cancel.cursor is not None or cancel.revision is None:
-                return usage_error(
-                    "Cancel with the exact preview revision and no cursor."
-                )
+        if selected.cursor is not None or selected.limit is not None:
+            return usage_error("Page selectors apply only to the list.")
+        if selected.topology and selected.graph_version is not None:
+            return await self.invoke(
+                LAUNCHABLE_TOOL,
+                self.client.get_graph_topology(
+                    selected.namespace,
+                    selected.graph,
+                    graph_version=selected.graph_version,
+                ),
+            )
+        return await self.invoke(
+            LAUNCHABLE_TOOL,
+            self.client.get_launchable_graph(
+                selected.namespace,
+                selected.graph,
+                graph_version=selected.graph_version,
+            ),
+        )
+
+    async def _cancel(self, arguments: dict[str, object]) -> types.CallToolResult:
+        try:
+            cancel = CancelArguments.model_validate(arguments)
+        except ValidationError:
+            return usage_error(
+                "Pass a namespace, valid run_id and cancellation options."
+            )
+        if cancel.preview:
+            if cancel.reason is not None or cancel.revision is not None:
+                return usage_error("Reason and revision apply only when cancelling.")
             return await self.invoke(
                 CANCEL_TOOL,
-                self.client.cancel_run(
-                    cancel.namespace,
-                    cancel.run_id,
-                    CancelRunRequest(revision=cancel.revision, reason=cancel.reason),
+                self.client.preview_run_cancellation(
+                    cancel.namespace, cancel.run_id, cursor=cancel.cursor
                 ),
             )
-        if params.name == TRACE_TOOL:
-            try:
-                trace = TraceArguments.model_validate(arguments)
-            except ValidationError as error:
-                return tool_result(trace_issue(error).envelope(), is_error=True)
-            return await self.invoke(
-                TRACE_TOOL,
-                self.client.attempt_trace(
-                    trace.namespace,
-                    trace.run_id,
-                    trace.attempt_id,
-                    view=trace.view,
-                    cursor=trace.cursor,
-                    limit=trace.limit,
-                    max_bytes=trace.max_bytes,
-                ),
-            )
-        if params.name in (COST_TOOL, INPUTS_TOOL, RESULT_TOOL):
+        if cancel.cursor is not None or cancel.revision is None:
+            return usage_error("Cancel with the exact preview revision and no cursor.")
+        return await self.invoke(
+            CANCEL_TOOL,
+            self.client.cancel_run(
+                cancel.namespace,
+                cancel.run_id,
+                CancelRunRequest(revision=cancel.revision, reason=cancel.reason),
+            ),
+        )
+
+    async def _trace(self, arguments: dict[str, object]) -> types.CallToolResult:
+        try:
+            trace = TraceArguments.model_validate(arguments)
+        except ValidationError as error:
+            return tool_result(trace_issue(error).envelope(), is_error=True)
+        return await self.invoke(
+            TRACE_TOOL,
+            self.client.attempt_trace(
+                trace.namespace,
+                trace.run_id,
+                trace.attempt_id,
+                view=trace.view,
+                cursor=trace.cursor,
+                limit=trace.limit,
+                max_bytes=trace.max_bytes,
+            ),
+        )
+
+    async def _run_target(
+        self, name: str, arguments: dict[str, object]
+    ) -> types.CallToolResult:
+        issue = invalid_path_id("run_id", arguments.get("run_id"))
+        if issue is not None:
+            return tool_result(issue.envelope(), is_error=True)
+        if name == CANCEL_TOOL:
+            return await self._cancel(arguments)
+        if name in (COST_TOOL, INPUTS_TOOL, RESULT_TOOL):
             try:
                 target = ResultArguments.model_validate(arguments)
             except ValidationError:
-                return usage_error(
-                    f"Call {params.name} with a namespace and valid run_id."
-                )
-            if params.name == INPUTS_TOOL:
+                return usage_error(f"Call {name} with a namespace and valid run_id.")
+            if name == INPUTS_TOOL:
                 return await self.invoke(
                     INPUTS_TOOL,
                     self.client.get_run_inputs(target.namespace, target.run_id),
                 )
-            if params.name == COST_TOOL:
+            if name == COST_TOOL:
                 return await self.invoke(
                     COST_TOOL,
                     self.client.get_run_cost(target.namespace, target.run_id),
@@ -830,7 +880,7 @@ class OperatingTools:
                 RESULT_TOOL,
                 self.client.get_run_result(target.namespace, target.run_id),
             )
-        if params.name == ACTIONS_TOOL:
+        if name == ACTIONS_TOOL:
             try:
                 actions = ActionArguments.model_validate(arguments)
             except ValidationError:
@@ -849,24 +899,30 @@ class OperatingTools:
                     cursor=actions.cursor,
                 ),
             )
-        if params.name == ARTIFACTS_TOOL:
-            try:
-                listing = RunPageArguments.model_validate(arguments)
-            except ValidationError:
-                return usage_error(
-                    "Call kora_artifacts with a namespace, valid run_id and optional "
-                    "page selectors."
-                )
-            return await self.invoke(
-                ARTIFACTS_TOOL,
-                self.client.list_run_artifacts(
-                    listing.namespace,
-                    listing.run_id,
-                    limit=None if listing.limit is None else str(listing.limit),
-                    cursor=listing.cursor,
-                ),
+        try:
+            listing = RunPageArguments.model_validate(arguments)
+        except ValidationError:
+            return usage_error(
+                "Call kora_artifacts with a namespace, valid run_id and optional "
+                "page selectors."
             )
-        if params.name == ARTIFACT_TOOL:
+        return await self.invoke(
+            ARTIFACTS_TOOL,
+            self.client.list_run_artifacts(
+                listing.namespace,
+                listing.run_id,
+                limit=None if listing.limit is None else str(listing.limit),
+                cursor=listing.cursor,
+            ),
+        )
+
+    async def _artifact(
+        self, name: str, arguments: dict[str, object]
+    ) -> types.CallToolResult:
+        issue = invalid_path_id("artifact_id", arguments.get("artifact_id"))
+        if issue is not None:
+            return tool_result(issue.envelope(), is_error=True)
+        if name == ARTIFACT_TOOL:
             try:
                 detail = ArtifactArguments.model_validate(arguments)
             except ValidationError:
@@ -877,95 +933,93 @@ class OperatingTools:
                 ARTIFACT_TOOL,
                 self.client.get_artifact(detail.namespace, detail.artifact_id),
             )
-        if params.name == LINEAGE_TOOL:
-            try:
-                traversal = LineageArguments.model_validate(arguments)
-            except ValidationError:
-                return usage_error(
-                    "Call kora_lineage with namespace, artifact_id, direction and "
-                    "optional page selectors."
-                )
-            return await self.invoke(
-                LINEAGE_TOOL,
-                self.client.get_artifact_lineage(
-                    traversal.namespace,
-                    traversal.artifact_id,
-                    direction=traversal.direction,
-                    limit=None if traversal.limit is None else str(traversal.limit),
-                    cursor=traversal.cursor,
-                ),
+        try:
+            traversal = LineageArguments.model_validate(arguments)
+        except ValidationError:
+            return usage_error(
+                "Call kora_lineage with namespace, artifact_id, direction and "
+                "optional page selectors."
             )
-        if params.name == RUNS_TOOL:
-            mode = arguments.get("mode")
-            if mode not in ("events", "list"):
-                return usage_error(
-                    "Call kora_runs with mode='events' or mode='list' and a namespace."
-                )
-            if "follow" in arguments:
-                issue = ArgumentIssue(
-                    "follow", ParameterRule.UNSUPPORTED_OPTION, "omit follow"
-                )
-                return tool_result(issue.envelope(), is_error=True)
-            if mode == "events":
-                if not LIST_FILTERS.isdisjoint(arguments):
-                    return usage_error(
-                        "kora_runs in events mode does not accept list filters "
-                        "(graph, target, status, since, until). Remove these filters "
-                        'and keep your existing mode="events", namespace and run_id. '
-                        "You may also pass limit or cursor."
-                    )
-                issue = invalid_path_id("run_id", arguments.get("run_id"))
-                if issue is not None:
-                    return tool_result(issue.envelope(), is_error=True)
-                try:
-                    events = EventArguments.model_validate(arguments)
-                except ValidationError:
-                    return usage_error(
-                        "Use events mode with a namespace and valid run_id."
-                    )
-                return await self.invoke(
-                    RUNS_TOOL,
-                    self.client.list_run_events(
-                        events.namespace,
-                        events.run_id,
-                        limit=None if events.limit is None else str(events.limit),
-                        cursor=events.cursor,
-                    ),
-                )
-            if "run_id" in arguments:
-                return usage_error(
-                    "kora_runs in list mode does not accept run_id; use mode='events' "
-                    "to read events for one run, or omit run_id to list runs."
-                )
-            try:
-                listing = RunListArguments.model_validate(arguments)
-            except ValidationError as error:
-                field = invalid_filter(error, arguments)
-                if field is None:
-                    return usage_error("Invalid namespace run list arguments.")
-                return usage_error(f"Invalid {field} (expected {EXPECTED[field]}).")
-            return await self.invoke(
-                RUNS_TOOL,
-                self.client.list_runs(
-                    listing.namespace,
-                    graph=listing.graph,
-                    target=listing.target,
-                    status=listing.status,
-                    since=listing.since,
-                    until=listing.until,
-                    limit=listing.limit
-                    if "limit" in listing.model_fields_set
-                    else None,
-                    cursor=listing.cursor,
-                ),
+        return await self.invoke(
+            LINEAGE_TOOL,
+            self.client.get_artifact_lineage(
+                traversal.namespace,
+                traversal.artifact_id,
+                direction=traversal.direction,
+                limit=None if traversal.limit is None else str(traversal.limit),
+                cursor=traversal.cursor,
+            ),
+        )
+
+    async def _runs(self, arguments: dict[str, object]) -> types.CallToolResult:
+        mode = arguments.get("mode")
+        if mode not in ("events", "list"):
+            return usage_error(
+                "Call kora_runs with mode='events' or mode='list' and a namespace."
             )
+        if "follow" in arguments:
+            issue = ArgumentIssue(
+                "follow", ParameterRule.UNSUPPORTED_OPTION, "omit follow"
+            )
+            return tool_result(issue.envelope(), is_error=True)
+        if mode == "events":
+            return await self._events(arguments)
+        if "run_id" in arguments:
+            return usage_error(
+                "kora_runs in list mode does not accept run_id; use mode='events' "
+                "to read events for one run, or omit run_id to list runs."
+            )
+        try:
+            listing = RunListArguments.model_validate(arguments)
+        except ValidationError as error:
+            field = invalid_filter(error, arguments)
+            if field is None:
+                return usage_error("Invalid namespace run list arguments.")
+            return usage_error(f"Invalid {field} (expected {EXPECTED[field]}).")
+        return await self.invoke(
+            RUNS_TOOL,
+            self.client.list_runs(
+                listing.namespace,
+                graph=listing.graph,
+                target=listing.target,
+                status=listing.status,
+                since=listing.since,
+                until=listing.until,
+                limit=listing.limit if "limit" in listing.model_fields_set else None,
+                cursor=listing.cursor,
+            ),
+        )
+
+    async def _events(self, arguments: dict[str, object]) -> types.CallToolResult:
+        if not LIST_FILTERS.isdisjoint(arguments):
+            return usage_error(
+                "kora_runs in events mode does not accept list filters "
+                "(graph, target, status, since, until). Remove these filters "
+                'and keep your existing mode="events", namespace and run_id. '
+                "You may also pass limit or cursor."
+            )
+        issue = invalid_path_id("run_id", arguments.get("run_id"))
+        if issue is not None:
+            return tool_result(issue.envelope(), is_error=True)
+        try:
+            events = EventArguments.model_validate(arguments)
+        except ValidationError:
+            return usage_error("Use events mode with a namespace and valid run_id.")
+        return await self.invoke(
+            RUNS_TOOL,
+            self.client.list_run_events(
+                events.namespace,
+                events.run_id,
+                limit=None if events.limit is None else str(events.limit),
+                cursor=events.cursor,
+            ),
+        )
+
+    async def _trigger(self, arguments: dict[str, object]) -> types.CallToolResult:
         namespace, graph = arguments.get("namespace"), arguments.get("graph")
         key = arguments.get("idempotency_key")
-        if params.name != TRIGGER_TOOL or (set(arguments) - OPTIONAL) != {
-            "namespace",
-            "graph",
-        }:
-            return usage_error(f"Call {TRIGGER_TOOL} with a namespace and a graph.")
+        if set(arguments) - TRIGGER_OPTIONS != {"namespace", "graph"}:
+            return usage_error(TRIGGER_USAGE)
         if not isinstance(namespace, str) or not isinstance(graph, str):
             return usage_error("The namespace and graph arguments must be strings.")
         if any(value is None for value in arguments.values()):
@@ -975,12 +1029,14 @@ class OperatingTools:
         ):
             return usage_error("The idempotency key must be 1-255 visible ASCII.")
         try:
-            request = TriggerRequest(
-                params=arguments.get("params", {}),
-                graph_version=arguments.get("graph_version"),
-                allow_unenforced_secrets=arguments.get(
-                    "allow_unenforced_secrets", False
-                ),
+            request = TriggerRequest.model_validate(
+                {
+                    "params": arguments.get("params", {}),
+                    "graph_version": arguments.get("graph_version"),
+                    "allow_unenforced_secrets": arguments.get(
+                        "allow_unenforced_secrets", False
+                    ),
+                }
             )
         except ValidationError:
             return usage_error("The trigger arguments are invalid.")

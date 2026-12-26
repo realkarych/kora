@@ -1,7 +1,7 @@
 import { csrfToken, sessionRequest } from './currentSession'
 import {
   allowedBrowserOrigin, apiFailure, cursor, exactMatch, hasExactKeys, instant, isRecord, localFailure,
-  nodePath, readResponse, runBudget, validJsonUnicode, validRunEventsScope, type ReadFailure,
+  nodePath, prefixedId, readResponse, runBudget, validJsonUnicode, validRunEventsScope, type ReadFailure,
 } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
 
@@ -90,10 +90,7 @@ export function requestInspection<T>(
   }
 }
 
-export function identity(value: unknown, prefix: string): value is string {
-  return typeof value === 'string' && value.startsWith(prefix)
-    && exactMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u, value.slice(prefix.length))
-}
+export { prefixedId as identity }
 
 export function digest(value: unknown): value is string {
   return typeof value === 'string' && exactMatch(/^[0-9a-f]{64}$/u, value)
@@ -153,11 +150,15 @@ const detailKeys = [...summaryKeys, 'validation_result', 'digest_selection', 'pr
   'preview_redacted', 'preview_truncated']
 const pageKeys = ['items', 'observed_at', 'next_cursor']
 
+function producer(row: Record<string, unknown>) {
+  return (row.node_path == null || nodePath(row.node_path))
+    && prefixedId(row.id, 'art_') && prefixedId(row.run_id, 'run_')
+    && prefixedId(row.node_instance_id, 'node_') && (row.attempt_id === null || prefixedId(row.attempt_id, 'att_'))
+}
+
 function artifact(row: unknown, keys = summaryKeys): row is Artifact & Record<string, unknown> {
-  return isRecord(row) && hasExactKeys(row, Object.hasOwn(row, 'node_path') ? [...keys, 'node_path'] : keys)
-    && (row.node_path == null || nodePath(row.node_path))
-    && identity(row.id, 'art_') && identity(row.run_id, 'run_')
-    && identity(row.node_instance_id, 'node_') && (row.attempt_id === null || identity(row.attempt_id, 'att_'))
+  if (!isRecord(row) || !hasExactKeys(row, Object.hasOwn(row, 'node_path') ? [...keys, 'node_path'] : keys)) return false
+  return producer(row)
     && name(row.output_name) && name(row.type_name) && name(row.payload_state) && count(row.size)
     && digest(row.contract_digest) && digest(row.digest) && digest(row.payload_digest) && row.status === 'published'
     && (row.worker_id === null || name(row.worker_id)) && (row.image_digest === null || name(row.image_digest))

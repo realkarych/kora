@@ -2,6 +2,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Literal, cast
 
+from kora.ir.graph_json import SHORT_ESCAPES
 from kora.ir.structured_schema_work import (
     PARAMETERS,
     PreparationMeter,
@@ -11,6 +12,7 @@ from kora.ir.structured_schema_work import (
 )
 
 Scalar = None | bool | int | float | str
+HEX_DIGITS = b"0123456789abcdef"
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,36 +289,19 @@ def encode_arena(
                 byte(128 | point & 63)
 
     def quoted(value: str) -> None:
-        byte(34)
+        byte(ord('"'))
         for character in value:
-            point = ord(character)
-            if point in (34, 92):
-                byte(92)
-                byte(point)
-            elif point in (8, 9, 10, 12, 13):
-                byte(92)
-                byte(
-                    98
-                    if point == 8
-                    else 116
-                    if point == 9
-                    else 110
-                    if point == 10
-                    else 102
-                    if point == 12
-                    else 114
-                )
-            elif point < 32:
-                byte(92)
-                byte(117)
-                byte(48)
-                byte(48)
-                high, low = point >> 4, point & 15
-                byte(48 + high if high < 10 else 87 + high)
-                byte(48 + low if low < 10 else 87 + low)
+            escape = SHORT_ESCAPES.get(character)
+            if escape is not None:
+                byte(ord("\\"))
+                byte(ord(escape))
+            elif (point := ord(character)) < 0x20:
+                emit("\\u00")
+                byte(HEX_DIGITS[point >> 4])
+                byte(HEX_DIGITS[point & 0xF])
             else:
                 emit(character)
-        byte(34)
+        byte(ord('"'))
 
     def write(index: int) -> None:
         meter.reserve(3)
@@ -336,23 +321,23 @@ def encode_arena(
                     )
                 )
         elif node.kind == "array":
-            byte(91)
+            byte(ord("["))
             for position, child in enumerate(node.children):
                 meter.reserve(5)
                 if position:
-                    byte(44)
+                    byte(ord(","))
                 write(child)
-            byte(93)
+            byte(ord("]"))
         else:
-            byte(123)
+            byte(ord("{"))
             for position, (key, child) in enumerate(node.members):
                 meter.reserve(7)
                 if position:
-                    byte(44)
+                    byte(ord(","))
                 write(key)
-                byte(58)
+                byte(ord(":"))
                 write(child)
-            byte(125)
+            byte(ord("}"))
 
     write(root)
     if offset != size:

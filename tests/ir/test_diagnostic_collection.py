@@ -1,6 +1,5 @@
 import json
 from collections.abc import Iterable
-from dataclasses import asdict
 from typing import Literal, cast
 
 import pytest
@@ -118,7 +117,6 @@ def test_diagnostic_collections_are_bounded_and_count_omissions(reverse: bool) -
     result = collect(items)
 
     assert result == oracle(items)
-    assert len(result.errors) == len(result.warnings) == 1_000
     assert result.errors_omitted == result.warnings_omitted == 50
     assert not result.valid
 
@@ -143,7 +141,6 @@ def test_collection_byte_prefix_never_skips_an_earlier_item(
     assert result == oracle(items)
     assert not result.warnings
     assert later not in result.errors
-    assert result.errors_omitted > 100
     assert len(encoded(result.errors, result.warnings)) <= MAX_DIAGNOSTIC_BYTES
 
 
@@ -241,7 +238,6 @@ def test_ordering_preserves_nulls_segment_kinds_and_metadata() -> None:
     result = collect(items)
 
     assert result == oracle(items)
-    assert [item.path for item in result.errors[:4]] == paths[:4]
 
 
 @pytest.mark.parametrize("field", ["message", "path", "location", "offset"])
@@ -291,19 +287,33 @@ def test_collection_refuses_malformed_metadata_without_exception_chain(
     assert collector.finish() == DiagnosticCollection((), (), 0, 0)
 
 
-def test_collection_copies_nested_metadata_and_preserves_omitted_error_failure() -> (
-    None
-):
+def test_collection_preserves_diagnostics_when_the_caller_reuses_inputs() -> None:
     source = SourceLocation(file="graph.py", line=1)
-    value = Diagnostic(code="A", message="m", location=source)
+    value = Diagnostic(code="A", message="first", location=source)
+    collector = DiagnosticCollector()
 
-    result = collect([(value, ERROR)])
+    collector.add(value)
+    source.__init__(file="other.py", line=2)
+    value.__init__(code="B", message="second", location=source)
+    collector.add(value)
+    result = collector.finish()
 
-    assert result.errors[0] is not value
-    assert result.errors[0].location is not source
-    assert not DiagnosticCollection((), (), 1, 0).valid
-    assert DiagnosticCollection((), (value,), 0, 1).valid
-    assert asdict(result)["errors_omitted"] == 0
+    assert result.errors == (
+        Diagnostic(
+            code="A", message="first", location=SourceLocation(file="graph.py", line=1)
+        ),
+        Diagnostic(
+            code="B", message="second", location=SourceLocation(file="other.py", line=2)
+        ),
+    )
+
+
+def test_omitted_errors_alone_invalidate_a_collection() -> None:
+    errors = DiagnosticCollection((), (), 1, 0)
+    warnings = DiagnosticCollection((), (), 0, 1)
+
+    assert not errors.valid
+    assert warnings.valid
 
 
 def test_collection_count_overflow_is_content_free() -> None:

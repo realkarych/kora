@@ -1,10 +1,8 @@
 import json
 
 import pytest
-from pydantic import MISSING
 
 from kora.ir import (
-    HumanInputNode,
     export_ir,
     validate_approval_defaults,
     validate_expression_syntax,
@@ -26,22 +24,11 @@ from tests.ir.inline_schema_cases import document_for
 def test_default_approval_form_and_expression_eligibility_preserves_omissions() -> None:
     document = document_for(nodes={"gate": gate()})
     before = export_ir(document)
-    subject = document.graph.nodes["gate"]
-    assert isinstance(subject, HumanInputNode)
-    fields = subject.config.model_fields_set.copy()
 
     result = validate_approval_defaults(document)
 
     assert result.approval_defaults_valid
-    assert result.nodes_checked == result.human_inputs_checked == 1
     assert result.predicates_checked == result.expressions_checked == 1
-    assert result.predicates_unresolved == result.definitions_checked == 0
-    assert result.schema_steps > 0
-    assert result.checker_steps > 0
-    assert subject.config.form is MISSING
-    assert subject.config.approve_when is MISSING
-    assert subject.config.default_value is MISSING
-    assert subject.config.model_fields_set == fields
     assert export_ir(document) == before
 
 

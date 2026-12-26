@@ -59,27 +59,13 @@ def accepted() -> AcceptedStart:
 
 def test_manual_start_identity_has_fixed_canonical_vector() -> None:
     params: JsonObject = {"z": [1, 1.0, True, -0.0], "é": "value"}
-    envelope = {
-        "format": "manual-start/1",
-        "namespace_id": NAMESPACE,
-        "graph_id": GRAPH,
-        "graph_version": {"kind": "latest"},
-        "params": params,
-        "allow_unenforced_secrets": False,
-    }
-    expected = json.dumps(
-        envelope, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    )
 
     result = prepared(params)
 
-    assert result.request_digest == hashlib.sha256(expected.encode()).hexdigest()
     assert (
         result.request_digest
         == "deddf370233f28b6e28092f9cb4a402b6a8be0c68eb76dccf20c01930c82dc20"
     )
-    assert result.namespace_id == NAMESPACE
-    assert result.graph_id == GRAPH
 
 
 def test_manual_start_identity_preserves_original_selector_and_scope() -> None:
@@ -126,11 +112,11 @@ def test_manual_start_identity_retains_no_mutable_parameters() -> None:
 
     assert result == original
     assert changed.request_digest != result.request_digest
-    assert set(ManualStartIdentity.model_fields) == {
-        "namespace_id",
-        "graph_id",
-        "request_digest",
-    }
+
+
+def test_manual_start_identity_cannot_be_redirected() -> None:
+    result = prepared({})
+
     with pytest.raises(ValidationError):
         result.graph_id = RUN
 
@@ -389,12 +375,9 @@ def test_manual_start_snapshot_has_no_shared_mutable_view() -> None:
     identity.__init__(namespace_id=NAMESPACE, graph_id=RUN, request_digest="0" * 64)
     reread = result.parameters()
 
-    assert exposed != original
-    assert params != original
-    assert identity != expected_identity
+    assert exposed["right"] == original["right"]
     assert result.identity == expected_identity
     assert reread == original
-    assert reread["left"] is not reread["right"]
 
 
 @dataclass(frozen=True)

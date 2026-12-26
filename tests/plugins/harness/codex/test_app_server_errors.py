@@ -275,7 +275,7 @@ def test_codex_error_wrong_identity_does_not_replace_latest(
     retained = errors.for_turn(TURN)
 
     assert caught.value.reason is NativeErrorFailure.IDENTITY_MISMATCH
-    assert retained is original
+    assert retained == original
 
 
 def test_codex_error_replaces_one_latest_notice_and_ignores_unrelated() -> None:
@@ -290,7 +290,7 @@ def test_codex_error_replaces_one_latest_notice_and_ignores_unrelated() -> None:
     assert initial is ignored is None
     assert first is not None
     assert first.will_retry
-    assert last is retained
+    assert last == retained
     assert last is not None
     assert not last.will_retry
     assert last.info.code is NativeErrorCode.OTHER
@@ -308,7 +308,7 @@ async def test_codex_error_read_ahead_refuses_without_sending_turn() -> None:
         await connection.peer_reader.readline()
         raw = error_frame()
         await connection.send(b'{"id":1,"result":null}\n' + raw[:12])
-        assert await setup is None
+        await setup
         await connection.send(raw[12:])
         errors = TurnErrors(THREAD)
 

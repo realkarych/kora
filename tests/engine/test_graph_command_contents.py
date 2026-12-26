@@ -67,10 +67,11 @@ def test_command_contents_keep_exact_canonical_order_and_original_bytes() -> Non
         ir_text, (body_shared, root_empty, root_first), limits=LIMITS
     )
 
-    assert verified[0] is root_first
-    assert verified[1] is root_empty
-    assert verified[2] is body_shared
-    assert verified[0].data is verified[2].data is payload
+    assert [(item.path, item.name, item.data) for item in verified] == [
+        (ROOT, "A.txt", payload),
+        (ROOT, "é.txt", b""),
+        (BODY, "A.txt", payload),
+    ]
 
 
 def test_command_contents_accept_an_empty_manifest_without_payloads() -> None:
@@ -297,16 +298,12 @@ def test_stage_groups_preserve_exact_address_order_and_canonical_ordinals() -> N
         ir_text, supplied, storage_identity=STAGE_STORE, limits=LIMITS
     )
 
-    assert body_shared.data is not root_first.data
     assert [group.ordinals for group in groups] == [(1,), (0, 3), (2,)]
     assert [group.store_id for group in groups] == [STAGE_STORE.store_id] * 3
     assert [group.payload_digest for group in groups] == [
         "sha256:" + sha256(data).hexdigest() for data in (separate, shared, b"")
     ]
-    assert [group.total_size for group in groups] == [len(separate), len(shared), 0]
-    assert groups[0].data is root_case.data
-    assert groups[1].data is root_first.data
-    assert groups[2].data is root_empty.data
+    assert [group.data for group in groups] == [separate, shared, b""]
 
 
 def test_stage_groups_cover_the_full_distinct_address_inventory() -> None:
@@ -320,7 +317,6 @@ def test_stage_groups_cover_the_full_distinct_address_inventory() -> None:
         ir_text, tuple(reversed(files)), storage_identity=STAGE_STORE, limits=LIMITS
     )
 
-    assert len(groups) == MAX_FILES
     assert [group.payload_digest for group in groups] == sorted(
         "sha256:" + sha256(file.data).hexdigest() for file in files
     )
@@ -328,7 +324,7 @@ def test_stage_groups_cover_the_full_distinct_address_inventory() -> None:
         (ordinal,) for ordinal in range(MAX_FILES)
     ]
     for group in groups:
-        assert group.data is files[group.ordinals[0]].data
+        assert group.data == files[group.ordinals[0]].data
 
 
 def test_stage_group_storage_identity_is_required_for_even_an_empty_file() -> None:
@@ -500,7 +496,6 @@ def test_stage_group_cumulative_budget_extends_the_existing_verification(
     with pytest.raises(GraphValueRejected) as one_below:
         prepare(with_budget(LIMITS, dimension, group_limit - 1))
 
-    assert first.data is not second.data
     assert verified == supplied
     assert len(groups) == 1
     assert group_limit > verified_limit
@@ -566,7 +561,6 @@ def test_stage_group_values_and_refusals_protect_private_data() -> None:
                 ir_text, (file,), storage_identity=STAGE_STORE, limits=tiny_budget
             )
 
-    assert groups[0].data is file.data
     assert groups[0].ordinals == (0,)
     assert MARKER not in repr(groups)
     assert STAGE_STORE.store_id not in repr(groups)

@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
+from weakref import ref
 
 import pytest
 from sqlalchemy import insert, select, text, update
@@ -500,29 +501,29 @@ async def test_cancellation_releases_a_pending_database_checkout(
 
 
 @pytest.mark.asyncio
-async def test_borrowed_database_shutdown_and_provider_state_are_bounded(
+async def test_authentication_releases_requests_and_respects_database_shutdown(
     database: Database, kora_capture: Capture
 ) -> None:
     case = await seed_case(database, "shutdown")
     provider = StaticTokenAuthenticator({}, database)
     context = context_for(kora_capture)
     ledger = ConnectionLedger(database)
-    original = {key: id(value) for key, value in vars(provider).items()}
+    reference = ref(context)
 
     for _ in range(25):
         assert await provider.authenticate(case.request, context) == case.principal
+    del context
     await database.close()
     for operation in (
-        provider.authenticate(case.request, context),
-        provider.revoke(case.principal.token_id, context),
+        provider.authenticate(case.request, context_for(kora_capture)),
+        provider.revoke(case.principal.token_id, context_for(kora_capture)),
     ):
         with pytest.raises(KoraProtocolError) as raised:
             await operation
         assert_error(raised.value, "authentication_unavailable")
 
     assert ledger.outstanding == 0
-    assert {key: id(value) for key, value in vars(provider).items()} == original
-    assert set(vars(provider)) == {"config_schema", "_database", "_errors"}
+    assert reference() is None
 
 
 def test_static_token_entry_point_and_configuration(

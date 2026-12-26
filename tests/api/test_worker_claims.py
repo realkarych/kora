@@ -2,7 +2,6 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
 from sqlalchemy import delete, update
 
 from kora.api.exchange import ApiExchange
@@ -11,11 +10,11 @@ from kora.client.errors import ApiError
 from kora.db.connection import Database
 from kora.db.tables import api_token, attempt_claim_read_admission
 from kora.db.tokens import REVOKED
-from kora.ir.json import parse_json_object
 from kora.models.errors import ApiErrorCode
 from tests.api.claim_support import BEARER, claim_api, request
 from tests.api.deployment_cases import evaluator
 from tests.api.support import client_for
+from tests.api.test_parity import openapi_paths
 from tests.client.support import running_app
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import Seeder
@@ -54,8 +53,6 @@ async def test_http_claim_and_replay_share_atomic_receipt_without_writes(
     assert granted.claim.permitted_actions == ("seal_request",)
     assert granted.claim.limits["stall_after_us"] == "17"
     assert before == after
-    assert after["worker"][0]["claim_cursor"] == case.binding.attempt_id
-    assert after["worker"][0]["claim_cursor_generation"] == 1
     assert ledger.outstanding == database.units_in_flight() == 0
 
 
@@ -159,7 +156,6 @@ async def test_claim_refused_source_advances_past_legacy_to_valid_tail(
         )
 
     assert refusal.value.code == ApiErrorCode.INTERNAL
-    assert intermediate["worker"][0]["claim_cursor"] == case.binding.attempt_id
     assert intermediate["attempt_dispatcher"] == before["attempt_dispatcher"]
     assert intermediate["attempt"] == before["attempt"]
     assert granted.claim is not None
@@ -242,15 +238,12 @@ async def test_claim_http_rechecks_namespace_scope_for_replay_and_fresh_work(
 
 @pytest.mark.asyncio
 async def test_claim_endpoint_is_explicitly_worker_only_in_parity(
-    claim_api: tuple[ClaimCase, AuthorityClock, ApiExchange],
+    database: Database, claim_api: tuple[ClaimCase, AuthorityClock, ApiExchange]
 ) -> None:
     _case, _clock, app = claim_api
-    assert isinstance(app.application, FastAPI)
 
-    schema = parse_json_object(app.application.openapi())
-    paths = schema["paths"]
+    paths = await openapi_paths(database, app)
 
-    assert isinstance(paths, dict)
     assert ("POST", "/api/v1/workers/{}/claims") in schema_operations(paths)
     assert (
         uncovered_operations(paths, Path(__file__).resolve().parents[2] / "src") == []

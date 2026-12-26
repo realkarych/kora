@@ -11,6 +11,9 @@ from kora.models.graph_topology import (
 )
 from kora.models.launchable_graphs import GRAPH_RESPONSE_BYTES, LaunchableGraph
 
+ELEMENT_OVERHEAD_BYTES = 32
+INPUT_OVERHEAD_BYTES = 11
+
 
 def project_body(body: GraphBody, budget: TextBudget) -> TopologyBody:
     nodes: list[TopologyNode] = []
@@ -20,12 +23,12 @@ def project_body(body: GraphBody, budget: TextBudget) -> TopologyBody:
     def link(source: str, target: str, kind: LinkKind) -> None:
         pair = (source, target)
         if pair not in links:
-            budget.reserve(len(source) + len(target) + 32)
+            budget.reserve(len(source) + len(target) + ELEMENT_OVERHEAD_BYTES)
             links[pair] = set()
         links[pair].add(kind)
 
     for name, node in sorted(body.nodes.items()):
-        budget.reserve(len(name) + 32)
+        budget.reserve(len(name) + ELEMENT_OVERHEAD_BYTES)
         nodes.append(
             TopologyNode(
                 id=name,
@@ -35,24 +38,27 @@ def project_body(body: GraphBody, budget: TextBudget) -> TopologyBody:
                 else None,
             )
         )
-        if node.inputs is not MISSING:
-            for port, ref in node.inputs.items():
-                if ref.from_ is not MISSING and ref.from_ in body.nodes:
-                    if "input" in links.get((ref.from_, name), ()):
-                        budget.reserve(len(ref.from_) + len(name) + 32)
-                    budget.reserve(len(port) + 11)
-                    link(ref.from_, name, "input")
-                    bindings.append((ref.from_, name, port))
+        inputs = () if node.inputs is MISSING else node.inputs.items()
+        for port, ref in inputs:
+            source = ref.from_
+            if source is MISSING or source not in body.nodes:
+                continue
+            if "input" in links.get((source, name), ()):
+                budget.reserve(len(source) + len(name) + ELEMENT_OVERHEAD_BYTES)
+            budget.reserve(len(port) + INPUT_OVERHEAD_BYTES)
+            link(source, name, "input")
+            bindings.append((source, name, port))
         if node.depends_on is not MISSING:
             for parent in node.depends_on:
                 link(parent, name, "control")
-        if isinstance(node, BranchNode):
-            for case in node.config.cases:
-                for target in case.to:
-                    link(name, target, "branch")
-            if node.config.else_ is not MISSING:
-                for target in node.config.else_:
-                    link(name, target, "branch")
+        if not isinstance(node, BranchNode):
+            continue
+        for case in node.config.cases:
+            for target in case.to:
+                link(name, target, "branch")
+        if node.config.else_ is not MISSING:
+            for target in node.config.else_:
+                link(name, target, "branch")
     return TopologyBody(
         nodes=tuple(nodes),
         edges=tuple(

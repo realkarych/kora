@@ -339,7 +339,6 @@ async def test_real_wire_schema_and_summary_project_through_the_core(
         sent_params = cast("dict[str, object]", decoded["params"])
         assert sent_params["outputSchema"] == schema
         assert result.final_message == state.for_turn(TURN)
-        assert state.count == 1
         assert candidate.value == {"ok": True}
 
 
@@ -485,5 +484,5 @@ async def test_completed_message_then_eof_does_not_produce_a_terminal_candidate(
             await operation
 
         assert caught.value.reason is RpcFailure.DISCONNECTED
-        assert state.count == 1
+        assert state.for_turn(TURN) is not None
         assert candidates == []

@@ -198,6 +198,9 @@ export async function boundInboxChecks(output: string) {
       { ...entry, id: '0'.repeat(26) },
       { ...entry, run_id: 'run_' + '0'.repeat(26) },
       { ...entry, graph_version_id: 'gv_' + '0'.repeat(26) },
+      { ...entry, bound_digests: Object.fromEntries(Array.from({ length: 33 }, (_, i) => ['gate_' + String(i), sha])) },
+      { ...entry, target_ref: { ...target, changed_paths: ['orders.sql', 'orders.sql'] } },
+      { ...entry, form: { question: 'x'.repeat(16384) } },
       { ...entry, bound_commit_sha: base, target_ref: { ...target, commit: base } },
     ]) {
       current = replacement

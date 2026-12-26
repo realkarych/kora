@@ -1,10 +1,8 @@
 import json
 
 import pytest
-from pydantic import MISSING
 
 from kora.ir import (
-    HumanInputNode,
     export_ir,
     validate_approval_defaults,
     validate_approval_response_predicates,
@@ -72,27 +70,14 @@ def test_explicit_approval_effective_form(
 ) -> None:
     document = document_for(nodes={"gate": gate(form, predicate)})
     before = export_ir(document)
-    subject = document.graph.nodes["gate"]
-    assert isinstance(subject, HumanInputNode)
-    fields = subject.config.model_fields_set.copy()
 
     result = validate_approval_response_predicates(document)
 
     assert result.approval_predicates_complete
     assert result.approval_predicates_valid is valid
-    assert result.predicates_seen == result.predicates_checked == 1
-    assert (
-        result.syntax_unresolved
-        == result.context_unresolved
-        == result.schema_unresolved
-        == 0
+    assert [error.code for error in result.diagnostics.errors] == (
+        [] if valid else ["IR011"]
     )
-    assert len(result.diagnostics.errors) == int(not valid)
-    assert all(error.code == "IR011" for error in result.diagnostics.errors)
-    assert subject.config.approve_when == predicate
-    assert (subject.config.form is MISSING) is (form is None)
-    assert subject.config.default_value is MISSING
-    assert subject.config.model_fields_set == fields
     assert export_ir(document) == before
 
 

@@ -2,7 +2,6 @@ import ast
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
 
 from kora.api.action_status import RunActionsRoute
 from kora.api.application import create_application
@@ -11,18 +10,19 @@ from kora.api.artifact_routes import (
     ArtifactLineageRoute,
     RunArtifactsRoute,
 )
+from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.run_inputs_route import RunInputsRoute
 from kora.api.run_list_route import RunListRoute
 from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
-from kora.ir.json import parse_json_object
+from kora.ir.json import JsonObject, parse_json_object
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from tests.api.deployment_cases import HARNESS, preparer
-from tests.api.support import RequestIds, api_capture, deployment_services
+from tests.api.support import RequestIds, api_capture, client_for, deployment_services
 from tests.api.worker_support import CAPABILITIES, worker_application
-from tests.plugins.authentication.support import AuthorityClock
+from tests.plugins.authentication.support import AuthorityClock, seed_case
 from tests.support.ast_modules import write_module
 from tests.support.parity import (
     MAX_BRANCH_STATES,
@@ -66,6 +66,22 @@ def synthetic_tree(root: Path, *, cli: bool, mcp: bool) -> Path:
     return root
 
 
+async def openapi_paths(database: Database, app: ApiExchange) -> JsonObject:
+    personal = await seed_case(database, "schema")
+    authorization = personal.request.authorization
+    assert authorization is not None
+
+    async with client_for(app) as client:
+        response = await client.get(
+            "/api/v1/openapi.json", headers={"Authorization": authorization}
+        )
+
+    assert response.status_code == 200
+    paths = parse_json_object(response.json())["paths"]
+    assert isinstance(paths, dict)
+    return paths
+
+
 @pytest.mark.asyncio
 async def test_parity_operations_are_reachable(
     api_capture: Capture, database: Database, preparer: DeploymentPreparer
@@ -76,13 +92,9 @@ async def test_parity_operations_are_reachable(
         AuthorityClock(),
         deployment=deployment_services(database, preparer, HARNESS),
     )
-    framework = app.application
-    assert isinstance(framework, FastAPI)
 
-    schema = parse_json_object(framework.openapi())
+    paths = await openapi_paths(database, app)
 
-    paths = schema["paths"]
-    assert isinstance(paths, dict)
     assert all("compile" not in path.lower() for path in paths)
     assert DEPLOY in schema_operations(paths)
     assert ("POST", "/api/v1/workers") in schema_operations(paths)
@@ -114,13 +126,9 @@ async def test_run_list_action_artifact_and_lineage_operations_are_in_parity(
             api_capture.diagnostics,
         ),
     )
-    framework = app.application
-    assert isinstance(framework, FastAPI)
 
-    schema = parse_json_object(framework.openapi())
+    paths = await openapi_paths(database, app)
 
-    paths = schema["paths"]
-    assert isinstance(paths, dict)
     operations = schema_operations(paths)
     assert ("GET", "/api/v1/namespaces/{}/runs") in operations
     assert ("GET", "/api/v1/namespaces/{}/runs/{}/inputs") in operations

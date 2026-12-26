@@ -1,5 +1,7 @@
 import asyncio
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from itertools import count
 from typing import Literal
 
 import pytest
@@ -65,23 +67,13 @@ def usage_frame(
     )
 
 
-class ReceiptClock:
-    def __init__(self) -> None:
-        self.at: datetime = TIME
-        self.reads: int = 0
-
-    def now(self) -> datetime:
-        self.reads += 1
-        return self.at
+def usage_stamps() -> Iterator[UsageStamp]:
+    for sequence in count(1):
+        yield UsageStamp(f"usage-{sequence}", sequence)
 
 
-class Stamps:
-    def __init__(self) -> None:
-        self.calls: int = 0
-
-    def next(self) -> UsageStamp:
-        self.calls += 1
-        return UsageStamp(f"usage-{self.calls}", self.calls)
+def unexpected_stamp() -> UsageStamp:
+    raise AssertionError("rejected usage requested a revision")
 
 
 def data_from(sink: ConformanceSink) -> list[UsageData]:
@@ -97,9 +89,9 @@ async def test_codex_usage_events_preserve_source_time_and_unattributed_counts()
     None
 ):
     sink = ConformanceSink(None, Trace())
-    clock = ReceiptClock()
-    stamps = Stamps()
-    emitter = CodexUsageEvents(sink, message_id=MESSAGE, next_stamp=stamps.next)
+    received_at = TIME
+    stamps = usage_stamps()
+    emitter = CodexUsageEvents(sink, message_id=MESSAGE, next_stamp=stamps.__next__)
     session = AppServerTurnSession(THREAD, max_messages=2, max_tools=2)
     received: asyncio.Queue[None] = asyncio.Queue()
     confirmed = asyncio.Event()
@@ -110,7 +102,6 @@ async def test_codex_usage_events_preserve_source_time_and_unattributed_counts()
 
     def turn_confirmed(turn: str) -> None:
         assert turn == TURN
-        assert session.snapshot().turn_id == TURN
         confirmed.set()
 
     async with wire() as connection:
@@ -119,7 +110,7 @@ async def test_codex_usage_events_preserve_source_time_and_unattributed_counts()
                 connection.rpc,
                 prompt="fixture",
                 deadline=future_deadline(),
-                usage_observer=UsageObserver(clock.now, emitter.observe),
+                usage_observer=UsageObserver(lambda: received_at, emitter.observe),
                 observe=observed,
                 on_started=turn_confirmed,
             )
@@ -128,11 +119,11 @@ async def test_codex_usage_events_preserve_source_time_and_unattributed_counts()
 
         await connection.send(usage_frame(FIRST))
         await received.get()
-        clock.at = TIME + SECOND
+        received_at = TIME + SECOND
         await connection.send(usage_frame(ADVANCED))
         await received.get()
-        before_reply = (len(sink.events), stamps.calls, clock.reads)
-        clock.at = TIME + 10 * SECOND
+        before_reply = data_from(sink)
+        received_at = TIME + 10 * SECOND
         await connection.send(started({"turn": {"id": TURN, "status": "inProgress"}}))
         await confirmed.wait()
         await connection.send(usage_frame(ADVANCED))
@@ -141,11 +132,11 @@ async def test_codex_usage_events_preserve_source_time_and_unattributed_counts()
         await received.get()
         await connection.send(usage_frame(FIRST))
         await received.get()
-        clock.at = TIME + 20 * SECOND
+        received_at = TIME + 20 * SECOND
         await connection.send(usage_frame(LATEST))
         await received.get()
         await connection.send(completed(thread=THREAD, turn=TURN))
-        terminal = await operation
+        await operation
 
     observed_data = data_from(sink)
     ledger = UsageLedger()
@@ -154,9 +145,7 @@ async def test_codex_usage_events_preserve_source_time_and_unattributed_counts()
     rows = ledger.rows()
     coverage = ledger.coverage(result_seen=True)
 
-    assert terminal.status == "completed"
-    assert before_reply == (0, 0, 2)
-    assert clock.reads == stamps.calls == len(observed_data) == 3
+    assert before_reply == []
     assert [
         (d.input_tokens, d.cached_input_tokens, d.cache_creation_tokens)
         for d in observed_data
@@ -186,7 +175,7 @@ async def test_codex_usage_events_preserve_source_time_and_unattributed_counts()
         assert THREAD not in data_json
         assert TURN not in data_json
     assert rows == ()
-    assert ledger.latest == observed_data[-1]
+    assert coverage.observed_at == TIME + 20 * SECOND
     assert coverage.completeness == "unavailable"
     assert coverage.attribution_gap
     assert coverage.observation_gap
@@ -200,9 +189,8 @@ async def test_codex_usage_events_keep_only_confirmed_counts_across_wire_loss(
     phase: Literal["before-reply", "after-reply", "no-report", "wrong-turn"],
 ) -> None:
     sink = ConformanceSink(None, Trace())
-    stamps = Stamps()
-    clock = ReceiptClock()
-    emitter = CodexUsageEvents(sink, message_id=MESSAGE, next_stamp=stamps.next)
+    stamps = usage_stamps()
+    emitter = CodexUsageEvents(sink, message_id=MESSAGE, next_stamp=stamps.__next__)
     session = AppServerTurnSession(THREAD, max_messages=2, max_tools=2)
     consumed = asyncio.Event()
     confirmed = asyncio.Event()
@@ -212,7 +200,7 @@ async def test_codex_usage_events_keep_only_confirmed_counts_across_wire_loss(
                 connection.rpc,
                 prompt="fixture",
                 deadline=future_deadline(),
-                usage_observer=UsageObserver(clock.now, emitter.observe),
+                usage_observer=UsageObserver(lambda: TIME, emitter.observe),
                 observe=lambda _notice: consumed.set(),
                 on_started=lambda _turn: confirmed.set(),
             )
@@ -243,13 +231,14 @@ async def test_codex_usage_events_keep_only_confirmed_counts_across_wire_loss(
             assert transport.value.reason is RpcFailure.DISCONNECTED
 
     observed_data = data_from(sink)
-    assert stamps.calls == len(observed_data) == int(phase == "after-reply")
     if phase == "after-reply":
-        assert observed_data[0].input_tokens == 50
-        assert observed_data[0].coverage.completeness == "partial"
-        assert session.snapshot().terminal_status is None
+        (data,) = observed_data
+        assert data.observation_sequence == 1
+        assert data.input_tokens == 50
+        assert data.coverage.completeness == "partial"
     else:
-        assert session.snapshot().usage is None
+        assert observed_data == []
+        assert next(stamps).sequence == 1
 
 
 @pytest.mark.parametrize("writes", [None, 0], ids=["absent", "reported-zero"])
@@ -257,7 +246,8 @@ def test_codex_usage_events_preserve_known_zero_and_omitted_cache_writes(
     writes: int | None,
 ) -> None:
     sink = ConformanceSink(None, Trace())
-    emitter = CodexUsageEvents(sink, message_id=MESSAGE, next_stamp=Stamps().next)
+    stamps = usage_stamps()
+    emitter = CodexUsageEvents(sink, message_id=MESSAGE, next_stamp=stamps.__next__)
     observation = ConfirmedUsage(TokenCounts(0, 0, writes, 0, 0), TIME, False)
 
     emitter.observe(observation)
@@ -275,18 +265,20 @@ def test_codex_usage_events_preserve_known_zero_and_omitted_cache_writes(
 
 def test_codex_usage_events_refuse_overflow_without_advancing_revision() -> None:
     sink = ConformanceSink(None, Trace())
-    stamps = Stamps()
-    emitter = CodexUsageEvents(sink, message_id=MESSAGE, next_stamp=stamps.next)
+    stamps = usage_stamps()
+    emitter = CodexUsageEvents(sink, message_id=MESSAGE, next_stamp=stamps.__next__)
     limit = ConfirmedUsage(TokenCounts(1, 0, 0, MAX_TOKEN, 0), TIME, False)
     excess = ConfirmedUsage(TokenCounts(1, 0, 0, MAX_TOKEN + 1, 0), TIME, True)
 
     emitter.observe(limit)
     with pytest.raises(UsageEventRefused) as caught:
         emitter.observe(excess)
+    emitter.observe(limit)
 
     assert caught.value.reason is UsageEventFailure.INVALID_OBSERVATION
-    assert stamps.calls == len(sink.events) == 1
-    assert data_from(sink)[0].output_tokens == MAX_TOKEN
+    first, retried = data_from(sink)
+    assert first.output_tokens == MAX_TOKEN
+    assert retried.observation_sequence == 2
 
 
 @pytest.mark.parametrize(
@@ -321,8 +313,7 @@ def test_codex_usage_events_refuse_invalid_revisions_before_emit(
 @pytest.mark.asyncio
 async def test_codex_usage_events_refuse_native_context_fill_before_emission() -> None:
     sink = ConformanceSink(None, Trace())
-    stamps = Stamps()
-    emitter = CodexUsageEvents(sink, message_id=MESSAGE, next_stamp=stamps.next)
+    emitter = CodexUsageEvents(sink, message_id=MESSAGE, next_stamp=unexpected_stamp)
     session = AppServerTurnSession(THREAD, max_messages=2, max_tools=2)
     synthetic = usage_frame(TokenCounts(0, 0, 0, 0, 0), total_tokens=100_000)
     async with wire() as connection:
@@ -331,7 +322,7 @@ async def test_codex_usage_events_refuse_native_context_fill_before_emission() -
                 connection.rpc,
                 prompt="fixture",
                 deadline=future_deadline(),
-                usage_observer=UsageObserver(ReceiptClock().now, emitter.observe),
+                usage_observer=UsageObserver(lambda: TIME, emitter.observe),
             )
         )
         await connection.peer_reader.readline()
@@ -343,18 +334,16 @@ async def test_codex_usage_events_refuse_native_context_fill_before_emission() -
             await operation
 
         assert caught.value.reason is UsageFailure.INVALID_SNAPSHOT
-        assert stamps.calls == 0
         assert sink.events == []
 
 
 def test_codex_usage_events_refuse_unqualified_source_time() -> None:
     sink = ConformanceSink(None, Trace())
-    stamps = Stamps()
-    emitter = CodexUsageEvents(sink, message_id=MESSAGE, next_stamp=stamps.next)
+    emitter = CodexUsageEvents(sink, message_id=MESSAGE, next_stamp=unexpected_stamp)
     without_zone = ConfirmedUsage(FIRST, TIME.replace(tzinfo=None), False)
 
     with pytest.raises(UsageEventRefused) as caught:
         emitter.observe(without_zone)
 
     assert caught.value.reason is UsageEventFailure.INVALID_OBSERVATION
-    assert stamps.calls == len(sink.events) == 0
+    assert sink.events == []

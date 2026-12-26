@@ -140,7 +140,7 @@ def test_pi_harness_declarations_and_provider_metadata() -> None:
     metadata = provider_metadata()
 
     assert harness.name == "pi"
-    assert harness.config_schema is CONFIG_SCHEMA
+    assert harness.config_schema == CONFIG_SCHEMA
     assert harness.egress_hosts == ("api.anthropic.com",)
     assert harness.tested_versions == f"=={PI_SUITE_VERSION}"
     assert harness.reserved_env == ("HOME", "TMPDIR", "PI_OFFLINE", "NODE_OPTIONS")
@@ -253,11 +253,11 @@ async def test_run_completed_emits_result_event_and_respects_configuration_flag(
     assert result.output is not None
     assert result.output.source == "result_text"
     assert result.output.value == {"ok": True}
-    assert len(sink.events) == 1
-    assert isinstance(sink.events[0], ResultEvent)
-    assert sink.events[0].data.subtype == "success"
-    assert not sink.events[0].data.is_error
-    assert sink.events[0].data.terminal_reason is None
+    (event,) = sink.events
+    assert isinstance(event, ResultEvent)
+    assert event.data.subtype == "success"
+    assert not event.data.is_error
+    assert event.data.terminal_reason is None
 
 
 @pytest.mark.asyncio
@@ -344,9 +344,6 @@ def test_finalise_completed_accepted_by_checked_structured_output() -> None:
 
     output = checked_structured_output(result)
 
-    assert result.terminal_reason == "completed"
-    assert result.output is not None
-    assert result.output.source == "result_text"
     assert output.value == {"ok": True}
 
 

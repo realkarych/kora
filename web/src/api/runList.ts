@@ -1,6 +1,6 @@
 import { csrfToken, sessionRequest } from './currentSession'
 import { allowedBrowserOrigin, apiFailure, cursor, exactMatch, hasExactKeys, instant, isRecord, localFailure,
-  namespacePattern, readResponse, runBudget, validJsonUnicode, validRunEventsScope } from './runEvents'
+  namespacePattern, prefixedId, readResponse, runBudget, validJsonUnicode, validRunEventsScope } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
 import { localMessages } from '../historyFailure'
 
@@ -17,11 +17,11 @@ export type RunPage = { kind: 'page'; items: RunRow[]; observed_at: string; next
 export type Problem = { kind: 'problem'; status: number; code: string; message: string; ids: string[] }
 
 export function key(value: unknown): value is string {
-  return typeof value === 'string' && exactMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u, value)
+  return prefixedId(value)
 }
 
 export function version(value: unknown): value is string {
-  return typeof value === 'string' && value.startsWith('gv_') && key(value.slice(3))
+  return prefixedId(value, 'gv_')
 }
 
 function target(value: unknown): value is string {
@@ -29,19 +29,25 @@ function target(value: unknown): value is string {
     && exactMatch(/^[A-Za-z0-9][A-Za-z0-9._-]*(?:[:/][A-Za-z0-9][A-Za-z0-9._-]*)*$/u, value)
 }
 
+function validInitiator(initiator: unknown) {
+  return initiator === null || (isRecord(initiator) && hasExactKeys(initiator, ['kind', 'owner'])
+    && (initiator.kind === 'user' || initiator.kind === 'service')
+    && typeof initiator.owner === 'string' && exactMatch(/^[!-~]{1,256}$/u, initiator.owner))
+}
+
+function graphAccount(account: unknown, revision: unknown) {
+  if (account === null) return revision === null
+  return key(account) && typeof revision === 'number' && Number.isInteger(revision) && revision >= 1 && revision <= 2147483647
+}
+
 function validRow(ns: string, row: unknown): row is RunRow {
   if (!isRecord(row) || !hasExactKeys(row, ['run_id', 'graph', 'graph_version_id', 'status', 'target_key',
     'initiator', 'graph_account_id', 'graph_account_revision', 'created_at', 'started_at', 'finished_at'])) return false
-  const { initiator, graph_account_id: account, graph_account_revision: revision } = row
   return typeof row.run_id === 'string' && validRunEventsScope(ns, row.run_id)
     && typeof row.graph === 'string' && exactMatch(namespacePattern, row.graph) && version(row.graph_version_id)
     && typeof row.status === 'string' && runStatuses.includes(row.status)
     && (row.target_key === null || target(row.target_key))
-    && (initiator === null || (isRecord(initiator) && hasExactKeys(initiator, ['kind', 'owner'])
-      && (initiator.kind === 'user' || initiator.kind === 'service')
-      && typeof initiator.owner === 'string' && exactMatch(/^[!-~]{1,256}$/u, initiator.owner)))
-    && (account === null ? revision === null : key(account) && typeof revision === 'number'
-      && Number.isInteger(revision) && revision >= 1 && revision <= 2147483647)
+    && validInitiator(row.initiator) && graphAccount(row.graph_account_id, row.graph_account_revision)
     && instant(row.created_at) && (row.started_at === null || instant(row.started_at))
     && (row.finished_at === null || instant(row.finished_at))
 }

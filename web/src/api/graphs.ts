@@ -2,7 +2,7 @@ import { csrfToken, sessionRequest } from './currentSession'
 import type { LaunchableGraph, LaunchableGraphDetails, LaunchableGraphs } from './generated/run-events'
 import {
   apiFailure, allowedBrowserOrigin, cursor, exactMatch, hasExactKeys, isRecord, localFailure,
-  namespacePattern, readResponse, runBudget, validJsonUnicode, validRunEventsScope, type ReadFailure,
+  namespacePattern, prefixedId, readResponse, runBudget, validJsonUnicode, validRunEventsScope, type ReadFailure,
 } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
 
@@ -19,11 +19,10 @@ export type GraphView =
   | (ReadFailure & { validation?: { field?: string; message: string } })
 
 const releaseKeys = ['graph', 'graph_version_id', 'number'] satisfies (keyof LaunchableGraph)[]
-const versionPattern = /^gv_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u
 
 function release(value: unknown): value is LaunchableGraph {
   return isRecord(value) && typeof value.graph === 'string' && exactMatch(namespacePattern, value.graph)
-    && typeof value.graph_version_id === 'string' && exactMatch(versionPattern, value.graph_version_id)
+    && prefixedId(value.graph_version_id, 'gv_')
     && typeof value.number === 'number' && Number.isSafeInteger(value.number) && value.number > 0
 }
 

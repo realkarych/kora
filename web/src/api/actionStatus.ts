@@ -49,15 +49,22 @@ function verifiedLink(url: unknown, number: unknown) {
   return match?.[0] === url && match[1] !== '.' && match[1] !== '..' && Number(match[2]) === number
 }
 
+function actionTarget(row: Record<string, unknown>) {
+  return identity(row.approval_id, '') && identity(row.node_instance_id, 'node_')
+    && typeof row.step === 'string' && exactMatch(/^[!-~]{1,2048}$/u, row.step)
+    && commit(row.bound_commit_sha) && (row.observed_head_sha === null || commit(row.observed_head_sha))
+    && row.action_kind === 'draft_change_request' && instant(row.observed_at)
+}
+
+function actionDiagnostics(row: Record<string, unknown>) {
+  return (row.reason === null || (typeof row.reason === 'string' && reasons.includes(row.reason)))
+    && (row.error_class === null || (typeof row.error_class === 'string' && errors.includes(row.error_class)))
+}
+
 function validAction(row: unknown): row is Action {
-  if (!isRecord(row) || !hasExactKeys(row, fields) || !identity(row.approval_id, '')
-    || !identity(row.node_instance_id, 'node_') || typeof row.step !== 'string' || !exactMatch(/^[!-~]{1,2048}$/u, row.step)
-    || !commit(row.bound_commit_sha) || (row.observed_head_sha !== null && !commit(row.observed_head_sha))
-    || row.action_kind !== 'draft_change_request' || !instant(row.observed_at)
-    || (row.reason !== null && (typeof row.reason !== 'string' || !reasons.includes(row.reason)))
-    || (row.error_class !== null && (typeof row.error_class !== 'string' || !errors.includes(row.error_class)))
-    || (row.external_id !== null && (typeof row.external_id !== 'string' || !exactMatch(/^[1-9]\d{0,18}$/u, row.external_id)))
-    || (row.number !== null && (!count(row.number) || !row.number || row.number > 2147483647))) return false
+  if (!isRecord(row) || !hasExactKeys(row, fields) || !actionTarget(row) || !actionDiagnostics(row)) return false
+  if (row.external_id !== null && (typeof row.external_id !== 'string' || !exactMatch(/^[1-9]\d{0,18}$/u, row.external_id))) return false
+  if (row.number !== null && (!count(row.number) || !row.number || row.number > 2147483647)) return false
   switch (row.status) {
     case 'created':
     case 'observed':

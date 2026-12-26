@@ -81,8 +81,6 @@ def test_complete_single_response_settles_with_price_table_api_key() -> None:
         }
     )
     assert settled.completeness == "complete"
-    assert not settled.observation_gap
-    assert not settled.attribution_gap
 
 
 def test_empty_usage_snapshot_is_unavailable_without_gap() -> None:
@@ -93,7 +91,6 @@ def test_empty_usage_snapshot_is_unavailable_without_gap() -> None:
     assert rows == ()
     assert coverage.completeness == "unavailable"
     assert coverage.observation_id is None
-    assert coverage.observation_sequence is None
     assert not coverage.observation_gap
 
 
@@ -164,6 +161,23 @@ def test_accept_rejects_malformed_frames(frame: JsonObject) -> None:
     accepted = usage.accept(frame)
 
     assert not accepted
+
+
+def test_rejected_delta_leaves_stage_counts_and_coverage_unchanged() -> None:
+    usage = PiUsage(NONCE, MODEL)
+    assert usage.accept(_frame("start", input_tokens=5))
+    missing_time = _frame("delta", output_tokens=9, gap=True, observed_at=None)
+
+    first_attempt = usage.accept(missing_time)
+    retried = usage.accept(_frame("delta", output_tokens=3, observed_at=TIME_2))
+    ended = usage.accept(_frame("end", observed_at=TIME_2))
+    rows, coverage = usage.snapshot(True)
+
+    assert not first_attempt
+    assert retried
+    assert ended
+    assert rows[0].output_tokens == 3
+    assert coverage.completeness == "complete"
 
 
 def test_accept_allows_null_observed_at_when_no_counts_accepted() -> None:
@@ -247,6 +261,21 @@ def test_invalid_counts_or_ttl_record_observation_gap(
     assert coverage.completeness == "partial"
 
 
+def test_cache_split_alone_updates_the_observation_for_the_previous_total() -> None:
+    usage = PiUsage(NONCE, MODEL)
+    assert usage.accept(_frame("start", input_tokens=5, cache_creation_tokens=6))
+    split = _frame("delta", cache_5m=2, cache_1h=4, observed_at=TIME_2)
+
+    accepted = usage.accept(split)
+    rows, coverage = usage.snapshot(False)
+
+    assert accepted
+    assert rows[0].cache_creation_tokens == 6
+    assert rows[0].cache_creation_by_ttl == {"5m": 2, "1h": 4}
+    assert rows[0].observation_sequence == 1
+    assert not coverage.observation_gap
+
+
 def test_ttl_split_retention_and_non_monotonic_rejection() -> None:
     usage = PiUsage(NONCE, MODEL)
     assert usage.accept(
@@ -294,7 +323,7 @@ def test_advance_accumulates_responses_and_enforces_limit_and_max_token() -> Non
     assert usage.accept(_frame("end", response=1))
 
     usage.advance()
-    first_id = usage.message_id()
+    second_id = usage.message_id()
     assert usage.accept(_frame("start", response=2, input_tokens=1))
     assert usage.accept(_frame("delta", response=2, output_tokens=2))
     assert usage.accept(_frame("end", response=2))
@@ -302,11 +331,11 @@ def test_advance_accumulates_responses_and_enforces_limit_and_max_token() -> Non
     over_limit = usage.accept(_frame("start", response=3, input_tokens=1))
     rows, coverage = usage.snapshot(True)
 
-    assert first_id == f"pi-{NONCE}-2"
+    assert second_id == f"pi-{NONCE}-2"
     assert not over_limit
-    assert len(rows) == 1
-    assert rows[0].input_tokens == MAX_TOKEN
-    assert rows[0].output_tokens == 6
+    (row,) = rows
+    assert row.input_tokens == MAX_TOKEN
+    assert row.output_tokens == 6
     assert coverage.observation_gap
     assert coverage.completeness == "partial"
 

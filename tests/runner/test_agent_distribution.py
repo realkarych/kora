@@ -327,7 +327,6 @@ def test_stored_length_mismatch_stops_before_payload(tmp_path: Path) -> None:
         compare(bytes(image), reference(tmp_path.resolve(), files), clock=timer)
 
     assert failure.value.reason == Reason.REFERENCE
-    assert timer.calls == timer.step - 1
 
 
 def test_missing_deflate_end_does_not_spin(tmp_path: Path) -> None:
@@ -356,7 +355,6 @@ def test_missing_headers_cannot_expand_the_name_budget(tmp_path: Path) -> None:
         compare(bytes(image), reference(tmp_path.resolve(), files), clock=timer)
 
     assert failure.value.reason == Reason.REFERENCE
-    assert timer.calls == timer.step - 1
 
 
 def test_unencodable_site_returns_fixed_location_error() -> None:

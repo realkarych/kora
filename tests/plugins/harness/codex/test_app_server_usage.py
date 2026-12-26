@@ -244,7 +244,7 @@ async def test_codex_usage_already_read_before_send_refuses_without_writing() ->
         await connection.peer_reader.readline()
         raw = usage_frame()
         await connection.send(b'{"id":1,"result":null}\n' + raw[:12])
-        assert await setup is None
+        await setup
         await connection.send(raw[12:])
         seen: list[Notification] = []
 

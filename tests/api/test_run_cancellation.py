@@ -322,6 +322,7 @@ async def test_active_cancel_paging_and_verified_worker_release(
         latest = await worker.heartbeat_attempt(grant.attempt_id, pulse)
         command = CancelRunRequest(revision=first.revision)
         receipt = await operator.cancel_run(NAMESPACE, run_id, command)
+        draining = (await operator.preview_run_cancellation(NAMESPACE, run_id)).response
         with pytest.raises(ApiError) as stale:
             await operator.preview_run_cancellation(
                 NAMESPACE, run_id, cursor=first.next_cursor
@@ -368,6 +369,8 @@ async def test_active_cancel_paging_and_verified_worker_release(
     assert second.next_cursor is None
     assert receipt.response.status == "cancellation_requested"
     assert receipt.response.outstanding_attempts == 1
+    assert draining.affected_attempts == 0
+    assert draining.outstanding_attempts == 1
     assert partial.desired_state == closed.desired_state == "cancel"
     assert (stale.value.status, stale.value.code) == (409, "API006")
     cursor_error = stale.value.body["error"]

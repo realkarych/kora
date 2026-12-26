@@ -200,8 +200,7 @@ def test_cel_projection_cut_preserves_list_positions_and_kind_mismatches() -> No
     zero = first["x"]
     assert isinstance(zero, float)
     assert math.copysign(1.0, zero) == -1.0
-    assert result is not original
-    assert result["l"] is not original["l"]
+    assert original["l"] == [{"x": -0.0, "extra": 2}, {}, 7, "s", True, None, []]
 
 
 @pytest.mark.parametrize("count", [1000, 10000])

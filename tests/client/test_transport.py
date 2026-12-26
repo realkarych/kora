@@ -4,14 +4,13 @@ import sys
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI
 
 from kora.client import ApiError, ClientError, KoraClient
 from kora.client.errors import Failure, Outcome
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.models.errors import ApiErrorEnvelope
-from tests.api.support import api_capture, application
+from tests.api.support import api_capture, application, client_for
 from tests.client.support import (
     BOUND,
     CREDENTIAL,
@@ -37,6 +36,10 @@ async def test_client_reads_protected_openapi(
     assert authorization is not None
     app = application(database, api_capture)
 
+    async with client_for(app) as http:
+        response = await http.get(
+            "/api/v1/openapi.json", headers={"Authorization": authorization}
+        )
     async with running_app(app) as origin:
         async with KoraClient(origin, authorization.removeprefix("Bearer ")) as client:
             schema = await client.openapi()
@@ -44,8 +47,7 @@ async def test_client_reads_protected_openapi(
             with pytest.raises(ApiError) as refusal:
                 await denied.openapi()
 
-    assert isinstance(app.application, FastAPI)
-    assert schema == app.application.openapi()
+    assert schema == response.json()
     assert refusal.value.status == 401
     envelope = ApiErrorEnvelope.model_validate_json(refusal.value.content)
     assert envelope.error.code == "API009"

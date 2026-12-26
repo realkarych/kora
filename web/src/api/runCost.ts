@@ -1,6 +1,6 @@
 import {
   apiFailure, allowedBrowserOrigin, exactMatch, hasExactKeys, instant, isRecord, localFailure,
-  readResponse, runBudget, validJsonUnicode, validRunEventsScope, type ReadFailure,
+  prefixedId, readResponse, runBudget, validJsonUnicode, validRunEventsScope, type ReadFailure,
 } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
 import { tokenLabels } from './runResult'
@@ -105,10 +105,10 @@ function validTree(value: unknown, run: string): value is CostTree {
     && hasExactKeys(node, ['node_path', 'cost', 'attempts']) && path(node.node_path) && cost(node.cost, at)
     && Array.isArray(node.attempts) && node.attempts.length > 0 && node.attempts.every((item: unknown) => {
       if (!isRecord(item) || !hasExactKeys(item, attemptKeys) || !path(item.node_path)
-        || typeof item.attempt_id !== 'string' || !exactMatch(/^att_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u, item.attempt_id)
+        || !prefixedId(item.attempt_id, 'att_')
         || seen.has(item.attempt_id) || seen.size >= 2048) return false
       seen.add(item.attempt_id)
-      return typeof item.node_instance_id === 'string' && exactMatch(/^node_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u, item.node_instance_id)
+      return prefixedId(item.node_instance_id, 'node_')
         && count(item.number) && item.number > 0 && typeof item.status === 'string' && states.includes(item.status)
         && typeof item.unsettled === 'boolean' && cost(item.cost, at)
         && (item.cancel_cause === null || (typeof item.cancel_cause === 'string'

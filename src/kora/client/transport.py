@@ -182,10 +182,13 @@ from kora.protocols.worker_heartbeats import (
     WorkerHeartbeat,
 )
 
+COMPACT_RESPONSE_BYTES: int = 16 * 1024
+LOGIN_LINK_RESPONSE_BYTES: int = 1024
 OPENAPI_PATH: str = "/api/v1/openapi.json"
 OPENAPI_RESPONSE_BYTES: int = 4 * 1024 * 1024
 EXPERIMENTS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/experiments"
 EVALUATIONS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/evals"
+CANDIDATES_RESPONSE_BYTES: int = 64 * 1024
 CANDIDATES_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/candidates"
 GRAPH_DEFAULT_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/default-version"
 GRAPH_VERSIONS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/versions"
@@ -211,6 +214,7 @@ ATTEMPT_TRACE_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/attempts/{attempt}
 RUN_INPUTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/inputs"
 RUN_RESULT_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/result"
 FAILURE_REASON = TypeAdapter(EventReason | None)
+INBOX_RESPONSE_BYTES: int = 2 * 1024 * 1024
 BOUND_INBOX_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound"
 BOUND_REVIEW_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound/{item}"
 BOUND_ANSWER_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound/{item}/respond"
@@ -802,7 +806,7 @@ class KoraClient:
             CANDIDATES_PATH.format(ns=namespace, graph=request.graph),
             decode,
             body=body,
-            response_limit=16384,
+            response_limit=COMPACT_RESPONSE_BYTES,
         )
 
     async def experiments(
@@ -863,7 +867,7 @@ class KoraClient:
             EXPERIMENTS_PATH.format(ns=namespace, graph=graph),
             decode,
             body=command.model_dump(mode="json", exclude_none=True),
-            response_limit=16384,
+            response_limit=COMPACT_RESPONSE_BYTES,
         )
 
     async def evaluations(
@@ -928,7 +932,7 @@ class KoraClient:
             EVALUATIONS_PATH.format(ns=namespace, graph=graph),
             decode,
             body=command.model_dump(mode="json", exclude_none=True),
-            response_limit=16384,
+            response_limit=COMPACT_RESPONSE_BYTES,
         )
 
     async def candidates(self, namespace: str, graph: str) -> CandidateListing:
@@ -954,7 +958,7 @@ class KoraClient:
             "GET",
             CANDIDATES_PATH.format(ns=namespace, graph=graph),
             decode,
-            response_limit=65536,
+            response_limit=CANDIDATES_RESPONSE_BYTES,
         )
 
     async def set_default(self, command: SetDefaultCommand) -> GraphDefault:
@@ -971,7 +975,7 @@ class KoraClient:
             "PUT",
             GRAPH_DEFAULT_PATH.format(ns=command.namespace, graph=command.graph),
             decode,
-            response_limit=16384,
+            response_limit=COMPACT_RESPONSE_BYTES,
             body=command.model_dump(mode="json", exclude={"namespace", "graph"}),
         )
 
@@ -1044,7 +1048,7 @@ class KoraClient:
             "GET" if answer is None else "POST",
             path if answer is None else path + "/respond",
             decode,
-            response_limit=2 * 1024 * 1024,
+            response_limit=INBOX_RESPONSE_BYTES,
             query=() if cursor is None else (("cursor", cursor),),
             body=None if answer is None else answer.model_dump(mode="json"),
         )
@@ -1098,7 +1102,7 @@ class KoraClient:
             "GET",
             BOUND_INBOX_PATH.format(ns=namespace),
             decode,
-            response_limit=2 * 1024 * 1024,
+            response_limit=INBOX_RESPONSE_BYTES,
             query=tuple(query),
         )
 
@@ -1130,7 +1134,7 @@ class KoraClient:
             "GET",
             BOUND_REVIEW_PATH.format(ns=namespace, item=item),
             decode,
-            response_limit=2 * 1024 * 1024,
+            response_limit=INBOX_RESPONSE_BYTES,
         )
 
     async def respond_bound_inbox(
@@ -1158,7 +1162,7 @@ class KoraClient:
             "POST",
             BOUND_ANSWER_PATH.format(ns=namespace, item=item),
             decode,
-            response_limit=2 * 1024 * 1024,
+            response_limit=INBOX_RESPONSE_BYTES,
             body=answer.model_dump(mode="json"),
         )
 
@@ -1271,7 +1275,9 @@ class KoraClient:
             method = "PUT"
         else:
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
-        return await self._request_json(method, path, decode, response_limit=16384)
+        return await self._request_json(
+            method, path, decode, response_limit=COMPACT_RESPONSE_BYTES
+        )
 
     async def schedule(self, command: ScheduleCommand) -> ScheduleResult:
         if not all(
@@ -1308,14 +1314,14 @@ class KoraClient:
                 "GET",
                 TRIGGERS_PATH.format(ns=ns, graph=graph),
                 decode,
-                response_limit=16384,
+                response_limit=COMPACT_RESPONSE_BYTES,
             )
         if command.action == "set":
             return await self._request_json(
                 "PUT",
                 WEEKLY_PATH.format(ns=ns, graph=graph),
                 decode,
-                response_limit=16384,
+                response_limit=COMPACT_RESPONSE_BYTES,
                 body=command.body().model_dump(mode="json"),
             )
         if command.action == "pause":
@@ -1325,7 +1331,10 @@ class KoraClient:
         else:
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
         return await self._request_json(
-            "POST", path.format(ns=ns, graph=graph), decode, response_limit=16384
+            "POST",
+            path.format(ns=ns, graph=graph),
+            decode,
+            response_limit=COMPACT_RESPONSE_BYTES,
         )
 
     async def trigger(
@@ -1370,7 +1379,7 @@ class KoraClient:
             "POST",
             "/api/v1/workers",
             registered_worker,
-            response_limit=16 * 1024,
+            response_limit=COMPACT_RESPONSE_BYTES,
             body=body,
         )
 
@@ -1397,9 +1406,9 @@ class KoraClient:
             "POST",
             LOGIN_LINK_PATH,
             read,
-            response_limit=1024,
+            response_limit=LOGIN_LINK_RESPONSE_BYTES,
             body=selection.model_dump(mode="json"),
-            success=frozenset({201}),
+            success=CREATED,
         )
 
     async def list_runs(
@@ -1491,7 +1500,7 @@ class KoraClient:
             CANCEL_PREVIEW_PATH.format(ns=namespace, run=run_id),
             decode,
             query=() if cursor is None else (("cursor", cursor),),
-            response_limit=16384,
+            response_limit=COMPACT_RESPONSE_BYTES,
         )
 
     async def cancel_run(
@@ -1510,7 +1519,7 @@ class KoraClient:
             CANCEL_RUN_PATH.format(ns=namespace, run=run_id),
             decode,
             body=request.model_dump(mode="json", exclude_none=True),
-            response_limit=16384,
+            response_limit=COMPACT_RESPONSE_BYTES,
         )
 
     async def get_run_cost(self, namespace: str, run_id: str) -> SavedRunCost:
@@ -1880,18 +1889,17 @@ class KoraClient:
     async def admin_members(self, command: AdminMembersCommand) -> AdminResult:
         if not NAMESPACE.fullmatch(command.namespace):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        permissions = {
+            "viewer": command.viewer,
+            "operator": command.operator,
+            "editor": command.editor,
+            "admin": command.admin,
+            "transcripts": command.transcripts,
+            "approve": command.approve,
+        }
+        flags_supplied = any(flag is not None for flag in permissions.values())
         if command.action == "list":
-            if command.owner_id is not None or any(
-                getattr(command, flag) is not None
-                for flag in (
-                    "viewer",
-                    "operator",
-                    "editor",
-                    "admin",
-                    "transcripts",
-                    "approve",
-                )
-            ):
+            if command.owner_id is not None or flags_supplied:
                 raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
             return await self._request_json(
                 "GET",
@@ -1907,17 +1915,7 @@ class KoraClient:
             ns=command.namespace, owner_id=command.owner_id
         )
         if command.action == "remove":
-            if any(
-                getattr(command, flag) is not None
-                for flag in (
-                    "viewer",
-                    "operator",
-                    "editor",
-                    "admin",
-                    "transcripts",
-                    "approve",
-                )
-            ):
+            if flags_supplied:
                 raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
             removed = MembershipRemoved(
                 namespace=command.namespace, owner_id=command.owner_id, removed=True
@@ -1926,34 +1924,12 @@ class KoraClient:
                 "DELETE",
                 path,
                 lambda _value: AdminResult(removed.model_dump(mode="json")),
-                response_limit=16384,
+                response_limit=COMPACT_RESPONSE_BYTES,
                 success=NO_CONTENT,
             )
-        if any(
-            getattr(command, flag) is None
-            for flag in (
-                "viewer",
-                "operator",
-                "editor",
-                "admin",
-                "transcripts",
-                "approve",
-            )
-        ):
+        if any(flag is None for flag in permissions.values()):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
-        flags = MembershipFlags.model_validate(
-            {
-                flag: getattr(command, flag)
-                for flag in (
-                    "viewer",
-                    "operator",
-                    "editor",
-                    "admin",
-                    "transcripts",
-                    "approve",
-                )
-            }
-        )
+        flags = MembershipFlags.model_validate(permissions)
         return await self._request_json(
             "PUT",
             path,
@@ -1981,7 +1957,7 @@ class KoraClient:
                 lambda value: AdminResult(
                     GraphAccountState.model_validate(value).model_dump(mode="json")
                 ),
-                response_limit=16384,
+                response_limit=COMPACT_RESPONSE_BYTES,
             )
         if command.enabled is None:
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
@@ -1992,7 +1968,7 @@ class KoraClient:
             lambda value: AdminResult(
                 GraphAccountState.model_validate(value).model_dump(mode="json")
             ),
-            response_limit=16384,
+            response_limit=COMPACT_RESPONSE_BYTES,
             body=body.model_dump(mode="json"),
         )
 
@@ -2015,7 +1991,7 @@ class KoraClient:
                 lambda value: AdminResult(
                     IdentityRecord.model_validate(value).model_dump(mode="json")
                 ),
-                response_limit=16384,
+                response_limit=COMPACT_RESPONSE_BYTES,
                 body=body.model_dump(mode="json"),
                 success=CREATED,
             )
@@ -2034,7 +2010,7 @@ class KoraClient:
             lambda value: AdminResult(
                 IdentityRecord.model_validate(value).model_dump(mode="json")
             ),
-            response_limit=16384,
+            response_limit=COMPACT_RESPONSE_BYTES,
             body=update_body.model_dump(mode="json"),
         )
 
@@ -2046,7 +2022,7 @@ class KoraClient:
             "DELETE",
             ADMIN_CREDENTIAL_PATH.format(token_id=command.token_id),
             lambda _value: AdminResult(revoked.model_dump(mode="json")),
-            response_limit=16384,
+            response_limit=COMPACT_RESPONSE_BYTES,
             success=NO_CONTENT,
         )
 

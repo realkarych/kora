@@ -70,7 +70,6 @@ async def test_admission_preparation_checks_complete_sources_after_release(
     assert prepared.readiness.matches(case.promotion.scope, case.promotion.pin)
     assert prepared.caps.scope.version_id == cap_version
     assert prepared.cap_checked.scope == prepared.caps.scope
-    assert (prepared.cap_checked is prepared.checked) is not distinct
     assert prepared.caps.nodes == (2 if distinct else None)
     assert prepared.acquired.params == b"{}"
     assert prepared.policy == case.policy

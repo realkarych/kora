@@ -1,10 +1,11 @@
 import json
 import math
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from json.encoder import encode_basestring, encode_basestring_ascii
+from types import MappingProxyType
 from typing import cast
 
 from pydantic_core import to_json
@@ -15,6 +16,9 @@ NUMBER: re.Pattern[str] = re.compile(
     r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
 )
 PLAIN_ASCII: re.Pattern[str] = re.compile(r"""[\x00-\x1f\x7f"\\]""")
+SHORT_ESCAPES: Mapping[str, str] = MappingProxyType(
+    {'"': '"', "\\": "\\", "\b": "b", "\f": "f", "\n": "n", "\r": "r", "\t": "t"}
+)
 
 
 class GraphValueFailure(StrEnum):
@@ -44,31 +48,25 @@ class TextBudget:
         self.remaining -= count
 
 
+def utf8_width(point: int) -> int:
+    if point <= 0x7F:
+        return 1
+    if point <= 0x7FF:
+        return 2
+    if point <= 0xFFFF:
+        return 3
+    return 4
+
+
 def quoted_character_width(character: str, ascii_only: bool = True) -> int:
     point = ord(character)
-    if not ascii_only:
-        return (
-            2
-            if character in '"\\\b\f\n\r\t'
-            else 6
-            if point < 32 or 0xD800 <= point <= 0xDFFF
-            else 1
-            if point < 128
-            else 2
-            if point < 2048
-            else 3
-            if point < 65536
-            else 4
-        )
-    return (
-        2
-        if character in '"\\\b\f\n\r\t'
-        else 6
-        if point < 32 or 127 <= point <= 65535
-        else 12
-        if point > 65535
-        else 1
-    )
+    if character in SHORT_ESCAPES:
+        return 2
+    if point < 0x20 or 0xD800 <= point <= 0xDFFF:
+        return 6
+    if ascii_only and point >= 0x7F:
+        return 6 if point <= 0xFFFF else 12
+    return utf8_width(point)
 
 
 def plain_ascii_text(value: str) -> bool:
