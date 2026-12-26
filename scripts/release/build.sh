@@ -2,7 +2,10 @@
 set -euo pipefail
 umask 022
 
-[[ $# == 1 ]] || { echo "usage: $0 OUTPUT_DIRECTORY" >&2; exit 64; }
+[[ $# == 3 && ( $3 == release || $3 == check ) ]] ||
+  { echo "usage: $0 OUTPUT_DIRECTORY TAG release|check" >&2; exit 64; }
+tag=$2
+mode=$3
 mkdir -p "$1"
 out=$(cd "$1" && pwd -P)
 cd "$(dirname "$0")/../.."
@@ -46,8 +49,15 @@ tar --no-same-owner --no-same-permissions -xzf "$python_archive" \
 python="$work/python/bin/python3.11"
 export UV_PYTHON="$python" UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy
 [[ "$("$python" -I -B --version)" == "Python $python_version" ]]
-version=$(uv version --short)
-[[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+versions=("$python" -I -B scripts/release/version.py)
+version=$("${versions[@]}" tag "$tag")
+previous=$("${versions[@]}" check)
+if [[ $version != "$previous" ]]; then
+  cp uv.lock "$work/original.lock"
+  uv version --no-sync "$version"
+  [[ $("${versions[@]}" sync "$previous" "$tag" "$work/original.lock") == "$version" ]]
+fi
+[[ $(uv version --short) == "$version" ]]
 name=kora-$version-$system-$arch
 [[ ! -e "$out/$name.tar.gz" ]] || { echo "Asset already exists" >&2; exit 1; }
 
@@ -89,19 +99,21 @@ ln -s "$moved/bin/kora" "$work/kora"
 [[ "$("$work/kora" --version)" == "kora $version" ]]
 [[ "$("$moved/runtime/bin/kora" --version)" == "kora $version" ]]
 [[ "$("$moved/bin/kora-runner" --version)" == "kora-runner $version" ]]
-mkdir -m 700 "$work/home"
-clean=(env -i HOME="$work/home" PATH=/usr/bin:/bin "$work/kora")
-"${clean[@]}" demo --json > "$work/demo.json"
-if [[ "$system-$arch" != darwin-arm64 ]]; then
-  if "${clean[@]}" setup 2> "$work/refusal"; then
-    echo "Personal startup accepted an unsupported platform" >&2
-    exit 1
+if [[ $mode == check ]]; then
+  mkdir -m 700 "$work/home"
+  clean=(env -i HOME="$work/home" PATH=/usr/bin:/bin "$work/kora")
+  "${clean[@]}" demo --json > "$work/demo.json"
+  if [[ "$system-$arch" != darwin-arm64 ]]; then
+    if "${clean[@]}" setup 2> "$work/refusal"; then
+      echo "Personal startup accepted an unsupported platform" >&2
+      exit 1
+    fi
+    grep -F 'requires macOS on Apple silicon' "$work/refusal"
+    [[ ! -e "$work/home/.local/share/kora" ]]
   fi
-  grep -F 'requires macOS on Apple silicon' "$work/refusal"
-  [[ ! -e "$work/home/.local/share/kora" ]]
+  "$work/kora" compile examples/feedback/graph.py --format json > "$work/feedback.json"
+  "$moved/runtime/bin/python3.11" -I -B scripts/release/check_bundle.py "$moved" "$work/feedback.json"
 fi
-"$work/kora" compile examples/feedback/graph.py --format json > "$work/feedback.json"
-"$moved/runtime/bin/python3.11" -I -B scripts/release/check_bundle.py "$moved" "$work/feedback.json"
 if [[ "$system" == linux ]]; then
   bash scripts/release/deb.sh "$version" "$arch" "$moved" "$out"
 fi

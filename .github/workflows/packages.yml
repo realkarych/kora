@@ -1,10 +1,14 @@
 name: Release packages
+run-name: ${{ github.event_name == 'release' && format('Kora {0}', github.event.release.tag_name) || github.event.pull_request.title || 'Build Kora packages' }}
 
 on:
+  release:
+    types: [published]
   workflow_dispatch:
   pull_request:
     paths:
       - .github/workflows/packages.yml
+      - .github/workflows/publish.yml
       - .python-version
       - hatch_build.py
       - pyproject.toml
@@ -14,7 +18,6 @@ on:
       - web/pnpm-lock.yaml
       - scripts/ci/acquire.py
       - scripts/install_personal.py
-      - scripts/release.sh
       - scripts/release/**
 
 permissions:
@@ -25,8 +28,42 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  source:
+    name: Resolve package version
+    if: github.event_name != 'release' || (github.repository == 'realkarych/kora' && github.event.release.prerelease && (github.actor == 'realkarych' || github.actor == 'klukashka'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      artifact: ${{ steps.version.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Bind the tag and release to the source commit
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          tag=v$(python3 -I scripts/release/version.py check)
+          artifact="kora-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT"
+          if [[ $GITHUB_EVENT_NAME == release ]]; then
+            tag=$RELEASE_TAG
+            python3 -I scripts/release/version.py tag "$tag"
+            [[ $RELEASE_ID =~ ^[1-9][0-9]*$ && $GITHUB_REF == "refs/tags/$tag" ]]
+            [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/master
+            artifact="$artifact-$RELEASE_ID-$tag"
+          elif [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            tag=v1.2.3
+          fi
+          printf 'tag=%s\nartifact=%s\n' "$tag" "$artifact" >> "$GITHUB_OUTPUT"
+
   build:
     name: Bundle ${{ matrix.target }}
+    needs: source
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
@@ -42,15 +79,18 @@ jobs:
         with:
           persist-credentials: false
       - name: Build and relocate the native package
+        env:
+          TAG: ${{ needs.source.outputs.tag }}
+          MODE: ${{ github.event_name == 'release' && 'release' || 'check' }}
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
             docker run --rm -v "$PWD:/src" -w /src -e CI=true \
               python@sha256:44a0a52367a650db49c0a09d2ecf3abf3940061538a3ec6ae456ba251bd3b149 \
-              bash scripts/release/build.sh build/packages
+              bash scripts/release/build.sh build/packages "$TAG" "$MODE"
           else
-            bash scripts/release/build.sh build/packages
+            bash scripts/release/build.sh build/packages "$TAG" "$MODE"
           fi
-          test -s build/packages/kora-*-${{ matrix.target }}.tar.gz
+          test -s "build/packages/kora-${TAG#v}-${{ matrix.target }}.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: bundle-${{ github.run_attempt }}-${{ matrix.target }}
@@ -61,7 +101,8 @@ jobs:
 
   install:
     name: Install on ${{ matrix.runner }}
-    needs: build
+    if: github.event_name != 'release'
+    needs: [source, build]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     strategy:
@@ -78,8 +119,10 @@ jobs:
           merge-multiple: true
           path: build/packages
       - name: Install from a disposable tap or signed APT repository
+        env:
+          TAG: ${{ needs.source.outputs.tag }}
         run: |
-          version=$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' pyproject.toml)
+          version=${TAG#v}
           if [[ "$RUNNER_OS" == Linux ]]; then
             docker pull python@sha256:44a0a52367a650db49c0a09d2ecf3abf3940061538a3ec6ae456ba251bd3b149
             docker pull ubuntu@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
@@ -90,39 +133,40 @@ jobs:
 
   candidate:
     name: Assemble release candidate
-    needs: install
+    needs: [source, build, install]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.install.result == 'success' || (github.event_name == 'release' && needs.install.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    env:
+      TAG: ${{ needs.source.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Exercise patch, minor and major bumps in a local repository
-        run: |
-          target=x86_64-unknown-linux-gnu
-          archive=$(python3 scripts/ci/acquire.py fetch "$RUNNER_TEMP/kora-acquisitions" "uv-0.13.15-$target")
-          tar -xzf "$archive" -C "$RUNNER_TEMP" "uv-$target/uv"
-          PATH="$RUNNER_TEMP/uv-$target:$PATH" scripts/release/test-bump.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: bundle-${{ github.run_attempt }}-*
           merge-multiple: true
           path: build/candidate/assets
-      - name: Index and checksum the tested bytes
+      - name: Index and checksum the packages
         run: |
           dir=build/candidate
-          version=$(python3 -I scripts/release/version.py check)
+          version=$(python3 -I scripts/release/version.py tag "$TAG")
           git rev-parse HEAD > "$dir/revision"
           scripts/release/brew.sh "$version" "$dir/assets" > "$dir/kora.rb"
           scripts/release/apt.sh "$version" "$dir/assets" "$dir/apt"
           (cd "$dir/assets" && sha256sum -- *.tar.gz *.deb > SHA256SUMS)
-          python3 -I scripts/release/version.py verify "$dir" "$GITHUB_SHA"
+          python3 -I scripts/release/version.py verify "$dir" "$GITHUB_SHA" "$TAG"
           cat "$dir/assets/SHA256SUMS" >> "$GITHUB_STEP_SUMMARY"
       - name: Exercise a signed APT update alongside a static site
-        run: scripts/release/test-pages.sh "$(python3 -I scripts/release/version.py check)" build/candidate
+        if: github.event_name != 'release'
+        run: scripts/release/test-pages.sh "${TAG#v}" build/candidate
+      - name: Rehearse an interrupted publication with isolated local services
+        if: github.event_name != 'release'
+        run: scripts/release/test-publish.sh "$TAG" build/candidate
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: kora-${{ github.sha }}-${{ github.run_attempt }}
+          name: ${{ needs.source.outputs.artifact }}
           path: |
             build/candidate/assets/
             build/candidate/apt/dists/

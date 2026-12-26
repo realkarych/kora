@@ -1,0 +1,77 @@
+name: Publish Kora
+run-name: ${{ github.event.workflow_run.event == 'release' && format('Publish {0}', github.event.workflow_run.display_title) || 'No publication for this build' }}
+
+on:
+  workflow_run:
+    workflows: [Release packages]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    name: Identify the pre-release
+    if: >-
+      github.repository == 'realkarych/kora' && github.ref == 'refs/heads/master' &&
+      github.event.workflow_run.event == 'release' && github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      (github.event.workflow_run.actor.login == 'realkarych' || github.event.workflow_run.actor.login == 'klukashka')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tag: ${{ steps.candidate.outputs.tag }}
+      review: ${{ steps.candidate.outputs.review }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Show the version and package digest for approval
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release/candidate.sh review
+
+  publish:
+    name: Publish ${{ needs.review.outputs.tag }} to Releases, Homebrew and APT
+    needs: review
+    if: github.repository == 'realkarych/kora' && github.ref == 'refs/heads/master' && needs.review.outputs.review != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: kora-publication
+      cancel-in-progress: false
+    environment: kora-release
+    permissions:
+      actions: write
+      contents: write
+      pages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download the approved packages
+        id: download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED: ${{ needs.review.outputs.review }}
+        run: scripts/release/candidate.sh download
+      - name: Sign the APT repository
+        id: sign
+        env:
+          KORA_APT_FINGERPRINT: ${{ vars.KORA_APT_FINGERPRINT }}
+          KORA_APT_SIGNING_KEY: ${{ secrets.KORA_APT_SIGNING_KEY }}
+          KORA_APT_PASSPHRASE: ${{ secrets.KORA_APT_PASSPHRASE }}
+        run: scripts/release/sign-candidate.sh
+      - name: Publish the approved packages
+        id: distribute
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KORA_APT_FINGERPRINT: ${{ vars.KORA_APT_FINGERPRINT }}
+          KORA_TAP_DEPLOY_KEY: ${{ secrets.KORA_TAP_DEPLOY_KEY }}
+        run: scripts/release/publish.sh

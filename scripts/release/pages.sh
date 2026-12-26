@@ -11,8 +11,13 @@ ref=refs/heads/gh-pages
 remote=$(git ls-remote --refs origin "$ref" 'refs/tags/v*')
 if ! grep -Eq $'\t'"$ref$" <<< "$remote"; then
   if grep -Eq 'refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' <<< "$remote"; then
-    echo 'Missing signed APT metadata for a released version' >&2
-    exit 1
+    releases="https://github.com/$repo/releases"
+    latest=$(curl -qfsSI --proto '=https' --max-time 20 -o /dev/null \
+      -w '%{http_code} %{redirect_url}' "$releases/latest")
+    if [[ $latest != "302 $releases" ]]; then
+      echo 'Missing signed APT metadata for a released version' >&2
+      exit 1
+    fi
   fi
   exit
 fi

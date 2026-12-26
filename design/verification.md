@@ -50,7 +50,7 @@ pnpm --dir docs run preview
 
 The [documentation workflow](../.github/workflows/pages.yml) checks translations, compiles complete graph examples, validates local links and checks both search indexes. The [tutorial tests](../tests/api/test_docs_tutorials.py) exercise the published commands with a local service and recorded agent replies. Pull requests build with read-only permissions. Publication runs on `master` share a queue from build through deployment, so a slow build cannot overtake a newer publication. After a site change reaches `master`, a separate job publishes only `docs/dist` using GitHub Pages. Keep the Pages source set to GitHub Actions and the `github-pages` environment restricted to the `master` branch. Only the deployment job has `pages: write` and `id-token: write`. To republish the current documentation, run **Documentation** manually on `master`.
 
-The guide reserves `/apt/` for signed Debian packages. The [Pages build](../scripts/release/pages.sh) publishes the guide alone until the first release. For a release the owner signs the indexes locally, uploads the public key and both Debian packages to GitHub Releases, pushes the signed metadata and public key to `gh-pages`, then dispatches **Documentation** on `master`. The workflow never signs packages. It matches the public key to the latest release, verifies both signatures, downloads both architectures and [checks every index and package](../scripts/release/apt_release.py) against the signed metadata before uploading one site. A missing metadata branch after a stable version tag or a failed check leaves the previous site in place.
+The guide reserves `/apt/` for signed Debian packages. The [Pages build](../scripts/release/pages.sh) publishes the guide alone until the first stable release. A pre-release can already have a tag while its packages are building. After owner approval the [publisher](../.github/workflows/publish.yml) signs the indexes, uploads the key and packages to the release, pushes signed metadata to `gh-pages` and dispatches **Documentation** on `master`. The documentation workflow has no signing key. It matches the public key to the latest stable release, verifies both signatures, downloads both architectures and [checks every index and package](../scripts/release/apt_release.py) against the signed metadata before uploading one site. A missing metadata branch after a stable release or a failed check leaves the previous site in place.
 
 ### Migration contention
 
@@ -418,7 +418,9 @@ Check the selected local path, immutable input versions and invariant lineage af
 
 ## Source checks and distributions
 
-The [package workflow](../.github/workflows/packages.yml) checks relocation on four native runners, Homebrew on macOS and APT on Debian and Ubuntu. It prepares unsigned release inputs with read-only repository permissions. Follow the [release cycle](releases.md#release-cycle) to verify the exact master revision, inspect the candidate and qualify both live harnesses before publication.
+On packaging PRs the [package workflow](../.github/workflows/packages.yml) exercises a tag version different from the development version. It checks relocation on four native runners, Homebrew on macOS and APT on Debian and Ubuntu. A [publication rehearsal](../scripts/release/test-publish.sh) uses local Git repositories, a disposable signing subkey and simulated GitHub responses. It exercises an interrupted upload and a resumed publication. Manual runs of the package workflow also run those checks. Neither event can publish.
+
+In the [release cycle](releases.md#release-cycle), publishing a GitHub pre-release starts only the native builds and packaging. The publisher runs trusted code from `master` and accepts only a successful release build from this repository initiated by an owner. It checks the commit and live tag, release ID, artifact ID, digest and build attempt before consuming the approved packages. It never executes code from the downloaded archive.
 
 [Contributor rules](../AGENTS.md) govern changes. Review proposed instructions against the trusted base. Keep source checks, pin verification, package boundaries, native artifact provenance and the test against suppressed checks. Compare a built wheel, sdist, installed entry points and packaged web assets when the changed behavior depends on them. A source test cannot prove which binary the installed application started.
 
@@ -494,7 +496,7 @@ On macOS, job 1 uses its existing Pi installation for the supervisor HTTP and po
 
 On Linux, job 1 runs all of these supervisor, SDK and doctor checks with the native Pi tools. Job 2 runs the launcher, bound native launch and Claude launcher tests alongside the installed Pi read, sequence and harness suite modules. These three Pi modules share one core wheel build in one pytest session. Each of the three installs its own copy in a separate environment. Temporary test wheelhouses calculate the compatible tags once and store dependencies without compression after checking the lock, file sizes and hashes. Allow additional scratch space for these copies. Release builds keep their own packaging settings.
 
-Aim for feedback in 3–5 minutes. Keep the job and cleanup deadlines. Every push to master runs integration tests. Daily and manual CI include the full supported OS and Python matrix. Review the [mutation audit](../.github/workflows/mutation.yml) when investigating relevant gaps. Run benchmarks and load studies as needed. Preserve release qualification independently.
+Aim for feedback in 3–5 minutes. Keep the job and cleanup deadlines. Every push to master runs integration tests. Daily and manual CI include the full supported OS and Python matrix. Review the [mutation audit](../.github/workflows/mutation.yml) when investigating relevant gaps. Run benchmarks and load studies as needed. Keep diagnostic studies independent of package publication.
 
 ### Investigating CI failures
 
@@ -545,8 +547,9 @@ Keep numerical checks in their approved categories. A bounded queue, byte cap, p
 
 - The pricing 256-second and metadata 120-second comparisons are diagnostic. Keep all 63 pricing cases, 18 parent resource identities, child and cleanup limits, byte limits and job deadlines. Preserve the 60-second cooperative cleanup default outside the shorter adverse test.
 - Preserve [CEL logical budgets](graph.md#data-bounds-cost-and-evaluation) and the compact protocol. Historical calibration work does not introduce a new test run.
-- Keep the 240-cycle instrumented study in [conformance lifetime qualification](../.github/workflows/conformance-lifetime.yml) and the release-specific storage checks in [storage qualification](../.github/workflows/storage.yml). Ordinary lifecycle, cancellation, storage integrity and resource closure regressions remain required.
-Before publishing local tooling or storage, the release owner must inspect complete, successful qualification evidence for the exact release revision for each included component. Missing, skipped, incomplete, cancelled or failed checks cannot qualify a release. Each supported harness version also needs a documented live compatibility check outside deterministic CI.
+- Keep the 240-cycle instrumented study in [conformance lifetime qualification](../.github/workflows/conformance-lifetime.yml) and the storage checks in [storage qualification](../.github/workflows/storage.yml). Ordinary lifecycle, cancellation, storage integrity and resource closure regressions remain required.
+
+Owners decide when to release. Full CI, storage measurements, lifetime studies and opt-in live compatibility runs are independent of distribution. Record the exact revision and component versions for each study. Missing, skipped, incomplete, cancelled or failed checks cannot count as successful evidence. Live provider checks remain outside deterministic CI and require separate consent to use a subscription.
 
 ### Independent runs
 

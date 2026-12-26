@@ -123,7 +123,7 @@ The planned Git workflow described in [`ir.schema.json`](knowledge/specs/ir.sche
 
 ### Install Kora
 
-Check [GitHub Releases](https://github.com/realkarych/kora/releases) for the first published build. Until then, [install from a trusted checkout](#install-from-a-trusted-checkout). Packages include the CLI, Python, native SQLite and the web console. Choose macOS or Linux on arm64 or x86_64. Running personal agents requires an Apple silicon Mac.
+Look for **Latest** on [GitHub Releases](https://github.com/realkarych/kora/releases). Until the first stable release, [install from a trusted checkout](#install-from-a-trusted-checkout). Packages include the CLI, Python, native SQLite and the web console. Choose macOS or Linux on arm64 or x86_64. Running personal agents requires an Apple silicon Mac.
 
 For Homebrew on macOS or Linux, run
 
@@ -147,7 +147,7 @@ kora doctor --personal
 
 After signing in, `kora demo --run` deploys the bundled feedback graph and sends the four preview messages through your ChatGPT subscription. Check the returned labels and use `kora open` to inspect runs. Repeating the demo with the same key recovers the same run. Use `kora down` to stop the service and retain its data.
 
-Maintainers can [bump the Kora version and qualify a release](design/releases.md#release-cycle) independently of graph versions.
+Maintainers [release Kora on GitHub](design/releases.md#release-cycle) by publishing a pre-release with a new `vX.Y.Z` tag on `master` and approving the packages in Actions.
 
 ### Personal CLI quickstart
 
