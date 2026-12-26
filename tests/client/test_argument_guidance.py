@@ -75,6 +75,21 @@ async def call(session: StdioSession, tool: str, arguments: JsonObject) -> JsonO
 
 
 @pytest.mark.asyncio
+async def test_unknown_tool_with_valid_trigger_arguments_never_sends() -> None:
+    request: JsonObject = {
+        "name": "kora_unknown",
+        "arguments": {"namespace": "default", "graph": "report"},
+    }
+
+    async with local_clients() as (_, session):
+        response = await session.request("tools/call", request)
+
+    result = child(response, "result")
+    assert result["isError"] is True
+    assert "structuredContent" not in result
+
+
+@pytest.mark.asyncio
 async def test_malformed_artifact_ids_match_cli_before_transport() -> None:
     bad = f"{PRIVATE}/value"
     results: list[tuple[ApiError, JsonObject, JsonObject]] = []
