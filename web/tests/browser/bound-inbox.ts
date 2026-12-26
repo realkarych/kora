@@ -36,6 +36,18 @@ const stale = { status: 409, headers: { 'X-Request-ID': 'req_stale' }, json: { e
   code: 'API006', message: 'private detail', location: null, details: {}, retryable: false, request_id: 'req_' + csrf,
 } } }
 
+function queueItems(status: string | null) {
+  switch (status) {
+    case 'approved': return [{ ...entry, status, observed_head_sha: sha }]
+    case 'rejected': return [{ ...entry, status, observed_head_sha: base,
+      target_ref: { ...target, branch: 'fix/\u202eorders' } }]
+    case 'all': return [missing]
+    case 'pending': return [entry]
+    case 'invalidated': return [moved]
+    default: return []
+  }
+}
+
 export async function boundInboxChecks(output: string) {
   await journey('enabled', async (page, diagnostics) => {
     const button = (name: string) => page.getByRole('button', { name, exact: true })
@@ -69,10 +81,7 @@ export async function boundInboxChecks(output: string) {
         } else await read(route)
       } else {
         const status = new URL(request.url()).searchParams.get('status')
-        const items = status === 'approved' ? [{ ...entry, status, observed_head_sha: sha }]
-          : status === 'rejected' ? [{ ...entry, status, observed_head_sha: base,
-            target_ref: { ...target, branch: 'fix/\u202eorders' } }]
-            : status === 'all' ? [missing] : status === 'pending' ? [entry] : status === 'invalidated' ? [moved] : []
+        const items = queueItems(status)
         await route.fulfill({ json: { items, next_cursor: null } })
       }
     })
