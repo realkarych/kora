@@ -148,6 +148,30 @@ def test_failed_up_reports_the_selected_pin_and_private_log(
 
 
 @pytest.mark.parametrize(
+    ("reason", "hint"),
+    [
+        ("coding_configuration", "KORA_PERSONAL_CODING"),
+        ("codex_host", "kora install-agent codex"),
+        ("pi_mcp", "~/.pi/agent/mcp.json"),
+    ],
+)
+def test_coding_startup_has_a_safe_actionable_hint(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], reason: str, hint: str
+) -> None:
+    directory = tmp_path / "private-state"
+    payload = refusal(reason)
+
+    code = failed_start(directory, payload, pi=reason == "pi_mcp")
+    output = capfd.readouterr()
+
+    assert code == 78
+    assert output.out == ""
+    assert hint in output.err
+    assert "private-" not in output.err
+    assert str(tmp_path) not in output.err
+
+
+@pytest.mark.parametrize(
     ("payload", "code"),
     [
         (b"", 78),

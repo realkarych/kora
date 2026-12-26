@@ -18,6 +18,14 @@ The [installation commands](releases.md) run on the client. `kora setup` discove
 
 For team HTTP deployments, `KORA_TEAM_WORKER_HARNESS` selects `codex` (default) or `pi`. Alone it selects the graph profile for authoring without a worker. Execution still requires a matching runtime, worker, incarnation and execution domain. This setting cannot qualify a supervisor or authorize live provider access. See [installed team execution](trust.md#installed-team-execution).
 
+### Trusted project registration
+
+On a personal Apple silicon service the operator can set `KORA_PERSONAL_CODING` before `kora setup`, `kora up` or `kora api`. The value is one strict JSON object of up to 64 KiB with 1–32 project entries. Each key names a project. Each value has only `path` (the absolute, canonical Git root), `rev` (one full commit ID) and optionally `mcp` (boolean, default false). The runtime uses the absolute directories on the startup `PATH`. Service reuse keeps the previous settings. Stop and restart to replace or remove them. See the [walkthrough](../docs/src/content/docs/coding.md).
+
+Publication and launch use the usual HTTP operations with the personal platform credential. The service checks every [coding node](graph.md#work-on-a-trusted-project) against the startup map. Launch requires an explicit graph version. `kora run` pins it automatically. For `kora trigger`, pass `--graph-version`. The ordinary Kora MCP token can compile the source, discover compatible releases and inspect results. It cannot grant coding access, deploy such a release or start a run. A personal browser session can inspect the graph but receives `X-Kora-Start: unavailable`. Schedules, signed webhooks, evaluation starts and team execution receive no project grant. Native MCP inside an agent is a separate [owner choice](trust.md#trusted-personal-coding).
+
+Agent output, usage, cancellation and event reads retain their existing contracts. The attempt ID identifies the [local worktree](execution.md#personal-coding-attempts). No checkout paths, patch bytes or shell transcripts are added to HTTP results. Like any structured answer, the model's output can contain project data.
+
 ## Operating Kora through an agent
 
 For the MVP, an authorized agent can take the [weekly report](../examples/weekly-report/graph.py) from source to a scheduled run through the CLI or MCP. It writes and compiles the graph locally, publishes a version, runs it on last week's messages and checks the report. If the counts are wrong, it inspects the inputs and results, fixes the graph and tests a new version before scheduling it.

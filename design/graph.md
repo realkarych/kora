@@ -231,9 +231,17 @@ Two parallel candidates belong to one run when they compete for one decision. A 
 
 Declare the producing node and type of each input. Reject unknown references, cycles, incompatible types and paths that require unavailable outputs. Validate configuration after inheritance, including the selected provider capabilities. A node may narrow the enclosing tool policy. A graph cannot turn an unsupported restriction into an advisory setting.
 
+### Work on a trusted project
+
+A personal `node.agent` can opt into [local coding](../docs/src/content/docs/coding.md). The [repair graph](../examples/local-coding/graph.py) supplies `coding={"repo": "demo", "rev": "...", "images": ["sample.png"], "skills": [".agents/skills/qa-check/SKILL.md"]}` with a full commit ID. This is a literal Python dictionary. The compiler does no checkout or file reads for this field.
+
+The [compiler](../src/kora/dsl/syntax.py) maps `repo` and `rev` to the existing `config.workspace`, skill paths to `config.skills`, and the other choices to `config.coding`. Even an empty `coding` object in IR requests coding. Omission keeps the text-only contract. The [same checks](../src/kora/ir/coding.py) apply to direct IR submissions. Apart from `workspace`, `skills` and `coding`, the agent declares only its harness, literal prompt and output schema. Project names are 1–64 ASCII letters, digits, periods, underscores or hyphens, starting with a letter or digit. `local` is reserved. Use a lowercase commit object ID of 40 or 64 hex digits.
+
+Each path is a distinct, printable, repository-relative name of at most 512 UTF-8 bytes. No absolute paths, backslashes, empty components, dot components or `.git` components. Supply up to four PNG, JPEG or WebP images and up to 16 files named `SKILL.md`. The boolean `mcp` defaults to false. Its presence never selects a server or passes credentials. Deployment and launch require [local owner authorization](interfaces.md#trusted-project-registration). This applies to the whole release, including conditional nodes and subgraphs.
+
 ### Compose personal graphs
 
-Personal Codex and Pi installations accept up to 32 nodes with 1 to 32 named inputs each, within the source and token limits above. Set every agent’s `harness` to the service’s selected harness, either `Harness.CODEX` or `Harness.PI`. A mixed graph fails deployment at each mismatched agent. Use local Git, a manual trigger, literal prompts and object schemas. Keep each agent configuration and each transform specification within 64 KiB. Personal graphs support bounded subgraphs. Personal agents are tool-free. Omit `tool_policy`, `permission_mode`, `sandbox` and `network_policy`, including restrictive overrides. Secrets, shell commands and human steps stay unavailable. Team execution retains its separate single-agent and Inbox forms.
+Personal Codex and Pi installations accept up to 32 nodes with 1 to 32 named inputs each, within the source and token limits above. Set every agent’s `harness` to the service’s selected harness, either `Harness.CODEX` or `Harness.PI`. A mixed graph fails deployment at each mismatched agent. Use local Git, a manual trigger, literal prompts and object schemas. Keep each agent configuration and each transform specification within 64 KiB. Personal graphs support bounded subgraphs. Agents without `coding` are tool-free. Omit `tool_policy`, `permission_mode`, `sandbox` and `network_policy`, including restrictive overrides. Graph-provided secrets, arbitrary command nodes and human steps stay unavailable. A coding agent can use its own shell. Team execution retains its separate single-agent and Inbox forms.
 
 This graph finds matching IDs and reports whether to link a ticket or send it for review. Only the selected command runs. The final command reads that command's output.
 
@@ -485,7 +493,7 @@ The personal [CI triage example](../examples/ci-triage/graph.py) asks one local 
 
 Assign the first agent to a local variable such as `first` and use `inputs=[Input("data", PARAMS)]`. For the second agent use `inputs=[Input("data", PARAMS), Input("draft", first.summary)]`. The required `StructuredOutput` reference establishes execution order. The first step receives the original parameter object. The second receives one JSON object with the complete parameters under `data` and the complete first summary under `draft`. Only the graph can supply `draft`. Keep the combined canonical JSON within 64 KiB, including keys and punctuation.
 
-Use different node names and literal prompts. The [two-step form](../src/kora/ir/agent_chain.py) preserves the original request and replay format. For other bindings, follow the [personal graph rules](#compose-personal-graphs). Both turns are tool-free. The team installation rejects this graph.
+Use different node names and literal prompts. The [two-step form](../src/kora/ir/agent_chain.py) preserves the original request and replay format. For other bindings, follow the [personal graph rules](#compose-personal-graphs). Both example turns are tool-free. The team installation rejects this graph.
 
 From the checkout, with a configured personal service, the following commands spend subscription usage on up to two turns. The [offline test](../tests/api/test_agent_chain.py) uses synthetic replies.
 

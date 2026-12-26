@@ -129,6 +129,7 @@ def _expected_request(
     rendered_prompt: str,
     *,
     harness: str = "fake",
+    coding: CodingRequest | None = None,
 ) -> JsonObject:
     context = claim.execution_context
     return {
@@ -149,7 +150,7 @@ def _expected_request(
         "rendered": {
             "prompt": rendered_prompt,
             "system_prompt_append": None,
-            "workspace_revision": None,
+            "workspace_revision": coding.rev if coding is not None else None,
         },
         "limits": claim.limits,
         "protected_paths": [],
@@ -444,13 +445,9 @@ def _literal_request(
             raise FirstAgentMismatch()
         rendered = draft.rendered(prompt, claim.params)
         bindings.append(draft.binding())
-    request = _expected_request(claim, installation, rendered, harness=harness)
+    request = _expected_request(
+        claim, installation, rendered, harness=harness, coding=coding
+    )
     request["input_bindings"] = bindings
     request["render_profile"] = "kora.literal-json.v1"
-    if coding is not None:
-        request["rendered"] = {
-            "prompt": rendered,
-            "system_prompt_append": None,
-            "workspace_revision": coding.rev,
-        }
     return PersonalRequest(canonical_bytes(request), rendered, schema, coding)

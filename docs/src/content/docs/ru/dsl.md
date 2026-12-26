@@ -68,7 +68,7 @@ from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, n
 
 | Профиль или форма | Обязательные аргументы | Необязательные аргументы |
 | --- | --- | --- |
-| Персональные и командные текстовые графы | `namespace`, `runtime=Runtime.LOCAL` | `params` |
+| Персональные графы и командные графы без инструментов | `namespace`, `runtime=Runtime.LOCAL` | `params` |
 | Цепочка с CLI-подтверждением (`walking-skeleton`, локальный Git) | `namespace`, `repo`, `rev`, `runtime=Runtime.LOCAL`, `vcs=Vcs.GIT` | Нет |
 | Отбор кандидатов (`sql_orders`) | `namespace`, `repo`, `rev`, `runtime=Runtime.LOCAL`, `vcs=Vcs.GIT` | `params` |
 
@@ -80,6 +80,7 @@ from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, n
 
 | Форма | Личный | Командный | Пример |
 | --- | --- | --- | --- |
+| [Работа с кодом](./coding.md) | Вручную, с указанием версии | Нет | [`local-coding`](https://github.com/realkarych/kora/blob/master/examples/local-coding/graph.py) |
 | Один агент Codex или Pi без инструментов | Да | Да | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) |
 | Общий DAG (`agent`, `transform`, `branch`, `retry`, `@subgraph`) | Да | Нет | [Руководство по многошаговому графу](./graphs.md) |
 | Фиксированные формы `feedback_report` (рейтинг, ветвление, сравнение двух агентов) | Да | Нет | [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py) |

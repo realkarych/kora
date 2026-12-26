@@ -34,6 +34,7 @@ from kora.cli.wait import state_option
 from kora.client import ApiError, ClientError, KoraClient
 from kora.client.personal import (
     CODING,
+    CODING_HINTS,
     CREDENTIALS,
     DATA,
     LOG,
@@ -110,6 +111,8 @@ class PersonalError(Exception):
 
 
 def _startup_hint(reason: Refusal | None, *, pi: bool) -> str:
+    if reason is not None and reason in CODING_HINTS:
+        return CODING_HINTS[reason]
     if reason is Refusal.DATABASE_UPGRADE_REQUIRED:
         return (
             "The database schema is not current. Stop all writers and back up "

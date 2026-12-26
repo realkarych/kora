@@ -1673,7 +1673,12 @@ def compose_application(
             profile(state_dir), diagnostics, run, idempotency_key, timeout, as_json
         )
 
-    @app.command(help="Start or reuse a private local personal service.")
+    @app.command(
+        help="Start or reuse a private local personal service. To enable manual "
+        "coding on your Mac, set KORA_PERSONAL_CODING to a JSON map of trusted "
+        "project names to path, rev and optional mcp before startup. "
+        "Run kora down before changing projects or permissions."
+    )
     def up(
         port: Annotated[int, typer.Option("--port", min=0, max=65535)] = 8000,
         state_dir: StateDir = None,
@@ -1704,7 +1709,8 @@ def compose_application(
         name="api",
         help=(
             "Serve the local SQLite API. For personal runs, set KORA_PERSONAL_CODEX "
-            "or KORA_PERSONAL_PI to the absolute native executable path. The personal "
+            "or KORA_PERSONAL_PI to the absolute native executable path. Set "
+            "KORA_PERSONAL_CODING only for trusted local Git projects. The personal "
             "service must be the process group leader (PID = PGID). Start in a private "
             "working directory and reuse it for .kora-data. Protect stdout on first "
             "startup because it contains credentials. " + WEBHOOK_HTTPS_HELP

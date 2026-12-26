@@ -47,6 +47,7 @@ from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.api.worker_usage_route import WorkerUsageRoute
 from kora.cli.app import kora_version, write_stderr
 from kora.client.personal import (
+    CODING_HINTS,
     PersonalStartupRefusal,
     classify_executable_error,
     executable_refusal,
@@ -449,7 +450,9 @@ def _refuse_personal(
     harness: str = "codex",
 ) -> int:
     fields = {"reason": reason.value}
-    if reason is PersonalStartupRefusal.EXECUTABLE_SYMLINK:
+    if reason in CODING_HINTS:
+        fields["hint"] = CODING_HINTS[reason]
+    elif reason is PersonalStartupRefusal.EXECUTABLE_SYMLINK:
         hint = "Use realpath and pass the resolved path to the executable."
         fields["hint"] = hint
         write_stderr(
@@ -507,11 +510,9 @@ def serve_personal(
                 coding_projects, search_path, Path.home()
             )
         except (CodingConfigurationError, OSError, UnicodeError):
-            write_stderr(
-                "kora: Invalid KORA_PERSONAL_CODING. Map each trusted project name "
-                "to its absolute Git path, full rev and optional mcp boolean.\n"
+            return _refuse_personal(
+                diagnostics, log, PersonalStartupRefusal.CODING_CONFIGURATION
             )
-            return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)
         if console_settings is not None:
             console = InstalledConsole.load(console_settings.origin)
         try:
@@ -523,22 +524,16 @@ def serve_personal(
             )
         if coding.projects and harness == "codex":
             try:
-                verify_coding_host(Path(executable))
+                verify_coding_host(executable)
             except (OSError, PersonalTurnError):
-                write_stderr(
-                    "kora: Coding requires the matching codex-code-mode-host next "
-                    "to Codex. Run kora install-agent codex.\n"
+                return _refuse_personal(
+                    diagnostics, log, PersonalStartupRefusal.CODEX_HOST
                 )
-                return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)
         if harness == "pi" and any(project.mcp for project in coding.projects):
             try:
                 mcp_config(Path.home() / ".pi/agent")
             except (OSError, PersonalTurnError):
-                write_stderr(
-                    "kora: Native Pi MCP requires a private, regular file you own. "
-                    "Check ~/.pi/agent/mcp.json and set its mode to 0600.\n"
-                )
-                return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)
+                return _refuse_personal(diagnostics, log, PersonalStartupRefusal.PI_MCP)
         with own_personal_state(
             Path.cwd(), clock, diagnostics, sys.stdout, managed_binding=managed_binding
         ) as settings:

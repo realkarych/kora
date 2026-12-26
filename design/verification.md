@@ -174,6 +174,24 @@ On a fresh manual start Kora writes its two initial access tokens to stdout once
 
 Use the [offline worker scenario](../tests/api/test_local_scenario.py) and [installed startup tests](../tests/api/test_standalone_startup.py) in CI. They cover separate run inputs, an invalid topic, an interrupted turn, competing starts and restart behavior without accessing a user profile.
 
+### Verify local coding on a Mac
+
+Run the [coding walkthrough](../docs/src/content/docs/coding.md) only with a trusted project and account. The following opt-in checks use real subscription calls, local shell commands, Git and public web access. Use a fresh directory for each check and a private installed wheel. From the Kora source root, point `app` at that installation. Install the pinned clients with `kora install-agent codex` and `kora install-agent pi`, then sign in separately. The Codex installer also supplies the required host executable. No server MCP access is requested by these graphs.
+
+```sh
+umask 077
+checks=$(mktemp -d "$HOME/kora-checks.XXXXXXXX")
+clients="$HOME/.local/share/kora"
+"$app/bin/python" -I -B tests/plugins/harness/codex/live_coding.py \
+  "$clients/codex/0.179.0/codex" "$checks/codex"
+"$app/bin/python" -I -B tests/plugins/harness/codex/live_coding.py --pi \
+  "$clients/pi/1.10.0/pi" "$checks/pi"
+```
+
+Each check creates a synthetic Git project, pins its commit in the [repair example](../examples/local-coding/graph.py), compiles and deploys the graph and starts its exact release. The answer must identify the screenshot's button and the title of `https://example.com/`. Check the source stayed unchanged, the agent fixed the calculation, the original test remains intact, the skill produced its marker and the patch passes `git apply --check`. A restart with coding disabled must return the same result and subscription usage. The fixture directories contain private service credentials. Retain them privately or remove them after reviewing and removing the corresponding worktrees.
+
+For deterministic checks, use `uv run --no-sync pytest tests/cli/test_compile_coding.py tests/plugins/vcs/test_personal_worktree.py tests/plugins/harness/{codex,pi}/test_coding.py tests/plugins/harness/pi/test_coding_stream.py tests/api/test_coding_{scenario,clients}.py` in a shell with brace expansion. These checks never require real provider access.
+
 ### Create a personal graph through MCP
 
 For an offline rehearsal, run `uv run --offline --no-sync python -I -m pytest -q tests/api/test_personal_authoring.py` in the development environment. The [test](../tests/api/test_personal_authoring.py) writes a new Python graph, uses two stdio processes against the personal service on loopback, corrects a rejected input with the same idempotency key and checks the prompt sent to a local Codex peer. It reopens SQLite and checks the saved answer and usage. The source and model reply are fixtures. Live authoring and execution on a clean Mac remain separate checks.

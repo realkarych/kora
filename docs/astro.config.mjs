@@ -157,7 +157,7 @@ export default defineConfig({
         {
           label: 'Guides',
           translations: { ru: 'Руководства' },
-          items: ['graphs', 'examples', 'runs', 'releases', 'compare', 'automation', 'webhooks'],
+          items: ['graphs', 'coding', 'examples', 'runs', 'releases', 'compare', 'automation', 'webhooks'],
         },
         {
           label: 'Graph language',

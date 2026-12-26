@@ -68,7 +68,7 @@ The `@graph(...)` decorator requires explicit keyword arguments.
 
 | Profile or form | Required keywords | Optional keywords |
 | --- | --- | --- |
-| Personal and team text-only graphs | `namespace`, `runtime=Runtime.LOCAL` | `params` |
+| Personal graphs and team text-only graphs | `namespace`, `runtime=Runtime.LOCAL` | `params` |
 | CLI approval (`walking-skeleton`, local Git) | `namespace`, `repo`, `rev`, `runtime=Runtime.LOCAL`, `vcs=Vcs.GIT` | None |
 | Candidate selection (`sql_orders`) | `namespace`, `repo`, `rev`, `runtime=Runtime.LOCAL`, `vcs=Vcs.GIT` | `params` |
 
@@ -80,6 +80,7 @@ Graph function names, `namespace`, node IDs, port names, and `@subgraph` names f
 
 | Shape | Personal | Team | Example |
 | --- | --- | --- | --- |
+| [Trusted coding step](./coding.md) | Pinned manual start | No | [`local-coding`](https://github.com/realkarych/kora/blob/master/examples/local-coding/graph.py) |
 | Single tool-free Codex or Pi agent | Yes | Yes | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) |
 | General DAG (`agent`, `transform`, `branch`, `retry`, `@subgraph`) | Yes | No | [Multi-step tutorial](./graphs.md) |
 | Fixed `feedback_report` forms (rank, branch, two-agent compare) | Yes | No | [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py) |

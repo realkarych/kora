@@ -37,6 +37,9 @@ class PersonalStartupRefusal(StrEnum):
     EXECUTABLE_NOT_FILE = "executable_not_file"
     EXECUTABLE_PERMISSION_DENIED = "executable_permission_denied"
     BINARY_MISMATCH = "binary_mismatch"
+    CODING_CONFIGURATION = "coding_configuration"
+    CODEX_HOST = "codex_host"
+    PI_MCP = "pi_mcp"
     INSTALLATION_REFUSED = "installation_refused"
     DATABASE_UPGRADE_REQUIRED = "database_upgrade_required"
     STATE_PREPARATION_FAILED = "state_preparation_failed"
@@ -45,6 +48,22 @@ class PersonalStartupRefusal(StrEnum):
     CREDENTIAL_OUTPUT_REQUIRED = "credential_output_required"
     GROUP_LEADER_REQUIRED = "group_leader_required"
     OS_ERROR = "os_error"
+
+
+CODING_HINTS = {
+    PersonalStartupRefusal.CODING_CONFIGURATION: (
+        "Check KORA_PERSONAL_CODING. Map each trusted project name to its "
+        "absolute Git path, full rev and optional mcp boolean."
+    ),
+    PersonalStartupRefusal.CODEX_HOST: (
+        "Coding requires the matching codex-code-mode-host next to Codex. "
+        "Run kora install-agent codex."
+    ),
+    PersonalStartupRefusal.PI_MCP: (
+        "Native Pi MCP requires a private, regular file you own. "
+        "Check ~/.pi/agent/mcp.json and set its mode to 0600."
+    ),
+}
 
 
 def supported_platform() -> bool:

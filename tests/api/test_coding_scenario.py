@@ -27,6 +27,7 @@ from kora.standalone._startup import prepare_database, prepare_directory
 from kora.standalone.console import InstalledConsole
 from tests.api.deployment_cases import preparer
 from tests.api.personal_mcp import running_worker
+from tests.api.personal_wave2_support import LOOP
 from tests.api.run_read_support import authorization
 from tests.api.support import api_capture, lifespan, storage_dir
 from tests.api.test_console_graphs import DETAILS, START
@@ -391,3 +392,93 @@ async def test_restart_without_permission_keeps_accepted_coding_from_launching(
     assert not edits
     assert len(turns) == 1
     assert not projects.repositories[0].parent.exists()
+
+
+@pytest.mark.asyncio
+async def test_only_declared_subgraph_steps_get_fresh_coding_worktrees(
+    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
+) -> None:
+    clock = AuthorityClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential is not None
+    projects, request = checkout(storage_dir.resolve())
+    source = storage_dir / "workflow.py"
+    project = {"repo": "site", "rev": request.rev}
+    source.write_text(
+        LOOP.replace('prompt="draft",', f'prompt="draft", coding={project!r},')
+    )
+    compiled = compile_graph(source)
+    assert isinstance(compiled, CompiledGraph)
+    submission = DeployRequest(
+        graph="workflow", ir=OpaqueObject(compiled.document), resources=()
+    )
+    database = Database(settings, observe_sqlite_serving=True)
+    turns: list[str] = []
+    delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
+    edits: list[tuple[Path, str]] = []
+    answers = [
+        '{"text":"seed"}',
+        '{"text":"revise"}',
+        '{"ok":false}',
+        '{"text":"repeat"}',
+        '{"ok":true}',
+        '{"text":"verified"}',
+    ]
+
+    def edit(workspace: CodingWorkspace) -> None:
+        data = workspace.root / "data"
+        edits.append((workspace.root, data.read_text()))
+        data.write_text(f"edit {len(edits)}\n")
+
+    service = recorded_service(
+        storage_dir,
+        database,
+        clock,
+        api_capture,
+        answers,
+        turns,
+        delivered,
+        projects=projects,
+        edit=edit,
+    )
+    app = service.application(preparer)
+
+    try:
+        async with (
+            lifespan(app),
+            KoraClient("http://127.0.0.1", issued.cli_credential, asgi_app=app) as cli,
+        ):
+            await service.recover()
+            version = (await cli.deploy("default", submission)).response
+            pinned = TriggerRequest(
+                params=OpaqueObject({}), graph_version=version.graph_version_id
+            )
+            run = (await cli.trigger("default", "workflow", pinned, "loop")).response
+            paths: list[str] = []
+            async with running_worker(service):
+                async with asyncio.timeout(70):
+                    while "publish" not in paths:
+                        paths.append((await delivered.get()).node_path)
+                    while True:
+                        events = (
+                            await cli.list_run_events("default", run.run_id)
+                        ).response
+                        kinds = {event.kind for event in events.items}
+                        if kinds & {"run.succeeded", "run.failed", "run.cancelled"}:
+                            break
+                        await asyncio.sleep(0.1)
+            assert "run.succeeded" in kinds
+            result = (await cli.get_run_result("default", run.run_id)).response
+    finally:
+        await database.close_sqlite_serving()
+
+    assert result.output == {"text": "verified"}
+    assert len(turns) == len(answers)
+    assert "repeat" in turns[-1]
+    assert len(edits) == 2
+    assert edits[0][0] != edits[1][0]
+    assert [initial for _, initial in edits] == ["original\n", "original\n"]
+    for index, (root, _) in enumerate(edits, 1):
+        assert f"+edit {index}" in root.with_suffix(".patch").read_text()
+    assert (storage_dir / "demo" / "data").read_text() == "personal change\n"
