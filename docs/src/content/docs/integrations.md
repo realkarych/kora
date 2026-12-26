@@ -8,17 +8,20 @@ To read the saved result of a completed `classify_support` run from a script, an
 
 ## Read one result over HTTP
 
-For a personal `kora up` service on the default port, the API listens at `http://127.0.0.1:8000` (if you used `--port 0`, read the port from `$HOME/.local/share/kora/personal/runtime.json`). Tokens live in `$HOME/.local/share/kora/personal/credentials`.
+Default `kora setup` binds a free loopback port, so read the active URL from `kora setup --json` instead of hardcoding port `8000`. Tokens live in `$HOME/.local/share/kora/personal/credentials`.
 
-Set `run_id` to a succeeded run ID and pass the `Authorization` header to `curl` over stdin so the bearer token stays out of process arguments.
+In a clean, fresh terminal using the default personal state directory (with `jq` installed and remote variables unset), replace `run_id` with a succeeded run ID from a previous run. `kora setup --json` reuses or starts your Codex service (add `--pi` for a Pi service). The `&&` chain checks each standalone assignment before exporting `KORA_URL` and `KORA_TOKEN` or sending the bearer token to `curl` over stdin, keeping tokens out of process arguments and stopping on failure without exiting your terminal.
 
 ```sh
 base="$HOME/.local/share/kora"
 run_id="run_01J00000000000000000000001"
-export KORA_URL="http://127.0.0.1:8000"
-export KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' "$base/personal/credentials")"
-printf 'Authorization: Bearer %s\n' "$KORA_TOKEN" | \
-  curl -fsS -H @- "$KORA_URL/api/v1/namespaces/default/runs/$run_id/result"
+setup_json="$(kora setup --json)" &&
+  KORA_URL="$(printf '%s\n' "$setup_json" | jq -er '.url')" &&
+  KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' "$base/personal/credentials")" &&
+  test -n "$KORA_TOKEN" &&
+  export KORA_URL KORA_TOKEN &&
+  printf 'Authorization: Bearer %s\n' "$KORA_TOKEN" | \
+    curl -fsS -H @- "$KORA_URL/api/v1/namespaces/default/runs/$run_id/result"
 ```
 
 Expect HTTP `200` with `run_id`, `graph_version_id`, `node_path`, `attempt_id`, `status`, `output`, `usage`, and `usage_coverage`. Active or failed runs return HTTP `409` (`API002`), and missing `transcripts` access returns HTTP `403` (`API005`).
@@ -34,7 +37,7 @@ Health checks at `/healthz` and signed deliveries at `/api/v1/hooks/...` accept 
 
 ## Use the async Python client
 
-`kora.client.KoraClient` ships inside Kora's installed Python environment (`$HOME/.local/share/kora/app/bin/python`). Pass `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])` when connecting to a private HTTPS CA.
+`kora.client.KoraClient` ships inside Kora's installed Python environment. The example below uses the source-install path (`$HOME/.local/share/kora/app/bin/python`). On a package install, use `<bundle>/runtime/bin/python3.11` instead (for example `/usr/lib/kora/runtime/bin/python3.11` on APT). Pass `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])` when connecting to a private HTTPS CA.
 
 From the same shell with `KORA_URL`, `KORA_TOKEN`, and `run_id` set, read both the saved result and its attempt trace outline.
 
@@ -65,9 +68,11 @@ PY
 
 Expect `succeeded` with the saved `output` dictionary on line 1, and `classify` with its `request_state` on line 2. Each method returns typed Pydantic fields on `.response` and the verified raw JSON dictionary on `.document`. Check `KoraClient` in [`src/kora/client/transport.py`](https://github.com/realkarych/kora/blob/master/src/kora/client/transport.py) for the matching methods covering runs, deploys, artifacts, schedules, and comparisons.
 
+When you finish these HTTP and Python calls in this terminal, run `unset KORA_URL KORA_TOKEN` (or open a fresh terminal) before returning to personal CLI commands such as `kora setup`, `kora up`, or `kora demo --run`.
+
 ## Connect stdio MCP servers
 
-`scripts/install_personal.sh` installs `kora[mcp]` automatically. Configure your local MCP host to launch Kora's two stdio servers using the absolute executable path, setting `KORA_URL` and `KORA_MCP_TOKEN` (from `$HOME/.local/share/kora/personal/credentials`) in each server's environment.
+`scripts/install_personal.sh` installs `kora[mcp]` automatically, and release packages include MCP on Apple silicon macOS and Linux (MCP is unavailable on Intel macOS packages because the locked `cryptography` wheel is not built for that target). Configure your local MCP host to launch Kora's two stdio servers using the absolute executable path from your installation (the source-install path is shown below), setting `KORA_URL` and `KORA_MCP_TOKEN` (from `$HOME/.local/share/kora/personal/credentials`) in each server's environment.
 
 ```sh
 "$HOME/.local/share/kora/app/bin/kora" mcp --server authoring

@@ -4,6 +4,8 @@ description: "Локальная проверка PostgreSQL и S3, запуск
 sidebar: { label: "Настройка сервера" }
 ---
 
+Для этих шагов нужна локальная Git-копия Kora в `$HOME/src/kora` со скриптом проверки и файлами Docker Compose, даже если сам CLI `kora` установлен из пакета.
+
 Скрипт `deploy/team/check.sh` прогоняет одноразовую локальную проверку PostgreSQL и версионируемого S3 и сразу удаляет свои контейнеры и тома. Стек `deploy/team-server/` запускает постоянный HTTPS-сервер `kora serve-team` с PostgreSQL 16 и RustFS (или внешним S3) для проверки миграций, TLS-проб `/healthz`, входа через OIDC, ролей `kora admin` и публикации графов.
 
 Контейнер `worker` из этого Compose-файла не выполняет командные запуски. Команда `kora worker` стартует только с парой `--runtime docker` и `--docker-config /path/to/worker.json`. В `deploy/team-server/docker-compose.yml` передаётся `--runtime local` без `--docker-config` и без сокета Docker, поэтому контейнер проверяет настройки HTTPS и выходит с кодом `78` (`worker_runtime_unavailable`). Стандартный `kora serve-team` также принимает только локальные привязки воркера и не имеет флага CLI для запуска живых агентов Codex/Pi или создания PR в Git.

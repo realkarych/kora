@@ -78,7 +78,7 @@ If you are on Linux or only checking the compiler, you can stop here and continu
 
 ## Run on synthetic input
 
-Running the graph requires the local service on an Apple silicon Mac. Each new `kora run` uses your Codex or Pi subscription quota. Start the service if stopped (`kora up --codex "$HOME/.local/share/kora/codex/0.179.0/codex"` or `kora up --pi`), then start a run with `kora run`.
+Running the graph requires the local service on an Apple silicon Mac. Each new `kora run` uses your Codex or Pi subscription quota. Start the service if stopped (`kora setup` or `kora up`, adding `--pi` for Pi), then start a run with `kora run`.
 
 ```sh
 kora run graph.py \

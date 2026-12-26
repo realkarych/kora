@@ -4,17 +4,26 @@ description: "Готовые примеры из репозитория Kora д�
 sidebar: { label: "Примеры" }
 ---
 
-Все примеры лежат в вашей локальной копии репозитория (`$HOME/src/kora`). Локальные примеры по умолчанию используют `harness="codex"`. Если у вас запущен `kora up --pi`, скопируйте файл и замените `harness="codex"` на `harness="pi"`.
+Встроенный пример `feedback` можно посмотреть без Git-копии репозитория командой `kora demo`. Для офлайн-предпросмотра не нужны ни настройка, ни аккаунт. Команда `kora setup` требуется только перед `kora demo --run`, который отправляет пример через вашу подписку.
+
+Остальные примеры находятся в репозитории Kora в каталоге `$HOME/src/kora`. Если вы установили Kora из пакета и локальной копии ещё нет, клонируйте репозиторий, не перезаписывая существующий каталог.
+
+```sh
+mkdir -p "$HOME/src"
+test -e "$HOME/src/kora" || git clone https://github.com/realkarych/kora.git "$HOME/src/kora"
+```
+
+Локальные примеры по умолчанию используют `harness="codex"`. Если у вас запущен `kora setup --pi`, скопируйте файл и замените `harness="codex"` на `harness="pi"`.
 
 ## Примеры по задачам
 
 | Пример | Что показывает | Где запускается |
 | --- | --- | --- |
-| [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py) | Один агент размечает `M1`..`M4` как `delivery` или `billing` | Локально на Mac (`kora up`) |
-| [`weekly_report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/README.md) | Группировка агентом и проверка Python с подсчётом уникальных клиентов | Локально на Mac (`kora up`) |
-| [`ci_triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Цепочка из двух агентов, где второй проверяет цитату первого по логу | Локально на Mac (`kora up`) |
-| [`match_request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py) | Ветвление CEL по числу совпадений между `link` и `review` | Локально на Mac (`kora up`) |
-| [`compare_matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/README.md) | Сравнение двух агентов по причине и симптому плюс пересечение списков без модели | Локально на Mac (`kora up`) |
+| [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py) | Один агент размечает `M1`..`M4` как `delivery` или `billing` | Локально на Mac (`kora setup` или `kora demo --run`) |
+| [`weekly_report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/README.md) | Группировка агентом и проверка Python с подсчётом уникальных клиентов | Локально на Mac (`kora setup`) |
+| [`ci_triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Цепочка из двух агентов, где второй проверяет цитату первого по логу | Локально на Mac (`kora setup`) |
+| [`match_request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py) | Ветвление CEL по числу совпадений между `link` и `review` | Локально на Mac (`kora setup`) |
+| [`compare_matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/README.md) | Сравнение двух агентов по причине и симптому плюс пересечение списков без модели | Локально на Mac (`kora setup`) |
 | [`walking-skeleton`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py) | Статическая компиляция агента, команды и CLI-подтверждения | Офлайн-компиляция (macOS, Linux) |
 | [`sql_orders`](https://github.com/realkarych/kora/blob/master/examples/sql_orders/graph.py) | Сравнение двух SQL-кандидатов с привязкой к коммиту плюс локальный скрипт SQLite | Офлайн-компиляция и скрипт Python |
 | [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/README.md) | Интерактивная офлайн-тренировка проверки цитат для поддержки и CI | Локальный скрипт Python |
@@ -23,7 +32,7 @@ sidebar: { label: "Примеры" }
 
 ## Живые примеры на Mac
 
-Убедитесь, что локальный сервис Codex запущен (`kora up --codex "$HOME/.local/share/kora/codex/0.179.0/codex"`). Каждый новый `kora run` использует квоту вашей подписки Codex или Pi.
+Убедитесь, что локальный сервис запущен командой `kora setup` (или `kora setup --pi` для Pi). Каждый новый `kora run` использует квоту вашей подписки Codex или Pi.
 
 ### Еженедельный отчёт с подсчётом уникальных клиентов
 
@@ -66,7 +75,7 @@ kora lineage art_ID --direction upstream
 
 ## Офлайн-упражнения без модели
 
-Запустите интерактивную проверку цитат из `$HOME/src/kora` через установленный Python Kora. Для неё не нужны запущенный сервис, вход в аккаунт или подписка.
+Запустите интерактивную проверку цитат из `$HOME/src/kora` через Python из установки Kora. Для неё не нужны запущенный сервис, вход в аккаунт или подписка. Команда ниже использует путь сборки из исходников (`$HOME/.local/share/kora/app/bin/python`). Для пакетной установки замените его на `<bundle>/runtime/bin/python3.11` (например `/usr/lib/kora/runtime/bin/python3.11` при установке через APT или `runtime/bin/python3.11` внутри распакованного архива либо `$HOME/.kora-homebrew`).
 
 ```sh
 cd "$HOME/src/kora"

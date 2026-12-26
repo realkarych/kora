@@ -10,11 +10,11 @@ Run `kora --version` to verify the binary, and pass `--help` to any command or s
 
 | Variable | Behavior |
 | --- | --- |
-| `KORA_URL`, `KORA_TOKEN` | Explicit API origin and CLI bearer token. Setting either leaves personal mode and requires both, taking precedence over `KORA_STATE_DIR` and the default personal directory. |
-| `KORA_STATE_DIR` | Private personal service directory (default `$HOME/.local/share/kora/personal`). Used when `KORA_URL` and `KORA_TOKEN` are unset. Only `up`, `down`, and `run` pick up the default directory automatically. |
+| `KORA_URL`, `KORA_TOKEN` | Explicit API origin and CLI bearer token. Setting any remote variable (`KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE`, or `KORA_MCP_TOKEN`) leaves personal mode and requires both `KORA_URL` and `KORA_TOKEN`, taking precedence over `KORA_STATE_DIR` and the default personal directory. |
+| `KORA_STATE_DIR` | Private personal service directory (default `$HOME/.local/share/kora/personal`). Used when remote variables are unset. When `KORA_NAMESPACE` is unset or `default`, `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `result`, `open`, and `doctor --personal` pick up the default directory automatically. |
 | `KORA_NAMESPACE` | Namespace used when `--namespace` is omitted. When both are unset in personal mode with `KORA_STATE_DIR`, namespace defaults to `default`. |
 | `KORA_CA_BUNDLE` | Issuing CA bundle path for private HTTPS certificates (`SSL_CERT_FILE` is ignored). |
-| `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | Absolute path to the regular pinned Codex `0.179.0` or Pi `1.10.0` executable for `kora up` and `kora api`. |
+| `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | Absolute path to the regular pinned Codex `0.179.0` or Pi `1.10.0` executable for `kora setup`, `kora up`, `kora api`, and `kora doctor --personal`. |
 | `KORA_MCP_TOKEN` | Dedicated bearer token for `kora mcp`. |
 
 See [Settings and state](./settings.md) for manual `kora api` variables and state directory permissions.
@@ -35,10 +35,10 @@ Most API and inspection commands print compact text by default and accept `--jso
 ## Common flags
 
 - `--param 'KEY=JSON'` passes one JSON literal (`run`, `trigger`, `schedule set`). Repeat per key and wrap strings in double quotes inside single shell quotes.
-- `--idempotency-key KEY` deduplicates starts on `run` and `trigger`. Reuse with identical inputs on retry.
+- `--idempotency-key KEY` deduplicates starts on `run`, `trigger`, and `demo --run`. Reuse with identical inputs on retry.
 - `--graph-version gv_ID` pins a version on `trigger`, `launchable-graphs`, `set-default`, and `schedule set`.
-- `--state-dir PATH` selects a personal state directory on `up`, `down`, `run`, `deploy`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, and `open`. Other commands read `KORA_STATE_DIR`.
-- `--wait` and `--timeout SECONDS` wait `1` to `600` seconds (default `120`) on `trigger` and `result` (`run` always waits and takes `--timeout`).
+- `--state-dir PATH` selects a personal state directory on `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open`, and `doctor --personal`. Other commands read `KORA_STATE_DIR`.
+- `--wait` and `--timeout SECONDS` wait `1` to `600` seconds (default `120`) on `trigger` and `result` (`run` and `demo --run` always wait and take `--timeout`).
 - `--limit N` and `--cursor TOKEN` paginate list endpoints (`1` to `100`). Keep the same filters and `--limit` with `next_cursor`.
 
 ## Command map
@@ -49,6 +49,10 @@ Guides in [Install](./install.md), [Web console](./console.md), [Team use](./tea
 
 | Command | Purpose |
 | --- | --- |
+| `kora setup` | Verify pinned Codex or Pi and start or reuse the local service on a free port (`--codex`, `--pi`, `--port`, `--state-dir`, `--json`) |
+| `kora install-agent codex\|pi` | Download and verify pinned Codex `0.179.0` or Pi `1.10.0` on Apple silicon (`--json`) |
+| `kora demo` | Preview four synthetic messages offline or deploy and run `feedback` with `--run` (`--idempotency-key`, `--timeout`, `--state-dir`, `--json`) |
+| `kora update` | Check GitHub Releases on demand and print upgrade advice without changing files (`--json`) |
 | `kora up` | Start or reuse the local service (`--codex`, `--pi`, `--port`, `--state-dir`, `--json`) |
 | `kora down` | Stop the local service and keep its database and credentials (`--state-dir`, `--json`) |
 | `kora open [RUN_ID]` | Open the web console or a specific run in the browser (`--namespace`, `--state-dir`) |
@@ -76,7 +80,7 @@ Guides in [Runs, costs, and traces](./runs.md).
 | --- | --- |
 | `kora run PATH` | Compile, deploy, start, and wait for the saved result (`--param`, `--idempotency-key`, `--timeout`) |
 | `kora trigger GRAPH` | Start a deployed graph (`--graph-version`, `--param`, `--idempotency-key`, `--wait`, `--timeout`) |
-| `kora runs` | List namespace runs (`--graph`, `--status`, `--target`, `--since`, `--until`) |
+| `kora runs` | List namespace runs (`--graph`, `--status`, `--target`, `--since`, `--until`, `--state-dir`) |
 | `kora events RUN_ID` | Read a page of saved run, node, and attempt events (`--limit`, `--cursor`, `--state-dir`) |
 | `kora result RUN_ID` | Read saved JSON output of a succeeded run (`--wait`, `--timeout`, `--state-dir`) |
 | `kora inputs RUN_ID` | Preview saved parameters up to 16 KiB and 32 levels |
@@ -114,4 +118,4 @@ Guides in [Team setup](./team-setup.md), [Integrations](./integrations.md), and 
 | `kora db upgrade` / `bootstrap-team` / `issue-worker-token` | Migrate databases, bootstrap team owners, and issue worker tokens (`--rotate`) |
 | `kora serve-team` / `kora worker` | Serve the HTTPS team API (`--host`, `--port`, `--worker-port`) or run an HTTPS worker (`--runtime`, `--docker-config`, `--once`) |
 | `kora mcp --server authoring\|operating` | Serve Kora stdio MCP tools (`--url`) |
-| `kora plugins list` / `kora doctor` / `kora conformance` | Inspect providers (`--schema`), check local-runner roots (`--state-root`), and run conformance |
+| `kora plugins list` / `kora doctor` / `kora conformance` | Inspect providers (`--schema`), check personal setup (`--personal`, `--state-dir`, `--codex`, `--pi`) or local-runner roots (`--state-root`), and run conformance |

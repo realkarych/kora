@@ -72,7 +72,7 @@ def route_ticket():
     )
 ```
 
-Если локальный сервис запущен с Pi (`kora up --pi`), замените `harness="codex"` на `harness="pi"`. Все агенты в графе должны совпадать с выбранным на сервисе harness.
+Если локальный сервис запущен с Pi (`kora setup --pi`), замените `harness="codex"` на `harness="pi"`. Поле `harness` у всех агентов в графе должно совпадать с тем, что запущено на сервисе (Codex или Pi).
 
 ### Как связаны пять шагов
 
@@ -95,10 +95,10 @@ kora compile graph.py --format json >graph.json
 
 ## Запустите на синтетических тикетах
 
-Каждый новый `kora run` обращается к Codex или Pi и расходует квоту вашей подписки. При необходимости запустите сервис (`kora up --pi` для Pi) и проверьте `route_ticket` на обращении с одним явным совпадением.
+Каждый новый `kora run` обращается к Codex или Pi и расходует квоту вашей подписки. Сначала выполните `kora setup` (или `kora setup --pi` для Pi). Если сервис уже запущен с тем же выбором (Codex или Pi), `kora setup` оставляет его работать без перезапуска. Чтобы переключиться между Codex и Pi, сначала остановите его командой `kora down` или выделите отдельные `--state-dir` и порт.
 
 ```sh
-kora up --codex "$HOME/.local/share/kora/codex/0.179.0/codex"
+kora setup
 kora run graph.py --idempotency-key route-single-001 --json \
   --param 'tickets={"incoming":"My parcel never arrived","open":[{"id":"T-101","summary":"Missing parcel delivery"},{"id":"T-102","summary":"Duplicate invoice charge"}]}'
 ```

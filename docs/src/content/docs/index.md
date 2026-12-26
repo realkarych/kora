@@ -17,7 +17,7 @@ hero:
 
 In this [ticket routing example](./graphs.md), `search` found one matching ticket. The graph chose `link`, skipped `review`, and returned `{"action":"link"}`. The example uses test data and leaves real tickets untouched.
 
-This **pre-alpha** runs text-only Codex `0.179.0` and Pi `1.10.0` graphs on Apple silicon Macs. You can [compile graphs offline](./install.md#offline-compiler-on-macos-or-linux) on macOS and Linux without a model account.
+This **pre-alpha** runs personal text-only Codex `0.179.0` and Pi `1.10.0` graphs on Apple silicon Macs. On Intel macOS and Linux, you can use the CLI against a remote service or [compile graphs offline](./install.md#offline-compiler-on-macos-or-linux) without a model account.
 
 ## Explore Kora
 

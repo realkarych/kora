@@ -64,7 +64,7 @@ For offline qualification use the [pinned staging script](../scripts/ci/setup_pi
 
 ### Codex with a ChatGPT subscription
 
-On an Apple silicon Mac with the development environment installed, sign in to Codex with ChatGPT in the default profile. Use the `codex-aarch64-apple-darwin` executable from the [Codex 0.179.0 release](https://github.com/openai/codex/releases/tag/rust-v0.179.0). The [installer instructions](../docs/src/content/docs/install.md) verify the SHA-256 of `codex-aarch64-apple-darwin.tar.gz` (`284f2bc9c57035c21502ccbec64ffee0f3b10f869f84c639b2cfaf636c9bfb60`) against the release asset metadata before extraction and check the binary against the [personal Codex pin](../src/kora/plugins/harness/codex/personal.py). Run this opt-in check from the repository root. It sends four fixed synthetic messages and consumes subscription usage.
+On an Apple silicon Mac with the development environment installed, sign in to Codex with ChatGPT in the default profile. Use the `codex-aarch64-apple-darwin` executable from the [Codex 0.179.0 release](https://github.com/openai/codex/releases/tag/rust-v0.179.0). The [agent installer](../src/kora/cli/install_agent.py) used by [the guide](../docs/src/content/docs/install.md) verifies the pinned size and SHA-256 of both the archive and the extracted executable. Run this opt-in check from the repository root. It sends four fixed synthetic messages and consumes subscription usage.
 
 ```sh
 uv run --no-sync python -m tests.plugins.harness.codex.live_chatgpt /path/to/codex-aarch64-apple-darwin

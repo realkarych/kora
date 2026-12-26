@@ -10,7 +10,7 @@ To let a local script trigger the active default version of `classify_support` o
 
 Local webhooks require HTTPS on `127.0.0.1` with a fixed nonzero `--port`, a TLS certificate and unencrypted private key for `127.0.0.1`, a private directory (`0700`) outside Git for `KORA_API_WEBHOOK_SECRETS`, and Python 3.9 or newer on `PATH` for the setup and sender snippets below. If `kora up` uses port `8000`, stop it first with `kora down`.
 
-In Terminal 1, run this parenthesized block in an interactive terminal with job control so `exec` makes `kora api` the process group leader (`PID = PGID`). Replace `cert_file` and `key_file` with your certificate paths.
+In Terminal 1, run this parenthesized block in an interactive terminal with job control so `exec` makes `kora api` the process group leader (`PID = PGID`). Replace `cert_file` and `key_file` with your certificate paths. The block uses the source-install executable (`"$base/app/bin/kora"`) and the `kora install-agent codex` location (`"$base/codex/0.179.0/codex"`). On a package install, replace `"$base/app/bin/kora"` with `kora` or your package's absolute `kora` path.
 
 ```sh
 cert_file="/path/to/cert.pem"

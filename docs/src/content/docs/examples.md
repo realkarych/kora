@@ -4,17 +4,26 @@ description: "Pick and run checked-in Kora examples on a local Mac, offline with
 sidebar: { label: "Examples" }
 ---
 
-Every example lives inside your local Kora repository (`$HOME/src/kora`). Local Mac examples default to `harness="codex"`. If you run `kora up --pi`, copy the file and change every `harness="codex"` to `harness="pi"`.
+To try the bundled `feedback` sample without a Git checkout, run `kora demo` for an offline preview. It needs no setup or account. Run `kora setup` first only when you want `kora demo --run` to send the sample through your subscription.
+
+The rest of the examples live in the Kora repository under `$HOME/src/kora`. If you installed Kora from a package and do not have a checkout yet, clone the repository without overwriting an existing directory.
+
+```sh
+mkdir -p "$HOME/src"
+test -e "$HOME/src/kora" || git clone https://github.com/realkarych/kora.git "$HOME/src/kora"
+```
+
+Local Mac examples default to `harness="codex"`. If you run `kora setup --pi`, copy the file and change every `harness="codex"` to `harness="pi"`.
 
 ## Examples by goal
 
 | Example | What it shows | Where it runs |
 | --- | --- | --- |
-| [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py) | Single agent labeling `M1`..`M4` as `delivery` or `billing` | Local Mac (`kora up`) |
-| [`weekly_report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/README.md) | Agent grouping plus Python check ranking topics by unique customers | Local Mac (`kora up`) |
-| [`ci_triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Two-agent chain where the second agent checks the first log quote | Local Mac (`kora up`) |
-| [`match_request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py) | CEL branch routing one match to `link` and other counts to `review` | Local Mac (`kora up`) |
-| [`compare_matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/README.md) | Two agents compared by cause and symptom plus model-free list intersection | Local Mac (`kora up`) |
+| [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py) | Single agent labeling `M1`..`M4` as `delivery` or `billing` | Local Mac (`kora setup` or `kora demo --run`) |
+| [`weekly_report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/README.md) | Agent grouping plus Python check ranking topics by unique customers | Local Mac (`kora setup`) |
+| [`ci_triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Two-agent chain where the second agent checks the first log quote | Local Mac (`kora setup`) |
+| [`match_request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py) | CEL branch routing one match to `link` and other counts to `review` | Local Mac (`kora setup`) |
+| [`compare_matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/README.md) | Two agents compared by cause and symptom plus model-free list intersection | Local Mac (`kora setup`) |
 | [`walking-skeleton`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py) | Static compile of an agent, command gate, and CLI approval | Offline compile (macOS, Linux) |
 | [`sql_orders`](https://github.com/realkarych/kora/blob/master/examples/sql_orders/graph.py) | Two-candidate SQL benchmark and bound VCS approval plus offline SQLite check | Offline compile and Python script |
 | [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/README.md) | Interactive offline rehearsal of quote checks on support and CI cases | Offline Python script |
@@ -23,7 +32,7 @@ Every example lives inside your local Kora repository (`$HOME/src/kora`). Local 
 
 ## Try live examples on a Mac
 
-Make sure your local Codex service is running (`kora up --codex "$HOME/.local/share/kora/codex/0.179.0/codex"`). Each new `kora run` uses your Codex or Pi subscription quota.
+Make sure your local service is running with `kora setup` (or `kora setup --pi` for Pi). Each new `kora run` uses your Codex or Pi subscription quota.
 
 ### Weekly report with customer deduplication
 
@@ -66,7 +75,7 @@ kora lineage art_ID --direction upstream
 
 ## Try offline exercises without a model
 
-Run the interactive quote-verification rehearsal from `$HOME/src/kora` using your installed Kora Python environment. It requires no running service, sign-in, or subscription.
+Run the interactive quote-verification rehearsal from `$HOME/src/kora` using Kora's Python interpreter. It requires no running service, sign-in, or subscription. The command below uses the source-install prefix (`$HOME/.local/share/kora/app/bin/python`). On a package install, use `<bundle>/runtime/bin/python3.11` instead (for example `/usr/lib/kora/runtime/bin/python3.11` on APT, or `runtime/bin/python3.11` inside your extracted archive or `$HOME/.kora-homebrew` directory).
 
 ```sh
 cd "$HOME/src/kora"

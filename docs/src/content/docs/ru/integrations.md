@@ -8,17 +8,20 @@ sidebar: { label: "Интеграции" }
 
 ## Чтение результата по HTTP
 
-Персональный сервис `kora up` по умолчанию слушает `http://127.0.0.1:8000` (при `--port 0` посмотрите порт в `$HOME/.local/share/kora/personal/runtime.json`). Токены лежат в `$HOME/.local/share/kora/personal/credentials`.
+По умолчанию `kora setup` выбирает свободный локальный порт, поэтому берите рабочий URL из `kora setup --json` вместо фиксированного порта `8000`. Токены лежат в `$HOME/.local/share/kora/personal/credentials`.
 
-Сохраните ID успешного запуска в `run_id` и передайте заголовок `Authorization` в `curl` через stdin, чтобы токен не попал в список аргументов процесса.
+Откройте чистый новый терминал со стандартным каталогом состояния (нужен `jq`, а удалённые переменные должны быть сняты) и подставьте в `run_id` ID прошлого успешного запуска. Команда `kora setup --json` запустит сервис Codex или оставит работать уже запущенный (для Pi добавьте `--pi`). При ошибке на любом шаге цепочка остановится до отправки запроса и не закроет терминал, а токен уйдёт в `curl` через stdin, не попадая в аргументы процесса.
 
 ```sh
 base="$HOME/.local/share/kora"
 run_id="run_01J00000000000000000000001"
-export KORA_URL="http://127.0.0.1:8000"
-export KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' "$base/personal/credentials")"
-printf 'Authorization: Bearer %s\n' "$KORA_TOKEN" | \
-  curl -fsS -H @- "$KORA_URL/api/v1/namespaces/default/runs/$run_id/result"
+setup_json="$(kora setup --json)" &&
+  KORA_URL="$(printf '%s\n' "$setup_json" | jq -er '.url')" &&
+  KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' "$base/personal/credentials")" &&
+  test -n "$KORA_TOKEN" &&
+  export KORA_URL KORA_TOKEN &&
+  printf 'Authorization: Bearer %s\n' "$KORA_TOKEN" | \
+    curl -fsS -H @- "$KORA_URL/api/v1/namespaces/default/runs/$run_id/result"
 ```
 
 Ожидается HTTP `200` с полями `run_id`, `graph_version_id`, `node_path`, `attempt_id`, `status`, `output`, `usage` и `usage_coverage`. Незавершённый или упавший запуск вернёт HTTP `409` (`API002`), а отсутствие права `transcripts` вернёт HTTP `403` (`API005`).
@@ -34,7 +37,7 @@ printf 'Authorization: Bearer %s\n' "$KORA_TOKEN" | \
 
 ## Асинхронный Python-клиент
 
-Клиент `kora.client.KoraClient` входит в установленный Python Kora (`$HOME/.local/share/kora/app/bin/python`). Для приватного HTTPS CA передайте `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])`.
+Клиент `kora.client.KoraClient` входит в установленный Python Kora. В примере ниже указан путь сборки из исходников (`$HOME/.local/share/kora/app/bin/python`). Для пакетной установки замените его на `<bundle>/runtime/bin/python3.11` (например `/usr/lib/kora/runtime/bin/python3.11` для APT). Для приватного HTTPS CA передайте `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])`.
 
 В том же терминале с заданными `KORA_URL`, `KORA_TOKEN` и `run_id` прочитайте сохранённый результат и обзор трассировки попытки.
 
@@ -65,9 +68,11 @@ PY
 
 В первой строке выведутся `succeeded` и словарь `output`, во второй — `classify` и `request_state`. Методы клиента возвращают типизированную модель Pydantic в `.response` и исходный проверенный словарь JSON в `.document`. Полный список методов клиента смотрите в [`src/kora/client/transport.py`](https://github.com/realkarych/kora/blob/master/src/kora/client/transport.py).
 
+Когда закончите работу с HTTP и Python в этом терминале, выполните `unset KORA_URL KORA_TOKEN` (или откройте новый терминал), прежде чем возвращаться к локальным командам CLI вроде `kora setup`, `kora up` или `kora demo --run`.
+
 ## Локальные stdio MCP-серверы
 
-Скрипт `scripts/install_personal.sh` ставит `kora[mcp]` сразу. Настройте свой MCP-хост на запуск двух stdio-команд по абсолютному пути, передав в окружение только `KORA_URL` и `KORA_MCP_TOKEN` из `$HOME/.local/share/kora/personal/credentials`.
+Скрипт `scripts/install_personal.sh` ставит `kora[mcp]` сразу, а релизные пакеты включают MCP на Apple silicon macOS и Linux (на Intel macOS пакет собирается без MCP, так как для этой архитектуры нет закреплённого `cryptography`). Настройте свой MCP-хост на запуск двух stdio-команд по абсолютному пути вашей установки (ниже показан путь сборки из исходников), передав в окружение только `KORA_URL` и `KORA_MCP_TOKEN` из `$HOME/.local/share/kora/personal/credentials`.
 
 ```sh
 "$HOME/.local/share/kora/app/bin/kora" mcp --server authoring

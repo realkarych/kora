@@ -1,17 +1,50 @@
 ---
 title: "Install Kora"
-description: "Install Kora on an Apple silicon Mac with pinned Codex or Pi, or set up the offline compiler on macOS and Linux."
+description: "Choose a Kora package or source install for Apple silicon personal runs, remote CLI use, or offline graph compilation."
 sidebar: { label: "Install" }
 ---
 
-Pick the path that fits your machine.
+Pick the setup that matches your machine.
 
-- **Run graphs locally on an Apple silicon Mac** (`Darwin arm64`) with a ChatGPT subscription through Codex `0.179.0` or Pi `1.10.0`. Follow the sections below.
-- **Compile and validate graphs offline on macOS or Linux** without Node, `pnpm`, Xcode, or a model login. Skip straight to [Offline compiler on macOS or Linux](#offline-compiler-on-macos-or-linux).
+| Platform | Package channels | Personal local agents | Optional integrations |
+| --- | --- | --- | --- |
+| Apple silicon Mac (`Darwin arm64`) | Homebrew, archive, source | Codex `0.179.0` or Pi `1.10.0` | MCP, team auth, GitHub App |
+| Intel Mac (`x86_64`, archive label `amd64`) | Homebrew, archive | Unavailable (remote CLI and offline compiler only) | Core CLI, `serve`, PostgreSQL, S3 only |
+| Linux (`arm64` or `amd64`, glibc `2.36`+) | Homebrew, APT, archive, `.deb` | Unavailable (remote CLI and offline compiler only) | MCP, team auth, GitHub App |
 
-## Mac prerequisites
+All release bundles include the CLI, static compiler, CPython, native SQLite, web console assets, and `serve`, PostgreSQL, and S3 support. On Intel macOS, MCP, team authentication, and GitHub App integration are unavailable because the locked `cryptography` wheel is not built for that target.
 
-Local execution installs from a Git checkout on Apple silicon macOS (`Darwin arm64`). Install these tools on `PATH` first.
+Check [GitHub Releases](https://github.com/realkarych/kora/releases) first. If no release is listed there yet, Homebrew, APT, and standalone archives are not published yet. Start with [Install from source](#install-from-source) on an Apple silicon Mac, or [Offline compiler on macOS or Linux](#offline-compiler-on-macos-or-linux) on Intel macOS or Linux.
+
+## Install a published package
+
+Once a release is published, choose the channel that fits your machine. After installing a package on an Apple silicon Mac, continue straight to [Set up personal runs on Apple silicon](#set-up-personal-runs-on-apple-silicon).
+
+### Homebrew on macOS or Linux
+
+```sh
+brew tap realkarych/tap
+brew install realkarych/tap/kora
+kora --version
+```
+
+Homebrew keeps the original release archive and extracts a verified private copy under `$HOME/.kora-homebrew` on first use. Keep your home directory private. Running `kora --version` alone does not unpack the runtime.
+
+### APT on Debian or Ubuntu
+
+On Debian 12 or Ubuntu 24.04 (`amd64` or `arm64`), follow the [APT instructions in the Kora release guide](https://github.com/realkarych/kora/blob/master/design/releases.md#apt) to verify the published 40-character signing key fingerprint, register `kora.sources`, and run `sudo apt install kora`. For a one-time install without registering an upgrade source, verify the matching `.deb` package against `SHA256SUMS` as described in the same section.
+
+### Standalone archives
+
+On macOS or Linux (`arm64` or `amd64`), follow the [standalone archive instructions in the Kora release guide](https://github.com/realkarych/kora/blob/master/design/releases.md#standalone-archives) to verify `SHA256SUMS` and unpack into a new private directory per version. macOS archives are not Apple-notarized. Do not disable operating system protections, and build from source instead if you prefer.
+
+### Check for updates
+
+Run `kora update` to check GitHub Releases on demand and print the upgrade command for your installation channel. It changes no files. Stop any personal service with `kora down` and back up state before upgrading as described in [Settings and state](./settings.md).
+
+## Install from source
+
+This path works before the first published release and installs a complete Apple silicon personal build from a Git checkout. Install these pinned tools on `PATH` first.
 
 - `git` and Xcode Command Line Tools (`xcode-select --install`, which provides `clang` and `/usr/bin/patch`).
 - [`uv`](https://docs.astral.sh/uv/getting-started/installation/) for locked Python packages and Python `3.11.18` from [`.python-version`](https://github.com/realkarych/kora/blob/master/.python-version).
@@ -31,8 +64,6 @@ pnpm --version
 
 Expect `Darwin arm64`, a path to `clang`, Node `v24.24.0`, and `pnpm` `12.29.0`.
 
-## Clone and install the CLI
-
 Clone into `$HOME/src/kora` and install into a new prefix directory (`$HOME/.local/share/kora/app`) with [`scripts/install_personal.sh`](https://github.com/realkarych/kora/blob/master/scripts/install_personal.sh). The script creates the target with mode `0700` and refuses to overwrite an existing directory, so pick a fresh directory name when upgrading.
 
 ```sh
@@ -44,95 +75,58 @@ export PATH="$HOME/.local/share/kora/app/bin:$PATH"
 kora --version
 ```
 
-Add `export PATH="$HOME/.local/share/kora/app/bin:$PATH"` to your shell profile so `kora` stays on `PATH` in new terminals. To build offline from a populated local `pnpm` store, export `KORA_BUILD_OFFLINE=1` before running the script.
+Add `export PATH="$HOME/.local/share/kora/app/bin:$PATH"` to your shell profile so `kora` stays on `PATH` in new terminals. To build offline from a populated local `pnpm` store, export `KORA_BUILD_OFFLINE=1` before running the script. Once `kora --version` succeeds, continue to personal setup below.
 
-## Install and sign in to Codex
+## Set up personal runs on Apple silicon
 
-Kora pins `codex-aarch64-apple-darwin` from the [Codex 0.179.0 release](https://github.com/openai/codex/releases/tag/rust-v0.179.0) and checks its SHA-256 digest on startup and before every turn.
-
-Download the archive, verify both archive and extracted binary digests, and install into a new private directory (`mkdir -m 700` refuses to overwrite an existing install).
+Start with an offline preview. `kora demo` needs no sign-in and sends no prompts. Then run `kora setup` and check your environment with `kora doctor --personal`.
 
 ```sh
-(
-  set -eu
-  umask 077
-  work="$(mktemp -d)"
-  trap 'rm -rf "$work"' EXIT
-  cd "$work"
-  archive="codex-aarch64-apple-darwin.tar.gz"
-  curl -fLO "https://github.com/openai/codex/releases/download/rust-v0.179.0/$archive"
-  echo "284f2bc9c57035c21502ccbec64ffee0f3b10f869f84c639b2cfaf636c9bfb60  $archive" | shasum -a 256 -c -
-  tar -xzf "$archive"
-  echo "dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf  codex-aarch64-apple-darwin" | shasum -a 256 -c -
-  target="$HOME/.local/share/kora/codex/0.179.0"
-  mkdir -p "$(dirname "$target")"
-  mkdir -m 700 "$target"
-  install -m 500 codex-aarch64-apple-darwin "$target/codex"
-)
+kora demo
+kora setup
+kora doctor --personal
 ```
 
-Sign in with your ChatGPT account outside the subshell so credentials are saved in `~/.codex`.
+`kora setup` checks for native Codex `0.179.0` under `$HOME/.local/share/kora/codex/0.179.0/` before searching `PATH`, then starts or reuses a private loopback service on a free port (`--port 0` by default). Automatic `PATH` discovery resolves symlinks with `realpath` before checking the binary, whereas an explicit `--codex`, `KORA_PERSONAL_CODEX`, or `KORA_PERSONAL_PI` path rejects symlinks. Wrapper scripts and unverified builds are always rejected.
+
+If Codex `0.179.0` is missing, install and verify it with `kora install-agent codex`, sign in separately with your ChatGPT account, and repeat `kora setup` and `kora doctor --personal`.
 
 ```sh
+kora install-agent codex
 "$HOME/.local/share/kora/codex/0.179.0/codex" login
 ```
 
-## Start the local service
+`kora install-agent` verifies the official archive and extracted binary SHA-256 digests, installs into `$HOME/.local/share/kora/codex/0.179.0/codex` with mode `0500`, and never replaces an existing file or touches other agent installs. `kora doctor --personal` verifies platform, runtime, binary, and service without launching an agent or checking your ChatGPT login.
 
-Start the loopback service with the absolute path to the installed Codex binary.
+Once signed in, you can opt in to a live test run of the bundled `feedback` graph. `kora demo --run` sends four synthetic messages through your ChatGPT subscription, publishes `feedback` as the default version, and uses idempotency key `kora-demo-feedback-v1` so repeating the command recovers the same run.
 
 ```sh
-kora up --codex "$HOME/.local/share/kora/codex/0.179.0/codex"
+kora demo --run
+kora open
 ```
 
-On success, Kora prints the bound URL and private state directory.
+Expect `delivery` for `M1` and `M4`, and `billing` for `M2` and `M3`. Leave the service running and continue to [Your first graph](./first-graph.md), or stop it with `kora down` (which keeps your database and credentials).
 
-```text
-Started at http://127.0.0.1:8000 (namespace default)
-State directory /Users/you/.local/share/kora/personal
-Run a graph with kora run graph.py --param KEY=JSON.
-Stop the service with kora down.
-```
-
-Leave the service running and continue to [Your first graph](./first-graph.md). If `kora up` fails, read `$HOME/.local/share/kora/personal/service.log` before retrying (the next start truncates it) and check [Troubleshooting](./troubleshoot.md).
-
-Leave `KORA_URL` and `KORA_TOKEN` unset when targeting the local service. Only `up`, `run`, and `down` use `$HOME/.local/share/kora/personal` automatically, so export `KORA_STATE_DIR="$HOME/.local/share/kora/personal"` in shells where you run read commands like `kora runs` or `kora cost`. Stop the service with `kora down`. For custom ports, multiple state directories, database upgrades, and backups, see [Settings and state](./settings.md).
+Leave `KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE`, and `KORA_MCP_TOKEN` unset in personal mode. The default directory `$HOME/.local/share/kora/personal` works automatically with `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `result`, `open`, and `doctor --personal`. Export `KORA_STATE_DIR="$HOME/.local/share/kora/personal"` for other commands such as `kora events`, `kora trace`, or `kora cost`. If startup fails, read `$HOME/.local/share/kora/personal/service.log` before retrying (the next start clears it) and check [Troubleshooting](./troubleshoot.md). For fixed ports (`kora up` uses `8000` by default), separate state directories, and SQLite upgrades, see [Settings and state](./settings.md).
 
 ## Optional Pi setup
 
-To run graphs with Pi and a ChatGPT subscription, download `pi-darwin-arm64.tar.gz` from the [Pi 1.10.0 release](https://github.com/earendil-works/pi/releases/tag/v1.10.0), verify both archive and extracted `pi/pi` digests, and install into `$HOME/.local/share/kora/pi/1.10.0`.
+To run graphs with Pi `1.10.0` and a ChatGPT subscription on Apple silicon, install the verified binary, sign in, confirm the session, and start setup with `--pi`. Run `kora down` first if Codex is already running in the same state directory.
 
 ```sh
-(
-  set -eu
-  umask 077
-  work="$(mktemp -d)"
-  trap 'rm -rf "$work"' EXIT
-  cd "$work"
-  archive="pi-darwin-arm64.tar.gz"
-  curl -fLO "https://github.com/earendil-works/pi/releases/download/v1.10.0/$archive"
-  echo "f62b267c3f5a47b5cf2c560f883b599f530be1729e5a33b4df4769e9b32b1f8f  $archive" | shasum -a 256 -c -
-  tar -xzf "$archive"
-  echo "853d4f2c3669741e9f801e2ab2946746123df5991ec258e2d4bb3ec65c41dfde  pi/pi" | shasum -a 256 -c -
-  target="$HOME/.local/share/kora/pi/1.10.0"
-  mkdir -p "$(dirname "$target")"
-  mkdir -m 700 "$target"
-  install -m 500 pi/pi "$target/pi"
-)
-```
-
-Sign in and verify the provider session outside the subshell.
-
-```sh
+kora install-agent pi
 "$HOME/.local/share/kora/pi/1.10.0/pi" auth login openai-codex
 "$HOME/.local/share/kora/pi/1.10.0/pi" auth check --provider openai-codex --no-refresh --json
+kora setup --pi
 ```
 
-Expect `ready` and `authType` equal to `oauth`. Start the service with `kora up --pi` (run `kora down` first if Codex is running in the same state directory) and set `harness="pi"` on every agent in your graphs.
+Expect `ready` and `authType` equal to `oauth` from `auth check`. Verify the service with `kora doctor --personal --pi`, and set `harness="pi"` on every agent in your own graphs. `kora demo --run` adapts to whichever personal harness is running.
 
 ## Offline compiler on macOS or Linux
 
-Compiling and validating graphs requires only `git` and [`uv`](https://docs.astral.sh/uv/getting-started/installation/). You do not need Codex, Pi, Node, `pnpm`, or a C compiler.
+If you installed a Kora package on macOS or Linux, you can run `kora compile` directly without cloning the repository.
+
+Before the first published release, or when you only want the offline compiler from source, you need only `git` and [`uv`](https://docs.astral.sh/uv/getting-started/installation/). You do not need Codex, Pi, Node, `pnpm`, or a C compiler.
 
 Clone into `$HOME/src/kora`, sync the Python dependencies without building the web UI, and compile [`examples/walking-skeleton/graph.py`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py).
 

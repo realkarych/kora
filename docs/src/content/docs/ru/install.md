@@ -1,17 +1,50 @@
 ---
 title: "Установка Kora"
-description: "Установка Kora на Mac с Apple silicon с Codex или Pi, а также офлайн-компилятор графов на macOS и Linux."
+description: "Выбор пакета или сборки из исходников для локальных запусков на Apple silicon, удалённого CLI и офлайн-компиляции графов."
 sidebar: { label: "Установка" }
 ---
 
-Выберите нужный вариант под вашу машину.
+Выберите вариант под вашу машину.
 
-- **Запускать графы локально на Mac с Apple silicon** (`Darwin arm64`) по подписке ChatGPT через Codex `0.179.0` или Pi `1.10.0`. Следуйте шагам ниже.
-- **Компилировать и проверять графы офлайн на macOS или Linux** без Node, `pnpm`, Xcode и аккаунта модели. Переходите сразу к разделу [Офлайн-компилятор на macOS и Linux](#офлайн-компилятор-на-macos-и-linux).
+| Платформа | Каналы установки | Локальные агенты | Дополнительные интеграции |
+| --- | --- | --- | --- |
+| Mac с Apple silicon (`Darwin arm64`) | Homebrew, архив, исходники | Codex `0.179.0` или Pi `1.10.0` | MCP, командная аутентификация, GitHub App |
+| Mac на Intel (`x86_64`, метка архива `amd64`) | Homebrew, архив | Недоступны (только удалённый CLI и офлайн-компилятор) | Базовый CLI, `serve`, PostgreSQL и S3 |
+| Linux (`arm64` или `amd64`, glibc `2.36`+) | Homebrew, APT, архив, `.deb` | Недоступны (только удалённый CLI и офлайн-компилятор) | MCP, командная аутентификация, GitHub App |
 
-## Что нужно на Mac
+Все релизные сборки включают CLI, статический компилятор, CPython, встроенный SQLite, файлы веб-консоли, а также поддержку `serve`, PostgreSQL и S3. На Mac с Intel недоступны MCP, командная аутентификация и интеграция с GitHub App, потому что для этой архитектуры нет закреплённого пакета `cryptography`.
 
-Локальный сервис собирается из Git-репозитория на Mac с Apple silicon (`Darwin arm64`). Убедитесь, что в `PATH` доступны эти инструменты.
+Сначала откройте [GitHub Releases](https://github.com/realkarych/kora/releases). Если там ещё нет ни одного релиза, пакеты Homebrew, APT и готовые архивы пока не опубликованы. На Mac с Apple silicon переходите к [Установке из исходников](#установка-из-исходников), а на Intel Mac или Linux — к разделу [Офлайн-компилятор на macOS и Linux](#офлайн-компилятор-на-macos-и-linux).
+
+## Установка готового пакета
+
+Когда опубликованная сборка доступна, выберите подходящий канал. После установки пакета на Mac с Apple silicon переходите сразу к [Настройке локальных запусков на Apple silicon](#настройка-локальных-запусков-на-apple-silicon).
+
+### Homebrew на macOS или Linux
+
+```sh
+brew tap realkarych/tap
+brew install realkarych/tap/kora
+kora --version
+```
+
+Homebrew хранит исходный архив релиза и при первом запуске проверяет и распаковывает приватную копию в `$HOME/.kora-homebrew`. Не открывайте домашний каталог для других пользователей. Вызов `kora --version` сам по себе среду не распаковывает.
+
+### APT на Debian или Ubuntu
+
+На Debian 12 или Ubuntu 24.04 (`amd64` или `arm64`) следуйте [инструкции по APT в руководстве по релизам Kora](https://github.com/realkarych/kora/blob/master/design/releases.md#apt), чтобы сверить 40-символьный отпечаток ключа подписи, добавить `kora.sources` и выполнить `sudo apt install kora`. Для разовой установки без подключения источника обновлений проверьте нужный `.deb` по `SHA256SUMS`, как описано в том же разделе.
+
+### Отдельные архивы
+
+На macOS или Linux (`arm64` или `amd64`) следуйте [инструкции по архивам в руководстве по релизам Kora](https://github.com/realkarych/kora/blob/master/design/releases.md#standalone-archives), чтобы проверить `SHA256SUMS` и распаковать каждую версию в новый приватный каталог. Архивы для macOS не проходят нотаризацию Apple. Не отключайте системную защиту, а при необходимости соберите Kora из исходников.
+
+### Проверка обновлений
+
+Команда `kora update` по запросу проверяет GitHub Releases и подсказывает команду обновления для вашего способа установки. Она не меняет файлы. Перед обновлением остановите локальный сервис командой `kora down` и сделайте резервную копию по [Настройкам и состоянию](./settings.md).
+
+## Установка из исходников
+
+Этот способ работает до выхода первого опубликованного релиза и собирает полную локальную установку для Apple silicon из Git-репозитория. Сначала установите закреплённые инструменты в `PATH`.
 
 - `git` и Xcode Command Line Tools (`xcode-select --install`, устанавливает `clang` и `/usr/bin/patch`).
 - [`uv`](https://docs.astral.sh/uv/getting-started/installation/) для зависимостей и Python `3.11.18` из [`.python-version`](https://github.com/realkarych/kora/blob/master/.python-version).
@@ -31,8 +64,6 @@ pnpm --version
 
 Ожидаются `Darwin arm64`, путь к `clang`, Node `v24.24.0` и `pnpm` `12.29.0`.
 
-## Клонирование и установка CLI
-
 Клонируйте репозиторий в `$HOME/src/kora` и установите Kora в новый каталог `$HOME/.local/share/kora/app` через [`scripts/install_personal.sh`](https://github.com/realkarych/kora/blob/master/scripts/install_personal.sh). Скрипт создаёт каталог с правами `0700` и отказывается перезаписывать существующий, поэтому при обновлении указывайте новое имя каталога.
 
 ```sh
@@ -44,95 +75,58 @@ export PATH="$HOME/.local/share/kora/app/bin:$PATH"
 kora --version
 ```
 
-Добавьте `export PATH="$HOME/.local/share/kora/app/bin:$PATH"` в профиль оболочки, чтобы `kora` работала в новых терминалах. Для офлайн-сборки из заполненного локального кеша `pnpm` экспортируйте `KORA_BUILD_OFFLINE=1` перед запуском скрипта.
+Добавьте `export PATH="$HOME/.local/share/kora/app/bin:$PATH"` в профиль оболочки, чтобы `kora` работала в новых терминалах. Для офлайн-сборки из заполненного локального кеша `pnpm` экспортируйте `KORA_BUILD_OFFLINE=1` перед запуском скрипта. Когда команда `kora --version` сработает, переходите к настройке локальных запусков ниже.
 
-## Установка Codex и вход в аккаунт
+## Настройка локальных запусков на Apple silicon
 
-Kora фиксирует бинарник `codex-aarch64-apple-darwin` из [релиза Codex 0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0) и сверяет его SHA-256 при старте сервиса и перед каждым ходом агента.
-
-Скачайте архив, проверьте контрольные суммы архива и распакованного бинарника и установите его в новый приватный каталог (`mkdir -m 700` не даст случайно перезаписать существующую установку).
+Начните с офлайн-предпросмотра. `kora demo` не требует входа и ничего не отправляет в модель. Затем запустите `kora setup` и проверьте окружение командой `kora doctor --personal`.
 
 ```sh
-(
-  set -eu
-  umask 077
-  work="$(mktemp -d)"
-  trap 'rm -rf "$work"' EXIT
-  cd "$work"
-  archive="codex-aarch64-apple-darwin.tar.gz"
-  curl -fLO "https://github.com/openai/codex/releases/download/rust-v0.179.0/$archive"
-  echo "284f2bc9c57035c21502ccbec64ffee0f3b10f869f84c639b2cfaf636c9bfb60  $archive" | shasum -a 256 -c -
-  tar -xzf "$archive"
-  echo "dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf  codex-aarch64-apple-darwin" | shasum -a 256 -c -
-  target="$HOME/.local/share/kora/codex/0.179.0"
-  mkdir -p "$(dirname "$target")"
-  mkdir -m 700 "$target"
-  install -m 500 codex-aarch64-apple-darwin "$target/codex"
-)
+kora demo
+kora setup
+kora doctor --personal
 ```
 
-Войдите в аккаунт ChatGPT отдельной командой, чтобы сохранить сессию в `~/.codex`.
+`kora setup` ищет нативный Codex `0.179.0` в `$HOME/.local/share/kora/codex/0.179.0/` раньше `PATH`, затем запускает приватный локальный сервис на свободном порту (по умолчанию `--port 0`) или оставляет работать уже запущенный. При автоматическом поиске в `PATH` Kora раскрывает симлинки через `realpath` до проверки бинарника, но явный путь через `--codex`, `KORA_PERSONAL_CODEX` или `KORA_PERSONAL_PI` симлинки отклоняет. Скрипты-обёртки и неподтверждённые сборки отклоняются всегда.
+
+Если Codex `0.179.0` ещё не установлен, скачайте и проверьте его командой `kora install-agent codex`, войдите в аккаунт ChatGPT отдельной командой и повторите `kora setup` и `kora doctor --personal`.
 
 ```sh
+kora install-agent codex
 "$HOME/.local/share/kora/codex/0.179.0/codex" login
 ```
 
-## Запуск локального сервиса
+`kora install-agent` проверяет SHA-256 официального архива и распакованного бинарника, сохраняет файл в `$HOME/.local/share/kora/codex/0.179.0/codex` с правами `0500` и никогда не перезаписывает существующие файлы и чужие установки агентов. `kora doctor --personal` проверяет платформу, среду, бинарник и сервис, не запуская агента и не проверяя вход в ChatGPT.
 
-Запустите сервис на loopback-интерфейсе с абсолютным путём к бинарнику Codex.
+После входа можно запустить пробный прогон встроенного графа `feedback`. Команда `kora demo --run` отправляет четыре тестовых сообщения через вашу подписку ChatGPT, публикует `feedback` как версию по умолчанию и использует ключ `kora-demo-feedback-v1`, поэтому повторный запуск вернёт тот же результат.
 
 ```sh
-kora up --codex "$HOME/.local/share/kora/codex/0.179.0/codex"
+kora demo --run
+kora open
 ```
 
-После запуска Kora выведет локальный адрес и приватный каталог состояния.
+Ожидаются метки `delivery` для `M1` и `M4` и `billing` для `M2` и `M3`. Оставьте сервис работать и переходите к [Первому графу](./first-graph.md) либо остановите его командой `kora down` (база данных и токены сохранятся).
 
-```text
-Started at http://127.0.0.1:8000 (namespace default)
-State directory /Users/you/.local/share/kora/personal
-Run a graph with kora run graph.py --param KEY=JSON.
-Stop the service with kora down.
-```
-
-Оставьте сервис работать и переходите к [Первому графу](./first-graph.md). При ошибке запуска откройте `$HOME/.local/share/kora/personal/service.log` до повторной попытки (следующий старт очистит файл) и сверьтесь с [Устранением неполадок](./troubleshoot.md).
-
-Оставляйте `KORA_URL` и `KORA_TOKEN` незаданными при работе с локальным сервисом. Каталог `$HOME/.local/share/kora/personal` по умолчанию подхватывают только `up`, `run` и `down`, поэтому для команд чтения вроде `kora runs` или `kora cost` экспортируйте `KORA_STATE_DIR="$HOME/.local/share/kora/personal"`. Останавливается сервис командой `kora down`. Про порты, отдельные каталоги состояния, миграции БД и бэкапы читайте в [Настройках и состоянии](./settings.md).
+В локальном режиме оставляйте `KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE` и `KORA_MCP_TOKEN` незаданными. Каталог `$HOME/.local/share/kora/personal` подхватывается автоматически в `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `result`, `open` и `doctor --personal`. Для остальных команд вроде `kora events`, `kora trace` или `kora cost` экспортируйте `KORA_STATE_DIR="$HOME/.local/share/kora/personal"`. При ошибке запуска откройте `$HOME/.local/share/kora/personal/service.log` до повторной попытки (следующий старт очистит файл) и сверьтесь с [Устранением неполадок](./troubleshoot.md). Про фиксированные порты (`kora up` по умолчанию использует `8000`), отдельные каталоги состояния и обновление SQLite читайте в [Настройках и состоянии](./settings.md).
 
 ## Дополнительная настройка Pi
 
-Чтобы запускать графы через Pi с подпиской ChatGPT, скачайте `pi-darwin-arm64.tar.gz` из [релиза Pi 1.10.0](https://github.com/earendil-works/pi/releases/tag/v1.10.0), проверьте SHA-256 архива и распакованного бинарника `pi/pi` и установите его в `$HOME/.local/share/kora/pi/1.10.0`.
+Чтобы запускать графы через Pi `1.10.0` с подпиской ChatGPT на Apple silicon, установите проверенный бинарник, войдите в аккаунт, убедитесь в готовности сессии и выполните настройку с `--pi`. Если в этом же каталоге состояния уже работает Codex, сначала остановите его командой `kora down`.
 
 ```sh
-(
-  set -eu
-  umask 077
-  work="$(mktemp -d)"
-  trap 'rm -rf "$work"' EXIT
-  cd "$work"
-  archive="pi-darwin-arm64.tar.gz"
-  curl -fLO "https://github.com/earendil-works/pi/releases/download/v1.10.0/$archive"
-  echo "f62b267c3f5a47b5cf2c560f883b599f530be1729e5a33b4df4769e9b32b1f8f  $archive" | shasum -a 256 -c -
-  tar -xzf "$archive"
-  echo "853d4f2c3669741e9f801e2ab2946746123df5991ec258e2d4bb3ec65c41dfde  pi/pi" | shasum -a 256 -c -
-  target="$HOME/.local/share/kora/pi/1.10.0"
-  mkdir -p "$(dirname "$target")"
-  mkdir -m 700 "$target"
-  install -m 500 pi/pi "$target/pi"
-)
-```
-
-Войдите в провайдер и проверьте сессию отдельными командами.
-
-```sh
+kora install-agent pi
 "$HOME/.local/share/kora/pi/1.10.0/pi" auth login openai-codex
 "$HOME/.local/share/kora/pi/1.10.0/pi" auth check --provider openai-codex --no-refresh --json
+kora setup --pi
 ```
 
-Ожидаются `ready` и `authType` равный `oauth`. Запускайте сервис командой `kora up --pi` (если в этом же каталоге состояния работает Codex, сначала остановите его через `kora down`) и задавайте `harness="pi"` на всех агентах графа.
+От `auth check` ожидаются `ready` и `authType`, равный `oauth`. Проверьте сервис командой `kora doctor --personal --pi` и указывайте `harness="pi"` на всех агентах в своих графах. `kora demo --run` автоматически подстраивается под активный локальный сервис.
 
 ## Офлайн-компилятор на macOS и Linux
 
-Для компиляции и проверки графов нужны только `git` и [`uv`](https://docs.astral.sh/uv/getting-started/installation/). Codex, Pi, Node, `pnpm` и компилятор C не требуются.
+Если вы уже поставили пакет Kora на macOS или Linux, вызывайте `kora compile` напрямую без клонирования репозитория.
+
+До первого опубликованного релиза, или если нужен только офлайн-компилятор из исходников, потребуются лишь `git` и [`uv`](https://docs.astral.sh/uv/getting-started/installation/). Codex, Pi, Node, `pnpm` и компилятор C не требуются.
 
 Клонируйте репозиторий в `$HOME/src/kora`, установите Python-зависимости без сборки веб-интерфейса и скомпилируйте [`examples/walking-skeleton/graph.py`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py).
 

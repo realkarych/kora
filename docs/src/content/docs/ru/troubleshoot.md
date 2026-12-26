@@ -11,20 +11,21 @@ sidebar: { label: "Устранение неполадок" }
 | Ошибка или симптом | Причина | Что делать |
 | --- | --- | --- |
 | `executable_symlink` | `--codex`, `KORA_PERSONAL_CODEX` или `KORA_PERSONAL_PI` указывает на симлинк вроде `/opt/homebrew/bin/codex` (`O_NOFOLLOW` отклоняет симлинки) | Передайте раскрытый путь через `kora up --codex "$(realpath /opt/homebrew/bin/codex)"` |
-| `binary_mismatch` или `executable_missing` | Файл не найден или SHA-256 не совпал с закреплённой сборкой Apple silicon для Codex `0.179.0` или Pi `1.10.0` | Скачайте `codex-aarch64-apple-darwin.tar.gz` из [Codex 0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0) или `pi-darwin-arm64.tar.gz` из [Pi 1.10.0](https://github.com/earendil-works/pi/releases/tag/v1.10.0), проверьте контрольные суммы в [Установке Kora](./install.md) и укажите путь к распакованному бинарнику |
-| `unsupported_platform` | Персональные `kora up` и `kora api` работают только на Mac с Apple silicon (`Darwin arm64`) | Запускайте персональный сервис на Apple silicon Mac, а на Linux используйте офлайн-компилятор из [Установки Kora](./install.md) |
-| Конфликт harness (Codex и Pi) | В каталоге состояния уже запущен другой harness либо одновременно переданы селекторы Codex и Pi | Остановите сервис командой `kora down` или выделите отдельные `--state-dir` и `--port`, передавая только один селектор |
-| Недоступный профиль или отсутствует `KORA_URL` | Сервис остановлен, команда вне `up`/`run`/`down` вызвана без `KORA_STATE_DIR`, в оболочке частично заданы `KORA_URL`/`KORA_TOKEN` или сбились права `0700`/`0600` | Сбросьте `KORA_URL` и `KORA_TOKEN`, запустите `kora up` и экспортируйте `KORA_STATE_DIR` |
+| `binary_mismatch` или `executable_missing` | Файл не найден, указана обёртка либо SHA-256 не совпал с закреплённой сборкой Apple silicon для Codex `0.179.0` или Pi `1.10.0` | Выполните `kora install-agent codex` или `kora install-agent pi`, войдите по выведенной команде и повторите `kora setup` (либо передайте путь к проверенному бинарнику через `--codex` или `KORA_PERSONAL_PI`) |
+| `unsupported_platform` | Персональные `kora setup`, `kora up`, `kora api` и `kora install-agent` работают только на Mac с Apple silicon (`Darwin arm64`) | Запускайте персональный сервис на Apple silicon Mac, а на Intel Mac и Linux подключайтесь к удалённому серверу или используйте офлайн-компилятор из [Установки Kora](./install.md) |
+| Конфликт Codex и Pi | В каталоге состояния уже запущен другой агент (Codex вместо Pi или наоборот) либо переданы оба селектора сразу | Остановите сервис командой `kora down` или выделите отдельные `--state-dir` и `--port`, передавая только один селектор |
+| Недоступный профиль или отсутствует `KORA_URL` | Сервис остановлен, команда без автопоиска вызвана без `KORA_STATE_DIR`, удалённые переменные (`KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE`, `KORA_MCP_TOKEN`) заданы частично или с пустым значением, либо сбились права `0700`/`0600` | Удалите удалённые переменные через `unset`, запустите `kora setup` и `kora doctor --personal`, а для команд вроде `events` и `cost` экспортируйте `KORA_STATE_DIR` |
 | `database_upgrade_required` | Новая версия Kora требует миграции `.kora-data/kora.db` | Остановите все пишущие процессы, сделайте бэкап каталога состояния по [Настройкам и состоянию](./settings.md) |
-| Ошибка `kora doctor` на `.kora-data` | `kora doctor --state-root` проверяет каталоги local-runner с `runner.json` и `KORA_DATABASE_URL`, которых нет в персональном каталоге | Проверяйте персональный старт через `kora up` и смотрите `service.log` |
+| Ошибка `kora doctor` на `.kora-data` | `kora doctor --state-root` проверяет каталоги local-runner с `runner.json` и `KORA_DATABASE_URL`, которых нет в персональном каталоге | Для локальной установки запускайте `kora doctor --personal` (с `--state-dir`, `--codex` или `--pi` при необходимости) и проверяйте `service.log` |
 | Браузер показывает HTTP 403 после `kora open` по HTTPS | Ссылки входа по HTTPS требуют заголовок `Sec-Fetch-User: ?1`, который часть браузеров не передаёт при открытии ссылки | Пользуйтесь локальной HTTP-консолью по умолчанию или выберите браузер, отправляющий `Sec-Fetch-User: ?1`, и повторите `kora open` |
 
 Чтобы подключиться к локальному сервису с Codex, сбросьте настройки подключения в текущем терминале.
 
 ```sh
-unset KORA_URL KORA_TOKEN
+unset KORA_URL KORA_TOKEN KORA_CA_BUNDLE KORA_MCP_TOKEN
 export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
-kora up --codex "$HOME/.local/share/kora/codex/0.179.0/codex"
+kora setup
+kora doctor --personal
 ```
 
 ## Компиляция и публикация
@@ -34,7 +35,7 @@ kora up --codex "$HOME/.local/share/kora/codex/0.179.0/codex"
 | `DSL003` | Неприсвоенный вызов `node.agent(...)`, вход без имени порта, неверный путь или цикл | Присвойте каждый узел локальной переменной и передавайте именованный словарь вроде `inputs={"data": "$params"}` |
 | `DSL011` | Неизвестный именованный аргумент или `retry` на фиксированном `feedback_report` | Сверьте имя с подсказкой, уберите `retry` с `kora.standalone.feedback_report` и при необходимости перенесите повторы на агента |
 | `DSL016` | Превышен лимит 1 024 токена, 64 KiB или глубина 16, либо в `Field(...)` смешаны позиционный аргумент и `default=` | Замените громоздкие словари схем на классы Pydantic `BaseModel` и уберите лишние поля. См. [Схемы](./schemas.md). |
-| `IR018` в `config.harness` | Поле `harness` на агенте не совпадает с активным сервисом (`"codex"` или `"pi"`) | Укажите одинаковый harness на всех агентах под запущенный сервис и перекомпилируйте |
+| `IR018` в `config.harness` | Поле `harness` на агенте не совпадает с активным сервисом (`"codex"` или `"pi"`) | Задайте одинаковое поле `harness` под запущенный сервис (Codex или Pi) на всех агентах и перекомпилируйте |
 | `IR028` | Запрещённый в персональном профиле параметр (`runtime.limits.budget_usd`, `tool_policy`, `sandbox`, `network_policy`, секреты) или неверная тема `topic` в `feedback_report` | Уберите неподдерживаемые поля. В группировке `feedback_report` ограничьте `topic` значениями `billing` и `delivery` через `Literal`, `enum` или `const`, либо используйте отдельный агент. |
 
 ## Входы и старт запусков
@@ -43,7 +44,7 @@ kora up --codex "$HOME/.local/share/kora/codex/0.179.0/codex"
 | --- | --- | --- |
 | `API003` | Пропущен обязательный параметр, строка в `--param` не оформлена как JSON, целое потеряло точность как float или канонический `params` больше 65 536 байт | Посмотрите схему через `kora launchable-graphs <graph>`, заключите JSON-строки в двойные кавычки внутри одинарных и повторите с тем же `--idempotency-key` (ключ остаётся свободным) |
 | `API004` | Тот же `--idempotency-key` передан с другими параметрами или другой версией графа | Выберите новый `--idempotency-key` для новой задачи или отправьте точно те же исходные параметры и версию, чтобы получить исходную квитанцию |
-| `API002` (`run_backlog_full`) | Неймспейс достиг лимита `max_pending_runs` (ключ остался свободным) | Проверьте `kora runs --status running` и `kora runs --status pending`, дождитесь освобождения очереди и повторите с тем же ключом и входами |
+| `API002` (`run_backlog_full`) | Пространство имён достигло лимита `max_pending_runs` (ключ остался свободным) | Проверьте `kora runs --status running` и `kora runs --status pending`, дождитесь освобождения очереди и повторите с тем же ключом и входами |
 
 ```sh
 kora launchable-graphs classify_support
@@ -61,7 +62,7 @@ kora run graph.py \
 | `unknown_message_id`, `duplicate_message_id`, `missing_message_id`, `invalid_topic`, `unknown_candidate_id`, `duplicate_candidate_id` | Встроенная проверка отчёта нашла выдуманный, пропущенный или дублирующийся ID либо недопустимую тему | Сверьте `kora inputs run_ID` с `kora artifacts run_ID` и `kora artifact art_ID` или откройте **Compare with run inputs** в [веб-консоли](./console.md) |
 | `cel_bound_exceeded` | Проекция данных для ветвления превысила 256 значений (с учётом контейнеров) или 4 096 байт компактного UTF-8 JSON | Найдите `engine.branch.failed` в `service.log` (`values_limit_256` или `bytes_limit_4096`) и сузьте вход ветвления через `select(...)` |
 | `API002` при чтении результата | Запуск ещё выполняется (`run_in_progress`) или завершился со статусом `run_failed` либо `run_cancelled` без результата | Проверьте `kora events run_ID`, `kora trace run_ID` и `kora cost run_ID` или дождитесь завершения через `kora result run_ID --wait` |
-| `API001` или `API011` при чтении результата | `API001` означает неверный `run_id`, другой неймспейс, отсутствующие данные или истечение 30-дневного срока хранения. `API011` после копирования каталога означает смену файловой системы или inode у `.kora-data/artifacts` либо `artifacts/control.sqlite`. | При `API001` проверьте неймспейс и статус через `kora runs`. При `API011` остановите сервис, не трогайте бэкапы и откройте [правила восстановления SQLite](https://github.com/realkarych/kora/blob/master/design/data.md#personal-sqlite-backups-and-upgrades), не редактируя манифесты и не пересоздавая `control.sqlite`. |
+| `API001` или `API011` при чтении результата | `API001` означает неверный `run_id`, другое пространство имён, отсутствующие данные или истечение 30-дневного срока хранения. `API011` после копирования каталога означает смену файловой системы или inode у `.kora-data/artifacts` либо `artifacts/control.sqlite`. | При `API001` проверьте пространство имён и статус через `kora runs`. При `API011` остановите сервис, не трогайте бэкапы и откройте [правила восстановления SQLite](https://github.com/realkarych/kora/blob/master/design/data.md#personal-sqlite-backups-and-upgrades), не редактируя манифесты и не пересоздавая `control.sqlite`. |
 
 ```sh
 kora inputs run_ID

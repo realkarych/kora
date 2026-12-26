@@ -11,20 +11,21 @@ Search by error code or symptom below. Every entry lists the cause and the concr
 | Error or symptom | Cause | Fix |
 | --- | --- | --- |
 | `executable_symlink` | `--codex`, `KORA_PERSONAL_CODEX`, or `KORA_PERSONAL_PI` points to a symlink such as `/opt/homebrew/bin/codex` (`O_NOFOLLOW` rejects symlinks) | Pass the resolved file path with `kora up --codex "$(realpath /opt/homebrew/bin/codex)"` |
-| `binary_mismatch` or `executable_missing` | Missing binary or SHA-256 mismatch against pinned Apple silicon Codex `0.179.0` or Pi `1.10.0` | Download `codex-aarch64-apple-darwin.tar.gz` from [Codex 0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0) or `pi-darwin-arm64.tar.gz` from [Pi 1.10.0](https://github.com/earendil-works/pi/releases/tag/v1.10.0), verify checksums in [Install Kora](./install.md), and point `--codex` or `KORA_PERSONAL_PI` to the extracted binary |
-| `unsupported_platform` | Personal `kora up` and `kora api` support Apple silicon macOS (`Darwin arm64`) only | Run personal execution on an Apple silicon Mac, or use the offline compiler from [Install Kora](./install.md) on Linux |
+| `binary_mismatch` or `executable_missing` | Missing binary, wrapper script, or SHA-256 mismatch against pinned Apple silicon Codex `0.179.0` or Pi `1.10.0` | Run `kora install-agent codex` or `kora install-agent pi`, sign in with the printed command, and rerun `kora setup` (or point `--codex` or `KORA_PERSONAL_PI` to the verified native binary) |
+| `unsupported_platform` | Personal `kora setup`, `kora up`, `kora api`, and `kora install-agent` support Apple silicon macOS (`Darwin arm64`) only | Run personal execution on an Apple silicon Mac, or use the CLI against a remote service or the offline compiler from [Install Kora](./install.md) on Intel macOS or Linux |
 | Harness conflict (Codex vs Pi) | The state directory already runs the other harness, or both Codex and Pi selectors were passed together | Run `kora down` before switching, or use a separate `--state-dir` and `--port`, passing only one selector |
-| Unavailable personal profile or missing `KORA_URL` | Service stopped, command outside `up`/`run`/`down` lacked `KORA_STATE_DIR`, `KORA_URL`/`KORA_TOKEN` is half-set, or directory permissions drifted from `0700`/`0600` | Unset `KORA_URL` and `KORA_TOKEN`, run `kora up`, and export `KORA_STATE_DIR` |
+| Unavailable personal profile or missing `KORA_URL` | Service stopped, a command outside the default-profile set lacked `KORA_STATE_DIR`, remote variables (`KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE`, `KORA_MCP_TOKEN`) are partially set or exported empty, or directory permissions drifted from `0700`/`0600` | Unset remote variables with `unset`, run `kora setup` and `kora doctor --personal`, and export `KORA_STATE_DIR` for commands like `events` or `cost` |
 | `database_upgrade_required` | Installed Kora expects a newer `.kora-data/kora.db` schema | Stop all writers, back up the state directory per [Settings and state](./settings.md), and run the upgrade command in that guide |
-| `kora doctor` fails on `.kora-data` | `kora doctor --state-root` checks local-runner directories with `runner.json` and `KORA_DATABASE_URL`, which personal directories omit | Verify personal startup with `kora up` and check `service.log` |
+| `kora doctor` fails on `.kora-data` | `kora doctor --state-root` checks local-runner directories with `runner.json` and `KORA_DATABASE_URL`, which personal directories omit | Run `kora doctor --personal` (with optional `--state-dir`, `--codex`, or `--pi`) for personal installations and check `service.log` |
 | Browser HTTP 403 after `kora open` over HTTPS | HTTPS sign-in links require `Sec-Fetch-User: ?1`, which some browser handoffs omit | Use the default loopback HTTP personal console, or switch to a browser that sends `Sec-Fetch-User: ?1` and run `kora open` again |
 
 To reconnect to the default personal service with Codex, reset the connection settings in this shell.
 
 ```sh
-unset KORA_URL KORA_TOKEN
+unset KORA_URL KORA_TOKEN KORA_CA_BUNDLE KORA_MCP_TOKEN
 export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
-kora up --codex "$HOME/.local/share/kora/codex/0.179.0/codex"
+kora setup
+kora doctor --personal
 ```
 
 ## Compilation and deployment

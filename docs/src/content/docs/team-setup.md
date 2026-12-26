@@ -4,6 +4,8 @@ description: "Run the disposable PostgreSQL and S3 storage check, start the team
 sidebar: { label: "Team setup" }
 ---
 
+These steps require a Git checkout of Kora under `$HOME/src/kora` for the check script and Docker Compose files, even if you installed the `kora` CLI from a package.
+
 `deploy/team/check.sh` runs a disposable local check of PostgreSQL and versioned S3 storage, then deletes its containers and volumes. `deploy/team-server/` runs the persistent HTTPS team API (`kora serve-team`) with PostgreSQL 16 and RustFS (or external S3) so you can test migrations, TLS health checks, OIDC sign-in, `kora admin` roles, and graph releases.
 
 The bundled Compose `worker` container does not run team jobs. `kora worker` starts only when given both `--runtime docker` and `--docker-config /path/to/worker.json`. Because `deploy/team-server/docker-compose.yml` passes `--runtime local` without `--docker-config` and mounts no Docker socket, that container checks its HTTPS settings and exits with code `78` (`worker_runtime_unavailable`). Stock `kora serve-team` admits local worker bindings only and has no CLI switch for live team Codex or Pi execution or Git PR creation.
