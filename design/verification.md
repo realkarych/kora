@@ -370,6 +370,8 @@ Check the selected local path, immutable input versions and invariant lineage af
 
 ## Source checks and distributions
 
+The [package workflow](../.github/workflows/packages.yml) checks relocation on four native runners, Homebrew on macOS and APT on Debian and Ubuntu. It prepares unsigned release inputs with read-only repository permissions. Follow the [release cycle](releases.md#release-cycle) to verify the exact master revision, inspect the candidate and qualify both live harnesses before publication.
+
 [Contributor rules](../AGENTS.md) govern changes. Review proposed instructions against the trusted base. Keep source checks, pin verification, package boundaries, native artifact provenance and the test against suppressed checks. Compare a built wheel, sdist, installed entry points and packaged web assets when the changed behavior depends on them. A source test cannot prove which binary the installed application started.
 
 Retain the exact approved exceptions for the launch gate and adverse-outcome fixtures. Keep functional checks on Linux and macOS, integration parity on SQLite and PostgreSQL, and real provider conformance. A fake that passes the provider contract can test scheduling. It cannot establish native isolation or behavior on a real code host. Ordinary tests use local inputs, isolated services and explicit synchronization. Preserve cleanup after success, failure, cancellation and shutdown.
