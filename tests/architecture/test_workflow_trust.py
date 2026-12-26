@@ -230,7 +230,7 @@ SOURCE_CHECK_COMMANDS = (
     "uv run --no-sync ruff check --ignore-noqa .",
 )
 STATIC_CHECK_COMMANDS = (
-    "NODE_OPTIONS=--max-old-space-size=4096 uv run --no-sync pyright",
+    "NODE_OPTIONS=--max-old-space-size=4608 uv run --no-sync pyright",
     "pnpm --dir web run lint",
     "pnpm --dir web run build",
 )
