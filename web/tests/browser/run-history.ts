@@ -1219,6 +1219,9 @@ async function historyContext(browser: Browser, timezoneId: HistoryTimeZone): Pr
   const context = await browser.newContext({ serviceWorkers: 'block', locale: 'en-GB', timezoneId })
   context.setDefaultTimeout(browserTimeoutMs)
   context.setDefaultNavigationTimeout(browserTimeoutMs)
+  if (scheduled) await context.addInitScript(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+  })
   return context
 }
 
@@ -1352,19 +1355,22 @@ async function checkReadTimers(page: Page, exercise: () => Promise<void>): Promi
       const id = data.timerId
       if (typeof id !== 'number') continue
       if (event.name === 'TimerInstall') {
-        if (data.timeout === 2500) counters.polls++
-        if (data.timeout !== 15_000 && data.timeout !== 1000) continue
+        if (data.timeout === 2500) {
+          counters.polls++
+          if (!navigating) continue
+        } else if (data.timeout !== 15_000 && data.timeout !== 1000) continue
         if (active.size >= 128 || active.has(id)) {
-          rejectDiagnostic('timer-overlap', retryOnly ? 'event' : 'access')
+          rejectDiagnostic('timer-overlap', retryOnly || navigating ? 'event' : 'access')
           continue
         }
         active.set(id, data.timeout)
         if (data.timeout === 15_000) counters.deadlines++
-        else counters.loading++
+        if (data.timeout === 1000) counters.loading++
       } else {
         const duration = active.get(id)
         if (duration === 15_000 && event.name === 'TimerRemove') counters.removed++
         if (duration === 1000 && event.name === 'TimerFire') counters.fired++
+        if (duration === 2500 && event.name === 'TimerFire') rejectDiagnostic('unexpected-poll', 'event')
         active.delete(id)
       }
     }
@@ -1383,6 +1389,7 @@ async function checkReadTimers(page: Page, exercise: () => Promise<void>): Promi
     counters.remaining = active.size
     assert.equal(counters.deadlines, navigating ? 6 : retryOnly || attemptHistory ? 3 : 14)
     assert.equal(counters.removed, counters.deadlines)
+    if (navigating) assert.equal(counters.polls, 3)
     if (retryOnly || navigating || attemptHistory) {
       if (retryOnly) assert.deepEqual([counters.loading, counters.polls], [2, 1])
       else assert.equal(counters.loading, 3)
@@ -1977,6 +1984,12 @@ async function navigationRead(
     }
     if (emptyTarget) stage('empty-run-access')
     await checkBar(page)
+    if (scheduled) await page.evaluate(() => {
+      for (const state of ['visible', 'hidden']) {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: state })
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
+    })
     if (emptyTarget) stage('empty-run-position')
     assert.equal(evidence.routes.event?.length, count + 1)
     assert(await page.evaluate(() => {
