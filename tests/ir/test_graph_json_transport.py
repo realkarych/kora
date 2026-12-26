@@ -1,3 +1,4 @@
+import json
 import math
 
 import pytest
@@ -100,6 +101,29 @@ def test_utf8_graph_transport_preserves_value_domain_and_exact_budget(
         zero = numbers[2]
         assert type(zero) is float
         assert math.copysign(1, zero) == -1
+
+
+@pytest.mark.parametrize("ascii_only", [True, False])
+def test_graph_json_budget_matches_encoding_at_character_boundaries(
+    ascii_only: bool,
+) -> None:
+    text = (
+        "".join(chr(point) for point in range(128))
+        + "\x80\u07ff\u0800\ud7ff\ud800-\udfff\ue000\uffff\U00010000\U0010ffff"
+    )
+    value: JsonObject = {"value": text}
+    expected = json.dumps(value, ensure_ascii=ascii_only, separators=(",", ":"))
+    payload = expected.encode("utf-8", "backslashreplace")
+    exact = TextBudget(len(payload), ascii_only=ascii_only)
+    short = TextBudget(len(payload) - 1, ascii_only=ascii_only)
+
+    encoded = render_object(value, exact)
+    with pytest.raises(GraphValueRejected) as error:
+        render_object(value, short)
+
+    assert encoded.encode() == payload
+    assert exact.remaining == 0
+    assert error.value.reason is GraphValueFailure.BUDGET
 
 
 def test_utf8_graph_transport_escapes_only_required_characters() -> None:
