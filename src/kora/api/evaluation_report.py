@@ -306,6 +306,47 @@ async def inspect_run(
         return unavailable
 
 
+def _check_evidence(
+    row: storage.Slot,
+    result: Observation,
+    blockers: list[str],
+    *,
+    may_settle: bool,
+) -> Observation:
+    if row.evidence is None and may_settle:
+        if result.outcome in ("pass", "fail", "cancelled", "failed"):
+            blockers.append("settling")
+        return result
+    if row.evidence == fingerprint(result) or result.outcome in (
+        "missing",
+        "unavailable",
+        "limit",
+    ):
+        return result
+    return Observation(
+        run_id=result.run_id,
+        attempts=result.attempts,
+        events=result.events,
+        cost=result.cost,
+        outcome="changed",
+    )
+
+
+def _outcome_blockers(
+    result: Observation, case: TopicCase, *, baseline: bool
+) -> list[str]:
+    if result.outcome not in ("pass", "fail"):
+        return [result.outcome]
+    if baseline or result.outcome == "pass":
+        return []
+    blockers: list[str] = []
+    if result.evidence is not MISSING and not result.evidence.matched:
+        blockers.append("unmatched_quote")
+    if result.output is None or result.output.topic != case.expected.topic:
+        blockers.append("wrong_topic")
+    return blockers
+
+
 async def compare(
     connection: AsyncConnection,
     read: EvidenceReader,
@@ -324,47 +365,26 @@ async def compare(
         blockers.append(job.stop_reason)
     pairs: list[TopicPair] = []
     digests: list[str] = []
+    active_tail = active and job.state in ("running", "stopping")
     for pair in range(plan.max_runs // 2):
+        case = plan.suite.cases[pair % len(plan.suite.cases)]
         results: dict[bool, Observation] = {}
         for slot in (pair * 2, pair * 2 + 1):
             _, _, baseline = cell(plan, slot)
-            result = Observation(outcome="unstarted")
-            if slot < len(rows):
-                item = rows[slot]
+            if slot >= len(rows):
+                result = Observation(outcome="unstarted")
+            else:
+                row = rows[slot]
                 result = await observe(
-                    connection, read, plan, item, now, totals[baseline]
+                    connection, read, plan, row, now, totals[baseline]
                 )
-                if (
-                    item.evidence is None
-                    and job.state in ("running", "stopping")
-                    and slot == len(rows) - 1
-                    and active
-                ):
-                    if result.outcome in ("pass", "fail", "cancelled", "failed"):
-                        blockers.append("settling")
-                elif item.evidence != fingerprint(result) and result.outcome not in (
-                    "missing",
-                    "unavailable",
-                    "limit",
-                ):
-                    result = Observation(
-                        run_id=result.run_id,
-                        attempts=result.attempts,
-                        events=result.events,
-                        cost=result.cost,
-                        outcome="changed",
-                    )
-            if result.outcome not in ("pass", "fail"):
-                blockers.append(result.outcome)
-            elif not baseline and result.outcome != "pass":
-                if result.evidence is not MISSING and not result.evidence.matched:
-                    blockers.append("unmatched_quote")
-                if (
-                    result.output is None
-                    or result.output.topic
-                    != plan.suite.cases[pair % len(plan.suite.cases)].expected.topic
-                ):
-                    blockers.append("wrong_topic")
+                result = _check_evidence(
+                    row,
+                    result,
+                    blockers,
+                    may_settle=active_tail and slot == len(rows) - 1,
+                )
+            blockers.extend(_outcome_blockers(result, case, baseline=baseline))
             results[baseline] = result
             digests.append(fingerprint(result))
         left, right = results[True], results[False]
@@ -374,7 +394,7 @@ async def compare(
         )
         pairs.append(
             TopicPair(
-                case_id=plan.suite.cases[pair % len(plan.suite.cases)].id,
+                case_id=case.id,
                 repeat=1 + pair // len(plan.suite.cases),
                 baseline=left,
                 candidate=right,
