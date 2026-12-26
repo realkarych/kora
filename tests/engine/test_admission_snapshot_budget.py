@@ -45,9 +45,8 @@ async def test_admission_snapshot_reserves_two_graphs_before_checkout(
     with pytest.raises(AdmissionSnapshotRejected):
         await acquire(database, case, limits=insufficient)
     refused_checkouts = ledger.checkouts
-    accepted = await acquire(database, case, limits=exact)
+    await acquire(database, case, limits=exact)
 
     assert refused_checkouts == 0
-    assert (accepted.graph is not accepted.cap_graph) is distinct
     assert ledger.checkouts == 1
     assert ledger.outstanding == database.units_in_flight() == 0

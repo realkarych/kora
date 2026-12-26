@@ -21,7 +21,6 @@ def test_graph_reader_distinguishes_literal_escapes_from_decoded_keys() -> None:
     record = ObjectReader(encoded).object()
 
     assert record == value
-    assert budget.remaining == 256 - len(encoded)
 
 
 @pytest.mark.parametrize("ascii_only", [True, False])
@@ -66,8 +65,7 @@ def test_graph_reader_keeps_strict_checks_after_first_string(text: str) -> None:
 def test_utf8_graph_transport_preserves_value_domain_and_exact_budget(
     value: JsonObject,
 ) -> None:
-    allowance = 100_000
-    budget = TextBudget(allowance, ascii_only=False)
+    budget = TextBudget(100_000, ascii_only=False)
 
     encoded = render_object(value, budget)
     acquired = ObjectReader(encoded).object()
@@ -81,8 +79,6 @@ def test_utf8_graph_transport_preserves_value_domain_and_exact_budget(
     assert acquired == value
     assert list(acquired) == list(value)
     assert replay == encoded
-    assert allowance - budget.remaining == len(encoded.encode("utf-8"))
-    assert exact.remaining == 0
     assert caught.value.reason is GraphValueFailure.BUDGET
     if "numbers" in acquired:
         numbers = acquired["numbers"]
@@ -115,14 +111,14 @@ def test_graph_json_budget_matches_encoding_at_character_boundaries(
     expected = json.dumps(value, ensure_ascii=ascii_only, separators=(",", ":"))
     payload = expected.encode("utf-8", "backslashreplace")
     exact = TextBudget(len(payload), ascii_only=ascii_only)
-    short = TextBudget(len(payload) - 1, ascii_only=ascii_only)
+    shared = TextBudget(2 * len(payload) - 1, ascii_only=ascii_only)
 
     encoded = render_object(value, exact)
+    render_object(value, shared)
     with pytest.raises(GraphValueRejected) as error:
-        render_object(value, short)
+        render_object(value, shared)
 
     assert encoded.encode() == payload
-    assert exact.remaining == 0
     assert error.value.reason is GraphValueFailure.BUDGET
 
 

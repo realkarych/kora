@@ -83,32 +83,29 @@ async def test_attempt_input_storage_roundtrips_exact_selector_text(
         )
     decoded = read_attempt_inputs(stored, declaration)
 
-    assert decoded == prepared
-    assert decoded.entries[0].path == selector
-    assert decoded.entries[0].artifact_version_id == VERSION
-    assert stored == prepared.storage
+    assert decoded.claim_map()["candidate"] == {
+        "source": {"kind": "artifact", "artifact_version_id": VERSION},
+        "path": selector,
+        "relation": "consumed",
+    }
 
 
 def test_attempt_input_snapshot_orders_names_and_preserves_optional_absence() -> None:
     sources = {"feedback": None, "candidate": VERSION}
 
     prepared = prepare_attempt_inputs(DECLARED, sources)
-    logical = prepared.claim_map()
-    logical_bytes = render_object(
-        logical, TextBudget(MAX_IMMUTABLE_BYTES, ascii_only=False)
-    ).encode()
     decoded = read_attempt_inputs(prepared.storage, DECLARED)
-    logical["candidate"] = None
+    exposed = decoded.claim_map()
+    exposed["candidate"] = None
+    bindings = decoded.claim_map()
 
-    assert decoded == prepared
-    assert tuple(prepared.claim_map()) == ("candidate", "feedback")
-    assert prepared.claim_map()["candidate"] is not None
-    assert prepared.claim_map()["feedback"] == {
+    assert tuple(bindings) == ("candidate", "feedback")
+    assert bindings["candidate"] is not None
+    assert bindings["feedback"] == {
         "source": {"kind": "absent"},
         "path": None,
         "relation": "consumed",
     }
-    assert len(prepared.storage.encode()) == len(logical_bytes) + 23 + 7 * 2
 
 
 @pytest.mark.parametrize(

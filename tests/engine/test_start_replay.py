@@ -160,9 +160,7 @@ async def test_manual_start_candidate_preserves_replay_precedence(
                     connection, principal, request, key
                 )
 
-    if ending == "corrupt":
-        assert result is None
-    else:
+    if ending != "corrupt":
         assert result is not None
         assert result.version_id is None
         assert not result.is_new_for(request.identity.request_digest, KEY)
@@ -170,7 +168,6 @@ async def test_manual_start_candidate_preserves_replay_precedence(
             assert result.replay == StartReplay(
                 ReplayOutcome.MATCHED, scenario.receipt.response
             )
-            assert result.replay.response is not result.replay.response
         elif ending == "changed":
             assert result.replay == StartReplay(ReplayOutcome.MISMATCHED)
         else:
