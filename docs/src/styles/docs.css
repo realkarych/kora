@@ -178,6 +178,11 @@ main :is(h1, h2, h3) {
   overflow-wrap: anywhere;
 }
 
+.expressive-code pre.wrap .ec-line .code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .sl-markdown-content table {
   font-size: 0.965rem;
   line-height: 1.5;
@@ -320,8 +325,8 @@ main :is(h1, h2, h3) {
   }
 }
 
-@media (max-width: 25rem) {
-  .site-title:lang(ru)::after {
+@media (max-width: 26rem) {
+  .site-title::after {
     display: none;
   }
 }

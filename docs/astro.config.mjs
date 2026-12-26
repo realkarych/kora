@@ -6,8 +6,14 @@ import { copyFileSync } from 'node:fs'
 const base = '/kora'
 const repository = 'https://github.com/realkarych/kora'
 
-copyFileSync('../web/public/IBM-Plex-OFL.txt', 'public/IBM-Plex-OFL.txt')
-copyFileSync('../web/src/brand/favicon.svg', 'public/favicon.svg')
+copyFileSync(
+  new URL('../web/public/IBM-Plex-OFL.txt', import.meta.url),
+  new URL('public/IBM-Plex-OFL.txt', import.meta.url)
+)
+copyFileSync(
+  new URL('../web/src/brand/favicon.svg', import.meta.url),
+  new URL('public/favicon.svg', import.meta.url)
+)
 
 const guideMarkup = {
   name: 'guide-markup',
@@ -66,6 +72,7 @@ export default defineConfig({
       components: {
         Hero: './src/components/Intro.astro',
         LanguageSelect: './src/components/Language.astro',
+        Search: './src/components/Search.astro',
       },
       expressiveCode: {
         styleOverrides: { borderRadius: '0.625rem', codeLineHeight: '1.6' },

@@ -42,7 +42,7 @@ uv run --no-sync pytest tests/api/test_docs_tutorials.py
 pnpm --dir docs run preview
 ```
 
-The [documentation workflow](../.github/workflows/pages.yml) checks translations, compiles complete graph examples, validates local links and checks both search indexes. The [tutorial tests](../tests/api/test_docs_tutorials.py) exercise the published commands with a local service and recorded agent replies. Pull requests build with read-only permissions. After a site change reaches `master`, a separate job publishes only `docs/dist` using GitHub Pages. Keep the Pages source set to GitHub Actions and the `github-pages` environment restricted to the `master` branch. Only the deployment job has `pages: write` and `id-token: write`. To republish the current documentation, run **Documentation** manually on `master`.
+The [documentation workflow](../.github/workflows/pages.yml) checks translations, compiles complete graph examples, validates local links and checks both search indexes. The [tutorial tests](../tests/api/test_docs_tutorials.py) exercise the published commands with a local service and recorded agent replies. Pull requests build with read-only permissions. Publication runs on `master` share a queue from build through deployment, so a slow build cannot overtake a newer publication. After a site change reaches `master`, a separate job publishes only `docs/dist` using GitHub Pages. Keep the Pages source set to GitHub Actions and the `github-pages` environment restricted to the `master` branch. Only the deployment job has `pages: write` and `id-token: write`. To republish the current documentation, run **Documentation** manually on `master`.
 
 ### Migration contention
 
@@ -62,7 +62,7 @@ For offline qualification use the [pinned staging script](../scripts/ci/setup_pi
 
 ### Codex with a ChatGPT subscription
 
-On an Apple silicon Mac with the development environment installed, sign in to Codex with ChatGPT in the default profile. Use the `codex-aarch64-apple-darwin` executable from the [Codex 0.179.0 release](https://github.com/openai/codex/releases/tag/rust-v0.179.0). Run this opt-in check from the repository root. It sends four fixed synthetic messages and consumes subscription usage.
+On an Apple silicon Mac with the development environment installed, sign in to Codex with ChatGPT in the default profile. Use the `codex-aarch64-apple-darwin` executable from the [Codex 0.179.0 release](https://github.com/openai/codex/releases/tag/rust-v0.179.0). The [installer instructions](../docs/src/content/docs/install.md) verify the SHA-256 of `codex-aarch64-apple-darwin.tar.gz` (`284f2bc9c57035c21502ccbec64ffee0f3b10f869f84c639b2cfaf636c9bfb60`) against the release asset metadata before extraction and check the binary against the [personal Codex pin](../src/kora/plugins/harness/codex/personal.py). Run this opt-in check from the repository root. It sends four fixed synthetic messages and consumes subscription usage.
 
 ```sh
 uv run --no-sync python -m tests.plugins.harness.codex.live_chatgpt /path/to/codex-aarch64-apple-darwin
@@ -430,11 +430,11 @@ PY
 
 When a build, test, generator or fixture starts reading Markdown, check its inputs in both revisions, even for unchanged documents. In that PR, either keep the reader running on editorial changes or require full CI for its inputs and add a regression test.
 
-Tests read import invariants from the architecture chapter, CEL limits from the graph chapter and shell-policy vocabulary from the trust chapter. Changes to those three chapters require full CI. Preserve schema pointer coverage in [the IR tests](../tests/ir/test_ir_schema_generation.py).
+Tests read import invariants from the architecture chapter, CEL limits from the graph chapter and shell-policy vocabulary from the trust chapter. Changes to those three chapters require full CI. The tutorial tests read [Your first graph](../docs/src/content/docs/first-graph.md) and [Build a multi-step graph](../docs/src/content/docs/graphs.md). Changes under `docs/` also run full CI. Preserve schema pointer coverage in [the IR tests](../tests/ir/test_ir_schema_generation.py).
 
 For pull requests, `change-scope` checks out the full history and runs the [classifier](../scripts/ci/editorial_scope.py) from the base revision. An unknown input, incomplete comparison, mixed change or structural edit requires full verification. On pushes to master, scheduled runs and manual runs, the same step selects full verification without checking out the repository.
 
-Keep the JSON, YAML and CSV source files at their existing paths under [knowledge](../knowledge/). These are machine inputs and reference observations, including schema examples and conformance corpora. The design chapters are the text documentation.
+Keep the JSON, YAML and CSV source files at their existing paths under [knowledge](../knowledge/). These are machine inputs and reference observations, including schema examples and conformance corpora. Keep engineering contracts in [design](README.md) and user instructions in the [user guide](#user-documentation).
 
 ## Pull request checks
 

@@ -1223,7 +1223,13 @@ def test_pages_publishes_only_the_checked_master_build() -> None:
 
     assert "permissions" not in build
     assert "environment" not in build
-    assert "scripts.ci.check_docs" in str(steps[-2]["run"])
+    assert "continue-on-error" not in build
+    assert all("continue-on-error" not in step for step in steps)
+    assert "if" not in steps[-2]
+    assert steps[-2]["run"] == (
+        "uv sync --locked --no-build --no-dev --no-install-project\n"
+        "PYTHONPATH=src uv run --no-sync python -m scripts.ci.check_docs\n"
+    )
     assert steps[-1] == {
         "uses": "actions/upload-pages-artifact@"
         + REVIEWED_ACTION_COMMITS["actions/upload-pages-artifact"],
@@ -1240,7 +1246,6 @@ def test_pages_publishes_only_the_checked_master_build() -> None:
             "name": "github-pages",
             "url": "${{ steps.deployment.outputs.page_url }}",
         },
-        "concurrency": {"group": "github-pages", "cancel-in-progress": False},
         "steps": [
             {
                 "name": "Publish to GitHub Pages",

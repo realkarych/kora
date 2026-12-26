@@ -11,7 +11,10 @@ COMPLETE_RUN_GROUP = (
     "&& github.ref || github.event_name == 'push' && github.sha "
     "|| format('{0}-{1}', github.event_name, github.sha) }}"
 )
-GROUPS = {"ci.yml": COMPLETE_RUN_GROUP}
+GROUPS = {
+    "ci.yml": COMPLETE_RUN_GROUP,
+    "pages.yml": "${{ github.workflow }}-${{ github.ref }}",
+}
 PULL_REQUEST_CANCELLATION = "${{ github.event_name == 'pull_request' }}"
 PUSH_TRIGGERED_WORKFLOWS = tuple(
     filename

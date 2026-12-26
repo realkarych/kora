@@ -29,7 +29,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -67,7 +67,7 @@ jobs:
           enable-cache: false
       - name: Check links, translations and example graphs
         run: |
-          uv sync --locked --no-dev --no-install-project
+          uv sync --locked --no-build --no-dev --no-install-project
           PYTHONPATH=src uv run --no-sync python -m scripts.ci.check_docs
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf
         if: github.repository == 'realkarych/kora' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -85,9 +85,6 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    concurrency:
-      group: github-pages
-      cancel-in-progress: false
     steps:
       - name: Publish to GitHub Pages
         id: deployment

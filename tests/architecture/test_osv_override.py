@@ -56,7 +56,13 @@ EXPECTED_SCANS: dict[str, tuple[object, ...]] = {
     for identity, (condition, workflow) in SCANNING_JOBS.items()
 }
 UNSCANNED_DIRECTORIES = frozenset(
-    {".git", ".venv", ".github/mermaid/node_modules", "web/node_modules"}
+    {
+        ".git",
+        ".venv",
+        ".github/mermaid/node_modules",
+        "web/node_modules",
+        "docs/node_modules",
+    }
 )
 
 
