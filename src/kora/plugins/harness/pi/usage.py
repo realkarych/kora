@@ -19,8 +19,10 @@ _COUNTS: Final[tuple[TokenField, ...]] = (
     "output_tokens",
     "reasoning_tokens",
 )
-_HEADER: Final = frozenset(("kind", "response", "model", "stage", "gap", "observed_at"))
-_FIELDS: Final = _HEADER | frozenset(_COUNTS) | {"cache_5m", "cache_1h"}
+_PROGRESS_FIELDS: Final = frozenset(("kind", "response", "model", "stage"))
+_HEADER: Final = _PROGRESS_FIELDS | {"gap", "observed_at"}
+_CACHE_FIELDS: Final = frozenset(("cache_5m", "cache_1h"))
+_FIELDS: Final = _HEADER | frozenset(_COUNTS) | _CACHE_FIELDS
 
 
 def _source_time(value: JsonValue) -> datetime | None:
@@ -75,7 +77,7 @@ class PiUsage:
             if (
                 self._progress == 0
                 or self._stage != 1
-                or supplied != {"kind", "response", "model", "stage"}
+                or supplied != _PROGRESS_FIELDS
                 or frame["model"] != self._model
                 or type(response) is not int
                 or response != self._response
@@ -83,30 +85,38 @@ class PiUsage:
                 return False
             self._progress -= 1
             return True
+        if self._response > self._limit or self._stage >= len(_STAGES):
+            return False
         if (
-            self._response > self._limit
-            or self._stage >= len(_STAGES)
-            or not _HEADER <= supplied <= _FIELDS
+            not _HEADER <= supplied <= _FIELDS
             or type(response) is not int
             or response != self._response
             or frame["model"] != self._model
             or frame["stage"] != _STAGES[self._stage]
             or type(gap) is not bool
-            or (frame["stage"] == "end" and (supplied != _HEADER or gap))
         ):
+            return False
+        is_end = frame["stage"] == "end"
+        if is_end and (supplied != _HEADER or gap):
             return False
         observed_at = _source_time(frame["observed_at"])
         if observed_at is None and frame["observed_at"] is not None:
             return False
-        if frame["stage"] == "end":
+        if is_end:
             if observed_at != self._observed_at:
                 return False
             if "input_tokens" not in self._counts or not self._delta_output:
                 self.note_gap()
-            self._stage += 1
-            return True
+        elif not self._accept_counts(frame, observed_at, gap):
+            return False
+        self._stage += 1
+        return True
+
+    def _accept_counts(
+        self, frame: JsonObject, observed_at: datetime | None, gap: bool
+    ) -> bool:
         counts = self._counts.copy()
-        accepted = False
+        has_observation = False
         unusable_cache_total = False
         delta_output = self._delta_output
         for field in _COUNTS:
@@ -126,14 +136,17 @@ class PiUsage:
                 unusable_cache_total |= field == "cache_creation_tokens"
                 continue
             counts[field] = value
-            accepted = True
+            has_observation = True
             delta_output |= field == "output_tokens" and frame["stage"] == "delta"
         total = counts.get("cache_creation_tokens")
         split = None if unusable_cache_total else self._cache_split(frame, total)
-        accepted |= isinstance(split, tuple)
-        gap |= split is False
-        ttl = split if isinstance(split, tuple) else self._retained_split(total)
-        if accepted:
+        if isinstance(split, tuple):
+            ttl = split
+            has_observation = True
+        else:
+            gap |= split is False
+            ttl = self._retained_split(total)
+        if has_observation:
             if observed_at is None:
                 return False
             self._observe(counts, ttl, observed_at, gap)
@@ -141,7 +154,6 @@ class PiUsage:
         elif gap:
             self.note_gap()
         self._counts, self._ttl, self._delta_output = counts, ttl, delta_output
-        self._stage += 1
         return True
 
     def _retained_split(self, total: int | None) -> tuple[int, int] | None:
@@ -150,7 +162,7 @@ class PiUsage:
     def _cache_split(
         self, frame: JsonObject, total: int | None
     ) -> tuple[int, int] | Literal[False] | None:
-        if not {"cache_5m", "cache_1h"} & frame.keys():
+        if not _CACHE_FIELDS & frame.keys():
             return None
         short, long = frame.get("cache_5m"), frame.get("cache_1h")
         if (
