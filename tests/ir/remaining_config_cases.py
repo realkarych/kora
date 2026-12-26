@@ -1,5 +1,6 @@
 from kora.ir import (
     AgentConfig,
+    CodingOptions,
     EventSelector,
     HumanInputBinds,
     HumanInputConfig,
@@ -12,6 +13,7 @@ from kora.ir.record import IrRecord
 
 MINIMAL: dict[type[IrRecord], dict[str, object]] = {
     SubagentConfig: {"name": "", "description": "", "prompt": ""},
+    CodingOptions: {},
     AgentConfig: {"harness": "claude", "prompt": "", "workspace": {"repo": ""}},
     HumanInputBinds: {},
     HumanInputConfig: {"channel": "cli", "timeout": "0s", "on_expiry": "fail"},
@@ -25,6 +27,7 @@ MINIMAL: dict[type[IrRecord], dict[str, object]] = {
     TimerConfig: {"duration": "0s"},
 }
 POPULATED: dict[type[IrRecord], dict[str, object]] = {
+    CodingOptions: {"images": ["a.png", "b.jpeg"], "mcp": True, "x-meta": False},
     SubagentConfig: {
         "name": "helper",
         "description": "description",
@@ -34,6 +37,7 @@ POPULATED: dict[type[IrRecord], dict[str, object]] = {
     },
     AgentConfig: {
         **MINIMAL[AgentConfig],
+        "coding": {"images": ["a.png", "b.jpeg"], "mcp": True, "x-meta": False},
         "model": "",
         "system_prompt_append": "{{raw}}",
         "skills": ["second", "first"],
@@ -106,6 +110,7 @@ POPULATED: dict[type[IrRecord], dict[str, object]] = {
     TimerConfig: {"at": "2024-02-29t23:59:59.120000-00:00", "x-meta": False},
 }
 INVALID: dict[type[IrRecord], dict[str, object]] = {
+    CodingOptions: {"mcp": 1},
     SubagentConfig: {**MINIMAL[SubagentConfig], "description": False},
     AgentConfig: {**MINIMAL[AgentConfig], "harness": False},
     HumanInputBinds: {"vcs_ref": False},
