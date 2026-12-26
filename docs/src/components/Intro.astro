@@ -1,0 +1,68 @@
+---
+const { entry } = Astro.locals.starlightRoute
+const { title, hero } = entry.data
+---
+
+<div class="intro">
+  <h1 id="_top" data-page-title>{title}</h1>
+  <p>{hero?.tagline}</p>
+  <div class="actions">
+    {hero?.actions.map(({ text, link }) => <a href={link}>{text}</a>)}
+  </div>
+</div>
+
+<style>
+  .intro {
+    padding-block: 1rem 0.25rem;
+  }
+
+  h1 {
+    color: var(--sl-color-white);
+    font-size: clamp(2.1rem, 4vw, 3.25rem);
+    line-height: 1.1;
+    letter-spacing: -0.04em;
+    text-wrap: balance;
+  }
+
+  p {
+    max-width: 66ch;
+    margin-top: 1rem;
+    font-size: clamp(1.05rem, 1.4vw, 1.25rem);
+    line-height: 1.55;
+    text-wrap: pretty;
+  }
+
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    margin-top: 1.5rem;
+  }
+
+  a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+    padding: 0.5rem 1.125rem;
+    background: var(--sl-color-black);
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.5rem;
+    color: var(--sl-color-white);
+    font-weight: 700;
+    font-size: 1rem;
+    line-height: 1.35;
+    text-decoration: none;
+  }
+
+  a:first-child {
+    background: var(--sl-color-text-accent);
+    color: var(--sl-color-black);
+    border-color: transparent;
+  }
+
+  a:hover {
+    box-shadow: 0 0 0 3px var(--sl-color-accent-low);
+    border-color: var(--sl-color-text-accent);
+  }
+</style>

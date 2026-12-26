@@ -7,8 +7,8 @@ from kora.ir.cost import UsageCoverage, UsageRow
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import lexical_depth_valid, valid_scalars
 from kora.observability import CATALOG, EventSpec, Level
-from kora.plugins.harness.pi.bridge_protocol import MAX_FRAME_BYTES, MAX_PROMPT_BYTES
 from kora.plugins.harness.pi.deployment import CONFIG_SCHEMA
+from kora.plugins.harness.pi.limits import MAX_FRAME_BYTES, MAX_PROMPT_BYTES
 from kora.protocols.common import BoundaryModel, ProtocolContext
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.harness import (

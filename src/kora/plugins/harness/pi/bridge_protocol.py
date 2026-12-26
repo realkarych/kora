@@ -13,6 +13,8 @@ from kora.ir.json import JsonObject
 from kora.ir.text import fits_utf8
 from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
 from kora.plugins.harness.pi.file_call import FileRequest, PiFileCalls
+from kora.plugins.harness.pi.limits import MAX_FRAME_BYTES as MAX_FRAME_BYTES
+from kora.plugins.harness.pi.limits import MAX_PROMPT_BYTES as MAX_PROMPT_BYTES
 from kora.plugins.harness.pi.mcp_witness_call import (
     MCP_WITNESS_TOOL,
     McpWitnessRefused,
@@ -33,9 +35,7 @@ from kora.runner.channels import ChannelError, DescriptorReadiness, wait_future
 from kora.runner.native_io import observed
 from kora.runner.process_stdio import StdioReader, StdioStreams
 
-MAX_FRAME_BYTES: Final[int] = 65_536
 MAX_USAGE_BYTES: Final[int] = 1_024
-MAX_PROMPT_BYTES: Final[int] = 32_768
 MAX_COMMAND_BYTES: Final[int] = 32_768
 MAX_RESULT_BYTES: Final[int] = 8_192
 MAX_FILE_CALLS: Final[int] = 3

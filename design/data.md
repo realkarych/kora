@@ -101,6 +101,8 @@ Bind every upload to its producer, destination, declared size and content. Reser
 
 The local store uses nonblocking file locks. The owner explicitly unlocks before closing its descriptor so a copy inherited during a concurrent process launch cannot cause a spurious `storage_busy`. A child closes its copy without releasing the parent's lock.
 
+The [local provider](../src/kora/plugins/storage/local.py) closes the source even when a replay supplies different bytes. Once the caller handles the refusal, the completed job must release its input buffers without waiting for cyclic garbage collection. On Linux, the [filesystem check](../src/kora/plugins/storage/native.py) reads the mount table in chunks of up to 64 KiB. It still rejects tables larger than 1 MiB and requires the complete set of matching entries to identify ext4.
+
 ### Attempt evidence
 
 A [trace](interfaces.md#inspect-an-attempt-trace) belongs to one physical attempt. A retry gets a new ID even if it reuses the same inputs. Read the sealed `attempt.execution_request` against its original digest, storage version, pinned render profile and bindings. Keep the original bytes intact. Never reconstruct a previous request from the current graph or infer a rejected answer from a successful retry. An attempt can have a prepared request and no published `AgentSession`. Raw output and normalized turns require a separate [capture](attempt-trace.md). The engine stages immutable bytes outside the writer transaction. Only the transaction that accepts the attempt can publish the reference. Staging or rollback can leave unreferenced objects. Physical cleanup is separate from read-time expiry.

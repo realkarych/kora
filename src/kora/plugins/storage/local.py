@@ -281,6 +281,8 @@ class LocalArtifactStorage:
             if not task.cancelling():
                 task.cancel()
             raise
+        finally:
+            del task
 
     def start_read(
         self, function: Callable[[], bytes], ctx: ProtocolContext

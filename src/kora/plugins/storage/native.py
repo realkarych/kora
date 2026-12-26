@@ -4,7 +4,7 @@ import fcntl
 import os
 import struct
 import sys
-from typing import Final
+from typing import BinaryIO, Final
 
 from kora.plugins.storage.errors import refuse
 
@@ -15,6 +15,17 @@ def synchronize_file(fd: int) -> None:
     os.fsync(fd)
     if sys.platform == "darwin":
         fcntl.fcntl(fd, 51)
+
+
+def read_mountinfo(source: BinaryIO) -> bytes:
+    remaining = 1_048_576
+    parts: list[bytes] = []
+    while chunk := source.read(min(65_536, remaining + 1)):
+        remaining -= len(chunk)
+        if remaining < 0:
+            refuse("storage_path")
+        parts.append(chunk)
+    return b"".join(parts)
 
 
 def filesystem(fd: int) -> tuple[str, str]:
@@ -34,9 +45,7 @@ def filesystem(fd: int) -> tuple[str, str]:
     device = os.fstat(fd).st_dev
     selected = f"{os.major(device)}:{os.minor(device)}".encode()
     with open("/proc/self/mountinfo", "rb") as source:
-        mountinfo = source.read(1048577)
-    if len(mountinfo) > 1048576:
-        refuse("storage_path")
+        mountinfo = read_mountinfo(source)
     types = {
         line.split(b" - ", 1)[1].split(b" ", 1)[0]
         for line in mountinfo.splitlines()

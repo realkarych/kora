@@ -1,0 +1,4 @@
+node_modules/
+.astro/
+public/favicon.svg
+public/IBM-Plex-OFL.txt

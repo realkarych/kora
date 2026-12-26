@@ -636,11 +636,12 @@ class InstalledPluginDiscovery:
         providers: list[ProviderView] = []
         failures: list[FailureView] = []
         adapter = TypeAdapter(ProviderHeader | FailureView | DiscoveryComplete)
+        schema_adapter = TypeAdapter(object)
         while True:
             record = adapter.validate_json(await channel.read_record(deadline, 4096))
             if isinstance(record, ProviderHeader):
                 schema = parse_config_schema(
-                    TypeAdapter(object).validate_json(
+                    schema_adapter.validate_json(
                         await channel.read_record(deadline, 1048576)
                     )
                 )

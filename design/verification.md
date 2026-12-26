@@ -14,6 +14,8 @@ uv run --no-sync pytest tests/architecture/test_import_layers.py tests/architect
   tests/ir/test_ir_schema_generation.py
 ```
 
+The three CI jobs that run Pyright set the Node.js old space limit to 4,608 MiB for that command so Pyright can retain type information across the full project. To reproduce that check locally, run `NODE_OPTIONS=--max-old-space-size=4608 uv run --no-sync pyright`.
+
 Before pushing a large test change, check the projected lane counts and largest child against the checked-in timings. This collects both database selections using the CI planner in your development environment. Platform-specific execution and verification still run in CI.
 
 ```sh
@@ -25,6 +27,26 @@ Read the budget as the sum of the remaining child targets in that environment. I
 For the web app use `pnpm --dir web install --frozen-lockfile`, then the `lint`, `typecheck` and `build` scripts. Use the [CI workflow](../.github/workflows/ci.yml) for browser dependencies, host fixtures, database services, the exact environment of each platform and the jobs required on the final revision.
 
 The [PostgreSQL fixture](../tests/support/databases.py) pulls the official image from Docker Hub locally and from the Google cache at `mirror.gcr.io` in GitHub Actions. Both use the same pinned SHA-256 digest. A failed pull fails the job.
+
+### User documentation
+
+The [user guide](https://realkarych.github.io/kora/) uses Astro Starlight for static HTML, localized navigation and Pagefind search. Its [package](../docs/package.json) uses the same Node and pnpm versions as the console and has its own lockfile. The [overrides](../docs/pnpm-workspace.yaml) keep Starlight's MDX dependency compatible with its Markdown processor and select patched selector packages for SVG processing.
+
+Edit the [English pages](../docs/src/content/docs) and the matching files in [ru](../docs/src/content/docs/ru). Use the same examples and relative Markdown links such as `./install.md` in both languages. The [site configuration](../docs/astro.config.mjs) turns these links into routes under `/kora/`. It reuses the console's logos, fonts, font license and favicon. For screenshots use the built console and [browser fixtures](../web/tests/browser) with synthetic data. Capture the same view in both themes under [screens](../docs/public/screens) and link the `-light.png` file in Markdown. The site selects the matching image for each theme.
+
+From the root with the development environment installed, run the following commands and open `http://localhost:4321/kora/`.
+
+```sh
+pnpm --dir docs install --frozen-lockfile
+pnpm --dir docs run build
+uv run --no-sync python -m scripts.ci.check_docs
+uv run --no-sync pytest tests/api/test_docs_tutorials.py
+pnpm --dir docs run preview
+```
+
+The [documentation workflow](../.github/workflows/pages.yml) checks translations, compiles complete graph examples, validates local links and checks both search indexes. The [tutorial tests](../tests/api/test_docs_tutorials.py) exercise the published commands with a local service and recorded agent replies. Pull requests build with read-only permissions. Publication runs on `master` share a queue from build through deployment, so a slow build cannot overtake a newer publication. After a site change reaches `master`, a separate job publishes only `docs/dist` using GitHub Pages. Keep the Pages source set to GitHub Actions and the `github-pages` environment restricted to the `master` branch. Only the deployment job has `pages: write` and `id-token: write`. To republish the current documentation, run **Documentation** manually on `master`.
+
+The guide reserves `/apt/` for signed Debian packages. The [Pages build](../scripts/release/pages.sh) publishes the guide alone until the first release. For a release the owner signs the indexes locally, uploads the public key and both Debian packages to GitHub Releases, pushes the signed metadata and public key to `gh-pages`, then dispatches **Documentation** on `master`. The workflow never signs packages. It matches the public key to the latest release, verifies both signatures, downloads both architectures and [checks every index and package](../scripts/release/apt_release.py) against the signed metadata before uploading one site. A missing metadata branch after a stable version tag or a failed check leaves the previous site in place.
 
 ### Migration contention
 
@@ -44,7 +66,7 @@ For offline qualification use the [pinned staging script](../scripts/ci/setup_pi
 
 ### Codex with a ChatGPT subscription
 
-On an Apple silicon Mac with the development environment installed, sign in to Codex with ChatGPT in the default profile. Use the `codex-aarch64-apple-darwin` executable from the [Codex 0.179.0 release](https://github.com/openai/codex/releases/tag/rust-v0.179.0). Run this opt-in check from the repository root. It sends four fixed synthetic messages and consumes subscription usage.
+On an Apple silicon Mac with the development environment installed, sign in to Codex with ChatGPT in the default profile. Use the `codex-aarch64-apple-darwin` executable from the [Codex 0.179.0 release](https://github.com/openai/codex/releases/tag/rust-v0.179.0). The [agent installer](../src/kora/cli/install_agent.py) used by [the guide](../docs/src/content/docs/install.md) verifies the pinned size and SHA-256 of both the archive and the extracted executable. Run this opt-in check from the repository root. It sends four fixed synthetic messages and consumes subscription usage.
 
 ```sh
 uv run --no-sync python -m tests.plugins.harness.codex.live_chatgpt /path/to/codex-aarch64-apple-darwin
@@ -384,7 +406,7 @@ Use real components and conformance-tested fakes for internal behavior. At an ex
 
 ### Scanner coverage
 
-[CodeQL](../.github/workflows/codeql.yml) runs in CI for Python, JavaScript, TypeScript and Actions. [OSV-Scanner](../.github/workflows/osv-scanner.yml) checks introduced dependencies on PRs, including recursively discovered harness and CI locks. Full scans cover the five locks below. The [CEL exceptions](../.github/osv/common-expression-language/osv-scanner.toml) apply to the binding's Rust lock alone. [Gitleaks](../.github/workflows/gitleaks.yml) checks incoming history on PRs and master pushes, and all history weekly or on dispatch.
+[CodeQL](../.github/workflows/codeql.yml) runs in CI for Python, JavaScript, TypeScript and Actions. [OSV-Scanner](../.github/workflows/osv-scanner.yml) checks introduced dependencies on PRs, including recursively discovered harness, CI and documentation locks. Discovery lets the scanner compare against a base that predates a lockfile. Full scans cover the six locks below. The [CEL exceptions](../.github/osv/common-expression-language/osv-scanner.toml) apply to the binding's Rust lock alone. [Gitleaks](../.github/workflows/gitleaks.yml) checks incoming history on PRs and master pushes, and all history weekly or on dispatch.
 
 The [scanner wrapper](../scripts/ci/secret_scan.py) reserves exit code 41 for a rule match. Inspect matches privately. Other nonzero codes indicate an incomplete scan. Both outcomes fail the check. The wrapper also rejects error output even when the scanner returns zero. Keep finding contents out of logs and reports.
 
@@ -396,6 +418,7 @@ To run the full dependency and history checks locally with the scanners installe
 
 ```sh
 osv-scanner --lockfile=uv.lock --lockfile=web/pnpm-lock.yaml \
+  --lockfile=docs/pnpm-lock.yaml \
   --lockfile=.github/osv/common-expression-language/Cargo.lock \
   --lockfile=src/kora/plugins/harness/pi/bridge/pnpm-lock.yaml \
   --lockfile=.github/mermaid/package-lock.json
@@ -413,11 +436,11 @@ PY
 
 When a build, test, generator or fixture starts reading Markdown, check its inputs in both revisions, even for unchanged documents. In that PR, either keep the reader running on editorial changes or require full CI for its inputs and add a regression test.
 
-Tests read import invariants from the architecture chapter, CEL limits from the graph chapter and shell-policy vocabulary from the trust chapter. Changes to those three chapters require full CI. Preserve schema pointer coverage in [the IR tests](../tests/ir/test_ir_schema_generation.py).
+Tests read import invariants from the architecture chapter, CEL limits from the graph chapter and shell-policy vocabulary from the trust chapter. Changes to those three chapters require full CI. The tutorial tests read [Your first graph](../docs/src/content/docs/first-graph.md) and [Build a multi-step graph](../docs/src/content/docs/graphs.md). Changes under `docs/` also run full CI. Preserve schema pointer coverage in [the IR tests](../tests/ir/test_ir_schema_generation.py).
 
 For pull requests, `change-scope` checks out the full history and runs the [classifier](../scripts/ci/editorial_scope.py) from the base revision. An unknown input, incomplete comparison, mixed change or structural edit requires full verification. On pushes to master, scheduled runs and manual runs, the same step selects full verification without checking out the repository.
 
-Keep the JSON, YAML and CSV source files at their existing paths under [knowledge](../knowledge/). These are machine inputs and reference observations, including schema examples and conformance corpora. The design chapters are the text documentation.
+Keep the JSON, YAML and CSV source files at their existing paths under [knowledge](../knowledge/). These are machine inputs and reference observations, including schema examples and conformance corpora. Keep engineering contracts in [design](README.md) and user instructions in the [user guide](#user-documentation).
 
 ## Pull request checks
 

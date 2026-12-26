@@ -61,6 +61,34 @@ def listed(providers: list[dict[str, object]]) -> list[tuple[str, str]]:
     return [(str(entry["protocol"]), str(entry["name"])) for entry in providers]
 
 
+def test_builtin_metadata_does_not_load_execution_or_url_validation() -> None:
+    probe = """
+import sys
+from importlib.metadata import distribution
+
+from kora.cli import plugin_child
+
+entries = distribution("kora").entry_points.select(group="kora.provider")
+
+providers = [entry.load()() for entry in entries]
+
+assert {f"{item.protocol.value}.{item.name}" for item in providers} == {
+    entry.name for entry in entries
+}
+assert not {
+    "kora.ir.vcs_ref_url",
+    "kora.plugins.harness.pi.bridge_protocol",
+    "kora.plugins.vcs.git.github_http",
+}.intersection(sys.modules)
+"""
+
+    result = run_python(["-I", "-c", probe], {})
+
+    assert result.code == 0, result.stderr
+    assert result.stdout == b""
+    assert result.stderr == b""
+
+
 @pytest.mark.parametrize("schema", [False, True])
 def test_provider_listing_exposes_installed_core_metadata(schema: bool) -> None:
     arguments = ["-I", "-m", "kora", "plugins", "list", "--json"]

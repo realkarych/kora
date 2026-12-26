@@ -181,7 +181,7 @@ jobs:
         id: static_checks
         if: ${{ matrix.lane == 'static-checks' }}
         run: |
-          NODE_OPTIONS=--max-old-space-size=4096 uv run --no-sync pyright
+          NODE_OPTIONS=--max-old-space-size=4608 uv run --no-sync pyright
           pnpm --dir web run lint
           pnpm --dir web run build
       - name: Verify Linux unit collision ownership
@@ -427,7 +427,7 @@ jobs:
           uv lock --check
           uv run --no-sync ruff format --check .
           uv run --no-sync ruff check --ignore-noqa .
-          NODE_OPTIONS=--max-old-space-size=4096 uv run --no-sync pyright
+          NODE_OPTIONS=--max-old-space-size=4608 uv run --no-sync pyright
           pnpm --dir web run lint
           pnpm --dir web run build
       - name: Stage the locked Pi SDK witness
@@ -661,7 +661,7 @@ jobs:
           uv lock --check
           uv run --no-sync ruff format --check .
           uv run --no-sync ruff check --ignore-noqa .
-          NODE_OPTIONS=--max-old-space-size=4096 uv run --no-sync pyright
+          NODE_OPTIONS=--max-old-space-size=4608 uv run --no-sync pyright
           pnpm --dir web run typecheck
           pnpm --dir web run lint
           uv run --no-sync pytest -q tests/architecture/test_no_suppression.py tests/architecture/test_import_layers.py

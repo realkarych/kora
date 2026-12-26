@@ -1,0 +1,115 @@
+---
+title: "Inspect, diagnose, and cancel runs"
+description: "Find failed runs, inspect events, attempt traces, inputs, artifacts, usage, wait timeouts, and cancel active runs safely."
+sidebar: { label: "Runs and diagnostics" }
+---
+
+When a run of `classify_support` fails with `artifact_invalid` or returns an unexpected topic, you can trace the exact prompt, inputs, and validation failure without calling the model again.
+
+In a terminal targeting your personal `kora up` service, export `KORA_STATE_DIR` (skip this line if `KORA_URL` and `KORA_TOKEN` are already set).
+
+```sh
+export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
+```
+
+## Find the run and trace a failed answer
+
+List recent runs filtered by graph and status (`pending`, `running`, `succeeded`, `failed`, `cancelled`). You can also bound creation time with UTC timestamps (`--since` and `--until`).
+
+```sh
+kora runs --graph classify_support --status failed --limit 10
+```
+
+Set `run_id` to the failing `run_` ID from that list, then inspect its events, trace outline, rendered prompt, and saved inputs.
+
+```sh
+run_id="run_01J00000000000000000000001"
+kora events "$run_id"
+kora trace "$run_id"
+```
+
+Read two things from that output.
+
+- `kora events` prints newest-first events with `node_path`, `attempt_id` (`att_...`), and public `reason` codes (`artifact_invalid`, `cel_bound_exceeded`, `worker_shutdown`). Pass any `Next cursor` back with `--cursor` for older pages.
+- `kora trace` picks the latest failed attempt automatically (or the latest attempt on a succeeded run) and prints the `outline` view. Check `request_state` (`prepared` before dispatch, `dispatched` once sent, or `unknown` and `unavailable` without dispatch evidence), view availability, and any `Validation` block (`stage`, `rule`, `instance_path`, `expected`, `actual`).
+
+Copy an `att_` ID from `kora events` into `att_id` and pass `--attempt` to pin a retry or subgraph round. `--view prompt` shows what Kora prepared (the harness may add instructions) and `kora inputs` shows the run parameters. Only `dispatched` confirms the request was sent.
+
+```sh
+att_id="att_01J00000000000000000000001"
+kora trace "$run_id" --attempt "$att_id" --view prompt
+kora inputs "$run_id"
+```
+
+When an answer fails validation, check `outline` first for which views are available (`present`, `truncated`, or `masked`). Direct reads return `404` for `unavailable` or `missing` sections (`trace_unavailable`) and for `expired` sections (`trace_expired`). Run the available views with the same `"$run_id"` and `"$att_id"`.
+
+```sh
+kora trace "$run_id" --attempt "$att_id" --view validation
+kora trace "$run_id" --attempt "$att_id" --view raw_output
+kora trace "$run_id" --attempt "$att_id" --view turns --limit 5
+```
+
+- `--view validation` shows why the answer failed parsing or schema checks.
+- `--view raw_output` returns the captured candidate text before validation. Join chunks that share the same candidate index across pages, and expect a new candidate to start at byte offset `0`.
+- `--view turns --limit 5` lists captured messages, tool calls, tool results, and candidates in sequence order (`--limit` accepts `1` to `50` and applies only to `turns`). A long turn continues on the next page under the same sequence number.
+
+When a view spans multiple pages, the CLI prints a ready-made `Continue with` command (`next_cursor` in `--json`). A page split alone does not mean the capture was truncated. Pass `--cursor` only when shown, keep `--attempt` and `--view` fixed, and add `--max-bytes` (`1024` to `262144`) for long chunks. After a server restart, start again without `--cursor`.
+
+Captured turns are intentionally incomplete, with a usual budget of 256 KiB per attempt that keeps candidates ahead of other turns. When an attempt records several candidates, do not guess which one validation checked.
+
+Older attempts, legacy workers without capture, and unsupported setups such as Claude show `raw_output` and `turns` as `unavailable` in `outline`. Blind experiment traces are hidden with `404` on every view.
+
+Masking redacts known credential patterns (`masked`), though it can miss secrets. Treat returned text as sensitive untrusted data and do not publish prompts, traces, or inputs. Every page rechecks result permissions (`transcripts` in team mode) and retention limits, and a cursor grants no access on its own.
+
+`kora inputs` prints saved parameters up to 16 KiB and 32 nesting levels. Larger inputs show a truncation notice, so keep a local copy if you need to compare records later.
+
+## Inspect artifacts and lineage
+
+On multi-step graphs such as `weekly_report` or `ci_triage`, check what each step published and which upstream output fed the next step.
+
+```sh
+kora artifacts "$run_id"
+art_id="art_01J00000000000000000000001"
+kora artifact "$art_id"
+kora lineage "$art_id" --direction upstream
+```
+
+`kora artifacts` lists each artifact ID, output name, type (`StructuredOutput`, `AgentSession`, `CommandResult`), byte size, and payload state (`present` or `expired`, 30 days by default). `kora artifact` shows SHA-256 digests and the bounded JSON preview for `StructuredOutput` (`AgentSession` stores no preview). Use `--direction downstream` to follow steps that consumed this artifact.
+
+## Check usage across all attempts
+
+`kora result "$run_id" --json` returns output only for succeeded runs. On active, failed, or cancelled runs it returns `409 API002`. To inspect token counts across every attempt, including failed retries and cancelled steps, run `kora cost`.
+
+```sh
+kora cost "$run_id"
+```
+
+Check `Run total`, per-step and per-attempt rows, and `Observed (oldest)`. On personal ChatGPT subscriptions, Kora prints `partial (subscription — tokens recorded, no USD estimate)`. Unsettled attempts stay marked until the worker reports closure.
+
+## Resume after a wait timeout or cancel a run
+
+`kora run`, `kora trigger --wait`, and `kora result --wait` wait 120 seconds by default (`--timeout` accepts `1` to `600`). A timeout (`CLT002`) or Ctrl-C stops the CLI from waiting while the run keeps running on the service. Resume waiting without starting new work.
+
+```sh
+kora result "$run_id" --wait --timeout 600
+```
+
+To stop an active run, preview the affected nodes and attempts first, copy the 64-character `Revision` hash from that output into `rev`, and confirm.
+
+```sh
+kora cancel "$run_id" --preview
+rev="replace-with-revision-from-preview"
+kora cancel "$run_id" --revision "$rev" --reason "Superseded by updated input"
+```
+
+Cancellation permanently stops unfinished nodes and open waits. Completed steps, published artifacts, and recorded usage stay intact. If the run changed before confirmation, Kora rejects the stale revision with `409 API006` so you run `--preview` again. Repeat `kora cancel "$run_id" --preview` after cancelling to confirm when `Outstanding attempts` drops to `0`.
+
+## Idempotency versus step retries
+
+`--idempotency-key` deduplicates start requests. Replaying a key with the same inputs returns the original run even if it failed, and reusing that key with different inputs returns `API004`. Pick a new key when re-running after fixing inputs or prompts (only an `API003` validation error leaves a key free).
+
+To retry a failed step automatically inside the same run with a fresh `att_` ID, configure `retry` on the node as described in [Retries](./retries.md).
+
+## Access limits in team installations
+
+In team mode, **Viewer** allows `kora runs`, `kora events`, `kora cost`, `kora artifacts`, `kora lineage`, and redacted `kora artifact` metadata. Reading `kora result`, `kora inputs`, `kora trace`, and unredacted `kora artifact` previews also requires `transcripts` (`403 API005` without it). Cancelling a run requires both **Viewer** and **Operator**.

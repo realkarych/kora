@@ -79,8 +79,12 @@ async def test_grant_dispatch_and_stop(
     preparer: DeploymentPreparer,
     tmp_path: Path,
 ) -> None:
-    async with open_pilot(case, directory, client, preparer, tmp_path) as pilot:
+    async with (
+        open_pilot(case, directory, client, preparer, tmp_path) as pilot,
+        pilot.scheduler_turns(run_triggers=True) as turns,
+    ):
         proposal = await pilot.propose()
+        await turns.wait_until_idle()
         await pilot.start(proposal)
         original = replay(case)
         key, _ = original.replies[0]
@@ -93,18 +97,17 @@ async def test_grant_dispatch_and_stop(
         wrong_harness = replace(
             pilot.worker, execution=replace(pilot.worker.execution, harness="pi")
         )
-        runner = case.service.evaluations
-        assert runner is not None
-        await runner.step()
 
-        with pytest.raises(AgentExecutionRefused):
-            await swapped.claim()
-        with pytest.raises(AgentExecutionRefused):
-            await other.claim()
-        with pytest.raises(AgentExecutionRefused):
-            await wrong_harness.claim()
         async with asyncio.timeout(20):
-            claim = await pilot.worker.next_claim()
+            await turns.advance()
+            with pytest.raises(AgentExecutionRefused):
+                await swapped.claim()
+            with pytest.raises(AgentExecutionRefused):
+                await other.claim()
+            with pytest.raises(AgentExecutionRefused):
+                await wrong_harness.claim()
+            claim = await pilot.worker.claim()
+            assert claim is not None
             with pytest.raises(AgentExecutionRefused):
                 await swapped.execute(claim)
             with pytest.raises(AgentExecutionRefused):
@@ -112,10 +115,11 @@ async def test_grant_dispatch_and_stop(
             with pytest.raises(AgentExecutionRefused):
                 await wrong_harness.execute(claim)
             await pilot.worker.execute(claim)
-            await runner.step()
-            second = await pilot.worker.next_claim()
+            await turns.advance()
+            second = await pilot.worker.claim()
+            assert second is not None
             await pilot.submit(pilot.author, command(proposal, "stop"))
-            await runner.step()
+            await turns.advance()
             await pilot.worker.execute(second)
         report = await pilot.finish(proposal)
 
