@@ -10,7 +10,9 @@ from sqlalchemy import event, select, update
 from sqlalchemy.util import await_
 
 from kora.api.application import create_application
+from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.graph_services import GraphServices
 from kora.api.weekly import WeeklyRunner
 from kora.client import KoraClient
 from kora.conformance.capture import Capture
@@ -37,6 +39,21 @@ SET = PATH + "/weekly"
 DUE = datetime(2026, 12, 18, 6, tzinfo=UTC)
 PRIVATE = "private-weekly-input"
 CREDENTIAL = "private-authentication-credential-default"
+
+
+def _schedule_app(
+    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+) -> tuple[AuthorityClock, GraphServices, ApiExchange]:
+    clock = AuthorityClock(DUE - timedelta(minutes=1))
+    services = deployment_services(database, preparer, HARNESS)
+    app = create_application(
+        StaticTokenAuthenticator({}, database),
+        api_capture.diagnostics,
+        clock,
+        RequestIds(),
+        services,
+    )
+    return clock, services, app
 
 
 def schedule(version: str) -> JsonObject:
@@ -87,15 +104,7 @@ async def test_lossy_parameters_cannot_create_or_replace_weekly_inputs(
     database: Database, preparer: DeploymentPreparer, api_capture: Capture
 ) -> None:
     await seed_case(database, "default")
-    clock = AuthorityClock(DUE - timedelta(minutes=1))
-    services = deployment_services(database, preparer, HARNESS)
-    app = create_application(
-        StaticTokenAuthenticator({}, database),
-        api_capture.diagnostics,
-        clock,
-        RequestIds(),
-        services,
-    )
+    clock, services, app = _schedule_app(database, preparer, api_capture)
     async with KoraClient("http://127.0.0.1", CREDENTIAL, asgi_app=app) as client:
         version = await publish(client)
     headers = authorization(CREDENTIAL)
@@ -135,15 +144,7 @@ async def test_editing_a_paused_schedule_waits_for_resume_to_use_new_settings(
     database: Database, preparer: DeploymentPreparer, api_capture: Capture
 ) -> None:
     await seed_case(database, "default")
-    clock = AuthorityClock(DUE - timedelta(minutes=1))
-    services = deployment_services(database, preparer, HARNESS)
-    app = create_application(
-        StaticTokenAuthenticator({}, database),
-        api_capture.diagnostics,
-        clock,
-        RequestIds(),
-        services,
-    )
+    clock, services, app = _schedule_app(database, preparer, api_capture)
     async with KoraClient("http://127.0.0.1", CREDENTIAL, asgi_app=app) as client:
         original = await publish(client)
         updated = await publish(client, revision=2)
@@ -199,15 +200,7 @@ async def test_schedule_pins_input_and_version_and_restarts_once(
     database: Database, preparer: DeploymentPreparer, api_capture: Capture
 ) -> None:
     await seed_case(database, "default")
-    clock = AuthorityClock(DUE - timedelta(minutes=1))
-    services = deployment_services(database, preparer, HARNESS)
-    app = create_application(
-        StaticTokenAuthenticator({}, database),
-        api_capture.diagnostics,
-        clock,
-        RequestIds(),
-        services,
-    )
+    clock, services, app = _schedule_app(database, preparer, api_capture)
     async with KoraClient("http://127.0.0.1", CREDENTIAL, asgi_app=app) as client:
         version = await publish(client)
         await publish(client, revision=2)
@@ -261,15 +254,7 @@ async def test_schedule_consumes_rejections_once(
     identity = await seed_case(database, "default")
     namespace_id = identity.principal.namespaces[0].namespace_id
     await token(database, namespace_id)
-    clock = AuthorityClock(DUE - timedelta(minutes=1))
-    services = deployment_services(database, preparer, HARNESS)
-    app = create_application(
-        StaticTokenAuthenticator({}, database),
-        api_capture.diagnostics,
-        clock,
-        RequestIds(),
-        services,
-    )
+    clock, services, app = _schedule_app(database, preparer, api_capture)
     async with KoraClient("http://127.0.0.1", CREDENTIAL, asgi_app=app) as client:
         version = await publish(client)
     headers = authorization(CREDENTIAL)
@@ -325,15 +310,7 @@ async def test_schedule_operations_match_over_http_cli_and_operating_mcp(
     database: Database, preparer: DeploymentPreparer, api_capture: Capture
 ) -> None:
     await seed_case(database, "default")
-    clock = AuthorityClock(DUE - timedelta(minutes=1))
-    services = deployment_services(database, preparer, HARNESS)
-    app = create_application(
-        StaticTokenAuthenticator({}, database),
-        api_capture.diagnostics,
-        clock,
-        RequestIds(),
-        services,
-    )
+    clock, services, app = _schedule_app(database, preparer, api_capture)
     async with KoraClient("http://127.0.0.1", CREDENTIAL, asgi_app=app) as client:
         version = await publish(client)
     async with (
@@ -440,15 +417,7 @@ async def test_schedule_deadline_at_commit_rolls_back_the_whole_occurrence(
     database: Database, preparer: DeploymentPreparer, api_capture: Capture
 ) -> None:
     await seed_case(database, "default")
-    clock = AuthorityClock(DUE - timedelta(minutes=1))
-    services = deployment_services(database, preparer, HARNESS)
-    app = create_application(
-        StaticTokenAuthenticator({}, database),
-        api_capture.diagnostics,
-        clock,
-        RequestIds(),
-        services,
-    )
+    clock, services, app = _schedule_app(database, preparer, api_capture)
 
     def expire(
         connection: object, cursor: object, statement: str, *args: object
@@ -489,15 +458,7 @@ async def test_interrupted_sweep_releases_reader_and_preserves_the_occurrence(
     database: Database, preparer: DeploymentPreparer, api_capture: Capture
 ) -> None:
     await seed_case(database, "default")
-    clock = AuthorityClock(DUE - timedelta(minutes=1))
-    services = deployment_services(database, preparer, HARNESS)
-    app = create_application(
-        StaticTokenAuthenticator({}, database),
-        api_capture.diagnostics,
-        clock,
-        RequestIds(),
-        services,
-    )
+    clock, services, app = _schedule_app(database, preparer, api_capture)
     async with KoraClient("http://127.0.0.1", CREDENTIAL, asgi_app=app) as client:
         version = await publish(client)
     headers = authorization(CREDENTIAL)
@@ -541,15 +502,7 @@ async def test_delayed_request_rechecks_access_before_reading_private_state(
     database: Database, preparer: DeploymentPreparer, api_capture: Capture, method: str
 ) -> None:
     identity = await seed_case(database, "default")
-    clock = AuthorityClock(DUE - timedelta(minutes=1))
-    services = deployment_services(database, preparer, HARNESS)
-    app = create_application(
-        StaticTokenAuthenticator({}, database),
-        api_capture.diagnostics,
-        clock,
-        RequestIds(),
-        services,
-    )
+    clock, services, app = _schedule_app(database, preparer, api_capture)
     async with KoraClient("http://127.0.0.1", CREDENTIAL, asgi_app=app) as client:
         version = await publish(client)
     headers = authorization(CREDENTIAL)
@@ -586,15 +539,7 @@ async def test_manual_and_scheduled_starts_share_receipt_read_capacity(
     database: Database, preparer: DeploymentPreparer, api_capture: Capture
 ) -> None:
     await seed_case(database, "default")
-    clock = AuthorityClock(DUE - timedelta(minutes=1))
-    services = deployment_services(database, preparer, HARNESS)
-    app = create_application(
-        StaticTokenAuthenticator({}, database),
-        api_capture.diagnostics,
-        clock,
-        RequestIds(),
-        services,
-    )
+    clock, services, app = _schedule_app(database, preparer, api_capture)
     async with KoraClient("http://127.0.0.1", CREDENTIAL, asgi_app=app) as client:
         version = await publish(client)
     headers = authorization(CREDENTIAL)

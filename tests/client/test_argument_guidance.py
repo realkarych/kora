@@ -10,6 +10,7 @@ from kora.client import ApiError, ClientError, KoraClient
 from kora.client.errors import Failure, Outcome
 from kora.ir.json import JsonObject
 from kora.models.experiments import ExperimentCommand
+from kora.models.team_admin import AdminMembersCommand
 from tests.cli.process import kora
 from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
 from tests.engine.graph_output_cases import child
@@ -196,6 +197,40 @@ async def test_path_bounds_and_destination_guards_do_not_send_requests() -> None
     for refusal in (namespace, traversal):
         assert refusal.value.reason is Failure.DESTINATION_POLICY
         assert refusal.value.outcome is Outcome.NOT_SENT
+
+
+@pytest.mark.asyncio
+async def test_membership_flags_distinguish_false_from_omission_before_transport() -> (
+    None
+):
+    owner = "1" * 26
+    commands = (
+        AdminMembersCommand(action="list", namespace="default", viewer=False),
+        AdminMembersCommand(
+            action="remove", namespace="default", owner_id=owner, approve=False
+        ),
+        AdminMembersCommand(
+            action="set",
+            namespace="default",
+            owner_id=owner,
+            viewer=True,
+            operator=False,
+            editor=False,
+            admin=False,
+            transcripts=False,
+        ),
+    )
+    refusals: list[ClientError] = []
+
+    async with local_clients() as (client, _):
+        for command in commands:
+            with pytest.raises(ClientError) as caught:
+                await client.admin_members(command)
+            refusals.append(caught.value)
+
+    for refusal in refusals:
+        assert refusal.reason is Failure.DESTINATION_POLICY
+        assert refusal.outcome is Outcome.NOT_SENT
 
 
 @pytest.mark.asyncio
