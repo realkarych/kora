@@ -272,6 +272,7 @@ async def personal_process(
     deadline: float,
     stop: asyncio.Event,
     closure: PersonalClosure | None,
+    worktree: Path | None = None,
 ) -> AsyncGenerator[tuple[GatedProcess, Path, Path]]:
     root = None
     try:
@@ -295,8 +296,10 @@ async def personal_process(
             raise PersonalTurnError("chatgpt_login_required")
         root = Path(tempfile.mkdtemp(prefix="kora-personal-")).resolve()
         verified = await joined(asyncio.to_thread(copy, executable, root))
-        workspace = root / "workspace"
-        workspace.mkdir(mode=0o700)
+        workspace = worktree
+        if workspace is None:
+            workspace = root / "workspace"
+            workspace.mkdir(mode=0o700)
         if stop.is_set():
             raise PersonalTurnError("turn_stop_before_start")
         remaining = deadline - asyncio.get_running_loop().time()
