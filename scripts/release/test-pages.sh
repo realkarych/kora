@@ -17,8 +17,8 @@ git init -q "$work/checkout"
 cd "$work/checkout"
 git remote add origin "$work/metadata"
 
-cat > "$work/tools/curl" <<'CURL'
-#!/usr/bin/env bash
+printf '%s\n' '#!/usr/bin/env bash' > "$work/tools/curl"
+cat >> "$work/tools/curl" <<'CURL'
 set -euo pipefail
 url=${@: -1}
 output=${@: -2:1}
