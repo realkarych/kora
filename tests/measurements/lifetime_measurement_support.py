@@ -157,6 +157,18 @@ class NativeCounters:
         )
 
 
+def _descriptor_kind(mode: int) -> str:
+    if stat.S_ISREG(mode):
+        return "file"
+    if stat.S_ISDIR(mode):
+        return "directory"
+    if stat.S_ISFIFO(mode):
+        return "pipe"
+    if stat.S_ISSOCK(mode):
+        return "socket"
+    return "other"
+
+
 def descriptor_kinds() -> dict[str, int]:
     counts = {"file": 0, "directory": 0, "pipe": 0, "socket": 0, "other": 0}
     for name in os.listdir("/dev/fd"):
@@ -166,16 +178,5 @@ def descriptor_kinds() -> dict[str, int]:
             if failure.errno != errno.EBADF:
                 raise
             continue
-        kind = (
-            "file"
-            if stat.S_ISREG(mode)
-            else "directory"
-            if stat.S_ISDIR(mode)
-            else "pipe"
-            if stat.S_ISFIFO(mode)
-            else "socket"
-            if stat.S_ISSOCK(mode)
-            else "other"
-        )
-        counts[kind] += 1
+        counts[_descriptor_kind(mode)] += 1
     return counts

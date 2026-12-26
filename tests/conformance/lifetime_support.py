@@ -523,6 +523,15 @@ async def recovery_progress(caller: asyncio.Task[ClosureReport], deadline: int) 
     await turn()
 
 
+def recovery_owners(attempts: RecoveryAttempts) -> Generator[ParentLifetime]:
+    context = attempts.context
+    if context is None:
+        return
+    for attempt in tuple(context.attempts.values()):
+        if attempt.owner is not None:
+            yield attempt.owner
+
+
 async def settle_recovery_attempts(
     attempts: RecoveryAttempts, clock: ControlledLifetimeClock
 ) -> None:

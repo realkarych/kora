@@ -17,6 +17,7 @@ from tests.conformance.lifetime_support import (
     ControlledLifetimeClock,
     StallBarrier,
     limits,
+    recovery_owners,
     recovery_progress,
     retained_invocation,
     settle_recovery_attempts,
@@ -134,14 +135,11 @@ def main(home: Path) -> None:
                     loop.run_until_complete(settle_recovery_attempts(registry, clock))
                 finally:
                     loop.close()
-            context = registry.context
-            if context is not None:
-                for residual in tuple(context.attempts.values()):
-                    if residual.owner is not None:
-                        for helper in residual.owner.mutations.helpers:
-                            if helper.process.poll() is None:
-                                helper.process.send_signal(signal.SIGKILL)
-                            helper.process.wait(timeout=5)
+            for remaining in recovery_owners(registry):
+                for helper in remaining.mutations.helpers:
+                    if helper.process.poll() is None:
+                        helper.process.send_signal(signal.SIGKILL)
+                    helper.process.wait(timeout=5)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ from kora.plugins.runtime.local.command_stop import (
 )
 from kora.plugins.runtime.local.workload_session import Completion
 
+MAX_DIAGNOSTIC_EVENTS = 16
 DIAGNOSTIC_FIELDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "runtime.local.workspace": (
         ("prepared", "failed", "journal_unavailable", "cancelled"),
@@ -42,8 +43,17 @@ def diagnostic_number(value: object) -> int | float | str:
     return "invalid"
 
 
+def _stop_flags(record: dict[str, object]) -> JsonObject:
+    flags: JsonObject = {}
+    for field in (*STOP_DETAIL_FIELDS, *STOP_STATUS_FIELDS):
+        if field in record:
+            value = record[field]
+            flags[field] = value if type(value) is bool else "invalid"
+    return flags
+
+
 def event_diagnostics(capture: Capture) -> JsonObject:
-    selected: deque[JsonValue] = deque(maxlen=16)
+    selected: deque[JsonValue] = deque(maxlen=MAX_DIAGNOSTIC_EVENTS)
     omitted = 0
     for record in capture.finish():
         name = record.get("event")
@@ -61,11 +71,8 @@ def event_diagnostics(capture: Capture) -> JsonObject:
         for field in fields:
             projected[field] = diagnostic_number(record.get(field))
         if name == "runtime.local.command_stop":
-            for field in (*STOP_DETAIL_FIELDS, *STOP_STATUS_FIELDS):
-                if field in record:
-                    value = record[field]
-                    projected[field] = value if type(value) is bool else "invalid"
-        if len(selected) == 16:
+            projected.update(_stop_flags(record))
+        if len(selected) == selected.maxlen:
             omitted += 1
         selected.append(projected)
     return {
