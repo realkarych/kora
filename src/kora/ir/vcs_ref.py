@@ -26,7 +26,6 @@ from kora.ir.vcs_ref_json import (
     canonical_size,
     decode_vcs_ref_json,
 )
-from kora.ir.vcs_ref_url import valid_vcs_ref_url
 
 TEXT_PATTERN: str = r"^[^\u0000-\u001f\u007f]*(?![\s\S])"
 PATH_PATTERN: str = (
@@ -155,6 +154,8 @@ class VcsRef(BaseModel):
     def validate_payload(
         cls, value: object, handler: ModelWrapValidatorHandler[Self]
     ) -> Self:
+        from kora.ir.vcs_ref_url import valid_vcs_ref_url
+
         document = vcs_ref_shape(value)
         paths = cast("list[str] | tuple[str, ...]", document["changed_paths"])
         if (

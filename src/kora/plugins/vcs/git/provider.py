@@ -5,7 +5,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import replace
 from pathlib import Path
 from subprocess import TimeoutExpired
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from kora.executor.entry import Destinations, ReadsHeads
 from kora.executor.launcher import (
@@ -19,7 +19,6 @@ from kora.ir import VcsRef
 from kora.ir.json import JsonObject, parse_json_object
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
 from kora.plugins.vcs.git.environment import git_environment, trusted_options
-from kora.plugins.vcs.git.github import GitHubChangeRequests
 from kora.plugins.vcs.git.github_model import GitHubConfiguration
 from kora.plugins.vcs.git.plans import (
     CommitIdentity,
@@ -63,6 +62,9 @@ from kora.protocols.vcs import (
     PublishRequest,
     VcsCapabilities,
 )
+
+if TYPE_CHECKING:
+    from kora.plugins.vcs.git.github import GitHubChangeRequests
 
 VERSION: Final[str] = "1"
 PROVIDER_NAME: Final[str] = "git"
@@ -237,14 +239,17 @@ class GitVcs(LocalVcs, Destinations, InspectionSources, ReadsHeads):
         self._heads = GitHeadReader(git, remotes, self.launcher)
         self.identity = CommitIdentity(identity.name, identity.email)
         self.sources = GitInspectionSources(self.git_tools, self.launcher)
-        self.github = (
-            GitHubChangeRequests(host, host.tls()) if host is not None else None
-        )
+        if host is not None:
+            from kora.plugins.vcs.git.github import GitHubChangeRequests
+
+            self.github = GitHubChangeRequests(host, host.tls())
+        else:
+            self.github = None
 
     def capabilities(self) -> VcsCapabilities:
         return replace(super().capabilities(), change_requests=self.github is not None)
 
-    def configured_github(self, ctx: ProtocolContext) -> GitHubChangeRequests:
+    def configured_github(self, ctx: ProtocolContext) -> "GitHubChangeRequests":
         if self.github is None:
             self.refuse(ctx, "vcs_request_invalid")
         return self.github

@@ -2,12 +2,14 @@ import asyncio
 import errno
 import multiprocessing
 import os
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 
 from kora.plugins.storage.files import RootAnchor, RootManifest
 from kora.plugins.storage.local import LocalStorageConfiguration
+from kora.plugins.storage.native import read_mountinfo
 from kora.plugins.storage.state import LocalState
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.storage_models import StorageIdentity, StorageLimits
@@ -31,6 +33,29 @@ def descriptors_inside(store: Path) -> frozenset[tuple[int, int, int]]:
         if (info.st_dev, info.st_ino) in objects:
             owned.add((int(name), info.st_dev, info.st_ino))
     return frozenset(owned)
+
+
+@pytest.mark.parametrize("size", [0, 128, 65536, 65537, 1048576])
+def test_local_storage_reads_the_complete_mount_table(size: int) -> None:
+    line = b"12 1 8:2 / /mnt rw - ext4 /dev/sda2 rw\n"
+    data = (line * (size // len(line) + 1))[:size]
+
+    with BytesIO(data) as source:
+        result = read_mountinfo(source)
+
+    assert result == data
+
+
+def test_local_storage_refuses_an_oversized_mount_table() -> None:
+    data = b"x" * 1048576 + b"extra"
+
+    with BytesIO(data) as source:
+        with pytest.raises(KoraProtocolError) as refused:
+            read_mountinfo(source)
+        consumed = source.tell()
+
+    assert refused.value.code == "storage_path"
+    assert consumed == 1048577
 
 
 def test_local_storage_identity_is_physical(tmp_path: Path) -> None:

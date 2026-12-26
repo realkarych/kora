@@ -1,4 +1,6 @@
 import asyncio
+import gc
+import weakref
 from pathlib import Path
 
 import pytest
@@ -6,14 +8,56 @@ import pytest
 from kora.conformance.capture import Capture
 from kora.conformance.common import context_for
 from kora.conformance.storage_support import (
+    BytesSource,
     preparation_request,
     seal_repeated,
     single_part,
 )
+from kora.protocols.errors import KoraProtocolError
 from kora.protocols.storage_models import PartRef, PreparedContentRef
 from tests.measurements.storage_lifetime_workload import InterruptedSource
 from tests.plugins.storage.configuration import local_configuration
 from tests.plugins.storage.inspection import InspectedStorage
+
+
+def test_refused_replay_releases_supplied_bytes_without_cyclic_collection(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    async def scenario() -> None:
+        provider = InspectedStorage(local_configuration(tmp_path / "store"))
+        context = context_for(kora_capture)
+        source = BytesSource(b"x" * 65536)
+        reference = weakref.ref(source)
+        collecting = gc.isenabled()
+        try:
+            upload = await seal_repeated(provider, "replay", 65536, context)
+            part = single_part(b"k" * 65536)
+
+            gc.disable()
+            try:
+                await provider.write_part(
+                    upload.operations[1], upload.content.stage, part, source, context
+                )
+            except KoraProtocolError as error:
+                reason = error.code
+            else:
+                raise AssertionError("replay accepted changed bytes")
+            closed = source.closed
+            del source
+        finally:
+            try:
+                await provider.aclose()
+                released = reference() is None
+            finally:
+                if collecting:
+                    gc.enable()
+
+        assert reason == "storage_conflict"
+        assert closed
+        assert released
+        provider.assert_closed()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("kind", ["write_part", "prepare_content"])
