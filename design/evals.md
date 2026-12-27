@@ -45,6 +45,36 @@ Remote MCP servers and vendor-hosted models can change behind the same URL or mo
 
 ## 2. Native regression evals and benchmarks
 
+### Rehearse a CI diagnosis change offline
+
+From a checkout with the [development environment](verification.md#local-checks), compare the [synthetic recordings](../examples/ci-decision/cases.json) before changing a prompt. The [exercise](../examples/ci-decision/compare.py) compiles the [graph](../examples/ci-decision/graph.py) locally. It shares the [rehearsal](graph.md#turn-a-miss-into-a-regression-case) checks and Kora's pair classifications. It starts no runs, calls no model and saves nothing.
+
+```sh
+uv run --offline --no-sync python -I -B examples/ci-decision/compare.py
+```
+
+Both versions score **1/3**. On the target, `unit-tests`, B correctly chooses `inspect_test`. On the `integration-tests` control, B invents “during tests” even though the runner disconnected before tests started. This regression cancels the gain. Both miss the upstream failure in `package`.
+
+Choose a confirmed miss on A before looking at B. Freeze the inputs and expected actions with a reviewer. Keep at least one control that A got right. Write one proposed instruction, for example “Quote the shortest exact text that distinguishes a failed assertion from a runner fault or an upstream failure.” Apply it to each log. Supply only the resulting B answers, keyed by job, with the target named on the command line.
+
+```sh
+uv run --offline --no-sync python -I -B examples/ci-decision/compare.py --proposal unit-tests <<'JSON'
+{
+  "unit-tests": {"next_action": "inspect_test", "quote": "expected 12, got 10"},
+  "integration-tests": {"next_action": "inspect_runner", "quote": "Runner lost connection"},
+  "package": {"next_action": "get_upstream_log", "quote": "Upstream build failed"}
+}
+JSON
+```
+
+This gives B **3/3**. The action must match and the nonblank quote must occur literally in that job's log. A shorter quote can pass. [Saved-run comparison](#compare-saved-runs) instead requires the entire expected JSON value, including the quote. Object key order and whitespace between fields do not matter.
+
+Try omitting `integration-tests` or setting its answer to `null`. Its pair becomes `incomplete` and stays in the denominator. The exercise requires a demonstrated fix on the target and a passing B on every control. Exit zero means the report completed, even when blocked. An independent person must still judge relevance. For instance, “Setup” occurs in the log but gives no evidence of a runner fault. Handwritten answers cannot demonstrate that a prompt improved a model.
+
+Use 2–8 distinct synthetic jobs and up to 64 KiB of UTF-8 proposal JSON. Keep real logs, identities and secrets out. Unknown jobs, duplicate keys and malformed answers stop the comparison. The exercise withholds unmatched quotes from stdin.
+
+To transfer this to checkout, [append a synthetic case](graph.md#turn-a-miss-into-a-regression-case) in a private copy. For `e2e-checkout`, use `FAILED tests/test_checkout.py::test_order_ready_banner - AssertionError: expected ready, got pending`. A might blame the runner based on `FAILED`. Expect `inspect_test` with the assertion as evidence. Select `--proposal e2e-checkout` and add that answer to the three controls above. This diagnosis alone cannot establish a race. Reproduce it separately, reject `time.sleep(2)`, and verify a bounded wait for the order update with the original assertion intact. A separate graph to propose a change and request a human-reviewed PR remains planned.
+
 ### Compare saved runs
 
 Use `kora eval compare` to check whether a graph change fixed a known problem or introduced a regression. Choose two distinct published version IDs of one graph in one namespace. For each case, select one saved run per version with identical input parameters. Supply a stable, non-sensitive case ID and the entire expected output object. Choose the answer independently of the two runs.

@@ -1,4 +1,5 @@
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple, Never
 
@@ -17,7 +18,7 @@ from kora.ir.structured_output import (
     same_descriptor,
 )
 from kora.ir.topology import AgentNode
-from kora.models.eval_compare import Outcome, case_change
+from kora.models.eval_compare import MAX_CASES, Outcome, case_change
 
 HERE = Path(__file__).resolve().parent
 CI = HERE.parent / "ci-decision"
@@ -138,7 +139,7 @@ def ci_answer(value: JsonValue, schema: JsonObject, location: str) -> Answer:
     return Answer(action, required_text(answer, "quote", location))
 
 
-def ci_cases() -> list[Case]:
+def ci_cases(*, limit: int | None = None) -> tuple[list[Case], JsonObject]:
     graph = compile_example(CI).graph
     agent = graph.nodes.get("triage")
     if (
@@ -156,6 +157,8 @@ def ci_cases() -> list[Case]:
         raise SystemExit(INVALID_CASES) from None
     if not isinstance(data, list) or not data:
         raise SystemExit(INVALID_CASES)
+    if limit is not None and len(data) > limit:
+        raise SystemExit(f"Use at most {limit} CI cases.")
     schema = agent.config.output_schema
     cases: list[Case] = []
     references: dict[tuple[str, str], tuple[int, str]] = {}
@@ -181,26 +184,72 @@ def ci_cases() -> list[Case]:
         a = ci_answer(case.get("A"), schema, f"{location}.A")
         b = ci_answer(case.get("B"), schema, f"{location}.B")
         cases.append(Case(job, log, expected, a, b))
-    return cases
+    return cases, schema
 
 
-def show_answer(version: str, answer: Answer, case: Case) -> Outcome:
+def show_answer(
+    version: str, answer: Answer, case: Case, *, hide_unmatched: bool = False
+) -> Outcome:
     matches = same_descriptor(answer.action, case.expected.action)
     quoted = answer.quote in case.log
+    quote = repr(answer.quote) if quoted or not hide_unmatched else "<withheld>"
     outcome = "pass" if matches and quoted else "fail"
     sys.stdout.write(
         f"{version}  {outcome}  {answer.action} "
         f"({'expected action' if matches else 'wrong action'})\n"
-        f"         {answer.quote!r} ({'in log' if quoted else 'absent from log'})\n"
+        f"         {quote} ({'in log' if quoted else 'absent from log'})\n"
     )
     return outcome
+
+
+def show_ci_pairs(
+    target: str, proposal: JsonObject | None
+) -> Iterator[tuple[str, Outcome, Outcome]]:
+    cases, schema = ci_cases(limit=MAX_CASES)
+    jobs = {case.job for case in cases}
+    if len(jobs) != len(cases) or len(jobs) < 2:
+        raise SystemExit("Give the target and each control a distinct job.")
+    if target not in jobs:
+        raise SystemExit("Choose a target job from cases.json.")
+    if proposal is None:
+        answers = {case.job: case.b for case in cases}
+    else:
+        if proposal.keys() - jobs:
+            raise SystemExit("Use only jobs in cases.json.")
+        answers = {
+            job: ci_answer(value, schema, f"Proposal for {job!r}")
+            for job, value in proposal.items()
+            if value is not None
+        }
+    source = "recorded" if proposal is None else "from stdin"
+    sys.stdout.write(
+        f"Offline CI exercise. A recorded, B {source}.\n"
+        "Check the action and a literal quote from the same log.\n"
+    )
+    for case in cases:
+        role = "Target" if case.job == target else "Control"
+        sys.stdout.write(
+            f"\n{role} {case.job!r}\nLog {case.log!r}\n"
+            f"Expected {case.expected.action}, e.g. {case.expected.quote!r}\n"
+        )
+        baseline = show_answer("A", case.a, case)
+        answer = answers.get(case.job)
+        candidate: Outcome
+        if answer is None:
+            candidate = "missing"
+            sys.stdout.write("B  missing\n")
+        else:
+            candidate = show_answer(
+                "B", answer, case, hide_unmatched=proposal is not None
+            )
+        yield case.job, baseline, candidate
 
 
 def main() -> None:
     step = checked_review(compile_example(HERE))
     if step is None:
         raise SystemExit("Expected the checked review example.")
-    cases = ci_cases()
+    cases, _ = ci_cases()
     sys.stdout.write(
         "Offline rehearsal with synthetic recordings. Both graphs compiled.\n"
         "No runs, model calls, network traffic or server approvals. Nothing is saved.\n"
