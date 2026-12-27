@@ -15,6 +15,7 @@ from kora.standalone.team_http_worker_loop import (
     FORBIDDEN_WORKER_ENV,
     WORKER_DOMAIN_ENV,
     WORKER_ID_ENV,
+    WORKER_INCARNATION_ENV,
     WORKER_RUNTIME_ENV,
     read_http_worker_settings,
 )
@@ -78,6 +79,11 @@ EXPECTED_SERVER_ENV = frozenset(
         TEAM_TLS_CERT_ENV,
         TEAM_TLS_KEY_ENV,
         TEAM_WORKER_PORT_ENV,
+        TEAM_WORKER_ID_ENV,
+        TEAM_WORKER_INCARNATION_ENV,
+        TEAM_WORKER_DOMAIN_ENV,
+        TEAM_WORKER_RUNTIME_ENV,
+        TEAM_WORKER_HARNESS_ENV,
         INSTANCE_ADMIN_ENV,
     }
 )
@@ -89,11 +95,6 @@ OPTIONAL_SERVER_GROUPS = frozenset(
         TEAM_OIDC_AUTH_ENDPOINT_ENV,
         TEAM_OIDC_EXCHANGE_ENDPOINT_ENV,
         TEAM_OIDC_PUBLIC_KEY_ENV,
-        TEAM_WORKER_ID_ENV,
-        TEAM_WORKER_INCARNATION_ENV,
-        TEAM_WORKER_DOMAIN_ENV,
-        TEAM_WORKER_RUNTIME_ENV,
-        TEAM_WORKER_HARNESS_ENV,
     }
 )
 EXPECTED_WORKER_ENV = frozenset(
@@ -101,6 +102,9 @@ EXPECTED_WORKER_ENV = frozenset(
         URL_VARIABLE,
         WORKER_AUTH_VARIABLE,
         WORKER_ID_ENV,
+        WORKER_INCARNATION_ENV,
+        "KORA_WORKER_HARNESS",
+        "KORA_WORKER_STATE_DIR",
         WORKER_DOMAIN_ENV,
         WORKER_RUNTIME_ENV,
         CA_BUNDLE_VARIABLE,
@@ -325,6 +329,8 @@ def test_compose_security_defaults_mounts_and_health_dependencies() -> None:
     assert worker["read_only"] is True
     assert server["user"] == "10001:10001"
     assert worker["user"] == "10001:10001"
+    assert "worker_state" in volumes
+    assert "worker_state:/worker" in worker_mounts
     assert "staging_data" in volumes
     assert "staging_data:/staging" in server_mounts
     for mount in (*server_mounts, *worker_mounts):
@@ -435,11 +441,17 @@ def test_compose_env_vars_match_readers_and_isolate_worker_secrets(
         TEAM_TLS_KEY_ENV: str(key_file),
         TEAM_WORKER_PORT_ENV: "8444",
         INSTANCE_ADMIN_ENV: "",
+        TEAM_WORKER_ID_ENV: "worker-1",
+        TEAM_WORKER_DOMAIN_ENV: "domain_example",
+        TEAM_WORKER_INCARNATION_ENV: "incarnation-1",
+        TEAM_WORKER_RUNTIME_ENV: "local",
+        TEAM_WORKER_HARNESS_ENV: "codex",
     }
     resolved_worker_env = {
-        URL_VARIABLE: "https://serve-team:8444",
+        URL_VARIABLE: "https://serve-team:8443",
         WORKER_AUTH_VARIABLE: "tok_" + "b" * 32,
         WORKER_ID_ENV: "worker-1",
+        WORKER_INCARNATION_ENV: "incarnation-1",
         WORKER_DOMAIN_ENV: "domain_example",
         WORKER_RUNTIME_ENV: "local",
         CA_BUNDLE_VARIABLE: str(ca_file),
@@ -469,8 +481,20 @@ def test_compose_env_vars_match_readers_and_isolate_worker_secrets(
         assert not key.startswith(("KORA_DATABASE_", "KORA_TEAM_S3_", "AWS_"))
         assert not key.startswith("POSTGRES_")
     assert server_settings.worker_port == server_worker_port == 8444
+    binding = server_settings.worker_binding
+    assert binding is not None
+    assert binding.worker_id == worker_settings.worker_id
+    assert binding.incarnation_id == worker_settings.incarnation_id
+    assert binding.execution_domain_id == worker_settings.execution_domain_id
+    assert binding.runtime == worker_settings.runtime
+    assert binding.harness == env_example["KORA_WORKER_HARNESS"]
+    for name in ("ID", "INCARNATION_ID", "EXECUTION_DOMAIN_ID", "RUNTIME", "HARNESS"):
+        assert (
+            server_env["KORA_TEAM_WORKER_" + name] == worker_env["KORA_WORKER_" + name]
+        )
+    assert worker_env[URL_VARIABLE] == "${KORA_URL:-https://serve-team:8443}"
     assert storage_settings.s3 is not None
-    assert worker_settings.origin == "https://serve-team:8444"
+    assert worker_settings.origin == "https://serve-team:8443"
     assert worker_settings.ca_bundle == ca_file
     for raw_service in services.values():
         env_map = _as_mapping(_as_mapping(raw_service)["environment"])
@@ -503,7 +527,14 @@ def test_readme_env_vars_and_cli_commands_match_source() -> None:
         | OPTIONAL_SERVER_GROUPS
         | EXPECTED_WORKER_ENV
         | FORBIDDEN_WORKER_ENV
-        | {"KORA_CA_BUNDLE_HOST_PATH"}
+        | {
+            "KORA_CA_BUNDLE_HOST_PATH",
+            "KORA_WORKER_MACHINE_ID_HOST_PATH",
+            "KORA_WORKER_AGENT_DIR",
+            "KORA_TEAM_DOCKER_CONFIG",
+            "KORA_TEAM_REPOSITORIES",
+            "KORA_TEAM_WEBHOOK_SECRETS",
+        }
     )
 
     documented_env = set(re.findall(r"\bKORA_[A-Z0-9_]+(?<![_*])\b", readme))

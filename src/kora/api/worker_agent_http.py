@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from hashlib import sha256
 from typing import Protocol, cast
@@ -77,24 +77,31 @@ from kora.engine.heartbeat_context import (
 )
 from kora.engine.heartbeat_evidence import HeartbeatRecovery
 from kora.engine.heartbeat_preparation import heartbeat_parent
+from kora.engine.report_inputs import SummarySource, report_digest
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import ClaimPollLimits
 from kora.engine.worker_history import HistoryAccessRejected
 from kora.ir import ErrorClass
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
+from kora.ir.personal_dag import MAX_ATTEMPTS
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.team_http_worker import (
     MAX_COMPLETE_REQUEST_BYTES,
     MAX_SEAL_REQUEST_BYTES,
+    MAX_WORKER_INPUTS_BYTES,
     WORKER_AGENT_COMPLETE_PATH,
     WORKER_AGENT_SEAL_PATH,
+    WORKER_INPUTS_PATH,
     WorkerAgentBinding,
     WorkerAgentCompleteRequest,
     WorkerAgentCompleteResponse,
     WorkerAgentSealRequest,
     WorkerAgentSealResponse,
     WorkerAttemptTrace,
+    WorkerCommandResult,
+    WorkerInputs,
+    WorkerInputsRequest,
     WorkerOutcome,
 )
 from kora.models.worker_claims import WorkerClaim, decoded_claim
@@ -140,6 +147,27 @@ class TeamRequestPreparer(Protocol):
     def __call__(self, claim: WorkerClaim, /) -> bytes: ...
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class LocalPreparation:
+    inputs: WorkerInputs
+    payload: bytes
+    source: SummarySource | None
+
+
+class LocalRecords(Protocol):
+    async def prepare(
+        self, claim: WorkerClaim, descriptor: ClaimRequestDescriptor | None = None
+    ) -> LocalPreparation: ...
+
+    async def save_command(
+        self,
+        ctx: ProtocolContext,
+        claim: WorkerClaim,
+        command: WorkerCommandResult,
+        prepared: LocalPreparation,
+    ) -> tuple[AgentArtifact, AgentArtifact]: ...
+
+
 class _DigestMismatch(ValueError):
     pass
 
@@ -177,17 +205,19 @@ def _json_content_type(request: Request) -> bool:
     )
 
 
-def _first_execution(current: HeartbeatContext) -> bool:
+def _first_execution(current: HeartbeatContext, local_team: bool) -> bool:
     saved = current.attempt
     return (
         saved.status == "claimed"
-        and saved.number == 1
+        and 1 <= saved.number <= (MAX_ATTEMPTS if local_team else 1)
         and not saved.recovery_required
         and current.grant.mode == "execute"
     )
 
 
-def _check_seal_eligible(current: HeartbeatContext, now: datetime) -> None:
+def _check_seal_eligible(
+    current: HeartbeatContext, now: datetime, local_team: bool
+) -> None:
     saved, grant = current.attempt, current.grant
     actions = heartbeat_actions(
         current,
@@ -200,13 +230,15 @@ def _check_seal_eligible(current: HeartbeatContext, now: datetime) -> None:
         "seal_request" not in actions
         or saved.current_dispatcher_open is not True
         or grant.evidence is not None
-        or not _first_execution(current)
+        or not _first_execution(current, local_team)
         or saved.grant_history_count != 1
     ):
         raise ClaimSourcesRejected()
 
 
-def _check_complete_eligible(current: HeartbeatContext, now: datetime) -> None:
+def _check_complete_eligible(
+    current: HeartbeatContext, now: datetime, local_team: bool
+) -> None:
     saved, grant, node = current.attempt, current.grant, current.node
     history = current.history()
     if (
@@ -214,7 +246,7 @@ def _check_complete_eligible(current: HeartbeatContext, now: datetime) -> None:
         or grant.evidence is None
         or saved.execution_state != "stopped"
         or saved.current_dispatcher_open is not False
-        or not _first_execution(current)
+        or not _first_execution(current, local_team)
         or saved.desired_state != "run"
         or saved.cancel_cause is not None
         or history.count != 1
@@ -236,7 +268,7 @@ def _check_complete_eligible(current: HeartbeatContext, now: datetime) -> None:
         or saved.deadline_expired_at is not None
         or (saved.deadline is not None and saved.deadline <= now)
         or node.status != "queued"
-        or not node.top_level
+        or (not node.top_level and not local_team)
         or node.current_attempt_id != saved.id
         or current.run.status != "running"
     ):
@@ -289,7 +321,8 @@ class WorkerAgentHttpRoute:
         authenticator: Authenticator,
         execution: AgentExecution,
         store: WorkerAgentStore,
-        prepare_request: TeamRequestPreparer,
+        prepare_request: TeamRequestPreparer | None,
+        local: LocalRecords | None = None,
         runtimes: Mapping[str, RuntimeCapabilities],
         limits: ClaimPollLimits,
         clock: Clock,
@@ -303,6 +336,11 @@ class WorkerAgentHttpRoute:
         self.execution = execution
         self.team: TeamExecution = team
         self.store = store
+        if (local is not None) != team.local_team or (
+            prepare_request is None
+        ) != team.local_team:
+            raise ValueError("A matching team request builder is required.")
+        self.local = local
         self.prepare_request = prepare_request
         self.runtimes = dict(runtimes)
         self.limits = limits
@@ -311,6 +349,14 @@ class WorkerAgentHttpRoute:
 
     def register(self, framework: FastAPI) -> None:
         """Register the stateless worker agent seal and complete routes."""
+        if self.local is not None:
+            framework.add_api_route(
+                WORKER_INPUTS_PATH,
+                self.inputs,
+                methods=["POST"],
+                operation_id="worker_inputs",
+                response_model=WorkerInputs,
+            )
         framework.add_api_route(
             WORKER_AGENT_SEAL_PATH,
             self.seal,
@@ -373,7 +419,7 @@ class WorkerAgentHttpRoute:
         self,
         attempt_id: str,
         principal: Principal,
-        binding: WorkerAgentBinding,
+        binding: WorkerAgentBinding | WorkerInputsRequest,
         *,
         sealed: bool,
     ) -> _LoadedAttempt:
@@ -439,9 +485,10 @@ class WorkerAgentHttpRoute:
                 raise _AccountRefused()
             now = self.clock.now()
             if sealed:
-                _check_complete_eligible(current, now)
+                if not isinstance(binding, WorkerInputsRequest):
+                    _check_complete_eligible(current, now, self.team.local_team)
             else:
-                _check_seal_eligible(current, now)
+                _check_seal_eligible(current, now, self.team.local_team)
             basis = await read_first_claim_basis(reader, binding.dispatcher_id)
             target = await claim_target(reader, attempt_id, limits.snapshot.sources)
             if basis is None or target is None:
@@ -479,7 +526,7 @@ class WorkerAgentHttpRoute:
             if decoded.values["execution_policy"] is not None:
                 policy: AcquiredClaimPolicy | None = None
             elif sealed:
-                if self.team.runtime == "docker":
+                if self.team.runtime == "docker" or self.team.local_team:
                     raise ClaimSourcesRejected()
                 policy = AcquiredClaimPolicy(revision=1, payload=b"{}")
             else:
@@ -499,7 +546,10 @@ class WorkerAgentHttpRoute:
                 descriptor = ClaimRequestDescriptor.model_validate(
                     decoded.values["execution_request"]
                 )
-                if descriptor.digest != "sha256:" + binding.request_digest:
+                if (
+                    binding.request_digest is None
+                    or descriptor.digest != "sha256:" + binding.request_digest
+                ):
                     raise _DigestMismatch()
             require_heartbeat_lease(current.attempt, body, principal, self.clock.now())
             lease_until = current.attempt.lease_until
@@ -588,6 +638,66 @@ class WorkerAgentHttpRoute:
             method=method,
         )
 
+    async def inputs(self, attempt_id: str, request: Request) -> Response:
+        principal = await self._authenticate(request)
+        if isinstance(principal, Response):
+            return principal
+        if (
+            self.local is None
+            or not is_identifier(attempt_id)
+            or request.scope.get("query_string")
+            or not _json_content_type(request)
+        ):
+            return self._conflict(request.method)
+        try:
+            body = await read_json_body(
+                request, WorkerInputsRequest, MAX_SEAL_REQUEST_BYTES
+            )
+            loaded = await self._load_attempt(
+                attempt_id, principal, body, sealed=body.request_digest is not None
+            )
+            if not loaded.permitted:
+                raise _AccountRefused()
+            prepared = await self.local.prepare(loaded.claim, loaded.descriptor)
+            if body.request_digest is not None:
+                if sha256(prepared.payload).hexdigest() != body.request_digest:
+                    raise _DigestMismatch()
+                await self.execution.require_team_dispatch(
+                    loaded.claim, principal, "sha256:" + body.request_digest
+                )
+            else:
+                await self._load_attempt(attempt_id, principal, body, sealed=False)
+            data = prepared.inputs.model_dump_json().encode()
+            if len(data) > MAX_WORKER_INPUTS_BYTES:
+                raise AgentExecutionRefused()
+            return Response(
+                data,
+                media_type="application/json",
+                headers={"Cache-Control": "no-store"},
+            )
+        except BodyRejected as rejected:
+            return error_response(
+                request_rejection(
+                    rejected.reason, request_id=current_exchange().request_id
+                ),
+                method=request.method,
+            )
+        except HistoryAccessRejected as error:
+            return self._refuse_access(error, request.method)
+        except (
+            ValueError,
+            KoraProtocolError,
+            UnsupportedTeamPolicy,
+            AgentExecutionRefused,
+            ClaimSourcesRejected,
+        ):
+            return self._conflict(request.method)
+        except (DatabaseSnapshotRejected, SQLAlchemyError, *WRITER_ENTRY_NATIVE_ERRORS):
+            return error_response(
+                internal_error(request_id=current_exchange().request_id),
+                method=request.method,
+            )
+
     async def seal(self, attempt_id: str, request: Request) -> Response:
         """Seal an attempt's canonical request over HTTP for an authenticated worker."""
         exchange = current_exchange()
@@ -616,7 +726,12 @@ class WorkerAgentHttpRoute:
             )
         try:
             loaded = await self._load_attempt(attempt_id, principal, body, sealed=False)
-            payload = self.prepare_request(loaded.claim)
+            if self.local is not None:
+                payload = (await self.local.prepare(loaded.claim)).payload
+            elif self.prepare_request is not None:
+                payload = self.prepare_request(loaded.claim)
+            else:
+                raise AgentExecutionRefused()
             digest = "sha256:" + body.request_digest
             if sha256(payload).hexdigest() != body.request_digest:
                 return self._conflict(request.method)
@@ -689,7 +804,16 @@ class WorkerAgentHttpRoute:
             if descriptor is None:
                 return self._conflict(request.method)
             digest = "sha256:" + body.request_digest
-            if self.team.runtime == "docker":
+            prepared = None
+            if self.local is not None and loaded.permitted and body.error_class is None:
+                prepared = await self.local.prepare(loaded.claim, descriptor)
+                if (
+                    sha256(prepared.payload).hexdigest() != body.request_digest
+                    or len(prepared.payload) != descriptor.storage_ref.total_size
+                    or prepared.inputs.layout == "unavailable"
+                ):
+                    return self._conflict(request.method)
+            if self.team.runtime == "docker" and self.prepare_request is not None:
                 payload = self.prepare_request(loaded.claim)
                 if (
                     sha256(payload).hexdigest() != body.request_digest
@@ -704,8 +828,33 @@ class WorkerAgentHttpRoute:
                 error = ErrorClass.INFRASTRUCTURE
             elif body.error_class is not None:
                 error = ErrorClass(body.error_class)
+            elif body.command is not None:
+                if (
+                    self.local is None
+                    or prepared is None
+                    or loaded.claim.execution_context.kind != "command"
+                    or self.team.confirmed() is not True
+                ):
+                    return self._conflict(request.method)
+                context = _protocol_context(
+                    loaded.claim, digest, self.clock, self.diagnostics
+                )
+                try:
+                    artifacts = await self.local.save_command(
+                        context, loaded.claim, body.command, prepared
+                    )
+                    source = report_digest(
+                        digest, artifacts[0].digest, artifacts[1].digest
+                    )
+                except ValueError:
+                    error = ErrorClass.ARTIFACT_INVALID
+                except KoraProtocolError:
+                    error = ErrorClass.INFRASTRUCTURE
             elif body.result is not None:
-                if self.team.confirmed() is not True:
+                if (
+                    self.team.confirmed() is not True
+                    or loaded.claim.execution_context.kind != "agent"
+                ):
                     raise AgentExecutionRefused()
                 if (
                     self.team.runtime == "docker"
@@ -727,6 +876,7 @@ class WorkerAgentHttpRoute:
                         session,
                         harness=self.team.harness,
                         image_digest=self.team.docker_image_digest,
+                        personal=self.team.local_team,
                     )
                     artifacts = await self.store.save(
                         context,
@@ -736,6 +886,11 @@ class WorkerAgentHttpRoute:
                         model=body.result.model,
                         source_binding_digest=body.result.source_binding_digest,
                     )
+                    if prepared is not None and prepared.source is not None:
+                        artifacts = (
+                            replace(artifacts[0], draft_source=prepared.source),
+                            artifacts[1],
+                        )
                     source = body.result.source_binding_digest
                 except ValueError as failure:
                     if isinstance(failure, ArtifactValidationError):
@@ -756,7 +911,15 @@ class WorkerAgentHttpRoute:
                 and attachment is not None
             ):
                 try:
-                    payload = self.prepare_request(loaded.claim)
+                    if self.local is not None:
+                        payload = (
+                            prepared
+                            or await self.local.prepare(loaded.claim, descriptor)
+                        ).payload
+                    elif self.prepare_request is not None:
+                        payload = self.prepare_request(loaded.claim)
+                    else:
+                        raise TraceRefused()
                     if (
                         sha256(payload).hexdigest() == body.request_digest
                         and len(payload) == descriptor.storage_ref.total_size

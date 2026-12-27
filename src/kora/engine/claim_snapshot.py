@@ -237,6 +237,7 @@ async def claim_inputs_current(
                 number,
                 snapshot.sources.values["input_bindings"],
                 retry,
+                personal=snapshot.team is None,
             ):
                 if replay:
                     raise RetryHistoryUnavailable()
@@ -407,7 +408,11 @@ def _prepare_claim_snapshot(
         and (
             team.namespace_id != scope.namespace_id
             or (
-                len(nodes) != 1
+                team.local_team and not team.supports(GraphDocument.model_validate(raw))
+            )
+            or (
+                not team.local_team
+                and len(nodes) != 1
                 and inbox_step(nodes) is None
                 and not (
                     team.checked_reviews
@@ -415,7 +420,7 @@ def _prepare_claim_snapshot(
                     and checked_review(GraphDocument.model_validate(raw)) is not None
                 )
             )
-            or "subgraphs" in cast(JsonObject, raw["graph"])
+            or (not team.local_team and "subgraphs" in cast(JsonObject, raw["graph"]))
             or "secrets" in raw
         )
     ):
@@ -431,7 +436,7 @@ def _prepare_claim_snapshot(
     declarations = cast(JsonObject, node.get("inputs", {}))
     general = False
     retry_policy = None
-    if team is None and declarations:
+    if (team is None or team.local_team) and declarations:
         document = read_document(
             checked.canonical_ir, TextBudget(len(checked.canonical_ir))
         )

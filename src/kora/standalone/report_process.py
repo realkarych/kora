@@ -16,8 +16,13 @@ from kora.db.completion import complete
 from kora.ir import transforms
 from kora.ir.node import ExecutionFailureReason
 from kora.observability.errors import raise_safe
-from kora.plugins.harness.codex.personal_closure import PersonalClosure
-from kora.protocols.lifetime import ProcessDomain, ProcessLaunch, new_operation_id
+from kora.plugins.harness.codex.personal_closure import CodexClosure
+from kora.protocols.lifetime import (
+    EnvironmentVariable,
+    ProcessDomain,
+    ProcessLaunch,
+    new_operation_id,
+)
 from kora.protocols.time import SystemClock
 from kora.runner.channels import ChannelError, ChannelFailure
 from kora.runner.filesystem import (
@@ -67,7 +72,9 @@ def report_revision(*, builtin: bool = False) -> str:
     return _BUILTIN_REVISION if builtin else _REVISION
 
 
-def report_launch(*, builtin: bool = False) -> ProcessLaunch:
+def report_launch(
+    *, builtin: bool = False, marker: EnvironmentVariable | None = None
+) -> ProcessLaunch:
     module = Path(transforms.__file__) if builtin else _MODULE
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(module, flags), "rb") as stream:
@@ -80,7 +87,7 @@ def report_launch(*, builtin: bool = False) -> ProcessLaunch:
     return ProcessLaunch(
         executable=sys.executable,
         argv=(sys.executable, "-I", "-S", "-B", "-c", script.decode("ascii")),
-        environment=(),
+        environment=() if marker is None else (marker,),
         working_directory_resource_id=new_operation_id(),
         stdin=None,
         stdout=None,
@@ -103,7 +110,7 @@ async def _exchange(gate: GatedProcess, payload: bytes, stop: asyncio.Event) -> 
 
 
 async def _settle(
-    gate: GatedProcess, clock: SystemClock, closure: PersonalClosure, interrupted: bool
+    gate: GatedProcess, clock: SystemClock, closure: CodexClosure, interrupted: bool
 ) -> None:
     gate.close_gate()
     if gate.closed:
@@ -138,7 +145,7 @@ async def _settle(
 async def _drive(
     gate: GatedProcess,
     clock: SystemClock,
-    closure: PersonalClosure,
+    closure: CodexClosure,
     payload: bytes,
     deadline: float,
     stop: asyncio.Event,
@@ -175,8 +182,9 @@ async def run_report(
     payload: bytes,
     deadline: float,
     stop: asyncio.Event,
-    closure: PersonalClosure,
+    closure: CodexClosure,
     builtin: bool = False,
+    marker: EnvironmentVariable | None = None,
 ) -> bytes:
     root = None
     gate = None
@@ -189,7 +197,7 @@ async def run_report(
                 raise ReportInvalid()
             if stop.is_set() or not math.isfinite(deadline) or deadline <= loop.time():
                 raise ReportProcessError()
-            launch = report_launch(builtin=builtin)
+            launch = report_launch(builtin=builtin, marker=marker)
             root = Path(tempfile.mkdtemp(prefix="kora-report-")).resolve()
             with closing(open_local_directory(root)) as workspace:
                 remaining = min(deadline - loop.time(), 10)

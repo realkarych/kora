@@ -50,8 +50,9 @@ class SubgraphScheduler:
         limits = self.admission.limits.preparation.snapshot
         limits.admit()
         async with self.admission.database.read_snapshot(deadline=deadline) as reader:
-            if self.admission.installation.personal and not await has_subgraph_wrapper(
-                reader, run_id
+            if (
+                self.admission.installation.supports_dag
+                and not await has_subgraph_wrapper(reader, run_id)
             ):
                 return None
             parent = await claim_parent(reader, run_id, limits.inputs.parent)
@@ -82,7 +83,12 @@ class SubgraphScheduler:
         checked = checked_admission_graph(snapshot, limits)
         params = decode_run_input_value(raw, max_bytes=limits.inputs.params)
         plan = SubgraphPlan.prepare(
-            run_id, checked, limits.graph.projection, params, self.closure_limits
+            run_id,
+            checked,
+            limits.graph.projection,
+            params,
+            self.closure_limits,
+            local_team=self.admission.installation.local_team,
         )
         if not installation_findings(plan.document, self.admission.installation).valid:
             return None
@@ -102,8 +108,8 @@ class SubgraphScheduler:
         if (
             plan.run_id != run_id
             or owner.initial_root_only
-            or owner.installation.team_agent
-            or owner.installation.personal
+            or (owner.installation.team_agent and not owner.installation.local_team)
+            or owner.installation.supports_dag
             != any(node.personal_dag for node in plan.root.nodes)
             or not installation_findings(plan.document, owner.installation).valid
         ):
@@ -145,7 +151,10 @@ class SubgraphScheduler:
             stopped()
             or not is_identifier(run_id)
             or self.admission.initial_root_only
-            or self.admission.installation.team_agent
+            or (
+                self.admission.installation.team_agent
+                and not self.admission.installation.local_team
+            )
         ):
             return False
         timer = asyncio.timeout_at(deadline)

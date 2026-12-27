@@ -113,9 +113,13 @@ CMD ["serve-team", "--host", "0.0.0.0", "--port", "8443"]
 FROM ubuntu-base AS worker
 WORKDIR /kora
 COPY --from=worker-deps /kora/.venv /kora/.venv
-RUN install -d -m 0700 -o 10001 -g 10001 /etc/kora/tls
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends git && \
+    rm -rf /var/lib/apt/lists/* && \
+    install -d -m 0700 -o 10001 -g 10001 /etc/kora/tls /worker /worker/tmp /worker/src/worktrees
 USER 10001:10001
 ENV PATH="/kora/.venv/bin:${PATH}" \
-    HOME=/tmp
+    HOME=/worker \
+    TMPDIR=/worker/tmp
 ENTRYPOINT ["kora"]
 CMD ["worker"]

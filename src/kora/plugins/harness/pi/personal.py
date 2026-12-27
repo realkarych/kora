@@ -1,5 +1,6 @@
 import asyncio
 import os
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from kora.ir.json import JsonObject
@@ -11,7 +12,8 @@ from kora.plugins.harness.codex.personal import (
     personal_process,
     verify_binary,
 )
-from kora.plugins.harness.codex.personal_result import PersonalUsageSink
+from kora.plugins.harness.codex.personal_closure import CodexClosure
+from kora.plugins.harness.codex.personal_result import CodexUsageSink, PersonalUsageSink
 from kora.plugins.harness.personal_cli import check_profile_file, run_gated_cli
 from kora.plugins.harness.pi.personal_stream import MODEL, read_pi_turn
 from kora.plugins.harness.workspace import AgentWorkspace
@@ -48,12 +50,15 @@ def profile_launch(
     *,
     options: tuple[str, ...],
     search_path: str,
+    team: bool = False,
 ) -> ProcessLaunch:
     auth = home / "auth.json"
-    check_profile_file(auth, "chatgpt_login_required")
+    if not team:
+        check_profile_file(auth, "chatgpt_login_required")
     agent = root / "agent"
     agent.mkdir(mode=0o700)
-    (agent / "auth.json").symlink_to(auth)
+    if not team:
+        (agent / "auth.json").symlink_to(auth)
     return ProcessLaunch(
         executable=str(executable),
         argv=(
@@ -63,7 +68,7 @@ def profile_launch(
             "--mode",
             "json",
             "--model",
-            f"openai-codex/{MODEL}",
+            "kora-team/gpt-5.4" if team else f"openai-codex/{MODEL}",
             "--thinking",
             "low",
             "--no-session",
@@ -93,7 +98,12 @@ def mcp_config(home: Path) -> Path | None:
 
 
 def pi_launch(
-    executable: Path, home: Path, root: Path, workspace: AgentWorkspace
+    executable: Path,
+    home: Path,
+    root: Path,
+    workspace: AgentWorkspace,
+    *,
+    team: bool = False,
 ) -> ProcessLaunch:
     mcp = mcp_config(home) if workspace.mcp else None
     options = [
@@ -121,6 +131,7 @@ def pi_launch(
         root,
         options=tuple(options),
         search_path=workspace.search_path,
+        team=team,
     )
     agent = root / "agent"
     (agent / "settings.json").write_bytes(
@@ -142,10 +153,11 @@ async def run_gated_pi_turn(
     *,
     prompt: str,
     output_schema: JsonObject,
-    sink: PersonalUsageSink,
+    sink: CodexUsageSink,
     deadline: float,
     stop: asyncio.Event,
-    closure: PersonalClosure | None = None,
+    closure: CodexClosure | None = None,
+    authorize: Callable[[], Awaitable[None]] | None = None,
     mcp: bool = False,
     images: int = 0,
 ) -> SessionResult:
@@ -157,7 +169,10 @@ async def run_gated_pi_turn(
             + b"\n\n"
             + prompt.encode()
         ),
-        read=lambda reader: read_pi_turn(reader, sink, mcp=mcp, images=images),
+        read=lambda reader: read_pi_turn(
+            reader, sink, mcp=mcp, images=images, team=authorize is not None
+        ),
+        authorize=authorize,
         deadline=deadline,
         stop=stop,
         closure=closure,

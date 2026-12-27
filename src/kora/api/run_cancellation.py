@@ -46,6 +46,7 @@ class RunCancellationRoutes:
     identifiers: IdentifierGenerator
     limits: ClaimPollLimits
     personal_codex: bool = False
+    local_team: bool = False
 
     def register(
         self, app: FastAPI, clock: Clock, console: ConsoleRoutes | None
@@ -180,6 +181,7 @@ class RunCancellationRoutes:
             active,
             browser,
             self.personal_codex,
+            self.local_team,
         )
         raw = request.scope.get("query_string", b"")
         if request.method == "POST":

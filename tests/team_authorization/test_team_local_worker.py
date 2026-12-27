@@ -1,0 +1,479 @@
+import asyncio
+import json
+import os
+import sys
+from collections.abc import AsyncGenerator
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+import httpx
+import pytest
+import pytest_asyncio
+from sqlalchemy import select
+
+from kora.api.console_assets import ConsoleAssets
+from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.conformance.authentication import authentication_context
+from kora.conformance.capture import Capture
+from kora.db.tables import attempt_dispatcher, node_instance, run
+from kora.db.tables import worker as registration
+from kora.db.team_authentication import TeamDirectory
+from kora.dsl import CompiledGraph, compile_graph
+from kora.models.run_result import RunResult
+from kora.models.runs import RUN_PREFIX, AcceptedRun
+from kora.plugins.authentication.oidc_identity import OidcClient
+from kora.plugins.authentication.team_credentials import TeamCredentials
+from kora.protocols.time import SystemClock
+from kora.standalone.team_authentication import team_routes
+from kora.standalone.team_server import (
+    build_team_server_apps,
+    build_team_tls_context,
+    read_team_server_settings,
+)
+from tests.api.support import lifespan
+from tests.api.test_console_sessions import ORIGIN
+from tests.plugins.authentication.support import AuthorityClock
+from tests.plugins.vcs.test_personal_worktree import SKILL, checkout
+from tests.team_authorization.local_peers import provision_peer
+from tests.team_authorization.test_team_browser import CALLBACK, person
+from tests.team_authorization.test_team_clients import grant
+from tests.team_authorization.test_team_server_cli_and_worker import (
+    api_capture,
+    case,
+    client,
+    free_port,
+    preparer,
+    running_tls_server,
+    signer,
+    storage_dir,
+    write_tls_material,
+)
+from tests.team_authorization.test_team_worker import BASE, PARAMS, TeamCase
+
+__all__ = ["api_capture", "case", "client", "preparer", "signer", "storage_dir"]
+
+
+def _workflow(harness: str, workspace: str) -> str:
+    header = """from kora.dsl import (
+    FAIL_ATTEMPT, PARAMS, Coalesce, Constant, Copy, Export, Harness, Input,
+    Project, Retry, Runtime, TriggerRule, branch, graph, node, optional, subgraph,
+)
+from pydantic import BaseModel
+
+class Note(BaseModel):
+    text: str
+"""
+    seed = """
+    seed = node.transform(
+        "seed", inputs=[Input("p", PARAMS)],
+        op=Project([Copy("text", "p.M1")]), output_schema=Note,
+    )
+"""
+    graph = """
+@graph(namespace="default",runtime=Runtime.LOCAL)
+def feedback():
+"""
+    if harness == "pi":
+        body = (
+            "@subgraph\ndef seed_body():"
+            + seed
+            + """
+    emit = node.transform(
+        "emit", inputs=[Input("value", seed.output)],
+        op=Project([Copy("text","value.text")]),output_schema=Note,
+    )
+    branch(
+        "check", inputs=[Input("value",seed.output)],
+        when='inputs.value.text == "late"',
+        then=emit, otherwise=FAIL_ATTEMPT,
+    )
+    return Export("result", emit.output)
+"""
+            + graph
+            + """
+    refined = node.subgraph("refine", body=seed_body, max_attempts=2)
+    final = node.transform(
+        "final", inputs=[Input("s", refined.result)],
+        op=Project([Copy("text", "s.text")]), output_schema=Note,
+    )
+"""
+        )
+    else:
+        body = (
+            graph
+            + seed
+            + """
+    chosen = node.transform(
+        "chosen", inputs=[Input("s", seed.output)],
+        op=Project([Copy("text", "s.text")]), output_schema=Note,
+    )
+    unused = node.transform(
+        "unused", inputs=[Input("s", seed.output)],
+        op=Project([Constant("text", "wrong")]), output_schema=Note,
+    )
+    branch("choice",inputs=[Input("s",seed.output)],when='inputs.s.text == "late"',
+        then=chosen,otherwise=unused)
+    final = node.transform(
+        "final", inputs=[Input("x",optional(chosen.output)),
+                         Input("y",optional(unused.output))],
+        op=Project([Coalesce("text",["x.text","y.text"])]),
+        trigger_rule=TriggerRule.ONE_SUCCESS,output_schema=Note,
+    )
+"""
+        )
+    return (
+        header
+        + body
+        + f"""
+    analyze = node.agent(
+        "analyze", harness=Harness.{harness.upper()},
+        {workspace}
+        prompt="Investigate the delay",retry=Retry(max_attempts=2),
+        inputs=[Input("note", final.output)], output_schema=Note,
+    )
+"""
+    )
+
+
+_SIMPLE = """from kora.dsl import (
+    PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node,
+)
+from pydantic import BaseModel
+
+class Ids(BaseModel):
+    ids: list[str]
+
+@graph(namespace="default",runtime=Runtime.LOCAL)
+def feedback():
+    analyze = node.agent(
+        "analyze", harness=Harness.CODEX, prompt="Find late deliveries",
+        inputs=[Input("data",PARAMS)], output_schema=Ids,
+    )
+"""
+
+_REPORT = """
+    results = node.command(
+        "results", cmd=["python","-m","kora.standalone.feedback_report"],
+        inputs=[Input("data",PARAMS),Input("matches",analyze.summary)],
+        outputs=[StructuredOutput("report")], output_file="report.json",
+    )
+"""
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class LiveTeam:
+    workflow: TeamCase
+    browser: httpx.AsyncClient
+    operator: dict[str, str]
+    viewer: dict[str, str]
+    worker: asyncio.subprocess.Process
+
+    async def start(self) -> str:
+        _, version = await self.workflow.publish(self.browser, self.operator)
+        response = await self.browser.post(
+            BASE + "/runs",
+            json={
+                "params": {**PARAMS, "items": [{"id": "M1"}, {"id": "M2"}]},
+                "graph_version": version,
+            },
+            headers=self.operator | {"idempotency-key": "live"},
+        )
+        assert response.status_code == 201, response.text
+        return AcceptedRun.model_validate_json(response.content).run_id
+
+    async def finish(self, reference: str) -> set[tuple[str, str]]:
+        db = self.workflow.service.database
+        run_id = reference.removeprefix(RUN_PREFIX)
+        async with asyncio.timeout(45):
+            while self.worker.returncode is None:
+                async with db.read_snapshot() as reader:
+                    state = await reader.scalar(
+                        select(run.c.status).where(run.c.id == run_id)
+                    )
+                    if state in (
+                        "succeeded",
+                        "failed",
+                        "cancelled",
+                    ) and not await reader.scalar(
+                        select(attempt_dispatcher.c.attempt_id)
+                        .where(attempt_dispatcher.c.closed_at.is_(None))
+                        .limit(1)
+                    ):
+                        break
+                await asyncio.sleep(0.05)
+        async with db.read_snapshot() as reader:
+            rows = {
+                (row.node_path, row.status)
+                for row in (
+                    await reader.execute(
+                        select(node_instance.c.node_path, node_instance.c.status).where(
+                            node_instance.c.run_id == run_id
+                        )
+                    )
+                ).all()
+            }
+        assert self.worker.returncode is None, rows
+        return rows
+
+    async def result(self, reference: str) -> RunResult:
+        saved = await self.browser.get(
+            f"/api/v1/namespaces/default/runs/{reference}/result",
+            headers=self.viewer,
+        )
+        assert saved.status_code == 200, saved.text
+        return RunResult.model_validate_json(saved.content)
+
+
+@pytest_asyncio.fixture
+async def live(
+    scenario: str,
+    case: TeamCase,
+    tmp_path: Path,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    directory: TeamDirectory,
+    client: OidcClient,
+) -> AsyncGenerator[LiveTeam]:
+    service = case.service
+    db = service.database
+    clock = SystemClock()
+    assert isinstance(service.clock, AuthorityClock)
+    service.clock.moment = clock.now()
+    owner = await person(db, directory, "operator-local")
+    await grant(db, directory, owner, service.namespace_id)
+    ctx = replace(authentication_context(api_capture), clock=clock)
+    token = await TeamCredentials(db, directory).issue(owner, "cli", ctx)
+    viewer = await TeamCredentials(db, directory).issue(case.colleague, "cli", ctx)
+    operator = {"authorization": "Bearer " + token.value}
+    tls = write_tls_material(tmp_path)
+    port = free_port()
+    incarnation = service.identifiers.new()
+    domain = service.identifiers.new()
+    worker_id = case.credential.principal.owner
+    workspace = ""
+    projects: dict[str, str] = {}
+    if service.harness == "pi":
+        repos, request = checkout(tmp_path)
+        workspace = (
+            f'repo="site", rev="{request.rev}", '
+            f'images=["screen.png"], skills=["{SKILL}"],'
+        )
+        projects = {
+            "KORA_TEAM_REPOSITORIES": json.dumps(
+                {
+                    "site": {
+                        "path": str(repos.repositories[0].source),
+                        "rev": request.rev,
+                    }
+                }
+            )
+        }
+    settings = read_team_server_settings(
+        {
+            "KORA_DATABASE_URL": str(db.settings.url),
+            "KORA_TEAM_STORAGE_DIR": str(tmp_path / "server-storage"),
+            "KORA_TEAM_HTTPS_ORIGIN": ORIGIN,
+            "KORA_TEAM_TLS_CERT_FILE": str(tls.cert_file),
+            "KORA_TEAM_TLS_KEY_FILE": str(tls.key_file),
+            "KORA_TEAM_WORKER_ID": worker_id,
+            "KORA_TEAM_WORKER_HARNESS": service.harness,
+            "KORA_TEAM_WORKER_INCARNATION_ID": incarnation,
+            "KORA_TEAM_WORKER_EXECUTION_DOMAIN_ID": domain,
+            "KORA_TEAM_WORKER_PORT": str(port),
+            **projects,
+        },
+        host="127.0.0.1",
+        port=8443,
+    )
+    path = tmp_path / "feedback.py"
+    peer = provision_peer(tmp_path, service.harness, scenario)
+    if scenario == "branch":
+        path.write_text(_workflow(service.harness, workspace))
+    else:
+        path.write_text(_SIMPLE + (_REPORT if scenario == "report" else ""))
+    compiled = compile_graph(path)
+    assert isinstance(compiled, CompiledGraph), compiled
+    workflow = replace(case, ir=compiled.document)
+    async with httpx.AsyncClient(trust_env=False) as transport:
+        routes = team_routes(
+            ORIGIN,
+            ConsoleAssets(b"doc", {}),
+            db,
+            clock,
+            replace(client, redirect_uri=ORIGIN + CALLBACK),
+            transport,
+        )
+        apps = build_team_server_apps(
+            settings,
+            db,
+            service.namespace_id,
+            service.records.storage,
+            clock,
+            service.diagnostics,
+            preparer,
+            team=routes,
+        )
+        assert apps.worker is not None
+        assert apps.scheduler is not None
+        assert apps.controller is not None
+        apps.controller.activate()
+        async with (
+            lifespan(apps.primary),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=apps.primary),
+                base_url=ORIGIN,
+                trust_env=False,
+            ) as browser,
+            running_tls_server(
+                apps.worker, build_team_tls_context(settings), port, service.diagnostics
+            ) as url,
+        ):
+            await apps.scheduler.recover()
+            task = asyncio.create_task(apps.scheduler.run())
+            worker = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-I",
+                "-m",
+                "kora",
+                "worker",
+                "--runtime",
+                "local",
+                env={
+                    "PATH": os.defpath,
+                    "HOME": str(tmp_path),
+                    "KORA_URL": url,
+                    "KORA_CA_BUNDLE": str(tls.ca_bundle),
+                    "KORA_WORKER_TOKEN": case.credential.token,
+                    "KORA_WORKER_ID": worker_id,
+                    "KORA_WORKER_HARNESS": service.harness,
+                    "KORA_WORKER_AGENT_DIR": str(peer),
+                    **projects,
+                    "KORA_WORKER_INCARNATION_ID": incarnation,
+                    "KORA_WORKER_EXECUTION_DOMAIN_ID": domain,
+                    "KORA_WORKER_STATE_DIR": str(tmp_path / "state"),
+                },
+                start_new_session=True,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                async with asyncio.timeout(45):
+                    while worker.returncode is None:
+                        async with db.read_snapshot() as reader:
+                            if await reader.scalar(
+                                select(registration.c.id)
+                            ) and await apps.controller.current_registration(
+                                reader, False
+                            ):
+                                break
+                        await asyncio.sleep(0.05)
+                    assert worker.returncode is None, await worker.communicate()
+                yield LiveTeam(
+                    workflow,
+                    browser,
+                    operator,
+                    {"authorization": "Bearer " + viewer.value},
+                    worker,
+                )
+            finally:
+                if worker.returncode is None:
+                    worker.terminate()
+                try:
+                    stdout, stderr = await asyncio.wait_for(worker.communicate(), 15)
+                finally:
+                    apps.scheduler.stop()
+                    await task
+                    apps.controller.drain()
+
+                assert worker.returncode == 0, stderr.decode()
+                assert not stdout
+                assert case.credential.token.encode() not in stderr
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex", "pi"])
+@pytest.mark.parametrize("scenario", ["branch"])
+async def test_local_worker_executes_branch_over_tls(
+    live: LiveTeam, tmp_path: Path
+) -> None:
+    service = live.workflow.service
+
+    reference = await live.start()
+    rows = await live.finish(reference)
+    result = await live.result(reference)
+
+    assert result.output == {"text": "analyzed"}
+    assert len(result.usage) == 1
+    assert result.usage[0].billing_class == "api_key"
+    assert result.usage[0].output_tokens == (8 if service.harness == "pi" else 10)
+    trace_path = (
+        f"/api/v1/namespaces/default/runs/{reference}"
+        f"/attempts/{result.attempt_id}/trace"
+    )
+    for view, expected in (
+        ("prompt", b"Investigate the delay"),
+        ("raw_output", b"analyzed"),
+        ("turns", b"analyzed"),
+        ("outline", b"duration_ms"),
+    ):
+        trace = await live.browser.get(
+            trace_path,
+            params={"view": view},
+            headers=live.viewer,
+        )
+        assert trace.status_code == 200, trace.text
+        assert expected in trace.content
+        assert b"offline-private-fixture-key" not in trace.content
+    if service.harness == "codex":
+        assert (tmp_path / "first").exists()
+        assert ("unused", "skipped") in rows
+    else:
+        assert ("refine", "succeeded") in rows
+        (patch,) = (tmp_path / "src" / "worktrees" / "demo").glob("*.patch")
+        assert "+tested" in patch.read_text()
+        assert (tmp_path / "demo" / "data").read_text() == "personal change\n"
+    assert ("final", "succeeded") in rows
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex"])
+@pytest.mark.parametrize("scenario", ["report"])
+async def test_local_worker_runs_feedback_report(live: LiveTeam) -> None:
+    reference = await live.start()
+
+    rows = await live.finish(reference)
+    result = await live.result(reference)
+
+    assert rows == {("analyze", "succeeded"), ("results", "succeeded")}
+    assert result.output == {"selected": ["M1"]}
+    assert len(result.usage) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex"])
+@pytest.mark.parametrize("scenario", ["cancel"])
+async def test_local_worker_closes_running_attempt_on_cancel(
+    live: LiveTeam, tmp_path: Path
+) -> None:
+    reference = await live.start()
+    path = f"/api/v1/namespaces/default/runs/{reference}/cancel"
+    marker = tmp_path / "ready"
+    async with asyncio.timeout(45):
+        while not marker.is_file() or not marker.stat().st_size:
+            assert live.worker.returncode is None
+            await asyncio.sleep(0.05)
+    pid = int(marker.read_text())
+    os.kill(pid, 0)
+    page = await live.browser.get(path + "-preview", headers=live.operator)
+
+    cancellation = await live.browser.post(
+        path, headers=live.operator, json={"revision": page.json()["revision"]}
+    )
+    rows = await live.finish(reference)
+    preview = await live.browser.get(path + "-preview", headers=live.operator)
+
+    assert cancellation.json()["status"] == "cancellation_requested"
+    assert rows == {("analyze", "cancelled")}
+    assert preview.json()["outstanding_attempts"] == 0
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)

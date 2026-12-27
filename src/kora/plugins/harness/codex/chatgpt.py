@@ -1,6 +1,7 @@
 import asyncio
 import re
-from collections.abc import Callable
+import sys
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -19,7 +20,13 @@ from kora.plugins.harness.codex.app_server_turn import (
     reject_premature_completion,
 )
 from kora.plugins.harness.codex.app_server_usage import TokenCounts, UsageObserver
-from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION, MODEL_NAME
+from kora.plugins.harness.codex.launch_configuration import (
+    CODEX_VERSION,
+    MODEL_NAME,
+    MODEL_PROVIDER,
+    PROVIDER_KEY,
+    CodexLaunchProfile,
+)
 from kora.plugins.harness.codex.selected_startup import THREAD_ID, fields, single_entry
 from kora.plugins.harness.codex.terminal_result import (
     TerminalResult,
@@ -107,13 +114,14 @@ class StartupCall:
     deadline: float
     stop: asyncio.Event
     observe: Callable[[Notification], None] | None = None
+    team: bool = False
 
     def running(self) -> None:
         if self.stop.is_set():
             raise TurnError(TurnFailure.STOP_BEFORE_START)
 
-    def _observe(self, notice: Notification) -> None:
-        _before_turn(notice)
+    def observe_startup(self, notice: Notification) -> None:
+        _before_turn(notice, team=self.team)
         if self.observe is not None:
             self.observe(notice)
 
@@ -125,7 +133,7 @@ class StartupCall:
                 method,
                 params,
                 deadline=self.deadline,
-                observe=self._observe,
+                observe=self.observe_startup,
                 before_write=self.running,
             )
         )
@@ -137,7 +145,9 @@ class StartupCall:
         async def receive() -> None:
             while not complete():
                 self.running()
-                await self.rpc.receive(deadline=self.deadline, observe=self._observe)
+                await self.rpc.receive(
+                    deadline=self.deadline, observe=self.observe_startup
+                )
 
         reading = asyncio.create_task(receive(), name="codex-rpc-read")
         stopping = asyncio.create_task(self.stop.wait(), name="codex-rpc-stop")
@@ -152,26 +162,56 @@ class StartupCall:
             await asyncio.gather(reading, stopping, return_exceptions=True)
 
 
-def _observe_identity(notice: Notification) -> None:
+def _observe_identity(notice: Notification, *, team: bool) -> None:
     params = fields(notice.params)
-    if notice.method == "account/updated" and params.get("authMode") != "chatgpt":
+    if notice.method == "account/updated" and (
+        team or params.get("authMode") != "chatgpt"
+    ):
         raise ChatGPTRefused(ChatGPTFailure.AUTH)
     if notice.method == "model/rerouted":
         raise ChatGPTRefused(ChatGPTFailure.THREAD)
 
 
-def _before_turn(notice: Notification) -> None:
+def _before_turn(notice: Notification, *, team: bool) -> None:
     reject_premature_completion(notice)
-    _observe_identity(notice)
+    _observe_identity(notice, team=team)
     if notice.method in ("item/started", "item/completed", "turn/started"):
         raise TurnError(TurnFailure.PREMATURE_COMPLETION)
 
 
-def server_names(config: dict[str, object]) -> frozenset[str]:
+def matches_team_provider(
+    config: dict[str, object], profile: CodexLaunchProfile
+) -> bool:
+    provider = fields(fields(config.get("model_providers")).get(MODEL_PROVIDER))
+    return not (
+        config.get("model_provider") != MODEL_PROVIDER
+        or config.get("model") != profile.model
+        or provider.get("base_url") != profile.base_url
+        or provider.get("env_key") != PROVIDER_KEY
+        or provider.get("wire_api") != "responses"
+        or provider.get("requires_openai_auth") is not False
+        or provider.get("supports_websockets") is not False
+        or any(
+            provider.get(key) is not None
+            for key in (
+                "auth",
+                "credential_file",
+                "experimental_bearer_token",
+                "http_headers",
+                "env_http_headers",
+                "query_params",
+                "aws",
+                "gateway_oauth",
+            )
+        )
+    )
+
+
+def server_names(config: dict[str, object], provider: str = "openai") -> frozenset[str]:
     raw = config.get("mcp_servers", {})
     servers = fields(raw)
     if (
-        config.get("model_provider") != "openai"
+        config.get("model_provider") != provider
         or not isinstance(raw, dict)
         or len(servers) > SERVER_LIMIT
         or any(not _SERVER.fullmatch(name) for name in servers)
@@ -464,13 +504,19 @@ async def _skills(
 
 
 async def _start_thread(
-    call: StartupCall, workspace: AgentWorkspace, scratch: Path
+    call: StartupCall,
+    workspace: AgentWorkspace,
+    scratch: Path,
+    profile: CodexLaunchProfile | None,
 ) -> ChatGPTThread:
     cwd = str(workspace.root)
     response = await call("config/read", {"cwd": cwd, "includeLayers": False})
     config = fields(response.get("config"))
     _check_config(config, shell_environment(workspace.search_path, scratch))
-    names = server_names(config)
+    provider = "openai" if profile is None else MODEL_PROVIDER
+    names = server_names(config, provider)
+    if profile is not None and not matches_team_provider(config, profile):
+        raise ChatGPTRefused(ChatGPTFailure.CONFIG)
     servers = (
         _owner_servers(names, config, fields(response.get("origins")))
         if workspace.mcp is True
@@ -490,7 +536,7 @@ async def _start_thread(
             },
             "cwd": cwd,
             "ephemeral": True,
-            "modelProvider": "openai",
+            "modelProvider": provider,
             "approvalPolicy": "never",
             "approvalsReviewer": "user",
             "sandbox": "workspace-write",
@@ -501,7 +547,9 @@ async def _start_thread(
             "useSearchMcp": False,
         },
     )
-    thread_id, model = ephemeral_thread(started, cwd, "openai")
+    thread_id, model = ephemeral_thread(started, cwd, provider)
+    if profile is not None and profile.model != model:
+        raise ChatGPTRefused(ChatGPTFailure.THREAD)
     thread = fields(started.get("thread"))
     sandbox = fields(started.get("sandbox"))
     if (
@@ -563,28 +611,44 @@ async def run_chatgpt_turn(
     source_time: Callable[[], datetime],
     next_usage_stamp: Callable[[], UsageStamp],
     stop: asyncio.Event,
+    profile: CodexLaunchProfile | None = None,
+    authorize: Callable[[], Awaitable[None]] | None = None,
 ) -> ChatGPTTurn:
-    call = StartupCall(rpc, deadline, stop)
+    call = StartupCall(rpc, deadline, stop, team=profile is not None)
     await initialize_app_server(
         rpc,
-        StartupIdentity(CODEX_VERSION, "macos", home, "kora", "1"),
+        StartupIdentity(
+            CODEX_VERSION,
+            "linux" if profile is not None and sys.platform == "linux" else "macos",
+            home,
+            "kora",
+            "1",
+        ),
         deadline=deadline,
         experimental_api=True,
-        observe=_before_turn,
+        observe=call.observe_startup,
         before_write=call.running,
     )
     account = await call("account/read", {"refreshToken": False})
-    if (
+    if profile is not None:
+        if (
+            authorize is None
+            or account.get("requiresOpenaiAuth") is not False
+            or account.get("account", False) is not None
+            or account.get("userId") is not None
+        ):
+            raise ChatGPTRefused(ChatGPTFailure.AUTH)
+    elif (
         account.get("requiresOpenaiAuth") is not True
         or fields(account.get("account")).get("type") != "chatgpt"
     ):
         raise ChatGPTRefused(ChatGPTFailure.AUTH)
     del account
-    thread = await _start_thread(call, workspace, scratch)
+    thread = await _start_thread(call, workspace, scratch, profile)
     thread_id, model = thread.thread_id, thread.model
 
     def observe(notice: Notification) -> None:
-        _observe_identity(notice)
+        _observe_identity(notice, team=call.team)
         if call.observe is not None:
             call.observe(notice)
         if notice.method in ("item/started", "item/completed"):
@@ -599,15 +663,22 @@ async def run_chatgpt_turn(
 
     usage = CodexUsageEvents(
         sink,
-        message_id="codex-chatgpt-turn",
+        message_id="codex-chatgpt-turn" if profile is None else "codex-team-turn",
         next_stamp=next_usage_stamp,
         check_deadline=lambda: rpc.check_deadline(deadline),
-        billing_class="subscription",
+        billing_class="subscription" if profile is None else "api_key",
         model=model,
     )
     session = AppServerTurnSession(
         thread_id, max_messages=thread.max_messages, max_tools=thread.max_tools
     )
+
+    async def dispatch() -> None:
+        call.running()
+        if authorize is not None:
+            await authorize()
+        call.running()
+
     await session.run(
         rpc,
         prompt=prompt,
@@ -617,7 +688,7 @@ async def run_chatgpt_turn(
         observe=observe,
         images=thread.images,
         skills=thread.skills,
-        before_start_write=call.running,
+        before_start_write=dispatch,
         usage_observer=UsageObserver(source_time, usage.observe),
     )
     snapshot = session.snapshot()

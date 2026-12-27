@@ -92,7 +92,7 @@ class AdmissionProcessor:
 
     @property
     def installed(self) -> bool:
-        return self.initial_root_only or self.installation.personal
+        return self.initial_root_only or self.installation.supports_dag
 
     async def _published_inputs(
         self, source: PreparedAdmissionSnapshot, deadline: float
@@ -109,7 +109,7 @@ class AdmissionProcessor:
         if node is None:
             raise ClaimWireRejected()
         inputs = [entry for entry in node.inputs if entry.producer != "$params"]
-        if self.installation.personal:
+        if self.installation.supports_dag:
             if node.kind not in ("agent", "command") or any(
                 item.type_name != "StructuredOutput" or item.output is None
                 for item in inputs
@@ -145,6 +145,7 @@ class AdmissionProcessor:
             repository_grants=self.installation.repository_grants,
             checked_reviews=self.installation.recorded_codex,
             team_agent=self.installation.team_agent,
+            local_team=self.installation.local_team,
             harness=self.installation.harness,
             runtime_name=self.installation.runtime_name,
             expected_nodes={item.path: item.kind for item in source.readiness.nodes}
@@ -185,7 +186,14 @@ class AdmissionProcessor:
         timer = asyncio.timeout_at(deadline)
         try:
             if (body is not None and not subgraphs) or (
-                subgraphs and (self.initial_root_only or self.installation.team_agent)
+                subgraphs
+                and (
+                    self.initial_root_only
+                    or (
+                        self.installation.team_agent
+                        and not self.installation.local_team
+                    )
+                )
             ):
                 return AttemptAdmissionState.REFUSED
             limits = self.limits

@@ -49,6 +49,7 @@ class WorkerHeartbeatRoute:
         read_timeout: float,
         lock_timeout_ms: int,
         personal_codex: bool = False,
+        local_team: bool = False,
         docker_team: TeamExecution | None = None,
     ) -> None:
         if not math.isfinite(read_timeout) or read_timeout <= 0:
@@ -57,6 +58,7 @@ class WorkerHeartbeatRoute:
             raise ValueError("the heartbeat lock timeout must be positive")
         self.database = database
         self.personal_codex = personal_codex
+        self.local_team = local_team
         self.docker_team = docker_team
         self.limits = limits
         self.expiry_limits = expiry_limits
@@ -137,7 +139,10 @@ class WorkerHeartbeatRoute:
                     and current.attempt.execution_state == "stopped"
                 ):
                     await close_cancelled_attempt(
-                        authority, current, personal_codex=self.personal_codex
+                        authority,
+                        current,
+                        personal_codex=self.personal_codex,
+                        local_team=self.local_team,
                     )
         return response
 

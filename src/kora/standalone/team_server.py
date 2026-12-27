@@ -93,8 +93,13 @@ from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.locks import LockError
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import WorkerClaimPoll
+from kora.ir.agent_workspace import RepositoryGrant, commit_id, project_name
 from kora.ir.vcs_ref_json import decode_strict_json
-from kora.models.first_agent import prepare_docker_team_request
+from kora.models.first_agent import (
+    FirstAgentInstallation,
+    FirstAgentProvider,
+    prepare_docker_team_request,
+)
 from kora.models.worker_claims import WorkerClaim
 from kora.models.workers import WorkerName
 from kora.observability import (
@@ -106,8 +111,6 @@ from kora.observability import (
     ProcessDiagnostics,
 )
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
-from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
-from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.plugins.runtime.docker import (
     DEFAULT_MAX_RESPONSE_BYTES,
     DEFAULT_TIMEOUT_SECONDS,
@@ -122,19 +125,29 @@ from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.identity import Identifier
 from kora.protocols.time import Clock
-from kora.scheduler.loop import Scheduler, first_claim_scheduler
+from kora.scheduler.loop import Scheduler, bounded_claim_scheduler
 from kora.standalone.agent_artifacts import AgentArtifacts
 from kora.standalone.agent_records import AgentRecords
+from kora.standalone.report_result import (
+    report_parameter_issue,
+    selection_parameter_issue,
+)
+from kora.standalone.team_harness import TEAM_HARNESS_VERSIONS, supported_team_harness
+from kora.standalone.team_local_inputs import LocalTeamRecords
 from kora.standalone.team_storage import (
     TeamStorageConfigError,
     TeamStorageSettings,
     open_team_artifacts,
     read_team_storage_settings,
 )
+from kora.standalone.webhook_keys import webhook_keys
 
 if TYPE_CHECKING:
     from kora.standalone.team_docker_worker import DockerWorkerConfiguration
 
+TEAM_DOCKER_ENV: Final = "KORA_TEAM_DOCKER_CONFIG"
+TEAM_WEBHOOK_ENV: Final = "KORA_TEAM_WEBHOOK_SECRETS"
+TEAM_REPOSITORIES_ENV: Final = "KORA_TEAM_REPOSITORIES"
 TEAM_NAMESPACE_ENV: Final = "KORA_TEAM_NAMESPACE"
 TEAM_ORIGIN_ENV: Final = "KORA_TEAM_HTTPS_ORIGIN"
 TEAM_TLS_CERT_ENV: Final = "KORA_TEAM_TLS_CERT_FILE"
@@ -226,7 +239,7 @@ class TeamWorkerBindingSettings:
         if config is None or self.runtime != "docker":
             raise TeamServerConfigError("invalid_docker_configuration")
         runtime, installation = config.runtime, config.installation
-        version = CODEX_VERSION if config.harness == "codex" else PI_SUITE_VERSION
+        version = TEAM_HARNESS_VERSIONS[config.harness]
         if (
             runtime.worker_id != self.worker_id
             or runtime.incarnation_id != self.incarnation_id
@@ -275,6 +288,56 @@ class TeamServerSettings:
     review_heads: GitHeadReader | None = None
     protection: ProtectionSettings | None = None
     unbound_harness: str = DEFAULT_HARNESS
+    webhook_secrets: Path | None = None
+    repository_grants: tuple[RepositoryGrant, ...] = ()
+
+
+def _projects(environment: Mapping[str, str]) -> tuple[RepositoryGrant, ...]:
+    raw = environment.get(TEAM_REPOSITORIES_ENV, environment.get("KORA_REPOSITORIES"))
+    if raw is None:
+        return ()
+    try:
+        mapping = decode_strict_json(raw.encode(), 65536, 3)
+    except UnicodeError:
+        raise TeamServerConfigError("invalid_repositories") from None
+    if not isinstance(mapping, dict) or not 1 <= len(mapping) <= 32:
+        raise TeamServerConfigError("invalid_repositories")
+    grants: list[RepositoryGrant] = []
+    for name, project in mapping.items():
+        if (
+            not project_name(name)
+            or not isinstance(project, dict)
+            or project.keys() - {"path", "rev", "mcp"}
+            or not isinstance(rev := project.get("rev"), str)
+            or not commit_id(rev)
+            or not isinstance(mcp := project.get("mcp", False), bool)
+            or (
+                "path" in project
+                and (
+                    not isinstance(path := project["path"], str)
+                    or not Path(path).is_absolute()
+                    or not path.isprintable()
+                )
+            )
+        ):
+            raise TeamServerConfigError("invalid_repositories")
+        grants.append(RepositoryGrant(name, rev, mcp))
+    return tuple(grants)
+
+
+def _webhook_secrets(
+    environment: Mapping[str, str], oidc: TeamOidcSettings | None
+) -> Path | None:
+    raw = environment.get(TEAM_WEBHOOK_ENV)
+    if raw is None:
+        return None
+    if oidc is None:
+        raise TeamServerConfigError("webhooks_require_oidc")
+    try:
+        webhook_keys(Path(raw))
+    except ServingFailure:
+        raise TeamServerConfigError("invalid_webhook_secrets") from None
+    return Path(raw)
 
 
 def _review_heads(
@@ -441,7 +504,10 @@ def _read_worker_binding(
         TEAM_WORKER_INCARNATION_ENV,
         TEAM_WORKER_DOMAIN_ENV,
     )
-    if not any(key in environment for key in (*required_keys, TEAM_WORKER_RUNTIME_ENV)):
+    if not any(
+        key in environment
+        for key in (*required_keys, TEAM_WORKER_RUNTIME_ENV, TEAM_DOCKER_ENV)
+    ):
         return None
     raw_worker_id = environment.get(TEAM_WORKER_ID_ENV, "")
     incarnation_id = environment.get(TEAM_WORKER_INCARNATION_ENV, "")
@@ -460,16 +526,33 @@ def _read_worker_binding(
         checked_domain = _IDENTIFIER_ADAPTER.validate_python(domain_id)
     except ValidationError:
         raise TeamServerConfigError("invalid_worker_execution_domain_id") from None
-    runtime = environment.get(TEAM_WORKER_RUNTIME_ENV, DEFAULT_RUNTIME)
-    if runtime != DEFAULT_RUNTIME:
+    path = environment.get(TEAM_DOCKER_ENV)
+    runtime = environment.get(
+        TEAM_WORKER_RUNTIME_ENV, "docker" if path is not None else DEFAULT_RUNTIME
+    )
+    docker = None
+    if path is not None:
+        from kora.standalone.team_docker_worker import read_docker_config
+
+        if runtime != "docker" or not Path(path).is_absolute():
+            raise TeamServerConfigError("invalid_docker_configuration")
+        try:
+            docker = read_docker_config(Path(path))
+        except (OSError, ValueError, OverflowError):
+            raise TeamServerConfigError("invalid_docker_configuration") from None
+    elif runtime != DEFAULT_RUNTIME:
         raise TeamServerConfigError("unsupported_worker_runtime")
-    return TeamWorkerBindingSettings(
+    binding = TeamWorkerBindingSettings(
         worker_id=worker_id,
         incarnation_id=checked_incarnation,
         execution_domain_id=checked_domain,
         runtime=runtime,
         harness=harness,
+        docker=docker,
     )
+    if docker is not None:
+        binding.docker_request()
+    return binding
 
 
 def read_team_server_settings(
@@ -530,7 +613,7 @@ def read_team_server_settings(
 
     oidc = _read_oidc_settings(environment)
     harness = environment.get(TEAM_WORKER_HARNESS_ENV, DEFAULT_HARNESS)
-    if harness not in ("codex", "pi"):
+    if not supported_team_harness(harness):
         raise TeamServerConfigError("unsupported_worker_harness")
     worker_binding = _read_worker_binding(environment, harness)
     try:
@@ -552,6 +635,8 @@ def read_team_server_settings(
         oidc=oidc,
         worker_binding=worker_binding,
         unbound_harness=harness,
+        webhook_secrets=_webhook_secrets(environment, oidc),
+        repository_grants=_projects(environment),
         review_heads=_review_heads(environment, oidc),
         protection=protection,
     )
@@ -752,7 +837,6 @@ def build_team_server_apps(
     if profile is None:
         raise TeamServerConfigError("worker_profile_unavailable")
     identifiers = IdentifierGenerator(clock.now)
-    records = AgentRecords(database, artifacts, clock, identifiers, namespace_id)
     binding = settings.worker_binding
     runtime = binding.runtime if binding is not None else DEFAULT_RUNTIME
     if binding is not None and binding.docker is not None:
@@ -764,12 +848,22 @@ def build_team_server_apps(
         capabilities = LocalRuntimeConfiguration(state_root=None).capabilities()
     else:
         raise TeamServerConfigError("unsupported_worker_runtime")
+    local_team = runtime == DEFAULT_RUNTIME and prepare_request is None
+    records = AgentRecords(
+        database, artifacts, clock, identifiers, namespace_id, local_team
+    )
     runtimes = {runtime: capabilities}
     limits = profile.limits
     harness = binding.harness if binding is not None else settings.unbound_harness
+    if not supported_team_harness(harness):
+        raise TeamServerConfigError("unsupported_worker_harness")
     selection = replace(
         deployment_selection(harness, capabilities),
         team_agent=True,
+        local_team=local_team,
+        repository_grants=settings.repository_grants if local_team else (),
+        report_parameter_issue=report_parameter_issue if local_team else None,
+        selection_parameter_issue=selection_parameter_issue if local_team else None,
         runtime_name=runtime,
     )
 
@@ -784,18 +878,43 @@ def build_team_server_apps(
         controller = TeamServerController(
             database, namespace_id, settings.worker_binding, clock
         )
-        execution = controller.execution()
+        execution = replace(
+            controller.execution(),
+            local_team=local_team,
+            repository_grants=selection.repository_grants,
+        )
         agent_execution = AgentExecution(
             database, clock, identifiers, limits, records, team=execution
         )
-        if prepare_request is None:
-            raise TeamServerConfigError("request_preparer_unavailable")
+        local = None
+        if local_team:
+
+            def provider(version: str) -> FirstAgentProvider:
+                return FirstAgentProvider(
+                    selection_id=identifiers.new(),
+                    selection_revision=1,
+                    implementation_version=version,
+                )
+
+            installation = FirstAgentInstallation(
+                execution_domain_id=execution.execution_domain_id,
+                runtime=provider("1"),
+                vcs=provider(git_metadata().version),
+                harness=provider(TEAM_HARNESS_VERSIONS[harness]),
+            )
+            local = LocalTeamRecords(
+                records,
+                installation,
+                harness,
+                selection.repository_grants,
+            )
         worker_agent = WorkerAgentHttpRoute(
             database=database,
             authenticator=service_auth,
             execution=agent_execution,
             store=records.storage if store is None else store,
             prepare_request=prepare_request,
+            local=local,
             runtimes=runtimes,
             limits=limits,
             clock=clock,
@@ -809,8 +928,14 @@ def build_team_server_apps(
             selection,
             capabilities,
         )
-        scheduler = first_claim_scheduler(
-            admission, read_seconds=limits.read_seconds, team=execution
+        scheduler = bounded_claim_scheduler(
+            admission,
+            read_seconds=limits.read_seconds,
+            team=execution,
+            read_output=records.read_branch_output if local_team else None,
+            closure_limits=(limits.history, limits.worker_bytes)
+            if local_team
+            else None,
         )
 
     deployment = GraphServices(database, preparer, selection, identifiers, execution)
@@ -828,6 +953,7 @@ def build_team_server_apps(
                     limits,
                     profile.uncertainty,
                     team=execution,
+                    subgraphs=local_team,
                 )
             )
             if execution is not None
@@ -861,9 +987,15 @@ def build_team_server_apps(
                 read_timeout=limits.read_seconds,
                 lock_timeout_ms=1000,
                 docker_team=execution if runtime == "docker" else None,
+                local_team=local_team,
             ),
             worker_usage=WorkerUsageRoute(
-                database, READ, clock, identifiers, lock_timeout_ms=1000
+                database,
+                READ,
+                clock,
+                identifiers,
+                lock_timeout_ms=1000,
+                personal_subgraphs=local_team,
             ),
             worker_agent=worker_agent,
             admission_initialization=AdmissionInitialization(
@@ -912,8 +1044,11 @@ def build_team_server_apps(
         clock,
         identifiers.new,
         deployment,
+        webhook_keys=webhook_keys(settings.webhook_secrets),
         run_list=RunListRoute(database, clock),
-        run_cancellation=RunCancellationRoutes(database, identifiers, limits),
+        run_cancellation=RunCancellationRoutes(
+            database, identifiers, limits, local_team=local_team
+        ),
         run_cost=RunCostRoute(database, clock),
         run_inputs=RunInputsRoute(database),
         attempt_trace=AttemptTraceRoute(

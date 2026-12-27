@@ -89,6 +89,16 @@ class DeploymentSelection:
     runtime_name: str = LOCAL_RUNTIME
     recorded_codex: bool = False
     repository_grants: tuple[RepositoryGrant, ...] = ()
+    local_team: bool = False
+
+    @property
+    def supports_dag(self) -> bool:
+        return self.personal or (
+            self.local_team
+            and self.team_agent
+            and not self.recorded_codex
+            and self.runtime_name == LOCAL_RUNTIME
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,8 +200,7 @@ class InstallationChecks:
                 node.config.model_dump(mode="json", by_alias=True)
             )
             if (
-                not self.selection.personal
-                or self.selection.team_agent
+                not self.selection.supports_dag
                 or repository is None
                 or not any(
                     project.permits(repository)
@@ -206,7 +215,7 @@ class InstallationChecks:
                     node,
                     name,
                 )
-        if self.selection.personal and isinstance(config, AgentConfig):
+        if self.selection.supports_dag and isinstance(config, AgentConfig):
             for field, value in (
                 ("tool_policy", config.tool_policy),
                 ("sandbox", config.sandbox),
@@ -218,7 +227,9 @@ class InstallationChecks:
                     self.collector.add(
                         Diagnostic(
                             code="IR028",
-                            message=f"Personal agents do not support {field}.",
+                            message=f"Local agents do not support {field}."
+                            if self.selection.local_team
+                            else f"Personal agents do not support {field}.",
                             path=path + ("config", field),
                             location=safe_source(node.source),
                             node=name,
@@ -307,32 +318,32 @@ def installation_findings(
     checks = InstallationChecks(selection)
     graph = document.graph
     if (
-        not selection.personal
+        not selection.supports_dag
         and supported_dag(graph)
         and not (len(graph.nodes) == 1 and _literal_agent_graph(document, team=True))
     ):
         checks.collector.add(
             Diagnostic(
                 code="IR028",
-                message="General DAGs require the personal installation.",
+                message="General DAGs require a personal or local Team installation.",
                 path=("graph", "nodes"),
                 hint=INSTALLATION_HINT,
             )
         )
-    if not selection.personal and report_join(graph) is not None:
+    if not selection.supports_dag and report_join(graph) is not None:
         checks.collector.add(
             Diagnostic(
                 code="IR028",
-                message="Comparisons require the personal installation.",
+                message="Comparisons require a personal or local Team installation.",
                 path=("graph", "nodes"),
                 hint=INSTALLATION_HINT,
             )
         )
-    if not selection.personal and report_branch(graph) is not None:
+    if not selection.supports_dag and report_branch(graph) is not None:
         checks.collector.add(
             Diagnostic(
                 code="IR028",
-                message="Report branches require the personal installation.",
+                message="Report branches need a personal or local Team installation.",
                 path=("graph", "nodes"),
                 hint=INSTALLATION_HINT,
             )
@@ -355,10 +366,16 @@ def installation_findings(
     if selection.team_agent and (
         selection.harness not in ("codex", "pi")
         or selection.personal
-        or graph.subgraphs is not MISSING
         or not (
             checked
-            or _literal_agent_graph(document, team=True, runtime=selection.runtime_name)
+            or (selection.supports_dag and _literal_agent_graph(document))
+            or (
+                graph.subgraphs is MISSING
+                and (not selection.supports_dag or inbox_graph(graph.nodes))
+                and _literal_agent_graph(
+                    document, team=True, runtime=selection.runtime_name
+                )
+            )
         )
     ):
         checks.collector.add(
@@ -367,7 +384,9 @@ def installation_findings(
                 message="The graph is incompatible with team agent execution.",
                 path=("graph", "nodes"),
                 hint=(
-                    f"Use one {selection.runtime_name} agent step with a literal "
+                    "Use a bounded local graph or a single agent with an Inbox review."
+                    if selection.supports_dag
+                    else f"Use one {selection.runtime_name} agent step with a literal "
                     "prompt, one $params input and a summary schema."
                 ),
             )

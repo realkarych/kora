@@ -61,6 +61,7 @@ class StagingProfile:
     harness: str | None = None
     runtime_name: str | None = None
     repository_grants: tuple[RepositoryGrant, ...] = ()
+    local_team: bool = False
 
     @property
     def configured(self) -> bool:
@@ -97,6 +98,7 @@ class StagingProfile:
             runtime_name=document.runtime.runtime if runtime is None else runtime,
             recorded_codex=self.checked_reviews,
             repository_grants=self.repository_grants,
+            local_team=self.local_team,
         )
         return installation_findings(document, selection).valid
 
@@ -114,6 +116,7 @@ class PendingPromotion:
     harness: str | None = None
     runtime_name: str | None = None
     repository_grants: tuple[RepositoryGrant, ...] = ()
+    local_team: bool = False
 
     def _compatible(self, canonical_ir: str) -> bool:
         profile = StagingProfile(
@@ -123,6 +126,7 @@ class PendingPromotion:
             harness=self.harness,
             runtime_name=self.runtime_name,
             repository_grants=self.repository_grants,
+            local_team=self.local_team,
         )
         if not profile.configured:
             return True
@@ -135,7 +139,8 @@ class PendingPromotion:
         self, run_id: str, *, deadline: float, stopped: Callable[[], bool]
     ) -> PromotionOutcome:
         limit = staging_node_limit(
-            personal_codex=self.personal_codex, checked_reviews=self.checked_reviews
+            personal_codex=self.personal_codex or self.local_team,
+            checked_reviews=self.checked_reviews,
         )
         if (
             not limit
