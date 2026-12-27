@@ -2,7 +2,6 @@ import asyncio
 import json
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import create_autospec
 
 import httpx
 import pytest
@@ -16,6 +15,7 @@ from kora.conformance.capture import Capture
 from kora.db.tables import graph, run_account
 from kora.db.team_authentication import TeamDirectory
 from kora.models.graphs import DeployResponse
+from kora.models.preflight import AccountStatus, ExecutorEvidence, PreflightResponse
 from kora.models.runs import AcceptedRun
 from kora.models.webhooks import WebhookResponse
 from kora.models.worker_claims import WorkerClaimRequest
@@ -38,9 +38,18 @@ from tests.engine.start_cases import start_rows
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.test_oidc import ISSUER, SUBJECT, client, signer
 from tests.team_authorization.test_team_browser import CALLBACK
+from tests.team_authorization.test_team_preflight import offline_oidc
 from tests.team_authorization.test_team_worker import TeamCase, case
 
-__all__ = ["api_capture", "case", "client", "preparer", "signer", "storage_dir"]
+__all__ = [
+    "api_capture",
+    "case",
+    "client",
+    "offline_oidc",
+    "preparer",
+    "signer",
+    "storage_dir",
+]
 
 GRAPH = Path("examples/ci-decision/graph.py")
 BASE = "/api/v1/namespaces/default/graphs/ci_decision"
@@ -53,6 +62,7 @@ DELIVERY = "checkout-61-2"
 async def test_team_ci_delivery_pins_one_diagnostic_claim(
     case: TeamCase,
     client: OidcClient,
+    offline_oidc: httpx.AsyncClient,
     directory: TeamDirectory,
     storage_dir: Path,
     api_capture: Capture,
@@ -70,7 +80,7 @@ async def test_team_ci_delivery_pins_one_diagnostic_claim(
         database,
         clock,
         replace(client, redirect_uri=ORIGIN + CALLBACK),
-        create_autospec(httpx.AsyncClient, instance=True),
+        offline_oidc,
     )
     context = replace(authentication_context(api_capture), clock=clock)
     operator = authorization((await team.issue(owner, "cli", context)).token)
@@ -133,6 +143,12 @@ async def test_team_ci_delivery_pins_one_diagnostic_claim(
             ) as http,
         ):
             await worker.register_worker(registration)
+            checked = await http.post(
+                BASE + "/preflight",
+                headers=operator,
+                json=source.model_dump(mode="json"),
+            )
+            before = PreflightResponse.model_validate_json(checked.content)
             deployed = await http.post(
                 BASE + "/versions",
                 headers=operator,
@@ -147,6 +163,12 @@ async def test_team_ci_delivery_pins_one_diagnostic_claim(
                 )
             assert isinstance(graph_id, str)
             await case.enable(graph_id, True)
+            rechecked = await http.post(
+                BASE + "/preflight",
+                headers=operator,
+                json=source.model_dump(mode="json"),
+            )
+            after = PreflightResponse.model_validate_json(rechecked.content)
             binding = await http.put(BINDING, headers=operator)
             (entry,) = WebhookResponse.model_validate_json(binding.content).items
             install(keys, entry.binding_id)
@@ -194,7 +216,15 @@ async def test_team_ci_delivery_pins_one_diagnostic_claim(
                 )
     finally:
         apps.controller.drain()
+        team.console.sessions.close()
+        team.close()
 
+    assert before.installation.valid
+    assert before.operator
+    assert before.account is AccountStatus.REQUIRES_PUBLICATION
+    assert before.executor is ExecutorEvidence.REGISTRATION_ONLY
+    assert after == before.model_copy(update={"account": AccountStatus.ENABLED})
+    assert after.ir_digest == deployed.json()["ir_digest"]
     assert stale.status_code == 401
     assert off_host.status_code == 403
     assert refused.status_code == 422

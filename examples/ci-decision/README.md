@@ -94,6 +94,16 @@ Both versions score **1/3**. In B, the cart assertion goes to the right person b
 
 **Prepare the release.** Your team owns its copy. Record the upstream commit, path and Kora version. Review changes to the graph, cases and permissions in Git. Test all three actions and quotes before rollout. Use a separate authenticated [team CLI session](../../docs/src/content/docs/team.md) per person. Share no credentials.
 
+### Check the target as Editor
+
+In the Team shell, run the [preflight check](../../docs/src/content/docs/releases.md#check-before-publishing) on the exact source you reviewed. No version is published and no worker is called.
+
+```sh
+kora preflight examples/ci-decision/graph.py --json
+```
+
+Read `installation.valid` and any findings, even on exit zero. A new graph can show `account: requires_publication` until an Editor publishes it and an Admin enables the graph account. A separate Operator can start it if the Editor lacks start permission. `executor: registration_only` confirms a matching registration. Verify the actual model connection separately. Compare the returned `ir_digest` with the release receipt, then rerun the check on the same source after account setup.
+
 ### Publish as Editor
 
 For protected graphs follow the [release procedure](../../docs/src/content/docs/releases.md). Otherwise pause automatic starts and have a Viewer record the previous default ID if present. Set `REVIEWED_COMMIT` to the full reviewed commit ID in this checkout. The helper reads the committed file. Keep the private directory linking the commit, compiled source digest and deployment receipt. Kora does not verify Git review.

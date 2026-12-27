@@ -8,6 +8,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
+from starlette.types import Receive, Scope, Send
 
 from kora.api.application import create_application
 from kora.api.console_assets import ConsoleAssets
@@ -73,45 +74,54 @@ class Team:
 
 
 @pytest_asyncio.fixture
+async def offline_oidc() -> AsyncIterator[httpx.AsyncClient]:
+    async def unused(scope: Scope, receive: Receive, send: Send) -> None:
+        raise AssertionError("Pre-issued credentials must not contact OIDC.")
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=unused), trust_env=False
+    ) as client:
+        yield client
+
+
+@pytest_asyncio.fixture
 async def team(
     database: Database,
     directory: TeamDirectory,
     preparer: DeploymentPreparer,
     api_capture: Capture,
     client: OidcClient,
+    offline_oidc: httpx.AsyncClient,
 ) -> AsyncIterator[Team]:
     owner = await person(database, directory)
     async with database.transaction() as writer:
         namespace_id = await Seeder(writer).namespace()
     await grant(database, directory, owner, namespace_id)
     clock = AuthorityClock()
-    async with httpx.AsyncClient(trust_env=False) as oidc:
-        routes = team_routes(
-            ORIGIN,
-            ConsoleAssets(b"doc", {}),
-            database,
+    routes = team_routes(
+        ORIGIN,
+        ConsoleAssets(b"doc", {}),
+        database,
+        clock,
+        replace(client, redirect_uri=ORIGIN + CALLBACK),
+        offline_oidc,
+    )
+    services = deployment_services(database, preparer, "codex")
+    services = replace(services, selection=replace(services.selection, team_agent=True))
+    context = replace(authentication_context(api_capture), clock=clock)
+    token = await routes.issue(owner, "cli", context)
+    try:
+        yield Team(
+            services,
+            routes,
+            api_capture,
+            namespace_id,
             clock,
-            replace(client, redirect_uri=ORIGIN + CALLBACK),
-            oidc,
+            "Bearer " + token.token,
         )
-        services = deployment_services(database, preparer, "codex")
-        services = replace(
-            services, selection=replace(services.selection, team_agent=True)
-        )
-        context = replace(authentication_context(api_capture), clock=clock)
-        token = await routes.issue(owner, "cli", context)
-        try:
-            yield Team(
-                services,
-                routes,
-                api_capture,
-                namespace_id,
-                clock,
-                "Bearer " + token.token,
-            )
-        finally:
-            routes.console.sessions.close()
-            routes.close()
+    finally:
+        routes.console.sessions.close()
+        routes.close()
 
 
 @pytest.mark.asyncio
@@ -284,7 +294,16 @@ async def test_registration_is_evidence_only_and_requires_live_worker_authority(
     assert wrong_policy.executor is ExecutorEvidence.MISMATCH
     assert revoked.executor is ExecutorEvidence.AUTHORITY_UNAVAILABLE
     assert inactive.executor is ExecutorEvidence.INACTIVE
-    for observation in (unregistered, registered, replay, mismatch, revoked, inactive):
+    for observation in (
+        unregistered,
+        registered,
+        replay,
+        mismatch,
+        wrong_mode,
+        wrong_policy,
+        revoked,
+        inactive,
+    ):
         assert observation.installation.valid
         assert observation.operator
         assert observation.account is AccountStatus.REQUIRES_PUBLICATION
