@@ -167,6 +167,7 @@ TEAM_OIDC_EXCHANGE_ENDPOINT_ENV: Final = "KORA_TEAM_OIDC_TOKEN_ENDPOINT"
 TEAM_OIDC_PUBLIC_KEY_ENV: Final = "KORA_TEAM_OIDC_PUBLIC_KEY_FILE"
 TEAM_REVIEW_REPOSITORIES_ENV: Final = "KORA_TEAM_REVIEW_REPOSITORIES"
 TEAM_REPAIR_ENV: Final = "KORA_TEAM_REPAIR"
+TEAM_PUBLISHER_ENV: Final = "KORA_TEAM_REPAIR_PUBLISHER"
 TEAM_GRAPH_PROTECTION_ENV: Final = "KORA_TEAM_GRAPH_PROTECTION"
 
 DEFAULT_NAMESPACE: Final = "default"
@@ -351,6 +352,9 @@ def _review_heads(
 ) -> tuple[GitHeadReader | None, RepairPlan | None]:
     raw = environment.get(TEAM_REVIEW_REPOSITORIES_ENV)
     repair = environment.get(TEAM_REPAIR_ENV)
+    publication = environment.get(TEAM_PUBLISHER_ENV)
+    if publication is not None and repair is None:
+        raise TeamServerConfigError("invalid_repair_configuration")
     if repair is not None and (
         raw is None
         or worker is None
@@ -390,7 +394,7 @@ def _review_heads(
     if repair is None:
         return heads, None
     try:
-        return heads, read_repair(repair, paths, search)
+        return heads, read_repair(repair, paths, search, publication=publication)
     except (OSError, ValueError):
         raise TeamServerConfigError("invalid_repair_configuration") from None
 

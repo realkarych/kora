@@ -99,7 +99,7 @@ and container lifecycle. There is no live provider or GitHub connection.
 
 ```sh
 KORA_TEST_DATABASES=sqlite uv run --offline --no-sync pytest -q \
-  tests/team_authorization/test_local_repair.py
+  tests/team_authorization/test_local_repair.py tests/team_authorization/test_repair_publication.py
 ```
 
 For an installed exercise, use a disposable [Team installation](../../design/architecture.md#preparing-a-verified-local-change)
@@ -162,7 +162,12 @@ PY
 printf '%s\n' "$key"
 ```
 
-Restart `kora serve-team` with both variables added to its existing settings.
+By default leave `KORA_TEAM_REPAIR_PUBLISHER` unset. For a draft, first
+[connect the publisher](publisher/README.md#connect-team) to this same bare
+copy and base. Include its setting **before** launching the run. The disposable
+base above has no GitHub counterpart. Use the loopback fixture for this exercise.
+
+Restart `kora serve-team` with the selected settings.
 Wait for the bound worker to register. Give the Operator the version and key.
 No repository access or checker credentials need to go to the worker.
 
@@ -190,6 +195,21 @@ can create a private `kora/review/<run-id>` branch. The working tree and
 A different teammate with Viewer, transcripts and approve opens **Commit
 reviews** in the console or uses `kora bound-inbox --namespace default --json`.
 Review the exact commit, diff, original failure and verification report.
-Decide within one hour. A moved or missing branch blocks approval. A local
-approval alone never changes GitHub. The [next exercise](learning/README.md)
+Decide within one hour. A moved or missing branch blocks approval.
+**Approve commit** ends local review. If the question offers a draft, verify
+the mode, owner, repository, base branch and IDs. **Approve simulation**
+authorizes a local exercise. Only **Approve draft PR** permits GitHub writes.
+Reject unexpected destinations.
+
+### 6. Check the draft outcome
+
+For a review with a destination, set `run` to the ID returned by the trigger.
+
+```sh
+kora actions "$run" --namespace default --json
+```
+
+[Compare the recorded action](publisher/README.md#check-the-result) with
+the approval. A successful run alone cannot confirm a draft.
+The [next exercise](learning/README.md)
 uses a separate decision for a proposed change to the graph.

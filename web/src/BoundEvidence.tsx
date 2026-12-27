@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react'
-import { commit, type BoundItem, type Review, type Status, type Target } from './api/boundInbox'
-import { hasExactKeys } from './api/runEvents'
+import { commit, localRepair, type BoundItem, type Review, type Status, type Target } from './api/boundInbox'
 import { JsonEvidence } from './Inbox'
 import { visible } from './traceEvidence'
 
@@ -40,16 +39,24 @@ function Producer({ who }: { who: Target['pushed_by'] }) {
     <code>{visible(who.provider_instance)} / {visible(who.stable_id)}</code></>
 }
 
-function localRepair({ form, target_ref: target }: BoundItem) {
-  if (target?.pushed_by.kind !== 'local_service' || form.kind !== 'local_repair'
-    || target.pushed_by.provider_instance !== 'kora-local'
-    || target.pushed_by.stable_id !== 'kora-local-candidate'
-    || !hasExactKeys(form, ['kind', 'question', 'diff', 'baseline', 'verification'])) return
-  const { question, diff, baseline, verification } = form
-  if (typeof question === 'string' && typeof diff === 'string'
-    && typeof baseline === 'string' && typeof verification === 'string') {
-    return { question, diff, baseline, verification }
-  }
+function Publication({ destination }: {
+  destination: NonNullable<NonNullable<ReturnType<typeof localRepair>>['destination']>
+}) {
+  const live = destination.mode === 'github'
+  return <section className="bound-warning" aria-label="Publication destination">
+    <h3>{live ? 'Draft pull request on GitHub' : 'GitHub simulation'}</h3>
+    <p>{live
+      ? 'Approval lets Kora push this exact commit to a new branch and open one draft pull request. Kora will not merge it.'
+      : 'Approval runs the draft exercise locally. No code goes to GitHub.'}</p>
+    <dl className="bound-facts">
+      <dt>Repository</dt><dd><code>{destination.owner}/{destination.repository}</code></dd>
+      <dt>Base branch</dt><dd><code>{visible(destination.base_branch)}</code></dd>
+      <dt>Repository ID</dt><dd>{destination.repository_id}</dd>
+      <dt>App ID</dt><dd>{destination.app_id}</dd>
+      <dt>Installation ID</dt><dd>{destination.installation_id}</dd>
+      <dt>Bot ID</dt><dd>{destination.bot_account_id}</dd>
+    </dl>
+  </section>
 }
 
 function RepairEvidence({ repair, revision }: { repair: NonNullable<ReturnType<typeof localRepair>>; revision: string }) {
@@ -158,6 +165,7 @@ export default function BoundEvidence({ namespace, review, children, disclosures
           <summary data-focus="repair-json">{title} (untrusted JSON)</summary>
           {json}
         </details> : <><h3>{title}</h3>{json}</>}
+        {repair?.destination && <Publication destination={repair.destination} />}
         {children}
       </div>
     </div>

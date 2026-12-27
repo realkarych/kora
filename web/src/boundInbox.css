@@ -55,6 +55,8 @@
   margin-bottom: 16px;
   background: var(--fill-gray);
 }
+.bound-warning { overflow-wrap: anywhere; }
+.bound-warning dl { margin-bottom: 0; }
 .bound-columns {
   display: grid;
   grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);

@@ -242,6 +242,15 @@ class DraftActionObservation(BoundaryModel):
         return self
 
 
+PublicationStage = Literal["publishing", "published", "creating", "lookup", "closed"]
+
+
+class RepairPublication(BoundaryModel):
+    version: Literal[1] = 1
+    stage: PublicationStage
+    push_account_id: RepositoryId | None
+
+
 class PendingHeadObservation(BoundaryModel):
     version: Literal[1] = 1
     current: PendingHeadTarget | None = None
@@ -254,8 +263,37 @@ class PendingHeadObservation(BoundaryModel):
         default=None, exclude_if=lambda value: value is None
     )
 
+    repair_publication: RepairPublication | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
     @model_validator(mode="after")
     def validate_consistency(self) -> Self:
+        proof, action = self.repair_publication, self.draft_action
+        if proof is not None and (
+            action is None
+            or "repair.initiator" not in self.gate_digests
+            or self.current is None
+            or self.current.ref.pushed_by.kind != "local_service"
+            or action.create_in_progress != (proof.stage == "creating")
+            or (
+                proof.stage in ("published", "creating", "lookup")
+                and proof.push_account_id is None
+            )
+            or (proof.stage == "publishing" and proof.push_account_id is not None)
+            or (action.create_attempted and proof.push_account_id is None)
+            or (
+                action.status in ("created", "reconciled")
+                and not action.create_attempted
+            )
+            or action.status == "observed"
+            or (proof.stage != "closed" and action.status != "unknown")
+            or (
+                proof.stage != "closed"
+                and action.create_attempted != (proof.stage in ("creating", "lookup"))
+            )
+        ):
+            raise ValueError("invalid publication stage")
         _check_gate_digests_bounds(self.gate_digests)
         if (
             self.draft_action is not None

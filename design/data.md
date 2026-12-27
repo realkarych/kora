@@ -31,6 +31,12 @@ Each [graph JSON reader](../src/kora/ir/graph_json.py) uses one string decoder p
 
 ADR-0018 freezes the relevant type definitions and schema closure with the deployed graph. Save each attempt's exact input versions and nonsecret request independently of the latest node outputs. Keep dispatch credentials, rotating leases and observations separate from the semantic request. A later provider upgrade or retry must not reinterpret earlier results.
 
+### Repair publication records
+
+A local repair with publication enabled includes `destination` in the reviewed form. Its values are strings, including the numeric IDs. The form digest and v2 revision bind that destination and mode. The separate intent SHA-256 covers canonical JSON containing the typed target and source, including the approval ID, revision, local repository, branch, base, candidate SHA, path and diff and replacement digests. The operation and fresh transport nonce can change without changing that intent.
+
+The [resolved wait observation](../src/kora/engine/bound_approval.py) stores optional version 1 `repair_publication` alongside `draft_action`. The former records the stage (`publishing`, `published`, `creating`, `lookup` or `closed`) and the bot account ID once branch creation is confirmed. The latter carries the intent digest, observation time, attempt markers and latest public outcome. A reservation starts as `unknown`. Closing it prevents further writes even when no PR number is available. Neither record changes the approval, its local service identity or its revision. No new table or credentials are needed in the database.
+
 ### Protected releases and trial definitions
 
 The [installation command](interfaces.md#stage-a-team-release-candidate) appends one row to `graph_protection` and an audit event in the same transaction. Each change takes the global, namespace and graph locks, then locks the graph row. The global revision increases even on deactivation and reactivation of the same A. The server checks the latest revision of the named graph, the active default and its deployment digest. Exact command replay leaves the row untouched. The journal stores the baseline, profile, suite and rules digests and a digest of the validated settings. Keep the settings themselves with the installation owner.

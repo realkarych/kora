@@ -7,7 +7,12 @@ from pathlib import Path
 from kora.db.identifiers import is_identifier
 from kora.db.types import canonical_json
 from kora.engine.bound_approval import MAX_FORM_BYTES
-from kora.engine.repair_plan import CheckedChange, RepairPlan, review_form
+from kora.engine.repair_plan import (
+    CheckedChange,
+    DraftPublisher,
+    RepairPlan,
+    review_form,
+)
 from kora.ir.json import JsonObject
 from kora.ir.node import ErrorClass
 from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
@@ -16,6 +21,7 @@ from kora.plugins.vcs.git.local_candidate import (
     LocalCandidateRepository,
 )
 from kora.standalone.repair_check import RepairCheck, RepairCheckRefused
+from kora.standalone.repair_publisher import configured_publisher
 
 
 def repair_key(version: str, repo: str, base: str, path: str, check: str) -> str:
@@ -33,6 +39,7 @@ def repair_key(version: str, repo: str, base: str, path: str, check: str) -> str
 class LocalRepair:
     repository: LocalCandidateRepository
     checker: RepairCheck
+    publisher: DraftPublisher | None = None
     busy: bool = False
 
     async def reproduce(self) -> bool:
@@ -67,7 +74,9 @@ class LocalRepair:
                     return None
 
                 def fits(diff: str) -> bool:
-                    form = review_form(question, diff, before.report, after.report)
+                    form = review_form(
+                        question, diff, before.report, after.report, self.publisher
+                    )
                     return len(canonical_json(form).encode()) <= MAX_FORM_BYTES
 
                 candidate = await self.repository.commit_verified(
@@ -105,7 +114,11 @@ class LocalRepair:
 
 
 def read_repair(
-    raw: str, repositories: Mapping[str, str], search: Sequence[str]
+    raw: str,
+    repositories: Mapping[str, str],
+    search: Sequence[str],
+    *,
+    publication: str | None = None,
 ) -> RepairPlan:
     config = decode_strict_json(raw.encode(), 16_384, 1)
     if not isinstance(config, dict) or config.keys() != {
@@ -144,7 +157,13 @@ def read_repair(
         path=path,
         search_path=search,
     )
-    local = LocalRepair(repository, RepairCheck(Path(endpoint), digest))
+    checker = RepairCheck(Path(endpoint), digest)
+    publisher = None
+    if publication is not None:
+        if len(base) != 40:
+            raise ValueError("invalid publication base")
+        publisher = configured_publisher(publication, checker.path)
+    local = LocalRepair(repository, checker, publisher)
     return RepairPlan(
         version[3:],
         repo,
@@ -154,4 +173,5 @@ def read_repair(
         repair_key(version, repo, base, path, digest),
         local.reproduce,
         local.verify,
+        publisher,
     )

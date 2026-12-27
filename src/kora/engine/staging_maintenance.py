@@ -57,6 +57,7 @@ from kora.engine.pending_promotion import (
     recorded_inventory,
     staging_node_limit,
 )
+from kora.engine.repair_dispatch import advance_publication
 from kora.engine.run_promotion_read import PromotionReadLimits
 from kora.engine.run_settlement import QueuedTeamAttempt, RunSettlementState, settle_run
 from kora.engine.team_execution import TeamExecution
@@ -718,4 +719,32 @@ class StagingMaintenance:
     async def settle_marked(
         self, run_id: str, *, deadline: float, stopped: Callable[[], bool]
     ) -> bool:
+        team = self.team
+        if (
+            team is not None
+            and team.repair is not None
+            and team.repair.publisher is not None
+            and team.namespace_id is not None
+            and is_identifier(run_id)
+        ):
+            try:
+                progress = await advance_publication(
+                    self.database,
+                    team.namespace_id,
+                    run_id,
+                    team.repair,
+                    self.clock,
+                    deadline,
+                    stopped,
+                )
+            except (
+                BoundApprovalError,
+                DatabaseWriterRejected,
+                ScopeDeadlineExpired,
+                TimeoutError,
+                ValidationError,
+            ):
+                return False
+            if progress is not None:
+                return progress
         return await self._apply(run_id, deadline, stopped)

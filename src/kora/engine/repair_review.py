@@ -85,7 +85,11 @@ class RepairReview:
             return await _failed(context, node_id, step.name, source.result_id, change)
         ref = change.ref
         form = review_form(
-            step.question, change.diff, change.baseline, change.verification
+            step.question,
+            change.diff,
+            change.baseline,
+            change.verification,
+            plan.publisher,
         )
         if (
             ref.repo != plan.repo
