@@ -267,6 +267,7 @@ def test_overview_orders_observed_steps_without_echoing_untrusted_values() -> No
     failures = (
         ("Install browser system packages", "2026-12-23T11:11:04Z"),
         ("private-step", "private-time"),
+        ("Check Python types", "2026-12-23T11:11:02Z"),
         ("Collect and execute the exact test lane", "2026-12-23T11:11:03Z"),
     )
     jobs = tuple(
@@ -281,6 +282,7 @@ def test_overview_orders_observed_steps_without_echoing_untrusted_values() -> No
         failure_overview(dataclasses.replace(evidence, jobs=jobs), REPOSITORY)
     )
 
+    assert overview.index("type checks") < overview.index("test execution")
     assert overview.index("test execution") < overview.index("dependency setup")
     assert overview.index("dependency setup") < overview.index("time unavailable")
     assert "untrusted" not in overview

@@ -2220,6 +2220,7 @@ def test_storage_source_evidence_has_exactly_one_owner_per_split_environment(
         key: names.count("storage-source") for key, names in lanes.items()
     } == expected
     assert all("static-checks" not in names for names in lanes.values())
+    assert all("type-checks" not in names for names in lanes.values())
     assert all(len(names) == len(set(names)) for names in lanes.values())
 
 
@@ -2350,6 +2351,7 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
     assert {row["os"] for row in rows["macos"]} == {"macos-15"}
     assert {row["os"] for row in rows["macos_general"]} == {"macos-15"}
     assert [row["lane"] for row in rows["macos"]] == [
+        "type-checks",
         "static-checks",
         FIRST_LAUNCH,
         SECOND_LAUNCH,
@@ -2367,7 +2369,8 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
     assert [row["lane"] for row in rows["linux"]].count("static-checks") == 2
     assert all(row["lane"] not in MACOS_ONLY_LAUNCH_LANES for row in rows["linux"])
     assert all(row["lane"] != STORAGE_SOURCE_LANE for row in rows["linux"])
-    assert rows["macos"][0]["pytest-arguments"] == ""
+    assert all(row["lane"] != "type-checks" for row in rows["linux"])
+    assert [row["pytest-arguments"] for row in rows["macos"][:2]] == ["", ""]
     assert [
         row["pytest-arguments"]
         for row in rows["macos"]
