@@ -18,7 +18,7 @@ from kora.engine.inbox import evidence
 from kora.engine.repair_plan import CheckedChange, RepairPlan, review_form
 from kora.ir.inbox import InboxStep
 from kora.ir.json import JsonObjectField
-from kora.ir.node import ExecutionFailureReason
+from kora.ir.node import ErrorClass, EventReason, ExecutionFailureReason
 
 
 class RepairNeeded(RuntimeError):
@@ -28,11 +28,12 @@ class RepairNeeded(RuntimeError):
         self.question = question
 
 
-@dataclass(frozen=True, slots=True, repr=False)
+@dataclass(slots=True, repr=False)
 class RepairReview:
     plan: RepairPlan
     proposal_digest: str | None = None
-    change: CheckedChange | None = None
+    change: CheckedChange | ErrorClass | None = None
+    opened: bool = False
 
     async def checked(self, run_id: str, request: RepairNeeded) -> "RepairReview":
         change = await self.plan.verify(run_id, request.proposal, request.question)
@@ -80,6 +81,8 @@ class RepairReview:
         change = self.change
         if self.proposal_digest != source.result_digest or change is None:
             return await _failed(context, node_id, step.name, source.result_id)
+        if isinstance(change, ErrorClass):
+            return await _failed(context, node_id, step.name, source.result_id, change)
         ref = change.ref
         form = review_form(
             step.question, change.diff, change.baseline, change.verification
@@ -119,13 +122,21 @@ class RepairReview:
             ),
         )
         await context.mark(context.clock())
+        self.opened = True
         return True
+
+    async def attach(self) -> None:
+        if self.opened and isinstance(self.change, CheckedChange):
+            await self.change.attach()
 
 
 async def _failed(
-    context: ExpiryContext, node_id: str, step: str, result_id: str
+    context: ExpiryContext,
+    node_id: str,
+    step: str,
+    result_id: str,
+    reason: EventReason = ExecutionFailureReason.MANUAL_SOURCE_VERIFICATION,
 ) -> BranchFailure:
-    reason = ExecutionFailureReason.MANUAL_SOURCE_VERIFICATION
     await finish_node(
         context, node_id, step, "failed", {"result": result_id}, reason.value
     )

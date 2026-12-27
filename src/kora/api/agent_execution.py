@@ -624,6 +624,8 @@ class AgentExecution:
             len(pending) + 1 + int(staged is not None) + int(repair is not None)
         ):
             try:
+                if repair is not None:
+                    repair.opened = False
                 await self._complete_once(
                     claim,
                     principal,
@@ -636,6 +638,8 @@ class AgentExecution:
                     staged=staged,
                     repair=repair,
                 )
+                if repair is not None:
+                    await repair.attach()
                 return
             except RepairNeeded as pending_check:
                 if repair is None or repair.proposal_digest is not None:

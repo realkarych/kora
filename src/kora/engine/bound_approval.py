@@ -1401,7 +1401,9 @@ def _build_bound_record(
         error=parsed_error,
     )
     if item.status == "pending" and not repair_evidence_matches(item):
-        raise BoundApprovalConflict("repair evidence is inconsistent")
+        item = item.model_copy(
+            update={"form": JsonObjectField({"kind": "unavailable"})}
+        )
     return BoundApprovalRecord(
         scope=GraphResourceScope(namespace_id, str(graph_id), str(version_id)),
         run_id=str(run_id),
@@ -1602,6 +1604,8 @@ async def snapshot_bound_approval(
                 error_class=None if error is None else error.error_class,
                 reason=None if error is None else error.reason,
             )
+        if not repair_evidence_matches(record.item):
+            raise BoundApprovalConflict("repair evidence is inconsistent")
         if record.revision != expected_revision:
             return None, BoundApprovalResolution(
                 status="stale",
@@ -1815,6 +1819,8 @@ async def resolve_bound_approval(
             bound_commit_sha=record.item.bound_commit_sha,
             observed_head_sha=record.item.observed_head_sha,
         )
+    if not repair_evidence_matches(record.item):
+        raise BoundApprovalConflict("repair evidence is inconsistent")
     active_target_ref = observation.current.ref
     if expected_target_ref is not None and active_target_ref != expected_target_ref:
         raise BoundApprovalConflict("pending_head target ref changed during resolution")

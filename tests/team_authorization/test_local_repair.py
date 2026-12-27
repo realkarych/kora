@@ -36,6 +36,7 @@ from tests.cli.test_flaky_verifier import SLEEP, WAIT, Server, cli, running, ver
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.test_oidc import client, signer
 from tests.plugins.vcs.git_support import git
+from tests.standalone.test_repair_check import Peer, encode, peer, receive
 from tests.team_authorization.test_team_docker_admission import (
     DockerListener,
     DockerRun,
@@ -52,6 +53,7 @@ __all__ = [
     "api_capture",
     "case",
     "client",
+    "peer",
     "preparer",
     "signer",
     "storage_dir",
@@ -397,6 +399,19 @@ async def test_failed_decisions_never_approve_the_local_change(
     else:
         assert response.status_code == (403 if action == "revoked" else 409)
         assert status == "pending"
+        if action == "changed":
+            (unavailable,) = (await queue(run)).items
+            assert unavailable.form == {"kind": "unavailable"}
+            fresh = await run.browser.post(
+                path,
+                headers=run.viewer,
+                json={**answer, "revision": unavailable.revision()},
+            )
+            assert fresh.status_code == 409
+            assert item.deadline is not None
+            assert isinstance(service.clock, AuthorityClock)
+            service.clock.moment = item.deadline
+            assert await p.settle() == "failed"
     assert git(p.home, "rev-parse", "main", cwd=p.directory) == p.base
 
 
@@ -621,3 +636,67 @@ async def test_separate_change_to_the_graph_reaches_review_without_a_release(
                 assert (
                     tmp_path / "developer" / PROPOSAL["file"]
                 ).read_text() == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex"])
+@pytest.mark.parametrize("interruption", ["cancel", "revoke", "unavailable"])
+async def test_no_new_ref_while_authority_changes_or_verification_breaks(
+    case: TeamCase,
+    preparer: DeploymentPreparer,
+    client: OidcClient,
+    signer: RSAPrivateKey,
+    storage_dir: Path,
+    verifier: Server,
+    tmp_path: Path,
+    peer: Peer,
+    interruption: str,
+) -> None:
+    loop = asyncio.get_running_loop()
+    proxy = Server(peer.path, verifier.digest, verifier.original)
+
+    async def forward_baseline() -> None:
+        endpoint, _ = await loop.sock_accept(peer.listener)
+        with endpoint:
+            request = await receive(endpoint)
+            assert request["proposal"] is None
+            await loop.sock_sendall(endpoint, verifier.send(encode(request)))
+
+    async with asyncio.timeout(60), asyncio.TaskGroup() as tasks:
+        tasks.create_task(forward_baseline())
+        async with practice_flow(
+            case, preparer, client, signer, storage_dir, proxy, tmp_path
+        ) as p:
+            run = p.run
+            assert (await run.seal()).status_code == 200
+            result = await run.result()
+            assert (await run.heartbeat(run.closure())).status_code == 200
+
+            submission = tasks.create_task(run.complete(result=result))
+            await forward_baseline()
+            endpoint, _ = await loop.sock_accept(peer.listener)
+            with endpoint:
+                request = await receive(endpoint)
+                assert isinstance(request["proposal"], str)
+                if interruption == "cancel":
+                    assert (await run.cancel()).status_code == 200
+                elif interruption == "revoke":
+                    await case.enable(run.graph_id, False)
+                if interruption != "unavailable":
+                    await loop.sock_sendall(endpoint, verifier.send(encode(request)))
+            response = await submission
+            async with case.service.database.read_snapshot() as reader:
+                saved = await reader.scalar(select(approval_request.c.id))
+
+            assert saved is None
+            assert response.status_code == (409 if interruption == "cancel" else 200), (
+                response.text
+            )
+            assert await p.settle() == (
+                "cancelled" if interruption == "cancel" else "failed"
+            )
+            assert (
+                git(tmp_path, "branch", "--format=%(refname)", cwd=p.directory)
+                == "refs/heads/main"
+            )
+            assert case.runner.turns == 1

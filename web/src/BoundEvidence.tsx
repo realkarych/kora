@@ -42,6 +42,8 @@ function Producer({ who }: { who: Target['pushed_by'] }) {
 
 function localRepair({ form, target_ref: target }: BoundItem) {
   if (target?.pushed_by.kind !== 'local_service' || form.kind !== 'local_repair'
+    || target.pushed_by.provider_instance !== 'kora-local'
+    || target.pushed_by.stable_id !== 'kora-local-candidate'
     || !hasExactKeys(form, ['kind', 'question', 'diff', 'baseline', 'verification'])) return
   const { question, diff, baseline, verification } = form
   if (typeof question === 'string' && typeof diff === 'string'

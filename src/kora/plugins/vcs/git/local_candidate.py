@@ -171,6 +171,7 @@ class LocalCandidateRepository:
         replacement: bytes,
         *,
         allow_diff: Callable[[str], bool] | None = None,
+        stage_only: bool = False,
     ) -> LocalCandidate:
         """Create the review ref only after any caller check of the full diff."""
         if type(run_id) is not str or re.fullmatch(f"(?:run_)?{_ULID}", run_id) is None:
@@ -195,8 +196,32 @@ class LocalCandidateRepository:
                 and allow_diff(candidate.diff.decode()) is not True
             ):
                 raise LocalCandidateError("invalid_diff")
-            await git.create_ref(candidate.ref)
+            if not stage_only:
+                await git.create_ref(candidate.ref)
             return candidate
+
+    async def attach(self, candidate: LocalCandidate) -> None:
+        """Make a staged local commit reachable after recording its review."""
+        ref = candidate.ref
+        if (
+            ref.repo != self.repo
+            or ref.base_commit != self.base_commit
+            or ref.changed_paths != (self.path,)
+            or re.fullmatch(f"kora/review/{_ULID}", ref.branch) is None
+        ):
+            raise LocalCandidateError("invalid_candidate")
+        async with self._session() as git:
+            await git.require_candidate_commit(ref.commit)
+            original = await git.read_original()
+            blob, replacement = await git.read_file(ref.commit)
+            diff, _ = await git.checked_diff(original, ref.commit, blob)
+            if (
+                diff != candidate.diff
+                or original.sha256 != candidate.original_sha256
+                or sha256(replacement).hexdigest() != candidate.replacement_sha256
+            ):
+                raise LocalCandidateError("candidate_changed")
+            await git.create_ref(ref)
 
     @asynccontextmanager
     async def _session(self) -> AsyncGenerator["_Git"]:

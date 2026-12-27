@@ -4,6 +4,7 @@ from hashlib import sha256
 
 from kora.db.types import canonical_json
 from kora.ir.json import JsonObject
+from kora.ir.node import ErrorClass
 from kora.ir.vcs_ref import VcsRef
 from kora.protocols.inbox import BoundApprovalItem
 
@@ -16,6 +17,7 @@ class CheckedChange:
     verification: str
     original_digest: str
     replacement_digest: str
+    attach: Callable[[], Awaitable[None]]
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -27,7 +29,7 @@ class RepairPlan:
     check_digest: str
     key: str
     reproduce: Callable[[], Awaitable[bool]]
-    verify: Callable[[str, bytes, str], Awaitable[CheckedChange | None]]
+    verify: Callable[[str, bytes, str], Awaitable[CheckedChange | ErrorClass | None]]
 
 
 def review_form(
@@ -45,14 +47,20 @@ def review_form(
 def repair_evidence_matches(item: BoundApprovalItem) -> bool:
     ref = item.target_ref
     gates = item.bound_digests
-    if "repair.initiator" not in gates and (
-        ref is None
-        or ref.pushed_by.provider_instance != "kora-local"
-        or ref.pushed_by.stable_id != "kora-local-candidate"
+    if (
+        not any(name.startswith("repair.") for name in gates)
+        and item.form.get("kind") != "local_repair"
+        and (
+            ref is None
+            or ref.pushed_by.provider_instance != "kora-local"
+            or ref.pushed_by.stable_id != "kora-local-candidate"
+        )
     ):
         return True
     if (
         item.form.get("kind") != "local_repair"
+        or item.form.keys() != {"kind", "question", "diff", "baseline", "verification"}
+        or not isinstance(item.form["question"], str)
         or gates.keys()
         != {
             "repair.initiator",

@@ -53,7 +53,7 @@ async function localRepairChecks(output: string) {
     const path = 'tests/test_checkout.py'
     const local = { ...target, changed_paths: [path], branch: 'kora/review/' + entry.run_id.slice(4),
       diff_stat: '1 file changed, 1 insertion(+), 1 deletion(-)',
-      pushed_by: { provider_instance: 'kora-local', kind: 'local_service', stable_id: 'local', display_name: 'Kora' } }
+      pushed_by: { provider_instance: 'kora-local', kind: 'local_service', stable_id: 'kora-local-candidate', display_name: 'Kora' } }
     const form = {
       kind: 'local_repair', question: 'Review the change to test_order_ready_banner?',
       diff: ['diff --git a/' + path + ' b/' + path, '--- a/' + path, '+++ b/' + path, '@@ -1,3 +1,3 @@',

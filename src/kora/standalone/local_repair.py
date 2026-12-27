@@ -9,6 +9,7 @@ from kora.db.types import canonical_json
 from kora.engine.bound_approval import MAX_FORM_BYTES
 from kora.engine.repair_plan import CheckedChange, RepairPlan, review_form
 from kora.ir.json import JsonObject
+from kora.ir.node import ErrorClass
 from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
 from kora.plugins.vcs.git.local_candidate import (
     LocalCandidateError,
@@ -49,7 +50,7 @@ class LocalRepair:
 
     async def verify(
         self, run_id: str, proposal: bytes, question: str
-    ) -> CheckedChange | None:
+    ) -> CheckedChange | ErrorClass | None:
         if self.busy:
             raise LocalCandidateError("verification_busy")
         self.busy = True
@@ -70,8 +71,20 @@ class LocalRepair:
                     return len(canonical_json(form).encode()) <= MAX_FORM_BYTES
 
                 candidate = await self.repository.commit_verified(
-                    run_id, original, after.replacement, allow_diff=fits
+                    run_id,
+                    original,
+                    after.replacement,
+                    allow_diff=fits,
+                    stage_only=True,
                 )
+
+                async def attach() -> None:
+                    try:
+                        async with asyncio.timeout(3):
+                            await self.repository.attach(candidate)
+                    except (LocalCandidateError, TimeoutError):
+                        raise LocalCandidateError("review_ref_unavailable") from None
+
                 return CheckedChange(
                     candidate.ref,
                     candidate.diff.decode(),
@@ -79,14 +92,14 @@ class LocalRepair:
                     after.report,
                     candidate.original_sha256,
                     candidate.replacement_sha256,
+                    attach,
                 )
-        except (
-            LocalCandidateError,
-            RepairCheckRefused,
-            TimeoutError,
-            UnicodeDecodeError,
-        ):
-            return None
+        except RepairCheckRefused as refusal:
+            if refusal.reason in ("not_reproduced", "rejected", "invalid_input"):
+                return None
+            return ErrorClass.INFRASTRUCTURE
+        except (LocalCandidateError, TimeoutError, UnicodeDecodeError):
+            return ErrorClass.INFRASTRUCTURE
         finally:
             self.busy = False
 
