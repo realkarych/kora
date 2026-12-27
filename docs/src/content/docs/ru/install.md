@@ -1,10 +1,74 @@
 ---
-title: "Установка Kora"
-description: "Выбор пакета или сборки из исходников для локальных запусков на Apple silicon, удалённого CLI и офлайн-компиляции графов."
-sidebar: { label: "Установка" }
+title: "Установите и проверьте Kora"
+description: "Установите CLI через Homebrew, APT или из архива. Проверьте установку офлайн и начните учебник по CI без клонирования репозитория."
+sidebar: { label: "Установка и проверка" }
+hero:
+  tagline: "Для первого урока на macOS или Linux достаточно CLI. Если он уже установлен, переходите сразу к проверке."
 ---
 
-На странице [GitHub Releases](https://github.com/realkarych/kora/releases) ищите версию с отметкой **Latest**. У предварительного релиза ещё может не быть пакетов. До первого стабильного релиза на Mac с Apple silicon переходите к [Установке из исходников](#установка-из-исходников), а на Intel Mac или Linux — к разделу [Офлайн-компилятор на macOS и Linux](#офлайн-компилятор-на-macos-и-linux).
+## Установка готового пакета
+
+[Проверьте установленный CLI](#проверка-cli) или выберите [APT](#apt-на-debian-или-ubuntu) либо [отдельный архив](#отдельные-архивы). Python и веб-консоль уже в комплекте.
+
+### Homebrew на macOS или Linux
+
+```sh frame="none"
+brew install realkarych/tap/kora
+```
+
+При первом запуске Homebrew проверяет и распаковывает приватную копию в `$HOME/.kora-homebrew`. Не открывайте домашний каталог для других пользователей. Вызов `kora --version` сам по себе среду не распаковывает.
+
+## Проверка CLI
+
+<div class="modes" data-choices="Как проходить урок">
+<div data-option="Самостоятельно">
+
+Откройте новый терминал и выполните обе команды.
+
+```sh frame="none"
+kora --version
+kora demo
+```
+
+</div>
+<div data-option="С агентом">
+
+<pre data-copy data-task>Проверь установку Kora командами kora --version и kora demo. Покажи версию и объясни, что демонстрирует пример. Если команды нет, помоги выбрать пакет по https://realkarych.github.io/kora/ru/install/. Спроси перед установкой. Не запускай сервис и не вызывай модель.</pre>
+
+</div>
+</div>
+
+Так начинаются ответы в [версии 0.1.0](https://github.com/realkarych/kora/releases/tag/v0.1.0).
+
+```text
+kora 0.1.0
+Feedback preview. No deployment or agent run.
+  M1  My parcel is missing.
+  M2  I was charged twice.
+  M3  Where is my invoice?
+  M4  My shipment is late.
+Expect delivery for M1 and M4 and billing for M2 and M3.
+```
+
+Четыре учебных сообщения и ожидаемые категории уже есть в Kora. Предпросмотр работает без сети и входа в аккаунт. Чтобы остаться в этом режиме, оставьте команду без `--run`.
+
+**[Перейдите к учебнику по CI](./index.md)** с одним файлом на Python. Если у команды уже есть сервер, [войдите в Team](./team.md).
+
+## Другие пакеты и обновления
+
+### APT на Debian или Ubuntu
+
+На Debian 12 или Ubuntu 24.04 (`amd64` или `arm64`) следуйте [инструкции по APT в руководстве по релизам Kora](https://github.com/realkarych/kora/blob/master/design/releases.md#apt), чтобы сверить 40-символьный отпечаток ключа подписи, добавить `kora.sources` и выполнить `sudo apt install kora`. Для разовой установки скачайте подходящий файл `.deb` и `SHA256SUMS` со [страницы релиза](https://github.com/realkarych/kora/releases/latest) и проверьте пакет по той же инструкции.
+
+### Отдельные архивы
+
+На [странице релиза](https://github.com/realkarych/kora/releases/latest) выберите архив для вашей системы (`darwin` для macOS, `linux` для Linux) и процессора (`arm64` или `amd64`). Следуйте [инструкции по архивам в руководстве по релизам Kora](https://github.com/realkarych/kora/blob/master/design/releases.md#standalone-archives), чтобы проверить `SHA256SUMS` и распаковать каждую версию в новый приватный каталог. Архивы для macOS не проходят нотаризацию Apple. Не отключайте системную защиту, а при необходимости соберите Kora из исходников.
+
+### Проверка обновлений
+
+Команда `kora update` по запросу проверяет GitHub Releases и выводит инструкцию обновления для вашего способа установки. Она не меняет файлы. Перед обновлением остановите локальный сервис командой `kora down` и сделайте резервную копию, как описано в разделе [Настройки и состояние](./settings.md#резервная-копия-и-обновление-sqlite).
+
+## Возможности по платформам
 
 | Платформа | Каналы установки | Локальные агенты | Дополнительные интеграции |
 | --- | --- | --- | --- |
@@ -14,73 +78,11 @@ sidebar: { label: "Установка" }
 
 Все релизные сборки включают CLI, статический компилятор, CPython, встроенный SQLite, файлы веб-консоли, а также поддержку `serve`, PostgreSQL и S3. На Mac с Intel недоступны MCP, командная аутентификация и интеграция с GitHub App, потому что для этой архитектуры нет закреплённого пакета `cryptography`.
 
-## Установка готового пакета
-
-Если релиз уже опубликован, выберите подходящий способ установки. После установки пакета на Mac с Apple silicon переходите сразу к [Настройке локальных запусков на Apple silicon](#настройка-локальных-запусков-на-apple-silicon).
-
-### Homebrew на macOS или Linux
-
-```sh
-brew tap realkarych/tap
-brew install realkarych/tap/kora
-kora --version
-```
-
-Homebrew хранит исходный архив релиза и при первом запуске проверяет и распаковывает приватную копию в `$HOME/.kora-homebrew`. Не открывайте домашний каталог для других пользователей. Вызов `kora --version` сам по себе среду не распаковывает.
-
-### APT на Debian или Ubuntu
-
-На Debian 12 или Ubuntu 24.04 (`amd64` или `arm64`) следуйте [инструкции по APT в руководстве по релизам Kora](https://github.com/realkarych/kora/blob/master/design/releases.md#apt), чтобы сверить 40-символьный отпечаток ключа подписи, добавить `kora.sources` и выполнить `sudo apt install kora`. Для разовой установки без подключения источника обновлений проверьте нужный `.deb` по `SHA256SUMS`, как описано в том же разделе.
-
-### Отдельные архивы
-
-На macOS или Linux (`arm64` или `amd64`) следуйте [инструкции по архивам в руководстве по релизам Kora](https://github.com/realkarych/kora/blob/master/design/releases.md#standalone-archives), чтобы проверить `SHA256SUMS` и распаковать каждую версию в новый приватный каталог. Архивы для macOS не проходят нотаризацию Apple. Не отключайте системную защиту, а при необходимости соберите Kora из исходников.
-
-### Проверка обновлений
-
-Команда `kora update` по запросу проверяет GitHub Releases и выводит инструкцию обновления для вашего способа установки. Она не меняет файлы. Перед обновлением остановите локальный сервис командой `kora down` и сделайте резервную копию, как описано в разделе [Настройки и состояние](./settings.md#резервная-копия-и-обновление-sqlite).
-
-## Установка из исходников
-
-Этот способ работает до выхода первого опубликованного релиза и собирает полную локальную установку для Apple silicon из Git-репозитория. Сначала установите закреплённые инструменты в `PATH`.
-
-- `git` и Xcode Command Line Tools (`xcode-select --install`, устанавливает `clang` и `/usr/bin/patch`).
-- [`uv`](https://docs.astral.sh/uv/getting-started/installation/) для зависимостей и Python `3.11.18` из [`.python-version`](https://github.com/realkarych/kora/blob/master/.python-version).
-- [Node.js](https://nodejs.org/) точной версии `24.24.0` из [`web/.node-version`](https://github.com/realkarych/kora/blob/master/web/.node-version) (`>=24.24.0 <25` в [`web/package.json`](https://github.com/realkarych/kora/blob/master/web/package.json)).
-- [`pnpm`](https://pnpm.io/installation) `12.29.0` из [`web/package.json`](https://github.com/realkarych/kora/blob/master/web/package.json).
-
-Проверьте окружение.
-
-```sh
-uname -sm
-git --version
-xcrun --sdk macosx --find clang
-uv --version
-node --version
-pnpm --version
-```
-
-Проверьте, что команды вывели `Darwin arm64`, путь к `clang`, Node `v24.24.0` и `pnpm` `12.29.0`.
-
-Клонируйте репозиторий в `$HOME/src/kora` и установите Kora в новый каталог `$HOME/.local/share/kora/app` через [`scripts/install_personal.sh`](https://github.com/realkarych/kora/blob/master/scripts/install_personal.sh). Скрипт создаёт каталог с правами `0700` и отказывается перезаписывать существующий, поэтому при обновлении указывайте новое имя каталога.
-
-```sh
-mkdir -p "$HOME/src"
-git clone https://github.com/realkarych/kora.git "$HOME/src/kora"
-cd "$HOME/src/kora"
-scripts/install_personal.sh "$HOME/.local/share/kora/app"
-export PATH="$HOME/.local/share/kora/app/bin:$PATH"
-kora --version
-```
-
-Добавьте `export PATH="$HOME/.local/share/kora/app/bin:$PATH"` в профиль оболочки, чтобы `kora` работала в новых терминалах. Для офлайн-сборки из заполненного локального кеша `pnpm` экспортируйте `KORA_BUILD_OFFLINE=1` перед запуском скрипта. Когда команда `kora --version` сработает, переходите к настройке локальных запусков ниже.
-
 ## Настройка локальных запусков на Apple silicon
 
-Начните с офлайн-предпросмотра. Команда `kora demo` не требует входа и ничего не отправляет модели. Следующие команды по умолчанию используют Codex. Для [Claude Code](#настройка-claude-code) и [Pi](#дополнительная-настройка-pi) есть отдельные инструкции.
+Для запуска [графа из учебника по CI](./ci-run.md) настройте Codex. Для [Claude Code](#настройка-claude-code) и [Pi](#дополнительная-настройка-pi) есть отдельные инструкции.
 
-```sh
-kora demo
+```sh frame="none"
 kora setup
 kora doctor --personal
 ```
@@ -91,7 +93,7 @@ kora doctor --personal
 
 Если Codex `0.179.0` ещё не установлен, скачайте и проверьте его командой `kora install-agent codex`, войдите в аккаунт ChatGPT отдельной командой и повторите `kora setup` и `kora doctor --personal`.
 
-```sh
+```sh frame="none"
 kora install-agent codex
 "$HOME/.local/share/kora/codex/0.179.0/codex" login
 ```
@@ -100,22 +102,26 @@ kora install-agent codex
 
 `kora doctor --personal` проверяет платформу, среду, бинарник и сервис, не запуская агента и не проверяя вход в Claude или ChatGPT.
 
-После входа можно сделать пробный запуск встроенного графа `feedback`. Команда `kora demo --run` отправляет четыре тестовых сообщения через подписку Claude или ChatGPT, которую использует запущенный сервис, и публикует `feedback` как версию по умолчанию. При повторе команды `kora demo --run` вы получите тот же запуск.
+После входа [вернитесь к учебнику по CI](./ci-run.md). При желании можно сделать пробный запуск встроенного графа `feedback`. Команда `kora demo --run` отправляет четыре тестовых сообщения через подписку Claude или ChatGPT, которую использует запущенный сервис, и публикует `feedback` как версию по умолчанию. При повторе команды `kora demo --run` вы получите тот же запуск.
 
-```sh
+```sh frame="none"
 kora demo --run
 kora open
 ```
 
 Для `M1` и `M4` должна вернуться метка `delivery`, а для `M2` и `M3` — `billing`. Оставьте сервис работать и переходите к [Первому графу](./first-graph.md) либо остановите его командой `kora down` (база данных и токены сохранятся).
 
-В локальном режиме оставляйте `KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE` и `KORA_MCP_TOKEN` незаданными. Каталог `$HOME/.local/share/kora/personal` подхватывается автоматически в `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `result`, `open` и `doctor --personal`. Для остальных команд вроде `kora events`, `kora trace` или `kora cost` экспортируйте `KORA_STATE_DIR="$HOME/.local/share/kora/personal"`. При ошибке запуска откройте `$HOME/.local/share/kora/personal/service.log` до повторной попытки (следующий старт очистит файл) и сверьтесь с [Устранением неполадок](./troubleshoot.md). Про фиксированные порты (`kora up` по умолчанию использует `8000`), отдельные каталоги состояния и обновление SQLite читайте в [Настройках и состоянии](./settings.md).
+В локальном режиме оставляйте `KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE` и `KORA_MCP_TOKEN` незаданными. Каталог `$HOME/.local/share/kora/personal` подхватывается автоматически в `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `result`, `open` и `doctor --personal`. В более новых сборках, где `kora --help` показывает `preflight`, эта команда тоже находит каталог автоматически.
+
+Для остальных команд вроде `kora events`, `kora trace` или `kora cost` экспортируйте `KORA_STATE_DIR="$HOME/.local/share/kora/personal"`.
+
+При ошибке запуска откройте `$HOME/.local/share/kora/personal/service.log` до повторной попытки (следующий старт очистит файл) и сверьтесь с [Устранением неполадок](./troubleshoot.md). Про фиксированные порты (`kora up` по умолчанию использует `8000`), отдельные каталоги состояния и обновление SQLite читайте в [Настройках и состоянии](./settings.md).
 
 ## Настройка Claude Code
 
 Перед установкой Kora проверяет размер и SHA-256 исполняемого файла Claude Code `2.1.302` для Apple silicon. Отдельно войдите в аккаунт с подпиской Claude. Если в этом каталоге состояния уже работает сервис с другим клиентом, сначала остановите его командой `kora down`.
 
-```sh
+```sh frame="none"
 kora install-agent claude
 "$HOME/.local/share/kora/claude/2.1.302/claude" auth login
 kora setup --claude
@@ -130,7 +136,7 @@ Kora сначала проверяет каталог установленной
 
 Чтобы запускать графы через Pi `1.10.0` с подпиской ChatGPT на Apple silicon, установите проверенный бинарник, войдите в аккаунт, убедитесь в готовности сессии и выполните настройку с `--pi`. Если в этом же каталоге состояния уже работает сервис с другим клиентом, сначала остановите его командой `kora down`.
 
-```sh
+```sh frame="none"
 kora install-agent pi
 "$HOME/.local/share/kora/pi/1.10.0/pi" auth login openai-codex
 "$HOME/.local/share/kora/pi/1.10.0/pi" auth check \
@@ -140,15 +146,50 @@ kora setup --pi
 
 В ответе `auth check` должны быть статус `ready` и поле `authType` со значением `oauth`. Проверьте сервис командой `kora doctor --personal --pi` и указывайте `harness=Harness.PI` на всех агентах в своих графах. `kora demo --run` автоматически подстраивается под активный локальный сервис.
 
+## Установка из исходников
+
+Если вы разрабатываете Kora, можно собрать полную локальную установку для Apple silicon из исходников. Сначала установите закреплённые инструменты в `PATH`.
+
+- `git` и Xcode Command Line Tools (`xcode-select --install`, устанавливает `clang` и `/usr/bin/patch`).
+- [`uv`](https://docs.astral.sh/uv/getting-started/installation/) для зависимостей и Python `3.11.18` из [`.python-version`](https://github.com/realkarych/kora/blob/master/.python-version).
+- [Node.js](https://nodejs.org/) точной версии `24.24.0` из [`web/.node-version`](https://github.com/realkarych/kora/blob/master/web/.node-version) (`>=24.24.0 <25` в [`web/package.json`](https://github.com/realkarych/kora/blob/master/web/package.json)).
+- [`pnpm`](https://pnpm.io/installation) `12.29.0` из [`web/package.json`](https://github.com/realkarych/kora/blob/master/web/package.json).
+
+Проверьте окружение.
+
+```sh frame="none"
+uname -sm
+git --version
+xcrun --sdk macosx --find clang
+uv --version
+node --version
+pnpm --version
+```
+
+Проверьте, что команды вывели `Darwin arm64`, путь к `clang`, Node `v24.24.0` и `pnpm` `12.29.0`.
+
+Клонируйте репозиторий в `$HOME/src/kora` и установите Kora в новый каталог `$HOME/.local/share/kora/app` через [`scripts/install_personal.sh`](https://github.com/realkarych/kora/blob/master/scripts/install_personal.sh). Скрипт создаёт каталог с правами `0700` и отказывается перезаписывать существующий, поэтому при обновлении указывайте новое имя каталога.
+
+```sh frame="none"
+mkdir -p "$HOME/src"
+git clone https://github.com/realkarych/kora.git "$HOME/src/kora"
+cd "$HOME/src/kora"
+scripts/install_personal.sh "$HOME/.local/share/kora/app"
+export PATH="$HOME/.local/share/kora/app/bin:$PATH"
+kora --version
+```
+
+Добавьте `export PATH="$HOME/.local/share/kora/app/bin:$PATH"` в профиль оболочки, чтобы `kora` работала в новых терминалах. Для офлайн-сборки из заполненного локального кеша `pnpm` экспортируйте `KORA_BUILD_OFFLINE=1` перед запуском скрипта. Когда команда `kora --version` сработает, переходите к [настройке локальных запусков](#настройка-локальных-запусков-на-apple-silicon).
+
 ## Офлайн-компилятор на macOS и Linux
 
 Если вы уже поставили пакет Kora на macOS или Linux, вызывайте `kora compile` напрямую без клонирования репозитория.
 
-До первого опубликованного релиза, или если нужен только офлайн-компилятор из исходников, потребуются лишь `git` и [`uv`](https://docs.astral.sh/uv/getting-started/installation/). Claude Code, Codex, Pi, Node, `pnpm` и компилятор C не требуются.
+Для сборки офлайн-компилятора из исходников потребуются лишь `git` и [`uv`](https://docs.astral.sh/uv/getting-started/installation/). Claude Code, Codex, Pi, Node, `pnpm` и компилятор C не требуются.
 
 Клонируйте репозиторий в `$HOME/src/kora`, установите Python-зависимости без сборки веб-интерфейса и скомпилируйте [`examples/walking-skeleton/graph.py`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py).
 
-```sh
+```sh frame="none"
 mkdir -p "$HOME/src"
 git clone https://github.com/realkarych/kora.git "$HOME/src/kora"
 cd "$HOME/src/kora"

@@ -1,10 +1,74 @@
 ---
-title: "Install Kora"
-description: "Choose a Kora package or source install for Apple silicon personal runs, remote CLI use, or offline graph compilation."
-sidebar: { label: "Install" }
+title: "Install and check Kora"
+description: "Get the CLI with Homebrew, APT or an archive. Check the installation offline and start the CI tutorial without a repository checkout."
+sidebar: { label: "Install and check" }
+hero:
+  tagline: "The CLI is enough for the first lesson on macOS or Linux. Already installed it? Skip to the offline check."
 ---
 
-Look for **Latest** on [GitHub Releases](https://github.com/realkarych/kora/releases). A pre-release may still be waiting for packages. Until the first stable release, start with [Install from source](#install-from-source) on an Apple silicon Mac, or [Offline compiler on macOS or Linux](#offline-compiler-on-macos-or-linux) on Intel macOS or Linux.
+## Install a published package
+
+[Check an existing installation](#check-the-cli) or choose [APT](#apt-on-debian-or-ubuntu) or a [standalone archive](#standalone-archives). Packages include Python and the web console.
+
+### Homebrew on macOS or Linux
+
+```sh frame="none"
+brew install realkarych/tap/kora
+```
+
+Homebrew verifies and unpacks a private copy in `$HOME/.kora-homebrew` on first use. Keep your home directory private. `kora --version` alone does not unpack the runtime.
+
+## Check the CLI
+
+<div class="modes" data-choices="How to follow along">
+<div data-option="On your own">
+
+Open a new terminal and run both commands.
+
+```sh frame="none"
+kora --version
+kora demo
+```
+
+</div>
+<div data-option="With an agent">
+
+<pre data-copy data-task>Check the Kora CLI with kora --version and kora demo. Report the version and explain the preview. If the command is missing, suggest a package from https://realkarych.github.io/kora/install/. Ask before installing anything. Do not start a service or use a live model.</pre>
+
+</div>
+</div>
+
+The first few lines should look like this for [v0.1.0](https://github.com/realkarych/kora/releases/tag/v0.1.0).
+
+```text
+kora 0.1.0
+Feedback preview. No deployment or agent run.
+  M1  My parcel is missing.
+  M2  I was charged twice.
+  M3  Where is my invoice?
+  M4  My shipment is late.
+Expect delivery for M1 and M4 and billing for M2 and M3.
+```
+
+These four messages and their expected categories are built into Kora. The preview works offline without signing in. Leave off `--run` to keep it that way.
+
+**[Start the CI tutorial](./index.md)** with one Python file. If your team already has a server, [sign in to Team](./team.md).
+
+## Other packages and updates
+
+### APT on Debian or Ubuntu
+
+On Debian 12 or Ubuntu 24.04 (`amd64` or `arm64`), follow the [APT instructions in the Kora release guide](https://github.com/realkarych/kora/blob/master/design/releases.md#apt) to verify the published 40-character signing key fingerprint, register `kora.sources`, and run `sudo apt install kora`. For a one-time install, download the matching `.deb` and `SHA256SUMS` from [GitHub Releases](https://github.com/realkarych/kora/releases/latest) and verify the package as described in that guide.
+
+### Standalone archives
+
+Choose a [release archive](https://github.com/realkarych/kora/releases/latest) for your OS (`darwin` for macOS, `linux` for Linux) and CPU (`arm64` or `amd64`). Follow the [standalone archive instructions in the Kora release guide](https://github.com/realkarych/kora/blob/master/design/releases.md#standalone-archives) to verify `SHA256SUMS` and unpack into a new private directory per version. macOS archives are not Apple-notarized. Do not disable operating system protections, and build from source instead if you prefer.
+
+### Check for updates
+
+Run `kora update` to check GitHub Releases on demand and print upgrade advice for your installation channel. It changes no files. Stop any personal service with `kora down` and back up state before upgrading as described in [Settings and state](./settings.md#back-up-and-upgrade-sqlite-state).
+
+## Platform support
 
 | Platform | Package channels | Personal local agents | Optional integrations |
 | --- | --- | --- | --- |
@@ -14,73 +78,11 @@ Look for **Latest** on [GitHub Releases](https://github.com/realkarych/kora/rele
 
 All release bundles include the CLI, static compiler, CPython, native SQLite, web console assets, and `serve`, PostgreSQL, and S3 support. On Intel macOS, MCP, team authentication, and GitHub App integration are unavailable because the locked `cryptography` wheel is not built for that target.
 
-## Install a published package
-
-Once a release is published, choose the channel that fits your machine. After installing a package on an Apple silicon Mac, continue straight to [Set up personal runs on Apple silicon](#set-up-personal-runs-on-apple-silicon).
-
-### Homebrew on macOS or Linux
-
-```sh
-brew tap realkarych/tap
-brew install realkarych/tap/kora
-kora --version
-```
-
-Homebrew keeps the original release archive and extracts a verified private copy under `$HOME/.kora-homebrew` on first use. Keep your home directory private. Running `kora --version` alone does not unpack the runtime.
-
-### APT on Debian or Ubuntu
-
-On Debian 12 or Ubuntu 24.04 (`amd64` or `arm64`), follow the [APT instructions in the Kora release guide](https://github.com/realkarych/kora/blob/master/design/releases.md#apt) to verify the published 40-character signing key fingerprint, register `kora.sources`, and run `sudo apt install kora`. For a one-time install without registering an upgrade source, verify the matching `.deb` package against `SHA256SUMS` as described in the same section.
-
-### Standalone archives
-
-On macOS or Linux (`arm64` or `amd64`), follow the [standalone archive instructions in the Kora release guide](https://github.com/realkarych/kora/blob/master/design/releases.md#standalone-archives) to verify `SHA256SUMS` and unpack into a new private directory per version. macOS archives are not Apple-notarized. Do not disable operating system protections, and build from source instead if you prefer.
-
-### Check for updates
-
-Run `kora update` to check GitHub Releases on demand and print upgrade advice for your installation channel. It changes no files. Stop any personal service with `kora down` and back up state before upgrading as described in [Settings and state](./settings.md#back-up-and-upgrade-sqlite-state).
-
-## Install from source
-
-This path works before the first published release and installs a complete Apple silicon personal build from a Git checkout. Install these pinned tools on `PATH` first.
-
-- `git` and Xcode Command Line Tools (`xcode-select --install`, which provides `clang` and `/usr/bin/patch`).
-- [`uv`](https://docs.astral.sh/uv/getting-started/installation/) for locked Python packages and Python `3.11.18` from [`.python-version`](https://github.com/realkarych/kora/blob/master/.python-version).
-- [Node.js](https://nodejs.org/) exact version `24.24.0` from [`web/.node-version`](https://github.com/realkarych/kora/blob/master/web/.node-version) (`>=24.24.0 <25` in [`web/package.json`](https://github.com/realkarych/kora/blob/master/web/package.json)).
-- [`pnpm`](https://pnpm.io/installation) `12.29.0` from [`web/package.json`](https://github.com/realkarych/kora/blob/master/web/package.json).
-
-Check your environment.
-
-```sh
-uname -sm
-git --version
-xcrun --sdk macosx --find clang
-uv --version
-node --version
-pnpm --version
-```
-
-Expect `Darwin arm64`, a path to `clang`, Node `v24.24.0`, and `pnpm` `12.29.0`.
-
-Clone into `$HOME/src/kora` and install into a new prefix directory (`$HOME/.local/share/kora/app`) with [`scripts/install_personal.sh`](https://github.com/realkarych/kora/blob/master/scripts/install_personal.sh). The script creates the target with mode `0700` and refuses to overwrite an existing directory, so pick a fresh directory name when upgrading.
-
-```sh
-mkdir -p "$HOME/src"
-git clone https://github.com/realkarych/kora.git "$HOME/src/kora"
-cd "$HOME/src/kora"
-scripts/install_personal.sh "$HOME/.local/share/kora/app"
-export PATH="$HOME/.local/share/kora/app/bin:$PATH"
-kora --version
-```
-
-Add `export PATH="$HOME/.local/share/kora/app/bin:$PATH"` to your shell profile so `kora` stays on `PATH` in new terminals. To build offline from a populated local `pnpm` store, export `KORA_BUILD_OFFLINE=1` before running the script. Once `kora --version` succeeds, continue to personal setup below.
-
 ## Set up personal runs on Apple silicon
 
-Start with an offline preview. `kora demo` needs no sign-in and sends no prompts. The setup commands here default to Codex. You can also [set up Claude Code](#set-up-claude-code) or [use Pi](#optional-pi-setup).
+For a live run of the [CI graph](./ci-run.md), set up Codex. You can also [set up Claude Code](#set-up-claude-code) or [use Pi](#optional-pi-setup).
 
-```sh
-kora demo
+```sh frame="none"
 kora setup
 kora doctor --personal
 ```
@@ -91,7 +93,7 @@ Kora resolves symlinks with `realpath` during automatic `PATH` discovery. If you
 
 If Codex `0.179.0` is missing, install and verify it with `kora install-agent codex`, sign in separately with your ChatGPT account, and repeat `kora setup` and `kora doctor --personal`.
 
-```sh
+```sh frame="none"
 kora install-agent codex
 "$HOME/.local/share/kora/codex/0.179.0/codex" login
 ```
@@ -100,22 +102,26 @@ kora install-agent codex
 
 `kora doctor --personal` verifies platform, runtime, binary, and service without launching an agent or checking your Claude or ChatGPT login.
 
-Once signed in, you can opt in to a live test run of the bundled `feedback` graph. `kora demo --run` sends four synthetic messages through the active service’s Claude or ChatGPT subscription and publishes `feedback` as the default version. Repeating `kora demo --run` brings back the same run by default.
+Once signed in, [return to the CI tutorial](./ci-run.md). You can also opt in to a live test run of the bundled `feedback` graph. `kora demo --run` sends four synthetic messages through the active service’s Claude or ChatGPT subscription and publishes `feedback` as the default version. Repeating `kora demo --run` brings back the same run by default.
 
-```sh
+```sh frame="none"
 kora demo --run
 kora open
 ```
 
 Expect `delivery` for `M1` and `M4`, and `billing` for `M2` and `M3`. Leave the service running and continue to [Your first graph](./first-graph.md), or stop it with `kora down` (which keeps your database and credentials).
 
-Leave `KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE`, and `KORA_MCP_TOKEN` unset in personal mode. The default directory `$HOME/.local/share/kora/personal` works automatically with `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `result`, `open`, and `doctor --personal`. Export `KORA_STATE_DIR="$HOME/.local/share/kora/personal"` for other commands such as `kora events`, `kora trace`, or `kora cost`. If startup fails, read `$HOME/.local/share/kora/personal/service.log` before retrying (the next start clears it) and check [Troubleshooting](./troubleshoot.md). For fixed ports (`kora up` uses `8000` by default), separate state directories, and SQLite upgrades, see [Settings and state](./settings.md).
+Leave `KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE`, and `KORA_MCP_TOKEN` unset in personal mode. The default directory `$HOME/.local/share/kora/personal` works automatically with `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `result`, `open`, and `doctor --personal`. Newer builds also use this directory for `preflight` if it appears in `kora --help`.
+
+Export `KORA_STATE_DIR="$HOME/.local/share/kora/personal"` for other commands such as `kora events`, `kora trace`, or `kora cost`.
+
+If startup fails, read `$HOME/.local/share/kora/personal/service.log` before retrying (the next start clears it) and check [Troubleshooting](./troubleshoot.md). For fixed ports (`kora up` uses `8000` by default), separate state directories, and SQLite upgrades, see [Settings and state](./settings.md).
 
 ## Set up Claude Code
 
 Kora verifies the size and SHA-256 of native Claude Code `2.1.302` for Apple silicon before installation. Sign in separately with your Claude subscription. If another harness is running in this state directory, stop it with `kora down` first.
 
-```sh
+```sh frame="none"
 kora install-agent claude
 "$HOME/.local/share/kora/claude/2.1.302/claude" auth login
 kora setup --claude
@@ -130,7 +136,7 @@ Set `harness=Harness.CLAUDE` on every agent in your graph. To run the bundled ex
 
 To run graphs with Pi `1.10.0` and a ChatGPT subscription on Apple silicon, install the verified binary, sign in, confirm the session, and start setup with `--pi`. Run `kora down` first if another harness is already running in the same state directory.
 
-```sh
+```sh frame="none"
 kora install-agent pi
 "$HOME/.local/share/kora/pi/1.10.0/pi" auth login openai-codex
 "$HOME/.local/share/kora/pi/1.10.0/pi" auth check \
@@ -140,15 +146,50 @@ kora setup --pi
 
 Expect `ready` and `authType` equal to `oauth` from `auth check`. Verify the service with `kora doctor --personal --pi`, and set `harness=Harness.PI` on every agent in your own graphs. `kora demo --run` adapts to whichever personal harness is running.
 
+## Install from source
+
+If you develop Kora, you can build the full personal installation for Apple silicon from a Git checkout. Install these pinned tools on `PATH` first.
+
+- `git` and Xcode Command Line Tools (`xcode-select --install`, which provides `clang` and `/usr/bin/patch`).
+- [`uv`](https://docs.astral.sh/uv/getting-started/installation/) for locked Python packages and Python `3.11.18` from [`.python-version`](https://github.com/realkarych/kora/blob/master/.python-version).
+- [Node.js](https://nodejs.org/) exact version `24.24.0` from [`web/.node-version`](https://github.com/realkarych/kora/blob/master/web/.node-version) (`>=24.24.0 <25` in [`web/package.json`](https://github.com/realkarych/kora/blob/master/web/package.json)).
+- [`pnpm`](https://pnpm.io/installation) `12.29.0` from [`web/package.json`](https://github.com/realkarych/kora/blob/master/web/package.json).
+
+Check your environment.
+
+```sh frame="none"
+uname -sm
+git --version
+xcrun --sdk macosx --find clang
+uv --version
+node --version
+pnpm --version
+```
+
+Expect `Darwin arm64`, a path to `clang`, Node `v24.24.0`, and `pnpm` `12.29.0`.
+
+Clone into `$HOME/src/kora` and install into a new prefix directory (`$HOME/.local/share/kora/app`) with [`scripts/install_personal.sh`](https://github.com/realkarych/kora/blob/master/scripts/install_personal.sh). The script creates the target with mode `0700` and refuses to overwrite an existing directory, so pick a fresh directory name when upgrading.
+
+```sh frame="none"
+mkdir -p "$HOME/src"
+git clone https://github.com/realkarych/kora.git "$HOME/src/kora"
+cd "$HOME/src/kora"
+scripts/install_personal.sh "$HOME/.local/share/kora/app"
+export PATH="$HOME/.local/share/kora/app/bin:$PATH"
+kora --version
+```
+
+Add `export PATH="$HOME/.local/share/kora/app/bin:$PATH"` to your shell profile so `kora` stays on `PATH` in new terminals. To build offline from a populated local `pnpm` store, export `KORA_BUILD_OFFLINE=1` before running the script. Once `kora --version` succeeds, continue to [personal setup](#set-up-personal-runs-on-apple-silicon).
+
 ## Offline compiler on macOS or Linux
 
 If you installed a Kora package on macOS or Linux, you can run `kora compile` directly without cloning the repository.
 
-Before the first published release, or when you only want the offline compiler from source, you need only `git` and [`uv`](https://docs.astral.sh/uv/getting-started/installation/). You do not need Claude Code, Codex, Pi, Node, `pnpm`, or a C compiler.
+To build just the offline compiler from source, you need `git` and [`uv`](https://docs.astral.sh/uv/getting-started/installation/). You do not need Claude Code, Codex, Pi, Node, `pnpm`, or a C compiler.
 
 Clone into `$HOME/src/kora`, sync the Python dependencies without building the web UI, and compile [`examples/walking-skeleton/graph.py`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py).
 
-```sh
+```sh frame="none"
 mkdir -p "$HOME/src"
 git clone https://github.com/realkarych/kora.git "$HOME/src/kora"
 cd "$HOME/src/kora"

@@ -31,7 +31,7 @@ brew install realkarych/tap/kora
 kora demo
 ```
 
-You should see `Feedback preview` and four sample messages. This works offline without an account. [Write your first graph](https://realkarych.github.io/kora/first-graph/) or [try the CI example with your coding agent](#try-it-yourself).
+You should see `Feedback preview` and four sample messages. This works offline without an account. [Start the CI tutorial](https://realkarych.github.io/kora/) or [try the first step with your coding agent](#try-it-yourself).
 
 ## Everyone has an agent. What's next?
 

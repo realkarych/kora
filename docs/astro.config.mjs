@@ -15,6 +15,11 @@ copyFileSync(
   new URL('public/favicon.svg', import.meta.url)
 )
 
+copyFileSync(
+  new URL('../examples/ci-decision/graph.py', import.meta.url),
+  new URL('public/graph.py', import.meta.url)
+)
+
 function keepTogether(text) {
   return text
     .replace(/(\d) (?=[KMG]iB\b|[КМГ]иБ|bytes?\b|байт|\d{3}(?!\d))/g, '$1\u00a0')
@@ -167,6 +172,7 @@ export default defineConfig({
       editLink: { baseUrl: repository + '/edit/master/docs/' },
       components: {
         Hero: './src/components/Intro.astro',
+        TableOfContents: './src/components/Outline.astro',
         LanguageSelect: './src/components/Language.astro',
         Search: './src/components/Search.astro',
       },
@@ -180,27 +186,32 @@ export default defineConfig({
         {
           label: 'Get started',
           translations: { ru: 'Начало работы' },
-          items: ['index', 'install', 'first-graph', 'console', 'concepts'],
+          items: ['install'],
         },
         {
-          label: 'Guides',
-          translations: { ru: 'Руководства' },
-          items: ['graphs', 'coding', 'examples', 'runs', 'releases', 'compare', 'automation', 'webhooks'],
+          label: 'CI tutorial',
+          translations: { ru: 'Учебник по CI' },
+          items: ['index', 'ci-run', 'ci-check', 'ci-improve'],
         },
         {
-          label: 'Graph language',
-          translations: { ru: 'Язык графов' },
-          items: ['dsl', 'schemas', 'nodes', 'data-flow', 'retries'],
+          label: 'Recipes',
+          translations: { ru: 'Рецепты' },
+          collapsed: true,
+          items: ['first-graph', 'graphs', 'coding', 'examples', 'console', 'runs', 'compare', 'releases', 'automation', 'webhooks'],
         },
         {
           label: 'Team',
           translations: { ru: 'Командная работа' },
-          items: ['team', 'team-setup'],
+          items: [
+            { slug: 'team', label: 'Join a team', translations: { ru: 'Войти в команду' } },
+            { slug: 'team-setup', label: 'Set up a server', translations: { ru: 'Развернуть сервер' } },
+          ],
         },
         {
           label: 'Reference',
           translations: { ru: 'Справочник' },
-          items: ['cli', 'settings', 'integrations', 'troubleshoot'],
+          collapsed: true,
+          items: ['concepts', 'cli', 'dsl', 'schemas', 'nodes', 'data-flow', 'retries', 'integrations', 'settings', 'troubleshoot'],
         },
       ],
     }),

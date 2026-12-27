@@ -4,7 +4,7 @@ description: "Diagnose a failed CI job, check a quote and share a pinned graph w
 sidebar: { label: "Examples" }
 ---
 
-**Why did checkout fail?** Start with a synthetic log. [Kora’s Git examples](https://github.com/realkarych/kora/blob/master/examples/README.md) cover three ways to investigate it. These graphs do not reproduce the failure, edit tests or open pull requests.
+**Why did checkout fail?** [Try the four CI lessons](./index.md) with a single file or a recorded answer. [Kora’s Git examples](https://github.com/realkarych/kora/blob/master/examples/README.md) cover three ways to investigate it. These graphs do not reproduce the failure, edit tests or open pull requests.
 
 | Goal | Example | Environment |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ sidebar: { label: "Examples" }
 
 ## Start without a model
 
-[Install Kora](./install.md). Without a checkout, use `kora demo` to preview the bundled `feedback` task offline. For the CI examples, use a trusted checkout matching your installation. If you need a copy, the following leaves an existing directory untouched.
+[Install Kora](./install.md). The [diagnosis exercise](./ci-check.md) and [timing comparison](./ci-improve.md) work in your browser. To run the full example suite below from the terminal, use a trusted checkout matching your installation. If you need a copy, the following leaves an existing directory untouched.
 
 ```sh
 mkdir -p "$HOME/src"
