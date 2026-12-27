@@ -1,9 +1,9 @@
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -40,7 +40,7 @@ from kora.db.team_authentication import TeamDirectory
 from kora.engine.graph_accounts import GraphAccounts
 from kora.engine.locks import Scope, ScopeKind, TransitionLocks
 from kora.ir.graph_json import ObjectReader
-from kora.ir.json import JsonObject
+from kora.ir.json import JsonObject, JsonValue
 from kora.models.artifacts import ArtifactDetail, ArtifactPage
 from kora.models.first_agent import (
     FirstAgentInstallation,
@@ -131,7 +131,7 @@ ANSWER = {"M1": "delivery", "M2": "billing", "M3": "delivery", "M4": "billing"}
 class RecordedSupervisor:
     worker: WorkerRegistration
     installation: FirstAgentInstallation
-    answer: dict[str, str]
+    answer: Mapping[str, JsonValue]
     active: bool = True
     turns: int = 0
     before_turn: Callable[[], Awaitable[None]] | None = None
@@ -140,6 +140,7 @@ class RecordedSupervisor:
     personal: bool = False
     registry: Path | None = None
     error_code: str | None = None
+    expected_params: Mapping[str, JsonValue] = field(default_factory=lambda: PARAMS)
 
     def confirmed(
         self, installation: FirstAgentInstallation, registration: WorkerRegistration
@@ -204,7 +205,9 @@ class RecordedSupervisor:
         assert isinstance(rendered, dict)
         prompt = rendered["prompt"]
         assert isinstance(prompt, str)
-        assert json.loads(prompt.split("Input data (JSON)\n")[1]) == PARAMS
+        assert (
+            json.loads(prompt.split("Input data (JSON)\n")[1]) == self.expected_params
+        )
         version = self.installation.harness.implementation_version
         harness = "pi" if version == PI_SUITE_VERSION else "codex"
         assert config["harness"] == harness

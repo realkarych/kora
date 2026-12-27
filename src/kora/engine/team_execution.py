@@ -5,6 +5,7 @@ from pydantic import MISSING
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.engine.claim_context import ClaimAccessRejected, ClaimQuery
+from kora.engine.repair_plan import RepairPlan
 from kora.ir.agent_secrets import UNENFORCED
 from kora.ir.agent_workspace import RepositoryGrant
 from kora.ir.checked_review import checked_review
@@ -61,6 +62,7 @@ class TeamExecution:
     docker_image_digest: str | None = None
     local_team: bool = False
     repository_grants: tuple[RepositoryGrant, ...] = ()
+    repair: RepairPlan | None = None
 
     async def available_for(
         self, connection: AsyncConnection, namespace_id: str, *, lock: bool

@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -18,6 +18,7 @@ from sqlalchemy import select, update
 from kora.api.console_assets import ConsoleAssets
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.db.tables import api_token, artifact_version, attempt, namespace
+from kora.engine.repair_plan import RepairPlan
 from kora.ir.json import JsonObject, parse_json_object
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.first_agent import prepare_docker_team_request
@@ -37,6 +38,7 @@ from kora.models.worker_usage import UsageReport
 from kora.plugins.authentication.oidc_identity import OidcClient
 from kora.plugins.harness.codex.personal_result import source_digest
 from kora.plugins.runtime.docker import DockerRuntimeConfiguration
+from kora.plugins.vcs.git import GitHeadReader
 from kora.protocols.agent_session_snapshot import prepare_logical_session
 from kora.protocols.evidence import (
     ClosureEvidence,
@@ -232,7 +234,7 @@ class DockerRun:
             capture="unavailable",
         )
         return {
-            "summary": dict(ANSWER),
+            "summary": dict(self.case.runner.answer),
             "session": session.value,
             "model": turn.model,
             "source_binding_digest": source_digest(
@@ -240,7 +242,7 @@ class DockerRun:
                 claim.node_path,
                 turn.request_digest,
                 turn.model,
-                sha256(canonical_bytes(dict(ANSWER))).hexdigest(),
+                sha256(canonical_bytes(dict(self.case.runner.answer))).hexdigest(),
                 sha256(session.canonical_bytes()).hexdigest(),
             ),
         }
@@ -298,6 +300,9 @@ async def docker_listener(
     signer: RSAPrivateKey,
     storage_dir: Path,
     config: DockerWorkerConfiguration,
+    *,
+    heads: GitHeadReader | None = None,
+    repair: RepairPlan | None = None,
 ) -> AsyncGenerator[DockerListener]:
     service = case.service
     runtime = config.runtime
@@ -312,6 +317,8 @@ async def docker_listener(
         storage_dir,
         storage_dir,
         worker_port=8444,
+        review_heads=heads,
+        repair=repair,
         worker_binding=TeamWorkerBindingSettings(
             runtime.worker_id,
             runtime.incarnation_id,
@@ -400,9 +407,27 @@ async def docker_run(
     signer: RSAPrivateKey,
     storage_dir: Path,
 ) -> AsyncGenerator[DockerRun]:
+    async with docker_scenario(
+        case, preparer, client, signer, storage_dir, docker_configuration(case)
+    ) as run:
+        yield run
+
+
+@asynccontextmanager
+async def docker_scenario(
+    case: TeamCase,
+    preparer: DeploymentPreparer,
+    client: OidcClient,
+    signer: RSAPrivateKey,
+    storage_dir: Path,
+    config: DockerWorkerConfiguration,
+    *,
+    heads: GitHeadReader | None = None,
+    repair: RepairPlan | None = None,
+    start: Callable[[DockerListener], Awaitable[tuple[str, str]]] | None = None,
+) -> AsyncGenerator[DockerRun]:
     service = case.service
     ids = service.identifiers
-    config = docker_configuration(case)
     installation = config.installation
     registration = case.runner.worker.model_copy(
         update={
@@ -411,7 +436,7 @@ async def docker_run(
         }
     )
     async with docker_listener(
-        case, preparer, client, signer, storage_dir, config
+        case, preparer, client, signer, storage_dir, config, heads=heads, repair=repair
     ) as site:
         apps = site.apps
         assert apps.worker is not None
@@ -429,8 +454,11 @@ async def docker_run(
                 "/api/v1/workers", json=registration.model_dump(mode="json")
             )
             assert registered.status_code == 200, registered.text
-            graph_id, version = await case.publish(browser, operator)
-            run_id = await case.start(browser, operator, version)
+            if start is None:
+                graph_id, version = await case.publish(browser, operator)
+                run_id = await case.start(browser, operator, version)
+            else:
+                graph_id, run_id = await start(site)
             query = WorkerClaimRequest(
                 runtime="docker",
                 incarnation_id=registration.incarnation_id,

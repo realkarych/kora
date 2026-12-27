@@ -406,6 +406,14 @@ async def close_expired_waits(
             .where(approval_request.c.wait_id.in_(open_waits))
             .values(
                 status=case(
+                    (
+                        (approval_request.c.status == "pending")
+                        & approval_request.c.bound_commit_sha.is_not(None)
+                        & approval_request.c.bound_digests["repair.initiator"]
+                        .as_string()
+                        .is_not(None),
+                        "invalidated",
+                    ),
                     (approval_request.c.status == "pending", "cancelled"),
                     else_=approval_request.c.status,
                 ),

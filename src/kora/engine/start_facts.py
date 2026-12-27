@@ -44,6 +44,7 @@ from kora.ir.deployment_checks import (
 from kora.ir.diagnostic_collection import DiagnosticCollection
 from kora.ir.document import GraphDocument
 from kora.ir.feedback import FEEDBACK_COMMAND
+from kora.ir.inbox import inbox_graph
 from kora.ir.parameter_issue import ParameterIssue, ParameterRule
 from kora.ir.runtime import Retention
 from kora.ir.topology import Node
@@ -226,6 +227,22 @@ def _facts(
         or not team.supports(document)
     ):
         return StartRefusal.TEAM_EXECUTION
+    if (
+        team is not None
+        and team.repair is not None
+        and team.repair.version_id == pin.version_id
+    ):
+        if (
+            team.runtime != "docker"
+            or team.local_team
+            or team.recorded_supervisor is not None
+            or team.harness != "codex"
+            or team.namespace_id != identity.namespace_id
+            or request.graph_version_id != pin.version_id
+            or key != team.repair.key
+            or not inbox_graph(document.graph.nodes)
+        ):
+            return StartRefusal.TEAM_EXECUTION
     if declares_agent_secrets(document):
         return StartRefusal.SECRETS
     findings = merge_diagnostics(

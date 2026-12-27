@@ -73,6 +73,7 @@ from kora.engine.inbox import open_review
 from kora.engine.locks import LockError
 from kora.engine.outcome_records import prepare_outcome_record, receipt_document
 from kora.engine.readiness import version_readiness
+from kora.engine.repair_review import RepairReview
 from kora.engine.retry_history import personal_retry_policy, retry_allowed
 from kora.engine.run_settlement import (
     RunSettlementFailed,
@@ -426,6 +427,7 @@ async def _advance_successor(
     team: bool,
     checked_reviews: bool,
     local_team: bool,
+    repair: RepairReview | None,
 ) -> bool | BranchFailure:
     scope = authority.scope
     stored = await acquire_graph_version(
@@ -541,6 +543,8 @@ async def _advance_successor(
         elif target.kind == "human_input":
             if review is None or not success:
                 raise AgentCompletionRefused()
+            if repair is not None:
+                return await repair.open(authority, review, row.id, attempt_id, inputs)
             await open_review(authority, checked, review, row.id)
             pending = True
         else:
@@ -1070,6 +1074,7 @@ async def finish_agent(
     personal_codex: bool = True,
     local_team: bool = False,
     checked_reviews: bool = False,
+    repair: RepairReview | None = None,
     personal_sources: tuple[DecodedClaimSources, ClaimSourceReadLimits] | None = None,
 ) -> None:
     try:
@@ -1126,6 +1131,7 @@ async def finish_agent(
                 not personal_codex,
                 checked_reviews,
                 local_team,
+                repair,
             )
             if isinstance(successor, BranchFailure):
                 failure = successor.reason

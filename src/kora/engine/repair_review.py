@@ -1,0 +1,134 @@
+from dataclasses import dataclass
+from datetime import timedelta
+from hashlib import sha256
+
+from sqlalchemy import select
+
+from kora.db.tables import event, run
+from kora.db.types import canonical_json
+from kora.engine.bound_approval import (
+    MAX_FORM_BYTES,
+    BoundApprovalSpec,
+    open_bound_approval,
+)
+from kora.engine.branch_selection import BranchFailure, BranchInputs
+from kora.engine.checked_review import finish_node
+from kora.engine.expiry_context import ExpiryContext
+from kora.engine.inbox import evidence
+from kora.engine.repair_plan import CheckedChange, RepairPlan
+from kora.ir.inbox import InboxStep
+from kora.ir.json import JsonObject, JsonObjectField
+from kora.ir.node import ExecutionFailureReason
+
+
+class RepairNeeded(RuntimeError):
+    def __init__(self, proposal: bytes) -> None:
+        super().__init__("The pending review requires an independent check.")
+        self.proposal = proposal
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class RepairReview:
+    plan: RepairPlan
+    proposal_digest: str | None = None
+    change: CheckedChange | None = None
+
+    async def checked(self, run_id: str, proposal: bytes) -> "RepairReview":
+        change = await self.plan.verify(run_id, proposal)
+        return RepairReview(self.plan, sha256(proposal).hexdigest(), change)
+
+    async def open(
+        self,
+        context: ExpiryContext,
+        step: InboxStep,
+        node_id: str,
+        attempt_id: str,
+        inputs: BranchInputs | None,
+    ) -> bool | BranchFailure:
+        plan = self.plan
+        source = await evidence(context.connection, context.run_id, step.agent)
+        if (
+            context.scope.version_id != plan.version_id
+            or inputs is None
+            or source.attempt_id != attempt_id
+            or source.result_digest != sha256(inputs.summary).hexdigest()
+        ):
+            raise ValueError("repair evidence unavailable")
+        owners = (
+            (
+                await context.connection.execute(
+                    select(event.c.actor["owner"].as_string())
+                    .select_from(run.join(event, event.c.run_id == run.c.id))
+                    .where(
+                        run.c.id == context.run_id,
+                        run.c.trigger["kind"].as_string() == "manual",
+                        run.c.idempotency_key == plan.key,
+                        event.c.kind == "run.created",
+                        event.c.actor["kind"].as_string() == "user",
+                    )
+                    .limit(2)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if len(owners) != 1 or not isinstance(owners[0], str) or not owners[0]:
+            return await _failed(context, node_id, step.name, source.result_id)
+        if self.proposal_digest is None:
+            raise RepairNeeded(inputs.summary)
+        change = self.change
+        if self.proposal_digest != source.result_digest or change is None:
+            return await _failed(context, node_id, step.name, source.result_id)
+        ref = change.ref
+        form: JsonObject = {
+            "kind": "local_repair",
+            "question": step.question,
+            "baseline": change.baseline,
+            "verification": change.verification,
+            "diff": change.diff,
+        }
+        if (
+            ref.repo != plan.repo
+            or ref.base_commit != plan.base
+            or ref.changed_paths != (plan.path,)
+            or ref.branch != f"kora/review/{context.run_id}"
+            or ref.pushed_by.kind != "local_service"
+            or len(canonical_json(form).encode()) > MAX_FORM_BYTES
+        ):
+            return await _failed(context, node_id, step.name, source.result_id)
+        await open_bound_approval(
+            context,
+            BoundApprovalSpec(
+                node_id=node_id,
+                node_path=step.name,
+                context_artifact_version_id=source.result_id,
+                bound_commit_sha=ref.commit,
+                target_ref=ref,
+                form=JsonObjectField(form),
+                gate_digests={
+                    "repair.initiator": sha256(owners[0].encode()).hexdigest(),
+                    "repair.check": plan.check_digest,
+                    "repair.original": change.original_digest,
+                    "repair.replacement": change.replacement_digest,
+                    "repair.proposal": source.result_digest,
+                    "repair.diff": sha256(change.diff.encode()).hexdigest(),
+                    "repair.baseline": sha256(change.baseline.encode()).hexdigest(),
+                    "repair.verification": sha256(
+                        change.verification.encode()
+                    ).hexdigest(),
+                },
+                wake_at=context.clock() + timedelta(hours=1),
+            ),
+        )
+        await context.mark(context.clock())
+        return True
+
+
+async def _failed(
+    context: ExpiryContext, node_id: str, step: str, result_id: str
+) -> BranchFailure:
+    reason = ExecutionFailureReason.MANUAL_SOURCE_VERIFICATION
+    await finish_node(
+        context, node_id, step, "failed", {"result": result_id}, reason.value
+    )
+    return BranchFailure(reason)

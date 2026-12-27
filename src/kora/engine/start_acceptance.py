@@ -1040,8 +1040,45 @@ async def prepare_start(
     if isinstance(candidate, StartAcceptance):
         return candidate
     prepared = await prepare(candidate, deadline)
-    if isinstance(prepared, ManualStartFacts) and prepared.team is not selection.team:
+    if not isinstance(prepared, ManualStartFacts):
+        return prepared
+    team = prepared.team
+    if team is not selection.team:
         return StartAcceptance(AcceptanceOutcome.REFUSED)
+    if (
+        team is not None
+        and team.repair is not None
+        and team.repair.version_id == prepared.pin.version_id
+    ):
+        if webhook is not None or key != team.repair.key:
+            return StartAcceptance(AcceptanceOutcome.REFUSED)
+        try:
+            async with selection.database.read_snapshot(deadline=deadline) as reader:
+                await _require_operator(
+                    reader,
+                    principal,
+                    prepared.namespace_id,
+                    team,
+                    selection.clock,
+                    lock=False,
+                    browser=browser,
+                )
+                await GraphAccounts().require_for_skip(
+                    reader, prepared.namespace_id, prepared.pin.graph_id, lock=False
+                )
+                if not await team.available_for(
+                    reader, prepared.namespace_id, lock=False
+                ):
+                    return StartAcceptance(AcceptanceOutcome.REFUSED)
+            async with asyncio.timeout_at(deadline):
+                if not await team.repair.reproduce():
+                    return StartAcceptance(AcceptanceOutcome.REFUSED)
+        except GraphAccountRejected:
+            return StartAcceptance(AcceptanceOutcome.REFUSED)
+        except DatabaseSnapshotRejected as error:
+            return _snapshot_refusal(error)
+        except TimeoutError:
+            return StartAcceptance(AcceptanceOutcome.READ_EXPIRED)
     return prepared
 
 
