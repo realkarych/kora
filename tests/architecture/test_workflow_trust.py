@@ -16,6 +16,7 @@ from scripts.ci.editorial_scope import COMMAND_FILES
 from scripts.ci.lane_plan import UBUNTU_MAXIMUM_LANES, general_lane_limit
 from tests.scaffold_evidence import (
     ENVIRONMENTS,
+    MACOS_TYPE_CHECK_LANE,
     STATIC_CHECK_LANE,
     MatrixRow,
     environment_key,
@@ -207,6 +208,7 @@ SCAFFOLD_CONTEXT_VALUES = dict(
     )
 )
 MACOS_OFFLINE_BUILD_OUTPUT = "needs.scaffold-tests-macos.outputs.offline_build"
+MACOS_TYPE_OUTPUT = "needs.scaffold-tests-macos.outputs.type_checks"
 MACOS_OFFLINE_BUILD = ":".join(SCAFFOLD_CONTEXT_VALUES.values())
 FLIPPED = {
     "success": "skipped",
@@ -241,8 +243,9 @@ SOURCE_CHECK_COMMANDS = (
     "uv run --no-sync ruff format --check .",
     "uv run --no-sync ruff check --ignore-noqa .",
 )
+PYRIGHT_COMMAND = "NODE_OPTIONS=--max-old-space-size=4608 uv run --no-sync pyright"
 STATIC_CHECK_COMMANDS = (
-    "NODE_OPTIONS=--max-old-space-size=4608 uv run --no-sync pyright",
+    PYRIGHT_COMMAND,
     "pnpm --dir web run lint",
     "pnpm --dir web run build",
 )
@@ -254,7 +257,7 @@ STATIC_CHECK_MARKERS = (
 )
 STATIC_CHECK_CONDITIONS = {
     STATIC_CHECK_STEP: f"${{{{ matrix.lane == '{STATIC_CHECK_LANE}' }}}}",
-    "tests": f"${{{{ matrix.lane != '{STATIC_CHECK_LANE}' }}}}",
+    "tests": "${{ matrix.lane != 'static-checks' && matrix.lane != 'type-checks' }}",
 }
 STATIC_CHECK_STEP_KEYS = frozenset({"name", "id", "if", "run"})
 LANE_JOB_DEFAULTS = {"run": {"shell": "bash"}}
@@ -669,6 +672,8 @@ def passing_value(expression: object) -> str:
         return "schedule"
     if inner == MACOS_OFFLINE_BUILD_OUTPUT:
         return MACOS_OFFLINE_BUILD
+    if inner == MACOS_TYPE_OUTPUT:
+        return f"pyright:{MACOS_OFFLINE_BUILD}"
     return ""
 
 
@@ -779,6 +784,8 @@ def misbehaving_gate(
         proof = "verified=true\n" if "verified" in outputs else ""
         if "offline_build" in outputs and scenario.get("lane") == STATIC_CHECK_LANE:
             proof = f"offline_build={MACOS_OFFLINE_BUILD}\n"
+        if "type_checks" in outputs and scenario.get("lane") == MACOS_TYPE_CHECK_LANE:
+            proof = f"type_checks=pyright:{MACOS_OFFLINE_BUILD}\n"
         if result.returncode != 0 or recorded(complete) != proof:
             violations.append(f"{label}: refuses complete success")
         for name, value in passing.items():
@@ -2027,6 +2034,7 @@ def misplaced_static_checks(jobs: dict[str, dict[str, object]]) -> list[str]:
         if runs_static_checks(step)
         and not focused_step(location, job, step)
         and not (location == LINUX_LANE_JOB and step.get("id") == "source_checks")
+        and not (location == MACOS_PLATFORM_JOB and step.get("id") == "type_checks")
         and (
             location not in (LINUX_LANE_JOB, MACOS_PLATFORM_JOB)
             or step.get("id") != STATIC_CHECK_STEP
@@ -2060,7 +2068,7 @@ def lane_job_static_violations(location: str, job: dict[str, object]) -> list[st
         return []
     static = steps.get(STATIC_CHECK_STEP, {})
     commands = tuple(str(static.get("run", "")).splitlines())
-    expected = SOURCE_CHECK_COMMANDS + STATIC_CHECK_COMMANDS
+    expected = SOURCE_CHECK_COMMANDS + STATIC_CHECK_COMMANDS[1:]
     conditions = dict(STATIC_CHECK_CONDITIONS)
     if location == LINUX_LANE_JOB:
         conditions["tests"] = f"${{{{ {LINUX_STORAGE_TESTS_CONDITION} }}}}"
@@ -2079,6 +2087,16 @@ def lane_job_static_violations(location: str, job: dict[str, object]) -> list[st
         ):
             return [f"{location}: misplaced or incomplete early source checks"]
         expected = STATIC_CHECK_COMMANDS
+    elif location == MACOS_PLATFORM_JOB:
+        types = steps.get("type_checks", {})
+        if frozenset(types) != STATIC_CHECK_STEP_KEYS or str(
+            types.get("run", "")
+        ).splitlines() != [
+            'test "$(git rev-parse HEAD)" = "$KORA_WORKFLOW_REVISION"',
+            PYRIGHT_COMMAND,
+        ]:
+            return [f"{location}: incomplete or modified type checks"]
+        conditions["type_checks"] = "${{ matrix.lane == 'type-checks' }}"
     return [
         *(
             [f"{location}: static check commands {commands}"]
@@ -2152,6 +2170,14 @@ def unrequired_static_check_jobs(
         platform: location for location, platform in COMPUTED_MATRIX_ROWS.items()
     }
     violations: list[str] = []
+    types = [
+        (platform, row["os"], row["python"])
+        for platform, rows in plan.items()
+        for row in rows
+        if row["lane"] == MACOS_TYPE_CHECK_LANE
+    ]
+    if types != [("macos", MACOS, "3.11.18")] or MACOS_PLATFORM_JOB not in required:
+        violations.append("macOS requires one full type check")
     for system, python, _ in ENVIRONMENTS:
         status = f"Scaffold ({system}, Python {python})"
         planned = [
@@ -2413,8 +2439,12 @@ def test_scaffold_join_binds_the_static_build_and_tests_to_the_same_identity() -
 
     assert producer["id"] == "completion"
     assert table(macos["outputs"]) == {
-        "offline_build": "${{ steps.completion.outputs.offline_build }}"
+        "offline_build": "${{ steps.completion.outputs.offline_build }}",
+        "type_checks": "${{ steps.completion.outputs.type_checks }}",
     }
+    assert table(consumer["env"])["MACOS_TYPE_CHECKS"] == (
+        "${{ " + MACOS_TYPE_OUTPUT + " }}"
+    )
     assert table(consumer["env"])["MACOS_OFFLINE_BUILD"] == (
         "${{ " + MACOS_OFFLINE_BUILD_OUTPUT + " }}"
     )
@@ -2440,6 +2470,23 @@ def drop_the_macos_static_check_row(workflows: Workflows, plan: Plan) -> None:
     plan["macos"] = [row for row in plan["macos"] if row["lane"] != STATIC_CHECK_LANE]
 
 
+def drop_the_macos_type_check_row(workflows: Workflows, plan: Plan) -> None:
+    plan["macos"] = [
+        row for row in plan["macos"] if row["lane"] != MACOS_TYPE_CHECK_LANE
+    ]
+
+
+def duplicate_the_macos_type_check_row(workflows: Workflows, plan: Plan) -> None:
+    plan["macos"].append(
+        next(row for row in plan["macos"] if row["lane"] == MACOS_TYPE_CHECK_LANE)
+    )
+
+
+def run_types_with_the_build(workflows: Workflows, plan: Plan) -> None:
+    step = lane_job_step(workflows, "scaffold-tests-macos", "type_checks")
+    step["if"] = STATIC_CHECK_CONDITIONS[STATIC_CHECK_STEP]
+
+
 def drop_the_newest_python_static_check_row(workflows: Workflows, plan: Plan) -> None:
     plan["linux"] = [
         row
@@ -2461,7 +2508,7 @@ def add_the_static_checks_to_the_test_step(workflows: Workflows, plan: Plan) -> 
 
 
 def narrow_a_static_check_command(workflows: Workflows, plan: Plan) -> None:
-    step = lane_job_step(workflows, "scaffold-tests-macos", STATIC_CHECK_STEP)
+    step = lane_job_step(workflows, "scaffold-tests-macos", "type_checks")
     rewrite_run(step, "uv run --no-sync pyright", "uv run --no-sync pyright src")
 
 
@@ -2514,6 +2561,9 @@ def run_the_lane_jobs_under_another_shell(workflows: Workflows, plan: Plan) -> N
         stop_requiring_the_macos_lanes,
         stop_requiring_the_linux_lanes,
         drop_the_macos_static_check_row,
+        drop_the_macos_type_check_row,
+        duplicate_the_macos_type_check_row,
+        run_types_with_the_build,
         drop_the_newest_python_static_check_row,
         run_the_static_checks_in_the_local_runtime_lane,
         add_the_static_checks_to_the_test_step,
@@ -3140,6 +3190,7 @@ def test_macos_test_rows_alone_publish_evidence_under_their_own_lane() -> None:
     general = general_macos_job(workflows)
     ordered_ids = (
         "distributions",
+        "type_checks",
         "static_checks",
         "tests",
         "evidence_upload",
@@ -3179,7 +3230,8 @@ def test_macos_test_rows_alone_publish_evidence_under_their_own_lane() -> None:
     assert table(upload["with"])["if-no-files-found"] == "error"
     assert upload["if"] == (
         "${{ always() && matrix.lane != 'static-checks' "
-        "&& steps.frontend_prepared.outcome != 'failure' }}"
+        "&& matrix.lane != 'type-checks' && "
+        "steps.frontend_prepared.outcome != 'failure' }}"
     )
     assert all(
         steps.index(lane_job_step(workflows, "scaffold-tests-macos", earlier))

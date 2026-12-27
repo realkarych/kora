@@ -192,6 +192,7 @@ async def run_pi_turn(
     search_path: str = os.defpath,
 ) -> SessionResult:
     async with personal_process(
+        separate_stdin=True,
         executable=executable,
         profile=".pi/agent",
         copy=verified_pi_copy,
