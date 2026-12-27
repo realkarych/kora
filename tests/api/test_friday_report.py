@@ -86,9 +86,7 @@ async def check_preview(
     delivered: asyncio.Queue[WorkerClaim],
     expected: JsonObject,
 ) -> str:
-    preview = AcceptedRun.model_validate(
-        await tool(mcp, "kora_trigger", {**inputs, "idempotency_key": "friday-preview"})
-    )
+    preview = AcceptedRun.model_validate(await tool(mcp, "kora_trigger", inputs))
     rank = await completed_report(delivered, child(inputs, "params"))
     checked = await saved_result(mcp, preview.run_id)
 

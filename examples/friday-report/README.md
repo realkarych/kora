@@ -33,7 +33,7 @@ release=$(mktemp -d) &&
 Use the following tools in the MCP host with `namespace` set to `default`.
 
 1. Call `kora_launchable_graphs` with `graph` set to `weekly_report`. Check that `number` and `graph_version_id` match the deployment receipt and `params_schema` requires `messages`. Stop on any mismatch.
-2. Call `kora_trigger` with that graph, the receipt's ID as `graph_version`, the array from [messages.json](messages.json) as `params.messages` and a fresh `idempotency_key`. Save the accepted `run_id`.
+2. Call `kora_trigger` with that graph, the receipt's ID as `graph_version` and the array from [messages.json](messages.json) as `params.messages`. Save the accepted `run_id`.
 3. Read the run with `kora_runs`, `mode` set to `events` and the accepted `run_id`. A call returns one page. Check again for new events if the run is still in progress. Once you see `run.succeeded`, call `kora_result` with the same `run_id`. Check the version, the final step `rank` and the entire `output` against [expected.json](expected.json). Stop if the counts or message IDs differ.
 
 ### Schedule the checked version

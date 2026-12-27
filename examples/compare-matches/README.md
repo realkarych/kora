@@ -39,12 +39,12 @@ def common_ids() -> None:
 With the [personal service](../feedback/README.md#personal-cli-quickstart) running, try these lists.
 
 ```sh
-kora run common_ids.py --idempotency-key common-001 \
+kora run common_ids.py \
   --param 'orders=["Z","B","A","B"]' --param 'amounts=["B","Z","C"]' \
   --param 'cards=["B","D","Z"]'
 ```
 
-Expect `{"ids":["Z","B"]}`. Each common ID appears once, in the order of the first declared merge input (`orders`). With a fresh key, try `--param 'cards=[]'` for an empty result. Omitting `cards` fails input validation.
+Expect `{"ids":["Z","B"]}`. Each common ID appears once, in the order of the first declared merge input (`orders`). Try `--param 'cards=[]'` for an empty result. Omitting `cards` fails input validation.
 
 If three agents produce the lists, bind each input to its agent’s IDs, for example `select(orders.summary, "ids")`. The stock personal worker runs one attempt at a time even when all three agents are ready. The merge waits for all required outputs. Feed `_common.output` to the next step to pass only the intersection. The [recorded audit example](../../tests/api/test_personal_dag_fan_in.py) also checks empty and invalid answers.
 

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import sys
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, replace
@@ -10,11 +11,13 @@ import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from kora.api.console_assets import ConsoleAssets
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.conformance.authentication import authentication_context
 from kora.conformance.capture import Capture
+from kora.db.connection import DatabaseSnapshotRejected
 from kora.db.tables import attempt, attempt_dispatcher, node_instance, run
 from kora.db.tables import worker as registration
 from kora.db.team_authentication import TeamDirectory
@@ -166,6 +169,7 @@ class LiveTeam:
     operator: dict[str, str]
     viewer: dict[str, str]
     worker: asyncio.subprocess.Process
+    scheduler: asyncio.Task[None]
 
     async def start(self) -> str:
         _, version = await self.workflow.publish(self.browser, self.operator)
@@ -180,9 +184,8 @@ class LiveTeam:
         assert response.status_code == 201, response.text
         return AcceptedRun.model_validate_json(response.content).run_id
 
-    async def finish(self, reference: str) -> set[tuple[str, str]]:
+    async def _wait_for_closure(self, run_id: str) -> None:
         db = self.workflow.service.database
-        run_id = reference.removeprefix(RUN_PREFIX)
         async with asyncio.timeout(45):
             while self.worker.returncode is None:
                 async with db.read_snapshot() as reader:
@@ -200,6 +203,65 @@ class LiveTeam:
                     ):
                         break
                 await asyncio.sleep(0.05)
+
+    async def _describe_timeout(self, error: TimeoutError, run_id: str) -> None:
+        stream = self.worker.stderr
+        stderr = b""
+        if stream is not None:
+            try:
+                async with asyncio.timeout(0.1):
+                    stderr = await stream.read(4096)
+            except TimeoutError:
+                pass
+        assert self.workflow.credential.token.encode() not in stderr
+        assert b"offline-private-fixture-key" not in stderr
+        fields = re.findall(
+            rb'"(?:event|failure|reason)":"[a-zA-Z0-9_.]{1,80}"', stderr
+        )
+        error.add_note(
+            f"worker_exit={self.worker.returncode} stderr_bytes={len(stderr)} "
+            f"fields={fields[-6:]} scheduler_done={self.scheduler.done()}"
+        )
+        db = self.workflow.service.database
+        try:
+            async with asyncio.timeout(2), db.read_snapshot() as reader:
+                result = await reader.execute(
+                    select(
+                        run.c.status.label("run"),
+                        run.c.needs_scheduling,
+                        node_instance.c.node_path,
+                        node_instance.c.status.label("node"),
+                        attempt.c.status.label("attempt"),
+                        attempt.c.execution_state,
+                        attempt.c.last_heartbeat_at,
+                        attempt_dispatcher.c.mode.label("dispatcher"),
+                        attempt_dispatcher.c.closed_at,
+                    )
+                    .select_from(run)
+                    .outerjoin(node_instance, node_instance.c.run_id == run.c.id)
+                    .outerjoin(
+                        attempt, attempt.c.node_instance_id == node_instance.c.id
+                    )
+                    .outerjoin(
+                        attempt_dispatcher,
+                        attempt_dispatcher.c.attempt_id == attempt.c.id,
+                    )
+                    .where(run.c.id == run_id)
+                    .order_by(node_instance.c.node_path, attempt.c.number)
+                    .limit(12)
+                )
+                error.add_note(f"run_state={result.mappings().all()!r}"[:4096])
+        except (TimeoutError, DatabaseSnapshotRejected, SQLAlchemyError) as failure:
+            error.add_note(f"run_state_unavailable={type(failure).__name__}")
+
+    async def finish(self, reference: str) -> set[tuple[str, str]]:
+        db = self.workflow.service.database
+        run_id = reference.removeprefix(RUN_PREFIX)
+        try:
+            await self._wait_for_closure(run_id)
+        except TimeoutError as error:
+            await self._describe_timeout(error, run_id)
+            raise
         async with db.read_snapshot() as reader:
             rows = {
                 (row.node_path, row.status)
@@ -401,6 +463,7 @@ async def live(
                     operator,
                     {"authorization": "Bearer " + viewer.value},
                     worker,
+                    task,
                 )
             finally:
                 if worker.returncode is None:

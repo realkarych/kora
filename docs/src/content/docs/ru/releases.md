@@ -42,7 +42,6 @@ kora launchable-graphs classify_support --json
 gv_v1="gv_01J00000000000000000000001"
 kora trigger classify_support \
   --graph-version "$gv_v1" \
-  --idempotency-key support-pin-001 \
   --param 'message="My parcel arrived three days late."' \
   --wait --json
 ```
@@ -68,7 +67,7 @@ kora launchable-graphs classify_support
 Откат меняет только будущие незакреплённые запуски (`kora trigger` без `--graph-version`, новые запуски по умолчанию из консоли и локальные вебхуки). Всё уже закреплённое не меняется.
 
 - Ожидающие и активные запуски завершаются на версии `gv_`, записанной при принятии.
-- Повтор принятого `--idempotency-key` возвращает квитанцию исходной версии.
+- [Повтор запроса с тем же ключом и параметрами](./runs.md#повтор-запроса-из-скрипта) возвращает квитанцию исходной версии.
 - Явный вызов `--graph-version "$gv_v2"` продолжит запускать `gv_v2`, пока версия активна.
 - Существующие [еженедельные расписания](./automation.md) сохраняют версию, указанную в `kora schedule set`.
 

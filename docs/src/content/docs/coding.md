@@ -106,10 +106,10 @@ On Team, have an Editor publish the graph and an Admin enable its account. An Op
 On a personal Mac, `kora run` starts the version it deploys.
 
 ```sh
-kora run graph.py --idempotency-key fix-1 --timeout 600 --json
+kora run graph.py --timeout 600 --json
 ```
 
-Save the run and attempt IDs. Reuse the same idempotency key for a retry of the same request. A CLI wait timeout leaves the run active. Follow it with `kora events run_ID --json` and `kora result run_ID --json`. Each coding attempt has up to 15 minutes, subject to shorter workflow and lease deadlines.
+Save the run and attempt IDs. A CLI wait timeout leaves the run active. Follow it with `kora events run_ID --json` and `kora result run_ID --wait --json`. Each coding attempt has up to 15 minutes, subject to shorter workflow and lease deadlines.
 
 Replace `att_ID` with the coding step's `attempt_id` from events. Run the checks below from the original project root. They leave the checkout unchanged.
 

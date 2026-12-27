@@ -1394,6 +1394,7 @@ def test_macos_static_checks_build_offline_with_the_locked_frontend_and_xcode() 
     frozen = step_running(steps, "pnpm --dir web install --frozen-lockfile")
     xcode = step_running(steps, "xcode-select --switch")
     build = step_running(steps, "uv build")
+    pyright = step_running(steps, "uv run --no-sync pyright")
     vite = step_running(steps, "pnpm --dir web run build")
     sync = step_running(steps, "uv sync --locked --no-build")
 
@@ -1406,7 +1407,17 @@ def test_macos_static_checks_build_offline_with_the_locked_frontend_and_xcode() 
             "${{ matrix.lane != 'local-runtime' && matrix.lane != 'local-runtime-2' "
             "&& matrix.lane != 'storage-source' }}"
         )
-        for index in (prepare_node, node, pnpm, frozen)
+        for index in (prepare_node, node)
+    )
+    assert node < dependencies < pyright < sync
+    assert steps[pyright]["if"] == "${{ matrix.lane == 'type-checks' }}"
+    assert all(
+        steps[index]["if"]
+        == (
+            "${{ matrix.lane != 'local-runtime' && matrix.lane != 'local-runtime-2' "
+            "&& matrix.lane != 'storage-source' && matrix.lane != 'type-checks' }}"
+        )
+        for index in (pnpm, frozen)
     )
     assert [step.get("id") for step in steps if "uv build" in str(step.get("run"))] == [
         "distributions"

@@ -71,6 +71,7 @@ INSTALLED_CONFORMANCE = "tests/conformance/test_installed_conformance.py"
 STORAGE_ARGUMENTS = (*STORAGE_SOURCE_ARGUMENTS, INSTALLED_CONFORMANCE)
 LOCAL_RUNTIME_PATH = "tests/plugins/runtime/local"
 STATIC_CHECK_LANE = "static-checks"
+MACOS_TYPE_CHECK_LANE = "type-checks"
 LOCAL_RUNTIME_SELECTION = ("-m", "not measurement")
 LAUNCHER_MODULE = f"{LOCAL_RUNTIME_PATH}/test_launcher.py"
 BOUND_NATIVE_LAUNCH_MODULE = f"{LOCAL_RUNTIME_PATH}/test_bound_native_launch.py"
@@ -792,6 +793,7 @@ def matrix_rows(counts: Mapping[str, int]) -> dict[str, list[MatrixRow]]:
     for system, python, databases in ENVIRONMENTS:
         count = counts[environment_key(system, python)]
         for lane in (
+            *((MACOS_TYPE_CHECK_LANE,) if system == MACOS else ()),
             STATIC_CHECK_LANE,
             *special_lanes(system, python),
             *general_lanes(count),
@@ -823,7 +825,10 @@ def matrix_rows(counts: Mapping[str, int]) -> dict[str, list[MatrixRow]]:
 def matrix_of(operating_system: str, python: str, lane: str) -> str:
     if operating_system != MACOS:
         return "linux"
-    if lane in special_lanes(operating_system, python) or lane == STATIC_CHECK_LANE:
+    if lane in special_lanes(operating_system, python) or lane in (
+        STATIC_CHECK_LANE,
+        MACOS_TYPE_CHECK_LANE,
+    ):
         return "macos"
     return "macos_general"
 
