@@ -140,9 +140,15 @@ def _output(event: JsonObject, schema: JsonObject) -> OutputCandidate:
 
 class _Stream:
     def __init__(
-        self, workspace: AgentWorkspace, sink: CodexUsageSink, *, team: bool
+        self,
+        workspace: AgentWorkspace,
+        sink: CodexUsageSink,
+        *,
+        team: bool,
+        read_only: bool,
     ) -> None:
         self.team = team
+        self.read_only = read_only
         self.workspace = workspace
         self.sink = sink
         self.session: str | None = None
@@ -163,7 +169,8 @@ class _Stream:
             and event.get("model") == MODEL
             and event.get("apiKeySource")
             == ("ANTHROPIC_API_KEY" if self.team else "none")
-            and event.get("permissionMode") == "bypassPermissions"
+            and event.get("permissionMode")
+            == ("dontAsk" if self.read_only else "bypassPermissions")
             and event.get("cwd") == str(self.workspace.root)
             and plugins is not None
             and set(plugins) <= REVIEWED_PLUGINS
@@ -173,22 +180,25 @@ class _Stream:
         for server in servers:
             _require(self.workspace.mcp and _object(server).get("source") == "dynamic")
         self.tools = {require_identifier(tool) for tool in tools}
-        _require(
-            {
-                "Read",
-                "Write",
-                "Edit",
-                "Bash",
-                "WebFetch",
-                "WebSearch",
-                "StructuredOutput",
-            }
-            <= self.tools
-            and (
-                self.workspace.mcp
-                or not any(name.startswith("mcp__") for name in self.tools)
+        if self.read_only:
+            _require(not self.workspace.mcp and tools == ["StructuredOutput"])
+        else:
+            _require(
+                {
+                    "Read",
+                    "Write",
+                    "Edit",
+                    "Bash",
+                    "WebFetch",
+                    "WebSearch",
+                    "StructuredOutput",
+                }
+                <= self.tools
+                and (
+                    self.workspace.mcp
+                    or not any(name.startswith("mcp__") for name in self.tools)
+                )
             )
-        )
         self.session = require_identifier(event.get("session_id"))
 
     def message(self, event: JsonObject) -> None:
@@ -310,8 +320,9 @@ async def read_claude_turn(
     workspace: AgentWorkspace,
     *,
     team: bool = False,
+    read_only: bool = False,
 ) -> SessionResult:
-    stream = _Stream(workspace, sink, team=team)
+    stream = _Stream(workspace, sink, team=team, read_only=read_only)
     remaining = 16 * 1024 * 1024
     try:
         for _ in range(16384):

@@ -5,13 +5,17 @@ import sys
 import time
 from collections.abc import Generator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
+from kora.dsl import Harness
+from kora.ir.cost import UsageRow
 from kora.ir.json import JsonObject, parse_json_object
 from kora.models.graphs import DeployResponse
 from kora.models.run_events import RunEventPage
 from kora.models.run_result import RunResult
 from kora.models.runs import AcceptedRun
+from kora.plugins.harness.claude.personal_stream import MODEL as CLAUDE_MODEL
 
 GRAPH = Path(__file__).resolve().parents[4] / "examples" / "feedback" / "graph.py"
 CLI = Path(sys.prefix) / "bin" / "kora"
@@ -52,17 +56,56 @@ def cli(directory: Path, env: dict[str, str], *arguments: str) -> JsonObject:
     return parse_json_object(json.loads(result.stdout), max_depth=64)
 
 
+@dataclass(frozen=True, slots=True)
+class LiveSettings:
+    executable: Path
+    directory: Path
+    harness: Harness
+
+    def service_environment(self) -> dict[str, str]:
+        key = f"KORA_PERSONAL_{self.harness.name}"
+        return {**environment(), key: str(self.executable)}
+
+    def source(self, example: Path) -> str:
+        source = example.read_text()
+        if "Harness.CODEX" not in source:
+            raise RuntimeError("missing example harness")
+        return source.replace("Harness.CODEX", f"Harness.{self.harness.name}")
+
+
+def parse_settings(args: list[str]) -> LiveSettings:
+    flags = {"--pi": Harness.PI, "--claude": Harness.CLAUDE}
+    harness = Harness.CODEX
+    if args and args[0] in flags:
+        harness = flags[args[0]]
+        args = args[1:]
+    if len(args) != 2 or any(arg.startswith("-") for arg in args):
+        raise SystemExit("Expected [--pi | --claude] EXECUTABLE NEW_STATE_DIRECTORY.")
+    return LiveSettings(Path(args[0]).absolute(), Path(args[1]).resolve(), harness)
+
+
+def valid_usage(row: UsageRow, harness: Harness) -> bool:
+    if row.billing_class != "subscription" or row.source:
+        return False
+    if harness is Harness.CLAUDE:
+        return (
+            row.model == CLAUDE_MODEL
+            and (row.reported_usd is None or row.basis == "harness_list")
+            and "output_tokens" in row.known_token_fields
+            and row.output_tokens > 0
+        )
+    return row.reported_usd is None
+
+
 @contextmanager
 def serving(
-    directory: Path,
-    executable: Path,
+    settings: LiveSettings,
     *,
     restart: bool,
-    pi: bool = False,
     coding: str | None = None,
 ) -> Generator[dict[str, str], None, None]:
-    variable = "KORA_PERSONAL_PI" if pi else "KORA_PERSONAL_CODEX"
-    service = {**environment(), variable: str(executable)}
+    directory = settings.directory
+    service = settings.service_environment()
     if coding is not None:
         service["KORA_REPOSITORIES"] = coding
     credentials = directory / "credentials"
@@ -112,8 +155,9 @@ def serving(
 
 
 def execute(
-    directory: Path, env: dict[str, str], version: str, index: int
+    settings: LiveSettings, env: dict[str, str], version: str, index: int
 ) -> RunResult:
+    directory = settings.directory
     args = [
         "trigger",
         "feedback",
@@ -147,53 +191,44 @@ def execute(
         or result.run_id != run
         or result.node_path != "triage"
         or result.output != expected
-        or any(
-            row.billing_class != "subscription"
-            or row.reported_usd is not None
-            or row.source
-            for row in result.usage
-        )
+        or not result.usage
+        or any(not valid_usage(row, settings.harness) for row in result.usage)
     ):
         raise RuntimeError(f"inconsistent run {run}")
     return result
 
 
-def setup(example: Path) -> tuple[Path, Path, bool, JsonObject]:
-    pi = sys.argv[1:2] == ["--pi"]
-    args = sys.argv[2:] if pi else sys.argv[1:]
-    if len(args) != 2:
-        raise SystemExit("Expected [--pi] EXECUTABLE NEW_STATE_DIRECTORY.")
+def setup(example: Path) -> tuple[LiveSettings, JsonObject]:
+    settings = parse_settings(sys.argv[1:])
     os.umask(0o077)
-    directory = Path(args[1]).resolve()
+    directory = settings.directory
     directory.mkdir(mode=0o700)
-    executable = Path(args[0]).absolute()
-    if pi:
-        source = example.read_text().replace("Harness.CODEX", "Harness.PI")
+    if settings.harness is not Harness.CODEX:
+        source = settings.source(example)
         example = directory / "graph.py"
         example.write_text(source)
     compiled = cli(
         directory, environment(), "compile", str(example), "--format", "json"
     )
-    return directory, executable, pi, compiled
+    return settings, compiled
 
 
 def main() -> None:
-    directory, executable, pi, compiled = setup(GRAPH)
+    settings, compiled = setup(GRAPH)
+    directory = settings.directory
     document = directory / "feedback.json"
     document.write_text(json.dumps(compiled))
-    with serving(directory, executable, pi=pi, restart=False) as env:
+    with serving(settings, restart=False) as env:
         deploy = DeployResponse.model_validate(
             cli(directory, env, "deploy", str(document), "--json")
         )
-        results = [
-            execute(directory, env, deploy.graph_version_id, i) for i in range(2)
-        ]
+        results = [execute(settings, env, deploy.graph_version_id, i) for i in range(2)]
     if (
         results[0].run_id == results[1].run_id
         or results[0].attempt_id == results[1].attempt_id
     ):
         raise RuntimeError("runs shared an identity")
-    with serving(directory, executable, pi=pi, restart=True) as env:
+    with serving(settings, restart=True) as env:
         for result in results:
             stored = cli(directory, env, "result", result.run_id, "--json")
             if RunResult.model_validate(stored) != result:
