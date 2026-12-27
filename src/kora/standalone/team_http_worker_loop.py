@@ -820,11 +820,16 @@ def run_worker_command(
             from kora.cli.app import kora_version
 
             clock = SystemClock()
-            if settings.runtime == "docker" and docker_config and not claude:
+            if settings.runtime == "docker" and docker_config:
                 from kora.standalone.team_docker_worker import open_docker_worker
 
                 executor = open_docker_worker(
-                    Path(docker_config), settings, diagnostics, clock, host=docker_host
+                    Path(docker_config),
+                    settings,
+                    diagnostics,
+                    clock,
+                    host=docker_host,
+                    require_claude=claude,
                 )
                 prepare = executor.prepare_request
             elif (

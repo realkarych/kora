@@ -372,7 +372,9 @@ class AgentExecution:
         harness = claim.resolved_config.get("harness")
         return harness in (
             PERSONAL_HARNESSES
-            if self.team is None or self.team.local_team
+            if self.team is None
+            or self.team.local_team
+            or self.team.runtime == "docker"
             else ("codex", "pi")
         )
 

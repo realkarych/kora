@@ -813,7 +813,7 @@ def checked_session_metadata(
     )
     if (
         harness not in ("codex", "pi")
-        and not (harness == "claude" and personal and image_digest is None)
+        and not (harness == "claude" and (personal or image_digest is not None))
         or metadata.get("harness") != harness
         or _object(metadata.get("provenance")).get("image_digest") != image_digest
         or metadata.get("stop_reason") != "completed"

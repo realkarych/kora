@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from kora.__main__ import main
+from kora.cli.first_use import Harness
 from kora.cli.install_agent import (
     CODEX_HOST,
     DISTRIBUTIONS,
@@ -21,6 +22,7 @@ from kora.cli.install_agent import (
     latest_release,
     upgrade_hint,
 )
+from kora.plugins.harness.claude.personal import DARWIN_ARM64 as CLAUDE
 from kora.plugins.harness.codex.personal import (
     CODEX_HOST_BYTES,
     CODEX_HOST_NAME,
@@ -61,7 +63,7 @@ def distribution() -> tuple[Distribution, bytes]:
 
 
 def test_downloaded_executable_must_match_the_personal_runtime_pin() -> None:
-    trusted = {"codex": CODEX, "pi": PI}
+    trusted = {"claude": CLAUDE, "codex": CODEX, "pi": PI}
 
     pins = {agent: package.binary_digest for agent, package in DISTRIBUTIONS.items()}
 
@@ -217,4 +219,108 @@ def test_install_agent_requires_an_explicit_supported_name(
     result = main(arguments, {})
 
     assert result == 1
-    assert json.loads(capsys.readouterr().out) == {"error": "Choose codex or pi."}
+    assert json.loads(capsys.readouterr().out) == {
+        "error": "Choose claude, codex or pi."
+    }
+
+
+def test_claude_installs_native_binary_once_and_reports_pinned_login(
+    directory: int, tmp_path: Path
+) -> None:
+    pin = DISTRIBUTIONS["claude"]
+    digest = hashlib.sha256(CONTENT).hexdigest()
+    package = replace(
+        pin,
+        size=len(CONTENT),
+        binary_size=len(CONTENT),
+        digest=digest,
+        binary_digest=digest,
+    )
+    calls: list[httpx.Request] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, stream=httpx.ByteStream(CONTENT))
+
+    with httpx.Client(transport=httpx.MockTransport(serve)) as client:
+        install(client, directory, "claude", package)
+        install(client, directory, "claude", package)
+
+    (request,) = calls
+    assert request.method == "GET"
+    assert "authorization" not in request.headers
+    assert (
+        str(request.url)
+        == "https://downloads.claude.ai/claude-code-releases/2.1.302/darwin-arm64/claude"
+    )
+    assert pin.size == pin.binary_size == 267956720
+    assert pin.digest == pin.binary_digest == CLAUDE
+    assert (
+        Harness("claude").login_command
+        == '"$HOME/.local/share/kora/claude/2.1.302/claude" auth login'
+    )
+    (binary,) = tmp_path.iterdir()
+    assert binary.name == "claude"
+    assert binary.read_bytes() == CONTENT
+    assert stat.S_IMODE(binary.stat().st_mode) == 0o500
+
+
+@pytest.mark.parametrize("fault", ["digest", "truncated", "oversize", "redirect"])
+def test_claude_refuses_unverified_download(
+    directory: int, tmp_path: Path, fault: str
+) -> None:
+    digest = hashlib.sha256(CONTENT).hexdigest()
+    package = replace(
+        DISTRIBUTIONS["claude"],
+        size=len(CONTENT),
+        binary_size=len(CONTENT),
+        digest=digest,
+        binary_digest=digest,
+    )
+    calls: list[str] = []
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        if fault == "redirect":
+            return httpx.Response(302, headers={"Location": TARGET})
+        data = {
+            "digest": CONTENT.upper(),
+            "truncated": CONTENT[:-1],
+            "oversize": CONTENT + b"x",
+        }[fault]
+        return httpx.Response(200, stream=httpx.ByteStream(data))
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(serve)) as client,
+        pytest.raises(
+            ValueError, match="Incorrect download|Download limit|Unexpected release"
+        ),
+    ):
+        install(client, directory, "claude", package)
+
+    assert calls == [package.url]
+    assert not list(tmp_path.iterdir())
+
+
+def test_claude_command_refuses_an_existing_unverified_file(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path.resolve()
+    binary = home / Harness("claude").location
+    binary.parent.mkdir(parents=True, mode=0o700)
+    binary.write_bytes(CONTENT)
+    binary.chmod(0o500)
+
+    result = main(["install-agent", "claude", "--json"], {"HOME": str(home)})
+    out, err = capfd.readouterr()
+
+    assert result == 1
+    assert not err
+    failure = json.loads(out)["error"]
+    if os.uname().sysname == "Darwin" and os.uname().machine == "arm64":
+        assert "claude 2.1.302" in failure
+        assert "downloads.claude.ai" in failure
+    else:
+        assert "Apple silicon" in failure
+    assert str(home) not in failure
+    assert binary.read_bytes() == CONTENT

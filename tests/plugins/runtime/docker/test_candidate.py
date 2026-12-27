@@ -16,6 +16,7 @@ from tests.plugins.harness.codex.wire_fixture import wire
 from tests.plugins.runtime.docker.candidate import (
     PI_PROMPT,
     PROMPT,
+    SCHEMA,
     Harness,
     ProbeRefused,
     exchange,
@@ -37,11 +38,11 @@ def request(key: str, text: str, *, model: str = "gpt-5.4") -> bytes:
     )
 
 
-@pytest.mark.parametrize("harness", ["codex", "pi"])
+@pytest.mark.parametrize("harness", ["codex", "pi", "claude"])
 def test_candidate_prepares_profile_without_reusing_paths(
     storage_dir: Path, harness: Harness
 ) -> None:
-    launch = team_launch(harness, f"/opt/kora/{harness}")
+    launch = team_launch(harness, f"/opt/kora/{harness}", schema=SCHEMA)
     local = replace(
         launch,
         directories=tuple(
@@ -204,3 +205,56 @@ async def test_supervision_joins_provider_and_reaps_child(outcome: str) -> None:
             assert child.returncode == 0
         if outcome == "failed":
             assert child.returncode == 1
+
+
+def claude_message(key: str, fault: str) -> bytes:
+    text = PROMPT if fault != "prompt" else "private"
+    body = json.dumps(
+        {
+            "model": "claude-sonnet-5-5" if fault != "model" else "other",
+            "stream": True,
+            "messages": [{"role": "user", "content": [{"type": "text", "text": text}]}],
+            "tools": [
+                {
+                    "name": "Bash" if fault == "tool" else "StructuredOutput",
+                    "input_schema": SCHEMA,
+                }
+            ],
+        }
+    ).encode()
+    route = "responses" if fault == "route" else "messages?beta=true"
+    token = key if fault != "key" else "wrong"
+    return (
+        f"POST /v1/{route} HTTP/1.1\r\nHost: 127.0.0.1:8081\r\n"
+        f"x-api-key: {token}\r\nContent-Length: {len(body)}\r\n\r\n"
+    ).encode() + body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["key", "prompt", "model", "tool", "route", ""])
+async def test_claude_fixture_replies_only_to_authenticated_messages(
+    fault: str,
+) -> None:
+    key = "disposable"
+    async with wire() as connection:
+        await connection.send(claude_message(key, fault))
+        connection.peer_writer.write_eof()
+
+        if fault:
+            with pytest.raises(ProbeRefused):
+                await exchange(connection.reader, connection.writer, "claude", key)
+        else:
+            await exchange(connection.reader, connection.writer, "claude", key)
+        connection.writer.write_eof()
+        data = await connection.peer_reader.read()
+
+        if fault:
+            assert data == b""
+        else:
+            assert key.encode() not in data
+            assert data.startswith(b"HTTP/1.1 200 OK")
+            assert b"event: message_start" in data
+            assert b'"name":"StructuredOutput"' in data
+            assert b'"input_tokens":100' in data
+            assert b'"output_tokens":10' in data
+            assert b"event: message_stop" in data

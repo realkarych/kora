@@ -1599,6 +1599,18 @@ def compose_application(
             return environment
         return {**environment, "KORA_STATE_DIR": state_dir}
 
+    def agent_profile(
+        state_dir: str | None, claude: bool, path: str | None, as_json: bool
+    ) -> Mapping[str, str]:
+        from kora.cli.first_use import CLAUDE
+        from kora.cli.output import invalid_argument
+
+        if path is None:
+            return profile(state_dir)
+        if not claude:
+            invalid_argument("An executable path requires --claude.", as_json)
+        return {**profile(state_dir), CLAUDE: path}
+
     def operator_profile(state_dir: str | None) -> Mapping[str, str]:
         from kora.cli.first_use import default_profile
 
@@ -1607,10 +1619,10 @@ def compose_application(
     @app.command(
         name="install-agent",
         cls=SingleValueCommand,
-        help="Install a pinned personal Codex or Pi executable.",
+        help="Install a pinned personal Claude Code, Codex or Pi executable.",
     )
     def install_agent(
-        agent: Annotated[str, typer.Argument(help="codex or pi")],
+        agent: Annotated[str, typer.Argument(help="claude, codex or pi")],
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
         from kora.cli.install_agent import install_agent_command
@@ -1638,6 +1650,9 @@ def compose_application(
     def setup(
         port: Annotated[int, typer.Option("--port", min=0, max=65535)] = 0,
         state_dir: StateDir = None,
+        path: str | None = typer.Argument(
+            None, help="Absolute native Claude Code path with --claude."
+        ),
         codex: str | None = typer.Option(
             None, "--codex", help="Absolute native Codex path (KORA_PERSONAL_CODEX)."
         ),
@@ -1650,7 +1665,7 @@ def compose_application(
         from kora.cli.personal import personal_command
 
         personal_command(
-            profile(state_dir),
+            agent_profile(state_dir, claude, path, as_json),
             as_json,
             port=port,
             codex=codex,
@@ -1702,6 +1717,9 @@ def compose_application(
     def up(
         port: Annotated[int, typer.Option("--port", min=0, max=65535)] = 8000,
         state_dir: StateDir = None,
+        path: str | None = typer.Argument(
+            None, help="Absolute native Claude Code path with --claude."
+        ),
         codex: str | None = typer.Option(
             None, "--codex", help="Native Codex executable."
         ),
@@ -1720,7 +1738,12 @@ def compose_application(
         from kora.cli.personal import personal_command
 
         personal_command(
-            profile(state_dir), as_json, port=port, codex=codex, pi=pi, claude=claude
+            agent_profile(state_dir, claude, path, as_json),
+            as_json,
+            port=port,
+            codex=codex,
+            pi=pi,
+            claude=claude,
         )
 
     @app.command(help="Stop the personal service and preserve its state.")
@@ -1805,7 +1828,10 @@ def compose_application(
         runtime: Annotated[str | None, typer.Option("--runtime")] = None,
         claude: Annotated[
             bool,
-            typer.Option("--claude", help="Select Claude Code with --runtime local."),
+            typer.Option(
+                "--claude",
+                help="Select Claude Code locally or require it in Docker.",
+            ),
         ] = False,
         docker_config: Annotated[
             str | None,
@@ -2671,6 +2697,9 @@ def compose_application(
             help="Check the personal installation, agent binary and service.",
         ),
         state_dir: StateDir = None,
+        path: str | None = typer.Argument(
+            None, help="Absolute native Claude Code path with --claude."
+        ),
         codex: str | None = typer.Option(
             None, "--codex", help="Native Codex path for --personal."
         ),
@@ -2701,7 +2730,7 @@ def compose_application(
         settings = doctor_settings if doctor_settings is not None else DoctorSettings()
         doctor(
             diagnostics,
-            profile(state_dir),
+            agent_profile(state_dir, claude, path, as_json),
             replace(settings, personal=personal, codex=codex, pi=pi, claude=claude),
             as_json,
             None if state_root is None else str(Path(state_root).absolute()),

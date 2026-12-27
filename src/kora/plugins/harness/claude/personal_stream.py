@@ -312,6 +312,12 @@ class _Stream:
             and event.get("permission_denials") == []
             and not event.get("errors")
         )
+        try:
+            output = _output(event, schema)
+        except PersonalResultError:
+            if not (self.team and self.read_only):
+                raise
+            output = None
         return SessionResult(
             harness="claude",
             session_id=self.session,
@@ -322,8 +328,8 @@ class _Stream:
             api_error_status=None,
             error_class=None,
             error_summary=None,
-            output=_output(event, schema),
-            output_diagnostic=None,
+            output=output,
+            output_diagnostic="output_invalid" if output is None else None,
             usage=self.sink.ledger.rows(),
             usage_coverage=self.sink.ledger.coverage(result_seen=True),
             turns=turns,

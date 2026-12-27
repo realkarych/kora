@@ -7,8 +7,6 @@ from kora.protocols.attempt_trace import TRACE_VERSION
 def capture_for(
     version: str | None, harness: object, *, team: bool, attached: bool = False
 ) -> TurnCapture | None:
-    if harness == "claude" and attached:
-        return None
     if version != TRACE_VERSION or harness not in ("codex", "pi", "claude"):
         return None
 
@@ -20,7 +18,7 @@ def capture_for(
             return AttachedTrace(name, thread_id=thread, turn_id=turn)
         return HarnessTrace(name, team=team, thread_id=thread, turn_id=turn)
 
-    capture = TurnCapture(create, attached=attached)
+    capture = TurnCapture(create, attached=attached and harness != "claude")
     if harness in ("pi", "claude"):
         capture.bind(None, None)
     return capture

@@ -1,7 +1,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Literal
 
 from pydantic import ValidationError
 
@@ -10,6 +9,7 @@ from kora.models.first_agent import PersonalRequest
 from kora.models.graphs import OpaqueObject
 from kora.models.team_http_worker import WorkerAgentResultPayload, WorkerErrorValue
 from kora.models.worker_claims import WorkerClaim
+from kora.plugins.harness.claude.personal_stream import MODEL as CLAUDE_MODEL
 from kora.plugins.harness.codex.personal_result import (
     PersonalResultError,
     prepare_agent_artifacts,
@@ -22,6 +22,7 @@ from kora.protocols.evidence import ClosureEvidence
 from kora.protocols.harness import SessionResult
 from kora.protocols.identity import Handle
 from kora.runner.native_io import observed
+from kora.standalone.team_harness import TeamHarness
 from kora.standalone.team_http_worker_loop import (
     WorkerExecutionOutcome,
     WorkerExecutionRefused,
@@ -30,7 +31,7 @@ from kora.standalone.team_http_worker_loop import (
 
 @dataclass(frozen=True, slots=True, repr=False)
 class AttachedTurn:
-    harness: Literal["codex", "pi"]
+    harness: TeamHarness
     request: PersonalRequest
     loop: asyncio.AbstractEventLoop
     authorize: Callable[[], Awaitable[None]]
@@ -108,12 +109,13 @@ def team_outcome(
     if runtime is None or runtime.container is None:
         raise WorkerExecutionRefused()
     container = runtime.container
+    model = CLAUDE_MODEL if session.harness == "claude" else MODEL
     if (
         session.harness != claim.resolved_config.get("harness")
         or session.installed_version != version
         or session.billing_class != "api_key"
         or any(
-            row.billing_class != "api_key" or row.model != MODEL
+            row.billing_class != "api_key" or row.model != model
             for row in session.usage
         )
     ):
@@ -140,7 +142,7 @@ def team_outcome(
     try:
         artifacts = prepare_agent_artifacts(
             session,
-            model=MODEL,
+            model=model,
             worker_id=claim.current_grant.worker_id,
             price=claim.price_table,
             attempt_id=claim.attempt_id,

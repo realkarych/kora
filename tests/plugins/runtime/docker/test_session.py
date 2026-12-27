@@ -4,6 +4,8 @@ from typing import Literal
 
 import pytest
 
+from kora.plugins.harness.claude.personal_stream import CLAUDE_VERSION
+from kora.plugins.harness.claude.personal_stream import MODEL as CLAUDE_MODEL
 from kora.plugins.harness.codex.app_server_rpc import READ_SIZE
 from kora.plugins.harness.codex.chatgpt import DISABLED_FEATURES
 from kora.plugins.harness.codex.launch_configuration import (
@@ -33,9 +35,10 @@ from tests.plugins.harness.codex.test_app_server_usage import FIRST, notice
 from tests.plugins.harness.codex.test_chatgpt import reply, request
 from tests.plugins.harness.codex.test_selected_startup import THREAD_ID
 from tests.plugins.harness.codex.wire_fixture import Wire, future_deadline, wire
+from tests.plugins.runtime.docker.claude_peer import claude_reply, claude_request
 from tests.team_authorization.test_team_pi import stream
 
-Harness = Literal["codex", "pi"]
+Harness = Literal["codex", "pi", "claude"]
 PROMPT = "Classify"
 PI_REQUEST = b'Output JSON schema\n{"type":"object"}\n\nClassify'
 UNTRUSTED = (
@@ -161,7 +164,7 @@ def codex_reply(*, terminal: bytes | None = None) -> bytes:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("harness", ["codex", "pi"])
+@pytest.mark.parametrize("harness", ["codex", "pi", "claude"])
 async def test_native_observations_are_projected_on_the_host(harness: Harness) -> None:
     turn = Turn()
     async with wire() as connection:
@@ -180,6 +183,11 @@ async def test_native_observations_are_projected_on_the_host(harness: Harness) -
             }
             turn.reader.feed_data(codex_reply())
             assert await connection.peer_reader.read() == b""
+        elif harness == "claude":
+            assert await connection.peer_reader.read() == claude_request(
+                PROMPT, {"type": "object"}
+            )
+            turn.reader.feed_data(claude_reply())
         else:
             assert await connection.peer_reader.read() == PI_REQUEST
             turn.reader.feed_data(stream("ok"))
@@ -188,13 +196,17 @@ async def test_native_observations_are_projected_on_the_host(harness: Harness) -
         result = await task
 
         assert result.harness == harness
-        expected = CODEX_VERSION if harness == "codex" else PI_SUITE_VERSION
+        expected = {
+            "codex": CODEX_VERSION,
+            "pi": PI_SUITE_VERSION,
+            "claude": CLAUDE_VERSION,
+        }[harness]
         assert result.installed_version == expected
         assert checked_structured_output(result).value == {"ok": True}
         assert result.billing_class == "api_key"
         (row,) = result.usage
         assert row.billing_class == "api_key"
-        assert row.model == "gpt-5.4"
+        assert row.model == (CLAUDE_MODEL if harness == "claude" else "gpt-5.4")
         assert row.output_tokens == 10
         assert not connection.writer.is_closing()
 
@@ -233,7 +245,7 @@ async def test_codex_refuses_wrong_linux_profile_before_prompt(fault: str) -> No
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("harness", ["codex", "pi"])
+@pytest.mark.parametrize("harness", ["codex", "pi", "claude"])
 @pytest.mark.parametrize("fault", ["revoked", "stop", "premature", "cancel"])
 async def test_dispatch_race_never_releases_prompt(
     harness: Harness, fault: str
@@ -250,7 +262,11 @@ async def test_dispatch_race_never_releases_prompt(
         elif fault == "stop":
             turn.stop.set()
         elif fault == "premature":
-            turn.reader.feed_data(stream("ok") if harness == "pi" else codex_reply())
+            turn.reader.feed_data(
+                {"claude": claude_reply(), "pi": stream("ok"), "codex": codex_reply()}[
+                    harness
+                ]
+            )
         else:
             task.cancel()
         if fault in ("revoked", "premature"):
@@ -264,7 +280,7 @@ async def test_dispatch_race_never_releases_prompt(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("harness", ["codex", "pi"])
+@pytest.mark.parametrize("harness", ["codex", "pi", "claude"])
 @pytest.mark.parametrize("fault", ["stopped", "expired", "infinite", "preloaded"])
 async def test_no_start_when_ineligible(harness: Harness, fault: str) -> None:
     turn = Turn()
@@ -285,7 +301,7 @@ async def test_no_start_when_ineligible(harness: Harness, fault: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("harness", ["codex", "pi"])
+@pytest.mark.parametrize("harness", ["codex", "pi", "claude"])
 @pytest.mark.parametrize(
     "fault", ["result", "truncated", "trailing", "tool", "connection", "stop"]
 )
@@ -301,6 +317,12 @@ async def test_candidate_output_cannot_replace_a_turn(
             await request(connection, "turn/start")
             tool = frame({"id": 7, "method": "item/tool/call", "params": {}})
             reply_bytes = codex_reply()
+        elif harness == "claude":
+            assert await connection.peer_reader.read() == claude_request(
+                PROMPT, {"type": "object"}
+            )
+            tool = claude_reply("tool")
+            reply_bytes = claude_reply()
         else:
             assert await connection.peer_reader.read() == PI_REQUEST
             tool = stream("tool")
@@ -330,7 +352,7 @@ async def test_candidate_output_cannot_replace_a_turn(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("harness", ["codex", "pi"])
+@pytest.mark.parametrize("harness", ["codex", "pi", "claude"])
 async def test_failed_turn_keeps_native_usage(harness: Harness) -> None:
     turn = Turn()
     turn.release.set()
@@ -345,6 +367,11 @@ async def test_failed_turn_keeps_native_usage(harness: Harness) -> None:
                 error={"message": "private-canary", "codexErrorInfo": "unauthorized"},
             )
             payload = codex_reply(terminal=terminal)
+        elif harness == "claude":
+            assert await connection.peer_reader.read() == claude_request(
+                PROMPT, {"type": "object"}
+            )
+            payload = claude_reply("malformed")
         else:
             assert await connection.peer_reader.read() == PI_REQUEST
             payload = stream("malformed")
@@ -357,6 +384,8 @@ async def test_failed_turn_keeps_native_usage(harness: Harness) -> None:
         assert result.error_summary is None
         if harness == "codex":
             assert result.error_class == "config_error"
+        elif harness == "claude":
+            assert result.output_diagnostic == "output_invalid"
         else:
             assert result.output_diagnostic == "output_invalid_json"
         assert result.usage[0].output_tokens == 10
