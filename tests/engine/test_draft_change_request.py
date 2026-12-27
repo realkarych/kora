@@ -24,6 +24,7 @@ from kora.db.identifiers import IdentifierGenerator
 from kora.db.tables import approval_request, artifact_version, node_instance, run, wait
 from kora.engine.bound_approval import (
     MAX_OBSERVATION_BYTES,
+    WAIT_KIND_APPROVAL,
     BoundApprovalSpec,
     ObservationBackoff,
     PendingHeadObservation,
@@ -39,6 +40,7 @@ from kora.engine.draft_change_request import (
 from kora.engine.expiry_context import ExpiryContext
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.locks import TransitionLocks
+from kora.engine.wait_events import activate_wait_event
 from kora.ir import PrincipalRef
 from kora.ir.json import JsonObjectField
 from kora.ir.node import ErrorClass
@@ -59,8 +61,10 @@ from kora.protocols.vcs import (
 )
 from tests.db.closing import until
 from tests.db.seed import DIGEST, START, FakeClock, Seeder, fixed_randomness
+from tests.engine.expiry_support import expiry_context
 from tests.engine.promotion_support import READ_LIMITS
 from tests.engine.test_bound_approval import ObservingReader
+from tests.engine.test_wait_events import waiting
 from tests.fixtures.provider_tooling.src.kora_tooling_fixture.github_exercises import (
     exercise_for,
 )
@@ -2436,3 +2440,83 @@ async def test_dispatch_rechecks_the_reviewed_facts_before_creating_a_draft(
         assert head.calls == (1 if while_checking else 0)
         assert harness.server.posts == 0
         assert saved.draft_action is None
+
+
+@pytest.mark.asyncio
+async def test_telegram_cannot_answer_bound_inbox_or_publish(
+    database: Database, tmp_path: Path
+) -> None:
+    case = await waiting(database)
+    with _github_harness(tmp_path, ChangeRequestCase.CREATE) as harness:
+        async with database.transaction() as writer:
+            context = await expiry_context(writer, case.run, False)
+            seed = Seeder(writer)
+            node = await seed.node(case.run.run_id, "approve_draft_pr")
+            artifact = seed.new_id()
+            await writer.execute(
+                artifact_version.insert().values(
+                    id=artifact,
+                    run_id=case.run.run_id,
+                    node_instance_id=node,
+                    output_name="patch",
+                    type_name="VcsRef",
+                    contract_digest=DIGEST,
+                    validation_result={"outcome": "valid"},
+                    digest_selection=[""],
+                    digest=DIGEST,
+                    size=16,
+                    inline={},
+                    payload_digest=DIGEST,
+                    status="published",
+                    payload_state="present",
+                    **seed.stamps(),
+                )
+            )
+            approval = await open_bound_approval(
+                context,
+                BoundApprovalSpec(
+                    node_id=node,
+                    node_path="approve_draft_pr",
+                    context_artifact_version_id=artifact,
+                    bound_commit_sha=harness.published.head,
+                    gate_digests={"checks": DIGEST},
+                    target_ref=_published_ref(harness.published),
+                    form=JsonObjectField({"version": 2, "question": "Approve?"}),
+                    wake_at=START + timedelta(hours=1),
+                ),
+            )
+        message = case.delivery.model_copy(
+            update={"payload": JsonObjectField({"answer": "approve"})}
+        )
+
+        accepted = await case.send(database, message)
+        async with database.transaction() as writer:
+            attempted = await activate_wait_event(
+                await expiry_context(writer, case.run, False), approval.wait_id
+            )
+        outcome = await dispatch_draft_change_request(
+            database,
+            case.run.scope.namespace_id,
+            approval.approval_id,
+            harness.provider,
+            harness.provider,
+            _dispatch_for(harness.case, harness.published),
+            harness.context,
+            harness.create_context,
+        )
+        async with database.read_transaction() as reader:
+            inbox = (await reader.execute(select(approval_request))).one()
+            timer = (
+                await reader.execute(select(wait).where(wait.c.id == approval.wait_id))
+            ).one()
+
+        assert accepted
+        assert not attempted
+        assert timer.kind == WAIT_KIND_APPROVAL
+        assert timer.status == "open"
+        assert inbox.status == "pending"
+        assert inbox.response is None
+        assert inbox.approver is None
+        assert outcome.status == "refused"
+        assert outcome.reason == "approval_not_approved"
+        assert harness.server.posts == 0
