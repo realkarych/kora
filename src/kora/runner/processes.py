@@ -826,20 +826,20 @@ class GatedProcess:
                             self._gate_close_failed = True
                         raise
                     input_descriptor = stdio_child.fileno()
-                directory = os.dup(cwd_descriptor)
-                child_descriptors.callback(os.close, directory)
-                output = (
-                    input_descriptor
-                    if self._stdio is not None
-                    else self._output_descriptor(
-                        self._launch.stdout, child_descriptors, stdout_sink
-                    )
-                )
                 if separate_stdin:
                     self._stdin, child_input = socket.socketpair()
                     child_descriptors.callback(child_input.close)
                     self._stdin.setblocking(False)
                     input_descriptor = child_input.fileno()
+                directory = os.dup(cwd_descriptor)
+                child_descriptors.callback(os.close, directory)
+                output_descriptor = (
+                    stdio_child.fileno()
+                    if stdio_child is not None
+                    else self._output_descriptor(
+                        self._launch.stdout, child_descriptors, stdout_sink
+                    )
+                )
                 errors = self._output_descriptor(self._launch.stderr, child_descriptors)
                 environment = {
                     "KORA_GATE_CONTROL_FD": str(child.fileno()),
@@ -858,7 +858,7 @@ class GatedProcess:
                         [sys.executable, "-I", "-m", "kora.runner.gate"],
                         stdin=input_descriptor,
                         shell=False,
-                        stdout=output,
+                        stdout=output_descriptor,
                         stderr=errors,
                         env=environment,
                         close_fds=True,

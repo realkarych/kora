@@ -474,6 +474,28 @@ async def test_gated_stop_closes_unsent_stdin(tmp_path: Path) -> None:
     assert owner.closed
 
 
+def test_separate_stdin_requires_stdio_limit(tmp_path: Path) -> None:
+    clock = SystemClock()
+    deadline = clock.monotonic_ns() + WINDOW_NS
+    descriptor = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+
+    try:
+        with pytest.raises(ProcessError) as refused:
+            start_gated(
+                launch(MARK),
+                new_operation_id(),
+                descriptor,
+                deadline,
+                clock,
+                stdio_limit=None,
+                separate_stdin=True,
+            )
+    finally:
+        os.close(descriptor)
+
+    assert refused.value.condition is ProcessCondition.START_FAILED
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("separate_stdin", [False, True])
 async def test_gated_stdio_partial_start_closes_descriptors(
