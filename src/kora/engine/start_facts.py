@@ -247,7 +247,7 @@ def _facts(
         reports = {
             "groups" in node.inputs
             for node in document.graph.nodes.values()
-            if selection.personal
+            if selection.supports_dag
             and node.kind == "command"
             and node.config.cmd == FEEDBACK_COMMAND
             and node.inputs is not MISSING

@@ -17,8 +17,6 @@ from kora.ir.json import JsonObjectField
 from kora.models.first_agent import FirstAgentInstallation, prepare_docker_team_request
 from kora.models.worker_claims import WorkerClaim
 from kora.observability import ProcessDiagnostics
-from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
-from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.plugins.runtime.docker import (
     DEFAULT_CGROUP_ROOT,
     DEFAULT_MAX_RESPONSE_BYTES,
@@ -81,6 +79,7 @@ from kora.runner.registry import (
     write_atomically,
 )
 from kora.standalone.team_docker_session import AttachedTurn, team_outcome
+from kora.standalone.team_harness import TEAM_HARNESS_VERSIONS
 from kora.standalone.team_http_worker_loop import (
     FORBIDDEN_WORKER_ENV,
     HttpWorkerConfigError,
@@ -94,20 +93,13 @@ _UNAVAILABLE: Final = "worker_runtime_unavailable"
 
 
 class DockerWorkerConfiguration(BoundaryModel):
+    attach_stdio: bool = False
     runtime: DockerRuntimeConfiguration
     installation: FirstAgentInstallation
     harness: Literal["codex", "pi"] = "codex"
 
 
-def _harness_version(harness: str) -> str:
-    if harness == "codex":
-        return CODEX_VERSION
-    if harness == "pi":
-        return PI_SUITE_VERSION
-    raise ValueError(_UNAVAILABLE)
-
-
-def _read_config(path: Path) -> DockerWorkerConfiguration:
+def read_docker_config(path: Path) -> DockerWorkerConfiguration:
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(descriptor)
@@ -200,7 +192,7 @@ def open_docker_worker(
     attach_stdio: bool = False,
 ) -> "DockerWorkerExecutor":
     try:
-        config = _read_config(path)
+        config = read_docker_config(path)
         runtime = config.runtime
         installation = config.installation
         socket = Path(runtime.socket_path)
@@ -213,7 +205,7 @@ def open_docker_worker(
             settings.execution_domain_id != runtime.execution_domain_id
             or installation.execution_domain_id != runtime.execution_domain_id
             or installation.harness.implementation_version
-            != _harness_version(config.harness)
+            != TEAM_HARNESS_VERSIONS[config.harness]
             or runtime.lease_epoch != 1
             or not socket.is_absolute()
             or not stat.S_ISSOCK(socket.lstat().st_mode)
@@ -242,7 +234,9 @@ def open_docker_worker(
         _verify_engine(engine, runtime)
         open_created_directory(state).close()
         return DockerWorkerExecutor(
-            DockerRuntime(runtime, engine=engine, attach_stdio=attach_stdio),
+            DockerRuntime(
+                runtime, engine=engine, attach_stdio=attach_stdio or config.attach_stdio
+            ),
             installation,
             local,
             diagnostics,
@@ -350,7 +344,7 @@ class DockerWorkerExecutor:
             prepared = prepare_docker_team_request(
                 claim,
                 self.installation,
-                version=_harness_version(self.harness),
+                version=TEAM_HARNESS_VERSIONS[self.harness],
                 harness=self.harness,
             )
             if len(prepared.payload) > config.max_response_bytes // 2:
@@ -390,7 +384,7 @@ class DockerWorkerExecutor:
             request = prepare_docker_team_request(
                 claim,
                 self.installation,
-                version=_harness_version(self.harness),
+                version=TEAM_HARNESS_VERSIONS[self.harness],
                 harness=self.harness,
             )
         except ValueError:
@@ -614,7 +608,7 @@ class DockerWorkerExecutor:
                 claim,
                 session,
                 closure,
-                version=_harness_version(self.harness),
+                version=TEAM_HARNESS_VERSIONS[self.harness],
                 duration_ms=(self.clock.monotonic_ns() - started) // 1_000_000,
                 exit_code=exit_code,
             )

@@ -1,6 +1,6 @@
 # Decoupled Team Server Deployment
 
-This directory packages the decoupled `kora serve-team` control plane and `kora worker` runtime images alongside PostgreSQL 16 and RustFS object storage. The steps below start the control plane. Browser sign-in needs an OIDC override, and the bundled worker cannot execute team runs. See [Verification and limitations](#verification-and-limitations) and the separate [storage integration harness](../team/).
+This stack runs `kora serve-team` and a single `kora worker --runtime local` with PostgreSQL 16 and RustFS object storage. Both images use the same wheel. The worker registers and polls over verified HTTPS. It can run built-in transforms and feedback reports immediately. Add a [dedicated team harness](#run-agents) for agent steps. Use the OIDC override for browser sign-in and user API access. See also the [storage integration harness](../team/).
 
 For a synthetic OIDC stand, the installation owner can [protect one graph and stage prompt candidates](../../design/interfaces.md#stage-a-team-release-candidate). Supply `KORA_TEAM_GRAPH_PROTECTION` only to the server through a trusted override. Removing the variable leaves an existing protection in force. Use the documented deactivation command to resume ordinary publication.
 
@@ -19,14 +19,16 @@ All base images and downloaded build archives are pinned by SHA-256 digests alre
 The Compose stack enforces three networks:
 
 - `data` (`internal: true`): `postgres`, `objects`, `bucket-init`, and `serve-team`. No database or S3 host ports are published.
-- `worker` (`internal: true`): `serve-team` and `worker` only. Without OIDC, worker routes share the primary listener. Set `KORA_URL=https://serve-team:8443` in that case. The example worker URL uses the dedicated listener on port `8444` with OIDC enabled. `worker` has zero access to `postgres` or `objects` and receives zero `KORA_DATABASE_URL`, `KORA_TEAM_S3_*`, or `AWS_*` variables.
+- The internal `worker` network connects only `serve-team` and `worker`. The default `KORA_URL=https://serve-team:8443` uses the primary listener. With OIDC enabled set `KORA_URL=https://serve-team:8444` for the dedicated worker listener. Only the server receives database and object storage credentials.
 - `edge`: `serve-team` only, publishing port `8443` on `127.0.0.1` by default.
 
 ## Bootstrap Steps
 
-1. Copy `.env.example` to a private `.env`. For the default stack without OIDC, change `KORA_URL` to `https://serve-team:8443`. Set strong random values for `POSTGRES_PASSWORD` (use URL-safe alphanumeric/hex characters such as `openssl rand -hex 24` since it is embedded in `KORA_DATABASE_URL`), `KORA_TEAM_S3_ACCESS_KEY_ID`, `KORA_TEAM_S3_SECRET_ACCESS_KEY`, `KORA_TEAM_S3_STORE_ID` (64 lowercase hex characters), and a temporary `KORA_WORKER_TOKEN` for Compose validation. Only the token issued in step 4 can authenticate the worker.
+1. Copy `.env.example` to a private `.env`. Set `KORA_WORKER_INCARNATION_ID` to a fresh identifier such as the output of `openssl rand -hex 16`. Keep `KORA_WORKER_EXECUTION_DOMAIN_ID` stable for this worker volume. Both containers receive the same binding. Use a new incarnation whenever replacing the worker process and recreate the server with that binding. Set strong random values for `POSTGRES_PASSWORD` (use URL-safe alphanumeric/hex characters such as `openssl rand -hex 24` since it is embedded in `KORA_DATABASE_URL`), `KORA_TEAM_S3_ACCESS_KEY_ID`, `KORA_TEAM_S3_SECRET_ACCESS_KEY`, `KORA_TEAM_S3_STORE_ID` (64 lowercase hex characters), and a temporary `KORA_WORKER_TOKEN` for Compose validation. Only the token issued in step 4 can authenticate the worker.
 2. Under `./tls/`, provision an unencrypted TLS certificate/key pair (`server.crt`, `server.key`) and the issuing CA bundle (`ca.crt`). Include the hostname from `KORA_TEAM_HTTPS_ORIGIN` and `serve-team` in the server certificate’s subject alternative names (SANs). For the example origin, use `DNS:team.example.invalid` and `DNS:serve-team`. Use an IP SAN for a literal IP origin. Make the mounted files readable by UID/GID `10001:10001`.
-3. Build the images from this directory:
+   The worker needs a readable machine ID. The Linux default is `/etc/machine-id`. On hosts without that file, generate a stable, private installation ID once with `openssl rand -hex 16 > ./tls/machine-id` and set `KORA_WORKER_MACHINE_ID_HOST_PATH=./tls/machine-id`. Ensure UID 10001 can read the file. The worker volume must support the same local filesystem checks as staging.
+
+3. Build the images from this directory.
 
    ```sh
    docker compose --env-file .env build
@@ -44,10 +46,11 @@ The Compose stack enforces three networks:
 
    `db bootstrap-team` grants namespace administration. Only instance admins can create new identities. Add the caller’s OIDC `issuer` and `subject` to the `KORA_TEAM_INSTANCE_ADMIN` JSON array in `.env` before starting `serve-team`, for example `[{"issuer":"<oidc-issuer>","subject":"<admin-subject>"}]`. A namespace admin without this entry receives HTTP 403 (`API005`) when creating an identity.
 
-5. Start the team server:
+5. Put the issued value in `KORA_WORKER_TOKEN` in the private `.env` and start both services. Check the server log for `engine.worker.registered` and confirm that the worker stays up.
 
    ```sh
-   docker compose --env-file .env up -d --wait serve-team
+   docker compose --env-file .env up -d --wait serve-team worker
+   docker compose --env-file .env logs --tail 20 serve-team worker
    ```
 
 Protect stdout when running `kora db issue-worker-token`. The command prints the token once. Pass it to the worker via `KORA_WORKER_TOKEN`. If stdout is closed, read-only or redirected to `/dev/null`, Kora refuses issuance or rotation before changing the token. If output fails after the change commits, use `--rotate` with a working private destination and update the worker with the new token.
@@ -86,6 +89,33 @@ If `/healthz` returns 200 but both `/` and `/console/session` return 404, check 
 - `/staging` is mounted as a persistent Docker volume (`staging_data`) rather than `tmpfs`, matching the ext4 staging requirement documented in [`design/verification.md`](../../design/verification.md#isolated-team-storage-on-linux).
 - To enable browser sign-in, use a Compose override to pass the OIDC variables to `serve-team` and mount its public key file read-only. Setting variables only in `.env` does not add them to the service. Supply the variables (`KORA_TEAM_OIDC_ISSUER`, `KORA_TEAM_OIDC_CLIENT_ID`, `KORA_TEAM_OIDC_AUTH_ENDPOINT`, `KORA_TEAM_OIDC_TOKEN_ENDPOINT`, `KORA_TEAM_OIDC_PUBLIC_KEY_FILE`) as a complete group; omit them all when running without browser sign-in. Partial groups fail closed at startup.
 
+## Run agents
+
+Choose `KORA_WORKER_HARNESS=codex`, `pi` or `claude` in `.env`. Provision an operator-controlled directory on local storage owned by UID 10001 with mode 0700. Place a dedicated provider key in a private file named `api-key`. For Claude Code 2.1.302 supply the native Linux amd64 `claude` executable and an Anthropic key. Codex and Pi use an OpenAI key. For Codex 0.179.0 supply the Linux amd64 `codex` and `codex-code-mode-host` executables. For Pi 1.10.0 supply the native `pi` executable. Pin each binary with a private sibling file named `<binary>.sha256` containing the trusted lowercase SHA-256 hex digest alone. Use mode 0600 for the key and digests. The worker verifies each private copy before launch. Keep personal profiles and general host credentials outside the container.
+
+Add a worker-only override such as the following after configuring a trusted, restricted outbound network for the provider. The base worker network has no Internet access. Keep the data network isolated. Use this local runtime only for trusted jobs on a dedicated worker. Agent tools can read files available to their operating system user.
+
+```yaml
+services:
+  worker:
+    environment:
+      KORA_WORKER_AGENT_DIR: /opt/kora-agent
+    volumes:
+      - type: bind
+        source: /srv/kora-agent
+        target: /opt/kora-agent
+        read_only: true
+    networks:
+      - worker
+      - provider
+networks:
+  provider:
+    external: true
+    name: kora-provider
+```
+
+With OIDC, deploy a graph and enable its namespace graph account. Run it and inspect the result, cost and attempt trace with a user token that has transcript access. The server and worker share no writable directory. The worker keeps the closure registry, private scratch space and retained worktrees under `/worker`. For repository work, pass `KORA_TEAM_REPOSITORIES` to both services with the same repository keys, commit pins and MCP grants. Include the absolute path to a trusted Git checkout on the worker and mount the checkout with the access Git needs to manage worktrees. The server needs only the pins. See the [worker contract](../../design/interfaces.md) for details. Webhook key files belong on the server only.
+
 ## Backup and Recovery
 
 - Back up PostgreSQL using `pg_dump` against the `postgres` service inside the private `data` network.
@@ -94,6 +124,6 @@ If `/healthz` returns 200 but both `/` and `/console/session` return 404, check 
 
 ## Verification and limitations
 
-- **Worker startup and execution.** The bundled Compose worker omits `--docker-config`. With valid HTTPS settings and credentials it exits with code `78` (`worker_runtime_unavailable`) before registration, even if you set `KORA_WORKER_RUNTIME=docker`. Compose uses `restart: "no"`. A separately configured [Docker worker](../../design/architecture.md#opting-in-to-a-docker-worker) supports registration, polling and candidate lifecycle. Stock `serve-team` admits only local work. The [Linux check](../../design/verification.md#docker-team-execution-on-linux) exercises a separate internal binding for native sessions. The Compose stack leaves the Engine socket outside its containers.
-- **`KORA_TEAM_WORKER_*` binding**: Configuring `KORA_TEAM_WORKER_ID`, `KORA_TEAM_WORKER_INCARNATION_ID`, or `KORA_TEAM_WORKER_EXECUTION_DOMAIN_ID` on `serve-team` requires supplying a qualified `prepare_request` callable through the composition root. Those variables are intentionally omitted from the default Compose environment.
-- Docker Desktop on Apple silicon ran PostgreSQL and RustFS on Linux arm64 and built the `linux/amd64` server and worker images under emulation. Migration, bootstrap, token issuance and HTTPS health checks passed with the bundled capability settings, including both listeners with a local OIDC configuration. Native Linux x86_64, external OIDC sign-in and the separate `seccomp`/`prctl` serving barrier remain unverified by this check.
+- The [HTTPS integration test](../../tests/team_authorization/test_team_local_worker.py) drives the installed CLI against a TLS listener with offline Claude Code, Codex and Pi protocol peers. Provider traffic, credentials, sandbox support and repository access require qualification in the target environment.
+- For a separate Linux [Docker worker](../../design/architecture.md#opting-in-to-a-docker-worker), set `KORA_TEAM_DOCKER_CONFIG` on the server and supply the matching configuration to that worker with `--runtime docker --docker-config`. Keep the Engine socket outside the bundled containers. The Docker binding retains the qualified single-agent Codex or Pi profile.
+- Docker Desktop on Apple silicon ran PostgreSQL and RustFS on Linux arm64 and built the `linux/amd64` server and worker images under emulation. Migration, bootstrap, token issuance and HTTPS health checks passed with the bundled capability settings. The worker registered on the primary listener without OIDC and on the dedicated listener with OIDC configured. A graph using transforms and an offline Pi peer produced a stored result and API-key usage through PostgreSQL and RustFS. Native Linux x86_64, external OIDC sign-in and the separate `seccomp`/`prctl` serving barrier remain unverified by this check.

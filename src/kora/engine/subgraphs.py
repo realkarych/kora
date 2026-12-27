@@ -87,6 +87,7 @@ class SubgraphPlan:
     params: JsonObject
     digests: dict[tuple[str, ...], str]
     closure_limits: tuple[HistoryReadLimits, int] | None = None
+    local_team: bool = False
 
     @classmethod
     def prepare(
@@ -96,6 +97,8 @@ class SubgraphPlan:
         limits: GraphProjectionReadLimits,
         params: JsonObject,
         closure_limits: tuple[HistoryReadLimits, int] | None = None,
+        *,
+        local_team: bool = False,
     ) -> "SubgraphPlan":
         contract = ObjectReader(checked.canonical_contract).object()
         _, document, sites = checked_saved_facts(
@@ -117,6 +120,7 @@ class SubgraphPlan:
             params,
             digests,
             closure_limits,
+            local_team,
         )
 
     def definition(self, body: BodyIteration) -> tuple[str, Subgraph]:
@@ -479,7 +483,8 @@ async def route(
                         context,
                         sibling.active,
                         *plan.closure_limits,
-                        personal_codex=True,
+                        personal_codex=not plan.local_team,
+                        local_team=plan.local_team,
                         rejected_body=body,
                     )
     return Work(True)
@@ -630,7 +635,8 @@ async def advance_body(
                         context,
                         child.active,
                         *plan.closure_limits,
-                        personal_codex=True,
+                        personal_codex=not plan.local_team,
+                        local_team=plan.local_team,
                         rejected_body=body,
                     )
             return Work()

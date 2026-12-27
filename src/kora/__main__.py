@@ -1787,7 +1787,9 @@ def compose_application(
 
     @app.command(
         name="worker",
-        help="Check HTTPS worker settings. Exit with code 78 if no executor is set.",
+        help=(
+            "Run a Team worker over verified HTTPS. Invalid settings exit with code 78."
+        ),
     )
     def worker_command(
         url: Annotated[str | None, typer.Option("--url")] = None,
@@ -1797,6 +1799,10 @@ def compose_application(
             str | None, typer.Option("--execution-domain-id")
         ] = None,
         runtime: Annotated[str | None, typer.Option("--runtime")] = None,
+        claude: Annotated[
+            bool,
+            typer.Option("--claude", help="Select Claude Code with --runtime local."),
+        ] = False,
         docker_config: Annotated[
             str | None,
             typer.Option(
@@ -1819,6 +1825,7 @@ def compose_application(
                 incarnation_id=incarnation_id,
                 execution_domain_id=execution_domain_id,
                 runtime=runtime,
+                claude=claude,
                 docker_config=docker_config,
                 ca_bundle=ca_bundle,
                 once=once,

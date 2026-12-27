@@ -10,13 +10,22 @@ sidebar: { label: "Справочник CLI" }
 
 | Переменная | Поведение |
 | --- | --- |
-| `KORA_URL`, `KORA_TOKEN` | Адрес API и токен CLI. Если задать хотя бы одну переменную, Kora игнорирует `KORA_STATE_DIR`. Если в паре не хватает значения или оно пустое, команда завершится с кодом `78`. |
+| `KORA_URL`, `KORA_TOKEN` | Адрес API и токен CLI для пользовательских команд. Любое из двух значений имеет приоритет над `KORA_STATE_DIR`. При неполной паре CLI завершается с кодом `78`. У воркера и MCP свои токены. |
 | `KORA_STATE_DIR` | Каталог локального сервиса (по умолчанию `$HOME/.local/share/kora/personal`), когда `KORA_URL` и `KORA_TOKEN` не заданы. |
 | `KORA_NAMESPACE` | Пространство имён без флага `--namespace` (в локальном режиме по умолчанию `default`). |
 | `KORA_CA_BUNDLE` | Путь к файлу сертификатов вашего удостоверяющего центра для HTTPS (`SSL_CERT_FILE` игнорируется). В локальном режиме не задавайте. |
 | `KORA_PERSONAL_CLAUDE`, `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | Задайте одну переменную для `setup`, `up`, `api` и `doctor --personal`. Укажите абсолютный путь без симлинков к исполняемому файлу Claude Code `2.1.302`, Codex `0.179.0` или Pi `1.10.0`. |
 | `KORA_REPOSITORIES` | JSON с `path`, `rev` и необязательным `mcp` для каждого [доверенного проекта Git](./coding.md). Сервис читает его при запуске. |
-| `KORA_MCP_TOKEN` | Отдельный токен для `kora mcp`. В локальном режиме не задавайте. |
+| `KORA_MCP_TOKEN` | Отдельный токен для `kora mcp`. В управляемом персональном режиме оставьте переменную незаданной. |
+| `KORA_TEAM_REPOSITORIES` | Коммиты доверенных проектов и разрешения MCP на сервере. На локальном воркере добавьте абсолютный `path` к репозиторию. Если переменная не задана, оба процесса читают `KORA_REPOSITORIES`. |
+| `KORA_TEAM_WEBHOOK_SECRETS` | Абсолютный путь к приватному [каталогу ключей подписи](./webhooks.md) на командном сервере с OIDC. Для персонального HTTPS-сервера используется `KORA_API_WEBHOOK_SECRETS`. |
+| `KORA_WORKER_TOKEN`, `KORA_WORKER_ID`, `KORA_WORKER_INCARNATION_ID`, `KORA_WORKER_EXECUTION_DOMAIN_ID` | Сервисный токен и идентификаторы воркера. Три ID должны совпадать со значениями `KORA_TEAM_WORKER_*` на сервере. |
+| `KORA_WORKER_RUNTIME`, `KORA_WORKER_STATE_DIR` | По умолчанию используется `local`. Укажите абсолютный путь к приватному каталогу состояния воркера. По умолчанию это `~/.kora-team-worker`, в Compose — `/worker/state`. |
+| `KORA_WORKER_HARNESS`, `KORA_WORKER_AGENT_DIR` | Выберите тот же клиент `codex`, `pi` или `claude`, что и в `KORA_TEAM_WORKER_HARNESS`. Укажите приватный каталог воркера с проверенными исполняемыми файлами и ключом провайдера. |
+| `KORA_WORKER_EXECUTABLE` | Абсолютный путь к исполняемому файлу агента на локальном воркере. Если клиент не задан, `KORA_PERSONAL_CLAUDE` выбирает Claude Code и задаёт запасной путь. Храните контрольную сумму и ключ провайдера в `KORA_WORKER_AGENT_DIR`. |
+| `KORA_TEAM_DOCKER_CONFIG` | Необязательный абсолютный путь к копии настроек Docker-воркера на сервере. |
+
+Для [работы в команде](./team.md) войдите напрямую через OIDC. В разделе **Your session → Access tokens** выберите **Create CLI token** или **Create MCP token**. Скопируйте значение сразу. Токен действует 8 часов. Для отзыва найдите токен по ID в списке активных и нажмите **Revoke → Confirm revocation**.
 
 О выборе сервиса, ручном запуске `kora api` и правах на каталоги читайте в разделе [Настройки и состояние](./settings.md).
 
@@ -100,7 +109,7 @@ sidebar: { label: "Справочник CLI" }
 | Команда | Назначение |
 | --- | --- |
 | `kora schedule set\|show\|pause\|resume GRAPH` | Управление еженедельным расписанием (`--graph-version`, `--day`, `--time`, `--timezone`, `--param`) |
-| `kora webhook set\|show\|pause\|resume GRAPH TRIGGER_NAME` | Управление привязкой локального HTTPS-вебхука |
+| `kora webhook set\|show\|pause\|resume GRAPH TRIGGER_NAME` | Управление привязкой подписанного HTTPS-вебхука в персональном и командном режимах |
 | `kora eval compare GRAPH` | Сравнение сохранённых запусков двух версий по JSON со stdin |
 | `kora eval reports\|action GRAPH` | Просмотр (`--plan`) и действия по записанным командным оценкам |
 | `kora experiment show\|action GRAPH` | Просмотр (`--labels`) и действия в записанной очереди эксперимента |
@@ -117,6 +126,10 @@ sidebar: { label: "Справочник CLI" }
 | `kora admin members list\|set\|remove` | Управление ролями пространства имён (`--viewer`, `--operator`, `--editor`, `--admin`, `--transcripts`, `--approve`) |
 | `kora admin account show\|set` / `tokens revoke` | Управление сервисными аккаунтами графов (`--enabled/--disabled`) и отзыв токенов |
 | `kora db upgrade` / `bootstrap-team` / `issue-worker-token` | Миграции БД, первичная настройка владельца и выпуск токенов воркера (`--rotate`) |
-| `kora serve-team` / `kora worker` | Командный HTTPS API (`--host`, `--port`, `--worker-port`, `--namespace`) и HTTPS-воркер (`--runtime`, `--docker-config`, `--once`) |
+| `kora serve-team` | Запуск командного HTTPS API (`--host`, `--port`, `--worker-port`, `--namespace`) |
+| `kora worker --runtime local` | Регистрация по HTTPS с проверкой сертификата, выполнение встроенных команд и шагов агента. Флаг `--claude` выбирает Claude Code с отдельным ключом Anthropic. Флаг `--once` ограничивает запуск одним опросом. |
+| `kora worker --runtime docker --docker-config PATH` | Запуск отдельного Docker-воркера на Linux с согласованными настройками сервера |
 | `kora mcp --server authoring\|operating` | Локальные stdio MCP-серверы Kora (`--url`) |
 | `kora plugins list` / `kora doctor` / `kora conformance` | Список провайдеров (`--schema`), проверка локальной установки (`--personal`, `--state-dir`, `--claude`, `--codex`, `--pi`) или local-runner (`--state-root`) и тесты соответствия |
+
+[Воркер из комплекта Compose](./team-setup.md) работает в режиме `local` внутри контейнера. Передайте ему HTTPS-адрес для воркеров, сервисный токен и сертификат CA. При наличии доступа к БД или S3 через переменные окружения воркер откажется запускаться. Исключите из его окружения `KORA_DATABASE_URL`, `KORA_TEAM_S3_ACCESS_KEY_ID`, `KORA_TEAM_S3_SECRET_ACCESS_KEY`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` и `AWS_SESSION_TOKEN`.

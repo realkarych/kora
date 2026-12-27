@@ -15,7 +15,6 @@ from kora.ir.agent_workspace import PersonalHarness
 from kora.ir.json import JsonObject
 from kora.ir.node import ExecutionFailureReason
 from kora.ir.validation_diagnosis import ValidationDiagnosis
-from kora.models.errors import ApiErrorCode
 from kora.models.first_agent import (
     FirstAgentInstallation,
     PersonalRequest,
@@ -70,6 +69,7 @@ from kora.standalone.worker_cancellation import (
     report_closure,
     retire_refused_seal,
     retire_unstarted,
+    watch_attempt,
     worker_lock_timeout,
 )
 
@@ -179,74 +179,10 @@ class PersonalWorker:
         *,
         lease_until: datetime | None = None,
     ) -> AsyncGenerator[asyncio.Event, None]:
-        stop = asyncio.Event()
-        timer: asyncio.TimerHandle | None = None
-
-        def renew(until: datetime) -> None:
-            nonlocal timer
-            if timer is not None:
-                timer.cancel()
-            remaining = (until - self.clock.now()).total_seconds() - 15
-            if remaining <= 0:
-                stop.set()
-            else:
-                timer = asyncio.get_running_loop().call_later(remaining, stop.set)
-
-        if lease_until is not None:
-            renew(lease_until)
-        if self.stop.is_set():
-            stop.set()
-
-        async def shutdown() -> None:
-            await self.stop.wait()
-            stop.set()
-
-        async def monitor() -> None:
-            try:
-                while not stop.is_set():
-                    try:
-                        await asyncio.wait_for(stop.wait(), timeout=1)
-                        return
-                    except TimeoutError:
-                        pass
-                    if stop.is_set():
-                        return
-                    try:
-                        lease = await client.heartbeat_attempt(attempt, heartbeat)
-                    except ApiError as error:
-                        if (
-                            error.code == ApiErrorCode.STALE_GRANT
-                            or cancelled_completion(error)
-                        ):
-                            return
-                        detail = error.body.get("error")
-                        if isinstance(detail, dict) and detail.get("retryable") is True:
-                            continue
-                        raise
-                    if lease.desired_state != "run" or lease.mode != "execute":
-                        return
-                    if lease_until is not None:
-                        renew(lease.lease_until)
-            finally:
-                if active:
-                    stop.set()
-
-        active = True
-        stop_watcher = asyncio.create_task(shutdown())
-        lease_watcher = asyncio.create_task(monitor())
-        try:
+        async with watch_attempt(
+            self.stop, self.clock, client, attempt, heartbeat, lease_until=lease_until
+        ) as stop:
             yield stop
-        finally:
-            active = False
-            stop.set()
-            if timer is not None:
-                timer.cancel()
-            stop_watcher.cancel()
-            await complete(
-                asyncio.gather(stop_watcher, lease_watcher, return_exceptions=True)
-            )
-        if not lease_watcher.cancelled():
-            lease_watcher.result()
 
     async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
         grant = claim.current_grant

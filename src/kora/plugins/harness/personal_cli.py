@@ -5,11 +5,11 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from kora.plugins.harness.codex.personal import (
-    PersonalClosure,
     PersonalTurnError,
     finish_gate,
     joined,
 )
+from kora.plugins.harness.codex.personal_closure import CodexClosure
 from kora.protocols.harness import SessionResult
 from kora.protocols.time import SystemClock
 from kora.runner.processes import GatedProcess
@@ -33,7 +33,8 @@ async def run_gated_cli(
     read: Callable[[asyncio.StreamReader], Awaitable[SessionResult]],
     deadline: float,
     stop: asyncio.Event,
-    closure: PersonalClosure | None,
+    closure: CodexClosure | None,
+    authorize: Callable[[], Awaitable[None]] | None = None,
 ) -> SessionResult:
     async def exchange() -> SessionResult:
         if stop.is_set():
@@ -43,6 +44,10 @@ async def run_gated_cli(
         reader, writer = gate.borrow_stdio()
         if stop.is_set():
             raise PersonalTurnError("turn_stop_before_start")
+        if authorize is not None:
+            await authorize()
+            if stop.is_set():
+                raise PersonalTurnError("turn_stop_before_start")
         writer.write(data)
         await writer.drain()
         writer.write_eof()

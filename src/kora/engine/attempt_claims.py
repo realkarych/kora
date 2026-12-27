@@ -554,7 +554,9 @@ async def _claim(
         and saved.desired_state == "cancel"
         and saved.lease_epoch > 0
     )
-    if (target.body is not None and team is not None) or not await claim_inputs_current(
+    if (
+        target.body is not None and team is not None and not team.local_team
+    ) or not await claim_inputs_current(
         connection, prepared.snapshot, cleanup=cleanup, number=saved.number
     ):
         return ClaimDecision(ClaimOutcome.INELIGIBLE)

@@ -136,6 +136,7 @@ class RunCancellation:
     session_active: Callable[[], bool] | None = None
     browser_identity: bool = False
     personal_codex: bool = False
+    local_team: bool = False
 
     async def _authorize(self, connection: AsyncConnection, lock: bool) -> str:
         user = self.principal
@@ -619,6 +620,7 @@ class RunCancellation:
                         self.limits.history,
                         self.limits.worker_bytes,
                         personal_codex=self.personal_codex,
+                        local_team=self.local_team,
                     )
             remaining = candidates.where(attempt.c.id > rows[-1].id)
         return int(

@@ -2,6 +2,7 @@ import asyncio
 import base64
 import os
 import stat
+from collections.abc import Awaitable, Callable
 from functools import partial
 from pathlib import Path
 
@@ -16,7 +17,8 @@ from kora.plugins.harness.codex.personal import (
     personal_process,
     verify_binary,
 )
-from kora.plugins.harness.codex.personal_result import PersonalUsageSink
+from kora.plugins.harness.codex.personal_closure import CodexClosure
+from kora.plugins.harness.codex.personal_result import CodexUsageSink, PersonalUsageSink
 from kora.plugins.harness.coding_media import MAX_IMAGE_BYTES, SKILL_BYTES, check_image
 from kora.plugins.harness.personal_cli import check_profile_file, run_gated_cli
 from kora.plugins.harness.workspace import AgentWorkspace
@@ -176,15 +178,19 @@ async def run_gated_claude_turn(
     workspace: AgentWorkspace,
     prompt: str,
     output_schema: JsonObject,
-    sink: PersonalUsageSink,
+    sink: CodexUsageSink,
     deadline: float,
     stop: asyncio.Event,
-    closure: PersonalClosure | None = None,
+    closure: CodexClosure | None = None,
+    authorize: Callable[[], Awaitable[None]] | None = None,
 ) -> SessionResult:
     return await run_gated_cli(
         gate,
         payload=lambda: claude_input(prompt, workspace),
-        read=lambda reader: read_claude_turn(reader, sink, output_schema, workspace),
+        read=lambda reader: read_claude_turn(
+            reader, sink, output_schema, workspace, team=authorize is not None
+        ),
+        authorize=authorize,
         deadline=deadline,
         stop=stop,
         closure=closure,

@@ -91,11 +91,13 @@ def bounded_claim_scheduler(
     subgraphs = None
     if read_output is not None:
         if (
-            team is not None
-            or not admission.installation.personal
-            or admission.installation.team_agent
+            not admission.installation.supports_dag
+            or admission.installation.team_agent != (team is not None)
+            or (team is not None and not team.local_team)
         ):
-            raise ValueError("installed subgraphs require a personal installation")
+            raise ValueError(
+                "installed subgraphs require a compatible local installation"
+            )
         subgraphs = SubgraphScheduler(admission, read_output, closure_limits)
     return Scheduler(
         _claim_tick(admission, read_seconds, page_size, team, subgraphs, pending_heads)
@@ -151,6 +153,7 @@ def _claim_tick(
             repository_grants=admission.installation.repository_grants,
             checked_reviews=admission.installation.recorded_codex,
             team_agent=admission.installation.team_agent,
+            local_team=admission.installation.local_team,
             harness=admission.installation.harness,
             runtime_name=admission.installation.runtime_name,
         ),

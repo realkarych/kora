@@ -21,7 +21,6 @@ from kora.plugins.harness.codex.personal import FRAME_BYTES, PersonalTurnError
 from kora.plugins.harness.codex.personal_result import (
     CodexUsageSink,
     PersonalResultError,
-    PersonalUsageSink,
 )
 from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.plugins.harness.trace_capture import observe_stdout
@@ -349,7 +348,8 @@ def _content(value: JsonValue) -> int:
 
 
 class _Usage:
-    def __init__(self, sink: PersonalUsageSink) -> None:
+    def __init__(self, sink: CodexUsageSink, *, team: bool = False) -> None:
+        self.team = team
         self.sink = sink
         self.sequence = 0
         self.previous: dict[TokenField, int] = {}
@@ -371,7 +371,11 @@ class _Usage:
         if counts != self.current:
             self.sequence += 1
             emit_usage(
-                total, self.sink, team=False, sequence=self.sequence, partial=partial
+                total,
+                self.sink,
+                team=self.team,
+                sequence=self.sequence,
+                partial=partial,
             )
         if final:
             self.previous = total
@@ -489,7 +493,7 @@ async def _assistant_response(
     responses: set[str],
     usage: _Usage,
 ) -> tuple[JsonObject, str, list[JsonObject]]:
-    require_assistant_identity(start, team=False)
+    require_assistant_identity(start, team=usage.team)
     _require(start.get("stopReason") == "pending" and "errorMessage" not in start)
     if "responseId" in start:
         _require(_id(start["responseId"]) not in responses)
@@ -504,7 +508,7 @@ async def _assistant_response(
         usage.observe(event.get("usage"))
         updates.accept(_object(event.get("assistantMessageEvent")))
     message = _object(event.get("message"))
-    require_assistant_identity(message, team=False)
+    require_assistant_identity(message, team=usage.team)
     response = message.get("responseId")
     if "responseId" in start or "responseId" in message:
         identity = _id(response)
@@ -661,14 +665,15 @@ async def _read(
 
 async def read_pi_turn(
     reader: asyncio.StreamReader,
-    sink: PersonalUsageSink,
+    sink: CodexUsageSink,
     *,
+    team: bool = False,
     mcp: bool = False,
     images: int = 0,
 ) -> SessionResult:
     try:
         text, turns = await _read(
-            PiStream(reader), _Usage(sink), mcp=mcp, images=images
+            PiStream(reader), _Usage(sink, team=team), mcp=mcp, images=images
         )
     except (OSError, ValueError, StructuredOutputValidationError):
         raise_safe(PersonalTurnError(_INVALID))
@@ -676,4 +681,4 @@ async def read_pi_turn(
         fence = re.fullmatch(r"```(?:json)?\r?\n(.*)\r?\n```", text.strip(), re.DOTALL)
         if fence:
             text = fence[1]
-    return pi_result(text, sink, turns=turns, team=False)
+    return pi_result(text, sink, turns=turns, team=team)

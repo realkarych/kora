@@ -146,7 +146,7 @@ class TlsMaterial:
     encrypted_key_file: Path
 
 
-def _write_tls_material(directory: Path) -> TlsMaterial:
+def write_tls_material(directory: Path) -> TlsMaterial:
     now = datetime.datetime.now(datetime.UTC)
     ca_key = ec.generate_private_key(ec.SECP256R1())
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "kora test root")])
@@ -399,7 +399,7 @@ def test_storage_settings_validation(tmp_path: Path) -> None:
 def test_serve_team_refuses_invalid_tls_origin_admin_and_partial_worker(
     tmp_path: Path,
 ) -> None:
-    tls = _write_tls_material(tmp_path)
+    tls = write_tls_material(tmp_path)
     env = _base_server_env(tmp_path, tls, 8443)
     allowlist = json.dumps([{"issuer": ISSUER, "subject": SUBJECT}])
 
@@ -479,7 +479,7 @@ async def test_verify_team_database_refuses_unprepared_and_unbootstrapped(
 def test_worker_settings_enforce_https_and_reject_db_or_s3_credentials(
     tmp_path: Path,
 ) -> None:
-    tls = _write_tls_material(tmp_path)
+    tls = write_tls_material(tmp_path)
     base_env = {
         "KORA_URL": "https://127.0.0.1:8443",
         WORKER_AUTH_VARIABLE: BEARER,
@@ -691,7 +691,7 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
     tmp_path: Path,
     preparer: DeploymentPreparer,
 ) -> None:
-    tls = _write_tls_material(tmp_path)
+    tls = write_tls_material(tmp_path)
     port = free_port()
     env = {
         "KORA_DATABASE_URL": str(case.service.database.settings.url),
@@ -935,7 +935,7 @@ async def test_graceful_shutdown_never_fabricates_closure_or_calls_complete(
     tmp_path: Path,
     preparer: DeploymentPreparer,
 ) -> None:
-    tls = _write_tls_material(tmp_path)
+    tls = write_tls_material(tmp_path)
     port = free_port()
     async with case.open() as (embedded_worker, browser):
         operator = await case.login(browser, SUBJECT)
@@ -1028,7 +1028,7 @@ def test_open_team_server_refuses_bad_tls_without_leaking_paths(
     api_capture: Capture,
     preparer: DeploymentPreparer,
 ) -> None:
-    tls = _write_tls_material(tmp_path)
+    tls = write_tls_material(tmp_path)
     env = _base_server_env(tmp_path, tls, 8443)
     settings = read_team_server_settings(
         {**env, TEAM_TLS_KEY_ENV: str(tls.encrypted_key_file)}
@@ -1085,6 +1085,7 @@ def test_cli_serve_team_and_worker_help_and_refusals(api_capture: Capture) -> No
     assert "--namespace" in serve_help.output
     assert worker_help.exit_code == 0
     assert "--worker-id" in worker_help.output
+    assert "--claude" in worker_help.output
     assert "--once" in worker_help.output
     assert "code 78" in " ".join(worker_help.output.split())
     assert worker_exit == WORKER_EXIT_CONFIG
@@ -1108,7 +1109,7 @@ def test_worker_runtime_unavailable_and_secret_admission_refusals(
     tmp_path: Path,
     api_capture: Capture,
 ) -> None:
-    tls = _write_tls_material(tmp_path)
+    tls = write_tls_material(tmp_path)
     base_env = {
         "KORA_URL": "https://127.0.0.1:8443",
         WORKER_AUTH_VARIABLE: BEARER,
@@ -1250,7 +1251,7 @@ async def test_serve_team_artifacts_only_mount_on_oidc_primary(
     async with database.transaction() as writer:
         namespace_id = await Seeder(writer).namespace()
     clock = AuthorityClock()
-    env = _base_server_env(tmp_path, _write_tls_material(tmp_path), 8480)
+    env = _base_server_env(tmp_path, write_tls_material(tmp_path), 8480)
     settings = read_team_server_settings(env, port=8480, worker_port=8481)
     artifacts = AgentArtifacts(tmp_path / "artifacts")
     async with httpx.AsyncClient(trust_env=False) as transport:
@@ -1310,7 +1311,7 @@ async def test_serve_team_worker_port_bind_failure_returns_exit_70(
 
     assert isinstance(client, OidcClient)
     oidc_client = client
-    tls = _write_tls_material(tmp_path)
+    tls = write_tls_material(tmp_path)
     primary_port = free_port()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as blocker:
         blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -1429,7 +1430,7 @@ async def test_action_reads_only_on_team_user_listener(
     from tests.db.seed import Seeder
 
     assert isinstance(client, OidcClient)
-    tls = _write_tls_material(tmp_path)
+    tls = write_tls_material(tmp_path)
     env = _base_server_env(tmp_path, tls, 8443)
     settings = read_team_server_settings(
         env, host="127.0.0.1", port=8443, worker_port=8444
@@ -1472,3 +1473,127 @@ async def test_action_reads_only_on_team_user_listener(
             for route in framework.routes
             if isinstance(route, APIRoute) and route.path.endswith("/actions")
         } == expected
+
+
+def test_team_repository_grants_and_webhook_keys_are_server_settings(
+    tmp_path: Path, api_capture: Capture
+) -> None:
+    from kora.ir.agent_workspace import RepositoryGrant
+    from kora.standalone.webhook_keys import webhook_keys
+    from tests.api.test_webhooks import BODY, MESSAGE, install, signed
+
+    tls = write_tls_material(tmp_path)
+    base = _base_server_env(tmp_path, tls, 8443)
+    revision = "a" * 40
+    projects = json.dumps({"site": {"rev": revision, "mcp": True}})
+    keys = tmp_path / "keys"
+    keys.mkdir(mode=0o700)
+    binding = "01JWS57RAHZ4VMKKPX74TKJ9QF"
+    install(keys, binding)
+    headers = signed(AuthorityClock())
+    data = MESSAGE.encode() + b"." + headers["webhook-timestamp"].encode() + b"." + BODY
+    environment = {
+        **base,
+        "KORA_TEAM_OIDC_ISSUER": ISSUER,
+        "KORA_TEAM_OIDC_AUTH_ENDPOINT": ISSUER + "/authorize",
+        "KORA_TEAM_OIDC_TOKEN_ENDPOINT": ISSUER + "/token",
+        "KORA_TEAM_OIDC_CLIENT_ID": "test-client",
+        "KORA_TEAM_OIDC_PUBLIC_KEY_FILE": str(tls.ca_bundle),
+        "KORA_TEAM_REPOSITORIES": projects,
+        "KORA_TEAM_WEBHOOK_SECRETS": str(keys),
+    }
+
+    settings = read_team_server_settings(environment)
+    fallback = read_team_server_settings({**base, "KORA_REPOSITORIES": projects})
+    verify = webhook_keys(settings.webhook_secrets)
+
+    assert settings.repository_grants == (RepositoryGrant("site", revision, True),)
+    assert settings.repository_grants == fallback.repository_grants
+    assert verify is not None
+    assert verify(binding, data, headers["webhook-signature"], api_capture.scope)
+    assert not verify(
+        binding, data + b" ", headers["webhook-signature"], api_capture.scope
+    )
+    with pytest.raises(TeamServerConfigError, match="webhooks_require_oidc"):
+        read_team_server_settings({**base, "KORA_TEAM_WEBHOOK_SECRETS": str(keys)})
+    with pytest.raises(TeamServerConfigError, match="invalid_repositories"):
+        read_team_server_settings(
+            {**environment, "KORA_TEAM_REPOSITORIES": '{"site":{"rev":"HEAD"}}'}
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex", "pi"])
+async def test_team_server_reads_bound_docker_configuration_without_engine_access(
+    case: TeamCase, tmp_path: Path
+) -> None:
+    from tests.team_authorization.test_team_docker_admission import docker_configuration
+
+    tls = write_tls_material(tmp_path)
+    config = docker_configuration(case)
+    path = tmp_path / "worker.json"
+    path.write_text(config.model_dump_json())
+    runtime = config.runtime
+    environment = {
+        **_base_server_env(tmp_path, tls, 8443),
+        TEAM_WORKER_ID_ENV: runtime.worker_id,
+        TEAM_WORKER_INCARNATION_ENV: runtime.incarnation_id,
+        TEAM_WORKER_DOMAIN_ENV: runtime.execution_domain_id,
+        TEAM_WORKER_HARNESS_ENV: config.harness,
+        "KORA_TEAM_DOCKER_CONFIG": str(path),
+    }
+
+    settings = read_team_server_settings(environment)
+
+    assert settings.worker_binding is not None
+    assert settings.worker_binding.runtime == "docker"
+    assert settings.worker_binding.docker == config
+    with pytest.raises(TeamServerConfigError, match="invalid_docker_configuration"):
+        read_team_server_settings(
+            {**environment, TEAM_WORKER_DOMAIN_ENV: "another-domain"}
+        )
+    with pytest.raises(TeamServerConfigError, match="invalid_docker_configuration"):
+        read_team_server_settings({**environment, "KORA_TEAM_WORKER_RUNTIME": "local"})
+    with pytest.raises(TeamServerConfigError, match="invalid_docker_configuration"):
+        read_team_server_settings({**environment, TEAM_WORKER_HARNESS_ENV: "claude"})
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason"),
+    [
+        ({"KORA_WORKER_HARNESS": "pi"}, "invalid_harness"),
+        ({"KORA_WORKER_EXECUTABLE": "relative"}, "invalid_worker_directory"),
+        ({"KORA_PERSONAL_CLAUDE": "relative"}, "invalid_worker_directory"),
+        ({"KORA_DATABASE_URL": "private"}, "forbidden_worker_credentials"),
+        ({"AWS_SESSION_TOKEN": "private"}, "forbidden_worker_credentials"),
+    ],
+)
+def test_claude_worker_refuses_conflicting_or_unsafe_settings(
+    tmp_path: Path,
+    api_capture: Capture,
+    overrides: dict[str, str],
+    reason: str,
+) -> None:
+    tls = write_tls_material(tmp_path)
+    environment = {
+        "KORA_URL": "https://127.0.0.1:8443",
+        WORKER_AUTH_VARIABLE: BEARER,
+        "KORA_WORKER_ID": "worker-1",
+        "KORA_WORKER_INCARNATION_ID": "incarnation",
+        "KORA_WORKER_EXECUTION_DOMAIN_ID": "domain-alpha",
+        "KORA_CA_BUNDLE": str(tls.ca_bundle),
+        "KORA_WORKER_AGENT_DIR": str(tmp_path),
+        **overrides,
+    }
+    errors: list[str] = []
+
+    code = run_worker_command(
+        environment,
+        api_capture.diagnostics,
+        errors.append,
+        runtime="local",
+        claude=True,
+    )
+
+    assert code == WORKER_EXIT_CONFIG
+    assert errors == [f"kora: worker startup refused ({reason})\n"]

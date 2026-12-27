@@ -250,7 +250,7 @@ async def test_personal_selection_cannot_reuse_team_protection(stand: Stand) -> 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("team_harness", ["codex", "pi"])
+@pytest.mark.parametrize("team_harness", ["codex", "pi", "claude"])
 async def test_protection_rejects_different_selection_and_compiled_harness(
     tmp_path: Path,
     stand: Stand,

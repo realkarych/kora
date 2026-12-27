@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 import math
 import signal
@@ -16,12 +18,15 @@ from kora.client.settings import CA_BUNDLE_VARIABLE, URL_VARIABLE
 from kora.client.team_http_worker import WORKER_AUTH_VARIABLE, TeamHttpWorkerClient
 from kora.client.transport import TOKEN, direct_origin, verified_context
 from kora.ir.cost import UsageCoverage, UsageRow
+from kora.models.errors import ApiErrorCode
 from kora.models.team_http_worker import (
     WorkerAgentCompleteRequest,
     WorkerAgentCompleteResponse,
     WorkerAgentResultPayload,
     WorkerAgentSealRequest,
+    WorkerCommandResult,
     WorkerErrorValue,
+    WorkerInputsRequest,
 )
 from kora.models.worker_claims import WorkerClaim, WorkerClaimRequest
 from kora.models.worker_usage import UsageReport
@@ -43,8 +48,10 @@ from kora.protocols.evidence import (
     NormalCompletionQuiescence,
     TerminationReceipt,
 )
+from kora.protocols.first_agent import FirstAgentMismatch
 from kora.protocols.identity import Identifier, ProcessIdentity
 from kora.protocols.time import Clock, SystemClock
+from kora.protocols.worker_heartbeats import WorkerHeartbeat
 from kora.standalone.trace_capture import capture_for
 from kora.standalone.worker_cancellation import (
     cancelled_completion,
@@ -53,10 +60,12 @@ from kora.standalone.worker_cancellation import (
     report_closure,
     retire_refused_seal,
     retire_unstarted,
+    watch_attempt,
 )
 
 if TYPE_CHECKING:
     from kora.standalone.team_docker_worker import DockerHost
+    from kora.standalone.team_local_worker import LocalWorker
 
 WORKER_ID_ENV: Final = "KORA_WORKER_ID"
 WORKER_INCARNATION_ENV: Final = "KORA_WORKER_INCARNATION_ID"
@@ -87,7 +96,11 @@ WORKER_REFUSED: Final = CATALOG.register(
         _COMPONENT,
         Level.ERROR,
         "team HTTP worker refused startup or work",
-        {"reason": FieldKind.STRING, "mismatch": FieldKind.STRING},
+        {
+            "reason": FieldKind.STRING,
+            "mismatch": FieldKind.STRING,
+            "failure": FieldKind.STRING,
+        },
     )
 )
 WORKER_STOPPED: Final = CATALOG.register(
@@ -147,14 +160,21 @@ class WorkerExecutionOutcome:
     """Result, usage, and closure evidence produced by an attempt execution."""
 
     result: WorkerAgentResultPayload | None = None
+    command: WorkerCommandResult | None = None
     error_class: WorkerErrorValue | None = None
     usage: tuple[UsageRow, ...] = ()
     usage_coverage: UsageCoverage | None = None
     closure: ClosureEvidence | None = None
 
     def __post_init__(self) -> None:
-        if (self.result is None) == (self.error_class is None):
-            raise ValueError("Exactly one of result or error_class must be provided.")
+        if (
+            sum(
+                item is not None
+                for item in (self.command, self.result, self.error_class)
+            )
+            != 1
+        ):
+            raise ValueError("Exactly one worker outcome is required.")
 
 
 class HttpWorkerExecutor(Protocol):
@@ -277,9 +297,17 @@ def read_http_worker_settings(
 
 
 def _compute_budget(
-    claim: WorkerClaim, lease_until_seconds: float, stall_value: object
+    claim: WorkerClaim,
+    lease_until_seconds: float,
+    stall_value: object,
+    *,
+    renewable: bool = False,
 ) -> float:
-    budget = min(90.0, lease_until_seconds - 15.0)
+    budget = (
+        900.0
+        if renewable and claim.execution_context.kind == "agent"
+        else min(90.0, lease_until_seconds - 15.0)
+    )
     if (
         not isinstance(stall_value, str)
         or not stall_value.isascii()
@@ -304,8 +332,8 @@ class TeamHttpWorkerLoop:
         process: ProcessIdentity,
         control: KoraClient,
         worker_http: TeamHttpWorkerClient,
-        executor: HttpWorkerExecutor,
-        prepare_request: _RequestPreparer,
+        executor: HttpWorkerExecutor | LocalWorker,
+        prepare_request: _RequestPreparer | None,
         clock: Clock,
         identifiers: _IdentifierSource,
         stop: asyncio.Event | None = None,
@@ -388,9 +416,11 @@ class TeamHttpWorkerLoop:
                 await recover_docker(self.control, docker, claim)
                 return None
 
-        payload = self.prepare_request(claim)
-        digest_hex = sha256(payload).hexdigest()
+        from kora.standalone.team_local_inputs import local_request
+        from kora.standalone.team_local_worker import LocalWorker
+
         attempt_id = claim.attempt_id
+        local = self.executor if isinstance(self.executor, LocalWorker) else None
 
         lease = await check_grant(self.control, claim)
         if await retire_unstarted(
@@ -403,7 +433,7 @@ class TeamHttpWorkerLoop:
             or "seal_request" not in lease.permitted_actions
             or lease.publication is not None
             or (
-                docker is not None
+                (docker is not None or local is not None)
                 and (
                     lease.grant_history != claim.grant_history
                     or lease.grant_history_verified is not None
@@ -415,7 +445,30 @@ class TeamHttpWorkerLoop:
         if self.stop.is_set():
             return None
 
+        def binding(digest: str | None = None) -> WorkerInputsRequest:
+            return WorkerInputsRequest(
+                worker_id=grant.worker_id,
+                incarnation_id=grant.incarnation_id,
+                execution_domain_id=grant.execution_domain_id,
+                dispatcher_id=grant.dispatcher_id,
+                lease_epoch=grant.lease_epoch,
+                request_digest=digest,
+            )
+
+        work = None
+        inputs = None
         try:
+            if local is not None:
+                inputs = await self.worker_http.inputs(attempt_id, binding())
+                work = local_request(
+                    claim, inputs, local.harness, local.repositories.projects
+                )
+                payload = work.payload
+            elif self.prepare_request is not None:
+                payload = self.prepare_request(claim)
+            else:
+                raise WorkerExecutionRefused()
+            digest_hex = sha256(payload).hexdigest()
             seal_response = await self.worker_http.seal(
                 attempt_id,
                 WorkerAgentSealRequest(
@@ -450,7 +503,7 @@ class TeamHttpWorkerLoop:
             or lease.mode != "execute"
             or lease.publication is not None
             or (
-                docker is not None
+                (docker is not None or local is not None)
                 and (
                     lease.grant_history != claim.grant_history
                     or lease.grant_history_verified is not None
@@ -464,6 +517,7 @@ class TeamHttpWorkerLoop:
             claim,
             (lease.lease_until - now).total_seconds(),
             claim.limits.get("stall_after_us"),
+            renewable=local is not None,
         )
         if claim.deadline.value is not None:
             value = claim.deadline.value
@@ -495,6 +549,37 @@ class TeamHttpWorkerLoop:
                 if outcome is None:
                     return None
                 cancellation = execution.cancelled
+            elif isinstance(self.executor, LocalWorker):
+                if work is None or local is None:
+                    raise WorkerExecutionRefused()
+
+                async def authorize() -> None:
+                    if (
+                        await self.worker_http.inputs(attempt_id, binding(digest_hex))
+                        != inputs
+                    ):
+                        raise WorkerExecutionRefused()
+
+                heartbeat = WorkerHeartbeat(
+                    lease_epoch=claim.lease_epoch, dispatcher_id=claim.dispatcher_id
+                )
+                async with watch_attempt(
+                    self.stop,
+                    self.clock,
+                    self.control,
+                    attempt_id,
+                    heartbeat,
+                    lease_until=lease.lease_until,
+                    history=claim.grant_history,
+                ) as stopping:
+                    with observing(capture):
+                        outcome = await local.execute_local(
+                            claim,
+                            work,
+                            deadline=deadline,
+                            stop=stopping,
+                            authorize=authorize,
+                        )
             else:
                 with observing(capture):
                     async with asyncio.timeout_at(deadline):
@@ -505,7 +590,7 @@ class TeamHttpWorkerLoop:
             self.stop.set()
             raise
 
-        if docker is None and self.stop.is_set():
+        if local is None and docker is None and self.stop.is_set():
             return None
         if outcome.closure is None:
             raise WorkerExecutionRefused()
@@ -566,9 +651,10 @@ class TeamHttpWorkerLoop:
         ):
             raise WorkerExecutionRefused()
         if self.stop.is_set():
-            if docker is None:
+            if docker is None and local is None:
                 return None
-            outcome = WorkerExecutionOutcome(error_class="infrastructure")
+            if local is None or outcome.error_class is None:
+                outcome = WorkerExecutionOutcome(error_class="infrastructure")
 
         try:
             completion = WorkerAgentCompleteRequest(
@@ -579,6 +665,7 @@ class TeamHttpWorkerLoop:
                 lease_epoch=grant.lease_epoch,
                 request_digest=digest_hex,
                 result=outcome.result,
+                command=outcome.command,
                 error_class=outcome.error_class,
             )
             trace = capture.finish() if capture else None
@@ -618,8 +705,8 @@ async def run_http_worker(
     diagnostics: ProcessDiagnostics,
     clock: Clock,
     *,
-    executor: HttpWorkerExecutor,
-    prepare_request: _RequestPreparer,
+    executor: HttpWorkerExecutor | LocalWorker,
+    prepare_request: _RequestPreparer | None,
     process: ProcessIdentity,
     version: str,
     once: bool = False,
@@ -707,12 +794,13 @@ def run_worker_command(
     incarnation_id: str | None = None,
     execution_domain_id: str | None = None,
     runtime: str | None = None,
+    claude: bool = False,
     docker_config: str | None = None,
-    docker_host: "DockerHost | None" = None,
+    docker_host: DockerHost | None = None,
     ca_bundle: str | None = None,
     once: bool = False,
 ) -> int:
-    """Run the HTTPS worker only with explicit, qualified Docker configuration."""
+    """Run the HTTPS worker with a bound local or Docker runtime."""
     log = diagnostics.logger(_COMPONENT)
     try:
         settings = read_http_worker_settings(
@@ -729,15 +817,29 @@ def run_worker_command(
         except SecretAdmissionError:
             raise HttpWorkerConfigError("invalid_worker_token") from None
         try:
-            if settings.runtime != "docker" or not docker_config:
-                raise HttpWorkerConfigError("worker_runtime_unavailable")
             from kora.cli.app import kora_version
-            from kora.standalone.team_docker_worker import open_docker_worker
 
             clock = SystemClock()
-            executor = open_docker_worker(
-                Path(docker_config), settings, diagnostics, clock, host=docker_host
-            )
+            if settings.runtime == "docker" and docker_config and not claude:
+                from kora.standalone.team_docker_worker import open_docker_worker
+
+                executor = open_docker_worker(
+                    Path(docker_config), settings, diagnostics, clock, host=docker_host
+                )
+                prepare = executor.prepare_request
+            elif (
+                settings.runtime == "local"
+                and not docker_config
+                and settings.incarnation_id is not None
+            ):
+                from kora.standalone.team_local_worker import open_local_worker
+
+                executor = open_local_worker(
+                    environment, diagnostics, clock, claude=claude
+                )
+                prepare = None
+            else:
+                raise HttpWorkerConfigError("worker_runtime_unavailable")
         finally:
             registration.release()
         return asyncio.run(
@@ -746,7 +848,7 @@ def run_worker_command(
                 diagnostics,
                 clock,
                 executor=executor,
-                prepare_request=executor.prepare_request,
+                prepare_request=prepare,
                 process=executor.process,
                 version=kora_version(),
                 once=once,
@@ -759,7 +861,19 @@ def run_worker_command(
             log.emit(WORKER_REFUSED, reason=error.reason, mismatch=error.mismatch)
         stderr(f"kora: worker startup refused ({error.reason})\n")
         return EXIT_CONFIGURATION
-    except (ApiError, ClientError, WorkerExecutionRefused, TimeoutError):
-        log.emit(WORKER_REFUSED, reason="worker_execution_refused")
+    except (
+        ApiError,
+        ClientError,
+        WorkerExecutionRefused,
+        TimeoutError,
+        FirstAgentMismatch,
+        ValidationError,
+    ) as error:
+        failure = type(error).__name__
+        if isinstance(error, ApiError) and error.code in tuple(ApiErrorCode):
+            failure = ApiErrorCode(error.code).value
+        elif isinstance(error, ClientError):
+            failure = error.reason.value
+        log.emit(WORKER_REFUSED, reason="worker_execution_refused", failure=failure)
         stderr("kora: worker execution refused\n")
         return EXIT_FAILURE

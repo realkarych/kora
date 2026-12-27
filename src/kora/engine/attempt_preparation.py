@@ -76,7 +76,7 @@ def _compatible(
             raise ClaimWireRejected()
         if isinstance(config, AgentConfig) and not supported_tools(config.tool_policy):
             raise ClaimWireRejected()
-    return installation.personal and supported_dag(document.graph)
+    return installation.supports_dag and supported_dag(document.graph)
 
 
 def prepare_attempt_admission(

@@ -205,7 +205,7 @@ class WorkerClaimPoll:
         self.limits = limits
         self.uncertainty = uncertainty
         self.team = team
-        self.subgraphs = subgraphs and team is None
+        self.subgraphs = subgraphs and (team is None or team.local_team)
         self.identifiers = IdentifierGenerator(clock.now)
 
     async def _guard(

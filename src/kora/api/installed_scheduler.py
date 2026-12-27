@@ -74,7 +74,7 @@ def installed_root_admission(
         database,
         initial_admission_limits(
             worker,
-            personal_codex=selection.personal,
+            personal_codex=selection.supports_dag,
             team_codex=selection.team_agent,
         ),
         ClaimRuntimeSelection(
@@ -86,5 +86,5 @@ def installed_root_admission(
         1,
         capabilities.max_concurrent,
         timedelta(seconds=1),
-        initial_root_only=not selection.personal,
+        initial_root_only=not selection.supports_dag,
     )
