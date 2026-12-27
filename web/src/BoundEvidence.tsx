@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react'
 import { commit, type BoundItem, type Review, type Status, type Target } from './api/boundInbox'
+import { hasExactKeys } from './api/runEvents'
 import { JsonEvidence } from './Inbox'
+import { visible } from './traceEvidence'
 
 const labels = {
   pending: ['○', 'Pending'], approved: ['✓', 'Approved'], rejected: ['×', 'Rejected'],
@@ -11,10 +13,6 @@ export function BoundStatus({ status }: { status: Status }) {
   return <strong className="bound-state" data-status={status}>
     <span aria-hidden="true">{labels[status][0]}</span>{labels[status][1]}
   </strong>
-}
-
-function printable(value: string) {
-  return value.replace(/[\p{Bidi_Control}\p{Zl}\p{Zp}]/gu, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
 }
 
 function observationNote(item: BoundItem) {
@@ -31,19 +29,50 @@ export function CommitTarget({ item }: { item: BoundItem }) {
   return <span className="bound-target">
     {!ref ? <span>Repository and branch unavailable</span>
       : ref.repo.length + ref.branch.length > 512 ? <span>Open review for the full repository and branch</span>
-        : <span><bdi className="bound-repo">{printable(ref.repo)}</bdi> on <bdi>{printable(ref.branch)}</bdi></span>}
+        : <span><bdi className="bound-repo">{visible(ref.repo)}</bdi> on <bdi>{visible(ref.branch)}</bdi></span>}
     <span className="bound-note" data-caution={note.caution}>{note.text}</span>
     <span>Bound commit <code>{item.bound_commit_sha}</code></span>
   </span>
 }
 
 function Producer({ who }: { who: Target['pushed_by'] }) {
-  return <><bdi>{printable(who.display_name)}</bdi> ({who.kind})
-    <code>{printable(who.provider_instance)} / {printable(who.stable_id)}</code></>
+  return <><bdi>{visible(who.display_name)}</bdi> ({who.kind})
+    <code>{visible(who.provider_instance)} / {visible(who.stable_id)}</code></>
+}
+
+function localRepair({ form, target_ref: target }: BoundItem) {
+  if (target?.pushed_by.kind !== 'local_service' || form.kind !== 'local_repair'
+    || !hasExactKeys(form, ['kind', 'question', 'diff', 'baseline', 'verification'])) return
+  const { question, diff, baseline, verification } = form
+  if (typeof question === 'string' && typeof diff === 'string'
+    && typeof baseline === 'string' && typeof verification === 'string') {
+    return { question, diff, baseline, verification }
+  }
+}
+
+function RepairEvidence({ repair, revision }: { repair: NonNullable<ReturnType<typeof localRepair>>; revision: string }) {
+  const lines = visible(repair.diff).split(/(?<=\n)/u)
+  const hunk = lines.findIndex(line => line.startsWith('@@ '))
+  return <details className="bound-repair" data-disclosure={'repair-' + revision}>
+    <summary data-focus="repair">Local repair diff and reports (untrusted)</summary>
+    <p>These excerpts come from the request. Compare them with the bound commit and saved artifacts before deciding.</p>
+    <h4>Review question</h4>
+    <pre role="region" tabIndex={0} aria-label="Review question">{visible(repair.question)}</pre>
+    <h4>Proposed diff</h4>
+    <pre className="bound-patch" role="region" tabIndex={0} aria-label="Proposed diff">{lines.map((line, index) => {
+      if (hunk < 0 || index <= hunk || (line[0] !== '+' && line[0] !== '-')) return line
+      return <span key={index} data-change={line[0]}>{line}</span>
+    })}</pre>
+    <h4>Baseline report</h4>
+    <pre role="region" tabIndex={0} aria-label="Baseline report">{visible(repair.baseline)}</pre>
+    <h4>Verification report</h4>
+    <pre role="region" tabIndex={0} aria-label="Verification report">{visible(repair.verification)}</pre>
+  </details>
 }
 
 function Diff({ target, disclosures }: { target: Target; disclosures?: ReadonlyMap<string, boolean> }) {
   const { repo, branch, commit: head, base_commit: base, changed_paths: paths, diff_stat: stat } = target
+  const local = target.pushed_by.kind === 'local_service'
   const github = /^[\w-]+\/[\w.-]+$/u.test(repo) && !/\/\.{1,2}$/u.test(repo)
   const root = 'https://github.com/' + repo
   const compare = github && commit(base) && target.compare_url === root + '/compare/' + base + '...' + head
@@ -51,15 +80,15 @@ function Diff({ target, disclosures }: { target: Target; disclosures?: ReadonlyM
   return <>
     <h3>Proposed changes</h3>
     <dl className="bound-facts">
-      <dt>Repository</dt><dd><code>{printable(repo)}</code></dd>
-      <dt>Branch</dt><dd><code>{printable(branch)}</code></dd>
-      <dt>Base commit</dt><dd><code>{printable(base)}</code></dd>
-      <dt>Pushed by</dt><dd><Producer who={target.pushed_by} /></dd>
+      <dt>Repository</dt><dd><code>{visible(repo)}</code></dd>
+      <dt>Branch</dt><dd><code>{visible(branch)}</code></dd>
+      <dt>Base commit</dt><dd><code>{visible(base)}</code></dd>
+      <dt>{local ? 'Prepared by' : 'Pushed by'}</dt><dd><Producer who={target.pushed_by} /></dd>
       {target.opened_by && <><dt>Opened by</dt><dd><Producer who={target.opened_by} /></dd></>}
     </dl>
-    <p className="bound-links">{compare ? <a data-focus="compare" rel="noreferrer noopener" target="_blank" href={target.compare_url}>Compare these commits on GitHub</a>
+    {!local && <p className="bound-links">{compare ? <a data-focus="compare" rel="noreferrer noopener" target="_blank" href={target.compare_url}>Compare these commits on GitHub</a>
       : 'No verified comparison link available.'}
-      {single && <a data-focus="commit" rel="noreferrer noopener" target="_blank" href={target.commit_url}>Open commit on GitHub</a>}</p>
+      {single && <a data-focus="commit" rel="noreferrer noopener" target="_blank" href={target.commit_url}>Open commit on GitHub</a>}</p>}
     {stat ? <JsonEvidence title="Diff stat" json={stat} disclosures={disclosures} /> : <p>No diff statistics supplied.</p>}
     {paths.length ? <details data-disclosure="paths" open={paths.length <= 8}><summary data-focus="paths">Changed paths ({paths.length})</summary>
       <JsonEvidence title="Changed paths" json={paths.join('\n')} disclosures={disclosures} />
@@ -71,6 +100,9 @@ export default function BoundEvidence({ namespace, review, children, disclosures
   namespace: string; review: Review; children: ReactNode; disclosures?: ReadonlyMap<string, boolean>
 }) {
   const { item, cost, revision, raw } = review
+  const repair = localRepair(item)
+  const title = raw ? 'Original review JSON' : 'Request form'
+  const json = <JsonEvidence title={title} json={raw ?? JSON.stringify(item.form, null, 2)} disclosures={disclosures} />
   const digests = Object.entries(item.bound_digests)
   const moved = item.error?.reason === 'candidate_moved'
   return <article>
@@ -90,6 +122,7 @@ export default function BoundEvidence({ namespace, review, children, disclosures
           <dt>Last observed head</dt><dd>{item.observed_head_sha ? <code>{item.observed_head_sha}</code> : 'No observation recorded.'}</dd>
         </dl>
         {item.target_ref ? <Diff target={item.target_ref} disclosures={disclosures} /> : <p>No target reference or diff available for this request.</p>}
+        {repair && <RepairEvidence repair={repair} revision={revision} />}
         <h3>Bound evidence</h3>
         <p>{digests.length ? 'SHA-256 digests identify evidence. They do not show whether checks passed.' : 'No evidence digests supplied.'}</p>
         <p><a data-focus="history" rel="noreferrer noopener" target="_blank" href={`/console/runs/${namespace}/${item.run_id}`}>
@@ -119,9 +152,10 @@ export default function BoundEvidence({ namespace, review, children, disclosures
           </dl>
           {cost && <JsonEvidence title="Cost snapshot" json={JSON.stringify(cost, null, 2)} disclosures={disclosures} />}
         </details>
-        <h3>{raw ? 'Original review JSON' : 'Request form'}</h3>
-        <JsonEvidence title={raw ? 'Original review JSON' : 'Request form'} json={raw ?? JSON.stringify(item.form, null, 2)}
-          disclosures={disclosures} />
+        {repair ? <details data-disclosure={'repair-json-' + revision}>
+          <summary data-focus="repair-json">{title} (untrusted JSON)</summary>
+          {json}
+        </details> : <><h3>{title}</h3>{json}</>}
         {children}
       </div>
     </div>
