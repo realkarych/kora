@@ -2,6 +2,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from hashlib import sha256
 
+from kora.db.types import canonical_json
+from kora.ir.json import JsonObject
 from kora.ir.vcs_ref import VcsRef
 from kora.protocols.inbox import BoundApprovalItem
 
@@ -25,7 +27,19 @@ class RepairPlan:
     check_digest: str
     key: str
     reproduce: Callable[[], Awaitable[bool]]
-    verify: Callable[[str, bytes], Awaitable[CheckedChange | None]]
+    verify: Callable[[str, bytes, str], Awaitable[CheckedChange | None]]
+
+
+def review_form(
+    question: str, diff: str, baseline: str, verification: str
+) -> JsonObject:
+    return {
+        "kind": "local_repair",
+        "question": question,
+        "diff": diff,
+        "baseline": baseline,
+        "verification": verification,
+    }
 
 
 def repair_evidence_matches(item: BoundApprovalItem) -> bool:
@@ -43,6 +57,7 @@ def repair_evidence_matches(item: BoundApprovalItem) -> bool:
         != {
             "repair.initiator",
             "repair.check",
+            "repair.form",
             "repair.original",
             "repair.replacement",
             "repair.proposal",
@@ -50,6 +65,8 @@ def repair_evidence_matches(item: BoundApprovalItem) -> bool:
             "repair.baseline",
             "repair.verification",
         }
+        or sha256(canonical_json(item.form).encode()).hexdigest()
+        != gates["repair.form"]
         or ref is None
         or ref.pushed_by.kind != "local_service"
         or ref.pushed_by.provider_instance != "kora-local"

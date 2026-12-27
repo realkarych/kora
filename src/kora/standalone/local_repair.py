@@ -5,7 +5,9 @@ from hashlib import sha256
 from pathlib import Path
 
 from kora.db.identifiers import is_identifier
-from kora.engine.repair_plan import CheckedChange, RepairPlan
+from kora.db.types import canonical_json
+from kora.engine.bound_approval import MAX_FORM_BYTES
+from kora.engine.repair_plan import CheckedChange, RepairPlan, review_form
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
 from kora.plugins.vcs.git.local_candidate import (
@@ -45,7 +47,9 @@ class LocalRepair:
         finally:
             self.busy = False
 
-    async def verify(self, run_id: str, proposal: bytes) -> CheckedChange | None:
+    async def verify(
+        self, run_id: str, proposal: bytes, question: str
+    ) -> CheckedChange | None:
         if self.busy:
             raise LocalCandidateError("verification_busy")
         self.busy = True
@@ -60,8 +64,13 @@ class LocalRepair:
                 )
                 if after.replacement is None:
                     return None
+
+                def fits(diff: str) -> bool:
+                    form = review_form(question, diff, before.report, after.report)
+                    return len(canonical_json(form).encode()) <= MAX_FORM_BYTES
+
                 candidate = await self.repository.commit_verified(
-                    run_id, original, after.replacement
+                    run_id, original, after.replacement, allow_diff=fits
                 )
                 return CheckedChange(
                     candidate.ref,

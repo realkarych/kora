@@ -640,7 +640,7 @@ class AgentExecution:
             except RepairNeeded as pending_check:
                 if repair is None or repair.proposal_digest is not None:
                     raise_safe(AgentExecutionRefused())
-                repair = await repair.checked(claim.run_id, pending_check.proposal)
+                repair = await repair.checked(claim.run_id, pending_check)
             except _TraceOmitted:
                 staged = None
             except BranchSourcesPublished as changed:

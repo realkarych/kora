@@ -15,16 +15,17 @@ from kora.engine.branch_selection import BranchFailure, BranchInputs
 from kora.engine.checked_review import finish_node
 from kora.engine.expiry_context import ExpiryContext
 from kora.engine.inbox import evidence
-from kora.engine.repair_plan import CheckedChange, RepairPlan
+from kora.engine.repair_plan import CheckedChange, RepairPlan, review_form
 from kora.ir.inbox import InboxStep
-from kora.ir.json import JsonObject, JsonObjectField
+from kora.ir.json import JsonObjectField
 from kora.ir.node import ExecutionFailureReason
 
 
 class RepairNeeded(RuntimeError):
-    def __init__(self, proposal: bytes) -> None:
+    def __init__(self, proposal: bytes, question: str) -> None:
         super().__init__("The pending review requires an independent check.")
         self.proposal = proposal
+        self.question = question
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -33,9 +34,9 @@ class RepairReview:
     proposal_digest: str | None = None
     change: CheckedChange | None = None
 
-    async def checked(self, run_id: str, proposal: bytes) -> "RepairReview":
-        change = await self.plan.verify(run_id, proposal)
-        return RepairReview(self.plan, sha256(proposal).hexdigest(), change)
+    async def checked(self, run_id: str, request: RepairNeeded) -> "RepairReview":
+        change = await self.plan.verify(run_id, request.proposal, request.question)
+        return RepairReview(self.plan, sha256(request.proposal).hexdigest(), change)
 
     async def open(
         self,
@@ -75,18 +76,14 @@ class RepairReview:
         if len(owners) != 1 or not isinstance(owners[0], str) or not owners[0]:
             return await _failed(context, node_id, step.name, source.result_id)
         if self.proposal_digest is None:
-            raise RepairNeeded(inputs.summary)
+            raise RepairNeeded(inputs.summary, step.question)
         change = self.change
         if self.proposal_digest != source.result_digest or change is None:
             return await _failed(context, node_id, step.name, source.result_id)
         ref = change.ref
-        form: JsonObject = {
-            "kind": "local_repair",
-            "question": step.question,
-            "baseline": change.baseline,
-            "verification": change.verification,
-            "diff": change.diff,
-        }
+        form = review_form(
+            step.question, change.diff, change.baseline, change.verification
+        )
         if (
             ref.repo != plan.repo
             or ref.base_commit != plan.base
@@ -108,6 +105,7 @@ class RepairReview:
                 gate_digests={
                     "repair.initiator": sha256(owners[0].encode()).hexdigest(),
                     "repair.check": plan.check_digest,
+                    "repair.form": sha256(canonical_json(form).encode()).hexdigest(),
                     "repair.original": change.original_digest,
                     "repair.replacement": change.replacement_digest,
                     "repair.proposal": source.result_digest,
