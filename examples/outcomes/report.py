@@ -404,6 +404,9 @@ def report(directory: Path, cutoff: datetime) -> dict[str, object]:
     summaries = {name: groups[name].summary() for name in GROUPS}
     warnings = concerns(groups["kora"], groups["usual"])
     return {
+        "source": "synthetic_exercise"
+        if (directory / "SYNTHETIC.md").is_file()
+        else "unverified_worksheet",
         "as_of": cutoff.isoformat() + "Z",
         "benefit_blocked": bool(warnings)
         or any(item["comparison_blocked"] for item in summaries.values()),

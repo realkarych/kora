@@ -32,6 +32,7 @@ def run_report(
 
 
 class Report(TypedDict):
+    source: str
     as_of: str
     benefit_blocked: bool
     concerns: list[str]
@@ -74,6 +75,7 @@ def test_sample_counts_each_task_once_including_replacement_and_squash(
     report = snapshot(journal)
     kora, usual = report["kora"], report["usual"]
 
+    assert report["source"] == "synthetic_exercise"
     assert report["as_of"] == CUTOFF
     assert kora["assigned"] == usual["assigned"] == 12
     assert kora["accepted"] == usual["accepted"] == 9
@@ -92,6 +94,15 @@ def test_sample_counts_each_task_once_including_replacement_and_squash(
     assert kora["comparison_blocked"] is True
     assert usual["within_budget"] is True
     assert {file: file.read_bytes() for file in journal.iterdir()} == before
+
+
+def test_unmarked_worksheet_does_not_claim_verified_provenance(journal: Path) -> None:
+    (journal / "SYNTHETIC.md").unlink()
+
+    report = snapshot(journal)
+
+    assert report["source"] == "unverified_worksheet"
+    assert report["benefit_blocked"] is True
 
 
 def test_blank_template_cannot_claim_zero_effort(tmp_path: Path) -> None:

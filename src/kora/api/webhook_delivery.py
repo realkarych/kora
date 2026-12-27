@@ -37,7 +37,9 @@ from kora.protocols.authentication import Principal
 from kora.protocols.time import Clock
 
 
-def start_request(spec: WebhookSpec, payload: bytes) -> PreparedManualStartRequest:
+def start_request(
+    spec: WebhookSpec, payload: bytes, version_id: str | None = None
+) -> PreparedManualStartRequest:
     params = decode_json_body(payload, parse_float=parameter_float, webhook=True)
     if not isinstance(params, dict):
         raise BodyRejected(
@@ -46,7 +48,10 @@ def start_request(spec: WebhookSpec, payload: bytes) -> PreparedManualStartReque
         )
     try:
         return prepare_manual_start_request(
-            spec.namespace_id, spec.graph_id, cast("dict[str, object]", params)
+            spec.namespace_id,
+            spec.graph_id,
+            cast("dict[str, object]", params),
+            graph_version_id=version_id,
         )
     except StartRecordRejected:
         raise BodyRejected(RequestRejection.PARAMETERS) from None
@@ -120,9 +125,25 @@ async def receive(
             for key, _ in request.headers.raw
         ):
             raise BodyRejected(RequestRejection.SELECTORS)
-        start = await complete(asyncio.to_thread(start_request, spec, payload))
+        key = webhook_key(binding_id, delivery.delivery_id)
+        version_id = None
+        execution = services.team_execution
+        plan = execution.repair if execution is not None else None
+        if (
+            plan is not None
+            and plan.label is not None
+            and (
+                binding_id == plan.label.binding_id
+                or webhook_key(plan.label.binding_id, delivery.delivery_id) == plan.key
+            )
+        ):
+            if not team or not plan.admits(binding_id, spec.owner, key):
+                raise GraphAccountRejected()
+            version_id = plan.version_id
+        start = await complete(
+            asyncio.to_thread(start_request, spec, payload, version_id)
+        )
     del payload
-    key = webhook_key(binding_id, delivery.delivery_id)
     gate = pending.setdefault(key, asyncio.Lock())
     async with asyncio.timeout_at(deadline):
         await gate.acquire()

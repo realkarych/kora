@@ -143,3 +143,24 @@ kora webhook resume classify_support inbox_events
 ```
 
 For the personal example, stop `kora api` in Terminal 1 with Ctrl-C when done.
+
+## Request a checkout repair with kora-fix
+
+A Team administrator can authorize one engineer to request a repair by labelling one GitHub issue. The sender checks the pinned failed Actions attempt and sends local checkout parameters. Issue text and CI logs stay out of the model input. A successful request can consume model quota.
+
+**Check the installation.** Use an OIDC-enabled server with a dedicated writable bare copy, a trusted checker, an enabled graph account and a registered Docker Codex worker. The primary HTTPS origin must use `127.0.0.1`. The server must see that same client address for binding management and delivery. A published container port alone does not establish this.
+
+1. Follow the [adapter setup](https://github.com/realkarych/kora/blob/master/examples/ci-intake/github-label.md) from a trusted checkout matching your server. Give the separate GitHub App read access to Metadata, Actions and Issues for one repository. Keep its key and webhook secret private.
+2. With ingress off, have the intended Operator with Viewer access create and pause the new `checkout_issue` binding on `default/review_checkout_repair`. Use `kora session --json` to get the Operator's `owner`. Verify the engineer controls this account. A repeated `set` can change the owner.
+3. Set identical `KORA_TEAM_REPAIR` and `KORA_TEAM_REPAIR_LABEL` JSON on the server and adapter. The label record pairs `binding_id` and `owner_id` with `repository_id`, `issue_id`, `issue_number`, `sender_id`, `run_id` and `attempt`. Check those associations independently. Restart Team, verify the pinned version, then resume the binding and enable ingress.
+
+Use these commands on the Team host to inspect or stop delivery.
+
+```sh
+kora webhook show review_checkout_repair checkout_issue --namespace default --json
+kora webhook pause review_checkout_repair checkout_issue --namespace default --json
+```
+
+During label admission, Team uses the configured graph version even if the default changes and refuses manual starts of that version. A retry or repeated label with unchanged settings returns the same receipt after fresh checks. Pause stops new deliveries and retries. It leaves accepted work running.
+
+A different authorized teammate opens **Commit reviews** and checks the user ID, issue, failed run and attempt against the local diff and reports. If publication is configured, verify the destination and whether the review permits a live draft or a simulation. A label alone never approves publication.

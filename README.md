@@ -89,7 +89,7 @@ A checkout test sometimes reads `pending` when it expects `ready`. The engineer 
 
 ### A successful run can still produce a bad fix
 
-In the [intake exercise](examples/ci-intake/README.md), a failed build calls for a diagnosis. An authorized engineer adds `kora-fix` to request one repair attempt.
+In the [intake exercise](examples/ci-intake/README.md), a failed build calls for a diagnosis. With the [GitHub label adapter](examples/ci-intake/github-label.md) enabled, an authorized engineer can start one repair attempt by adding `kora-fix` to the issue an administrator linked to the failed CI run.
 
 First, reproduce the race. If you can't, give the engineer the evidence and stop. Otherwise, the [proposal graph](examples/flaky-test/graph.py) asks an agent for one edit. Here's a recorded reply in Kora's console.
 
@@ -138,7 +138,7 @@ flowchart TD
 
 Check that v2 blocks every sleep, accepts the good wait and still catches a stale banner. Review and release it separately. Now the schema enforces the lesson on every v2 run. Nobody has to remember that review comment.
 
-In the [planned GitHub workflow](design/evals.md#planned-git-flaky-test-workflow), a separate publisher opens a draft PR after human approval. The offline exercises send nothing to GitHub.
+If the team enables the [GitHub publisher](examples/flaky-test/publisher/README.md), Kora automatically opens one draft PR after another authorized engineer approves the verified repair in Inbox. Kora never merges it. The offline exercises send nothing to GitHub.
 
 ### Does the factory get better?
 

@@ -167,6 +167,7 @@ TEAM_OIDC_EXCHANGE_ENDPOINT_ENV: Final = "KORA_TEAM_OIDC_TOKEN_ENDPOINT"
 TEAM_OIDC_PUBLIC_KEY_ENV: Final = "KORA_TEAM_OIDC_PUBLIC_KEY_FILE"
 TEAM_REVIEW_REPOSITORIES_ENV: Final = "KORA_TEAM_REVIEW_REPOSITORIES"
 TEAM_REPAIR_ENV: Final = "KORA_TEAM_REPAIR"
+TEAM_REPAIR_LABEL_ENV: Final = "KORA_TEAM_REPAIR_LABEL"
 TEAM_PUBLISHER_ENV: Final = "KORA_TEAM_REPAIR_PUBLISHER"
 TEAM_GRAPH_PROTECTION_ENV: Final = "KORA_TEAM_GRAPH_PROTECTION"
 
@@ -353,6 +354,9 @@ def _review_heads(
     raw = environment.get(TEAM_REVIEW_REPOSITORIES_ENV)
     repair = environment.get(TEAM_REPAIR_ENV)
     publication = environment.get(TEAM_PUBLISHER_ENV)
+    label = environment.get(TEAM_REPAIR_LABEL_ENV)
+    if label is not None and (repair is None or TEAM_WEBHOOK_ENV not in environment):
+        raise TeamServerConfigError("invalid_repair_configuration")
     if publication is not None and repair is None:
         raise TeamServerConfigError("invalid_repair_configuration")
     if repair is not None and (
@@ -394,7 +398,9 @@ def _review_heads(
     if repair is None:
         return heads, None
     try:
-        return heads, read_repair(repair, paths, search, publication=publication)
+        return heads, read_repair(
+            repair, paths, search, publication=publication, label=label
+        )
     except (OSError, ValueError):
         raise TeamServerConfigError("invalid_repair_configuration") from None
 
@@ -870,6 +876,7 @@ def build_team_server_apps(
     if settings.repair is not None and (
         team is None
         or settings.review_heads is None
+        or (settings.repair.label is not None and settings.webhook_secrets is None)
         or binding is None
         or binding.docker is None
         or runtime != "docker"
