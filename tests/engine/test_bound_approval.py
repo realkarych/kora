@@ -1588,3 +1588,31 @@ async def test_oversized_review_evidence_is_not_treated_as_absent(
     assert spy.calls == 0
     assert database.units_in_flight() == 0
     assert database.writer_is_free()
+
+
+@pytest.mark.asyncio
+async def test_redaction_does_not_make_invalid_repair_evidence_approvable(
+    database: Database, tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    opened = await open_case_approval(database, case, make_spec(case, world))
+    namespace = case.scope.namespace_id
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(approval_request)
+            .where(approval_request.c.id == opened.approval_id)
+            .values(form={"kind": "local_repair", "question": "Approve?"})
+        )
+
+    async with database.read_transaction() as reader:
+        record = await read_bound_approval(reader, namespace, opened.approval_id)
+    assert record is not None
+    with pytest.raises(BoundApprovalConflict, match="repair evidence"):
+        await snapshot_bound_approval(
+            database, namespace, opened.approval_id, record.revision, case.clock.now
+        )
+
+    assert record.item.form == {"kind": "unavailable"}
+    assert database.units_in_flight() == 0
+    assert database.writer_is_free()

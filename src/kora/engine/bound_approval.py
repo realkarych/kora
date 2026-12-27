@@ -1194,6 +1194,7 @@ class BoundApprovalRecord:
     wait_status: str
     node_status: str
     run_status: str
+    evidence_valid: bool
 
     @property
     def revision(self) -> str:
@@ -1400,7 +1401,8 @@ def _build_bound_record(
         cost_digest=cost_digest,
         error=parsed_error,
     )
-    if item.status == "pending" and not repair_evidence_matches(item):
+    evidence_valid = repair_evidence_matches(item)
+    if item.status == "pending" and not evidence_valid:
         item = item.model_copy(
             update={"form": JsonObjectField({"kind": "unavailable"})}
         )
@@ -1415,6 +1417,7 @@ def _build_bound_record(
         wait_status=str(wait_status),
         node_status=str(node_status),
         run_status=str(run_status),
+        evidence_valid=evidence_valid,
     )
 
 
@@ -1604,7 +1607,7 @@ async def snapshot_bound_approval(
                 error_class=None if error is None else error.error_class,
                 reason=None if error is None else error.reason,
             )
-        if not repair_evidence_matches(record.item):
+        if not record.evidence_valid:
             raise BoundApprovalConflict("repair evidence is inconsistent")
         if record.revision != expected_revision:
             return None, BoundApprovalResolution(
@@ -1819,7 +1822,7 @@ async def resolve_bound_approval(
             bound_commit_sha=record.item.bound_commit_sha,
             observed_head_sha=record.item.observed_head_sha,
         )
-    if not repair_evidence_matches(record.item):
+    if not record.evidence_valid:
         raise BoundApprovalConflict("repair evidence is inconsistent")
     active_target_ref = observation.current.ref
     if expected_target_ref is not None and active_target_ref != expected_target_ref:

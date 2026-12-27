@@ -729,3 +729,31 @@ async def test_no_new_ref_while_authority_changes_or_verification_breaks(
                 == "refs/heads/main"
             )
             assert case.runner.turns == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex"])
+async def test_conflicting_review_branch_never_replaces_another_commit(
+    practice: Practice,
+) -> None:
+    p, run = practice, practice.run
+    branch = "refs/heads/kora/review/" + run.run_id.removeprefix("run_")
+    git(p.home, "update-ref", branch, p.base, cwd=p.directory)
+    assert (await run.seal()).status_code == 200
+    result = await run.result()
+    assert (await run.heartbeat(run.closure())).status_code == 200
+
+    completion = await run.complete(result=result)
+    (item,) = (await queue(run)).items
+    decision = await run.browser.post(
+        f"{PUBLIC}/{item.id}/respond",
+        headers=run.viewer,
+        json={"decision": "approve", "revision": item.revision()},
+    )
+
+    assert completion.status_code == 409, completion.text
+    assert git(p.home, "rev-parse", branch, cwd=p.directory) == p.base
+    assert item.bound_commit_sha != p.base
+    assert decision.status_code == 409
+    assert await p.settle() == "failed"
+    assert run.case.runner.turns == 1
