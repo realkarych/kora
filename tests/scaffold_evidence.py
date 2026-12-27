@@ -738,13 +738,12 @@ def validate_lane(directory: Path, receipt: LaneReceipt) -> dict[str, frozenset[
     if receipt.lane == "local-runtime":
         validate_local_runtime(receipt.operating_system, reports["junit"])
     if receipt.lane == WORKER_GRAPH_LANE:
-        required = {identity(PERSONAL_COVERAGE_TEST)}
-        required.update(
-            identity(f"{TEAM_BRANCH_TEST}[{database}-branch-{harness}]")
+        branches = (
+            f"{TEAM_BRANCH_TEST}[{database}-branch-{harness}]"
             for database in receipt.databases.split(",")
             for harness in ("codex", "pi", "claude")
         )
-        if reports["junit"] != required:
+        if reports["junit"] != identities((*branches, PERSONAL_COVERAGE_TEST)):
             raise EvidenceFailure("Worker graph results differ from the required cases")
     return reports
 
