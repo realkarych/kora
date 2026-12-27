@@ -18,12 +18,11 @@ import typer
 
 from kora.cli.doctor import CheckName, CheckResult
 from kora.cli.first_use import (
-    CODEX,
     CONFLICT,
     EXECUTABLE_ISSUES,
-    PI,
     PLATFORM_HINT,
     REMOTE_HINT,
+    VARIABLES,
     BinaryCheck,
     Harness,
     local_only,
@@ -111,7 +110,7 @@ class PersonalError(Exception):
     pass
 
 
-def _startup_hint(reason: Refusal | None, *, pi: bool) -> str:
+def _startup_hint(reason: Refusal | None, *, harness: Harness) -> str:
     if reason is not None and reason in AGENT_HINTS:
         return AGENT_HINTS[reason]
     if reason is Refusal.DATABASE_UPGRADE_REQUIRED:
@@ -135,7 +134,7 @@ def _startup_hint(reason: Refusal | None, *, pi: bool) -> str:
         and reason in EXECUTABLE_ISSUES
         and reason is not Refusal.OS_ERROR
     ):
-        return Harness(pi).hint(reason)
+        return harness.hint(reason)
     return ""
 
 
@@ -232,17 +231,16 @@ async def _service_check(
 
 
 async def personal_checks(
-    environment: Mapping[str, str], codex: str | None, pi: bool, check: BinaryCheck
+    environment: Mapping[str, str],
+    codex: str | None,
+    pi: bool,
+    check: BinaryCheck,
+    claude: bool = False,
 ) -> tuple[CheckResult, CheckResult]:
     service, active = await _service_check(environment)
-    if (
-        active is not None
-        and active.harness == "pi"
-        and codex is None
-        and CODEX not in environment
-    ):
-        pi = True
-    harness = select_harness(environment, codex, pi)
+    harness = select_harness(
+        environment, codex, pi, claude, default=active.harness if active else "codex"
+    )
     if harness is None:
         return CheckResult.failed(
             CheckName.HARNESS, "conflicting_selectors", detail=CONFLICT
@@ -381,7 +379,7 @@ def _startup_refusal(log: int) -> Refusal | None:
         return None
 
 
-async def _bound_port(log: int, child: ServiceProcess, *, pi: bool) -> int:
+async def _bound_port(log: int, child: ServiceProcess, *, harness: Harness) -> int:
     deadline = asyncio.get_running_loop().time() + START_TIMEOUT
     offset = 0
     while asyncio.get_running_loop().time() < deadline:
@@ -389,7 +387,7 @@ async def _bound_port(log: int, child: ServiceProcess, *, pi: bool) -> int:
             reason = (
                 _startup_refusal(log) if child.returncode == CONFIGURATION else None
             )
-            hint = _startup_hint(reason, pi=pi)
+            hint = _startup_hint(reason, harness=harness)
             message = "Personal API startup failed."
             if hint:
                 message += f" {hint}"
@@ -463,7 +461,7 @@ async def _start(
     settings = repository_settings(environment)
     if settings is not None:
         variables[REPOSITORIES] = settings
-    variables[PI if harness.pi else CODEX] = _executable(environment, harness, check)
+    variables[VARIABLES[harness.name]] = _executable(environment, harness, check)
     variables[MANAGED] = str(directory)
     with ExitStack() as files:
         data = files.enter_context(
@@ -490,7 +488,7 @@ async def _start(
         child = None
         try:
             child = launch(variables, port, output, log)
-            bound = await _bound_port(log, child, pi=PI in variables)
+            bound = await _bound_port(log, child, harness=harness)
             identity = security().identify(child.pid)
             if identity is None or port not in (0, bound):
                 raise PersonalError("Cannot verify the personal API listener.")
@@ -498,7 +496,7 @@ async def _start(
                 url=f"http://127.0.0.1:{bound}",
                 pid=child.pid,
                 pgid=child.pid,
-                harness="pi" if PI in variables else "codex",
+                harness=harness.name,
                 identity=identity,
             )
             await _verify(root, service)
@@ -546,7 +544,7 @@ async def _manage(
         if service is not None:
             if service.harness != harness.name:
                 requested = harness.name.title()
-                active = "Pi" if service.harness == "pi" else "Codex"
+                active = service.harness.title()
                 raise PersonalError(
                     f"Requested {requested}, but {active} is already running. "
                     "Run kora down for this state directory first or choose "
@@ -600,14 +598,15 @@ def personal_command(
     port: int | None = None,
     codex: str | None = None,
     pi: bool = False,
+    claude: bool = False,
     launch: Launch = _launch,
     setup: BinaryCheck | None = None,
 ) -> None:
     try:
         harness = (
-            select_harness(environment, codex, pi)
+            select_harness(environment, codex, pi, claude)
             if port is not None
-            else Harness(False)
+            else Harness("codex")
         )
         if harness is None:
             raise PersonalError(CONFLICT)

@@ -15,7 +15,7 @@ from kora.client import KoraClient
 from kora.engine.report_inputs import SummarySource, report_digest
 from kora.engine.worker_claim_poll import WorkerClaimPoll
 from kora.ir import ErrorClass
-from kora.ir.agent_workspace import repository_request
+from kora.ir.agent_workspace import PersonalHarness, repository_request
 from kora.ir.command_result import CommandResultValidationError
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonShapeError
@@ -35,9 +35,7 @@ from kora.models.first_agent import (
 from kora.models.team_http_worker import WorkerAgentBinding
 from kora.models.worker_claims import WorkerClaim, WorkerClaimRequest, decoded_claim
 from kora.observability import ComponentLogger
-from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal_result import PersonalResult
-from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.protocols.activity import NoActivity
 from kora.protocols.attempt_trace import TRACE_VERSION, AttemptTrace
 from kora.protocols.authentication import Principal
@@ -50,6 +48,7 @@ from kora.standalone.agent_artifacts import AgentArtifactError
 from kora.standalone.agent_records import AgentRecords, SelectionUnavailable
 from kora.standalone.feedback_report import FeedbackInvalid
 from kora.standalone.personal_diagnostics import log_artifact_issue, schema_issue
+from kora.standalone.personal_harness import VERSIONS
 from kora.standalone.personal_repositories import PersonalRepositories
 from kora.standalone.report_result import ReportRequest, ReportResult, UnavailableReport
 
@@ -72,12 +71,12 @@ class PersonalChannel:
     draft: PersonalDraft | NamedInputs | UnavailableDraft | None = None
     claim: WorkerClaim | None = None
     descriptor: ClaimRequestDescriptor | None = None
-    harness: Literal["codex", "pi"] = "codex"
+    harness: PersonalHarness = "codex"
     repositories: PersonalRepositories = PersonalRepositories()
 
     @property
     def version(self) -> str:
-        return PI_SUITE_VERSION if self.harness == "pi" else CODEX_VERSION
+        return VERSIONS[self.harness]
 
     def retire(self, claim: WorkerClaim) -> None:
         if (

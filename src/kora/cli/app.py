@@ -134,8 +134,9 @@ def build_app() -> typer.Typer:
         help=(
             "On an Apple silicon Mac, start with kora setup and preview kora demo. "
             "Use kora run graph.py for your own graph. For manual setup, set "
-            "KORA_PERSONAL_CODEX or KORA_PERSONAL_PI to the real executable "
-            "and run kora api from a private working directory. See kora api --help."
+            "KORA_PERSONAL_CODEX, KORA_PERSONAL_PI or KORA_PERSONAL_CLAUDE "
+            "to the real executable and run kora api from a private working "
+            "directory. See kora api --help."
         ),
         add_completion=False,
         pretty_exceptions_enable=False,

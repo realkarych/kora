@@ -365,7 +365,7 @@ def test_attach_stdio_partial_eof_cannot_create_a_candidate() -> None:
     assert _PRIVATE.encode() not in trace.payload
 
 
-def test_claude_is_explicitly_unavailable() -> None:
+def test_claude_does_not_capture_pi_frames() -> None:
     capture = HarnessTrace("claude")
 
     capture.line(_pi_line(_answer(_PRIVATE)))
@@ -575,3 +575,56 @@ def test_changed_terminal_summary_keeps_actual_parse_input_and_marks_gap() -> No
         "earlier candidate",
         "malformed final candidate",
     ]
+
+
+def test_claude_tool_times_and_raw_output_exclude_reasoning_and_shell_data() -> None:
+    capture = HarnessTrace("claude")
+    start = "2026-12-21T10:23:04.563Z"
+    end = "2026-12-21T10:23:05.000Z"
+    answer = ' { "review" : true } '
+    events = [
+        {
+            "type": "assistant",
+            "timestamp": start,
+            "message": {
+                "content": [
+                    {"type": "thinking", "thinking": _PRIVATE},
+                    {"type": "text", "text": "checking"},
+                    {
+                        "type": "tool_use",
+                        "id": "exec",
+                        "name": "Bash",
+                        "input": {"command": _PRIVATE},
+                    },
+                ]
+            },
+        },
+        {
+            "type": "user",
+            "timestamp": end,
+            "message": {
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "exec", "content": _PRIVATE},
+                ]
+            },
+        },
+        {"type": "result", "structured_output": {"review": True}, "result": answer},
+    ]
+
+    for event in events:
+        capture.line(json.dumps(event).encode() + b"\n")
+    trace = capture.finish()
+
+    assert [turn.kind for turn in trace.turns] == [
+        "message",
+        "tool_call",
+        "tool_result",
+        "candidate",
+    ]
+    assert trace.turns[1].timestamp == datetime.fromisoformat(start)
+    assert trace.turns[2].timestamp == datetime.fromisoformat(end)
+    assert trace.turns[2].text == ""
+    assert trace.turns[1].call_id == trace.turns[2].call_id == "exec"
+    assert trace.candidates[0].text == answer
+    assert _PRIVATE.encode() not in trace.payload
+    assert not trace.summary.gaps_detected

@@ -14,7 +14,7 @@ Run `kora --version` to verify the binary, and pass `--help` to any command or s
 | `KORA_STATE_DIR` | Managed personal service directory (default `$HOME/.local/share/kora/personal`) when `KORA_URL` and `KORA_TOKEN` are unset. |
 | `KORA_NAMESPACE` | Namespace used when `--namespace` is omitted (defaults to `default` in personal mode). |
 | `KORA_CA_BUNDLE` | Issuing CA bundle path for private HTTPS certificates (`SSL_CERT_FILE` is ignored). Leave unset in personal mode. |
-| `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | Absolute path to the regular pinned Codex `0.179.0` or Pi `1.10.0` executable for `setup`, `up`, `api`, and `doctor --personal`. |
+| `KORA_PERSONAL_CLAUDE`, `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | Set one variable to the absolute path of the native Claude Code `2.1.302`, Codex `0.179.0` or Pi `1.10.0` executable for `setup`, `up`, `api` and `doctor --personal`. Resolve symlinks first. |
 | `KORA_REPOSITORIES` | JSON mapping of [trusted Git projects](./coding.md) to `path`, `rev` and optional `mcp`. Read at service startup. |
 | `KORA_MCP_TOKEN` | Dedicated bearer token for `kora mcp`. Leave unset in personal mode. |
 
@@ -50,11 +50,11 @@ Guides in [Install](./install.md), [Web console](./console.md), [Team use](./tea
 
 | Command | Purpose |
 | --- | --- |
-| `kora setup` | Verify pinned Codex or Pi and start or reuse the local service on a free port (`--codex`, `--pi`, `--port`, `--state-dir`, `--json`) |
+| `kora setup` | Verify Claude Code, Codex or Pi and start or reuse the local service on a free port (`--claude`, `--codex`, `--pi`, `--port`, `--state-dir`, `--json`) |
 | `kora install-agent codex\|pi` | Download and verify pinned Codex `0.179.0` or Pi `1.10.0` on Apple silicon (`--json`) |
-| `kora demo` | Preview four synthetic messages offline or deploy and run `feedback` with `--run` (`--idempotency-key`, `--timeout`, `--state-dir`, `--json`) |
+| `kora demo` | Preview four synthetic messages offline. Use `--run` to deploy and run `feedback` on the active service. `--run --claude` requires a running Claude Code service (`--idempotency-key`, `--timeout`, `--state-dir`, `--json`) |
 | `kora update` | Check GitHub Releases on demand and print upgrade advice without changing files (`--json`) |
-| `kora up` | Start or reuse the local service (`--codex`, `--pi`, `--port`, `--state-dir`, `--json`) |
+| `kora up` | Start or reuse the local service (`--claude`, `--codex`, `--pi`, `--port`, `--state-dir`, `--json`) |
 | `kora down` | Stop the local service and keep its database and credentials (`--state-dir`, `--json`) |
 | `kora open [RUN_ID]` | Open the web console or a specific run in the browser (`--namespace`, `--state-dir`) |
 | `kora session` | Show signed-in owner and accessible namespaces (`--cursor`, `--json`) |
@@ -119,4 +119,4 @@ Guides in [Team setup](./team-setup.md), [Integrations](./integrations.md), and 
 | `kora db upgrade` / `bootstrap-team` / `issue-worker-token` | Migrate databases, bootstrap team owners, and issue worker tokens (`--rotate`) |
 | `kora serve-team` / `kora worker` | Serve the HTTPS team API (`--host`, `--port`, `--worker-port`, `--namespace`) or run an HTTPS worker (`--runtime`, `--docker-config`, `--once`) |
 | `kora mcp --server authoring\|operating` | Serve Kora stdio MCP tools (`--url`) |
-| `kora plugins list` / `kora doctor` / `kora conformance` | Inspect providers (`--schema`), check personal setup (`--personal`, `--state-dir`, `--codex`, `--pi`) or local-runner roots (`--state-root`), and run conformance |
+| `kora plugins list` / `kora doctor` / `kora conformance` | Inspect providers (`--schema`), check personal setup (`--personal`, `--state-dir`, `--claude`, `--codex`, `--pi`) or local-runner roots (`--state-root`), and run conformance |

@@ -15,7 +15,7 @@ class Vcs(Enum):
 
 
 class Harness(Enum):
-    """Agent runner. Match CODEX or PI to the personal service.
+    """Agent runner. Match CODEX, PI or CLAUDE to the personal service.
 
     Use CLAUDE for a Git approval graph. The harness is pinned at deployment.
     """

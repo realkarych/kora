@@ -31,7 +31,7 @@ from kora.standalone._startup import (
 from tests.db.test_ordinary_sqlite_upgrade import prepare_revision, sqlite_files
 
 
-@pytest.mark.parametrize("harness", ["PI", "CODEX"])
+@pytest.mark.parametrize("harness", ["PI", "CODEX", "CLAUDE"])
 def test_up_distinguishes_symlink_from_missing_executable(
     tmp_path: Path, capfd: pytest.CaptureFixture[str], harness: str
 ) -> None:
@@ -41,8 +41,8 @@ def test_up_distinguishes_symlink_from_missing_executable(
     variable = f"KORA_PERSONAL_{harness}"
     env = {"KORA_STATE_DIR": str(directory), variable: str(link)}
     args = ["up", "--port", "0"]
-    if harness == "PI":
-        args.append("--pi")
+    if harness != "CODEX":
+        args.append(f"--{harness.lower()}")
 
     linked = main(args, env)
     symlink = capfd.readouterr()
@@ -173,6 +173,7 @@ def test_failed_up_reports_the_selected_pin_and_private_log(
         ("coding_configuration", "KORA_REPOSITORIES"),
         ("codex_host", "kora install-agent codex"),
         ("pi_mcp", "~/.pi/agent/mcp.json"),
+        ("claude_mcp", "~/.claude/mcp.json"),
     ],
 )
 def test_coding_startup_has_a_safe_actionable_hint(

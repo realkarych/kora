@@ -109,7 +109,7 @@ class _Source(BoundaryModel):
     node_path: NodePath
     request_digest: Digest
     model: Identifier
-    source: Literal["result_text"]
+    source: Literal["result_text", "structured_output"]
     summary_digest: Sha256
     session_digest: Sha256
 
@@ -121,6 +121,7 @@ def source_digest(
     model: str,
     summary_digest: str,
     session_digest: str,
+    harness: str = "codex",
 ) -> str:
     try:
         binding = _Source(
@@ -128,7 +129,7 @@ def source_digest(
             node_path=node_path,
             request_digest=request_digest,
             model=model,
-            source="result_text",
+            source="structured_output" if harness == "claude" else "result_text",
             summary_digest=summary_digest,
             session_digest=session_digest,
         )
@@ -266,6 +267,7 @@ def prepare_agent_artifacts(
             model=model,
             summary_digest=sha256(output.canonical_bytes()).hexdigest(),
             session_digest=sha256(session.canonical_bytes()).hexdigest(),
+            harness=result.harness,
         )
         return PersonalResult(
             summary,

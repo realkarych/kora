@@ -1,6 +1,7 @@
 from typing import Literal
 
 MAX_IMAGE_BYTES = 1_048_576
+SKILL_BYTES = 262144
 ImageType = Literal["image/png", "image/jpeg", "image/webp"]
 
 

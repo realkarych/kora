@@ -142,7 +142,7 @@ def refine_workflow() -> None:
 
 ## Deployment limits and cost
 
-- **Personal profile only.** Step `retry` policies and `@subgraph` loops are admitted on personal Codex and Pi services and refused on team installations (`IR028`).
+- **Personal profile only.** Personal services running Claude Code, Codex or Pi support step `retry` policies and `@subgraph` loops. Team installations reject both (`IR028`).
 - **Expanded node cap.** Total nodes across the outer graph plus every subgraph body's node count multiplied by its `max_attempts` must stay at or below `32`. In `refine_workflow` above, `2` outer nodes plus `5 * 2` body slots equal `12` nodes.
 - **Usage and budgets.** Every failed, retried, or discarded attempt consumes subscription usage and appears in `kora cost run_ID --json`. `kora result run_ID --json` reports usage for successful attempts. Personal services reject `runtime.limits.budget_usd` (`API003` and `IR028`), so `max_attempts` bounds repetition count and provides no dollar cap.
 

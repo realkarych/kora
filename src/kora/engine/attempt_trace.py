@@ -32,6 +32,7 @@ from kora.engine.heartbeat_evidence import HeartbeatRecovery
 from kora.engine.report_inputs import SummarySource
 from kora.engine.run_input_reads import ReadRunInput
 from kora.engine.run_input_values import decode_run_input_value
+from kora.ir.agent_workspace import PERSONAL_HARNESSES
 from kora.ir.cost import identifier
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject, JsonValue
@@ -304,7 +305,7 @@ def verified_prompt(
         or graph.get("contract_digest") != contract_digest
         or graph.get("semantics") != "kora.execution.v1"
         or document.get("render_profile") != PROFILE
-        or harness not in ("codex", "pi")
+        or harness not in PERSONAL_HARNESSES
         or object_at(document, ["providers", "harness"]).get("name") != harness
         or source.config is None
         or any(

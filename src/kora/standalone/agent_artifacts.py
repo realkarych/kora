@@ -45,12 +45,10 @@ from kora.plugins.artifact_type.structured_output import StructuredOutputArtifac
 from kora.plugins.artifact_type.structured_output_bindings import (
     effective_behavior_bindings,
 )
-from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal_result import (
     PersonalResultError,
     source_digest,
 )
-from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.plugins.storage.files import random_identity
 from kora.plugins.storage.local import LocalArtifactStorage, LocalStorageConfiguration
 from kora.protocols.artifact_type import BuiltinArtifactTypeBinding
@@ -84,6 +82,7 @@ from kora.protocols.storage_models import (
 )
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.protocols.worker_claim_wire import MAX_IMMUTABLE_BYTES
+from kora.standalone.personal_harness import VERSIONS
 
 
 class AgentArtifactError(ArtifactValidationError):
@@ -223,14 +222,9 @@ def _session_bytes(
         != claim.current_grant.worker_id
         or metadata.get("price_table_id") != claim.price_table_id
         or metadata.get("harness") != claim.resolved_config.get("harness")
-        or (
-            metadata.get("harness") == "codex"
-            and metadata.get("installed_version") != CODEX_VERSION
-        )
-        or (
-            metadata.get("harness") == "pi"
-            and metadata.get("installed_version") != PI_SUITE_VERSION
-        )
+        or not isinstance(harness := metadata.get("harness"), str)
+        or harness not in VERSIONS
+        or metadata.get("installed_version") != VERSIONS[harness]
         or value.get("transcript") != {"capture": "unavailable"}
     ):
         raise AgentArtifactError()
@@ -532,6 +526,7 @@ class AgentArtifacts:
                 model,
                 sha256(summary_bytes).hexdigest(),
                 sha256(session_bytes).hexdigest(),
+                harness=str(claim.resolved_config["harness"]),
             ):
                 raise AgentArtifactError()
         except (

@@ -14,7 +14,7 @@ sidebar: { label: "Справочник CLI" }
 | `KORA_STATE_DIR` | Каталог локального сервиса (по умолчанию `$HOME/.local/share/kora/personal`), когда `KORA_URL` и `KORA_TOKEN` не заданы. |
 | `KORA_NAMESPACE` | Пространство имён без флага `--namespace` (в локальном режиме по умолчанию `default`). |
 | `KORA_CA_BUNDLE` | Путь к файлу сертификатов вашего удостоверяющего центра для HTTPS (`SSL_CERT_FILE` игнорируется). В локальном режиме не задавайте. |
-| `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | Абсолютный путь к исполняемому файлу Codex `0.179.0` или Pi `1.10.0` для `setup`, `up`, `api` и `doctor --personal`. |
+| `KORA_PERSONAL_CLAUDE`, `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | Задайте одну переменную для `setup`, `up`, `api` и `doctor --personal`. Укажите абсолютный путь без симлинков к исполняемому файлу Claude Code `2.1.302`, Codex `0.179.0` или Pi `1.10.0`. |
 | `KORA_REPOSITORIES` | JSON с `path`, `rev` и необязательным `mcp` для каждого [доверенного проекта Git](./coding.md). Сервис читает его при запуске. |
 | `KORA_MCP_TOKEN` | Отдельный токен для `kora mcp`. В локальном режиме не задавайте. |
 
@@ -50,11 +50,11 @@ sidebar: { label: "Справочник CLI" }
 
 | Команда | Назначение |
 | --- | --- |
-| `kora setup` | Проверка закреплённого Codex или Pi и запуск локального сервиса на свободном порту или подключение к работающему (`--codex`, `--pi`, `--port`, `--state-dir`, `--json`) |
+| `kora setup` | Проверка Claude Code, Codex или Pi и запуск локального сервиса на свободном порту или подключение к работающему (`--claude`, `--codex`, `--pi`, `--port`, `--state-dir`, `--json`) |
 | `kora install-agent codex\|pi` | Загрузка и проверка закреплённого Codex `0.179.0` или Pi `1.10.0` на Apple silicon (`--json`) |
-| `kora demo` | Офлайн-предпросмотр четырёх сообщений или запуск `feedback` с `--run` (`--idempotency-key`, `--timeout`, `--state-dir`, `--json`) |
+| `kora demo` | Офлайн-предпросмотр четырёх сообщений. Флаг `--run` публикует и запускает `feedback` через активный сервис. Для `--run --claude` нужен запущенный сервис с Claude Code (`--idempotency-key`, `--timeout`, `--state-dir`, `--json`) |
 | `kora update` | Проверка GitHub Releases по запросу и подсказка по обновлению без изменения файлов (`--json`) |
-| `kora up` | Запуск локального сервиса или подключение к уже работающему (`--codex`, `--pi`, `--port`, `--state-dir`, `--json`) |
+| `kora up` | Запуск локального сервиса или подключение к уже работающему (`--claude`, `--codex`, `--pi`, `--port`, `--state-dir`, `--json`) |
 | `kora down` | Остановка локального сервиса с сохранением БД и токенов (`--state-dir`, `--json`) |
 | `kora open [RUN_ID]` | Открытие веб-консоли или конкретного запуска в браузере (`--namespace`, `--state-dir`) |
 | `kora session` | Текущий владелец и доступные пространства имён (`--cursor`, `--json`) |
@@ -119,4 +119,4 @@ sidebar: { label: "Справочник CLI" }
 | `kora db upgrade` / `bootstrap-team` / `issue-worker-token` | Миграции БД, первичная настройка владельца и выпуск токенов воркера (`--rotate`) |
 | `kora serve-team` / `kora worker` | Командный HTTPS API (`--host`, `--port`, `--worker-port`, `--namespace`) и HTTPS-воркер (`--runtime`, `--docker-config`, `--once`) |
 | `kora mcp --server authoring\|operating` | Локальные stdio MCP-серверы Kora (`--url`) |
-| `kora plugins list` / `kora doctor` / `kora conformance` | Список провайдеров (`--schema`), проверка локальной установки (`--personal`, `--state-dir`, `--codex`, `--pi`) или local-runner (`--state-root`) и тесты соответствия |
+| `kora plugins list` / `kora doctor` / `kora conformance` | Список провайдеров (`--schema`), проверка локальной установки (`--personal`, `--state-dir`, `--claude`, `--codex`, `--pi`) или local-runner (`--state-root`) и тесты соответствия |

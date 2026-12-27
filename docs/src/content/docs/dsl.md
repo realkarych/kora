@@ -45,7 +45,7 @@ from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, n
 
 If you use the offline compiler from source, follow the [Pylance setup instructions](./install.md#offline-compiler-on-macos-or-linux). Otherwise, in VS Code use **Python: Select Interpreter** to choose an environment with `kora` installed. Type `from kora.dsl import` followed by a space and open suggestions to see the available names. Type `node.` to find steps. Type `Input(` to see the arguments `name` and `source`. Hover over `Input` or `node.agent` to read its public docstring.
 
-For a fixed set of choices, use an enum. Type `Harness.` to see the choices, then use `harness=Harness.CODEX` or `harness=Harness.PI` on a personal service. Use the constant `PARAMS` for the run parameters. Keep your own names, paths, prompts, and conditions in quotes. Run `kora compile graph.py --format json` to check the whole graph.
+For a fixed set of choices, use an enum. Type `Harness.` to see the choices, then use `harness=Harness.CLAUDE`, `harness=Harness.CODEX` or `harness=Harness.PI` on a personal service. Use the constant `PARAMS` for the run parameters. Keep your own names, paths, prompts, and conditions in quotes. Run `kora compile graph.py --format json` to check the whole graph.
 
 The compiler accepts only the names below. Use one absolute `from` statement per module. You can wrap a long import in parentheses. The compiler rejects aliases, duplicate names, and wildcard imports. Write settings directly in the call that uses them.
 
@@ -81,7 +81,7 @@ Graph function names, `namespace`, node IDs, port names, and `@subgraph` names f
 | Shape | Personal | Team | Example |
 | --- | --- | --- | --- |
 | [Agent with a registered project](./coding.md) | Yes | No | [`local-coding`](https://github.com/realkarych/kora/blob/master/examples/local-coding/graph.py) |
-| Single Codex or Pi agent without a project | Yes | Without tools | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) |
+| Single agent without a project | Claude Code, Codex or Pi | Codex or Pi without tools | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) |
 | General DAG (`agent`, `transform`, `branch`, `retry`, `@subgraph`) | Yes | No | [Multi-step tutorial](./graphs.md) |
 | Fixed `feedback_report` forms (rank, branch, two-agent compare) | Yes | No | [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py) |
 | Two-agent sequential chain | Yes | No | [`ci-triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) |
@@ -129,6 +129,6 @@ Both `kora compile` and `kora deploy` return structured codes with line numbers 
 | `DSL003` | Invalid input, port, path, retry policy, subgraph connection, or cycle | Check `inputs=[Input("data", PARAMS)]` or `Input("draft", first.summary)` and remove cycles |
 | `DSL011` | Unsupported keyword argument on a node or decorator | Compare spelling with the diagnostic hint and remove `retry` from fixed `feedback_report` |
 | `DSL016` | Source size, 1,024-token cap, nesting limit, syntax, import, or Pydantic error | Check imports, use `BaseModel` for compact schemas, remove escapes, or fix unsupported model types |
-| `IR018` | Agent `harness` does not match the target service | Set every agent's `harness` to `Harness.CODEX` or `Harness.PI` to match the running service |
+| `IR018` | Agent `harness` does not match the target service | Set every agent's `harness` to `Harness.CLAUDE`, `Harness.CODEX` or `Harness.PI` to match the running service |
 | `IR022` | Invalid inline JSON Schema or unresolved `$ref` | Fix schema keywords and keep references local |
 | `IR028` | Deployment profile mismatch, type incompatibility, or policy refusal | Remove tool policies on personal agents, restrict `feedback_report` topics, or match the service profile |

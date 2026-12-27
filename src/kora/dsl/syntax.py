@@ -721,7 +721,7 @@ def _workspace_config(config: dict[str, ast.expr]) -> JsonObject:
 
 
 def local_harness(harness: ast.expr) -> str:
-    return choice(harness, Harness, allowed=(Harness.CODEX, Harness.PI))
+    return choice(harness, Harness)
 
 
 def parameter_agent(

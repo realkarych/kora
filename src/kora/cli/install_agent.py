@@ -180,7 +180,7 @@ def install_agent_command(
         _fail("Choose codex or pi.", as_json)
     if not supported_platform():
         _fail(PLATFORM_HINT, as_json)
-    harness = Harness(agent == "pi")
+    harness = Harness("pi" if agent == "pi" else "codex")
     directory = (Path(environment.get("HOME", "")) / harness.location).parent
     try:
         with (
@@ -197,7 +197,7 @@ def install_agent_command(
             "Existing files are never replaced.",
             as_json,
         )
-    login = "auth login openai-codex" if harness.pi else "login"
+    login = "auth login openai-codex" if harness.name == "pi" else "login"
     command = f'"$HOME/{harness.location}" {login}'
     result = {"agent": agent, "version": harness.version, "login": command}
     typer.echo(

@@ -116,7 +116,7 @@ def test_static_compiler_does_not_execute_an_input_expression(tmp_path: Path) ->
         (("inputs", "draft"), {"path": "unknown"}),
         (("inputs", "draft"), {"output": "session", "type": "AgentSession"}),
         (("inputs", "draft"), {"type": "AgentSession"}),
-        (("config",), {"harness": "claude"}),
+        (("config",), {"harness": "unknown"}),
         (("config",), {"prompt": "Evaluate {{ draft }}"}),
         (("config",), {"trust_repo_config": True}),
         (("config",), {"tool_policy": {"allow": ["*"]}}),
@@ -144,13 +144,16 @@ def test_submitted_ir_cannot_weaken_the_required_data_dependency(
     "name",
     ["feedback", "ci-triage", "weekly-report", "match-request", "compare-matches"],
 )
-def test_personal_pi_uses_the_same_graph_shapes_with_an_exact_selection(
-    name: str, tmp_path: Path
+@pytest.mark.parametrize("harness", ["pi", "claude"])
+def test_personal_harness_uses_the_same_graph_shapes_with_an_exact_selection(
+    name: str, harness: str, tmp_path: Path
 ) -> None:
     original = EXAMPLE.parents[1] / name / "graph.py"
     source = tmp_path / "graph.py"
-    source.write_text(original.read_text().replace("Harness.CODEX", "Harness.PI"))
-    installation = DeploymentSelection("pi", UNENFORCED, personal=True)
+    source.write_text(
+        original.read_text().replace("Harness.CODEX", f"Harness.{harness.upper()}")
+    )
+    installation = DeploymentSelection(harness, UNENFORCED, personal=True)
 
     result = compile_graph(source)
 
@@ -158,3 +161,22 @@ def test_personal_pi_uses_the_same_graph_shapes_with_an_exact_selection(
     document = GraphDocument.model_validate(result.document)
     assert check_deployment_document(document, installation, DEFAULT_POLICY).deployable
     assert not check_deployment_document(document, PERSONAL, DEFAULT_POLICY).deployable
+    team = DeploymentSelection(harness, UNENFORCED, team_agent=True)
+    assert check_deployment_document(document, team, DEFAULT_POLICY).deployable == (
+        harness == "pi" and name == "feedback"
+    )
+
+
+def test_mixed_claude_chain_requires_one_selected_harness(tmp_path: Path) -> None:
+    source = tmp_path / "graph.py"
+    source.write_text(EXAMPLE.read_text().replace("Harness.CODEX", "Harness.CLAUDE", 1))
+
+    compiled_graph = compile_graph(source)
+
+    assert isinstance(compiled_graph, CompiledGraph)
+    document = GraphDocument.model_validate(compiled_graph.document)
+    for harness in ("codex", "claude"):
+        selected = DeploymentSelection(harness, UNENFORCED, personal=True)
+        rejected = check_deployment_document(document, selected, DEFAULT_POLICY)
+        assert not rejected.deployable
+        assert "IR018" in {error.code for error in rejected.diagnostics.errors}

@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from kora.cli.plugins import PluginDiscovery, PluginListing
     from kora.client.personal import PersonalSecurity, PersonalStartupRefusal
     from kora.db.connection import Database, DatabaseSettings
+    from kora.ir.agent_workspace import PersonalHarness
     from kora.ir.json import JsonObject
     from kora.protocols.identity_records import ProcessIdentity
     from kora.runner.channels import BoundedChannel
@@ -147,6 +148,7 @@ class DoctorSettings:
     personal: bool = False
     codex: str | None = None
     pi: bool = False
+    claude: bool = False
 
 
 def write_usage(usage: str, message: str) -> None:
@@ -970,6 +972,7 @@ def serve_api(
         read_tls_context,
         refuse,
     )
+    from kora.cli.first_use import select_harness
     from kora.db.connection import (
         DATABASE_URL_VARIABLE,
         DatabaseConfigurationError,
@@ -978,10 +981,10 @@ def serve_api(
     )
 
     log = diagnostics.logger(COMPONENT)
-    pi = environment.get("KORA_PERSONAL_PI")
-    if pi is not None and "KORA_PERSONAL_CODEX" in environment:
+    selected = select_harness(environment, None, False)
+    if selected is None:
         return refuse(log, ServingRefusal.WORKER_CONFIGURATION, EXIT_CONFIGURATION)
-    personal = pi if pi is not None else environment.get("KORA_PERSONAL_CODEX")
+    personal = selected.explicit
     hook_directory = environment.get("KORA_API_WEBHOOK_SECRETS")
     if hook_directory is not None and personal is None:
         return refuse(log, ServingRefusal.CONSOLE_CONFIGURATION, EXIT_CONFIGURATION)
@@ -1015,7 +1018,7 @@ def serve_api(
                 log,
                 serving_deployment_preparer(clock),
                 console_settings=console_settings,
-                harness="pi" if pi is not None else "codex",
+                harness=selected.name,
                 webhook_secrets=Path(hook_directory) if hook_directory else None,
                 managed_binding=expected if managed is not None else None,
                 repository_settings=repository_settings(environment),
@@ -1413,7 +1416,11 @@ async def doctor_checks(
                 )
             )
         for check in await personal_checks(
-            environment, settings.codex, settings.pi, check_personal_binary
+            environment,
+            settings.codex,
+            settings.pi,
+            check_personal_binary,
+            settings.claude,
         ):
             record(check)
         return DoctorReport(tuple(checks))
@@ -1562,29 +1569,11 @@ def personal_access() -> "PersonalSecurity":
 
 
 def check_personal_binary(
-    executable: Path, pi: bool
+    executable: Path, harness: "PersonalHarness"
 ) -> "PersonalStartupRefusal | None":
-    from kora.client.personal import PersonalStartupRefusal, classify_executable_error
-    from kora.plugins.harness.codex.personal import (
-        PersonalTurnError,
-        verify_codex,
-        verify_codex_host,
-    )
-    from kora.plugins.harness.pi.personal import verify_pi
+    from kora.standalone.personal_harness import check_binary
 
-    verify = verify_pi if pi else verify_codex
-    try:
-        verify(executable)
-    except PersonalTurnError:
-        return PersonalStartupRefusal.BINARY_MISMATCH
-    except OSError as error:
-        return classify_executable_error(error)
-    if not pi:
-        try:
-            verify_codex_host(executable)
-        except (OSError, PersonalTurnError):
-            return PersonalStartupRefusal.CODEX_HOST
-    return None
+    return check_binary(executable, harness)
 
 
 def compose_application(
@@ -1638,8 +1627,9 @@ def compose_application(
         cls=SingleValueCommand,
         short_help="Set up a personal service on an Apple silicon Mac.",
         help="Start or reuse a private local service on an Apple silicon Mac. "
-        "Check native Codex 0.179.0 or Pi 1.10.0 in your versioned personal "
-        "installation or on PATH. No downloads, sign-in or agent runs.",
+        "Check native Claude Code 2.1.302, Codex 0.179.0 or Pi 1.10.0 in your "
+        "versioned personal installation or on PATH. No downloads, sign-in "
+        "or agent runs.",
     )
     def setup(
         port: Annotated[int, typer.Option("--port", min=0, max=65535)] = 0,
@@ -1648,6 +1638,9 @@ def compose_application(
             None, "--codex", help="Absolute native Codex path (KORA_PERSONAL_CODEX)."
         ),
         pi: bool = typer.Option(False, "--pi", help="Use Pi (KORA_PERSONAL_PI)."),
+        claude: bool = typer.Option(
+            False, "--claude", help="Use Claude Code (KORA_PERSONAL_CLAUDE)."
+        ),
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
         from kora.cli.personal import personal_command
@@ -1658,6 +1651,7 @@ def compose_application(
             port=port,
             codex=codex,
             pi=pi,
+            claude=claude,
             setup=check_personal_binary,
         )
 
@@ -1671,7 +1665,10 @@ def compose_application(
     )
     def demo(
         run: bool = typer.Option(
-            False, "--run", help="Send samples and use your ChatGPT subscription."
+            False, "--run", help="Send samples and use your personal subscription."
+        ),
+        claude: bool = typer.Option(
+            False, "--claude", help="Require a running Claude Code service with --run."
         ),
         state_dir: StateDir = None,
         idempotency_key: str | None = typer.Option(
@@ -1683,7 +1680,13 @@ def compose_application(
         from kora.cli.demo import demo_command
 
         demo_command(
-            profile(state_dir), diagnostics, run, idempotency_key, timeout, as_json
+            profile(state_dir),
+            diagnostics,
+            run,
+            idempotency_key,
+            timeout,
+            as_json,
+            claude,
         )
 
     @app.command(
@@ -1703,11 +1706,18 @@ def compose_application(
             "--pi",
             help="Use Pi with a personal openai-codex login (KORA_PERSONAL_PI).",
         ),
+        claude: bool = typer.Option(
+            False,
+            "--claude",
+            help="Use Claude Code with a personal login (KORA_PERSONAL_CLAUDE).",
+        ),
         as_json: bool = typer.Option(False, "--json"),
     ) -> None:
         from kora.cli.personal import personal_command
 
-        personal_command(profile(state_dir), as_json, port=port, codex=codex, pi=pi)
+        personal_command(
+            profile(state_dir), as_json, port=port, codex=codex, pi=pi, claude=claude
+        )
 
     @app.command(help="Stop the personal service and preserve its state.")
     def down(
@@ -1721,7 +1731,8 @@ def compose_application(
     @app.command(
         name="api",
         help=(
-            "Serve the local SQLite API. For personal runs, set KORA_PERSONAL_CODEX "
+            "Serve the local SQLite API. For personal runs, set "
+            "KORA_PERSONAL_CLAUDE, KORA_PERSONAL_CODEX "
             "or KORA_PERSONAL_PI to the absolute native executable path. Set "
             "KORA_REPOSITORIES only for trusted local Git projects. The personal "
             "service must be the process group leader (PID = PGID). Start in a private "
@@ -2641,6 +2652,9 @@ def compose_application(
             None, "--codex", help="Native Codex path for --personal."
         ),
         pi: bool = typer.Option(False, "--pi", help="Check Pi for --personal."),
+        claude: bool = typer.Option(
+            False, "--claude", help="Check Claude Code for --personal."
+        ),
         state_root: str | None = typer.Option(
             None,
             "--state-root",
@@ -2655,15 +2669,17 @@ def compose_application(
             invalid_argument(
                 "Use --state-dir with --personal. Omit --state-root.", as_json
             )
-        if not personal and (state_dir is not None or codex is not None or pi):
+        if not personal and (
+            state_dir is not None or codex is not None or pi or claude
+        ):
             invalid_argument(
-                "--state-dir, --codex and --pi require --personal.", as_json
+                "--state-dir, --codex, --pi and --claude require --personal.", as_json
             )
         settings = doctor_settings if doctor_settings is not None else DoctorSettings()
         doctor(
             diagnostics,
             profile(state_dir),
-            replace(settings, personal=personal, codex=codex, pi=pi),
+            replace(settings, personal=personal, codex=codex, pi=pi, claude=claude),
             as_json,
             None if state_root is None else str(Path(state_root).absolute()),
         )

@@ -10,6 +10,7 @@ from kora.ir.agent_secrets import (
     agent_secret_findings,
 )
 from kora.ir.agent_workspace import (
+    PERSONAL_HARNESSES,
     RepositoryGrant,
     repository_request,
     requires_repository,
@@ -184,9 +185,9 @@ class InstallationChecks:
 
     def node(self, node: Node, name: str, path: Path) -> None:
         config = node.config
-        if isinstance(config, AgentConfig) and requires_repository(config):
+        if isinstance(node, AgentNode) and requires_repository(node):
             repository = repository_request(
-                config.model_dump(mode="json", by_alias=True)
+                node.config.model_dump(mode="json", by_alias=True)
             )
             if (
                 not self.selection.personal
@@ -388,7 +389,7 @@ def installation_findings(
     if (
         selection.personal
         and (
-            selection.harness not in ("codex", "pi")
+            selection.harness not in PERSONAL_HARNESSES
             or (graph.subgraphs is not MISSING and not supported_dag(graph))
             or not _literal_agent_graph(document)
         )
@@ -400,8 +401,9 @@ def installation_findings(
                 message="The graph is incompatible with personal agent execution.",
                 path=("graph", "nodes"),
                 hint=(
-                    "Use local Codex or Pi agents with literal prompts, typed inputs, "
-                    "object schemas, checked branches and built-in commands."
+                    "Use local Claude Code, Codex or Pi agents with literal prompts, "
+                    "typed inputs, object schemas, checked branches and built-in "
+                    "commands."
                 ),
             )
         )

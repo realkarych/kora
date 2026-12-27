@@ -5,6 +5,7 @@ from typing import Literal, cast
 
 from kora.ir.json import JsonObject
 from kora.ir.structured_json import StructuredOutputValidationError, decode_json
+from kora.ir.vcs_ref_json import canonical_bytes
 from kora.plugins.harness.codex.app_server_messages import (
     CompletedMessage,
     MessageRefused,
@@ -95,8 +96,6 @@ class HarnessTrace:
             self.line(data)
 
     def line(self, line: bytes) -> None:
-        if self.harness == "claude":
-            return
         if len(line) > FRAME_BYTES:
             self.writer.gap()
             return
@@ -109,8 +108,17 @@ class HarnessTrace:
                 event = decode_json(line, max_bytes=FRAME_BYTES)
                 if not isinstance(event, dict):
                     raise TraceRefused()
-                self.pi(event)
-        except (RpcError, StructuredOutputValidationError, TraceRefused):
+                if self.harness == "claude":
+                    self._claude(event)
+                else:
+                    self.pi(event)
+        except (
+            MessageRefused,
+            RpcError,
+            StructuredOutputValidationError,
+            TraceRefused,
+            ValueError,
+        ):
             self.writer.gap()
 
     def _accept(self, harness: Harness) -> bool:
@@ -343,9 +351,44 @@ class HarnessTrace:
         elif role != "system":
             self.writer.gap()
 
+    def _claude(self, event: JsonObject) -> None:
+        if not self._accept("claude"):
+            return
+        stamp = event.get("timestamp")
+        at = datetime.fromisoformat(stamp) if isinstance(stamp, str) else None
+        kind = event.get("type")
+        if kind == "result":
+            self._done = True
+            text = event.get("result")
+            output = event.get("structured_output")
+            if isinstance(text, str) and text:
+                candidate = text.encode()
+            elif isinstance(output, dict):
+                candidate = canonical_bytes(output)
+            else:
+                raise TraceRefused()
+            self.writer.append("assistant", "candidate", (candidate,), timestamp=at)
+            return
+        if kind not in ("assistant", "user"):
+            return
+        content = object_fields(event.get("message")).get("content")
+        for block in _blocks(content):
+            operation = block.get("type")
+            if kind == "assistant" and operation == "text":
+                self.writer.append(
+                    "assistant", "message", _text(block.get("text")), timestamp=at
+                )
+            elif kind == "assistant" and operation == "tool_use":
+                self._call(block.get("id"), block.get("name"), at)
+            elif kind == "user" and operation == "tool_result":
+                self._result(
+                    block.get("tool_use_id"),
+                    block.get("is_error", False),
+                    at,
+                    content=block.get("content", ""),
+                )
+
     def finish(self) -> AttemptTrace:
-        if self.harness == "claude":
-            return TraceWriter().finish()
         if not self._done or self._pending or self._calls:
             self.writer.gap()
         return self.writer.finish()

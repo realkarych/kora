@@ -10,23 +10,25 @@ Search by error code or symptom below. Every entry lists the cause and the concr
 
 | Error or symptom | Cause | Fix |
 | --- | --- | --- |
-| `executable_symlink` | `--codex`, `KORA_PERSONAL_CODEX`, or `KORA_PERSONAL_PI` points to a symlink such as `/opt/homebrew/bin/codex` (`O_NOFOLLOW` rejects symlinks) | Pass the resolved file path with `kora up --codex "$(realpath /opt/homebrew/bin/codex)"` |
-| `binary_mismatch` or `executable_missing` | Missing binary, wrapper script, or SHA-256 mismatch against pinned Apple silicon Codex `0.179.0` or Pi `1.10.0` | Run `kora install-agent codex` or `kora install-agent pi`, sign in with the printed command, and rerun `kora setup` (or point `--codex` or `KORA_PERSONAL_PI` to the verified native binary) |
+| `executable_symlink` | An explicit `--codex`, `KORA_PERSONAL_CLAUDE`, `KORA_PERSONAL_CODEX` or `KORA_PERSONAL_PI` path points to a symlink | Pass the resolved file path, for example `kora up --codex "$(realpath /opt/homebrew/bin/codex)"`. For Claude Code on `PATH`, unset `KORA_PERSONAL_CLAUDE` and use `kora up --claude` for automatic resolution. |
+| `binary_mismatch` or `executable_missing` | Missing binary, wrapper script or SHA-256 mismatch against the pinned Apple silicon release | Install native Claude Code `2.1.302` separately, put `claude` on `PATH` and run `kora setup --claude`. For Codex `0.179.0` or Pi `1.10.0`, run `kora install-agent codex` or `kora install-agent pi` and follow the sign-in instructions. |
 | `coding_configuration` | Invalid `KORA_REPOSITORIES` value or paths | Follow the [coding setup example](./coding.md) with an absolute Git project path and a full commit ID. Avoid symlinks in repository and worktree paths. |
 | `codex_host` | Missing or unverified `codex-code-mode-host` next to the selected `codex` file | Rerun `kora install-agent codex` and select that installed `codex` file |
+| `claude_mcp` | A registered project allows MCP and Kora cannot verify `~/.claude/mcp.json` | Use a regular file you own with no symlinks or additional hard links. Run `chmod 600 ~/.claude/mcp.json` and restart the service. If the project does not need MCP, remove the permission from [its registration](./coding.md). |
 | `pi_mcp` | Pi could not verify the type or permissions of `~/.pi/agent/mcp.json` | Check that `~/.pi/agent/mcp.json` is a regular file you own and set mode `0600` |
 | `unsupported_platform` | Personal `kora setup`, `kora up`, `kora api`, and `kora install-agent` support Apple silicon macOS (`Darwin arm64`) only | Run personal execution on an Apple silicon Mac, or use the CLI against a remote service or the offline compiler from [Install Kora](./install.md) on Intel macOS or Linux |
-| Harness conflict (Codex vs Pi) | The state directory already runs the other harness, or both Codex and Pi selectors were passed together | Run `kora down` before switching, or use a separate `--state-dir` and `--port`, passing only one selector |
+| Harness conflict | The state directory is running a different harness, or flags and environment variables select different clients | Choose one of Claude Code, Codex or Pi. Unset conflicting `KORA_PERSONAL_*` selectors. Run `kora down` before switching, or use a separate `--state-dir` and `--port`. |
 | Unavailable personal profile or missing `KORA_URL` | The service stopped, the command needs a state directory, or permissions changed from `0700`/`0600` | Check the directory and set `KORA_STATE_DIR` for commands such as `events` and `cost` |
 | `setup` or `demo --run` exits `78` and `doctor --personal` fails the service check with exit code `1` | Remote connection variables are still set or the namespace differs from `default` | Run the `unset` command below, then repeat `kora setup` and `kora doctor --personal` |
 | `database_upgrade_required` | Installed Kora expects a newer `.kora-data/kora.db` schema | Stop all writers, back up the state directory per [Settings and state](./settings.md#back-up-and-upgrade-sqlite-state), and run the upgrade command in that guide |
-| `kora doctor` fails on `.kora-data` | `kora doctor --state-root` checks local-runner directories with `runner.json` and `KORA_DATABASE_URL`, which personal directories omit | Run `kora doctor --personal` (with optional `--state-dir`, `--codex`, or `--pi`) for personal installations and check `service.log` |
+| `kora doctor` fails on `.kora-data` | `kora doctor --state-root` checks local-runner directories with `runner.json` and `KORA_DATABASE_URL`, which personal directories omit | Run `kora doctor --personal` (with optional `--state-dir`, `--claude`, `--codex` or `--pi`) for personal installations and check `service.log` |
 | Browser HTTP 403 after `kora open` over HTTPS | HTTPS sign-in links require `Sec-Fetch-User: ?1`, which some browser handoffs omit | Use the default loopback HTTP personal console, or switch to a browser that sends `Sec-Fetch-User: ?1` and run `kora open` again |
 
 To reconnect to the default personal service with Codex, reset the connection settings in this shell.
 
 ```sh
 unset KORA_URL KORA_TOKEN KORA_CA_BUNDLE KORA_MCP_TOKEN KORA_NAMESPACE
+unset KORA_PERSONAL_CLAUDE KORA_PERSONAL_CODEX KORA_PERSONAL_PI
 export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
 kora setup
 kora doctor --personal
@@ -39,7 +41,7 @@ kora doctor --personal
 | `DSL003` | Unassigned `node.agent(...)`, missing input name, invalid path, or cycle | Assign the agent to a local variable and name each input, for example `inputs=[Input("data", PARAMS)]` |
 | `DSL011` | Unknown keyword argument or `retry` set on fixed `feedback_report` | Match the keyword spelling from the hint, remove `retry` from `kora.standalone.feedback_report`, and place retries on the upstream agent |
 | `DSL016` | Invalid import, more than 1,024 tokens, 64 KiB or 16 nesting levels, or a positional argument with `default=` in `Field(...)` | Group all Kora names in one `from kora.dsl import ...` statement. Use `BaseModel` for compact [schemas](./schemas.md) and trim unused fields. |
-| `IR018` on `config.harness` | An agent uses a different harness from the running service | Set `harness=Harness.CODEX` or `harness=Harness.PI` on every agent to match the service and recompile |
+| `IR018` on `config.harness` | An agent uses a different harness from the running service | Set `harness=Harness.CLAUDE`, `harness=Harness.CODEX` or `harness=Harness.PI` on every agent to match the service and recompile |
 | `IR028` | Disallowed personal option (`runtime.limits.budget_usd`, `tool_policy`, `sandbox`, `network_policy`, secrets) or invalid `feedback_report` `topic` | Remove unsupported personal fields. For `feedback_report` grouping, restrict `topic` to `billing` and `delivery` via `Literal`, `enum`, or `const`, or use a standalone agent. |
 
 ## Inputs and starts

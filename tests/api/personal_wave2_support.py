@@ -212,7 +212,7 @@ class Workflow:
     barrier: tuple[str, int] | None = None
     blocked: str = ""
     slots: int = 1
-    harness: Literal["codex", "pi"] = "codex"
+    harness: Literal["codex", "pi", "claude"] = "codex"
 
     def answer(self, prompt: str) -> tuple[str, tuple[str, int] | None]:
         name = prompt.splitlines()[0]
@@ -386,7 +386,7 @@ async def resume(
     until_polled: str,
     until_swept: bool,
 ) -> None:
-    assert harness in ("codex", "pi")
+    assert harness in ("codex", "pi", "claude")
     clock = SystemClock()
     settings, exists = prepare_directory(root)
     assert exists

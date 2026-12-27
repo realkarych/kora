@@ -1,0 +1,322 @@
+import asyncio
+
+from kora.ir.agent_workspace import MAX_PERSONAL_TURNS
+from kora.ir.cost import TokenField, UsageCoverage
+from kora.ir.json import JsonObject, JsonValue, parse_json_object
+from kora.ir.standard_schema_policy import SchemaDomain, domain_limits
+from kora.ir.standard_schema_validation import validate_standard_schema
+from kora.ir.structured_json import StructuredOutputValidationError, decode_json
+from kora.ir.structured_output import same_descriptor
+from kora.ir.validation_diagnosis import root_object_mismatch
+from kora.observability.errors import raise_safe
+from kora.plugins.harness.claude.trust import REVIEWED_PLUGINS, builtin_plugins
+from kora.plugins.harness.claude.usage import (
+    DELTA_COUNTS,
+    FINAL_FIELDS,
+    MODEL_COUNTS,
+    START_COUNTS,
+    native_money,
+    require_identifier,
+    usage_counts,
+)
+from kora.plugins.harness.codex.personal import FRAME_BYTES, PersonalTurnError
+from kora.plugins.harness.codex.personal_result import (
+    PersonalResultError,
+    PersonalUsageSink,
+)
+from kora.plugins.harness.trace_capture import observe_stdout
+from kora.plugins.harness.workspace import AgentWorkspace
+from kora.protocols.errors import KoraProtocolError
+from kora.protocols.harness import (
+    DenialSample,
+    OutputCandidate,
+    SessionResult,
+    UnconfirmedSample,
+    UsageData,
+)
+from kora.protocols.time import SystemClock
+
+CLAUDE_VERSION = "2.1.302"
+MODEL = "claude-sonnet-5-5"
+_INVALID = "claude_invalid_stream"
+_COUNT_FIELDS: tuple[tuple[str, TokenField], ...] = (
+    *MODEL_COUNTS,
+    ("thinkingTokens", "reasoning_tokens"),
+)
+
+
+class ClaudeUsageSink(PersonalUsageSink):
+    message = "claude-subscription-turn"
+
+
+def _require(condition: bool) -> None:
+    if not condition:
+        raise PersonalTurnError(_INVALID)
+
+
+def _object(value: JsonValue) -> JsonObject:
+    if not isinstance(value, dict):
+        raise PersonalTurnError(_INVALID)
+    return value
+
+
+def _emit(
+    sink: PersonalUsageSink,
+    counts: dict[TokenField, int],
+    known: frozenset[TokenField],
+    sequence: int,
+    *,
+    cost: str | None = None,
+    final: bool = False,
+) -> None:
+    clock = SystemClock().now()
+    coverage = UsageCoverage(
+        version=1,
+        observation_id=f"claude-subscription-{sequence}",
+        observation_sequence=sequence,
+        observed_at=clock,
+        completeness="complete" if final and len(known) == 5 else "partial",
+        attribution_gap=False,
+        observation_gap=False,
+    )
+    data = UsageData(
+        observation_id=f"claude-subscription-{sequence}",
+        observation_sequence=sequence,
+        observed_at=clock,
+        message_id=ClaudeUsageSink.message,
+        model=MODEL,
+        input_tokens=counts["input_tokens"],
+        cached_input_tokens=counts["cached_input_tokens"],
+        cache_creation_tokens=counts["cache_creation_tokens"],
+        output_tokens=counts["output_tokens"],
+        reasoning_tokens=counts.get("reasoning_tokens", 0),
+        known_token_fields=known,
+        basis="harness_list" if cost is not None else "price_table",
+        reported_usd=cost,
+        billing_class="subscription",
+        coverage=coverage,
+    )
+    sink.emit("usage", parse_json_object(data.model_dump(mode="json")))
+
+
+def _output(event: JsonObject, schema: JsonObject) -> OutputCandidate:
+    value = event.get("structured_output")
+    text = event.get("result")
+    if text is not None and not isinstance(text, str):
+        raise PersonalResultError()
+    if text:
+        try:
+            parsed = decode_json(text.encode())
+        except StructuredOutputValidationError as failure:
+            raise_safe(PersonalResultError(diagnosis=failure.diagnosis))
+        if not same_descriptor(parsed, value):
+            raise PersonalResultError()
+    if not isinstance(value, dict):
+        raise PersonalResultError(diagnosis=root_object_mismatch(value))
+    decision = validate_standard_schema(
+        value,
+        {
+            "documents": [{"name": None, "schema": schema}],
+            "constraints": [0],
+            "metadata": {},
+        },
+        SchemaDomain.OUTPUT,
+        {
+            "policy": SchemaDomain.OUTPUT.value,
+            "parameters": domain_limits(SchemaDomain.OUTPUT),
+        },
+    )
+    if decision.outcome != "valid":
+        raise PersonalResultError(
+            diagnosis=decision.issue.diagnosis if decision.issue else None
+        )
+    return OutputCandidate(source="structured_output", value=value)
+
+
+class _Stream:
+    def __init__(self, workspace: AgentWorkspace, sink: PersonalUsageSink) -> None:
+        self.workspace = workspace
+        self.sink = sink
+        self.session: str | None = None
+        self.tools: set[str] = set()
+        self.calls: set[str] = set()
+        self.pending: set[str] = set()
+        self.messages: set[str] = set()
+        self.totals: dict[TokenField, int] = {}
+        self.known = FINAL_FIELDS
+
+    def start(self, event: JsonObject) -> None:
+        tools = event.get("tools")
+        plugins = builtin_plugins(event.get("plugins"))
+        servers = event.get("mcp_servers")
+        _require(
+            self.session is None
+            and event.get("claude_code_version") == CLAUDE_VERSION
+            and event.get("model") == MODEL
+            and event.get("apiKeySource") == "none"
+            and event.get("permissionMode") == "bypassPermissions"
+            and event.get("cwd") == str(self.workspace.root)
+            and plugins is not None
+            and set(plugins) <= REVIEWED_PLUGINS
+        )
+        if not isinstance(tools, list) or not isinstance(servers, list):
+            raise PersonalTurnError(_INVALID)
+        for server in servers:
+            _require(self.workspace.mcp and _object(server).get("source") == "dynamic")
+        self.tools = {require_identifier(tool) for tool in tools}
+        _require(
+            {
+                "Read",
+                "Write",
+                "Edit",
+                "Bash",
+                "WebFetch",
+                "WebSearch",
+                "StructuredOutput",
+            }
+            <= self.tools
+            and (
+                self.workspace.mcp
+                or not any(name.startswith("mcp__") for name in self.tools)
+            )
+        )
+        self.session = require_identifier(event.get("session_id"))
+
+    def message(self, event: JsonObject) -> None:
+        message = _object(event.get("message"))
+        role = event["type"]
+        _require(message.get("role") == role)
+        if role == "assistant":
+            _require(message.get("model") == MODEL and event.get("error") is None)
+            identity = require_identifier(message.get("id"))
+            if identity not in self.messages:
+                self.messages.add(identity)
+                _require(len(self.messages) <= MAX_PERSONAL_TURNS)
+                counts, known = usage_counts(
+                    message.get("usage"), START_COUNTS + DELTA_COUNTS[:1]
+                )
+                self.known &= known
+                for key, count in counts.items():
+                    self.totals[key] = self.totals.get(key, 0) + count
+                if any(self.totals.values()):
+                    _emit(self.sink, self.totals, self.known, len(self.messages))
+        blocks = message.get("content")
+        if not isinstance(blocks, list) or not blocks:
+            raise PersonalTurnError(_INVALID)
+        for item in blocks:
+            block = _object(item)
+            kind = block.get("type")
+            if role == "user":
+                key = require_identifier(block.get("tool_use_id"))
+                _require(kind == "tool_result" and key in self.pending)
+                self.pending.remove(key)
+            elif kind == "tool_use":
+                key = require_identifier(block.get("id"))
+                name = require_identifier(block.get("name"))
+                _require(
+                    key not in self.calls
+                    and len(self.calls) < 2048
+                    and isinstance(block.get("input"), dict)
+                )
+                _require(
+                    name in self.tools or (name == "Agent" and "Task" in self.tools)
+                )
+                self.calls.add(key)
+                self.pending.add(key)
+            else:
+                _require(kind in ("thinking", "redacted_thinking", "text"))
+
+    def result(self, event: JsonObject, schema: JsonObject) -> SessionResult:
+        rows = _object(event.get("modelUsage"))
+        _require(rows.keys() == {MODEL})
+        entry = _object(rows[MODEL])
+        _require(entry.get("provider", "firstParty") == "firstParty")
+        counts, known = usage_counts(entry, _COUNT_FIELDS)
+        _require(
+            FINAL_FIELDS <= known
+            and all(counts[k] >= n for k, n in self.totals.items())
+        )
+        amount = entry.get("costUSD", event.get("total_cost_usd"))
+        cost = native_money(amount) if amount is not None else None
+        if entry.get("costBasis") != "list":
+            cost = None
+        if any(counts.values()):
+            _emit(
+                self.sink, counts, known, len(self.messages) + 1, cost=cost, final=True
+            )
+        else:
+            self.sink.observe_dropped("usage")
+        turns = event.get("num_turns")
+        if type(turns) is not int or not 1 <= turns <= MAX_PERSONAL_TURNS:
+            raise PersonalTurnError(_INVALID)
+        _require(bool(self.messages) and not self.pending)
+        if event.get("subtype") == "error_max_structured_output_retries":
+            raise PersonalResultError()
+        _require(
+            event.get("subtype") == "success"
+            and event.get("is_error") is False
+            and event.get("terminal_reason") == "completed"
+            and event.get("api_error_status") is None
+            and event.get("permission_denials") == []
+            and not event.get("errors")
+        )
+        return SessionResult(
+            harness="claude",
+            session_id=self.session,
+            installed_version=CLAUDE_VERSION,
+            billing_class="subscription",
+            stop_reason="completed",
+            terminal_reason=None,
+            api_error_status=None,
+            error_class=None,
+            error_summary=None,
+            output=_output(event, schema),
+            output_diagnostic=None,
+            usage=self.sink.ledger.rows(),
+            usage_coverage=self.sink.ledger.coverage(result_seen=True),
+            turns=turns,
+            denials=DenialSample(items=(), total=0),
+            denials_complete=True,
+            unconfirmed_calls=UnconfirmedSample(items=(), total=0),
+            policy_bypass=False,
+        )
+
+
+async def read_claude_turn(
+    reader: asyncio.StreamReader,
+    sink: PersonalUsageSink,
+    output_schema: JsonObject,
+    workspace: AgentWorkspace,
+) -> SessionResult:
+    stream = _Stream(workspace, sink)
+    remaining = 16 * 1024 * 1024
+    try:
+        for _ in range(16384):
+            line = await reader.readline()
+            remaining -= len(line)
+            _require(remaining >= 0 and line.endswith(b"\n"))
+            event = _object(decode_json(line, max_bytes=FRAME_BYTES))
+            kind = event.get("type")
+            if kind == "system" and event.get("subtype") == "ui_invalidate":
+                continue
+            if kind == "system" and event.get("subtype") == "init":
+                stream.start(event)
+                continue
+            _require(
+                stream.session is not None and event.get("session_id") == stream.session
+            )
+            if kind == "result":
+                observe_stdout(line)
+                _require(await reader.read(1) == b"")
+                return stream.result(event, output_schema)
+            if kind in ("assistant", "user"):
+                stream.message(event)
+                observe_stdout(line)
+            else:
+                _require(
+                    kind in ("rate_limit_event", "tool_progress", "system")
+                    and event.get("subtype") != "api_retry"
+                )
+    except (OSError, ValueError, KoraProtocolError, StructuredOutputValidationError):
+        raise_safe(PersonalTurnError(_INVALID))
+    raise PersonalTurnError(_INVALID)

@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import MISSING
 
 from kora.ir.agent_chain import literal_agent_config, literal_parameter
+from kora.ir.agent_workspace import PERSONAL_HARNESSES
 from kora.ir.config import Retry
 from kora.ir.declarations import InputRef
 from kora.ir.feedback import (
@@ -175,7 +176,7 @@ def general_graph(graph: Graph) -> bool:
     node = next(iter(graph.nodes.values()))
     return (
         isinstance(node, AgentNode)
-        and node.config.harness in ("codex", "pi")
+        and node.config.harness in PERSONAL_HARNESSES
         and node.config.output_schema is not MISSING
         and legacy_parameter(graph) is None
         and (

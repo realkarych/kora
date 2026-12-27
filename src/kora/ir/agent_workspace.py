@@ -1,11 +1,14 @@
 import re
 from dataclasses import dataclass
+from typing import Literal
 
 from pydantic import MISSING
 
-from kora.ir.config import AgentConfig
 from kora.ir.json import JsonObject, JsonValue, fits_utf8
+from kora.ir.topology import AgentNode
 
+PersonalHarness = Literal["codex", "pi", "claude"]
+PERSONAL_HARNESSES: tuple[PersonalHarness, ...] = ("codex", "pi", "claude")
 AGENT_FIELDS = frozenset({"harness", "workspace", "output_schema", "prompt"})
 MAX_PERSONAL_TURNS = 128
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
@@ -63,12 +66,17 @@ def _files(value: JsonValue, maximum: int) -> tuple[str, ...] | None:
     return tuple(result)
 
 
-def requires_repository(config: AgentConfig) -> bool:
+def requires_repository(node: AgentNode) -> bool:
+    config = node.config
     return (
         config.images is not MISSING
         or config.mcp is not MISSING
         or (
-            config.harness in ("codex", "pi")
+            config.harness in PERSONAL_HARNESSES
+            and not (
+                config.harness == "claude"
+                and any(output.type == "VcsRef" for output in node.outputs.values())
+            )
             and config.workspace.repo != "local"
             and config.output_schema is not MISSING
         )
@@ -76,9 +84,10 @@ def requires_repository(config: AgentConfig) -> bool:
 
 
 def repository_request(config: JsonObject) -> RepositoryRequest | None:
-    if frozenset(config) - {"skills", "images", "mcp"} != AGENT_FIELDS or config.get(
-        "harness"
-    ) not in ("codex", "pi"):
+    if (
+        frozenset(config) - {"skills", "images", "mcp"} != AGENT_FIELDS
+        or config.get("harness") not in PERSONAL_HARNESSES
+    ):
         return None
     return pinned_workspace(config)
 
