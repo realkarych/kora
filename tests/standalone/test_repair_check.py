@@ -13,6 +13,7 @@ import pytest
 
 from kora.ir.json import JsonObject, parse_json_object
 from kora.standalone.repair_check import CheckResult, RepairCheck, RepairCheckRefused
+from kora.standalone.repair_transport import RepairTransport
 
 DIGEST = sha256(b"pinned verifier").hexdigest()
 ORIGINAL = b"def test_order_ready_banner():\n    sleep(2)\n    assert ready\n"
@@ -103,8 +104,12 @@ def assert_discarded(error: BaseException) -> None:
     assert error.__context__ is None
     assert error.__cause__ is None
     for frame, _ in walk_tb(error.__traceback__):
-        if frame.f_globals.get("__name__") == RepairCheck.__module__:
+        if frame.f_globals.get("__name__") in (
+            RepairCheck.__module__,
+            RepairTransport.__module__,
+        ):
             assert {
+                "request",
                 "original",
                 "proposal",
                 "line",
