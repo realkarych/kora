@@ -1596,7 +1596,8 @@ async def test_redaction_does_not_make_invalid_repair_evidence_approvable(
 ) -> None:
     world = make_world(tmp_path, kora_capture)
     case = await seed_bound_case(database)
-    opened = await open_case_approval(database, case, make_spec(case, world))
+    spec = make_spec(case, world)
+    opened = await open_case_approval(database, case, spec)
     namespace = case.scope.namespace_id
     async with database.transaction() as writer:
         await writer.execute(
@@ -1613,6 +1614,9 @@ async def test_redaction_does_not_make_invalid_repair_evidence_approvable(
             database, namespace, opened.approval_id, record.revision, case.clock.now
         )
 
+    assert not record.evidence_valid
     assert record.item.form == {"kind": "unavailable"}
+    assert record.item.target_ref == spec.target_ref
+    assert record.item.bound_commit_sha == spec.bound_commit_sha
     assert database.units_in_flight() == 0
     assert database.writer_is_free()

@@ -1403,8 +1403,11 @@ def _build_bound_record(
     )
     evidence_valid = repair_evidence_matches(item)
     if item.status == "pending" and not evidence_valid:
-        item = item.model_copy(
-            update={"form": JsonObjectField({"kind": "unavailable"})}
+        item = BoundApprovalItem.model_validate(
+            {
+                **item.model_dump(mode="json", exclude={"form"}),
+                "form": {"kind": "unavailable"},
+            }
         )
     return BoundApprovalRecord(
         scope=GraphResourceScope(namespace_id, str(graph_id), str(version_id)),
