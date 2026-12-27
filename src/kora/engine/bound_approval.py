@@ -41,7 +41,7 @@ from kora.engine.expiry_context import ExpiryContext
 from kora.engine.graph_accounts import GraphAccountRejected, GraphAccounts
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.locks import LockError, TransitionLocks
-from kora.engine.repair_plan import repair_evidence_matches
+from kora.engine.repair_plan import repair_evidence_matches, repair_trigger_matches
 from kora.engine.writer_mode import writable_postgres_transaction
 from kora.ir.cost import RunCost
 from kora.ir.json import JsonObjectField, parse_json_object
@@ -1860,7 +1860,9 @@ async def resolve_bound_approval(
             bound_commit_sha=record.item.bound_commit_sha,
             observed_head_sha=record.item.observed_head_sha,
         )
-    if not record.evidence_valid:
+    if not record.evidence_valid or not await repair_trigger_matches(
+        connection, record.item
+    ):
         raise BoundApprovalConflict("repair evidence is inconsistent")
     active_target_ref = observation.current.ref
     if expected_target_ref is not None and active_target_ref != expected_target_ref:
