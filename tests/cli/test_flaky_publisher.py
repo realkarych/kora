@@ -206,7 +206,7 @@ async def running(
         ca = create_authority(root / "home")
     with (
         github_host(sim, root / "server.pem") as host,
-        TemporaryDirectory(dir=Path.cwd()) as directory,
+        TemporaryDirectory(dir=Path("/", "tmp").resolve()) as directory,
     ):
         socket_path = Path(directory) / "p.sock"
         config = root / "settings.json"
