@@ -307,7 +307,7 @@ KORA_TEST_DOCKER_IMAGE="$image" KORA_TEST_DATABASES=sqlite,postgresql \
 docker image rm "${image%@*}"
 ```
 
-Expect eight passing cases. Each successful session reports `{"ok":true}` and fixture usage of 100 input and 10 output tokens. Confirm that both the container and its volume disappear. The check supplies an internal server binding, a test identity exchange and a loopback model reply. It does not qualify a live provider, a production image, Git publication or the bundled Compose worker. The [ordinary HTTPS test](../tests/team_authorization/test_team_docker_path.py) uses a private Engine peer and needs no candidate image.
+Expect eight passing cases. Each successful session reports `{"ok":true}` and fixture usage of 100 input and 10 output tokens. Confirm that both the container and its volume disappear. The check supplies an internal server binding, a test identity exchange and a loopback model reply. It does not qualify a live provider, a production image, Git publication or the bundled Compose worker. The [ordinary HTTPS test](../tests/team_authorization/test_team_docker_path.py) uses a private Engine peer and needs no candidate image. Team worker tests ask the operating system to assign a port when the TLS listener opens. Clients connect to that bound port so another process cannot take it between setup and startup.
 
 ### Offline team worker
 

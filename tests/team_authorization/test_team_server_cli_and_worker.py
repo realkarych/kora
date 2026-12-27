@@ -315,7 +315,7 @@ async def running_tls_server(
     )
     task = asyncio.create_task(server.serve())
     deadline = asyncio.get_running_loop().time() + 5.0
-    while not server.started:
+    while not server.started or server.bound_port is None:
         if task.done():
             await task
             raise RuntimeError("TLS test server exited before starting.")
@@ -325,7 +325,7 @@ async def running_tls_server(
             raise RuntimeError("TLS test server failed to start in time.")
         await asyncio.sleep(0.01)
     try:
-        yield f"https://127.0.0.1:{port}"
+        yield f"https://127.0.0.1:{server.bound_port}"
     finally:
         server.should_exit = True
         await task
@@ -692,11 +692,10 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
     preparer: DeploymentPreparer,
 ) -> None:
     tls = write_tls_material(tmp_path)
-    port = free_port()
     env = {
         "KORA_DATABASE_URL": str(case.service.database.settings.url),
         STORAGE_DIR_ENV: str(tmp_path / "server-storage"),
-        TEAM_ORIGIN_ENV: f"https://127.0.0.1:{port}",
+        TEAM_ORIGIN_ENV: ORIGIN,
         TEAM_TLS_CERT_ENV: str(tls.cert_file),
         TEAM_TLS_KEY_ENV: str(tls.key_file),
         TEAM_WORKER_HARNESS_ENV: case.service.harness,
@@ -704,10 +703,10 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
         TEAM_WORKER_INCARNATION_ENV: case.service.identifiers.new(),
         TEAM_WORKER_DOMAIN_ENV: case.service.identifiers.new(),
     }
-    server_settings = read_team_server_settings(env, host="127.0.0.1", port=port)
+    server_settings = read_team_server_settings(env, host="127.0.0.1", port=0)
     with pytest.raises(TeamServerConfigError, match="unsupported_worker_harness"):
         read_team_server_settings(
-            {**env, TEAM_WORKER_HARNESS_ENV: "unknown"}, host="127.0.0.1", port=port
+            {**env, TEAM_WORKER_HARNESS_ENV: "unknown"}, host="127.0.0.1", port=0
         )
     assert server_settings.worker_binding is not None
     assert server_settings.worker_binding.harness == case.service.harness
@@ -815,7 +814,10 @@ async def test_https_worker_round_trip_and_graceful_cancel_without_closure(
 
         async with (
             running_tls_server(
-                apps.primary, tls_context, port, case.service.diagnostics
+                apps.primary,
+                tls_context,
+                server_settings.port,
+                case.service.diagnostics,
             ) as origin,
             TeamHttpWorkerClient.from_environment(
                 origin, worker_env, ca_bundle=tls.ca_bundle
@@ -936,7 +938,6 @@ async def test_graceful_shutdown_never_fabricates_closure_or_calls_complete(
     preparer: DeploymentPreparer,
 ) -> None:
     tls = write_tls_material(tmp_path)
-    port = free_port()
     async with case.open() as (embedded_worker, browser):
         operator = await case.login(browser, SUBJECT)
         _, version = await case.publish(browser, operator)
@@ -946,14 +947,14 @@ async def test_graceful_shutdown_never_fabricates_closure_or_calls_complete(
         env = {
             "KORA_DATABASE_URL": str(case.service.database.settings.url),
             STORAGE_DIR_ENV: str(tmp_path / "server-storage"),
-            TEAM_ORIGIN_ENV: f"https://127.0.0.1:{port}",
+            TEAM_ORIGIN_ENV: ORIGIN,
             TEAM_TLS_CERT_ENV: str(tls.cert_file),
             TEAM_TLS_KEY_ENV: str(tls.key_file),
             TEAM_WORKER_ID_ENV: grant.worker_id,
             TEAM_WORKER_INCARNATION_ENV: grant.incarnation_id,
             TEAM_WORKER_DOMAIN_ENV: grant.execution_domain_id,
         }
-        server_settings = read_team_server_settings(env, host="127.0.0.1", port=port)
+        server_settings = read_team_server_settings(env, host="127.0.0.1", port=0)
         apps = build_team_server_apps(
             server_settings,
             case.service.database,
@@ -980,7 +981,10 @@ async def test_graceful_shutdown_never_fabricates_closure_or_calls_complete(
 
         async with (
             running_tls_server(
-                apps.primary, tls_context, port, case.service.diagnostics
+                apps.primary,
+                tls_context,
+                server_settings.port,
+                case.service.diagnostics,
             ) as origin,
             TeamHttpWorkerClient.from_environment(
                 origin, worker_env, ca_bundle=tls.ca_bundle
@@ -1312,15 +1316,14 @@ async def test_serve_team_worker_port_bind_failure_returns_exit_70(
     assert isinstance(client, OidcClient)
     oidc_client = client
     tls = write_tls_material(tmp_path)
-    primary_port = free_port()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as blocker:
         blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         blocker.bind(("127.0.0.1", 0))
         blocker.listen(1)
         occupied_port = int(blocker.getsockname()[1])
-        env = _base_server_env(tmp_path, tls, primary_port)
+        env = _base_server_env(tmp_path, tls, 8480)
         settings = read_team_server_settings(
-            env, host="127.0.0.1", port=primary_port, worker_port=occupied_port
+            env, host="127.0.0.1", port=0, worker_port=occupied_port
         )
         await upgrade_database(settings.database)
         db = Database(settings.database)

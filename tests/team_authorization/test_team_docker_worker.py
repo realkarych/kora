@@ -71,7 +71,6 @@ from tests.plugins.runtime.docker.memory_engine import InMemoryDockerEngine
 from tests.plugins.runtime.docker.test_runtime import IMAGE_DIGEST, IMAGE_REF
 from tests.support.https_fixture import create_authority
 from tests.team_authorization.test_team_server_cli_and_worker import (
-    free_port,
     running_tls_server,
 )
 
@@ -1159,7 +1158,6 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
     tmp_path: Path, api_capture: Capture, mode: str, harness: Literal["codex", "pi"]
 ) -> None:
     authority = create_authority(tmp_path)
-    port = free_port()
     clock = AuthorityClock()
     diagnostics = api_capture.diagnostics
     calls: list[str] = []
@@ -1311,14 +1309,13 @@ async def test_qualified_worker_uses_verified_https_and_reports_only_proven_clos
         state.on_inspect = inspect_candidate
         path = tmp_path / "worker.json"
         path.write_text(config.model_dump_json())
-        settings = read_http_worker_settings(
-            {**docker_environment(), "HTTPS_PROXY": "http://127.0.0.1:1"},
-            url=f"https://127.0.0.1:{port}",
-            ca_bundle=None if mode == "untrusted" else str(authority.bundle),
-        )
-        executor = open_docker_worker(path, settings, diagnostics, clock, host=host)
-
-        async with running_tls_server(app, authority.context, port, diagnostics):
+        async with running_tls_server(app, authority.context, 0, diagnostics) as url:
+            settings = read_http_worker_settings(
+                {**docker_environment(), "HTTPS_PROXY": "http://127.0.0.1:1"},
+                url=url,
+                ca_bundle=None if mode == "untrusted" else str(authority.bundle),
+            )
+            executor = open_docker_worker(path, settings, diagnostics, clock, host=host)
             operation = run_http_worker(
                 settings,
                 diagnostics,
