@@ -1,0 +1,69 @@
+# Start one checkout repair from a GitHub label
+
+An administrator links one engineer, one open issue and one failed Actions attempt to a Team binding. When that engineer adds `kora-fix`, a trusted ingress runs [github_label.py](github_label.py) once. A successful delivery can start billable work. The engineer's label authorizes a repair request only. Review, approval and any publication remain separate.
+
+## Rehearse locally
+
+From the trusted checkout with the development environment and the `github-app` extra installed, run the [adapter tests](../../tests/cli/test_github_label.py).
+
+```sh
+KORA_TEST_DATABASES=sqlite uv run --offline --no-sync pytest -q tests/cli/test_github_label.py
+```
+
+Tests use ephemeral keys, HTTPS on loopback and in-process ASGI. The CLI has no test flag or GitHub origin override. The abbreviated [offline event](github.json) lacks the full repository name, sender login and label ID required here.
+
+## Bind the incident
+
+1. Use an isolated service account on the Team host and a protected copy of this checkout. Keep agents, PR jobs and the publisher out of its files and environment. Register a **separate GitHub App** with only Metadata, Actions and Issues read access. Subscribe to [Issues](https://docs.github.com/en/webhooks/webhook-events-and-payloads#issues) as JSON. Install on just the selected repository. The administrator controls that installation. The adapter checks the App and installation permissions, [requests a token for one numeric repository ID](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app) and verifies the token's visible repositories.
+2. Require a Team server that enforces the repair label binding **before acceptance**. Configure [Team webhook keys](../../docs/src/content/docs/webhooks.md#configure-the-team-server) and the `default/review_checkout_repair` binding `checkout_issue` under the intended Operator. Confirm the binding ID and its current owner's internal ULID on the server. An ordinary webhook alone cannot enforce this mapping or pin a requested version. Pause the binding during setup or changes.
+3. Give both processes identical administrator-controlled JSON values for `KORA_TEAM_REPAIR` (the [six repair fields](README.md#prepare-one-manual-team-start-offline), with the reviewed version, check and 40-character base SHA) and `KORA_TEAM_REPAIR_LABEL`. Independently confirm the GitHub sender ID belongs to the engineer authorized to use this owner's binding. Check the issue and run in GitHub before recording their IDs. Replace all sample values.
+
+```json
+{
+  "binding_id": "01J00000000000000000000001",
+  "owner_id": "01J00000000000000000000002",
+  "repository_id": 31,
+  "issue_id": 51,
+  "issue_number": 17,
+  "sender_id": 41,
+  "run_id": 61,
+  "attempt": 2
+}
+```
+
+Use a private directory outside Git with an absolute canonical path, mode `0700` and no symlinks. Each file must be owned by the adapter user, private (`0600`), regular, unlinked elsewhere and at most 4096 bytes. Put only the following settings in `settings.json`. The port belongs to the primary Team HTTPS listener.
+
+```json
+{"owner":"fixture","repository":"checkout","app_id":11,"client_id":"fixture-app","installation_id":21,"port":8480}
+```
+
+| File | Contents |
+| --- | --- |
+| `GITHUB_WEBHOOK` | Dedicated GitHub webhook secret, at least 32 random bytes encoded as text. Use that exact text at GitHub. |
+| `GITHUB_KEY` | Read-only App's RSA private key in PEM format |
+| `TEAM_CA` | Private CA certificate in PEM format for the Team listener at `127.0.0.1` |
+| `WEBHOOK_<binding_id>` | Private copy of the binding's unique [Standard Webhooks key](../../docs/src/content/docs/webhooks.md#create-a-binding-and-its-signing-key) including `whsec_` |
+
+## Call from the ingress
+
+Use a fixed executable and directory. Supply only the two settings above and the following three header values in the child environment. Reject duplicate headers and non-JSON or encoded bodies at ingress. Pipe the exact request bytes to stdin, at most 256 KiB, then close it. Do not log bodies, signatures, tokens or keys.
+
+| Header | Child variable |
+| --- | --- |
+| `X-GitHub-Event` | `HTTP_X_GITHUB_EVENT` |
+| `X-GitHub-Delivery` | `HTTP_X_GITHUB_DELIVERY` |
+| `X-Hub-Signature-256` | `HTTP_X_HUB_SIGNATURE_256` |
+
+```sh
+/opt/kora/.venv/bin/python -I -B /opt/kora/examples/ci-intake/github_label.py /srv/kora-label
+```
+
+The adapter [verifies the raw HMAC](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries) and event pins before any request. The ingress owns delivery scheduling and timeouts. Allow up to 25 seconds for outbound checks and delivery after input closes. GitHub signs the body only. A UUID supplies no freshness guarantee.
+
+At `api.github.com`, the [current run](https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run) must still be the pinned failed attempt on the same repository and base. Its [attempt-specific jobs](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt) must fit one page of 100 with exactly one failed `e2e-checkout`. The [issue](https://docs.github.com/en/rest/issues/issues#get-an-issue) must still be open, carry the same label ID and name, and lack a PR marker. The [current collaborator](https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user) must match the sender's ID, login and User type with base permission `write` or `admin`. If GitHub also returns `user.permissions`, `push` must be true. These observations can change after the checks.
+
+Only [local parameters](label.py) go to `POST https://127.0.0.1:<port>/api/v1/hooks/default/review_checkout_repair/checkout_issue`. No GitHub issue text or CI log is forwarded. The sender uses the private CA, ignores proxies and follows no redirects. Expect an accepted JSON receipt on stdout for HTTP 201 or 200 with the pinned graph version. A receipt confirms acceptance only.
+
+On failure, check Team history before redelivery. A lost response or version mismatch may follow a successful start. Replaying the same incident or reapplying the label repeats all checks and signs the same delivery ID with a fresh timestamp. The ID is `repair-` plus the SHA-256 hex digest of canonical JSON containing `repair` (the repair key) and `label` (the eight fields). Team owns deduplication. Changing pins can produce a new start. Pause the binding to stop further deliveries.
+
+For a joint Team test, reuse the `key` and `peer` fixtures in the adapter tests. Match the fixture's port, binding key and environment to the test server, then call `await peer.handle(peer.directory, raw, env, transport=httpx.ASGITransport(app=apps.primary))`. The fixture routes only the GitHub exchange to its local TLS server.
