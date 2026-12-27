@@ -2060,7 +2060,8 @@ def lane_job_static_violations(location: str, job: dict[str, object]) -> list[st
             or steps["tests"].get("run") != "bash scripts/ci/scaffold_lane.sh tests"
             or steps["cohort_evidence"].get("run")
             != "bash scripts/ci/scaffold_lane.sh preserve"
-            or steps["cohort_evidence"].get("if") != ALWAYS
+            or steps["cohort_evidence"].get("if")
+            != "${{ always() && startsWith(matrix.lane, 'general-') }}"
             or steps["evidence_upload"].get("if") != ALWAYS
             or job.get("defaults") != LANE_JOB_DEFAULTS
         ):
@@ -2270,7 +2271,11 @@ def macos_admission_violations(workflows: Workflows, plan: Plan) -> list[str]:
             f"{platform} plan: lane {row['lane']}"
             for platform in MACOS_PLATFORMS
             for row in plan[platform]
-            if str(row["lane"]).startswith("general-") != (platform == "macos_general")
+            if (
+                str(row["lane"]).startswith("general-")
+                or row["lane"] == "worker-graphs"
+            )
+            != (platform == "macos_general")
         ),
         *(
             f"{location}: scaffold work outside the planned lane matrices"
@@ -2681,6 +2686,15 @@ def plan_a_general_macos_lane_into_the_platform_matrix(
     plan["macos"].append(plan["macos_general"].pop())
 
 
+def plan_worker_graphs_in_the_macos_platform_matrix(
+    workflows: Workflows, plan: Plan
+) -> None:
+    scheduled = plan["macos_general"]
+    worker = next(row for row in scheduled if row["lane"] == "worker-graphs")
+    scheduled.remove(worker)
+    plan["macos"].append(worker)
+
+
 def run_the_macos_mutation_tooling_in_pull_requests(
     workflows: Workflows, plan: Plan
 ) -> None:
@@ -2712,6 +2726,7 @@ def add_a_macos_job_that_only_mentions_pushes(workflows: Workflows, plan: Plan) 
         run_storage_preparation_beside_the_macos_matrix,
         run_the_general_macos_lanes_in_pull_requests,
         plan_a_general_macos_lane_into_the_platform_matrix,
+        plan_worker_graphs_in_the_macos_platform_matrix,
         run_the_macos_mutation_tooling_in_pull_requests,
         add_a_macos_job_to_pull_requests,
         add_a_macos_job_that_only_mentions_pushes,

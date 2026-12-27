@@ -26,8 +26,13 @@ require_general_name() {
 require_macos_general() {
   require_each KORA_SCAFFOLD_OS=macos-15 KORA_SCAFFOLD_PYTHON=3.11.18 \
     DEPENDENCIES_OUTCOME=success FRONTEND_OUTCOME=success TESTS_OUTCOME=success \
-    PRESERVE_OUTCOME=success UPLOAD_OUTCOME=success FINAL_SYNC_OUTCOME=success WORKFLOW_CANCELLED=false
-  require_general_name
+    UPLOAD_OUTCOME=success FINAL_SYNC_OUTCOME=success WORKFLOW_CANCELLED=false
+  if [[ $KORA_SCAFFOLD_LANE == worker-graphs ]]; then
+    require_each PRESERVE_OUTCOME=skipped
+  else
+    require_general_name
+    require_each PRESERVE_OUTCOME=success
+  fi
 }
 
 require_scaffold_lane() {
@@ -58,7 +63,7 @@ require_scaffold_lane() {
     *) exit 1 ;;
   esac
   case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_LANE" in
-    macos-15:general-*) exit 1 ;;
+    macos-15:general-*|macos-15:worker-graphs) exit 1 ;;
     macos-15:local-runtime|macos-15:local-runtime-2|macos-15:storage-source|macos-15:type-checks) test "$FRONTEND_OUTCOME" = skipped ;;
     *) test "$FRONTEND_OUTCOME" = success ;;
   esac
@@ -70,7 +75,7 @@ require_scaffold_lane() {
   if [[ $KORA_SCAFFOLD_LANE == local-runtime-launch-[345] ]]; then
     test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = macos-15:3.11.18
   fi
-  if [[ $KORA_SCAFFOLD_LANE == local-runtime-2 ]]; then
+  if [[ $KORA_SCAFFOLD_LANE == local-runtime-2 || $KORA_SCAFFOLD_LANE == worker-graphs ]]; then
     case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" in
       ubuntu-24.04:3.11.18|ubuntu-24.04:3.15.3|macos-15:3.11.18) ;;
       *) exit 1 ;;
@@ -90,7 +95,7 @@ require_scaffold_lane() {
     general-*) require_general_name ;;
   esac
   case "$KORA_SCAFFOLD_LANE" in
-    general-*|storage|storage-source|storage-installed-2|local-runtime-launch-[12345])
+    general-*|storage|storage-source|storage-installed-2|local-runtime-launch-[12345]|worker-graphs)
       require_test_lane
       test "$PREPARATION_OUTCOME" = skipped
       test "$TEARDOWN_OUTCOME" = skipped
