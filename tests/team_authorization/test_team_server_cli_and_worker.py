@@ -1633,3 +1633,61 @@ def test_claude_worker_refuses_conflicting_or_unsafe_settings(
 
     assert code == WORKER_EXIT_CONFIG
     assert errors == [f"kora: worker startup refused ({reason})\n"]
+
+
+@pytest.mark.asyncio
+async def test_team_judge_validates_configuration_and_masks_the_token_while_serving(
+    database: Database,
+    api_capture: Capture,
+    client: OidcClient,
+    preparer: DeploymentPreparer,
+    tmp_path: Path,
+) -> None:
+    async with database.transaction() as writer:
+        namespace_id = await Seeder(writer).namespace()
+    clock = AuthorityClock()
+    token = secrets.token_hex(16)
+    environment = _base_server_env(tmp_path, write_tls_material(tmp_path), 8443) | {
+        "KORA_REVIEW_JUDGE_URL": "https://judge.example/review",
+        "KORA_REVIEW_JUDGE_MODEL": "test",
+        "KORA_REVIEW_JUDGE_TOKEN": token,
+    }
+    registry = api_capture.diagnostics.registry
+    settings = read_team_server_settings(environment)
+    async with httpx.AsyncClient(trust_env=False) as transport:
+        team = team_routes(
+            settings.origin,
+            ConsoleAssets(b"<html><head></head></html>", {}),
+            database,
+            clock,
+            replace(
+                client, redirect_uri=settings.origin + RouteName.OIDC_CALLBACK.value
+            ),
+            transport,
+        )
+
+        with pytest.raises(
+            TeamServerConfigError, match="invalid_review_judge"
+        ) as failure:
+            read_team_server_settings(
+                environment | {"KORA_REVIEW_JUDGE_URL": "https://localhost"}
+            )
+        apps = build_team_server_apps(
+            settings,
+            database,
+            namespace_id,
+            AgentArtifacts(tmp_path / "artifacts"),
+            clock,
+            api_capture.diagnostics,
+            preparer,
+            team=team,
+        )
+        framework = apps.primary.application
+        assert isinstance(framework, FastAPI)
+        async with framework.router.lifespan_context(framework):
+            masked = registry.mask("Bearer " + token)
+
+    assert token not in str(failure.value)
+    assert token not in repr(settings.review_provider)
+    assert masked == "Bearer [redacted]"
+    assert registry.mask(token) == token

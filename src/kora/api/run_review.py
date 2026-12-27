@@ -76,6 +76,11 @@ FINISHED = CATALOG.register(
 )
 
 
+class SessionRefused(Exception):
+    def __init__(self, response: Response) -> None:
+        self.response = response
+
+
 class Refused(Exception):
     def __init__(self, code: Code = Code.CONFLICT) -> None:
         self.code = code
@@ -112,11 +117,11 @@ class Access:
     async def current(self) -> None:
         routes = self.routes
         if current_exchange().route == RouteName.CONSOLE_REVIEW_RUN:
-            if (
-                routes.console is None
-                or await routes.console.authorize_read(self.request) is not None
-            ):
+            if routes.console is None:
                 raise Refused(Code.UNAUTHENTICATED)
+            rejected = await routes.console.authorize_read(self.request)
+            if rejected is not None:
+                raise SessionRefused(rejected)
             authority = current_exchange().principal
         else:
             authority = await authenticate_route(
@@ -634,6 +639,8 @@ class ReviewRoutes:
                 if content is None or len(content) > HISTORY_BYTES:
                     raise Refused()
                 return Response(content, media_type="application/json"), 1
+        except SessionRefused as error:
+            return error.response, 0
         except Refused as error:
             return refusal(error.code), 0
         except (TimeoutError, ResultTooLarge, ApprovalCostOverflow):

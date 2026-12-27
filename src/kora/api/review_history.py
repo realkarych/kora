@@ -179,6 +179,8 @@ async def follow_up(
         if not source.eligible(now):
             continue
         for saved in await store.entries(reader, identity, now):
+            if not saved.document:
+                continue
             entry = unpack(saved, source)
             if entry.assessment:
                 observed.append((entry, at))

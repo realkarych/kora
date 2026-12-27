@@ -211,6 +211,11 @@ async def reserve(
     c = run_review.c
     await connection.execute(
         delete(run_review).where(
+            c.run_id == identity, c.request_key == key, c.expires_at <= now
+        )
+    )
+    await connection.execute(
+        delete(run_review).where(
             tuple_(c.run_id, c.request_key).in_(
                 select(c.run_id, c.request_key).where(c.expires_at <= now).limit(32)
             )

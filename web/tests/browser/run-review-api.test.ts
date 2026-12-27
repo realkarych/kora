@@ -52,7 +52,26 @@ await test('review actions use the scoped console route, send CSRF and reject st
   await assert.rejects(result)
   assert.equal(calls[0]?.path, '/console/api/v1/namespaces/default/runs/' + scope.run + '/review')
   assert.equal(calls[0].init.method, 'POST')
+  assert.equal(calls[0].init.referrerPolicy, 'strict-origin')
   assert.equal(new Headers(calls[0].init.headers).get('x-csrf-token'), scope.marker)
   assert.equal(calls[0].init.cache, 'no-store')
   assert.equal(calls[0].init.redirect, 'error')
+})
+
+await test('a forbidden or unavailable review does not expire the Console session', async () => {
+  const events: string[] = []
+  const session = { ...scope, expire: () => events.push('expired'), onAccessLost: () => events.push('denied') }
+  const statuses = [403, 503]
+  Object.assign(globalThis, {
+    document: { cookie: 'kora_csrf=' + scope.marker, querySelector: () => null },
+    window: { location: new URL('http://127.0.0.1:8100'), fetch: () =>
+      Promise.resolve(Response.json({}, { status: statuses.shift() })) },
+  })
+
+  const first = await exchangeReview(session, new AbortController().signal).catch(() => null)
+  const second = await exchangeReview(session, new AbortController().signal).catch(() => null)
+
+  assert.equal(first, null)
+  assert.equal(second, null)
+  assert.deepEqual(events, ['denied'])
 })

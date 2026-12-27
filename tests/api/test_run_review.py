@@ -1,6 +1,6 @@
 import asyncio
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 
 import httpx
@@ -17,6 +17,7 @@ from kora.api.run_event_route import RunEventRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
+from kora.db.run_reviews import reserve
 from kora.db.tables import (
     api_token,
     attempt,
@@ -43,6 +44,8 @@ from kora.models.run_review import (
     RunReview,
 )
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
+from kora.protocols.authentication import AuthenticationContext, Principal
+from kora.protocols.errors import KoraProtocolError
 from kora.protocols.eval_cases import ReviewedCase
 from tests.api.run_read_support import (
     SOURCE_ROOT,
@@ -513,6 +516,15 @@ async def test_cause_decision_and_follow_up_require_fresh_pinned_tasks(
                     graph_id=graph_id, number=2, created_at=START, updated_at=START
                 )
             )
+            await reserve(
+                writer,
+                case.candidate_run_id[4:],
+                "pending",
+                "a" * 64,
+                START,
+                START + timedelta(days=1),
+                None,
+            )
         pinned = await client.get(path, headers=HEADERS)
         await client.post(
             PATH.format(run=case.candidate_run_id),
@@ -874,3 +886,122 @@ async def test_console_review_uses_current_session_and_mutation_csrf(
     assert report.headers["cache-control"] == "no-store"
     assert report.json()["entries"] == [accepted.json()["entry"]]
     assert saved.reads == [identity]
+
+
+@pytest.mark.asyncio
+async def test_expired_key_reuse_when_the_global_purge_batch_is_full(
+    database: Database, api_capture: Capture
+) -> None:
+    saved = await recorded(database)
+    identity = saved.request.cases[0].baseline_run_id
+    path = PATH.format(run=identity)
+    app = application(saved, api_capture, AuthorityClock())
+    old = START - timedelta(days=1)
+    keys = [f"old-{index:02d}" for index in range(40)] + ["reuse"]
+    async with database.transaction() as writer:
+        await writer.execute(
+            insert(run_review),
+            [
+                {
+                    "run_id": identity[4:],
+                    "request_key": key,
+                    "created_at": old,
+                    "request_digest": "3" * 64,
+                    "expires_at": START,
+                    "document": None,
+                }
+                for key in keys
+            ],
+        )
+        await writer.execute(
+            insert(run_review).values(
+                run_id=identity[4:],
+                request_key="live",
+                created_at=old,
+                request_digest="4" * 64,
+                expires_at=START + timedelta(seconds=1),
+            )
+        )
+
+    async with client_for(app) as client:
+        created = await client.post(
+            path, json=ASSESS | {"key": "reuse"}, headers=HEADERS
+        )
+        replay = await client.post(
+            path, json=ASSESS | {"key": "reuse"}, headers=HEADERS
+        )
+    async with database.read_snapshot() as reader:
+        remaining = set(await reader.scalars(select(run_review.c.request_key)))
+
+    assert created.status_code == 200, created.text
+    assert replay.content == created.content
+    assert saved.reads == [identity]
+    assert remaining >= {"live", "reuse"}
+    assert len(remaining) == 10
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "code"), [(403, "API005"), (503, "API011")])
+async def test_console_review_recheck_preserves_authority_error(
+    database: Database,
+    api_capture: Capture,
+    personal_routes: ConsoleRoutes,
+    status: int,
+    code: str,
+) -> None:
+    saved = await recorded(database)
+    identity = saved.request.cases[0].baseline_run_id
+    path = "/console" + PATH.format(run=identity)
+    clock = AuthorityClock()
+
+    async def authority(digest: str, context: AuthenticationContext) -> Principal:
+        user = await personal_routes.authenticate_digest(digest, context)
+        if not saved.reads:
+            return user
+        if status == 503:
+            raise KoraProtocolError(
+                "authentication_unavailable", "Unavailable", True, {}
+            )
+        return user.model_copy(
+            update={"kind": "service", "runtime": "local", "namespaces": ()}
+        )
+
+    app = create_application(
+        StaticTokenAuthenticator({}, database),
+        api_capture.diagnostics,
+        clock,
+        RequestIds(),
+        run_events=RunEventRoute(database, clock),
+        run_result=RunResultRoute(database, saved.read),
+        console=replace(personal_routes, authenticate_digest=authority),
+    )
+    framework = app.application
+    assert isinstance(framework, FastAPI)
+    async with (
+        framework.router.lifespan_context(framework),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url=HTTP_ORIGIN,
+            trust_env=False,
+        ) as client,
+    ):
+        issue = await client.post(
+            LOGIN_LINK_PATH,
+            json={"namespace": "default", "run_id": identity},
+            headers=HEADERS,
+        )
+        await client.get(issue.json()["url"], headers=REDEMPTION)
+        headers = SAME_ORIGIN | {
+            "origin": HTTP_ORIGIN,
+            "x-csrf-token": client.cookies["kora_csrf"],
+        }
+
+        result = await client.post(path, json=ASSESS, headers=headers)
+        async with database.read_snapshot() as reader:
+            stored = await reader.scalar(select(run_review.c.request_key))
+
+    assert saved.reads == [identity]
+    assert result.status_code == status, result.text
+    assert result.json()["error"]["code"] == code
+    assert result.headers["cache-control"] == "no-store"
+    assert stored is None

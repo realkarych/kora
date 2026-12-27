@@ -1,8 +1,10 @@
 import asyncio
 import re
-from collections.abc import Mapping
+import socket
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
+from ipaddress import IPv6Address, ip_address
 from typing import Protocol
 from urllib.parse import urlsplit
 
@@ -28,6 +30,7 @@ from kora.engine.judge import (
 from kora.ir.vcs_ref_json import decode_strict_json
 from kora.models.run_result import RunResult
 from kora.models.run_review import Assessment
+from kora.observability.settings import MIN_SECRET_LENGTH
 from kora.protocols.authentication import Principal
 from kora.protocols.identity import Count, Sha256
 
@@ -70,13 +73,97 @@ class Provider(Protocol):
     async def evaluate(self, request: JudgeRequest) -> JudgeReply: ...
 
 
+def _public_ip(value: str) -> str:
+    address = ip_address(value)
+    if (
+        not address.is_global
+        or address.is_multicast
+        or address.is_reserved
+        or isinstance(address, IPv6Address)
+        and (
+            address.scope_id is not None
+            or address.ipv4_mapped is not None
+            or address.sixtofour is not None
+            or address.is_site_local
+        )
+    ):
+        raise ValueError("non-public judge address")
+    return str(address)
+
+
+def _endpoint(value: str) -> httpx.URL:
+    if (
+        len(value) > 2048
+        or not value.startswith("https://")
+        or not value.isascii()
+        or not value.isprintable()
+        or not set(value).isdisjoint("?#\\ ")
+    ):
+        raise ValueError("invalid judge URL")
+    parsed = urlsplit(value)
+    host = parsed.hostname
+    if (
+        not host
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.port == 0
+        or parsed.netloc.endswith(":")
+        or "%" in host
+    ):
+        raise ValueError("invalid judge authority")
+    try:
+        ip_address(host)
+    except ValueError:
+        domain = host.removesuffix(".")
+        if (
+            domain == "localhost"
+            or domain.endswith(".localhost")
+            or len(domain) > 253
+            or not all(
+                re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                for label in domain.split(".")
+            )
+            or re.fullmatch(r"(?:[0-9]+|0x[a-f0-9]+)", domain.split(".")[-1])
+        ):
+            raise ValueError("invalid judge host") from None
+    else:
+        _public_ip(host)
+    target = httpx.URL(value)
+    if target.raw_host.decode("ascii") != host or (target.port or 443) != (
+        parsed.port or 443
+    ):
+        raise ValueError("ambiguous judge authority")
+    return target
+
+
+async def _resolve(host: str, port: int) -> tuple[str, ...]:
+    records = await asyncio.get_running_loop().getaddrinfo(
+        host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP
+    )
+    return tuple(str(record[4][0]) for record in records)
+
+
 @dataclass(frozen=True)
 class RemoteJudge:
     url: str
     profile: JudgeProfile
     token: str = field(repr=False)
+    resolve: Callable[[str, int], Awaitable[tuple[str, ...]]] = _resolve
+    transport: httpx.AsyncBaseTransport | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        _endpoint(self.url)
 
     async def evaluate(self, request: JudgeRequest) -> JudgeReply:
+        target = _endpoint(self.url)
+        host = target.raw_host.decode("ascii")
+        addresses = await self.resolve(host, target.port or 443)
+        if not addresses:
+            raise OSError("judge host unavailable")
+        try:
+            approved = tuple(_public_ip(address) for address in addresses)
+        except ValueError:
+            raise OSError("judge host unavailable") from None
         payload = {
             "model": self.profile.model,
             "request_digest": request.digest,
@@ -85,19 +172,32 @@ class RemoteJudge:
         }
         async with (
             httpx.AsyncClient(
-                trust_env=False, timeout=3, follow_redirects=False
+                trust_env=False,
+                timeout=3,
+                follow_redirects=False,
+                transport=self.transport,
             ) as client,
             client.stream(
                 "POST",
-                self.url,
+                target.copy_with(host=approved[0]),
+                extensions={"sni_hostname": host},
                 json=payload,
                 headers={
+                    "Host": target.netloc.decode("ascii"),
                     "Authorization": "Bearer " + self.token,
                     "Accept-Encoding": "identity",
                 },
             ) as response,
         ):
             response.raise_for_status()
+            media = response.headers.get_list("content-type")
+            if (
+                len(media) != 1
+                or media[0].partition(";")[0].strip().lower() != "application/json"
+                or response.headers.get("content-encoding", "identity").strip().lower()
+                != "identity"
+            ):
+                raise ValueError("invalid judge response headers")
             data = bytearray()
             async for chunk in response.aiter_raw():
                 if len(data) + len(chunk) > 16384:
@@ -114,26 +214,24 @@ def configured_judge(environment: Mapping[str, str]) -> RemoteJudge | None:
     token = environment.get("KORA_REVIEW_JUDGE_TOKEN", "")
     if not url and not model and not token:
         return None
-    parsed = urlsplit(url)
     if (
-        parsed.scheme != "https"
-        or not parsed.hostname
-        or parsed.username is not None
-        or parsed.query
-        or parsed.fragment
-        or not re.fullmatch("[A-Za-z0-9._-]{1,64}", model)
+        not re.fullmatch("[A-Za-z0-9._-]{1,64}", model)
+        or len(token) < MIN_SECRET_LENGTH
         or not re.fullmatch(r"[!-~]{1,4096}", token)
     ):
         raise ValueError("incomplete judge configuration")
-    return RemoteJudge(
-        url,
-        JudgeProfile(
-            model=model,
-            harness="review_https_v1",
-            settings_digest=sha256((url + "|" + model).encode()).hexdigest(),
-        ),
-        token,
-    )
+    try:
+        return RemoteJudge(
+            url,
+            JudgeProfile(
+                model=model,
+                harness="review_https_v1",
+                settings_digest=sha256((url + "|" + model).encode()).hexdigest(),
+            ),
+            token,
+        )
+    except (ValueError, httpx.InvalidURL):
+        raise ValueError("incomplete judge configuration") from None
 
 
 def _excerpt(log: str, quote: str) -> str | None:

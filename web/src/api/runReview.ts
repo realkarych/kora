@@ -1,4 +1,4 @@
-import { csrfToken } from './currentSession'
+import { csrfToken, sessionRequest } from './currentSession'
 import { allowedBrowserOrigin, instant, isRecord, prefixedId, readResponse, runBudget, validJsonUnicode,
   validRunEventsScope } from './runEvents'
 import type { AssessmentView, ComparisonView, Price, ProcessTimingView, RecurringCauseView, TaskWaitView } from '../workflowViews'
@@ -171,8 +171,9 @@ export async function exchangeReview(scope: ReviewScope, signal: AbortSignal, co
   const budget = runBudget(signal, 6500)
   try {
     const response = await readResponse(() => window.fetch(`/console/api/v1/namespaces/${namespace}/runs/${run}/review`, {
-      ...(command ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': marker }, body: JSON.stringify(command) } : {}),
-      credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store', signal: budget.signal,
+      ...sessionRequest(command ? 'POST' : 'GET'),
+      ...(command ? { headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': marker }, body: JSON.stringify(command) } : {}),
+      signal: budget.signal,
     }), budget.check, { requestId: null, errorText: null }, marker, false, 524288)
     budget.check()
     if (response.status === 401 || marker !== csrfToken()) { expire(); throw new Error() }

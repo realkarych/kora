@@ -46,7 +46,7 @@ from kora.api.responses import (
     unexpected_error,
     validation_error,
 )
-from kora.api.review_judge import Provider
+from kora.api.review_judge import Provider, RemoteJudge
 from kora.api.routes import (
     CONSOLE_ROUTES,
     PROTECTED_ROUTES,
@@ -622,13 +622,20 @@ def create_application(
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncGenerator[None]:
-        if admission_initialization is not None:
-            await admission_initialization.initialize(diagnostics)
-        if worker_claims is not None:
-            await worker_claims.recover_expiry(diagnostics)
+        mask = (
+            diagnostics.register_secret(review_provider.token)
+            if isinstance(review_provider, RemoteJudge)
+            else None
+        )
         try:
+            if admission_initialization is not None:
+                await admission_initialization.initialize(diagnostics)
+            if worker_claims is not None:
+                await worker_claims.recover_expiry(diagnostics)
             yield
         finally:
+            if mask is not None:
+                mask.release()
             if console is not None:
                 console.sessions.close()
             if team is not None:

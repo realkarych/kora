@@ -134,8 +134,6 @@ Use a trusted checkout with the [development environment](design/verification.md
 
 These exercises use synthetic data. On a [configured Team installation](design/architecture.md#preparing-a-verified-local-change), Kora verifies one file, saves a private commit and asks a different teammate to review the diff and check results in Inbox.
 
-Use [run review](design/run-review.md) to find where work waited, check a saved CI answer and compare graph versions against plain code. A recurring failure can become a reviewed Git example for the next change. Release stays manual.
-
 For local code edits on an Apple silicon Mac, [try a coding step](https://realkarych.github.io/kora/coding/) in a separate Git worktree. It leaves a local patch for you to review. The full workflow from a GitHub event through independent verification to a draft PR is still planned.
 
 <h2 align="center"><a name="where-local-coding-agents-still-win"></a>When is a graph worth maintaining?</h2>
