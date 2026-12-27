@@ -2,7 +2,8 @@
 set -euo pipefail
 umask 022
 
-[[ $# == 1 ]] || { echo "usage: $0 OUTPUT_DIRECTORY" >&2; exit 64; }
+[[ $# == 2 ]] || { echo "usage: $0 OUTPUT_DIRECTORY TAG" >&2; exit 64; }
+tag=$2
 mkdir -p "$1"
 out=$(cd "$1" && pwd -P)
 cd "$(dirname "$0")/../.."
@@ -46,8 +47,15 @@ tar --no-same-owner --no-same-permissions -xzf "$python_archive" \
 python="$work/python/bin/python3.11"
 export UV_PYTHON="$python" UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy
 [[ "$("$python" -I -B --version)" == "Python $python_version" ]]
-version=$(uv version --short)
-[[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+versions=("$python" -I -B scripts/release/version.py)
+version=$("${versions[@]}" tag "$tag")
+previous=$("${versions[@]}" check)
+if [[ $version != "$previous" ]]; then
+  cp uv.lock "$work/original.lock"
+  uv version --no-sync "$version"
+  [[ $("${versions[@]}" sync "$previous" "$tag" "$work/original.lock") == "$version" ]]
+fi
+[[ $(uv version --short) == "$version" ]]
 name=kora-$version-$system-$arch
 [[ ! -e "$out/$name.tar.gz" ]] || { echo "Asset already exists" >&2; exit 1; }
 

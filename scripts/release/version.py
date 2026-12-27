@@ -9,7 +9,25 @@ from zipfile import BadZipFile, ZipFile
 
 WEB = Path("web/package.json")
 FIXTURE = Path("tests/fixtures/provider_tooling/project.toml")
-STABLE = re.compile(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}")
+STABLE = re.compile(r"(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}")
+
+
+def tag_version(tag: str) -> str:
+    if not tag.startswith("v") or not STABLE.fullmatch(tag[1:]):
+        raise ValueError("Expected a vX.Y.Z release tag")
+    return tag[1:]
+
+
+def check_lock(original: Path, previous: str, version: str) -> None:
+    before = original.read_bytes()
+    entry = b'name = "kora"\nversion = '
+    old = entry + f'"{previous}"\n'.encode()
+    new = entry + f'"{version}"\n'.encode()
+    if (
+        before.count(old) != 1
+        or before.replace(old, new) != Path("uv.lock").read_bytes()
+    ):
+        raise ValueError("Only Kora's own version may change in the lockfile")
 
 
 def checked_version(previous: str | None = None) -> str:
@@ -52,10 +70,11 @@ def checksum(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def unpack(archive: Path, digest: str, directory: Path, sha: str) -> None:
+def unpack(archive: Path, digest: str, directory: Path, sha: str, version: str) -> None:
     if "sha256:" + checksum(archive) != digest:
         raise ValueError("The candidate archive differs from the reviewed artifact")
-    version = checked_version()
+    if not STABLE.fullmatch(version):
+        raise ValueError("Invalid candidate version")
     names = {
         "kora.rb",
         "revision",
@@ -117,13 +136,18 @@ if __name__ == "__main__":
         match sys.argv[1:]:
             case ["check"]:
                 sys.stdout.write(checked_version() + "\n")
-            case ["sync", previous]:
+            case ["sync", previous, tag, lock]:
+                check_lock(Path(lock), previous, tag_version(tag))
                 sys.stdout.write(checked_version(previous) + "\n")
-            case ["verify", directory, revision]:
-                verify(Path(directory), revision, checked_version())
-            case ["unpack", archive, digest, directory, revision]:
-                unpack(Path(archive), digest, Path(directory), revision)
+            case ["tag", tag]:
+                sys.stdout.write(tag_version(tag) + "\n")
+            case ["verify", directory, revision, tag]:
+                verify(Path(directory), revision, tag_version(tag))
+            case ["unpack", archive, digest, directory, revision, tag]:
+                unpack(
+                    Path(archive), digest, Path(directory), revision, tag_version(tag)
+                )
             case _:
-                sys.exit("Expected check, sync, verify or unpack")
+                sys.exit("Expected check, sync, tag, verify or unpack")
     except (ValueError, KeyError, TypeError, OSError, BadZipFile) as error:
         sys.exit(str(error))
