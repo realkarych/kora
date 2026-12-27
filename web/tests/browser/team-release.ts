@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import type { Browser, Page } from 'playwright'
+import { accessTokenChecks } from './access-tokens.ts'
 import { checkCleanup, childEnvironment, closeOwners, Ownership } from './ownership.ts'
 
 const input = createInterface({ input: process.stdin })
@@ -319,7 +320,13 @@ async function journey(home: string, data: Record<string, unknown>) {
   try {
     stage = 'browser'
     const browser = await owner.startBrowser()
-    await visit(browser, origin, page => inspect(page, origin, data))
+    await visit(browser, origin, async page => {
+      if (data.run === null) {
+        stage = 'access-tokens'
+        await accessTokenChecks(page, origin)
+      }
+      await inspect(page, origin, data)
+    })
     if (data.run !== null) await visit(browser, origin, page => checkDenied(page, origin, text(data.run)))
     stage = 'cleanup'
   } finally {

@@ -1,4 +1,5 @@
 import Icon from './Icon'
+import AccessTokens from './AccessTokens'
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
 import type { SessionResult } from './api/currentSession'
 import { localMessages } from './historyFailure'
@@ -13,6 +14,8 @@ type Props = {
   access: SessionResult | null
   dialog: boolean
   team: boolean
+  marker: string
+  expire: () => void
   close: () => void
   openRun: (namespace: string, run: string) => boolean
   signOut: () => void
@@ -64,7 +67,10 @@ export function SessionPreferences({ theme, chooseTheme, signOut }: Pick<Props, 
   </div>
 }
 
-export default function SessionPanel({ access, dialog, team, close, openRun, signOut, load, theme, chooseTheme, browse }: Props) {
+export default function SessionPanel({ access, dialog, team, marker, expire, close, openRun, signOut, load, theme, chooseTheme, browse }: Props) {
+  const [tokensOpen, setTokensOpen] = useState(false)
+  const [tokenPending, setTokenPending] = useState(false)
+  const tokenButton = useRef<HTMLButtonElement>(null)
   const commits = !dialog && boundEnabled()
   const panel = useRef<HTMLDialogElement>(null)
   const summary = useRef<HTMLDivElement>(null)
@@ -126,8 +132,17 @@ export default function SessionPanel({ access, dialog, team, close, openRun, sig
           <div><dt>Approve</dt><dd data-personal="">{page.approve ? 'Yes' : 'No'}</dd></div>
           <div><dt>Publish platform settings</dt><dd data-personal="">{page.platform ? 'Yes' : 'No'}</dd></div>
         </dl>
+        {team && !dialog && <button type="button" className="token-toggle" ref={tokenButton}
+          aria-expanded={tokensOpen} onClick={() => { setTokensOpen(!tokensOpen) }}>
+          <Icon name="shield" />Access tokens<Icon name={tokensOpen ? 'down' : 'right'} size={14} />
+        </button>}
       </>}
     </div>
+    {team && !dialog && page && tokensOpen && <AccessTokens marker={marker} expire={expire}
+      interrupted={tokenPending} changing={setTokenPending} close={() => {
+        setTokensOpen(false)
+        restoreFocus(tokenButton.current)
+      }} />}
     <div className="access-list" aria-busy={!access}>
       <div className="namespace-heading">
         {dialog ? <h3 ref={grants} tabIndex={-1}>Namespaces</h3> : <h2 ref={grants} tabIndex={-1}>Namespaces</h2>}

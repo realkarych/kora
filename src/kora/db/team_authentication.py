@@ -15,6 +15,7 @@ from kora.db.types import normalise_timestamp
 
 TokenPurpose = Literal["cli", "mcp"]
 MAX_MEMBERSHIPS = 10_000
+TOKEN_PAGE_SIZE = 100
 DIGEST = re.compile("[a-f0-9]{64}")
 
 
@@ -52,6 +53,14 @@ class TokenAuthority:
     purpose: TokenPurpose
     expires_at: datetime
     grants: tuple[Membership, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveToken:
+    token_id: str
+    purpose: TokenPurpose
+    created_at: datetime
+    expires_at: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -364,6 +373,37 @@ class TeamDirectory:
         with await connection.execute(statement) as result:
             rows = result.mappings().all()
         return _grants(rows) if rows else None
+
+    async def active_tokens(
+        self,
+        connection: AsyncConnection,
+        owner_id: str,
+        now: datetime,
+        cursor: str | None,
+    ) -> tuple[ActiveToken, ...] | None:
+        person, token = self.identity.c, self.token.c
+        owner = await connection.scalar(
+            select(person.id).where(person.id == owner_id, person.enabled.is_(True))
+        )
+        if await self._bounded_owner(connection, owner) is None:
+            return None
+        statement = (
+            select(token.id, token.purpose, token.created_at, token.expires_at)
+            .where(
+                token.owner_id == owner_id,
+                token.revoked_at.is_(None),
+                token.expires_at > now,
+            )
+            .order_by(token.id.desc())
+            .limit(TOKEN_PAGE_SIZE + 1)
+        )
+        if cursor is not None:
+            statement = statement.where(token.id < cursor)
+        with await connection.execute(statement) as result:
+            return tuple(
+                ActiveToken(token_id, purpose, created, expires)
+                for token_id, purpose, created, expires in result
+            )
 
     async def register(
         self,

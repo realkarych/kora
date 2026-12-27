@@ -82,5 +82,12 @@ def team_routes(
         )
 
     return TeamRoutes(
-        credentials, console, begin, finish, issue, credentials.revoke_own, flow.close
+        credentials,
+        console,
+        begin,
+        finish,
+        credentials.list_own,
+        issue,
+        credentials.revoke_own,
+        flow.close,
     )

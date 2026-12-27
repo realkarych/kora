@@ -116,7 +116,7 @@ WORKER_AGENT_ROUTES: frozenset[RouteName] = frozenset(
 CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
     RouteName.OIDC_LOGIN: frozenset({"GET"}),
     RouteName.OIDC_CALLBACK: frozenset({"GET"}),
-    RouteName.TEAM_TOKENS: frozenset({"POST"}),
+    RouteName.TEAM_TOKENS: frozenset({"GET", "POST"}),
     RouteName.REVOKE_TEAM_CREDENTIAL: frozenset({"DELETE"}),
     RouteName.LOGIN_LINKS: frozenset({"POST"}),
     RouteName.REDEEM_LOGIN: frozenset({"GET"}),

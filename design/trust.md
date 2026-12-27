@@ -94,10 +94,11 @@ The [team application](../src/kora/standalone/team_authentication.py) requires a
 | --- | --- |
 | `GET /api/v1/auth/oidc/login` | Redirect to the configured provider. Bind the attempt to a secure, HTTP-only, SameSite=Lax cookie for five minutes. |
 | `GET /api/v1/auth/oidc/callback` | Check the code, state and browser binding. Resolve the enabled owner and redirect to `/console/session` with a fresh session. |
+| `GET /api/v1/auth/tokens` | List the current owner’s [active token metadata](interfaces.md#manage-team-access-tokens) without token values or digests. |
 | `POST /api/v1/auth/tokens` | Accept a JSON object with `purpose` set to `cli` or `mcp`. Return `token_id`, `purpose`, `expires_at` and the one-time value `token` with status 201. |
 | `DELETE /api/v1/auth/tokens/{token_id}` | Revoke the current owner's matching token. Return 204 without disclosing whether the ID exists. |
 
-Only a direct OIDC session can issue or revoke tokens. Both operations require the same origin, a matching CSRF header and cookie, and no bearer header. The responses forbid caching. Keep callback query strings out of access logs. Supply the CLI token through `KORA_TOKEN` and the MCP token through `KORA_MCP_TOKEN`. Neither client manages browser credentials.
+Only a direct OIDC session can list, issue or revoke tokens. All three operations require the same origin and reject bearer headers. Issuance and revocation also require a matching CSRF header and cookie. The responses forbid caching. Keep callback query strings out of access logs. Supply the CLI token through `KORA_TOKEN` and the MCP token through `KORA_MCP_TOKEN`. Neither client manages browser credentials.
 
 An OIDC [console session](../src/kora/api/console_sessions.py) keeps the owner ID and a separate audit ID in server memory. Team sessions expire after 15 minutes without renewal. For a direct OIDC start, check the same live session during acceptance and receipt replay. Check the enabled owner and current Operator grant in the database transaction. Record the session audit ID in the event without issuing a bearer token. A session opened with a team CLI link still requires its original token. The [session page](../tests/api/test_team_sessions.py) shows only namespaces where the user has Viewer. Its transcripts flag reflects the current grant. A namespace approval grant never enables the global approval flag.
 

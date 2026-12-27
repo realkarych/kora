@@ -15,11 +15,11 @@ from kora.api.errors import (
     internal_error,
 )
 from kora.api.exchange import current_exchange
-from kora.api.graph_deployment_route import BodyRejected, read_json_body
+from kora.api.graph_deployment_route import BodyRejected, read_bytes, read_json_body
 from kora.api.responses import error_response
-from kora.api.routes import CONSOLE_ROUTES, RouteName
-from kora.db.identifiers import is_identifier
-from kora.db.team_authentication import TokenPurpose
+from kora.api.routes import RouteName
+from kora.db.identifiers import IDENTIFIER_LENGTH, is_identifier
+from kora.db.team_authentication import TOKEN_PAGE_SIZE, ActiveToken, TokenPurpose
 from kora.models.errors import ApiErrorCode, WireRecord
 from kora.protocols.authentication import AuthenticationContext, Authenticator
 from kora.protocols.errors import KoraProtocolError
@@ -30,6 +30,18 @@ BINDING = "__Host-kora_oidc"
 
 class TokenSelection(WireRecord):
     purpose: TokenPurpose
+
+
+class TokenMetadata(WireRecord):
+    token_id: Identifier
+    purpose: TokenPurpose
+    created_at: Instant
+    expires_at: Instant
+
+
+class TokenPage(WireRecord):
+    items: tuple[TokenMetadata, ...] = Field(max_length=TOKEN_PAGE_SIZE)
+    next_cursor: Identifier | None
 
 
 class TokenReceipt(WireRecord):
@@ -66,6 +78,9 @@ class TeamRoutes:
     console: ConsoleRoutes
     begin: Callable[[], LoginRedirect]
     finish: Callable[[str, str, str, AuthenticationContext], Awaitable[str]]
+    list_own: Callable[
+        [str, str | None, AuthenticationContext], Awaitable[tuple[ActiveToken, ...]]
+    ]
     issue: Callable[[str, TokenPurpose, AuthenticationContext], Awaitable[TokenReceipt]]
     revoke: Callable[[str, str, AuthenticationContext], Awaitable[None]]
     close: Callable[[], None]
@@ -90,20 +105,37 @@ class TeamRoutes:
         )
 
     def register(self, framework: FastAPI) -> None:
-        for name, handler, status, operation in (
-            (RouteName.OIDC_LOGIN, self.login, 303, "begin_team_sign_in"),
-            (RouteName.OIDC_CALLBACK, self.callback, 303, "finish_team_sign_in"),
-            (RouteName.TEAM_TOKENS, self.create_token, 201, "issue_team_token"),
+        for name, method, handler, status, operation in (
+            (RouteName.OIDC_LOGIN, "GET", self.login, 303, "begin_team_sign_in"),
+            (RouteName.OIDC_CALLBACK, "GET", self.callback, 303, "finish_team_sign_in"),
+            (RouteName.TEAM_TOKENS, "GET", self.list_tokens, 200, "list_team_tokens"),
+            (RouteName.TEAM_TOKENS, "POST", self.create_token, 201, "issue_team_token"),
             (
                 RouteName.REVOKE_TEAM_CREDENTIAL,
+                "DELETE",
                 self.delete_token,
                 204,
                 "revoke_team_token",
             ),
         ):
-            issuing = name is RouteName.TEAM_TOKENS
+            model = None
             extra = None
-            if issuing:
+            if name is RouteName.TEAM_TOKENS and method == "GET":
+                model = TokenPage
+                extra = {
+                    "parameters": [
+                        {
+                            "name": "cursor",
+                            "in": "query",
+                            "schema": {
+                                "type": "string",
+                                "maxLength": IDENTIFIER_LENGTH,
+                            },
+                        }
+                    ]
+                }
+            elif name is RouteName.TEAM_TOKENS:
+                model = TokenReceipt
                 extra = {
                     "requestBody": {
                         "required": True,
@@ -129,10 +161,10 @@ class TeamRoutes:
             framework.add_api_route(
                 name.value,
                 handler,
-                methods=list(CONSOLE_ROUTES[name]),
+                methods=[method],
                 status_code=status,
                 operation_id=operation,
-                response_model=TokenReceipt if issuing else None,
+                response_model=model,
                 openapi_extra=extra,
             )
 
@@ -182,13 +214,56 @@ class TeamRoutes:
     async def direct_owner(self, request: Request) -> str | Response:
         if not self.console.same_origin(request) or "authorization" in request.headers:
             return console_error(request, ApiErrorCode.FORBIDDEN)
-        active = self.console.mutation_session(request)
+        active = (
+            self.console.session(request)
+            if request.method == "GET"
+            else self.console.mutation_session(request)
+        )
+        if active is None:
+            return console_error(request, ApiErrorCode.UNAUTHENTICATED)
         if isinstance(active, Response):
             return active
         if not isinstance(active[1].credential, BrowserIdentity):
             return console_error(request, ApiErrorCode.FORBIDDEN)
         access = await self.console.authorize_session(request)
         return access if isinstance(access, Response) else access[1].owner
+
+    async def list_tokens(self, request: Request) -> Response:
+        owner = await self.direct_owner(request)
+        if isinstance(owner, Response):
+            return owner
+        cursor = None
+        raw = request.scope.get("query_string", b"")
+        if raw:
+            prefix = b"cursor="
+            if len(raw) != len(prefix) + IDENTIFIER_LENGTH or not raw.isascii():
+                return console_error(request, ApiErrorCode.VALIDATION)
+            cursor = raw.removeprefix(prefix).decode("ascii")
+            if not is_identifier(cursor):
+                return console_error(request, ApiErrorCode.VALIDATION)
+        try:
+            await read_bytes(request, 0)
+            tokens = await self.list_own(owner, cursor, self.context())
+        except BodyRejected:
+            return console_error(request, ApiErrorCode.VALIDATION)
+        except KoraProtocolError as error:
+            return _refusal(request, error)
+        if self.console.session(request) is None:
+            return console_error(request, ApiErrorCode.UNAUTHENTICATED)
+        items = tuple(
+            TokenMetadata(
+                token_id=item.token_id,
+                purpose=item.purpose,
+                created_at=item.created_at,
+                expires_at=item.expires_at,
+            )
+            for item in tokens[:TOKEN_PAGE_SIZE]
+        )
+        page = TokenPage(
+            items=items,
+            next_cursor=items[-1].token_id if len(tokens) > TOKEN_PAGE_SIZE else None,
+        )
+        return JSONResponse(page.model_dump(mode="json"))
 
     async def create_token(self, request: Request) -> Response:
         if request.scope.get("query_string") or request.headers.getlist(
