@@ -5,6 +5,7 @@ import signal
 import socket
 import stat
 import sys
+from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path
 from time import monotonic
@@ -77,7 +78,10 @@ def evaluate(original: str, raw: bytes | None) -> Verdict:
     return Verdict("verified", report + " Assertion preserved.", edit.replacement())
 
 
-def response(line: bytes, digest: str) -> bytes | None:
+Evaluate = Callable[[str, bytes | None], Verdict]
+
+
+def response(line: bytes, digest: str, assess: Evaluate) -> bytes | None:
     try:
         data = decode_json(line, max_bytes=LINE_LIMIT)
     except StructuredOutputValidationError:
@@ -105,7 +109,7 @@ def response(line: bytes, digest: str) -> bytes | None:
     elif len(source) > SOURCE_LIMIT:
         result = Verdict("rejected", "The original exceeds the size limit.")
     else:
-        result = evaluate(original, raw)
+        result = assess(original, raw)
     if len(result.report.encode()) > REPORT_LIMIT or (
         result.replacement is not None
         and len(result.replacement.encode()) > SOURCE_LIMIT
@@ -124,7 +128,7 @@ def response(line: bytes, digest: str) -> bytes | None:
     return json.dumps(reply, separators=(",", ":")).encode() + b"\n"
 
 
-def exchange(peer: socket.socket, digest: str) -> None:
+def exchange(peer: socket.socket, digest: str, assess: Evaluate) -> None:
     deadline = monotonic() + 3
     line = bytearray()
     while len(line) < LINE_LIMIT:
@@ -139,7 +143,7 @@ def exchange(peer: socket.socket, digest: str) -> None:
         if b"\n" in chunk:
             if chunk.find(b"\n") != len(chunk) - 1:
                 return
-            reply = response(bytes(line[:-1]), digest)
+            reply = response(bytes(line[:-1]), digest, assess)
             if reply is not None:
                 peer.sendall(reply)
             return
@@ -150,7 +154,7 @@ def private_directory() -> bool:
     return info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700
 
 
-def serve(path: Path, digest: str) -> None:
+def serve(path: Path, digest: str, assess: Evaluate) -> None:
     if not path.is_absolute() or not path.name:
         raise SystemExit(USAGE)
     directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -179,7 +183,7 @@ def serve(path: Path, digest: str) -> None:
                     if not private_directory():
                         raise SystemExit("The socket directory is no longer private.")
                     try:
-                        exchange(peer, digest)
+                        exchange(peer, digest, assess)
                     except OSError:
                         continue
         finally:
@@ -190,20 +194,20 @@ def serve(path: Path, digest: str) -> None:
                 pass
 
 
-def main(args: list[str]) -> None:
+def main(args: list[str], original: str, digest: str, assess: Evaluate) -> None:
     if args == ["--original"]:
-        sys.stdout.buffer.write(check.ORIGINAL.encode())
+        sys.stdout.buffer.write(original.encode())
     elif args == ["--digest"]:
-        sys.stdout.write(check_digest() + "\n")
+        sys.stdout.write(digest + "\n")
     elif len(args) == 2 and args[0] == "--socket":
-        serve(Path(args[1]), check_digest())
+        serve(Path(args[1]), digest, assess)
     else:
         raise SystemExit(USAGE)
 
 
 if __name__ == "__main__":
     try:
-        main(sys.argv[1:])
+        main(sys.argv[1:], check.ORIGINAL, check_digest(), evaluate)
     except KeyboardInterrupt:
         sys.exit(0)
     except OSError:

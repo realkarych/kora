@@ -7,10 +7,13 @@ from kora.ir.export import render_ir_json
 
 
 def main() -> None:
-    if len(sys.argv) != 1:
-        raise SystemExit("Usage: export_docker.py")
+    directory = Path(__file__).resolve().parent
+    if sys.argv[1:] == ["--learning"]:
+        directory /= "learning"
+    elif len(sys.argv) != 1:
+        raise SystemExit("Usage: export_docker.py [--learning]")
     try:
-        compiled = compile_graph(Path(__file__).resolve().with_name("review.py"))
+        compiled = compile_graph(directory / "review.py")
     except CompileIncomplete:
         raise SystemExit("Review graph validation did not complete.") from None
     if isinstance(compiled, CompileFindings):
