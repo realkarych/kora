@@ -1,4 +1,7 @@
 import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -10,6 +13,7 @@ from kora.models.worker_claims import WorkerClaim
 from kora.models.worker_usage import UsageReport
 from kora.plugins.harness.codex.personal_closure import PersonalClosure
 from kora.protocols.evidence import ClosureEvidence, EvidenceScope
+from kora.protocols.history import GrantHistorySnapshot
 from kora.protocols.time import Clock
 from kora.protocols.worker_heartbeats import HeartbeatResponse, WorkerHeartbeat
 
@@ -167,3 +171,94 @@ async def retire_unstarted(
         raise AgentExecutionRefused()
     await confirm_cancellation(client, claim, closure.evidence)
     return True
+
+
+@asynccontextmanager
+async def watch_attempt(
+    shutdown_signal: asyncio.Event,
+    clock: Clock,
+    client: KoraClient,
+    attempt: str,
+    heartbeat: WorkerHeartbeat,
+    *,
+    lease_until: datetime | None = None,
+    history: GrantHistorySnapshot | None = None,
+) -> AsyncGenerator[asyncio.Event, None]:
+    stop = asyncio.Event()
+    timer: asyncio.TimerHandle | None = None
+
+    def renew(until: datetime) -> None:
+        nonlocal timer
+        if timer is not None:
+            timer.cancel()
+        remaining = (until - clock.now()).total_seconds() - 15
+        if remaining <= 0:
+            stop.set()
+        else:
+            timer = asyncio.get_running_loop().call_later(remaining, stop.set)
+
+    if lease_until is not None:
+        renew(lease_until)
+    if shutdown_signal.is_set():
+        stop.set()
+
+    async def shutdown() -> None:
+        await shutdown_signal.wait()
+        stop.set()
+
+    async def monitor() -> None:
+        try:
+            while not stop.is_set():
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=1)
+                    return
+                except TimeoutError:
+                    pass
+                if stop.is_set():
+                    return
+                try:
+                    lease = await client.heartbeat_attempt(attempt, heartbeat)
+                except ApiError as error:
+                    if error.code == ApiErrorCode.STALE_GRANT or cancelled_completion(
+                        error
+                    ):
+                        return
+                    detail = error.body.get("error")
+                    if isinstance(detail, dict) and detail.get("retryable") is True:
+                        continue
+                    raise
+                if (
+                    lease.desired_state != "run"
+                    or lease.mode != "execute"
+                    or lease.publication is not None
+                    or (
+                        history is not None
+                        and (
+                            lease.grant_history != history
+                            or lease.grant_history_verified is not None
+                        )
+                    )
+                ):
+                    return
+                if lease_until is not None:
+                    renew(lease.lease_until)
+        finally:
+            if active:
+                stop.set()
+
+    active = True
+    stop_watcher = asyncio.create_task(shutdown())
+    lease_watcher = asyncio.create_task(monitor())
+    try:
+        yield stop
+    finally:
+        active = False
+        stop.set()
+        if timer is not None:
+            timer.cancel()
+        stop_watcher.cancel()
+        await complete(
+            asyncio.gather(stop_watcher, lease_watcher, return_exceptions=True)
+        )
+    if not lease_watcher.cancelled():
+        lease_watcher.result()

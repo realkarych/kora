@@ -151,7 +151,7 @@ The compiler emits a built-in command with a system `CommandResult` and a `Struc
 
 ### Keep schemas compact
 
-The personal examples also run with [Claude Code](verification.md#personal-claude-code) and [Pi](verification.md#pi-with-a-chatgpt-subscription). Set `harness=Harness.CLAUDE` or `harness=Harness.PI` on each agent and deploy to the corresponding service. All agents must match the selected harness. This applies to single agents, checked report steps, branches, comparisons and the two-step draft check. A team installation accepts one tool-free agent with an optional Inbox review. Only the recorded Codex stand admits the additional quote check and its fixed branch.
+The personal examples also run with [Claude Code](verification.md#personal-claude-code) and [Pi](verification.md#pi-with-a-chatgpt-subscription). Set `harness=Harness.CLAUDE` or `harness=Harness.PI` on each agent and deploy to the corresponding service. All agents must match the selected harness. This applies to single agents, checked report steps, branches, comparisons and the two-step draft check. The [local Team worker](interfaces.md#team-server-and-decoupled-worker) accepts the same graph forms and also supports an agent followed by an Inbox review. Only the recorded Codex stand admits the additional quote check and its fixed branch.
 
 For a personal Claude Code, Codex or Pi graph, pass Pydantic `BaseModel` subclasses to `params` and `output_schema`. The compiler generates the JSON Schema keys, required field lists and object constraints for you. The class declarations count toward the token limit, but the generated schema does not. Keep `params` so Kora can validate input before a run.
 
@@ -241,7 +241,7 @@ Each path is a distinct, printable, repository-relative name of at most 512 UTF-
 
 ### Compose personal graphs
 
-Personal Claude Code, Codex and Pi installations accept up to 32 nodes with 1 to 32 named inputs each, within the source and token limits above. Set every agent’s `harness` to the service’s selected harness, one of `Harness.CLAUDE`, `Harness.CODEX` or `Harness.PI`. A mixed graph fails deployment at each mismatched agent. Use local Git, a manual trigger, literal prompts and object schemas. Keep each agent configuration and each transform specification within 64 KiB. Personal graphs support bounded subgraphs. Omit `tool_policy`, `permission_mode`, `sandbox` and `network_policy`, including restrictive overrides. Graph-provided secrets, arbitrary command nodes and human steps stay unavailable. Team execution retains its separate single-agent and Inbox forms.
+Personal and local Team installations with Claude Code, Codex or Pi accept up to 32 nodes with 1 to 32 named inputs each, within the source and token limits above. Set every agent’s `harness` to the service’s selected harness, one of `Harness.CLAUDE`, `Harness.CODEX` or `Harness.PI`. A mixed graph fails deployment at each mismatched agent. Use local Git, a manual trigger, literal prompts and object schemas. Keep each agent configuration and each transform specification within 64 KiB. Both profiles support bounded subgraphs. Omit `tool_policy`, `permission_mode`, `sandbox` and `network_policy`, including restrictive overrides. Graph-provided secrets, arbitrary command nodes and human steps stay unavailable. Team execution accepts the separate Inbox form above. The Docker and recorded profiles keep their narrower graph contracts.
 
 This graph finds matching IDs and reports whether to link a ticket or send it for review. Only the selected command runs. The final command reads that command's output.
 
@@ -437,7 +437,7 @@ Pass one operation to `op` on `node.transform` or `node.command`. Both calls com
 
 ### Built-in feedback report
 
-Use `node.command` with `cmd=["python", "-m", "kora.standalone.feedback_report"]`, the required `inputs`, `outputs=[StructuredOutput("report")]` and `output_file="report.json"`. Read the result with `.report` when passing it to a later transform. The `.port` reference is available only on personal agents, transforms and subgraphs. The report command always uses the pinned implementation and its input checks.
+Use `node.command` with `cmd=["python", "-m", "kora.standalone.feedback_report"]`, the required `inputs`, `outputs=[StructuredOutput("report")]` and `output_file="report.json"`. Read the result with `.report` when passing it to a later transform. Use `.port` on agents, transforms and subgraphs in these local graphs. The report command always uses the pinned implementation and its input checks.
 
 The [weekly report](../examples/weekly-report/graph.py) uses `inputs=[Input("data", PARAMS), Input("groups", classify.summary)]`. Submit a `messages` array of objects with unique message `id`, `customer_id` and nonempty `text`. The built-in `feedback_report` command in `groups` mode supports only `billing` and `delivery`. The agent returns one group per observed topic. Python rejects unknown, repeated and missing IDs, looks up customers in the original messages and sorts by distinct customers descending, then by topic. Each count includes the matching IDs in input order. A valid ID proves membership in the batch. Checking the chosen topic still requires an independent reference.
 
@@ -485,7 +485,7 @@ With `{"ids":["A"]}`, the predicate `size(inputs.choice.ids) == 1` selects `link
 
 The example reads the entire suggested ID list to count it. The CEL projection has a separate limit of 4,096 bytes and 256 values, including containers. Even when the input batch fits, too many suggestions can exceed this limit. The branch then fails with `cel_bound_exceeded` and neither command runs.
 
-This report form uses one branch with a single boolean case and an explicit alternative. Both targets are terminal report commands. Reuse the graph for another list by changing the parameters, task and predicate. The team profile accepts a single agent with an optional Inbox review and rejects these report branches.
+This report form uses one branch with a single boolean case and an explicit alternative. Both targets are terminal report commands. Reuse the graph for another list by changing the parameters, task and predicate. These branches work on personal installations and the local Team worker.
 
 ### Check a draft against the original evidence
 
@@ -493,7 +493,7 @@ The personal [CI triage example](../examples/ci-triage/graph.py) asks one local 
 
 Assign the first agent to a local variable such as `first` and use `inputs=[Input("data", PARAMS)]`. For the second agent use `inputs=[Input("data", PARAMS), Input("draft", first.summary)]`. The required `StructuredOutput` reference establishes execution order. The first step receives the original parameter object. The second receives one JSON object with the complete parameters under `data` and the complete first summary under `draft`. Only the graph can supply `draft`. Keep the combined canonical JSON within 64 KiB, including keys and punctuation.
 
-Use different node names and literal prompts. The [two-step form](../src/kora/ir/agent_chain.py) preserves the original request and replay format. For other bindings, follow the [personal graph rules](#compose-personal-graphs). Both agents start in fresh scratch directories. The team installation rejects this graph.
+Use different node names and literal prompts. The [two-step form](../src/kora/ir/agent_chain.py) preserves the original request and replay format. For other bindings, follow the [personal graph rules](#compose-personal-graphs). Both agents start in fresh scratch directories on personal installations and the local Team worker.
 
 From the checkout, with a configured personal service, the following commands spend subscription usage on up to two turns. The [offline test](../tests/api/test_agent_chain.py) uses synthetic replies.
 

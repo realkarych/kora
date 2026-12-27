@@ -140,7 +140,9 @@ def source_digest(
     return sha256(canonical_bytes(binding.model_dump(mode="json"))).hexdigest()
 
 
-def _usage(turn: ChatGPTTurn, ledger: UsageLedger) -> tuple[UsageRow, ...]:
+def _usage(
+    turn: ChatGPTTurn, ledger: UsageLedger, billing: str
+) -> tuple[UsageRow, ...]:
     counts = turn.tokens
     rows = ledger.rows()
     if counts is None:
@@ -152,7 +154,7 @@ def _usage(turn: ChatGPTTurn, ledger: UsageLedger) -> tuple[UsageRow, ...]:
     row = rows[0]
     if (
         row.model != turn.model
-        or row.billing_class != "subscription"
+        or row.billing_class != billing
         or row.reported_usd is not None
         or row.known_token_fields
         != (
@@ -180,6 +182,7 @@ def prepare_personal_result(
     price: PriceRevision,
     duration_ms: int,
     request_digest: str,
+    billing: Literal["subscription", "api_key"] = "subscription",
 ) -> PersonalResult:
     terminal = turn.result
     if terminal.data.subtype == "codex_failed" and terminal.data.is_error:
@@ -200,7 +203,7 @@ def prepare_personal_result(
             harness=implementation.name,
             installed_version=implementation.version,
             session_id=None,
-            billing_class="subscription",
+            billing_class=billing,
             stop_reason="completed",
             terminal_reason=terminal.data.terminal_reason,
             api_error_status=terminal.http_status,
@@ -208,7 +211,7 @@ def prepare_personal_result(
             error_summary=None,
             output=terminal.output,
             output_diagnostic=terminal.output_diagnostic,
-            usage=_usage(turn, ledger),
+            usage=_usage(turn, ledger, billing),
             usage_coverage=ledger.coverage(result_seen=True),
             turns=1,
             denials=DenialSample(items=(), total=0),

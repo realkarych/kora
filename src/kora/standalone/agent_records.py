@@ -124,10 +124,13 @@ class AgentRecords:
     clock: Clock
     identifiers: IdentifierGenerator
     team_namespace: str | None = None
+    local_team: bool = False
 
     @property
     def rules(self) -> AgentRecordRules:
-        return AgentRecordRules(IDENTITY, source_digest, self.team_namespace)
+        return AgentRecordRules(
+            IDENTITY, source_digest, self.team_namespace, self.local_team
+        )
 
     async def publish(
         self,
@@ -497,7 +500,7 @@ class AgentRecords:
             raise_safe(RunResultUnavailable())
 
     async def prepare_report(self, claim: WorkerClaim) -> ReportRequest:
-        if self.team_namespace is not None:
+        if self.team_namespace is not None and not self.local_team:
             raise RunResultUnavailable()
         try:
             dag = await self._dag_inputs(claim)
@@ -646,7 +649,11 @@ class AgentRecords:
                     )
                 )
                 successor = records[0].successor if records else None
-                if self.team_namespace is not None and successor is not None:
+                if (
+                    self.team_namespace is not None
+                    and not self.local_team
+                    and successor is not None
+                ):
                     raise RunResultUnavailable()
                 draft_source = (
                     await summary_source(connection, namespace_id, run_id, records[:1])

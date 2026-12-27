@@ -179,6 +179,7 @@ class AgentRecordRules:
     limits: GraphVersionIdentityLimits
     source_digest: Callable[[str, str, str, str, str, str, str], str]
     team_namespace: str | None = None
+    local_team: bool = False
 
     @property
     def billing(self) -> BillingClass:
@@ -220,6 +221,7 @@ async def _targets(
     *,
     publishing: bool = False,
     team_namespace: str | None = None,
+    local_team: bool = False,
     kind: str = "agent",
     running: bool = False,
     failed_evaluation: bool = False,
@@ -298,12 +300,12 @@ async def _targets(
                 else ("succeeded",)
             ),
         )
-        .limit(MAX_NODES + 1 if team_namespace is None else 2)
+        .limit(MAX_NODES + 1 if team_namespace is None or local_team else 2)
     )
-    if team_namespace is not None or not include_body:
+    if (team_namespace is not None and not local_team) or not include_body:
         statement = statement.where(node.top_level.is_(True))
     if team_namespace is not None:
-        if namespace_id != team_namespace or kind != "agent":
+        if namespace_id != team_namespace or (kind != "agent" and not local_team):
             return ()
         statement = statement.where(
             select(run_account.c.run_id)
@@ -314,7 +316,7 @@ async def _targets(
             .exists()
         )
     matches = (await connection.execute(statement)).mappings().all()
-    limit = MAX_NODES if team_namespace is None else 1
+    limit = MAX_NODES if team_namespace is None or local_team else 1
     if len(matches) > limit:
         raise AgentRecordsRefused()
     return tuple(matches)
@@ -347,6 +349,7 @@ async def read_agent_version(
 class SessionProfile:
     harness: str
     personal: bool
+    local_team: bool = False
 
 
 async def _contracts(
@@ -359,6 +362,7 @@ async def _contracts(
     *,
     plan: "DagPlan | None" = None,
     team: bool,
+    local_team: bool = False,
 ) -> tuple[
     dict[str, str],
     ReportTarget | AgentChain | None,
@@ -376,7 +380,7 @@ async def _contracts(
     nodes = _object(_object(checked.values.ir.get("graph")).get("nodes"))
     name = required_text(target["node_path"])
     prefix = ["graph"]
-    checked_step = team and len(nodes) == len(KINDS)
+    checked_step = team and plan is None and len(nodes) == len(KINDS)
     successor: ReportTarget | AgentChain | None = None
     if checked_step:
         if (
@@ -423,6 +427,7 @@ async def _contracts(
             target["number"],
             payload(target, "input_bindings", _BINDING_BYTES),
             personal_retry_policy(declared.retry),
+            personal=not team,
         ):
             raise AgentRecordsRefused()
     else:
@@ -548,7 +553,7 @@ async def _contracts(
         raise AgentRecordsRefused()
     config = _object(_object(nodes[output_path[-2]]).get("config"))
     harness = required_text(config.get("harness")) if target["kind"] == "agent" else ""
-    profile = SessionProfile(harness, not team)
+    profile = SessionProfile(harness, not team, local_team)
     return results, successor, profile, checked if checked_step else None
 
 
@@ -764,6 +769,7 @@ async def _pair(
         rules.limits,
         plan=plan,
         team=rules.team_namespace is not None,
+        local_team=rules.local_team,
         summary_version=artifacts[0].version_id if target["kind"] == "agent" else None,
     )
     _check(target, run_id, artifacts, contracts)
@@ -872,7 +878,8 @@ def _usage(
         session,
         harness=profile.harness,
         image_digest=image_digest,
-        personal=profile.personal and billing == "subscription",
+        personal=(profile.personal and billing == "subscription")
+        or (profile.local_team and billing == "api_key"),
     )
     if (
         _object(metadata.get("provenance")).get("worker_id") != target["worker_id"]
@@ -946,6 +953,7 @@ async def read_agent_records(
         running=running,
         failed_evaluation=failed_evaluation,
         team_namespace=rules.team_namespace,
+        local_team=rules.local_team,
     )
     records: dict[str, SavedAgentRecords] = {}
     for target in targets:
@@ -985,7 +993,7 @@ async def read_agent_records(
             (successor.producer,) if running else (successor.producer, successor.path)
         )
         if (
-            rules.team_namespace is not None
+            (rules.team_namespace is not None and not rules.local_team)
             or records.keys() != set(order)
             or any(item.successor != successor for item in records.values())
         ):
@@ -1021,7 +1029,7 @@ async def read_agent_records(
                 raise AgentRecordsRefused()
         return tuple(records[path] for path in order)
     if (
-        rules.team_namespace is not None
+        (rules.team_namespace is not None and not rules.local_team)
         or records.keys() != {path for _, path in successor.producers}
         or any(item.successor != successor for item in records.values())
     ):
@@ -1046,10 +1054,15 @@ async def read_draft_source(
     rules: AgentRecordRules,
     descriptor: ClaimRequestDescriptor | None,
 ) -> tuple[SavedAgentRecords, SummarySource]:
-    if rules.team_namespace is not None:
+    if rules.team_namespace is not None and not rules.local_team:
         raise AgentRecordsRefused()
     targets = await _targets(
-        connection, claim.namespace_id, claim.run_id, publishing=True
+        connection,
+        claim.namespace_id,
+        claim.run_id,
+        publishing=True,
+        team_namespace=rules.team_namespace,
+        local_team=rules.local_team,
     )
     if (
         len(targets) != 1
@@ -1173,7 +1186,14 @@ async def read_report_records(
     rules: AgentRecordRules,
 ) -> SavedReport:
     source = await summary_source(connection, namespace_id, run_id, saved)
-    targets = await _targets(connection, namespace_id, run_id, kind="command")
+    targets = await _targets(
+        connection,
+        namespace_id,
+        run_id,
+        team_namespace=rules.team_namespace,
+        local_team=rules.local_team,
+        kind="command",
+    )
     if not targets:
         raise AgentRecordsRefused()
     target = targets[0]
@@ -1226,8 +1246,9 @@ async def publish_agent_records(
             claim.run_id,
             publishing=True,
             team_namespace=rules.team_namespace,
+            local_team=rules.local_team,
             kind=publication.kind,
-            include_body=rules.team_namespace is None,
+            include_body=rules.team_namespace is None or rules.local_team,
         )
         target = next(
             (row for row in targets if row["attempt_id"] == claim.attempt_id), None
@@ -1259,6 +1280,7 @@ async def publish_agent_records(
             publication.output_contract,
             plan=plan,
             team=rules.team_namespace is not None,
+            local_team=rules.local_team,
         )
         if (
             plan is None
@@ -1337,7 +1359,7 @@ async def publish_agent_records(
             )
         if publication.kind == "agent":
             if isinstance(successor, AgentChain):
-                if rules.team_namespace is not None:
+                if rules.team_namespace is not None and not rules.local_team:
                     raise AgentRecordsRefused()
                 if target["node_path"] == successor.path:
                     producer, lineage_source = await _bound_draft(
@@ -1487,7 +1509,7 @@ async def _dag_plan(
     *,
     replay: bool = False,
 ) -> DagPlan | None:
-    if rules.team_namespace is not None:
+    if rules.team_namespace is not None and not rules.local_team:
         return None
     version = await read_agent_version(connection, namespace_id, target, rules.limits)
     graph = read_document(
@@ -1534,19 +1556,27 @@ async def read_dag(
     kind: str = "agent",
     descriptor: ClaimRequestDescriptor | None = None,
 ) -> DagRecords | None:
-    if rules.team_namespace is not None:
+    if rules.team_namespace is not None and not rules.local_team:
         return None
     targets = await _targets(
         connection,
         namespace_id,
         run_id,
         publishing=claim is not None,
+        team_namespace=rules.team_namespace,
+        local_team=rules.local_team,
         kind=kind,
         include_body=True,
     )
     if claim is None and not targets:
         targets = await _targets(
-            connection, namespace_id, run_id, kind="command", include_body=True
+            connection,
+            namespace_id,
+            run_id,
+            team_namespace=rules.team_namespace,
+            local_team=rules.local_team,
+            kind="command",
+            include_body=True,
         )
     if claim is None:
         if not targets:
@@ -1780,6 +1810,8 @@ async def _dag_records(
             run_id,
             kind=kind,
             running=current is not None,
+            team_namespace=rules.team_namespace,
+            local_team=rules.local_team,
             include_body=True,
         ):
             path = required_text(target["node_path"])
@@ -1908,7 +1940,8 @@ async def _dag_records(
                     target,
                     rules.limits,
                     plan=plan,
-                    team=False,
+                    team=rules.team_namespace is not None,
+                    local_team=rules.local_team,
                 )
             continue
         pair = await _pair(connection, namespace_id, run_id, target, rules, plan)

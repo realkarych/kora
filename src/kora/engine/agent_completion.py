@@ -425,6 +425,7 @@ async def _advance_successor(
     inputs: BranchInputs | None,
     team: bool,
     checked_reviews: bool,
+    local_team: bool,
 ) -> bool | BranchFailure:
     scope = authority.scope
     stored = await acquire_graph_version(
@@ -441,7 +442,7 @@ async def _advance_successor(
         scope, pin, checked.canonical_ir, limits.identity.max_encoded_bytes
     )
     if any(item.kind == "subgraph" for item in readiness.nodes):
-        if team:
+        if team and not local_team:
             raise AgentCompletionRefused()
         await authority.mark(authority.clock())
         return True
@@ -453,7 +454,7 @@ async def _advance_successor(
     review = (
         inbox_step(object_at(checked.values.ir, ["graph", "nodes"])) if team else None
     )
-    if team and len(readiness.nodes) == len(KINDS):
+    if team and not local_team and len(readiness.nodes) == len(KINDS):
         if not checked_reviews or agent != "classify":
             raise AgentCompletionRefused()
         return await advance_review(
@@ -465,7 +466,11 @@ async def _advance_successor(
             success,
             inputs,
         )
-    if team and (review is None or readiness.nodes[0].path != agent or len(nodes) != 2):
+    if (
+        team
+        and (not local_team or review is not None)
+        and (review is None or readiness.nodes[0].path != agent or len(nodes) != 2)
+    ):
         raise AgentCompletionRefused()
     node = node_instance.c
     rows = (
@@ -513,7 +518,7 @@ async def _advance_successor(
                 raise AgentCompletionRefused()
             continue
         if target.kind == "branch":
-            if inputs is None or team:
+            if inputs is None or (team and not local_team):
                 raise AgentCompletionRefused()
             if facts is None:
                 facts = checked_saved_facts(
@@ -621,13 +626,14 @@ async def verify_trace_authority(
     *,
     personal: bool,
     image: str | None,
+    local_team: bool = False,
 ) -> None:
     body = (
         None if current.node.top_level else await claim_body(connection, current.node)
     )
     if (
         current.sealed is not True
-        or _checked_grant(current, now, body, personal=personal) != grant
+        or _checked_grant(current, now, body, personal=personal or local_team) != grant
         or descriptor.retention_class != "combined"
         or descriptor != await sealed_descriptor(connection, current.attempt.id)
         or current.grant.evidence is None
@@ -692,6 +698,7 @@ async def record_attempt_completion(
     *,
     subgraph_claim: PreparedClaimSnapshot | None = None,
     personal_body: BodyIteration | None = None,
+    local_team: bool = False,
     retrying: bool = False,
     structured_name: str | None = None,
     reason: ExecutionFailureReason | None = None,
@@ -721,7 +728,7 @@ async def record_attempt_completion(
     now = normalise_timestamp(authority.clock())
     body = personal_body
     if body is not None and (
-        not personal_codex
+        not (personal_codex or local_team)
         or subgraph_claim is not None
         or not body.owns(node.node_path)
         or not await connection.scalar(select(current_body(authority.run_id, body)))
@@ -779,7 +786,7 @@ async def record_attempt_completion(
             )
         now = normalise_timestamp(authority.clock())
     binding = _checked_grant(
-        current, now, body, cancelled=cancelled, personal=personal_codex
+        current, now, body, cancelled=cancelled, personal=personal_codex or local_team
     )
     report = _report(
         current,
@@ -904,6 +911,7 @@ async def close_stopped_attempt(
     worker_bytes: int,
     *,
     personal_codex: bool,
+    local_team: bool = False,
     rejected_body: BodyIteration | None = None,
 ) -> None:
     try:
@@ -914,7 +922,11 @@ async def close_stopped_attempt(
         return
     if current is not None:
         await close_cancelled_attempt(
-            context, current, personal_codex=personal_codex, rejected_body=rejected_body
+            context,
+            current,
+            personal_codex=personal_codex,
+            local_team=local_team,
+            rejected_body=rejected_body,
         )
 
 
@@ -923,6 +935,7 @@ async def close_cancelled_attempt(
     current: HeartbeatContext,
     *,
     personal_codex: bool,
+    local_team: bool = False,
     rejected_body: BodyIteration | None = None,
 ) -> None:
     connection = authority.connection
@@ -940,7 +953,7 @@ async def close_cancelled_attempt(
             and (node.top_level or saved.cancel_cause != "cancel")
         )
         or saved.cancel_cause not in ("cancel", "timeout")
-        or (not node.top_level and not personal_codex)
+        or (not node.top_level and not (personal_codex or local_team))
         or saved.recovery is None
         or saved.recovery.worker is None
     ):
@@ -962,7 +975,11 @@ async def close_cancelled_attempt(
             if body is None or (rejected_body is not None and body != rejected_body):
                 return
         _checked_grant(
-            current, authority.clock(), body, cancelled=True, personal=personal_codex
+            current,
+            authority.clock(),
+            body,
+            cancelled=True,
+            personal=personal_codex or local_team,
         )
         _verified_evidence(
             current,
@@ -1051,6 +1068,7 @@ async def finish_agent(
     inputs: BranchInputs | None = None,
     structured_name: str | None = None,
     personal_codex: bool = True,
+    local_team: bool = False,
     checked_reviews: bool = False,
     personal_sources: tuple[DecodedClaimSources, ClaimSourceReadLimits] | None = None,
 ) -> None:
@@ -1060,7 +1078,7 @@ async def finish_agent(
         )
         retrying = False
         if (
-            personal_codex
+            (personal_codex or local_team)
             and graph
             and personal_sources
             and (error is not None or current.attempt.number > 1)
@@ -1081,6 +1099,7 @@ async def finish_agent(
             diagnosis=diagnosis,
             structured_name=structured_name,
             personal_body=body,
+            local_team=local_team,
             retrying=retrying,
         )
         if retrying and personal_sources:
@@ -1096,7 +1115,7 @@ async def finish_agent(
             await authority.mark(authority.clock())
             return
         failure: EventReason | None = reason
-        if (kind == "agent" or personal_codex) and graph is not None:
+        if (kind == "agent" or personal_codex or local_team) and graph is not None:
             successor = await _advance_successor(
                 authority,
                 current.node.node_path,
@@ -1106,6 +1125,7 @@ async def finish_agent(
                 inputs,
                 not personal_codex,
                 checked_reviews,
+                local_team,
             )
             if isinstance(successor, BranchFailure):
                 failure = successor.reason

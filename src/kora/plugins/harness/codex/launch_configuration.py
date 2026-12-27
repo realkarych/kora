@@ -147,7 +147,10 @@ project_doc_max_bytes = 0
 [projects.{json.dumps(str(workspace), ensure_ascii=False)}]
 trust_level = "untrusted"
 
-[model_providers.{MODEL_PROVIDER}]
+{self.provider_config()}"""
+
+    def provider_config(self) -> str:
+        return f"""[model_providers.{MODEL_PROVIDER}]
 name = "kora Responses"
 base_url = "{self.base_url}"
 wire_api = "responses"

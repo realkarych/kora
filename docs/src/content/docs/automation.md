@@ -4,16 +4,18 @@ description: "Set, verify, pause, and resume a pinned weekly schedule for a depl
 sidebar: { label: "Weekly schedules" }
 ---
 
-To run a checked version of `classify_support` automatically every Friday morning with fixed inputs, register a weekly schedule against its pinned `gv_` ID. Keep the personal service (`kora setup`, `kora up`, or `kora api`) running so its scheduler can fire on time. For HTTP-triggered runs, see [Local webhooks](./webhooks.md).
+Schedule a pinned `gv_` version of `classify_support` to run every Friday with fixed inputs. A [signed webhook](./webhooks.md) starts the current default version when a delivery arrives. Both options work with Personal and the [local Team worker](./team-setup.md).
 
 ## Register a weekly schedule
 
-In personal mode, `schedule set`, `pause`, and `resume` require the operator CLI token (`KORA_STATE_DIR` or explicit `KORA_URL` and `KORA_TOKEN`). The initial `KORA_MCP_TOKEN` can only read schedules with `show`. Each scheduled fire starts a new run and uses your model subscription, so test one manual run first.
+Test the graph manually before scheduling it. Each accepted run can consume model quota.
 
-From any terminal, look up the active `graph_version_id`, set `gv_id` to that value, and register the schedule. Pass all four required options (`--graph-version`, `--day` from `mon` to `sun`, 24-hour `--time`, and an IANA `--timezone`) plus your fixed `--param` values.
+- **Personal** — Keep the personal service running. Use the operator CLI credential for `set`, `pause` and `resume`. The initial MCP credential can only read schedules.
+- **Team** — Keep `kora serve-team` and its worker running. Connect with a [Team CLI token](./team.md). **Operator** can change schedules and **Viewer** can inspect them. Each occurrence checks the owner's current Operator grant, worker availability and the enabled graph account. The schedule continues after the eight-hour token expires. Pause it to stop future runs.
+
+Choose the connection for your installation first. For a personal service use `export KORA_STATE_DIR="$HOME/.local/share/kora/personal"`. For Team use `KORA_URL`, `KORA_TOKEN` and `KORA_NAMESPACE`. Look up the active `graph_version_id` and substitute it for `gv_id`. Supply the day (`mon` to `sun`), 24-hour time, IANA time zone and fixed inputs.
 
 ```sh
-export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
 kora launchable-graphs classify_support --json
 gv_id="gv_01J00000000000000000000001"
 kora schedule set classify_support \

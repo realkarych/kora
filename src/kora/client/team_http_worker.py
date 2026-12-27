@@ -38,12 +38,17 @@ from kora.models.team_http_worker import (
     MAX_COMPLETE_REQUEST_BYTES,
     MAX_SEAL_REQUEST_BYTES,
     MAX_WORKER_AGENT_RESPONSE_BYTES,
+    MAX_WORKER_INPUTS_BYTES,
     WORKER_AGENT_COMPLETE_PATH,
     WORKER_AGENT_SEAL_PATH,
+    WORKER_INPUTS_PATH,
     WorkerAgentCompleteRequest,
     WorkerAgentCompleteResponse,
     WorkerAgentSealRequest,
     WorkerAgentSealResponse,
+    WorkerGrant,
+    WorkerInputs,
+    WorkerInputsRequest,
 )
 from kora.observability.errors import raise_safe
 
@@ -58,7 +63,7 @@ def _safe_request_id(value: str, token: str) -> str | None:
 
 
 def _encode_request(
-    model: WorkerAgentSealRequest | WorkerAgentCompleteRequest,
+    model: WorkerGrant,
     max_bytes: int,
 ) -> bytes:
     if isinstance(model, WorkerAgentCompleteRequest):
@@ -192,6 +197,20 @@ class TeamHttpWorkerClient:
         """Close the underlying HTTP connection pool."""
         await self._client.aclose()
 
+    async def inputs(
+        self, attempt_id: str, request: WorkerInputsRequest
+    ) -> WorkerInputs:
+        path = WORKER_INPUTS_PATH.format(attempt_id=_check_attempt_id(attempt_id))
+        payload = _encode_request(request, MAX_SEAL_REQUEST_BYTES)
+        value, correlation = await self._post(path, payload, inputs=True)
+        try:
+            response = WorkerInputs.model_validate(value)
+        except ValidationError:
+            raise_safe(ClientError(Failure.SCHEMA, Outcome.UNKNOWN, correlation))
+        if response.attempt_id != attempt_id:
+            raise_safe(ClientError(Failure.SCHEMA, Outcome.UNKNOWN, correlation))
+        return response
+
     async def seal(
         self, attempt_id: str, request: WorkerAgentSealRequest
     ) -> WorkerAgentSealResponse:
@@ -230,7 +249,10 @@ class TeamHttpWorkerClient:
             raise_safe(ClientError(Failure.SCHEMA, Outcome.UNKNOWN, correlation))
         return response
 
-    async def _post(self, path: str, payload: bytes) -> tuple[JsonObject, Correlation]:
+    async def _post(
+        self, path: str, payload: bytes, *, inputs: bool = False
+    ) -> tuple[JsonObject, Correlation]:
+        limit = MAX_WORKER_INPUTS_BYTES if inputs else self._response_limit
         if (
             not path.startswith("/")
             or path.startswith("//")
@@ -276,7 +298,7 @@ class TeamHttpWorkerClient:
                     )
                 content = bytearray()
                 async for chunk in response.aiter_raw():
-                    if len(chunk) > self._response_limit - len(content):
+                    if len(chunk) > limit - len(content):
                         raise_safe(
                             ClientError(
                                 Failure.RESPONSE_LIMIT, Outcome.UNKNOWN, correlation
@@ -298,9 +320,7 @@ class TeamHttpWorkerClient:
             raise_safe(
                 ClientError(Failure.STATUS_ENVELOPE, Outcome.UNKNOWN, correlation)
             )
-        value = _decode_json_object(
-            raw_bytes, self._response_limit, success=status == 200
-        )
+        value = _decode_json_object(raw_bytes, limit, success=status == 200)
         if status >= 400:
             raise_safe(self._api_error(value, raw_bytes, status, correlation))
         return value, correlation

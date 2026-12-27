@@ -4,9 +4,23 @@ description: "Filter runs, inspect branch decisions and attempt prompts, check s
 sidebar: { label: "Web console" }
 ---
 
-After running a graph, open the local web console (`http://127.0.0.1:<port>`) with a single-use link. On a team server, open its HTTPS URL and click **Sign in with OIDC**.
+## Manage Team access tokens
 
-Open the console home screen.
+Open the Team HTTPS address and choose **Sign in with OIDC**. On **Your session**, open **Access tokens** beside your account. Personal consoles omit this panel. If you used a CLI link, sign in directly with OIDC first.
+
+| Action | What to do |
+| --- | --- |
+| Create | Choose **Create CLI token** (`KORA_TOKEN`) or **Create MCP token** (`KORA_MCP_TOKEN`). Use **Copy token** before leaving the panel. The value appears once and expires after 8 hours. |
+| List | Check the purpose, ID, creation time and expiry of each active token. **Older tokens** continues past 100 entries. **Refresh tokens** returns to the first page. |
+| Revoke | Match the ID and choose **Revoke → Confirm revocation**. Clients using that token lose access immediately. |
+
+If a change was interrupted, refresh the list before retrying. Revoke any token whose value you missed. See [Team use](./team.md) to connect the CLI.
+
+## Open a personal session
+
+Use a single-use link to open the local console (`http://127.0.0.1:<port>`).
+
+Open the console home screen from the terminal.
 
 ```sh
 export KORA_STATE_DIR="$HOME/.local/share/kora/personal"

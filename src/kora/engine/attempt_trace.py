@@ -32,7 +32,11 @@ from kora.engine.heartbeat_evidence import HeartbeatRecovery
 from kora.engine.report_inputs import SummarySource
 from kora.engine.run_input_reads import ReadRunInput
 from kora.engine.run_input_values import decode_run_input_value
-from kora.ir.agent_workspace import PERSONAL_HARNESSES
+from kora.ir.agent_workspace import (
+    PERSONAL_HARNESSES,
+    pinned_workspace,
+    repository_request,
+)
 from kora.ir.cost import identifier
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject, JsonValue
@@ -293,6 +297,7 @@ def verified_prompt(
     graph = object_at(document, ["graph"])
     prompt = required_text(rendered.get("prompt"))
     instruction = required_text(config.get("prompt"))
+    repository = repository_request(config)
     schema = object_at(config, ["output_schema"])
     harness = required_text(config.get("harness"))
     if (
@@ -308,6 +313,7 @@ def verified_prompt(
         or harness not in PERSONAL_HARNESSES
         or object_at(document, ["providers", "harness"]).get("name") != harness
         or source.config is None
+        or repository != pinned_workspace(source.config)
         or any(
             not same_descriptor(config.get(name), source.config.get(name))
             for name in ("prompt", "output_schema", "harness")
@@ -317,7 +323,7 @@ def verified_prompt(
             {
                 "prompt": prompt,
                 "system_prompt_append": None,
-                "workspace_revision": None,
+                "workspace_revision": repository.rev if repository else None,
             },
         )
         or not prompt.startswith(instruction)

@@ -5,7 +5,10 @@ from pydantic import MISSING
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.engine.claim_context import ClaimAccessRejected, ClaimQuery
+from kora.ir.agent_secrets import UNENFORCED
+from kora.ir.agent_workspace import RepositoryGrant
 from kora.ir.checked_review import checked_review
+from kora.ir.deployment_checks import DeploymentSelection, installation_findings
 from kora.ir.document import GraphDocument
 from kora.ir.inbox import inbox_graph
 from kora.ir.json import JsonObject
@@ -56,6 +59,8 @@ class TeamExecution:
     recorded_prompts: frozenset[str] = frozenset()
     recorded_claim: Callable[[AsyncConnection, str], Awaitable[bool]] | None = None
     docker_image_digest: str | None = None
+    local_team: bool = False
+    repository_grants: tuple[RepositoryGrant, ...] = ()
 
     async def available_for(
         self, connection: AsyncConnection, namespace_id: str, *, lock: bool
@@ -96,6 +101,20 @@ class TeamExecution:
         graph = document.graph
         if checked_review(document) is not None:
             return self.checked_reviews and self.confirmed() is True
+        if self.local_team:
+            selection = DeploymentSelection(
+                self.harness,
+                UNENFORCED,
+                team_agent=True,
+                local_team=True,
+                repository_grants=self.repository_grants,
+            )
+            return (
+                self.runtime == "local"
+                and self.namespace_id is not None
+                and self.confirmed() is True
+                and installation_findings(document, selection).valid
+            )
         review = self.namespace_id is not None and inbox_graph(graph.nodes)
         return (
             self.confirmed() is True

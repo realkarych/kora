@@ -1,12 +1,18 @@
 ---
-title: "Приём подписанных локальных вебхуков"
-description: "Запуск локального HTTPS-сервера Kora с ключами вебхуков, отправка подписанного запроса Standard Webhooks и управление привязкой."
-sidebar: { label: "Локальные вебхуки" }
+title: "Приём подписанных вебхуков"
+description: "Настройте ключ подписи на персональном или командном HTTPS-сервере, отправьте запрос Standard Webhooks и проверьте повторную доставку."
+sidebar: { label: "Подписанные вебхуки" }
 ---
 
-Чтобы локальный скрипт запускал текущую версию по умолчанию `classify_support` по HTTPS без передачи ему bearer-токена, включите вебхуки на ручном `kora api`. Ключ вебхука даёт право только на запуск одной привязки и не открывает результаты, события или детали схемы.
+Подписанный запрос запускает текущую версию `classify_support` по умолчанию. Передайте отправителю ключ подписи для одной привязки. Он не даёт доступа к результатам, событиям или схемам. Запросы на запуск не должны содержать пользовательские токены или cookie. Выберите один из двух способов настройки.
 
-## Запуск kora api с HTTPS и папкой ключей
+## Настройка командного сервера
+
+1. Включите OIDC на [`kora serve-team`](./team-setup.md). Задайте в `KORA_TEAM_WEBHOOK_SECRETS` абсолютный путь к каталогу вне Git. Каталог должен принадлежать пользователю сервера и иметь права `0700`. В Compose через файл переопределения подключите каталог только к `serve-team` в режиме чтения и передайте этому сервису путь внутри контейнера. Перезапустите сервер.
+2. Опубликуйте граф и попросите администратора включить его аккаунт. Подключитесь с [CLI-токеном команды](./team.md). Для управления привязками нужно право **Operator**, для просмотра ID — **Viewer**. В `KORA_URL` укажите пользовательский HTTPS-адрес. В примере используется `KORA_NAMESPACE=default`. Для собственного центра сертификации задайте `KORA_CA_BUNDLE`.
+3. Пропустите настройку персонального сервиса и перейдите к разделу **Создание привязки и ключа подписи**. Отправляйте запросы на основной HTTPS-порт. При каждой доставке Kora проверяет текущие права владельца привязки и аккаунт графа, даже если токен для настройки уже истёк.
+
+## Настройка персонального HTTPS-сервера
 
 Для локальных вебхуков нужны HTTPS на `127.0.0.1` с фиксированным ненулевым `--port`, TLS-сертификат и незашифрованный ключ для `127.0.0.1`, приватная папка (`0700`) вне Git для `KORA_API_WEBHOOK_SECRETS` и Python 3.9 или новее в `PATH` для скриптов ниже. Если порт `8000` занят `kora up`, сначала остановите его командой `kora down`.
 
@@ -38,9 +44,7 @@ key_file="/path/to/key.pem"
 
 Дождитесь записи `api.serving_bound` в stderr. Если первый запуск сорвался до записи токенов, пустой `credentials` пересоздастся при следующей попытке. Когда `credentials` уже непустой, повторные старты пишут в новый `startup.*` и не трогают `credentials`.
 
-## Создание привязки и ключа подписи
-
-В Терминале 2 подключитесь к HTTPS-серверу (укажите `KORA_CA_BUNDLE`, если сертификат выдан собственным CA), опубликуйте `$HOME/kora-tutorial/graph.py` в каталог `$base/manual` и создайте привязку `inbox_events`. Имена графа и триггера содержат от 1 до 64 строчных ASCII-букв, цифр или подчёркиваний и начинаются с буквы.
+Во втором терминале подключитесь к персональному серверу и опубликуйте `$HOME/kora-tutorial/graph.py`. Если сертификат выдал ваш центр сертификации, задайте `KORA_CA_BUNDLE`.
 
 ```sh
 base="$HOME/.local/share/kora"
@@ -48,10 +52,17 @@ export KORA_URL=https://127.0.0.1:8000 KORA_NAMESPACE=default
 export KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' "$base/manual/credentials")"
 export KORA_CA_BUNDLE=/path/to/ca.pem
 kora deploy "$HOME/kora-tutorial/graph.py" --json
+```
+
+## Создание привязки и ключа подписи
+
+На любом из серверов создайте привязку `inbox_events` через CLI. Имена графа и триггера начинаются со строчной латинской буквы и содержат до 64 символов из строчных латинских букв, цифр и подчёркиваний.
+
+```sh
 kora webhook set classify_support inbox_events --json
 ```
 
-Команда `kora webhook set --json` возвращает запись привязки.
+Скопируйте `binding_id` из ответа.
 
 ```json
 {
@@ -65,11 +76,11 @@ kora webhook set classify_support inbox_events --json
 }
 ```
 
-Подставьте свой `binding_id` в `binding` и один раз создайте ключ `WEBHOOK_<binding_id>` внутри `$base/webhook-keys` (вне Git) с правами `0600`. Режим `"xb"` не даст перезаписать существующий ключ. Храните файл вне Git и логов.
+Создайте ключ на хосте от имени пользователя сервера. Для команды задайте в `key_dir` путь на хосте к каталогу, подключённому по адресу `KORA_TEAM_WEBHOOK_SECRETS`. В персональном режиме используйте `key_dir="$base/webhook-keys"`. Подставьте свой `binding`. Скрипт создаёт приватный файл `WEBHOOK_<binding_id>` с правами `0600` и не перезаписывает существующий ключ. Передайте доверенному отправителю копию по защищённому каналу.
 
 ```sh
 binding="01J00000000000000000000001"
-key="$base/webhook-keys/WEBHOOK_$binding"
+key="${key_dir:?Set key_dir to the private signing key directory}/WEBHOOK_$binding"
 (
   umask 077
   python3 - "$key" <<'PY'
@@ -83,12 +94,13 @@ PY
 
 ## Отправка подписанного запроса и проверка повтора
 
-Из Терминала 2 подпишите и отправьте JSON-параметры на `/api/v1/hooks/default/classify_support/inbox_events` с заголовками Standard Webhooks (`webhook-id`, `webhook-timestamp` в окне 5 минут и `webhook-signature`). Первая принятая доставка запускает граф и тратит лимит подписки.
+На стороне отправителя укажите в `key` путь к файлу ключа. Экспортируйте `KORA_URL` с HTTPS-адресом сервера и, для собственного центра сертификации, `KORA_CA_BUNDLE`. Пример использует пространство имён `default`. В Standard Webhooks подпись HMAC-SHA256 охватывает ID доставки, время и точные байты тела запроса. Время должно отличаться от серверного не более чем на пять минут. При запуске возможны расходы на модель.
 
 ```sh
 python3 - "$key" <<'PY'
 import base64, hmac, http.client, os, ssl, sys, time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 key = base64.b64decode(Path(sys.argv[1]).read_bytes().removeprefix(b"whsec_"))
 body = b'{"message":"My parcel arrived three days late."}'
@@ -97,7 +109,10 @@ stamp = str(int(time.time()))
 signed = f"{delivery}.{stamp}.".encode() + body
 signature = base64.b64encode(hmac.digest(key, signed, "sha256")).decode()
 tls = ssl.create_default_context(cafile=os.getenv("KORA_CA_BUNDLE"))
-client = http.client.HTTPSConnection("127.0.0.1", 8000, context=tls, timeout=10)
+origin = urlsplit(os.environ["KORA_URL"])
+if origin.scheme != "https" or not origin.hostname:
+    raise ValueError("Set KORA_URL to the HTTPS origin")
+client = http.client.HTTPSConnection(origin.hostname, origin.port, context=tls, timeout=10)
 url = "/api/v1/hooks/default/classify_support/inbox_events"
 client.request("POST", url, body, {
     "Content-Type": "application/json",
@@ -119,7 +134,7 @@ PY
 
 ## Пауза, возобновление и остановка
 
-Управляйте привязкой из Терминала 2. Пауза отклоняет доставки и повторы кодом `403`, а уже принятые запуски завершаются.
+Управляйте привязкой из авторизованной сессии CLI. Пауза отклоняет доставки и повторы кодом `403`, а уже принятые запуски завершаются.
 
 ```sh
 kora webhook show classify_support inbox_events
@@ -127,4 +142,4 @@ kora webhook pause classify_support inbox_events
 kora webhook resume classify_support inbox_events
 ```
 
-Остановите `kora api` в Терминале 1 сочетанием Ctrl-C.
+В персональном примере завершите `kora api` в первом терминале сочетанием Ctrl-C.

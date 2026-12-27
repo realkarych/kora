@@ -147,7 +147,9 @@ def _check_identity(
         or claim.execution_context.kind not in ("agent", "command")
         or saved.runtime != claim.execution_context.runtime
         or saved.status != "claimed"
-        or not 1 <= saved.number <= (MAX_ATTEMPTS if team is None else 1)
+        or not 1
+        <= saved.number
+        <= (MAX_ATTEMPTS if team is None or team.local_team else 1)
         or saved.recovery_required
         or saved.price_table_id != claim.price_table_id
         or saved.deadline_binding != claim.deadline
@@ -218,7 +220,7 @@ class AgentExecution:
                     lease_epoch=binding.lease_epoch,
                     dispatcher_id=binding.dispatcher_id,
                     request_digest=binding.request_digest,
-                    personal=team is None,
+                    personal=team is None or team.local_team,
                 )
         except (DatabaseSnapshotRejected, SQLAlchemyError, ValidationError):
             return False
@@ -243,8 +245,11 @@ class AgentExecution:
         team = self.team
         grant = claim.current_grant
         if team is not None and (
-            claim.execution_context.kind != "agent"
-            or team.harness != claim.resolved_config.get("harness")
+            (
+                claim.execution_context.kind == "agent"
+                and team.harness != claim.resolved_config.get("harness")
+            )
+            or (claim.execution_context.kind != "agent" and not team.local_team)
             or team.runtime != claim.execution_context.runtime
             or team.worker_id != grant.worker_id
             or team.incarnation_id != grant.incarnation_id
@@ -333,7 +338,7 @@ class AgentExecution:
                 basis = await read_first_claim_basis(writer, claim.dispatcher_id)
                 target = ClaimTarget(current.attempt, current.node, current.run)
                 if not current.node.top_level:
-                    if self.team is not None:
+                    if self.team is not None and not self.team.local_team:
                         raise AgentExecutionRefused()
                     iteration = await claim_body(writer, current.node)
                     if iteration is None:
@@ -364,7 +369,11 @@ class AgentExecution:
 
     def _supports_trace(self, claim: WorkerClaim) -> bool:
         harness = claim.resolved_config.get("harness")
-        return harness in (PERSONAL_HARNESSES if self.team is None else ("codex", "pi"))
+        return harness in (
+            PERSONAL_HARNESSES
+            if self.team is None or self.team.local_team
+            else ("codex", "pi")
+        )
 
     async def seal(
         self,
@@ -424,7 +433,9 @@ class AgentExecution:
             values: JsonObject = {
                 "execution_request": descriptor.model_dump(mode="json")
             }
-            if current.attempt.runtime == "docker":
+            if current.attempt.runtime == "docker" or (
+                self.team is not None and self.team.local_team
+            ):
                 revision = claim.execution_policy.get("namespace_revision")
                 if (
                     sources.values["execution_policy"] is not None
@@ -540,6 +551,7 @@ class AgentExecution:
                         error,
                         self.clock.now(),
                         personal=self.team is None,
+                        local_team=self.team is not None and self.team.local_team,
                         image=self.team.docker_image_digest if self.team else None,
                     )
                 if self.team is not None:
@@ -618,7 +630,7 @@ class AgentExecution:
                 staged = None
             except BranchSourcesPublished as changed:
                 if (
-                    self.team is not None
+                    (self.team is not None and not self.team.local_team)
                     or source is None
                     or artifacts is None
                     or not changed.sources
@@ -713,12 +725,14 @@ class AgentExecution:
                             error,
                             self.clock.now(),
                             personal=self.team is None,
+                            local_team=self.team is not None and self.team.local_team,
                             image=self.team.docker_image_digest if self.team else None,
                         )
                 except SQLAlchemyError:
                     raise _TraceOmitted() from None
                 except ValueError:
                     staged = None
+            local_team = self.team is not None and self.team.local_team
             await finish_agent(
                 authority,
                 current,
@@ -729,9 +743,10 @@ class AgentExecution:
                 diagnosis=diagnosis,
                 kind=claim.execution_context.kind,
                 personal_codex=self.team is None,
+                local_team=local_team,
                 checked_reviews=self.team is not None and self.team.checked_reviews,
                 personal_sources=(sources, self.limits.snapshot.sources)
-                if self.team is None
+                if self.team is None or local_team
                 else None,
                 graph=(
                     GraphVersionPin(
@@ -742,7 +757,7 @@ class AgentExecution:
                     self.limits.snapshot.graph,
                 ),
                 structured_name=artifacts[0].output_name
-                if artifacts and self.team is None
+                if artifacts and (self.team is None or local_team)
                 else None,
                 inputs=inputs if artifacts is not None else None,
             )

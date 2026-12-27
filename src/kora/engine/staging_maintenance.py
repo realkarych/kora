@@ -103,6 +103,7 @@ async def admit_staging_inventory(
     personal_codex: bool = False,
     checked_reviews: bool = False,
     team_agent: bool = False,
+    local_team: bool = False,
     harness: str | None = None,
     runtime_name: str | None = None,
     repository_grants: tuple[RepositoryGrant, ...] = (),
@@ -112,6 +113,7 @@ async def admit_staging_inventory(
         personal_codex=personal_codex,
         checked_reviews=checked_reviews,
         team_agent=team_agent,
+        local_team=local_team,
         harness=harness,
         runtime_name=runtime_name,
         repository_grants=repository_grants,
@@ -148,7 +150,7 @@ async def _admitted_nodes(
     profile: StagingProfile,
     expected_nodes: dict[str, str] | None = None,
 ) -> bool:
-    personal_codex = profile.personal_codex
+    personal_codex = profile.personal_codex or profile.local_team
     checked_reviews = profile.checked_reviews
     node = node_instance.c
     limit = staging_node_limit(
@@ -169,7 +171,7 @@ async def _admitted_nodes(
         or_(
             node.kind.in_(
                 ("agent", "command")
-                if personal_codex
+                if profile.personal_codex
                 else ("agent", "command", "human_input")
             ),
             and_(
@@ -364,6 +366,7 @@ class StagingMaintenance:
             checked_reviews=self.checked_reviews
             or (team is not None and team.checked_reviews),
             team_agent=self.team_agent or team is not None,
+            local_team=team is not None and team.local_team,
             harness=team.harness
             if team is not None and self.harness is None
             else self.harness,

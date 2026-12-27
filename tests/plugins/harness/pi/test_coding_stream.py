@@ -201,8 +201,8 @@ def _wire(events: list[JsonObject]) -> bytes:
     return b"".join(json.dumps(event).encode() + b"\n" for event in events)
 
 
-def coding_wire(*, image: bool = True) -> bytes:
-    return _wire(_events(image=image))
+def coding_wire(*, image: bool = True, answer: str = '{"ok":true}') -> bytes:
+    return _wire(_events(image=image, answer=answer))
 
 
 def _reader(data: bytes) -> asyncio.StreamReader:

@@ -34,6 +34,10 @@ from kora.plugins.harness.codex.chatgpt import (
     run_chatgpt_turn,
     shell_environment,
 )
+from kora.plugins.harness.codex.launch_configuration import (
+    MODEL_PROVIDER,
+    CodexLaunchProfile,
+)
 from kora.plugins.harness.codex.personal_closure import CodexClosure, PersonalClosure
 from kora.plugins.harness.codex.usage_events import UsageEventRefused, UsageStamp
 from kora.plugins.harness.workspace import AgentWorkspace
@@ -130,7 +134,12 @@ def _personal_copy(source: Path, root: Path) -> Path:
 
 
 def personal_launch(
-    executable: Path, home: Path, root: Path, workspace: AgentWorkspace
+    executable: Path,
+    home: Path,
+    root: Path,
+    workspace: AgentWorkspace,
+    *,
+    team: bool = False,
 ) -> ProcessLaunch:
     scratch = root / "scratch"
     scratch.mkdir(mode=0o700)
@@ -138,7 +147,7 @@ def personal_launch(
     shell = shell_environment(workspace.search_path, scratch)
     options = (
         "projects={" + project + '={trust_level="trusted"}}',
-        'model_provider="openai"',
+        f'model_provider="{MODEL_PROVIDER if team else "openai"}"',
         'approval_policy="never"',
         'approvals_reviewer="user"',
         'sandbox_mode="workspace-write"',
@@ -273,6 +282,25 @@ async def finish_gate(
         raise PersonalTurnError("server_failed")
 
 
+async def _team_turn(
+    turn: Awaitable[ChatGPTTurn], stop: asyncio.Event, deadline: float
+) -> ChatGPTTurn:
+    work = asyncio.ensure_future(turn)
+    stopping = asyncio.create_task(stop.wait())
+    try:
+        async with asyncio.timeout_at(deadline):
+            await asyncio.wait((work, stopping), return_when=asyncio.FIRST_COMPLETED)
+            if not work.done():
+                await asyncio.wait((work,), timeout=2)
+            if not work.done():
+                raise PersonalTurnError("turn_stopped")
+            return work.result()
+    finally:
+        stopping.cancel()
+        work.cancel()
+        await joined(asyncio.gather(work, stopping, return_exceptions=True))
+
+
 async def run_gated_chatgpt_turn(
     gate: GatedProcess,
     *,
@@ -284,7 +312,9 @@ async def run_gated_chatgpt_turn(
     sink: EventSink,
     deadline: float,
     stop: asyncio.Event,
-    closure: PersonalClosure | None = None,
+    closure: CodexClosure | None = None,
+    profile: CodexLaunchProfile | None = None,
+    authorize: Callable[[], Awaitable[None]] | None = None,
 ) -> ChatGPTTurn:
     loop = asyncio.get_running_loop()
     clock = SystemClock()
@@ -313,9 +343,11 @@ async def run_gated_chatgpt_turn(
 
         def stamp() -> UsageStamp:
             n = next(stamps)
-            return UsageStamp(f"subscription-{n}", n)
+            return UsageStamp(
+                f"subscription-{n}" if profile is None else f"team-{n}", n
+            )
 
-        return await run_chatgpt_turn(
+        turn = run_chatgpt_turn(
             rpc,
             home=home,
             workspace=workspace,
@@ -327,21 +359,33 @@ async def run_gated_chatgpt_turn(
             next_usage_stamp=stamp,
             stop=stop,
             scratch=scratch,
+            profile=profile,
+            authorize=authorize,
         )
+        if profile is None:
+            return await turn
+        return await _team_turn(turn, stop, deadline)
     finally:
-        await joined(finish_gate(gate, clock, registered))
+        await joined(
+            finish_gate(
+                gate,
+                clock,
+                registered,
+                interrupted=profile is not None and stop.is_set(),
+            )
+        )
 
 
 @asynccontextmanager
 async def personal_process(
     *,
     executable: Path,
-    profile: str,
+    profile: str | None,
     copy: Callable[[Path, Path], Path],
     build_launch: Callable[[Path, Path, Path, AgentWorkspace], ProcessLaunch],
     deadline: float,
     stop: asyncio.Event,
-    closure: PersonalClosure | None,
+    closure: CodexClosure | None,
     worktree: AgentWorkspace | None,
     search_path: str,
 ) -> AsyncGenerator[tuple[GatedProcess, Path, Path, AgentWorkspace]]:
@@ -357,22 +401,27 @@ async def personal_process(
             raise PersonalTurnError("turn_stop_before_start")
         if not math.isfinite(deadline) or deadline <= asyncio.get_running_loop().time():
             raise PersonalTurnError("rpc_deadline")
-        if sys.platform != "darwin":
-            raise PersonalTurnError("requires_macos")
-        login = (
-            "claude_login_required"
-            if profile == ".claude"
-            else "chatgpt_login_required"
-        )
-        try:
-            home = Path.home() / profile
-            if profile != ".claude":
-                home = home.resolve(strict=True)
-        except (RuntimeError, OSError):
-            raise PersonalTurnError(login) from None
-        if not home.is_dir():
-            raise PersonalTurnError(login)
-        root = Path(tempfile.mkdtemp(prefix="kora-personal-")).resolve()
+        if profile is None:
+            root = Path(tempfile.mkdtemp(prefix="kora-team-")).resolve()
+            home = root / "home"
+            home.mkdir(mode=0o700)
+        else:
+            if sys.platform != "darwin":
+                raise PersonalTurnError("requires_macos")
+            login = (
+                "claude_login_required"
+                if profile == ".claude"
+                else "chatgpt_login_required"
+            )
+            try:
+                home = Path.home() / profile
+                if profile != ".claude":
+                    home = home.resolve(strict=True)
+            except (RuntimeError, OSError):
+                raise PersonalTurnError(login) from None
+            if not home.is_dir():
+                raise PersonalTurnError(login)
+            root = Path(tempfile.mkdtemp(prefix="kora-personal-")).resolve()
         verified = await joined(asyncio.to_thread(copy, executable, root))
         workspace = worktree or AgentWorkspace.scratch(root / "workspace", search_path)
         if stop.is_set():
@@ -405,7 +454,7 @@ async def personal_process(
         root = None
         raise
     except (OSError, ChannelError, ProcessError, FilesystemError, ValidationError):
-        harness = profile.split("/")[0].removeprefix(".")
+        harness = profile.split("/")[0].removeprefix(".") if profile else "team"
         raise PersonalTurnError(f"{harness}_process_unavailable") from None
     finally:
         try:

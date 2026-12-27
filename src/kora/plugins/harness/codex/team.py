@@ -13,11 +13,14 @@ from kora.plugins.harness.codex.app_server_startup import (
 )
 from kora.plugins.harness.codex.app_server_turn import reject_premature_completion
 from kora.plugins.harness.codex.app_server_usage import UsageObserver
-from kora.plugins.harness.codex.chatgpt import DISABLED_FEATURES, tool_free_thread
+from kora.plugins.harness.codex.chatgpt import (
+    DISABLED_FEATURES,
+    matches_team_provider,
+    tool_free_thread,
+)
 from kora.plugins.harness.codex.launch_configuration import (
     CODEX_VERSION,
     MODEL_PROVIDER,
-    PROVIDER_KEY,
     CodexLaunchProfile,
 )
 from kora.plugins.harness.codex.personal_result import CodexUsageSink
@@ -54,29 +57,9 @@ def _startup(notice: Notification) -> None:
 
 
 def require_team_config(config: dict[str, object], profile: CodexLaunchProfile) -> None:
-    provider = fields(fields(config.get("model_providers")).get(MODEL_PROVIDER))
     features = fields(config.get("features"))
     if (
-        config.get("model_provider") != MODEL_PROVIDER
-        or config.get("model") != profile.model
-        or provider.get("base_url") != profile.base_url
-        or provider.get("env_key") != PROVIDER_KEY
-        or provider.get("wire_api") != "responses"
-        or provider.get("requires_openai_auth") is not False
-        or provider.get("supports_websockets") is not False
-        or any(
-            provider.get(key) is not None
-            for key in (
-                "auth",
-                "credential_file",
-                "experimental_bearer_token",
-                "http_headers",
-                "env_http_headers",
-                "query_params",
-                "aws",
-                "gateway_oauth",
-            )
-        )
+        not matches_team_provider(config, profile)
         or config.get("web_search") != "disabled"
         or config.get("mcp_servers") != {}
         or config.get("sandbox_mode") != "read-only"

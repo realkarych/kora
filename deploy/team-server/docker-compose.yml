@@ -105,6 +105,11 @@ services:
       KORA_TEAM_TLS_CERT_FILE: /etc/kora/tls/server.crt
       KORA_TEAM_TLS_KEY_FILE: /etc/kora/tls/server.key
       KORA_TEAM_WORKER_PORT: "8444"
+      KORA_TEAM_WORKER_ID: ${KORA_WORKER_ID:?}
+      KORA_TEAM_WORKER_INCARNATION_ID: ${KORA_WORKER_INCARNATION_ID:?}
+      KORA_TEAM_WORKER_EXECUTION_DOMAIN_ID: ${KORA_WORKER_EXECUTION_DOMAIN_ID:?}
+      KORA_TEAM_WORKER_RUNTIME: ${KORA_WORKER_RUNTIME:-local}
+      KORA_TEAM_WORKER_HARNESS: ${KORA_WORKER_HARNESS:-codex}
       KORA_TEAM_INSTANCE_ADMIN: ${KORA_TEAM_INSTANCE_ADMIN:-}
     command:
       - serve-team
@@ -162,16 +167,19 @@ services:
       serve-team:
         condition: service_healthy
     environment:
-      KORA_URL: ${KORA_URL:-https://serve-team:8444}
+      KORA_URL: ${KORA_URL:-https://serve-team:8443}
       KORA_WORKER_TOKEN: ${KORA_WORKER_TOKEN:?}
       KORA_WORKER_ID: ${KORA_WORKER_ID:?}
+      KORA_WORKER_INCARNATION_ID: ${KORA_WORKER_INCARNATION_ID:?}
+      KORA_WORKER_HARNESS: ${KORA_WORKER_HARNESS:-codex}
+      KORA_WORKER_STATE_DIR: /worker/state
       KORA_WORKER_EXECUTION_DOMAIN_ID: ${KORA_WORKER_EXECUTION_DOMAIN_ID:?}
       KORA_WORKER_RUNTIME: ${KORA_WORKER_RUNTIME:-local}
       KORA_CA_BUNDLE: /etc/kora/tls/ca.crt
     command:
       - worker
       - --url
-      - ${KORA_URL:-https://serve-team:8444}
+      - ${KORA_URL:-https://serve-team:8443}
       - --worker-id
       - ${KORA_WORKER_ID:?}
       - --execution-domain-id
@@ -181,6 +189,13 @@ services:
       - --ca-bundle
       - /etc/kora/tls/ca.crt
     volumes:
+      - worker_state:/worker
+      - type: bind
+        source: ${KORA_WORKER_MACHINE_ID_HOST_PATH:-/etc/machine-id}
+        target: /etc/machine-id
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: ${KORA_CA_BUNDLE_HOST_PATH:?}
         target: /etc/kora/tls/ca.crt
@@ -206,3 +221,4 @@ volumes:
   postgres_data:
   objects_data:
   staging_data:
+  worker_state:

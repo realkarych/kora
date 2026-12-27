@@ -51,7 +51,7 @@ def retry_allowed(policy: NodeRetryPolicyFacts, number: int, error: ErrorClass) 
     )
 
 
-def _verified_dispatcher(row: RowMapping, namespace_id: str) -> bool:
+def _verified_dispatcher(row: RowMapping, namespace_id: str, *, personal: bool) -> bool:
     process, receipt, closed_at = row["process"], row["evidence"], row["closed_at"]
     if (
         not isinstance(process, str)
@@ -95,7 +95,7 @@ def _verified_dispatcher(row: RowMapping, namespace_id: str) -> bool:
         ClosureEvidence(runtime=None, dispatchers=(closure,), publication=None),
         (grant,),
         history.count,
-        personal_codex=True,
+        personal_codex=personal,
     )
     return True
 
@@ -107,6 +107,8 @@ async def retry_history_current(
     number: int,
     bindings: JsonValue,
     policy: NodeRetryPolicyFacts,
+    *,
+    personal: bool,
 ) -> bool:
     if not 1 <= number <= policy.max_attempts:
         return False
@@ -169,7 +171,7 @@ async def retry_history_current(
         try:
             error = ErrorClass(row["error_class"])
             if not retry_allowed(policy, expected, error) or not _verified_dispatcher(
-                row, namespace_id
+                row, namespace_id, personal=personal
             ):
                 return False
         except ValueError:

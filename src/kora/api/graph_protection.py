@@ -29,6 +29,7 @@ from kora.engine.graph_accounts import GraphAccounts
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_snapshot import acquire_graph_snapshot
 from kora.engine.locks import Scope, ScopeKind, TransitionLocks
+from kora.ir.agent_workspace import PERSONAL_HARNESSES
 from kora.ir.checked_review import checked_review
 from kora.ir.document import GraphDocument
 from kora.ir.json import JsonObject
@@ -53,7 +54,8 @@ def supports_protection(services: GraphServices) -> bool:
     return (
         selection.team_agent
         and not selection.personal
-        and selection.harness in ("codex", "pi")
+        and selection.harness
+        in (PERSONAL_HARNESSES if selection.supports_dag else ("codex", "pi"))
     )
 
 
@@ -64,8 +66,8 @@ class InstallationChange(WireRecord):
 
     def digest(self, harness: str) -> str:
         data = self.model_dump_json().encode()
-        if isinstance(self, ProtectGraph) and harness == "pi":
-            data = b"pi\0" + data
+        if isinstance(self, ProtectGraph) and harness in ("pi", "claude"):
+            data = harness.encode() + b"\0" + data
         return sha256(data).hexdigest()
 
 
@@ -128,7 +130,7 @@ def prompt_profile(ir: str, harness: str) -> PromptProfile:
         raise ProtectionRejected()
     if not isinstance(node, dict) or not isinstance(config := node.get("config"), dict):
         raise ProtectionRejected()
-    if harness not in ("codex", "pi") or config.get("harness") != harness:
+    if harness not in PERSONAL_HARNESSES or config.get("harness") != harness:
         raise ProtectionRejected()
     prompt = config.pop("prompt", None)
     if not isinstance(prompt, str) or any(0xD800 <= ord(c) <= 0xDFFF for c in prompt):

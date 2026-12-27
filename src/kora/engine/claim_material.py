@@ -399,11 +399,26 @@ def _prepare(
         or price.namespace_id not in (None, scope.namespace_id)
     ):
         raise ClaimWireRejected()
-    if body is not None and team is not None:
+    if body is not None and team is not None and not team.local_team:
         raise ClaimWireRejected()
     node = select_claim_node(checked, node_name, input_bindings, body)
     selected_runtime = selection(node) if callable(selection) else selection
-    if team is not None:
+    if team is not None and team.local_team:
+        if (
+            team.confirmed() is not True
+            or node.context["kind"] not in ("agent", "command")
+            or (
+                node.context["kind"] == "agent"
+                and node.config.get("harness") != team.harness
+            )
+            or node.context["runtime"] != team.runtime
+            or selected_runtime.runtime != team.runtime
+            or node.secret_aliases
+            or node.resources
+            or "tool_policy" in node.config
+        ):
+            raise ClaimWireRejected()
+    elif team is not None:
         if (
             team.confirmed() is not True
             or node.context["kind"] != "agent"
