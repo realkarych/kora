@@ -386,6 +386,7 @@ async def send(path: Path, payload: bytes) -> bytes:
         reader, writer = await asyncio.open_unix_connection(path)
         try:
             writer.write(payload)
+            await writer.drain()
             writer.write_eof()
             return await reader.read()
         finally:
@@ -405,8 +406,15 @@ async def test_one_strict_bounded_frame_per_connection(tmp_path: Path) -> None:
             "source": sim.source.model_dump(mode="json"),
         }
         frame = canonical_bytes(request) + b"\n"
+        limit = 16 * 1024
+        padding = limit - len(frame)
+        create = canonical_bytes({**request, "operation": "create"}) + b"\n"
+        at_limit = create[:1] + b" " * (limit - len(create)) + create[1:]
         invalid = [
             frame[:-1],
+            frame[:1] + b" " * (padding + 1) + frame[1:-1],
+            frame[:1] + b" " * (padding + 1) + frame[1:],
+            frame[:1] + b" " * (padding + 1 + limit) + frame[1:],
             frame + frame,
             frame + b" ",
             frame.replace(b"\n", b"\r\n"),
@@ -423,8 +431,23 @@ async def test_one_strict_bounded_frame_per_connection(tmp_path: Path) -> None:
         ]
 
         responses = [await send(client.path, payload) for payload in invalid]
+        refused_create = await send(client.path, at_limit)
 
         assert responses == [b""] * len(invalid)
+        assert (
+            refused_create
+            == canonical_bytes(
+                {
+                    "version": 1,
+                    "nonce": request["nonce"],
+                    "intent_sha256": request["intent_sha256"],
+                    "status": "refused",
+                    "number": None,
+                    "account_id": None,
+                }
+            )
+            + b"\n"
+        )
         assert not sim.reads
         assert not sim.writes
 
