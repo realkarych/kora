@@ -7,10 +7,12 @@ An administrator links one engineer, one open issue and one failed Actions attem
 From the trusted checkout with the development environment and the `github-app` extra installed, run the [adapter tests](../../tests/cli/test_github_label.py).
 
 ```sh
-KORA_TEST_DATABASES=sqlite uv run --offline --no-sync pytest -q tests/cli/test_github_label.py tests/team_authorization/test_label_admission.py
+KORA_TEST_DATABASES=sqlite uv run --offline --no-sync pytest -q tests/cli/test_github_label.py tests/team_authorization/test_label_admission.py tests/team_authorization/test_checkout_factory.py
 ```
 
 Tests use ephemeral keys, HTTPS on loopback and in-process ASGI. The CLI has no test flag or GitHub origin override. The abbreviated [offline event](github.json) lacks the full repository name, sender login and label ID required here.
+
+The [end-to-end test](../../tests/team_authorization/test_checkout_factory.py) sends a signed label twice with different GitHub delivery IDs to Team. It checks one run, a 403 for self-approval and no publisher calls before a different reviewer approves. The simulated GitHub App then records one branch and one draft at the reviewed SHA. Only the test supplies Team's clock for the Standard Webhooks timestamp. The CLI uses system time.
 
 ## Bind the incident
 
@@ -93,5 +95,3 @@ On failure, check Team history before redelivery. A lost response or version mis
 ```sh
 kora webhook pause review_checkout_repair checkout_issue --namespace default --json
 ```
-
-For a joint Team test, reuse the `key` and `peer` fixtures in the adapter tests. Match the fixture's port, binding key and environment to the test server, then call `await peer.handle(peer.directory, raw, env, transport=httpx.ASGITransport(app=apps.primary))`. The fixture routes only the GitHub exchange to its local TLS server.
