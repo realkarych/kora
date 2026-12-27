@@ -1,6 +1,10 @@
-# Route a checkout failure offline
+# Route a checkout failure
 
-`e2e-checkout` failed on `test_order_ready_banner`. Should an engineer request a fix, or just ask where to look next? From a trusted checkout with the [development environment](../../design/verification.md#local-checks) installed, run the synthetic exercise.
+`e2e-checkout` failed on `test_order_ready_banner`. Should an engineer request a fix, or just ask where to look next? For a Team start, use the [GitHub label adapter](github-label.md) with a pinned engineer, issue, failed attempt and repair version. A label requests a change. A different authorized reviewer decides whether to approve it. A direct CI signal only suggests a diagnosis.
+
+## Try the routing offline
+
+From a trusted checkout with the [development environment](../../design/verification.md#local-checks) installed, run the synthetic exercise.
 
 ```sh
 uv run --offline --no-sync python -I -B examples/ci-intake/rehearse.py
@@ -16,7 +20,7 @@ uv run --offline --no-sync python -I -B examples/ci-intake/rehearse.py
 
 Both files are untrusted excerpts. The [exercise](rehearse.py) supplies the channel and delivery IDs separately. `CurrentIssue` and `FailedJob` stand in for independent checks of the app installation, allowed repository, engineer and current permission, open issue and label, linked failure, commit and sanitized excerpt. The direct signal cannot change those records.
 
-This prints proposals only. No server, account, model, GitHub call, repair or persistent state is involved. Duplicate checks last one process. A live integration would still need authenticated deliveries, fresh source checks, safe log collection, durable acceptance and recovery, and separate approval before publication.
+This prints proposals only. No server, account, model, GitHub call, repair or persistent state is involved. Duplicate checks last one process. The Team adapter checks current GitHub state on every delivery and uses Kora’s existing receipt for replay. It never fetches upstream logs.
 
 The [test](../../tests/cli/test_ci_intake.py) also deploys the actual graph in a disposable in-process service, pins its version and checks a recorded answer and replay. Expect `inspect_test` with `AssertionError: expected ready, got pending`. One failure cannot prove a race. If you reproduce it, wait for the order update with a timeout and keep the original assertion. A fixed `time.sleep(2)` fails when the update takes three seconds.
 
@@ -28,7 +32,7 @@ For a trusted local sender, [rehearse the Team webhook](team-webhook.md) through
 
 ## Prepare one manual Team start offline
 
-The Operator first confirms that user 41 may request a fix for issue #17 and
+Use this path only when `KORA_TEAM_REPAIR_LABEL` is unset. The Operator first confirms that user 41 may request a fix for issue #17 and
 that run 61, attempt 2 is still the linked failure. Keep [that record](confirmed.json)
 separate from the event. Its delivery UUID and SHA-256 identify the exact body.
 For a different checkout, use a private copy with the independently confirmed CI

@@ -56,6 +56,43 @@ __all__ = [
 ]
 
 
+def checkout_simulation(
+    directory: Path, base: str, path: str, home: Path
+) -> Simulation:
+    source = Source(
+        repo="checkout",
+        base_commit=base,
+        commit=base,
+        branch=BRANCH,
+        path=path,
+        diff_sha256="0" * 64,
+        replacement_sha256="0" * 64,
+        approval_id="0" * 26,
+        revision="0" * 64,
+    )
+    return Simulation(directory, source, home)
+
+
+def bind_review(sim: Simulation, review: BoundInboxReview, home: Path) -> None:
+    item = review.item
+    ref = item.target_ref
+    assert ref is not None
+    sim.bind(
+        Source(
+            repo=ref.repo,
+            base_commit=ref.base_commit,
+            commit=ref.commit,
+            branch=ref.branch,
+            path=ref.changed_paths[0],
+            diff_sha256=item.bound_digests["repair.diff"],
+            replacement_sha256=item.bound_digests["repair.replacement"],
+            approval_id=item.id,
+            revision=review.revision,
+        ),
+        home,
+    )
+
+
 @dataclass(frozen=True)
 class Stand:
     practice: Practice
@@ -78,6 +115,42 @@ class Stand:
         )
         assert page.status_code == 200, page.text
         return ExternalActionPage.model_validate_json(page.content)
+
+    async def pilot_number(
+        self, directory: Path, page: ExternalActionPage, *, simulation: bool = False
+    ) -> subprocess.CompletedProcess[bytes]:
+        run = self.practice.run
+        if simulation:
+            flags = ["--simulation"]
+        else:
+            response = await run.browser.get(
+                f"{PUBLIC}/{self.review.item.id}", headers=run.viewer
+            )
+            assert response.status_code == 200, response.text
+            review = BoundInboxReview.model_validate_json(response.content)
+            assert review.item.status == "approved"
+            assert review.revision == self.review.revision
+            path = directory / "inbox.json"
+            path.write_bytes(response.content)
+            flags = ["--bound-inbox", str(path)]
+        return subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                EXAMPLES / "outcomes/first_pr.py",
+                run.run_id,
+                str(TARGET.repository_id),
+                self.remote.source.commit,
+                *flags,
+            ],
+            cwd=directory,
+            capture_output=True,
+            input=page.model_dump_json().encode(),
+            timeout=15,
+            check=False,
+            env={"HOME": str(directory), "PATH": ""},
+        )
 
 
 @pytest.fixture
@@ -103,18 +176,7 @@ async def stand(
     async with AsyncExitStack() as services:
 
         async def configure(directory: Path, base: str, path: str) -> str:
-            source = Source(
-                repo="checkout",
-                base_commit=base,
-                commit=base,
-                branch=BRANCH,
-                path=path,
-                diff_sha256="0" * 64,
-                replacement_sha256="0" * 64,
-                approval_id="0" * 26,
-                revision="0" * 64,
-            )
-            fixture = Simulation(directory, source, home)
+            fixture = checkout_simulation(directory, base, path, home)
             host, publisher = await services.enter_async_context(
                 running_app(tmp_path, fixture)
                 if app_target
@@ -143,28 +205,13 @@ async def stand(
         )
         review = await pending(p.run)
         item = review.item
-        ref = item.target_ref
-        assert ref is not None
         assert item.form["destination"] == {
             name: str(value) for name, value in target.model_dump(mode="json").items()
         }
         assert "draft PR" in str(item.form["question"])
         assert ("simulation" not in str(item.form["question"])) == app_target
         (sim,) = hosts
-        sim.bind(
-            Source(
-                repo=ref.repo,
-                base_commit=ref.base_commit,
-                commit=ref.commit,
-                branch=ref.branch,
-                path=ref.changed_paths[0],
-                diff_sha256=item.bound_digests["repair.diff"],
-                replacement_sha256=item.bound_digests["repair.replacement"],
-                approval_id=item.id,
-                revision=review.revision,
-            ),
-            home,
-        )
+        bind_review(sim, review, home)
         if isinstance(sim, AppHost):
             assert not sim.grants
         assert not sim.reads
@@ -190,23 +237,7 @@ async def test_one_approved_change_one_draft_even_after_a_lost_response(
         await p.settle()
     status = await p.settle()
     page = await stand.actions()
-    transfer = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            "-B",
-            EXAMPLES / "outcomes/first_pr.py",
-            p.run.run_id,
-            str(TARGET.repository_id),
-            sim.source.commit,
-        ],
-        cwd=tmp_path,
-        capture_output=True,
-        input=page.model_dump_json().encode(),
-        timeout=15,
-        check=False,
-        env={"HOME": str(tmp_path), "PATH": ""},
-    )
+    transfer = await stand.pilot_number(tmp_path, page, simulation=True)
 
     assert status == "succeeded"
     (action,) = page.items
@@ -224,6 +255,7 @@ async def test_one_approved_change_one_draft_even_after_a_lost_response(
         assert action.number == NUMBER
         assert transfer.returncode == 0, transfer.stderr
         assert transfer.stdout == f"{NUMBER}\n".encode()
+        assert b"Simulation only" in transfer.stderr
     else:
         assert action.status in ("unknown", "refused")
         assert action.confirmed_draft is not True
@@ -463,6 +495,7 @@ async def test_publication_cannot_follow_a_switch_from_simulation_to_github(
 @pytest.mark.parametrize("app_target", [True])
 async def test_app_approval_uses_scoped_grants_and_records_the_confirmed_link(
     stand: Stand,
+    tmp_path: Path,
 ) -> None:
     p, host = stand.practice, stand.remote
     assert isinstance(host, AppHost)
@@ -474,8 +507,12 @@ async def test_app_approval_uses_scoped_grants_and_records_the_confirmed_link(
     await p.settle()
     result = await p.settle()
     page = await stand.actions()
+    transfer = await stand.pilot_number(tmp_path, page)
 
     assert result == "succeeded"
+    assert transfer.returncode == 0, transfer.stderr
+    assert transfer.stdout == f"{NUMBER}\n".encode()
+    assert not transfer.stderr
     assert host.grants == [
         {"repository_ids": [LIVE.repository_id], "permissions": scope}
         for scope in (PUBLISH, CREATE)
