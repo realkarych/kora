@@ -68,6 +68,17 @@ An administrator sets `KORA_TEAM_REPAIR` on the server to one JSON object of at 
 
 Run one server for this binding. Protect the repository, checker, socket directory, accounts and machine from agents. Drain earlier jobs and their reviews before changing these settings. A changed checker, base or file requires a new binding. Restart the server after replacing a socket. The worker and model receive no repository grant from this setting.
 
+### Publishing an approved repair
+
+By default a repair ends at local review. To offer one draft PR, run a [separate trusted publisher](../examples/flaky-test/publisher/README.md) alongside the checker before starting Team. The server owns the review, authorization and durable scheduling. The publisher reads the dedicated bare copy, checks the approved bytes and owns the connection to the host. Neither the worker nor the graph selects the publisher.
+
+Set `KORA_TEAM_REPAIR_PUBLISHER` only on the server, in addition to `KORA_TEAM_REPAIR` with a 40-character base SHA. The [settings reader](../src/kora/standalone/repair_publisher.py) accepts one JSON object of at most 16 KiB with exactly two keys.
+
+- `socket` is the absolute path of the publisher's private Unix socket, distinct from `check_socket`.
+- `target` contains exactly `mode` (`simulation` or `github`), `owner`, `repository`, `base_branch` and four positive integer IDs (`repository_id`, `app_id`, `installation_id`, `bot_account_id`). Match the publisher configuration exactly. Invalid settings refuse startup.
+
+The simulator uses a loopback HTTPS fixture. Only the explicit GitHub mode uses a dedicated App. Keep the same processes and settings through [settlement](execution.md#publishing-after-review). Drain outstanding runs before changing either binding. Enabling publication cannot upgrade an existing local approval.
+
 ### Opting in to a Docker worker
 
 The installed [`runtime.docker` provider](../src/kora/plugins/runtime/docker/) exposes its configuration schema through `kora plugins list --json --schema`. Discovery never opens the Engine socket. To start the [Docker worker](../src/kora/standalone/team_docker_worker.py), select `--runtime docker` (or `KORA_WORKER_RUNTIME=docker`) and pass `--docker-config /absolute/path/worker.json`. Without both, or when qualification fails, the worker exits with code 78 and `worker_runtime_unavailable` before registration. HTTPS settings, CA validation and the credential exclusions in [the worker contract](trust.md) still apply. Neither HTTP client follows redirects or uses environment proxies.

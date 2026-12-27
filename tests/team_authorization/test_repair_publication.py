@@ -268,6 +268,32 @@ async def test_publication_rechecks_authority_and_separates_both_writes(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("team_harness", ["codex"])
+@pytest.mark.parametrize("operation", ["publish", "create"])
+async def test_review_deadline_blocks_each_new_write(
+    stand: Stand, operation: DraftOperation
+) -> None:
+    p, sim = stand.practice, stand.remote
+    clock = p.run.case.service.clock
+    deadline = stand.review.item.deadline
+    assert isinstance(clock, AuthorityClock)
+    assert deadline is not None
+    await stand.decide("approve")
+    if operation == "create":
+        assert await p.settle() == "running"
+        assert sim.head == sim.source.commit
+    writes = list(sim.writes)
+
+    clock.moment = deadline
+    await p.settle()
+    result = await p.settle()
+
+    assert result == "succeeded"
+    assert sim.writes == writes
+    assert not any(path == "/pulls" for path, _ in writes)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex"])
 async def test_two_schedulers_cannot_race_two_create_calls(stand: Stand) -> None:
     p, sim = stand.practice, stand.remote
     await stand.decide("approve")

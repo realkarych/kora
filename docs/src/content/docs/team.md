@@ -83,9 +83,32 @@ kora respond "$item_id" --namespace default \
 
 When your server operator configured trusted local Git repositories, **Your session** also shows **Commit reviews**. Filter by **Pending**, **Approved**, **Rejected**, **Expired**, or **Invalidated**, compare **Original bound commit**, **Last observed head**, changed paths, and `bound_digests` against **Open run history (new tab)**, then choose **Approve commit** or **Reject** (CLI `kora bound-inbox` and `kora bound-respond`). If the branch moved before approval, Kora invalidates the wait with reason `candidate_moved` and rejects approval with `409 API006`.
 
-Approving an **Inbox** or **Commit reviews** item finishes only that review step in Kora. It does not push code, open a pull request, or merge a branch.
-
 For a local repair, open **Local repair diff and reports (untrusted)**. Compare the original failure with the verification report. In the checkout example, the test should wait for an update and keep its banner assertion. Reject a fixed sleep. A teammate other than the person who started the run has one hour to decide. A local approval leaves the developer's branch untouched.
+
+### Authorize one draft pull request
+
+By default **Approve commit** ends the local review. When a destination appears, compare the owner, repository, base branch and all four IDs with your administrator's settings. Reject any mismatch.
+
+- **Approve simulation** runs the exercise locally. The PR number belongs to the simulator.
+- **Approve draft PR** authorizes Kora to publish this exact commit on a new GitHub branch and open one draft. Repository automation may run. Kora never merges it.
+
+After approval, set `run` to the run ID and check the saved action with **Viewer** access.
+
+```sh
+kora actions "$run" --namespace default --json
+```
+
+Match `approval_id`, `external_id` (repository ID), `bound_commit_sha` and `observed_head_sha` to the review. Look for `created` or `reconciled`, `confirmed_draft: true` and a PR number. Only GitHub mode includes a link. Refresh a pending result by reading again. If the outcome remains unknown or refused, ask the operator to check the branch and PR history before doing anything else.
+
+### Enable the publisher on Team
+
+Before starting a new run, the server operator configures [local repair](https://github.com/realkarych/kora/blob/master/examples/flaky-test/VERIFIER.md) and starts the [separate publisher](https://github.com/realkarych/kora/blob/master/examples/flaky-test/publisher/README.md). Keep `KORA_TEAM_REPAIR` set. Add the publisher socket and its exact target to the server environment. This example uses a local simulator.
+
+```sh
+export KORA_TEAM_REPAIR_PUBLISHER='{"socket":"/private/fixture/run/publisher.sock","target":{"mode":"simulation","owner":"fixture-owner","repository":"fixture-repository","repository_id":619,"base_branch":"main","app_id":10,"installation_id":11,"bot_account_id":704}}'
+```
+
+Restart `kora serve-team` after both sockets are ready. Use `mode` set to `github` only with the dedicated App publisher and its actual target. Keep the App key out of Team and worker settings. Existing local approvals cannot authorize publication.
 
 ## Expected limits in team mode
 

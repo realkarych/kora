@@ -38,6 +38,7 @@ from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.test_oidc import client, signer
 from tests.plugins.vcs.git_support import git
 from tests.standalone.repair_socket import Peer, encode, peer, receive
+from tests.standalone.test_repair_publisher import TARGET as PUBLISH_TARGET
 from tests.team_authorization.test_team_docker_admission import (
     DockerListener,
     DockerRun,
@@ -480,11 +481,9 @@ async def test_version_and_request_key_bind_one_attempt_and_replay(
     assert len((await queue(run)).items) == 1
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("team_harness", ["codex"])
-async def test_repair_is_an_explicit_server_binding(
+def _repair_environment(
     tmp_path: Path, case: TeamCase, verifier: Server
-) -> None:
+) -> tuple[dict[str, str], dict[str, str], Path]:
     directory, base = checkout(tmp_path, verifier.original)
     tls = write_tls_material(tmp_path)
     config = docker_configuration(case)
@@ -519,6 +518,16 @@ async def test_repair_is_an_explicit_server_binding(
         "KORA_TEAM_OIDC_TOKEN_ENDPOINT": "https://issuer.test/token",
         "KORA_TEAM_OIDC_PUBLIC_KEY_FILE": str(tls.cert_file),
     }
+    return environment, pin, directory
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex"])
+async def test_repair_is_an_explicit_server_binding(
+    tmp_path: Path, case: TeamCase, verifier: Server
+) -> None:
+    environment, pin, directory = _repair_environment(tmp_path, case, verifier)
+    version, base = pin["graph_version"], pin["base_commit"]
     setting = "KORA_TEAM_REPAIR"
     enabled = {**environment, setting: json.dumps(pin)}
 
@@ -531,6 +540,7 @@ async def test_repair_is_an_explicit_server_binding(
     assert default.review_heads is not None
     assert default.repair is None
     assert plan is not None
+    assert plan.publisher is None
     assert await plan.reproduce()
     assert plan.key == repair_key(version, "checkout", base, TARGET, verifier.digest)
     assert mismatch is not None
@@ -562,6 +572,68 @@ async def test_repair_is_an_explicit_server_binding(
         git(tmp_path, "branch", "--format=%(refname)", cwd=directory)
         == "refs/heads/main"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex"])
+async def test_publisher_requires_a_separate_explicit_binding(
+    tmp_path: Path, case: TeamCase, verifier: Server, peer: Peer
+) -> None:
+    environment, pin, _ = _repair_environment(tmp_path, case, verifier)
+    enabled = {**environment, "KORA_TEAM_REPAIR": json.dumps(pin)}
+    setting = "KORA_TEAM_REPAIR_PUBLISHER"
+    socket = str(peer.path)
+    binding = {"socket": socket, "target": PUBLISH_TARGET}
+
+    for mode in ("simulation", "github"):
+        target = {**PUBLISH_TARGET, "mode": mode}
+        configured = json.dumps({**binding, "target": target})
+        plan = read_team_server_settings({**enabled, setting: configured}).repair
+
+        assert plan is not None
+        assert plan.publisher is not None
+        assert plan.publisher.destination == {k: str(v) for k, v in target.items()}
+        assert plan.key == repair_key(
+            pin["graph_version"],
+            "checkout",
+            pin["base_commit"],
+            TARGET,
+            verifier.digest,
+        )
+
+    for invalid in (
+        "",
+        json.dumps({"target": PUBLISH_TARGET}),
+        json.dumps({"socket": socket}),
+        json.dumps({**binding, "socket": pin["check_socket"]}),
+        json.dumps({**binding, "socket": "relative"}),
+        json.dumps({**binding, "socket": str(tmp_path / "worker.json")}),
+        json.dumps({**binding, "url": "https://elsewhere.test"}),
+        json.dumps(binding) + " " * 16384,
+        '{"socket":"other",' + json.dumps(binding)[1:],
+        *(
+            json.dumps({**binding, "target": target})
+            for target in (
+                {k: v for k, v in PUBLISH_TARGET.items() if k != "mode"},
+                {**PUBLISH_TARGET, "mode": "live"},
+                {**PUBLISH_TARGET, "repository_id": True},
+                {**PUBLISH_TARGET, "token": "unexpected"},
+            )
+        ),
+    ):
+        with pytest.raises(TeamServerConfigError, match="invalid_repair_configuration"):
+            read_team_server_settings({**enabled, setting: invalid})
+    for other in (
+        environment,
+        {
+            **environment,
+            "KORA_TEAM_REPAIR": json.dumps({**pin, "base_commit": "a" * 64}),
+        },
+    ):
+        with pytest.raises(TeamServerConfigError, match="invalid_repair_configuration"):
+            read_team_server_settings({**other, setting: json.dumps(binding)})
+    with pytest.raises(BlockingIOError):
+        peer.listener.accept()
 
 
 @pytest.mark.asyncio

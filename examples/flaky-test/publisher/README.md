@@ -18,6 +18,12 @@ From the repository root with the installed Kora environment, run
 KORA_TEST_DATABASES=sqlite uv run --offline --no-sync pytest -q tests/cli/test_flaky_publisher*.py
 ~~~
 
+For the complete approval and recovery path, also run
+
+~~~sh
+KORA_TEST_DATABASES=sqlite uv run --offline --no-sync pytest -q tests/team_authorization/test_repair_publication.py
+~~~
+
 The tests prepare a dedicated bare repository, commit a replacement, issue a
 loopback certificate and run a simulated GitHub API. The shared Kora publisher
 client connects to the example over a private Unix socket. The tests compare
@@ -121,6 +127,55 @@ derived from the App slug before accessing repository data.
 | `create` | Read | Write | Read |
 | `lookup` | None | Read | Read |
 
+## Connect Team
+
+Follow [the local setup](../VERIFIER.md#prepare-a-commit-for-inbox) through
+step 3. Before starting Team, match `repo`, `directory`, `base_commit` and
+`path` to the server's repair binding and repository map. For that example
+use `checkout`, the absolute path of `$private/checkout.git`, the 40-character
+SHA in `base` and `tests/test_checkout.py`. The destination base branch must
+already point at that same commit. The tests supply a simulator for the
+exercise. The publisher itself does not start a GitHub simulator.
+
+Start the checker and publisher under the trusted server account. Wait for
+both sockets before starting the server. Keep `KORA_TEAM_REVIEW_REPOSITORIES`
+and `KORA_TEAM_REPAIR`. Add only the publisher's absolute socket path and
+exact target to the Team server environment. For the fixture above use
+
+~~~sh
+export KORA_TEAM_REPAIR_PUBLISHER=$(jq -ce --arg socket /private/fixture/run/publisher.sock \
+  '{socket:$socket,target:.target}' /private/fixture/publisher.json)
+~~~
+
+For GitHub substitute the private socket and settings file from the App
+example. Check the resulting JSON before starting `kora serve-team`. The
+only top-level fields are `socket` and `target`. Keep numeric IDs as integers.
+Do not include a URL, token, client ID, key or CA in the Team binding.
+Leave this variable unset for local review only.
+
+Start a new pinned run. The launch key stays the same for the same repair
+binding. A replay cannot add publication to a prior approval. Keep the
+publisher process running and drain reviews and pending actions before
+changing settings. Restart Team after replacing either socket.
+
+## Check the result
+
+A different authorized reviewer checks the commit, evidence and destination
+in **Commit reviews** before approving the simulation or GitHub draft.
+With the run ID in `run`, a Viewer can read the latest record.
+
+~~~sh
+kora actions "$run" --namespace default --json
+~~~
+
+Compare the approval ID, repository `external_id` and both commit SHAs with the
+review. Require `created` or `reconciled`, `confirmed_draft: true` and a number.
+Only GitHub mode supplies a pull request URL. A simulator number is local.
+Refresh `pending_dispatch` or an in-progress `unknown` by reading again.
+For a refusal or unresolved outcome inspect the branch and all PR history.
+Do not repeat a write. The installed scheduler has ten seconds per pass for this
+run. The publisher can still be working when the server times out.
+
 ## Effect order and recovery
 
 Use `kora.standalone.repair_publisher.Publisher.call` with the same approved
@@ -152,7 +207,8 @@ canonical intent digest and bind the reply to the request nonce.
    paginated history leaves the outcome unknown. A lost branch response
    cannot be recovered from a branch name. Stop for operator review.
 
-The caller owns durable uniqueness and sequencing across crashes. This
+Team stores the reservations and outcomes on the resolved approval wait.
+Any other caller must enforce the same sequencing and uniqueness across crashes. This
 single-process example additionally remembers up to 1,024 attempted branches,
 refuses new branches at capacity and retains lookup access. After a restart
 between publication and creation, stop for operator review. Even an existing
