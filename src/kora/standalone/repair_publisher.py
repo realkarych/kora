@@ -220,7 +220,13 @@ def configured_publisher(raw: str, checker: Path) -> DraftPublisher:
                 reply = await publisher.call(operation, source)
             except PublisherRefused:
                 return DraftReply("unknown")
-            return DraftReply(reply.status, reply.number)
+            url = None
+            if target.mode == "github" and reply.number is not None:
+                url = (
+                    f"https://github.com/{target.owner}/{target.repository}"
+                    f"/pull/{reply.number}"
+                )
+            return DraftReply(reply.status, reply.number, url)
 
         return DraftIntent(
             intent_digest(target, source),

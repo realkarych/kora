@@ -25,6 +25,7 @@ class CheckedChange:
 class DraftReply:
     status: Literal["published", "created", "observed", "unknown", "refused"]
     number: int | None = None
+    url: str | None = None
 
 
 DraftOperation = Literal["publish", "create", "lookup"]

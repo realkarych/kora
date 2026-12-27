@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from hashlib import sha256
 
 from sqlalchemy import select, update
@@ -33,6 +33,8 @@ from kora.engine.repair_plan import (
 )
 from kora.ir.node import ErrorClass
 from kora.protocols.draft_action import ActionReason
+
+RESERVATION_LIFETIME = timedelta(minutes=1)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -85,7 +87,7 @@ def _result(
             observed_head_sha=item.item.bound_commit_sha,
             external_id=intent.repository if number is not None else None,
             number=number,
-            url=None,
+            url=None if outcome is None else outcome.url,
             reason=reason,
             error_class=ErrorClass.ARTIFACT_INVALID if status == "refused" else None,
             observed_at=now,
@@ -223,10 +225,16 @@ async def _reserve(
         ):
             return None
         if previous.stage in ("publishing", "creating"):
-            return False
+            if clock() - action.observed_at < RESERVATION_LIFETIME:
+                return False
+            if previous.stage == "publishing":
+                await _save(
+                    writer, record, current, _result(record, intent, "closed", clock())
+                )
+                return True
         if previous.push_account_id != intent.account:
             return None
-        if previous.stage == "lookup":
+        if previous.stage in ("creating", "lookup"):
             return PendingDispatch(record, intent, "lookup", current)
         operation = "create"
     if not await _permitted(writer, record, draft, clock):
@@ -311,7 +319,7 @@ async def advance_publication(
         work = await _reserve(writer, namespace_id, run_id, plan, clock)
     if not isinstance(work, PendingDispatch):
         return work
-    if stopped():
+    if stopped() or asyncio.get_running_loop().time() >= deadline:
         outcome = DraftReply("unknown")
     else:
         try:

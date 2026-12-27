@@ -281,6 +281,12 @@ class PendingHeadObservation(BoundaryModel):
                 and proof.push_account_id is None
             )
             or (proof.stage == "publishing" and proof.push_account_id is not None)
+            or (action.create_attempted and proof.push_account_id is None)
+            or (
+                action.status in ("created", "reconciled")
+                and not action.create_attempted
+            )
+            or action.status == "observed"
             or (proof.stage != "closed" and action.status != "unknown")
             or (
                 proof.stage != "closed"
