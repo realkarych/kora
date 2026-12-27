@@ -34,6 +34,7 @@ from kora.api.exchange import ApiExchange, current_exchange, method_of
 from kora.api.experiments import ExperimentRoutes
 from kora.api.graph_default_route import GraphDefaultRoute
 from kora.api.graph_deployment_route import deployment_handler
+from kora.api.graph_preflight import preflight_handler
 from kora.api.graph_protection import ProtectionSettings
 from kora.api.graph_services import GraphServices
 from kora.api.inbox import InboxRoutes
@@ -92,6 +93,7 @@ from kora.models.launchable_graphs import (
     LaunchableGraphs,
     LaunchableGraphsQuery,
 )
+from kora.models.preflight import PreflightResponse
 from kora.models.run_cost import RunCostTree
 from kora.models.run_events import RunEventPage, RunEventsQuery
 from kora.models.run_inputs import RunInputs
@@ -188,6 +190,7 @@ class ClaimWorkSlot:
 _NO_STORE_ROUTES: frozenset[RouteName] = frozenset(
     {
         RouteName.CURRENT_SESSION,
+        RouteName.GRAPH_PREFLIGHT,
         RouteName.RUN_RESULT,
         RouteName.EVAL_COMPARE,
         RouteName.EVALUATIONS,
@@ -238,6 +241,7 @@ _SERVICE_ROUTES: frozenset[RouteName] = frozenset(
 _CURRENT_AUTHORITY_ROUTES: frozenset[RouteName] = frozenset(
     {
         RouteName.WORKER_CLAIMS,
+        RouteName.GRAPH_PREFLIGHT,
         RouteName.GRAPH_VERSIONS,
         RouteName.GRAPH_RUNS,
         RouteName.LAUNCHABLE_GRAPHS,
@@ -654,6 +658,26 @@ def create_application(
     )
     framework.router.responses[422] = {"model": ApiErrorEnvelope}
     if deployment is not None:
+        graph_body = {
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": DeployRequest.model_json_schema()}
+                },
+            }
+        }
+        framework.add_api_route(
+            RouteName.GRAPH_PREFLIGHT.value,
+            preflight_handler(deployment, clock, team=team is not None),
+            methods=["POST"],
+            operation_id="preflight_graph",
+            response_model=PreflightResponse,
+            responses={
+                status: {"model": ApiErrorEnvelope}
+                for status in (401, 403, 409, 500, 503)
+            },
+            openapi_extra=graph_body,
+        )
         framework.add_api_route(
             RouteName.GRAPH_VERSIONS.value,
             deployment_handler(deployment, clock, team=team is not None),
@@ -671,16 +695,7 @@ def create_application(
                     for status in (401, 403, 500, 503)
                 },
             },
-            openapi_extra={
-                "requestBody": {
-                    "required": True,
-                    "content": {
-                        "application/json": {
-                            "schema": DeployRequest.model_json_schema()
-                        }
-                    },
-                }
-            },
+            openapi_extra=graph_body,
         )
 
         trigger = trigger_handler(deployment, clock, team=team is not None)

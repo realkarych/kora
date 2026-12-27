@@ -200,13 +200,13 @@ REFUSALS: dict[DeploymentRefusal, RequestRejection] = {
 }
 
 
-async def prepare_submission(
+async def check_submission(
     services: GraphServices,
     namespace_id: str,
     namespace_name: str,
     graph: str,
     body: DeployRequest,
-) -> PreparedDeployment | ApiErrorEnvelope:
+) -> PreparedDeployment | DeploymentFindings | ApiErrorEnvelope:
     request_id = current_exchange().request_id
     selectors = GraphDeploymentSelectors(
         authorized_namespace_name=namespace_name,
@@ -222,8 +222,6 @@ async def prepare_submission(
         return dependency_unavailable(
             DependencyRetryContext.PROVEN_PRE_EFFECT, request_id=request_id
         )
-    if isinstance(outcome, DeploymentFindings):
-        return deployment_validation_error(outcome.diagnostics, request_id=request_id)
     if outcome is DeploymentRefusal.INCOMPLETE:
         return internal_error(request_id=request_id)
     if outcome is DeploymentRefusal.BUSY:
@@ -235,16 +233,30 @@ async def prepare_submission(
     return outcome
 
 
-async def _deploy(
+async def prepare_submission(
     services: GraphServices,
-    clock: Clock,
+    namespace_id: str,
+    namespace_name: str,
+    graph: str,
+    body: DeployRequest,
+) -> PreparedDeployment | ApiErrorEnvelope:
+    outcome = await check_submission(
+        services, namespace_id, namespace_name, graph, body
+    )
+    if isinstance(outcome, DeploymentFindings):
+        return deployment_validation_error(
+            outcome.diagnostics, request_id=current_exchange().request_id
+        )
+    return outcome
+
+
+async def read_submission(
+    services: GraphServices,
     request: Request,
     principal: Principal,
-    names: tuple[str, str],
-    team: bool,
-) -> ApiErrorEnvelope | Response:
+    namespace_name: str,
+) -> tuple[str, DeployRequest] | ApiErrorEnvelope:
     request_id = current_exchange().request_id
-    namespace_name, graph = names
     namespace_id = await authorized_namespace(
         services.database, principal, namespace_name, NamespaceOperation.PUBLISH
     )
@@ -258,6 +270,23 @@ async def _deploy(
         body = await read_json_body(request, DeployRequest, MAX_REQUEST_BYTES)
     except BodyRejected as rejected:
         return request_rejection(rejected.reason, request_id=request_id)
+    return namespace_id, body
+
+
+async def _deploy(
+    services: GraphServices,
+    clock: Clock,
+    request: Request,
+    principal: Principal,
+    names: tuple[str, str],
+    team: bool,
+) -> ApiErrorEnvelope | Response:
+    request_id = current_exchange().request_id
+    namespace_name, graph = names
+    submission = await read_submission(services, request, principal, namespace_name)
+    if isinstance(submission, ApiErrorEnvelope):
+        return submission
+    namespace_id, body = submission
     outcome = await prepare_submission(
         services, namespace_id, namespace_name, graph, body
     )
