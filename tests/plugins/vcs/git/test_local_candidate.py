@@ -423,6 +423,10 @@ async def test_pinned_sha256_base_survives_a_new_default_head(project: World) ->
 
     original = await writer.read_original()
     result = await writer.commit_verified("run_" + RUN, original, EDIT)
+    with pytest.raises(LocalCandidateError, match="invalid_candidate"):
+        await writer.read_verified(
+            BRANCH, result.ref.commit, result.diff_sha256, result.replacement_sha256
+        )
 
     assert original.content == b"first\n"
     assert result.ref.branch == BRANCH
@@ -489,3 +493,200 @@ async def test_copy_cannot_start_borrowing_another_object_store(project: World) 
         await writer.commit_verified(RUN, original, EDIT)
 
     assert refs(project) == state
+
+
+@pytest.mark.asyncio
+async def test_read_verified_returns_exact_bytes_without_writing(
+    project: World,
+) -> None:
+    writer = repository(project)
+    edit = "заказ\r\nlast line".encode()
+    saved = await writer.commit_verified(RUN, await writer.read_original(), edit)
+    reader = repository(project)
+    recorded = RecordingLauncher()
+    reader.launcher = recorded
+    before = refs(project)
+
+    content = await reader.read_verified(
+        BRANCH, saved.ref.commit, saved.diff_sha256, saved.replacement_sha256
+    )
+
+    assert content == edit
+    assert refs(project) == before
+    assert not any(
+        {"update-ref", "commit-tree", "write-tree", "-w", "push"} & set(spec.argv)
+        for spec in recorded.specs
+    )
+    assert all(not spec.cwd.exists() for spec in recorded.specs)
+
+
+@pytest.mark.asyncio
+async def test_read_verified_requires_canonical_pins_before_git(project: World) -> None:
+    reader = repository(project)
+    recorded = RecordingLauncher()
+    reader.launcher = recorded
+    digest = "a" * 64
+    commit = "b" * 40
+    invalid = (
+        ("main", commit, digest, digest),
+        ("kora/review/run_" + RUN, commit, digest, digest),
+        (BRANCH.lower(), commit, digest, digest),
+        ("kora/review/8" + RUN[1:], commit, digest, digest),
+        (BRANCH + "\n", commit, digest, digest),
+        (BRANCH, "0" * 40, digest, digest),
+        (BRANCH, commit.upper(), digest, digest),
+        (BRANCH, commit[:8], digest, digest),
+        (BRANCH, commit + "^", digest, digest),
+        (BRANCH, commit, digest.upper(), digest),
+        (BRANCH, commit, digest, digest[:-1]),
+    )
+
+    for arguments in invalid:
+        with pytest.raises(LocalCandidateError, match="invalid_candidate"):
+            await reader.read_verified(*arguments)
+
+    assert not recorded.specs
+
+
+@pytest.mark.asyncio
+async def test_read_verified_checks_both_digests_and_never_restores_a_deleted_ref(
+    project: World,
+) -> None:
+    reader = repository(project)
+    saved = await reader.commit_verified(RUN, await reader.read_original(), EDIT)
+    commit = saved.ref.commit
+    diff = saved.diff_sha256
+    replacement = saved.replacement_sha256
+    other = sha256(b"other").hexdigest()
+
+    with pytest.raises(LocalCandidateError, match="candidate_changed"):
+        await reader.read_verified(BRANCH, commit, other, replacement)
+    with pytest.raises(LocalCandidateError, match="candidate_changed"):
+        await reader.read_verified(BRANCH, commit, diff, other)
+    with pytest.raises(LocalCandidateError, match="candidate_moved"):
+        await reader.read_verified(BRANCH, project.base, diff, replacement)
+    git(project.home, "update-ref", "-d", REF, cwd=project.remote)
+    with pytest.raises(LocalCandidateError, match="candidate_moved"):
+        await reader.read_verified(BRANCH, commit, diff, replacement)
+
+    assert REF.encode() not in refs(project)
+
+
+@pytest.mark.asyncio
+async def test_read_verified_rehashes_the_pinned_commit(project: World) -> None:
+    reader = repository(project)
+    saved = await reader.commit_verified(RUN, await reader.read_original(), EDIT)
+    commit = saved.ref.commit
+    other = git(
+        project.home,
+        "commit-tree",
+        commit + "^{tree}",
+        "-p",
+        project.base,
+        "-m",
+        "same tree and parent",
+        cwd=project.remote,
+    )
+    objects = project.remote / "objects"
+    (objects / other[:2] / other[2:]).replace(objects / commit[:2] / commit[2:])
+
+    with pytest.raises(LocalCandidateError, match="invalid_object"):
+        await reader.read_verified(
+            BRANCH, commit, saved.diff_sha256, saved.replacement_sha256
+        )
+
+    assert read(project, "rev-parse", REF) == f"{commit}\n".encode()
+
+
+@pytest.mark.parametrize("parents", ["missing", "different", "merge"])
+@pytest.mark.asyncio
+async def test_read_verified_requires_only_the_pinned_parent_even_for_identical_diff(
+    project: World, parents: str
+) -> None:
+    reader = repository(project)
+    saved = await reader.commit_verified(RUN, await reader.read_original(), EDIT)
+    tree = saved.ref.commit + "^{tree}"
+    args = {
+        "missing": (),
+        "different": ("-p", saved.ref.commit),
+        "merge": ("-p", project.base, "-p", saved.ref.commit),
+    }[parents]
+    commit = git(
+        project.home, "commit-tree", tree, *args, "-m", "other", cwd=project.remote
+    )
+    git(project.home, "update-ref", REF, commit, cwd=project.remote)
+
+    with pytest.raises(LocalCandidateError, match="invalid_parent"):
+        await reader.read_verified(
+            BRANCH, commit, saved.diff_sha256, saved.replacement_sha256
+        )
+
+    assert read(project, "diff", "--full-index", project.base, commit) == saved.diff
+
+
+@pytest.mark.parametrize("change", ["extra", "executable"])
+@pytest.mark.asyncio
+async def test_read_verified_checks_the_entire_change_even_with_matching_digests(
+    project: World, change: str
+) -> None:
+    reader = repository(project)
+    saved = await reader.commit_verified(RUN, await reader.read_original(), EDIT)
+    git(project.home, "read-tree", saved.ref.commit, cwd=project.remote)
+    path = TARGET if change == "executable" else "a.txt"
+    blob = git(project.home, "rev-parse", f"{REF}:{path}", cwd=project.remote)
+    git(
+        project.home,
+        "update-index",
+        "--cacheinfo",
+        "100755",
+        blob,
+        path,
+        cwd=project.remote,
+    )
+    tree = git(project.home, "write-tree", cwd=project.remote)
+    commit = git(
+        project.home,
+        "commit-tree",
+        tree,
+        "-p",
+        project.base,
+        "-m",
+        "other",
+        cwd=project.remote,
+    )
+    git(project.home, "update-ref", REF, commit, cwd=project.remote)
+    diff = read(project, "diff", "--full-index", project.base, commit)
+
+    with pytest.raises(LocalCandidateError):
+        await reader.read_verified(
+            BRANCH, commit, sha256(diff).hexdigest(), saved.replacement_sha256
+        )
+
+    assert read(project, "show", f"{commit}:{TARGET}") == EDIT
+    assert diff != saved.diff
+
+
+class MoveDuringDiff:
+    def __init__(self, project: World) -> None:
+        self.project = project
+
+    async def run(self, spec: LaunchSpec) -> StepOutcome:
+        outcome = await ProcessLauncher().run(spec)
+        if "--full-index" in spec.argv:
+            project = self.project
+            git(project.home, "update-ref", REF, project.base, cwd=project.remote)
+        return outcome
+
+
+@pytest.mark.asyncio
+async def test_read_verified_rechecks_live_branch_after_diff(project: World) -> None:
+    reader = repository(project)
+    saved = await reader.commit_verified(RUN, await reader.read_original(), EDIT)
+    reader.launcher = MoveDuringDiff(project)
+
+    with pytest.raises(LocalCandidateError, match="candidate_moved"):
+        await reader.read_verified(
+            BRANCH, saved.ref.commit, saved.diff_sha256, saved.replacement_sha256
+        )
+
+    assert read(project, "rev-parse", REF) == f"{project.base}\n".encode()

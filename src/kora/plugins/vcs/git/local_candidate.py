@@ -21,6 +21,7 @@ from kora.protocols.vcs import path_fits
 
 MAX_FILE_BYTES = 64 * 1024
 MAX_DIFF_BYTES = 128 * 1024
+_ULID = r"[0-7][0-9A-HJKMNP-TV-Z]{25}"
 
 
 class LocalCandidateError(ValueError):
@@ -128,14 +129,46 @@ class LocalCandidateRepository:
         async with self._session() as git:
             return await git.read_original()
 
+    async def read_verified(
+        self, branch: str, commit: str, diff_sha256: str, replacement_sha256: str
+    ) -> bytes:
+        """Read the pinned replacement for the SHA-1 publisher contract."""
+        if (
+            type(branch) is not str
+            or re.fullmatch(f"kora/review/{_ULID}", branch) is None
+            or type(commit) is not str
+            or len(self.base_commit) != 40
+            or re.fullmatch(r"[0-9a-f]{40}", commit) is None
+            or not commit.strip("0")
+            or any(
+                type(value) is not str or re.fullmatch(r"[0-9a-f]{64}", value) is None
+                for value in (diff_sha256, replacement_sha256)
+            )
+        ):
+            raise LocalCandidateError("invalid_candidate")
+        name = "refs/heads/" + branch
+        expected = f"{commit} {name} \n".encode()
+        async with self._session() as git:
+            if await git.head(name) != expected:
+                raise LocalCandidateError("candidate_moved")
+            await git.require_candidate_commit(commit)
+            original = await git.read_original()
+            blob, replacement = await git.read_file(commit)
+            diff, _ = await git.checked_diff(original, commit, blob)
+            if (
+                sha256(diff).hexdigest() != diff_sha256
+                or sha256(replacement).hexdigest() != replacement_sha256
+            ):
+                raise LocalCandidateError("candidate_changed")
+            if await git.head(name) != expected:
+                raise LocalCandidateError("candidate_moved")
+            return replacement
+
     async def commit_verified(
         self, run_id: str, original: CandidateOriginal, replacement: bytes
     ) -> LocalCandidate:
         """Commit bytes accepted by the caller's trusted check for this original."""
-        if (
-            type(run_id) is not str
-            or re.fullmatch(r"(?:run_)?[0-7][0-9A-HJKMNP-TV-Z]{25}", run_id) is None
-        ):
+        if type(run_id) is not str or re.fullmatch(f"(?:run_)?{_ULID}", run_id) is None:
             raise LocalCandidateError("invalid_run_id")
         _require_text(replacement)
         if (
@@ -270,11 +303,31 @@ class _Git:
             raise LocalCandidateError("invalid_object")
         return value
 
+    async def require_candidate_commit(self, commit: str) -> None:
+        content = await self.run("cat-file", "commit", commit)
+        actual = await self.run("hash-object", "-t", "commit", "--stdin", stdin=content)
+        if self.oid(actual) != commit:
+            raise LocalCandidateError("invalid_object")
+        parents = await self.run("rev-list", "--parents", "-1", commit)
+        if parents != f"{commit} {self.base}\n".encode():
+            raise LocalCandidateError("invalid_parent")
+
     async def read_original(self) -> CandidateOriginal:
-        path = self.repository.path
         if await self.run("cat-file", "-t", self.base) != b"commit\n":
             raise LocalCandidateError("invalid_base")
-        entry = await self.run("ls-tree", "-z", self.base, "--", path)
+        blob, content = await self.read_file(self.base)
+        return CandidateOriginal(
+            self.repository.repo,
+            self.base,
+            self.repository.path,
+            blob,
+            content,
+            self.repository.remote.pin,
+        )
+
+    async def read_file(self, commit: str) -> tuple[str, bytes]:
+        path = self.repository.path
+        entry = await self.run("ls-tree", "-z", commit, "--", path)
         header, _, name = entry.partition(b"\t")
         if name != path.encode() + b"\0" or not header.startswith(b"100644 blob "):
             raise LocalCandidateError("invalid_file")
@@ -291,14 +344,7 @@ class _Git:
         actual = await self.run("hash-object", "--no-filters", "--stdin", stdin=content)
         if self.oid(actual) != blob:
             raise LocalCandidateError("invalid_file")
-        return CandidateOriginal(
-            self.repository.repo,
-            self.base,
-            path,
-            blob,
-            content,
-            self.repository.remote.pin,
-        )
+        return blob, content
 
     async def commit_verified(
         self, run_id: str, original: CandidateOriginal, replacement: bytes
@@ -322,26 +368,10 @@ class _Git:
                 f"Kora review {original.repo} {run_id}",
             )
         )
-        flags = (
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--text",
-            self.base,
-            commit,
-            "--",
-        )
-        raw = await self.run("diff", "--raw", "--no-abbrev", "-z", *flags)
-        expected = f":100644 100644 {original.blob_sha} {blob} M\0{original.path}\0"
-        if raw != expected.encode():
-            raise LocalCandidateError("unexpected_change")
+        diff, stat = await self.checked_diff(original, commit, blob)
         stored = await self.run("cat-file", "blob", blob, limit=MAX_FILE_BYTES)
         if stored != replacement:
             raise LocalCandidateError("unexpected_change")
-        diff = await self.run("diff", "--full-index", *flags, limit=MAX_DIFF_BYTES)
-        stat = await self.run("diff", "--shortstat", *flags)
-        if not diff or not stat:
-            raise LocalCandidateError("invalid_diff")
         ref = VcsRef.model_validate(
             {
                 "repo": original.repo,
@@ -363,6 +393,28 @@ class _Git:
         )
         await self.create_ref(ref)
         return result
+
+    async def checked_diff(
+        self, original: CandidateOriginal, commit: str, blob: str
+    ) -> tuple[bytes, bytes]:
+        flags = (
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--text",
+            self.base,
+            commit,
+            "--",
+        )
+        raw = await self.run("diff", "--raw", "--no-abbrev", "-z", *flags)
+        expected = f":100644 100644 {original.blob_sha} {blob} M\0{original.path}\0"
+        if raw != expected.encode():
+            raise LocalCandidateError("unexpected_change")
+        diff = await self.run("diff", "--full-index", *flags, limit=MAX_DIFF_BYTES)
+        stat = await self.run("diff", "--shortstat", *flags)
+        if not diff or not stat:
+            raise LocalCandidateError("invalid_diff")
+        return diff, stat
 
     async def head(self, name: str) -> bytes:
         if any(
