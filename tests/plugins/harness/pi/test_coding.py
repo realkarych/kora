@@ -158,6 +158,7 @@ def _gate(root: Path, mode: str, workspace: AgentWorkspace) -> GatedProcess:
             clock.monotonic_ns() + 10_000_000_000,
             clock,
             stdio_limit=FRAME_BYTES,
+            separate_stdin=True,
         )
     finally:
         os.close(descriptor)

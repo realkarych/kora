@@ -679,6 +679,7 @@ class GatedProcess:
         child_watch: Callable[[int], ChildWatch] | None = None,
         stdio_limit: int | None = None,
         raw_stdio: bool = False,
+        separate_stdin: bool = False,
         stdout_sink: Callable[[bytes], None] | None = None,
         wait_owner: DirectWaitOwner | None = None,
         supervisor: SupervisorDescriptors | None = None,
@@ -701,6 +702,7 @@ class GatedProcess:
         self._watches = MemberWatches(clock, identities, max_members)
         self._channel: BoundedChannel | None = None
         self._stdio: GatedStdio | BoundedChannel | None = None
+        self._stdin: socket.socket | None = None
         self._raw_borrowed = False
         self._captures: list[CaptureDrain] = []
         self._registration: ProcessRegistration | None = None
@@ -713,7 +715,14 @@ class GatedProcess:
         self._gate_close_failed = False
         self._unstarted_capture_close_failed = False
         self._wait_owner = wait_owner
-        self._start(cwd_descriptor, stdio_limit, raw_stdio, stdout_sink, supervisor)
+        self._start(
+            cwd_descriptor,
+            stdio_limit,
+            raw_stdio,
+            separate_stdin,
+            stdout_sink,
+            supervisor,
+        )
 
     @property
     def registration(self) -> ProcessRegistration | None:
@@ -785,6 +794,7 @@ class GatedProcess:
         cwd_descriptor: int,
         stdio_limit: int | None,
         raw_stdio: bool,
+        separate_stdin: bool,
         stdout_sink: Callable[[bytes], None] | None,
         supervisor: SupervisorDescriptors | None,
     ) -> None:
@@ -825,6 +835,11 @@ class GatedProcess:
                         self._launch.stdout, child_descriptors, stdout_sink
                     )
                 )
+                if separate_stdin:
+                    self._stdin, child_input = socket.socketpair()
+                    child_descriptors.callback(child_input.close)
+                    self._stdin.setblocking(False)
+                    input_descriptor = child_input.fileno()
                 errors = self._output_descriptor(self._launch.stderr, child_descriptors)
                 environment = {
                     "KORA_GATE_CONTROL_FD": str(child.fileno()),
@@ -973,6 +988,17 @@ class GatedProcess:
         channel.close()
 
     def borrow_stdio(self) -> StdioStreams:
+        if self._stdin is not None:
+            raise ChannelError(ChannelFailure.CLOSED)
+        return self._borrow_stdio()
+
+    def borrow_separate_stdio(self) -> tuple[asyncio.StreamReader, socket.socket]:
+        if self._stdin is None:
+            raise ChannelError(ChannelFailure.CLOSED)
+        reader, _ = self._borrow_stdio()
+        return reader, self._stdin
+
+    def _borrow_stdio(self) -> StdioStreams:
         stdio = self._stdio
         if not isinstance(stdio, GatedStdio) or not self._activated or self._closing:
             raise ChannelError(ChannelFailure.CLOSED)
@@ -1002,7 +1028,7 @@ class GatedProcess:
     def close_gate(self) -> None:
         self._closing = True
         first: OSError | None = None
-        for resource in (self._channel, self._stdio):
+        for resource in (self._channel, self._stdio, self._stdin):
             if resource is not None:
                 try:
                     resource.close()
@@ -1190,6 +1216,8 @@ class GatedProcess:
         await self._settle_stdio(deadline_ns)
 
     async def _settle_stdio(self, deadline_ns: int) -> None:
+        if self._stdin is not None:
+            self._stdin.close()
         if isinstance(self._stdio, GatedStdio):
             await self._stdio.settle(deadline_ns, self._clock)
         elif isinstance(self._stdio, BoundedChannel):
@@ -1456,6 +1484,8 @@ class GatedProcess:
             return self.returncode
         if self.returncode is not None:
             return self._release_child()
+        if self._stdin is not None and self._stdin.fileno() != -1:
+            raise ProcessError(ProcessCondition.UNKNOWN)
         if self._stdio is not None and not self._stdio.closed:
             raise ProcessError(ProcessCondition.UNKNOWN)
         observation = self.observe(deadline_ns)
@@ -1510,6 +1540,7 @@ def start_gated(
     native_reap_wait: bool = True,
     stdio_limit: int | None = None,
     raw_stdio: bool = False,
+    separate_stdin: bool = False,
     stdout_sink: Callable[[bytes], None] | None = None,
     wait_owner: DirectWaitOwner | None = None,
     supervisor: SupervisorDescriptors | None = None,
@@ -1524,6 +1555,8 @@ def start_gated(
     if stdio_limit is not None and (
         type(stdio_limit) is not int or stdio_limit < 1 or launch.stdout is not None
     ):
+        raise ProcessError(ProcessCondition.START_FAILED)
+    if separate_stdin and stdio_limit is None:
         raise ProcessError(ProcessCondition.START_FAILED)
     if raw_stdio and (stdio_limit is not None or launch.stdout is not None):
         raise ProcessError(ProcessCondition.START_FAILED)
@@ -1543,6 +1576,7 @@ def start_gated(
         child_watch=child_watch,
         stdio_limit=stdio_limit,
         raw_stdio=raw_stdio,
+        separate_stdin=separate_stdin,
         stdout_sink=stdout_sink,
         wait_owner=wait_owner,
         supervisor=supervisor,
