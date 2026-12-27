@@ -726,6 +726,7 @@ class ApiServer(Server):
         super().__init__(config)
         self.log = log
         self.servers = []
+        self.bound_port: int | None = None
         self._loop = asyncio.get_running_loop()
         self._force_requested = asyncio.Event()
         self.drain_deadline = None
@@ -821,6 +822,7 @@ class ApiServer(Server):
                     and port != self.config.port
                 ):
                     raise ServingFailure(ServingRefusal.BIND_FAILED)
+                self.bound_port = port
                 self.log.emit(BOUND, port=port)
                 if self.private_registration is not None:
                     await self.private_registration.start(

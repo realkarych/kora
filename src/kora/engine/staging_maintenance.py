@@ -34,6 +34,7 @@ from kora.db.tables import (
     wait,
 )
 from kora.db.types import PATH_LENGTH, normalise_timestamp
+from kora.engine.bound_approval import BoundApprovalError, expire_repair_review
 from kora.engine.cancellation import CancellationOutcome, read_pending_state
 from kora.engine.claim_context import ClaimRun, claim_record
 from kora.engine.completion_models import REPORT_OUTCOMES
@@ -613,6 +614,8 @@ class StagingMaintenance:
                     self.attempt_bytes,
                 )
                 if review:
+                    if await expire_repair_review(context):
+                        return await self._settle(context, parent, None)
                     return await resolve_review(context) == "expired"
                 if attempt_id is not None:
                     if lease:
@@ -630,7 +633,7 @@ class StagingMaintenance:
                     if parent.deadline_expired_at is None:
                         await record_run_expiry(context, observed_at)
                 return await self._settle(context, parent, queued)
-        except (GraphAccountRejected, StaleReview):
+        except (BoundApprovalError, GraphAccountRejected, StaleReview):
             return False
         except (ScopeDeadlineExpired, DatabaseWriterRejected, TimeoutError) as error:
             if (

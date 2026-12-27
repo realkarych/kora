@@ -36,7 +36,7 @@ With Kora, **your team keeps the workflow graph in Git alongside the app**. The 
 
 <h2 align="center"><a name="how-the-operating-model-works"></a>One flaky test, two pull requests</h2>
 
-In the <a name="planned-git-flaky-test-workflow" href="design/evals.md#planned-git-flaky-test-workflow">planned flaky-test factory</a>, one PR fixes the test. The other changes how the graph handles the next failure. You can [run the diagnostic step today](#what-a-graph-looks-like).
+In the <a name="planned-git-flaky-test-workflow" href="design/evals.md#planned-git-flaky-test-workflow">planned flaky-test factory</a>, one PR fixes the test and a second PR improves how the graph handles the next failure. Try both steps on one checkout test. [Verify a fix](examples/flaky-test/VERIFIER.md), then [check the change to the graph](examples/flaky-test/learning/README.md). You can also [start with the diagnosis](#what-a-graph-looks-like).
 
 ```mermaid
 flowchart TD
@@ -127,11 +127,14 @@ Kora checks the shape of the answer. Verify that the quote appears in the log an
 Use a trusted checkout with the [development environment](design/verification.md#local-checks) installed. The exercises run offline and leave GitHub untouched.
 
 1. Start in the [example catalog](examples/README.md) for the CI triage exercises.
-2. In [`examples/flaky-test`](examples/flaky-test/README.md), reproduce the race (`check.py --params`), see [`sleep.json`](examples/flaky-test/sleep.json) fail (`rejected`, exit 1), and verify [`wait.json`](examples/flaky-test/wait.json) (`verified`, exit 0).
-3. [Compare two diagnoses](examples/ci-decision/README.md#check-a-change-to-the-graph). Both versions score 1/3. One fixes an assertion case and invents evidence in a case it used to get right. See how a [separate graph](examples/ci-decision/improve.py) proposes a change for review.
-4. [Score a synthetic 24-task pilot](examples/outcomes/README.md). Kora takes 80 person-minutes per accepted fix against 100 in the usual process. One failure returns and two prices are incomplete. The team needs more evidence before claiming a benefit.
+2. In [`examples/flaky-test`](examples/flaky-test/README.md), reproduce the race (`check.py --params`), see [`sleep.json`](examples/flaky-test/sleep.json) fail (`rejected`, exit 1), and verify [`wait.json`](examples/flaky-test/wait.json) (`verified`, exit 0) — or run the same check over a [private verifier socket](examples/flaky-test/VERIFIER.md).
+3. In [`examples/flaky-test/learning`](examples/flaky-test/learning/README.md), reproduce how the earlier repair schema allows `sleep`, then verify the schema and prompt fix across every allowed duration and control check.
+4. [Compare two diagnoses](examples/ci-decision/README.md#check-a-change-to-the-graph). Both versions score 1/3. One fixes an assertion case and invents evidence in a case it used to get right. See how a [separate graph](examples/ci-decision/improve.py) proposes a change for review.
+5. [Score a synthetic 24-task pilot](examples/outcomes/README.md). Kora takes 80 person-minutes per accepted fix against 100 in the usual process. One failure returns and two prices are incomplete. The team needs more evidence before claiming a benefit.
 
-For local code edits on an Apple silicon Mac, [try a coding step](https://realkarych.github.io/kora/coding/) in a separate Git worktree. It leaves a local patch for you to review. On a configured team server, a teammate can [review a prepared commit](design/architecture.md#opting-in-to-commit-reviews). The full workflow from a GitHub event through independent verification to a draft PR is still planned.
+These exercises use synthetic data. On a [configured Team installation](design/architecture.md#preparing-a-verified-local-change), Kora verifies one file, saves a private commit and asks a different teammate to review the diff and check results in Inbox.
+
+For local code edits on an Apple silicon Mac, [try a coding step](https://realkarych.github.io/kora/coding/) in a separate Git worktree. It leaves a local patch for you to review. The full workflow from a GitHub event through independent verification to a draft PR is still planned.
 
 <h2 align="center"><a name="where-local-coding-agents-still-win"></a>When is a graph worth maintaining?</h2>
 

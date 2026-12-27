@@ -55,6 +55,7 @@ from kora.engine.heartbeat_context import (
 )
 from kora.engine.heartbeat_preparation import heartbeat_parent
 from kora.engine.locks import LockError, TransitionLocks
+from kora.engine.repair_review import RepairNeeded, RepairReview
 from kora.engine.report_inputs import BranchValue
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import ClaimPollLimits
@@ -612,8 +613,19 @@ class AgentExecution:
         pending: frozenset[str] = (
             source.branch_pending if source is not None else frozenset()
         )
-        for _ in range(len(pending) + 1 + int(staged is not None)):
+        repair = None
+        if self.team is not None and self.team.repair is not None:
+            plan = self.team.repair
+            if claim.execution_context.graph_version_id == plan.version_id:
+                if self.team.local_team or self.team.recorded_supervisor is not None:
+                    raise AgentExecutionRefused()
+                repair = RepairReview(plan)
+        for _ in range(
+            len(pending) + 1 + int(staged is not None) + int(repair is not None)
+        ):
             try:
+                if repair is not None:
+                    repair.opened = False
                 await self._complete_once(
                     claim,
                     principal,
@@ -624,8 +636,15 @@ class AgentExecution:
                     reason=reason,
                     diagnosis=diagnosis,
                     staged=staged,
+                    repair=repair,
                 )
+                if repair is not None:
+                    await repair.attach()
                 return
+            except RepairNeeded as pending_check:
+                if repair is None or repair.proposal_digest is not None:
+                    raise_safe(AgentExecutionRefused())
+                repair = await repair.checked(claim.run_id, pending_check)
             except _TraceOmitted:
                 staged = None
             except BranchSourcesPublished as changed:
@@ -668,6 +687,7 @@ class AgentExecution:
         reason: ExecutionFailureReason | None = None,
         diagnosis: ValidationDiagnosis | None = None,
         staged: tuple[TraceReceipt, TraceIndex] | None = None,
+        repair: RepairReview | None = None,
     ) -> None:
         inputs = None
         if (
@@ -745,6 +765,7 @@ class AgentExecution:
                 personal_codex=self.team is None,
                 local_team=local_team,
                 checked_reviews=self.team is not None and self.team.checked_reviews,
+                repair=repair,
                 personal_sources=(sources, self.limits.snapshot.sources)
                 if self.team is None or local_team
                 else None,

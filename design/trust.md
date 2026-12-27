@@ -176,6 +176,10 @@ The trusted supervisor controls process lifetime (ADR-0016). Run code and checks
 
 ## Approving the actual result
 
+[Local repair](architecture.md#preparing-a-verified-local-change) grants one additional server capability. Only a trusted administrator selects the writable mirror, commit, literal path and checker. The Docker agent gets a prompt and typed input. It cannot supply a Git destination, checker path or command. The checker is a separately supervised trusted service. The private Unix socket requires the server UID, mode 0600 and a protected directory. The client checks peer identity, stable socket placement, one request nonce and exact digests of the check, original and proposal. This protects the transport. Administrators remain responsible for checker provenance and isolating any code they choose to run. The reference checker treats the file as data.
+
+A v2 local repair binds the initiator, checker, original and replacement bytes, proposed edit, form, diff and both reports. The server limits the complete form to 16 KiB. Reviewers must treat every excerpt as untrusted text. The initiating account cannot approve or reject its own repair, even using another token. A changed form blocks a decision without withholding other requests or preventing expiry. Inspect a missing or moved ref as a failed review. Do not use a local service identity as evidence of a remote push.
+
 A graph author can insert a `human_input` step wherever a person needs to decide. Record the response with the exact inputs shown. For approval, show the result, supporting checks and action the person would authorize. In the SQL graph the maintainer approves opening a draft PR for the patch that scanned 72 GB and preserved every row. The usual merge process still applies.
 
 Bind the approval to the bundle version, digests of the reviewed facts and, for a version-controlled change, the exact commit (ADR-0008). Show where each check came from, which protected inputs it used and what it left untested. The agent's explanation cannot certify its own result.

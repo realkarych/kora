@@ -48,7 +48,114 @@ function queueItems(status: string | null) {
   }
 }
 
+async function localRepairChecks(output: string) {
+  await journey('enabled', async (page, diagnostics) => {
+    const path = 'tests/test_checkout.py'
+    const local = { ...target, changed_paths: [path], branch: 'kora/review/' + entry.run_id.slice(4),
+      diff_stat: '1 file changed, 1 insertion(+), 1 deletion(-)',
+      pushed_by: { provider_instance: 'kora-local', kind: 'local_service', stable_id: 'kora-local-candidate', display_name: 'Kora' } }
+    const form = {
+      kind: 'local_repair', question: 'Review the change to test_order_ready_banner?',
+      diff: ['diff --git a/' + path + ' b/' + path, '--- a/' + path, '+++ b/' + path, '@@ -1,3 +1,3 @@',
+        ' def test_order_ready_banner(order):', '-    time.sleep(2)', '+    order.wait_for_update(timeout=4)',
+        '     assert order.banner == "ready"', ''].join('\n'),
+      baseline: 'e2e-checkout\nAssertionError: expected ready, got pending',
+      verification: 'Ready at 3 s\nMissing update timed out at 4 s',
+    }
+    const repair = { ...entry, target_ref: local, form }
+    let item: object = repair
+    let version = revision
+    let reads = 0
+    await page.route(queue + '**', (route, request) => {
+      assert.equal(request.method(), 'GET')
+      if (request.url() !== detail) return route.fulfill({ json: { items: [repair], next_cursor: null } })
+      reads++
+      return route.fulfill({ json: { item, revision: version, cost: null } })
+    })
+    const toggle = page.getByText('Local repair diff and reports (untrusted)', { exact: true })
+    const original = page.getByRole('region', { name: 'Request form' })
+    const diff = page.getByRole('region', { name: 'Proposed diff' })
+    const baseline = page.getByRole('region', { name: 'Baseline report' })
+    const verification = page.getByRole('region', { name: 'Verification report' })
+    const refresh = page.getByRole('button', { name: 'Refresh', exact: true })
+
+    await page.goto(session)
+    await page.getByRole('button', { name: 'Commit reviews' }).click()
+    await page.getByRole('button', { name: /review_orders/u }).click()
+    await toggle.waitFor()
+
+    assert.equal(await diff.isVisible(), false)
+    assert.equal(await original.isVisible(), false)
+    assert(await page.getByText('Prepared by', { exact: true }).isVisible())
+    assert.equal(await page.getByText('Pushed by', { exact: true }).count(), 0)
+    assert.equal(await page.getByRole('link', { name: /GitHub/u }).count(), 0)
+
+    await toggle.press('Enter')
+    await appearance(page, output, 'bound-repair')
+
+    assert.equal(await diff.textContent(), form.diff)
+    assert.equal(await diff.locator('[data-change="Removed"]').textContent(), '-    time.sleep(2)\n')
+    assert.equal(await diff.locator('[data-change="Added"]').textContent(), '+    order.wait_for_update(timeout=4)\n')
+    assert.equal(await baseline.textContent(), form.baseline)
+    assert.equal(await verification.textContent(), form.verification)
+    assert.equal(await page.getByRole('region', { name: 'Review question' }).textContent(), form.question)
+    assert(await page.getByText(entry.bound_digests.row_counts).isVisible())
+    assert(await diff.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).overflowX === 'auto'))
+
+    await page.getByText('Request form (untrusted JSON)').press('Enter')
+
+    assert.equal(await original.textContent(), JSON.stringify(form, null, 2))
+    assert.equal(reads, 1)
+
+    await diff.focus()
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await diff.waitFor()
+
+    assert(await diff.evaluate(el => el === document.activeElement))
+    assert(await original.isVisible())
+
+    const text = '</pre><button>Publish</button> [link](https://example.org)\u202e\r\t' + 'x'.repeat(1024)
+    const escaped = text.replace('\u202e\r', '\\u202e\\u000d')
+    item = { ...repair, form: { ...form, diff: form.diff + '+' + text, baseline: text, verification: text, question: text } }
+    version = '3'.repeat(64)
+
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await page.getByRole('heading', { name: /Review commit/u }).waitFor()
+
+    assert.equal(await diff.isVisible(), false)
+    assert.equal(await original.isVisible(), false)
+
+    await toggle.press('Enter')
+
+    assert.equal(await diff.textContent(), form.diff + '+' + escaped)
+    assert.equal(await baseline.textContent(), escaped)
+    assert.equal(await verification.textContent(), escaped)
+    assert.equal(await page.getByRole('region', { name: 'Review question' }).textContent(), escaped)
+    assert.equal(await page.locator('.bound-repair :is(button, a)').count(), 0)
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    assert(await baseline.evaluate(el => el.scrollWidth <= el.clientWidth))
+
+    for (const other of [
+      { ...repair, target_ref: target }, { ...repair, target_ref: null },
+      { ...repair, form: { ...form, kind: 'other' } },
+      { ...repair, form: { ...form, approved: true } },
+      { ...repair, form: { kind: form.kind, diff: form.diff, baseline: form.baseline, verification: form.verification } },
+      ...['question', 'diff', 'baseline', 'verification'].map(key => ({ ...repair, form: { ...form, [key]: null } })),
+    ]) {
+      item = other
+
+      await refresh.press('Enter')
+      await original.waitFor()
+
+      assert.equal(await toggle.count(), 0)
+      assert.equal(await original.textContent(), JSON.stringify(other.form, null, 2))
+    }
+    diagnostics.check()
+  })
+}
+
 export async function boundInboxChecks(output: string) {
+  await localRepairChecks(output)
   await journey('enabled', async (page, diagnostics) => {
     const button = (name: string) => page.getByRole('button', { name, exact: true })
     const review = button('Commit reviews')

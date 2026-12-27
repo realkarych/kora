@@ -41,6 +41,7 @@ from kora.engine.expiry_context import ExpiryContext
 from kora.engine.graph_accounts import GraphAccountRejected, GraphAccounts
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.locks import LockError, TransitionLocks
+from kora.engine.repair_plan import repair_evidence_matches
 from kora.engine.writer_mode import writable_postgres_transaction
 from kora.ir.cost import RunCost
 from kora.ir.json import JsonObjectField, parse_json_object
@@ -1193,6 +1194,7 @@ class BoundApprovalRecord:
     wait_status: str
     node_status: str
     run_status: str
+    evidence_valid: bool
 
     @property
     def revision(self) -> str:
@@ -1399,6 +1401,14 @@ def _build_bound_record(
         cost_digest=cost_digest,
         error=parsed_error,
     )
+    evidence_valid = repair_evidence_matches(item)
+    if item.status == "pending" and not evidence_valid:
+        item = BoundApprovalItem.model_validate(
+            {
+                **item.model_dump(mode="json", exclude={"form"}),
+                "form": {"kind": "unavailable"},
+            }
+        )
     return BoundApprovalRecord(
         scope=GraphResourceScope(namespace_id, str(graph_id), str(version_id)),
         run_id=str(run_id),
@@ -1410,6 +1420,7 @@ def _build_bound_record(
         wait_status=str(wait_status),
         node_status=str(node_status),
         run_status=str(run_status),
+        evidence_valid=evidence_valid,
     )
 
 
@@ -1599,6 +1610,8 @@ async def snapshot_bound_approval(
                 error_class=None if error is None else error.error_class,
                 reason=None if error is None else error.reason,
             )
+        if not record.evidence_valid:
+            raise BoundApprovalConflict("repair evidence is inconsistent")
         if record.revision != expected_revision:
             return None, BoundApprovalResolution(
                 status="stale",
@@ -1642,6 +1655,36 @@ async def snapshot_bound_approval(
             ),
             None,
         )
+
+
+async def expire_repair_review(context: ExpiryContext) -> bool:
+    request, ticket, node = approval_request.c, wait.c, node_instance.c
+    query = (
+        select(request.id)
+        .select_from(
+            node_instance.join(wait, ticket.node_instance_id == node.id).join(
+                approval_request, request.wait_id == ticket.id
+            )
+        )
+        .where(
+            node.run_id == context.run_id,
+            node.kind == "human_input",
+            node.status == "waiting",
+            ticket.status == WAIT_STATUS_OPEN,
+            ticket.kind == WAIT_KIND_APPROVAL,
+            ticket.wake_at <= normalise_timestamp(context.clock()),
+            request.node_instance_id == node.id,
+            request.status == APPROVAL_STATUS_PENDING,
+            request.bound_commit_sha.is_not(None),
+            request.bound_digests["repair.initiator"].as_string().is_not(None),
+        )
+        .limit(2)
+    )
+    requests = (await context.connection.scalars(query)).all()
+    if len(requests) != 1:
+        return False
+    result = await resolve_bound_approval(context, requests[0])
+    return result.status == "expired"
 
 
 async def resolve_bound_approval(
@@ -1782,6 +1825,8 @@ async def resolve_bound_approval(
             bound_commit_sha=record.item.bound_commit_sha,
             observed_head_sha=record.item.observed_head_sha,
         )
+    if not record.evidence_valid:
+        raise BoundApprovalConflict("repair evidence is inconsistent")
     active_target_ref = observation.current.ref
     if expected_target_ref is not None and active_target_ref != expected_target_ref:
         raise BoundApprovalConflict("pending_head target ref changed during resolution")
@@ -1892,6 +1937,11 @@ async def resolve_bound_approval(
             bound_commit_sha=record.item.bound_commit_sha,
             observed_head_sha=record.item.observed_head_sha,
         )
+    if (
+        record.item.bound_digests.get("repair.initiator")
+        == sha256(principal.owner.encode()).hexdigest()
+    ):
+        raise GraphAccountRejected()
     approved = answer.decision == "approve"
     new_status: Literal["approved", "rejected"] = "approved" if approved else "rejected"
     new_node_status = "succeeded" if approved else "failed"

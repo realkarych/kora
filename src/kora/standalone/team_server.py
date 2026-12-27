@@ -91,6 +91,7 @@ from kora.db.team_authorization_schema import team_authorization_available
 from kora.db.team_bootstrap import TeamBootstrapInputError, validate_namespace_name
 from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.locks import LockError
+from kora.engine.repair_plan import RepairPlan
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import WorkerClaimPoll
 from kora.ir.agent_workspace import RepositoryGrant, commit_id, project_name
@@ -128,6 +129,7 @@ from kora.protocols.time import Clock
 from kora.scheduler.loop import Scheduler, bounded_claim_scheduler
 from kora.standalone.agent_artifacts import AgentArtifacts
 from kora.standalone.agent_records import AgentRecords
+from kora.standalone.local_repair import read_repair
 from kora.standalone.report_result import (
     report_parameter_issue,
     selection_parameter_issue,
@@ -164,6 +166,7 @@ TEAM_OIDC_AUTH_ENDPOINT_ENV: Final = "KORA_TEAM_OIDC_AUTH_ENDPOINT"
 TEAM_OIDC_EXCHANGE_ENDPOINT_ENV: Final = "KORA_TEAM_OIDC_TOKEN_ENDPOINT"
 TEAM_OIDC_PUBLIC_KEY_ENV: Final = "KORA_TEAM_OIDC_PUBLIC_KEY_FILE"
 TEAM_REVIEW_REPOSITORIES_ENV: Final = "KORA_TEAM_REVIEW_REPOSITORIES"
+TEAM_REPAIR_ENV: Final = "KORA_TEAM_REPAIR"
 TEAM_GRAPH_PROTECTION_ENV: Final = "KORA_TEAM_GRAPH_PROTECTION"
 
 DEFAULT_NAMESPACE: Final = "default"
@@ -286,6 +289,7 @@ class TeamServerSettings:
     oidc: TeamOidcSettings | None = None
     worker_binding: TeamWorkerBindingSettings | None = None
     review_heads: GitHeadReader | None = None
+    repair: RepairPlan | None = None
     protection: ProtectionSettings | None = None
     unbound_harness: str = DEFAULT_HARNESS
     webhook_secrets: Path | None = None
@@ -341,11 +345,22 @@ def _webhook_secrets(
 
 
 def _review_heads(
-    environment: Mapping[str, str], oidc: TeamOidcSettings | None
-) -> GitHeadReader | None:
+    environment: Mapping[str, str],
+    oidc: TeamOidcSettings | None,
+    worker: TeamWorkerBindingSettings | None,
+) -> tuple[GitHeadReader | None, RepairPlan | None]:
     raw = environment.get(TEAM_REVIEW_REPOSITORIES_ENV)
+    repair = environment.get(TEAM_REPAIR_ENV)
+    if repair is not None and (
+        raw is None
+        or worker is None
+        or worker.runtime != "docker"
+        or worker.docker is None
+        or worker.harness != "codex"
+    ):
+        raise TeamServerConfigError("invalid_repair_configuration")
     if raw is None:
-        return None
+        return None, None
     if oidc is None:
         raise TeamServerConfigError("review_requires_oidc")
     try:
@@ -367,10 +382,17 @@ def _review_heads(
         ):
             raise TeamServerConfigError("invalid_review_repositories")
         paths[name] = path
+    search = os.get_exec_path(environment)
     try:
-        return GitHeadReader.for_repositories(paths, os.get_exec_path(environment))
+        heads = GitHeadReader.for_repositories(paths, search)
     except KoraProtocolError:
         raise TeamServerConfigError("invalid_review_repositories") from None
+    if repair is None:
+        return heads, None
+    try:
+        return heads, read_repair(repair, paths, search)
+    except (OSError, ValueError):
+        raise TeamServerConfigError("invalid_repair_configuration") from None
 
 
 def _validate_host(host: str) -> str:
@@ -621,6 +643,7 @@ def read_team_server_settings(
     except ValueError:
         raise TeamServerConfigError("invalid_graph_protection") from None
 
+    heads, repair = _review_heads(environment, oidc, worker_binding)
     return TeamServerSettings(
         database=database,
         namespace_name=namespace_name,
@@ -637,7 +660,8 @@ def read_team_server_settings(
         unbound_harness=harness,
         webhook_secrets=_webhook_secrets(environment, oidc),
         repository_grants=_projects(environment),
-        review_heads=_review_heads(environment, oidc),
+        review_heads=heads,
+        repair=repair,
         protection=protection,
     )
 
@@ -839,6 +863,15 @@ def build_team_server_apps(
     identifiers = IdentifierGenerator(clock.now)
     binding = settings.worker_binding
     runtime = binding.runtime if binding is not None else DEFAULT_RUNTIME
+    if settings.repair is not None and (
+        team is None
+        or settings.review_heads is None
+        or binding is None
+        or binding.docker is None
+        or runtime != "docker"
+        or binding.harness != "codex"
+    ):
+        raise TeamServerConfigError("invalid_repair_configuration")
     if binding is not None and binding.docker is not None:
         if team is not None and settings.worker_port is None:
             raise TeamServerConfigError("worker_application_unavailable")
@@ -882,6 +915,7 @@ def build_team_server_apps(
             controller.execution(),
             local_team=local_team,
             repository_grants=selection.repository_grants,
+            repair=settings.repair,
         )
         agent_execution = AgentExecution(
             database, clock, identifiers, limits, records, team=execution

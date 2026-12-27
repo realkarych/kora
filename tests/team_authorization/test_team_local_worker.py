@@ -44,7 +44,6 @@ from tests.team_authorization.test_team_server_cli_and_worker import (
     api_capture,
     case,
     client,
-    free_port,
     preparer,
     running_tls_server,
     signer,
@@ -309,7 +308,6 @@ async def live(
     viewer = await TeamCredentials(db, directory).issue(case.colleague, "cli", ctx)
     operator = {"authorization": "Bearer " + token.value}
     tls = write_tls_material(tmp_path)
-    port = free_port()
     incarnation = service.identifiers.new()
     domain = service.identifiers.new()
     worker_id = case.credential.principal.owner
@@ -345,7 +343,7 @@ async def live(
             "KORA_TEAM_WORKER_HARNESS": harness,
             "KORA_TEAM_WORKER_INCARNATION_ID": incarnation,
             "KORA_TEAM_WORKER_EXECUTION_DOMAIN_ID": domain,
-            "KORA_TEAM_WORKER_PORT": str(port),
+            "KORA_TEAM_WORKER_PORT": "0",
             **projects,
         },
         host="127.0.0.1",
@@ -412,7 +410,7 @@ async def live(
                 trust_env=False,
             ) as browser,
             running_tls_server(
-                apps.worker, build_team_tls_context(settings), port, service.diagnostics
+                apps.worker, build_team_tls_context(settings), 0, service.diagnostics
             ) as url,
         ):
             await apps.scheduler.recover()
