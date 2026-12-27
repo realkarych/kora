@@ -36,6 +36,16 @@ In the personal and team consoles, POST and DELETE requests use `strict-origin` 
 
 If the account has no readable namespaces, check which account is signed in. A team member needs Viewer access. After the grant changes, choose **Refresh access** to load the first page again.
 
+### Managing team access tokens
+
+On **Your session**, open [Access tokens](../web/src/AccessTokens.tsx) beside the account details. Sign in directly with OIDC to manage tokens. A session opened from a CLI link offers a sign-in link instead of token controls. Personal consoles omit the panel.
+
+Choose **Create CLI token** for `KORA_TOKEN` or **Create MCP token** for `KORA_MCP_TOKEN`. Each token lasts eight hours. Keep the value private. **Copy token** copies just the value. If the browser refuses clipboard access, copy the selected text manually. **Done** or Escape discards the one-time value and reloads the [active tokens](interfaces.md#manage-team-access-tokens). The console keeps the value out of URLs and browser storage.
+
+Check the purpose, token ID, creation time and expiry before choosing **Revoke** and **Confirm revocation**. Escape cancels confirmation and returns focus to **Revoke**. Use **Older tokens** to continue past 100 entries and **Refresh tokens** to return to the first page.
+
+Returning to the window discards any displayed value or pending confirmation, rechecks the session and reloads the open panel. HTTP 401 clears the signed-in view. HTTP 403 hides the controls. After a conflict or an interrupted change, check the list before trying again. If a token was issued but its value was lost, revoke it and create a replacement. The console never resubmits a change automatically.
+
 ### Reviewing a team result
 
 The session response marks the eligible namespace on the current page with `X-Kora-Inbox`. The server authorizes each request independently. Returning to the window hides the review and its decision buttons while Kora rechecks access and reloads the question. From run history, Kora first verifies that the run still awaits the same question. Feedback stays in memory and returns only for the same session, namespace, run, question and unexpired revision. Closing the review or losing access discards it.

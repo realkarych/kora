@@ -76,6 +76,20 @@ Before selecting a namespace, run `kora session --json`, call operating MCP `kor
 
 The [session page](../tests/api/test_session_parity.py) lists up to 100 readable namespaces with a `transcripts` flag for each. The team list requires Viewer access. An empty list means the signed-in user has no readable namespace. Continue with `next_cursor` as CLI `--cursor`, MCP or Python `cursor`, or the HTTP query parameter `cursor`. Each page checks current grants and binds the cursor to that credential or browser session. Use `kora session` for a readable list.
 
+### Manage team access tokens
+
+The [Access tokens panel](console.md#managing-team-access-tokens) uses the following browser authentication operations. Each requires a live, direct OIDC session on the configured HTTPS origin and rejects an `Authorization` header. A session opened through a CLI link cannot manage credentials. Responses carry `Cache-Control: no-store`.
+
+| Operation | Request and result |
+| --- | --- |
+| `GET /api/v1/auth/tokens` | Send an empty body. The response contains `items` and `next_cursor`. Each item contains only `token_id`, `purpose`, `created_at` and `expires_at`. |
+| `POST /api/v1/auth/tokens` | Send JSON with only `purpose` set to `cli` or `mcp`. HTTP 201 returns `token_id`, `purpose`, `expires_at` and the one-time `token` value. Its lifetime is eight hours. |
+| `DELETE /api/v1/auth/tokens/{token_id}` | Revoke the matching token owned by the signed-in user. HTTP 204 also covers absent, foreign and previously revoked IDs. |
+
+The [list](../tests/team_authorization/test_access_tokens.py) returns up to 100 unexpired, unrevoked tokens for the current owner in descending token ID order. When more remain, `next_cursor` holds the last ID on the page. Use `?cursor=ID` to continue. Each page rechecks access and selects IDs strictly below that value. A null cursor ends the list. Unknown or repeated parameters and malformed cursors return HTTP 422. The query never selects token values or digests.
+
+All three requests require `Sec-Fetch-Site: same-origin`. If present, `Origin` must match the console. POST and DELETE require it and a matching `X-CSRF-Token` header, `__Host-kora_csrf` cookie and session secret. Supply a CLI token through `KORA_TOKEN` or an MCP token through `KORA_MCP_TOKEN`. Neither client manages browser credentials.
+
 ### Publish a graph from Git
 
 Use the [support topic graph](../examples/support-topic/graph.py) with a Codex-compatible installation. Set `KORA_URL` and your own `KORA_TOKEN`. The author needs Editor in `default`. Deployment takes its namespace and graph name from the compiled document. Check both in review.

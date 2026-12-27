@@ -265,7 +265,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
       {browser?.view === 'Graphs' && <GraphCatalog ref={leaveGraph} initialGraph={browser.graph} namespace={browser.namespace} marker={marker} expire={expire}
         runs={graph => { navigate(() => navigation.openList(browser.namespace, graph)) }}
         close={exitBrowser} visit={run => navigate(() => navigation.fromSession(browser.namespace, run))} />}
-      {!browser && (!scope || open) && <SessionPanel access={access} dialog={open} close={close} team={authMode === 'oidc'}
+      {!browser && (!scope || open) && <SessionPanel access={access} marker={marker} expire={expire} dialog={open} close={close} team={authMode === 'oidc'}
         browse={(namespace, view) => {
           if (marker !== csrfToken()) { expire(); return }
           if (view === 'Runs') {

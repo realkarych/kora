@@ -70,6 +70,7 @@ TEAM_BROWSER_AUTH_OPERATIONS: frozenset[tuple[str, str]] = frozenset(
     {
         ("GET", "/api/v1/auth/oidc/login"),
         ("GET", "/api/v1/auth/oidc/callback"),
+        ("GET", "/api/v1/auth/tokens"),
         ("POST", "/api/v1/auth/tokens"),
         ("DELETE", "/api/v1/auth/tokens/{}"),
     }

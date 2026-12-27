@@ -332,6 +332,7 @@ async def test_only_a_direct_session_can_create_or_revoke_its_own_tokens(
         ]
         redeemed = await second.get(link.json()["url"], headers=REDEMPTION)
         refused.append(await second.delete(path, headers=mutation(second)))
+        refused.append(await second.get(TOKENS, headers=SAME_ORIGIN))
         refused.append(
             await second.post(TOKENS, headers=mutation(second), json={"purpose": "cli"})
         )
@@ -374,6 +375,7 @@ async def test_only_a_direct_session_can_create_or_revoke_its_own_tokens(
         ("GET", CURRENT_SESSION),
         ("GET", LOGIN),
         ("GET", CALLBACK),
+        ("GET", TOKENS),
         ("POST", TOKENS),
         ("DELETE", TOKENS + "/{}"),
     }

@@ -215,9 +215,12 @@ async def test_disabling_identity_prevents_issuance_and_use(
         await provider.authenticate(bearer(token), ctx)
     with pytest.raises(KoraProtocolError) as issuance:
         await provider.issue(owner, "mcp", ctx)
+    with pytest.raises(KoraProtocolError) as listing:
+        await provider.list_own(owner, None, ctx)
 
     assert_rejected(authentication.value)
     assert_rejected(issuance.value)
+    assert_rejected(listing.value)
 
 
 @pytest.mark.asyncio
@@ -250,7 +253,7 @@ async def test_expiry_and_shutdown_release_the_read(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["authenticate", "revoke", "issue"])
+@pytest.mark.parametrize("operation", ["authenticate", "list", "revoke", "issue"])
 async def test_cancellation_releases_pending_database_work(
     database: Database, directory: TeamDirectory, kora_capture: Capture, operation: str
 ) -> None:
@@ -259,7 +262,7 @@ async def test_cancellation_releases_pending_database_work(
     ledger = ConnectionLedger(database)
     ctx = replace(authentication_context(kora_capture), clock=AuthorityClock())
     token = await provider.issue(owner, "cli", ctx)
-    writer = operation != "authenticate"
+    writer = operation in ("issue", "revoke")
     capacity = database.settings.pool_size + database.settings.max_overflow
     if database.dialect is Dialect.SQLITE:
         capacity = 1 if writer else SQLITE_READERS
@@ -267,6 +270,8 @@ async def test_cancellation_releases_pending_database_work(
 
     async def attempt() -> object:
         entered.set()
+        if operation == "list":
+            return await provider.list_own(owner, None, ctx)
         if operation == "issue":
             return await provider.issue(owner, "mcp", ctx)
         if operation == "revoke":
@@ -395,6 +400,8 @@ async def test_membership_capacity_blocks_new_sign_in_and_token_issuance(
         await provider.browser_owner(PERSON, ctx)
     with pytest.raises(KoraProtocolError) as issuance:
         await provider.issue(owner, "mcp", ctx)
+    with pytest.raises(KoraProtocolError) as listing:
+        await provider.list_own(owner, None, ctx)
     with pytest.raises(KoraProtocolError) as existing:
         await provider.authenticate(bearer(token), ctx)
     async with database.read_transaction() as reader:
@@ -407,5 +414,6 @@ async def test_membership_capacity_blocks_new_sign_in_and_token_issuance(
     assert len(principal.team_grants) == MAX_MEMBERSHIPS
     assert_rejected(browser.value)
     assert_rejected(issuance.value)
+    assert_rejected(listing.value)
     assert existing.value.code == "authentication_failed"
     assert tokens == [token.token_id]

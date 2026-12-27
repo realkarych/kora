@@ -103,6 +103,9 @@ async function browserOrigins(browser: Browser, diagnostics: Diagnostics, html: 
 
     await page.goto(site + '/console/session')
     if (allowed) await page.getByText('operator', { exact: true }).waitFor()
+    const tokens = page.getByRole('button', { name: 'Access tokens', exact: true })
+    assert.equal(await tokens.count(), allowed && mode === 'oidc' ? 1 : 0)
+    assert.equal(await page.getByRole('region', { name: 'Access tokens' }).count(), 0)
     const result = await page.evaluate(async ({ candidates, run }) => {
       const path = '/run-events.js'
       const api = await import(path) as typeof import('../../src/api/runEvents.ts')

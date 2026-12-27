@@ -409,3 +409,64 @@
 .release-trials textarea { width: 100%; resize: vertical; }
 .release-trials div:not(:empty) { padding-block: 12px; }
 .release-trials div + div { border-top: 1px solid var(--line); }
+
+.session-home .token-toggle, .access-tokens button, .token-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.session-home .token-toggle[aria-expanded="true"] {
+  background: var(--selected);
+  color: var(--accent);
+  border-color: var(--selection-line);
+}
+.access-tokens { padding: 0 0 24px; margin-bottom: 24px; border-bottom: 1px solid var(--line); }
+.access-tokens > .token-actions:first-child { justify-content: space-between; margin-bottom: 12px; }
+.access-tokens > .token-actions:first-child button { color: var(--accent); border-color: transparent; }
+.access-tokens [role="status"] { padding: 4px 0; }
+.access-tokens [role="status"]:empty { padding: 0; }
+.access-tokens .token-actions > span { color: var(--muted); }
+.access-tokens ul { padding: 0; margin: 16px 0 8px; list-style: none; }
+.access-tokens li {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr auto;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 12px 0;
+  border-top: 1px solid var(--faint);
+}
+.access-tokens li .token-actions { grid-column: 1 / -1; justify-content: flex-end; }
+.access-tokens li > div { color: var(--muted); }
+.access-tokens li :is(strong, time, code) { color: var(--text); }
+.access-tokens li time { display: block; }
+.access-tokens .token-revoke { color: var(--danger); }
+.access-tokens .token-revoke:hover { background: var(--danger-bg); }
+.token-receipt { max-width: 44rem; padding: 16px; border-radius: 8px; background: var(--attention-bg); }
+.token-receipt label { font-weight: 700; }
+.token-receipt code { display: inline; user-select: all; }
+.token-receipt textarea {
+  width: 100%;
+  display: block;
+  font: 14px/20px var(--font-mono);
+  resize: vertical;
+  padding: 10px;
+  border: 1px solid var(--line-gray);
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--canvas);
+}
+.token-receipt .token-actions { margin: 12px 0; }
+@media (max-width: 920px) {
+  .access-tokens li { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; }
+  .access-tokens li > div:first-child { grid-column: 1 / -1; }
+  .access-tokens li > div:nth-child(3) { grid-column: 1; }
+  .access-tokens li > button { grid-column: 2; grid-row: 2 / 4; }
+  .access-tokens li time { display: inline; }
+  .session-home .token-toggle, .run-timeline .access-tokens button { min-height: 44px; }
+}
+@media (max-width: 440px) {
+  .access-tokens li { display: flex; flex-direction: column; align-items: flex-start; }
+  .access-tokens li .token-actions { justify-content: flex-start; }
+  .token-receipt textarea { font-size: 16px; min-height: 84px; }
+}

@@ -8,6 +8,7 @@ from kora.db.connection import Database
 from kora.db.identifiers import IdentifierGenerator, is_identifier
 from kora.db.migrations import require_installed_schema
 from kora.db.team_authentication import (
+    ActiveToken,
     Membership,
     TeamDirectory,
     TokenPurpose,
@@ -132,6 +133,22 @@ class TeamCredentials:
             raise_safe(_failure(ctx, "session", error))
         ctx.logger.emit(OUTCOME, operation="session", outcome="accepted")
         return principal
+
+    async def list_own(
+        self, owner_id: str, cursor: str | None, ctx: AuthenticationContext
+    ) -> tuple[ActiveToken, ...]:
+        try:
+            async with self._database.read_snapshot() as reader:
+                await self._directory.require_schema(reader)
+                tokens = await self._directory.active_tokens(
+                    reader, owner_id, ctx.clock.now(), cursor
+                )
+        except self._errors as error:
+            raise_safe(_failure(ctx, "list", error))
+        if tokens is None:
+            raise _failure(ctx, "list")
+        ctx.logger.emit(OUTCOME, operation="list", outcome="accepted")
+        return tokens
 
     async def issue(
         self,
