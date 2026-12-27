@@ -108,8 +108,8 @@ async def test_admission_wait_migration_preserves_history_and_recovers_indexes(
 
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0027",
-            "attempt_traces_0044",
-            17,
+            "run_reviews_0045",
+            18,
         )
         assert repeated.steps == 0
         assert after == before

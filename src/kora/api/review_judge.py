@@ -1,0 +1,363 @@
+import asyncio
+import re
+import socket
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from hashlib import sha256
+from ipaddress import IPv6Address, ip_address
+from typing import Protocol
+from urllib.parse import urlsplit
+
+import httpx
+from pydantic import ValidationError
+
+from kora.api.review_checks import Checked, Fixture
+from kora.engine.judge import (
+    Criterion,
+    Fact,
+    FactRef,
+    JudgeProfile,
+    JudgeRequest,
+    Judgment,
+    Live,
+    ReviewAccess,
+    ReviewModel,
+    Rubric,
+    RunEvidence,
+    Verdict,
+    prepare_review,
+)
+from kora.ir.vcs_ref_json import decode_strict_json
+from kora.models.run_result import RunResult
+from kora.models.run_review import Assessment
+from kora.observability.settings import MIN_SECRET_LENGTH
+from kora.protocols.authentication import Principal
+from kora.protocols.identity import Count, Sha256
+
+RUBRIC = Rubric(
+    version="ci_quote.v1",
+    owner="kora",
+    criterion=Criterion(
+        id="cause",
+        question="Does the quote explain the cause or only a consequence?",
+        required_sources=("log",),
+        impact="human_review",
+    ),
+)
+PHRASES = (
+    "Upload cancelled",
+    "Upstream build failed before packaging",
+    "Upstream build failed",
+    "No artifact to package",
+    "Runner lost connection before tests started",
+    "Runner lost connection",
+    "Setup failed",
+    "AssertionError: expected 12, got 10",
+    "expected 12, got 10",
+    "test_cart_total FAILED",
+    "AssertionError",
+)
+
+
+class JudgeReply(ReviewModel):
+    request_digest: Sha256
+    verdict: Verdict
+    input_tokens: Count
+    output_tokens: Count
+    cost_microusd: Count | None
+
+
+class Provider(Protocol):
+    @property
+    def profile(self) -> JudgeProfile: ...
+    async def evaluate(self, request: JudgeRequest) -> JudgeReply: ...
+
+
+def _public_ip(value: str) -> str:
+    address = ip_address(value)
+    if (
+        not address.is_global
+        or address.is_multicast
+        or address.is_reserved
+        or isinstance(address, IPv6Address)
+        and (
+            address.scope_id is not None
+            or address.ipv4_mapped is not None
+            or address.sixtofour is not None
+            or address.is_site_local
+        )
+    ):
+        raise ValueError("non-public judge address")
+    return str(address)
+
+
+def _endpoint(value: str) -> httpx.URL:
+    if (
+        len(value) > 2048
+        or not value.startswith("https://")
+        or not value.isascii()
+        or not value.isprintable()
+        or not set(value).isdisjoint("?#\\ ")
+    ):
+        raise ValueError("invalid judge URL")
+    parsed = urlsplit(value)
+    host = parsed.hostname
+    if (
+        not host
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.port == 0
+        or parsed.netloc.endswith(":")
+        or "%" in host
+    ):
+        raise ValueError("invalid judge authority")
+    try:
+        ip_address(host)
+    except ValueError:
+        domain = host.removesuffix(".")
+        if (
+            domain == "localhost"
+            or domain.endswith(".localhost")
+            or len(domain) > 253
+            or not all(
+                re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                for label in domain.split(".")
+            )
+            or re.fullmatch(r"(?:[0-9]+|0x[a-f0-9]+)", domain.split(".")[-1])
+        ):
+            raise ValueError("invalid judge host") from None
+    else:
+        _public_ip(host)
+    target = httpx.URL(value)
+    if target.raw_host.decode("ascii") != host or (target.port or 443) != (
+        parsed.port or 443
+    ):
+        raise ValueError("ambiguous judge authority")
+    return target
+
+
+async def _resolve(host: str, port: int) -> tuple[str, ...]:
+    records = await asyncio.get_running_loop().getaddrinfo(
+        host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP
+    )
+    return tuple(str(record[4][0]) for record in records)
+
+
+@dataclass(frozen=True)
+class RemoteJudge:
+    url: str
+    profile: JudgeProfile
+    token: str = field(repr=False)
+    resolve: Callable[[str, int], Awaitable[tuple[str, ...]]] = _resolve
+    transport: httpx.AsyncBaseTransport | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        _endpoint(self.url)
+
+    async def evaluate(self, request: JudgeRequest) -> JudgeReply:
+        target = _endpoint(self.url)
+        host = target.raw_host.decode("ascii")
+        addresses = await self.resolve(host, target.port or 443)
+        if not addresses:
+            raise OSError("judge host unavailable")
+        try:
+            approved = tuple(_public_ip(address) for address in addresses)
+        except ValueError:
+            raise OSError("judge host unavailable") from None
+        payload = {
+            "model": self.profile.model,
+            "request_digest": request.digest,
+            "request": request.model_dump(mode="json"),
+            "max_output_tokens": 512,
+        }
+        async with (
+            httpx.AsyncClient(
+                trust_env=False,
+                timeout=3,
+                follow_redirects=False,
+                transport=self.transport,
+            ) as client,
+            client.stream(
+                "POST",
+                target.copy_with(host=approved[0]),
+                extensions={"sni_hostname": host},
+                json=payload,
+                headers={
+                    "Host": target.netloc.decode("ascii"),
+                    "Authorization": "Bearer " + self.token,
+                    "Accept-Encoding": "identity",
+                },
+            ) as response,
+        ):
+            response.raise_for_status()
+            media = response.headers.get_list("content-type")
+            if (
+                len(media) != 1
+                or media[0].partition(";")[0].strip().lower() != "application/json"
+                or response.headers.get("content-encoding", "identity").strip().lower()
+                != "identity"
+            ):
+                raise ValueError("invalid judge response headers")
+            data = bytearray()
+            async for chunk in response.aiter_raw():
+                if len(data) + len(chunk) > 16384:
+                    raise ValueError("oversize reply")
+                data.extend(chunk)
+            if not isinstance(decode_strict_json(data, 16384, 10), dict):
+                raise ValueError("invalid reply")
+            return JudgeReply.model_validate_json(data)
+
+
+def configured_judge(environment: Mapping[str, str]) -> RemoteJudge | None:
+    url = environment.get("KORA_REVIEW_JUDGE_URL", "")
+    model = environment.get("KORA_REVIEW_JUDGE_MODEL", "")
+    token = environment.get("KORA_REVIEW_JUDGE_TOKEN", "")
+    if not url and not model and not token:
+        return None
+    if (
+        not re.fullmatch("[A-Za-z0-9._-]{1,64}", model)
+        or len(token) < MIN_SECRET_LENGTH
+        or not re.fullmatch(r"[!-~]{1,4096}", token)
+    ):
+        raise ValueError("incomplete judge configuration")
+    try:
+        return RemoteJudge(
+            url,
+            JudgeProfile(
+                model=model,
+                harness="review_https_v1",
+                settings_digest=sha256((url + "|" + model).encode()).hexdigest(),
+            ),
+            token,
+        )
+    except (ValueError, httpx.InvalidURL):
+        raise ValueError("incomplete judge configuration") from None
+
+
+def _excerpt(log: str, quote: str) -> str | None:
+    if quote not in PHRASES:
+        return None
+    fragments = sorted((log.index(text), text) for text in PHRASES if text in log)
+    selected: list[str] = []
+    end = 0
+    for start, phrase in sorted(fragments, key=lambda pair: (pair[0], -len(pair[1]))):
+        if start >= end:
+            selected.append(phrase)
+            end = start + len(phrase)
+    return ". ".join(selected) if selected else None
+
+
+async def judge(
+    provider: Provider | None,
+    principal: Principal,
+    namespace: str,
+    sample: Fixture,
+    result: RunResult | None,
+    event_id: str | None,
+    checked: Checked,
+    assessment: Assessment,
+) -> Assessment:
+    if provider is None or not sample.ci:
+        return assessment.model_copy(
+            update={"judge": "unavailable", "needs_human_review": True}
+        )
+    run = "unavailable" if result is None else result.run_id
+    answer = checked.answer
+    excerpt = _excerpt(sample.ci.log, answer.quote) if answer else None
+    facts: tuple[Fact, ...] = ()
+    if result and event_id and excerpt and answer and checked.check == "pass":
+        facts = (
+            Fact(
+                confirmed=True,
+                source="log",
+                excerpt=excerpt,
+                ref=FactRef(
+                    run_id=run,
+                    attempt_id=result.attempt_id,
+                    event_id=event_id,
+                    artifact_digest=sample.digest,
+                    line_ref=1
+                    + sample.ci.log[: sample.ci.log.index(answer.quote)].count("\n"),
+                ),
+            ),
+        )
+    request = prepare_review(
+        ReviewAccess(
+            principal=principal,
+            namespace_id=namespace,
+            run_id=run,
+            owned_attempts=(result.attempt_id,) if result and event_id else (),
+            blind_arm=None,
+            judge_allowed=True,
+            within_retention=True,
+        ),
+        RunEvidence(
+            namespace_id=namespace,
+            run_id=run,
+            status="succeeded" if result else "failed",
+            origin="production",
+            visibility="full" if facts else "truncated_required_evidence",
+            facts=facts,
+        ),
+        answer,
+        RUBRIC,
+        checked.check,
+    )
+    if isinstance(request, str):
+        return assessment.model_copy(
+            update={"judge": request, "needs_human_review": True}
+        )
+    base = assessment.model_copy(
+        update={
+            "model": provider.profile.model,
+            "profile_digest": provider.profile.settings_digest,
+            "request_digest": request.digest,
+            "judge": "error",
+            "needs_human_review": True,
+        }
+    )
+    try:
+        async with asyncio.timeout(3):
+            reply = await provider.evaluate(request)
+        execution = Live(
+            adapter=provider.profile.harness,
+            input_tokens=reply.input_tokens,
+            output_tokens=reply.output_tokens,
+            token_limit=4096,
+            cost_microusd=reply.cost_microusd,
+            budget_microusd=2**63 - 1,
+        )
+        base = base.model_copy(
+            update={
+                "input_tokens": reply.input_tokens,
+                "output_tokens": reply.output_tokens,
+                "judge_microusd": reply.cost_microusd,
+            }
+        )
+        if (
+            execution.input_tokens + execution.output_tokens > execution.token_limit
+            or execution.output_tokens > 512
+        ):
+            return base
+        judgment = Judgment(
+            request=request,
+            request_digest=reply.request_digest,
+            profile=provider.profile,
+            execution=execution,
+            verdict=reply.verdict,
+        )
+        label = judgment.verdict.label
+        return base.model_copy(
+            update={
+                "judge": label,
+                "citation": judgment.verdict.citations[0].ref.event_id,
+                "reason": "weak_quote"
+                if label == "does_not_support"
+                else checked.reason,
+                "needs_human_review": True,
+            }
+        )
+    except (httpx.HTTPError, TimeoutError, OSError):
+        return base.model_copy(update={"judge": "unavailable"})
+    except (ValidationError, ValueError):
+        return base

@@ -153,6 +153,12 @@ from kora.models.run_list import (
     UtcFilter,
 )
 from kora.models.run_result import RESULT_BYTES, RunResult
+from kora.models.run_review import (
+    HISTORY_BYTES,
+    ReviewCommand,
+    ReviewReceipt,
+    RunReview,
+)
 from kora.models.runs import AcceptedRun, SkippedRun, StartOutcome, TriggerRequest
 from kora.models.schedules import ScheduleCommand, ScheduleResponse
 from kora.models.team_admin import (
@@ -228,6 +234,7 @@ RUN_EVENTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/events"
 CANCEL_PREVIEW_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cancel-preview"
 CANCEL_RUN_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cancel"
 CANCEL_CURSOR = TypeAdapter(CancellationCursor)
+RUN_REVIEW_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/review"
 RUN_COST_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cost"
 ATTEMPT_TRACE_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/attempts/{attempt}/trace"
 RUN_INPUTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/inputs"
@@ -527,6 +534,12 @@ class SavedRunInputs:
     """Pinned release and submitted parameters, omitted when truncated."""
 
     response: RunInputs
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewResult:
+    response: RunReview | ReviewReceipt
     document: JsonObject
 
 
@@ -1912,6 +1925,61 @@ class KoraClient:
             ),
             decode,
             response_limit=INPUTS_BYTES,
+        )
+
+    async def get_run_review(
+        self, namespace: NamespaceName, run_id: RunIdentity
+    ) -> ReviewResult:
+        """Read timing and currently visible review evidence."""
+        validate_target(namespace, "run_id", run_id)
+
+        def decode(value: JsonObject) -> ReviewResult:
+            response = RunReview.model_validate(value)
+            if (
+                response.run_id != run_id
+                or run_id not in response.sample
+                or not all(
+                    entry.run_id == run_id and entry.version_id == response.version_id
+                    for entry in response.entries
+                )
+            ):
+                raise ValueError("incorrect run")
+            return ReviewResult(response, value)
+
+        return await self._request_json(
+            "GET",
+            RUN_REVIEW_PATH.format(
+                ns=quote(namespace, safe=""), run=quote(run_id, safe="")
+            ),
+            decode,
+            response_limit=HISTORY_BYTES,
+        )
+
+    async def review_run(
+        self, namespace: NamespaceName, run_id: RunIdentity, command: ReviewCommand
+    ) -> ReviewResult:
+        """Submit an explicit operator review action with a stable request key."""
+        validate_target(namespace, "run_id", run_id)
+
+        def decode(value: JsonObject) -> ReviewResult:
+            response = ReviewReceipt.model_validate(value)
+            if (
+                response.run_id != run_id
+                or response.key != command.key
+                or (response.entry.action if response.entry else "draft")
+                != command.operation.action
+            ):
+                raise ValueError("incorrect receipt")
+            return ReviewResult(response, value)
+
+        return await self._request_json(
+            "POST",
+            RUN_REVIEW_PATH.format(
+                ns=quote(namespace, safe=""), run=quote(run_id, safe="")
+            ),
+            decode,
+            body=command.model_dump(mode="json"),
+            response_limit=HISTORY_BYTES,
         )
 
     async def compare_evals(

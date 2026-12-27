@@ -16,7 +16,6 @@ from kora.db import (
     MIGRATION_STARTED,
 )
 from kora.db.artifact_reads_schema import artifact_reads_available
-from kora.db.attempt_traces_v1 import ATTEMPT_TRACES_REVISION
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.connection import (
     SQLITE_BUSY_TIMEOUT_SECONDS,
@@ -39,11 +38,13 @@ from kora.db.migrations.environment import (
     upgrade_to_head,
 )
 from kora.db.run_list_schema import run_list_available
+from kora.db.run_reviews_v1 import RUN_REVIEWS_REVISION
 from kora.db.team_authorization_schema import (
     attempt_traces_available,
     evaluations_available,
     experiments_available,
     protection_available,
+    run_reviews_available,
     team_authorization_available,
 )
 from kora.db.webhook_binding_schema import webhook_binding_available
@@ -154,6 +155,7 @@ async def database_is_at_head(database: Database) -> bool:
             or not await connection.run_sync(protection_available)
             or not await connection.run_sync(experiments_available)
             or not await connection.run_sync(attempt_traces_available)
+            or not await connection.run_sync(run_reviews_available)
         ):
             return False
         if not await connection.run_sync(run_list_available):
@@ -186,7 +188,7 @@ async def _upgrade(
         database = open_database(settings)
         ordinary_upgrade = (
             settings.dialect is Dialect.SQLITE
-            and head_revision(alembic_config()) == ATTEMPT_TRACES_REVISION
+            and head_revision(alembic_config()) == RUN_REVIEWS_REVISION
         )
         async with database.migration_connection(
             ordinary_upgrade=ordinary_upgrade
@@ -201,7 +203,7 @@ async def _upgrade(
     except SqliteOrdinaryUpgradeCurrent:
         if not ordinary_upgrade:
             raise
-        revision = ATTEMPT_TRACES_REVISION
+        revision = RUN_REVIEWS_REVISION
         dialect = str(Dialect.SQLITE)
         log = migration_logger()
         if log is not None:

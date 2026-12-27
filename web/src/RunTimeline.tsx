@@ -8,6 +8,7 @@ import RunIdentity from './RunIdentity'
 import RunGraph from './RunGraph'
 import { topologyEnabled, useTopology } from './useTopology'
 import RunCost from './RunCost'
+import RunReview from './RunReview'
 import AttemptTrace from './AttemptTrace'
 import type { Detail } from './api/artifacts'
 import RunArtifacts from './RunArtifacts'
@@ -615,6 +616,8 @@ export default function RunTimeline({
         queues={queues} paging={paging} inspect={inspectNode} stepActions={stepActions}
         filtered={filtered} filter={filter} />}
       <div className="run-report">
+        {page && !source && !origin && inspectable && !historical && !unlisted &&
+          <RunReview key={namespace + run + page.graph_version_id + marker + access} {...scope} version={page.graph_version_id} visit={visit} />}
         {page && keepSummary && <RunSummary mapped={!!topology.definition} key={page.graph_version_id} graphVersion={page.graph_version_id}
           historical={historical} namespace={namespace} run={run} observedEnd={observedEnd}
           revision={revision} busy={busy} syncResult={syncResult} usage={usage}

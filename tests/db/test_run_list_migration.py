@@ -5,7 +5,6 @@ from alembic import command
 from sqlalchemy import select, text
 
 from kora.db.artifact_reads_v1 import ARTIFACT_READS_REVISION
-from kora.db.attempt_traces_v1 import ATTEMPT_TRACES_REVISION
 from kora.db.connection import (
     Database,
     DatabaseSettings,
@@ -16,6 +15,7 @@ from kora.db.migrations import current_revision, database_is_at_head, upgrade_da
 from kora.db.migrations.environment import alembic_config
 from kora.db.run_list_schema import run_list_available
 from kora.db.run_list_v1 import RUN_LIST_INDEX, RUN_LIST_REVISION
+from kora.db.run_reviews_v1 import RUN_REVIEWS_REVISION
 from kora.db.tables import run
 from tests.db.seed import START, Seeder
 from tests.db.test_ordinary_sqlite_upgrade import prepare_revision
@@ -49,7 +49,7 @@ async def test_run_list_upgrade_preserves_existing_runs_and_refuses_downgrade(
     try:
         with pytest.raises(
             RuntimeError,
-            match="^restore a compatible backup to downgrade attempt traces$",
+            match="^restore a compatible backup to downgrade run reviews$",
         ):
             async with after.migration_connection() as migrator:
                 await migrator.run_sync(
@@ -68,13 +68,13 @@ async def test_run_list_upgrade_preserves_existing_runs_and_refuses_downgrade(
     assert absent
     assert (report.from_revision, report.to_revision, report.steps) == (
         ARTIFACT_READS_REVISION,
-        ATTEMPT_TRACES_REVISION,
-        5,
+        RUN_REVIEWS_REVISION,
+        6,
     )
     assert repeat.steps == 0
     assert ready
     assert present
-    assert revision == ATTEMPT_TRACES_REVISION
+    assert revision == RUN_REVIEWS_REVISION
     assert preserved == original
 
 

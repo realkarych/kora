@@ -23,6 +23,7 @@ from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.graph_services import GraphServices, deployment_selection
 from kora.api.installed_scheduler import installed_root_admission
 from kora.api.installed_worker import installed_worker_profile
+from kora.api.review_judge import configured_judge
 from kora.api.run_cancellation import RunCancellationRoutes
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
@@ -210,6 +211,7 @@ class PersonalService:
             ),
             run_actions=RunActionsRoute(database, self.clock),
             run_events=RunEventRoute(database, self.clock),
+            review_provider=configured_judge(os.environ),
             run_result=RunResultRoute(database, self.records.read),
             run_artifacts=RunArtifactsRoute(database, self.clock),
             artifact_detail=ArtifactDetailRoute(database, self.clock),

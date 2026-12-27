@@ -10,10 +10,10 @@ from kora.db.artifact_reads_v1 import (
     ARTIFACT_READS_REVISION,
     ARTIFACT_RUN_STATUS_INDEX,
 )
-from kora.db.attempt_traces_v1 import ATTEMPT_TRACES_REVISION
 from kora.db.connection import Database, DatabaseSettings, SqliteOrdinaryUpgradeRefused
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
+from kora.db.run_reviews_v1 import RUN_REVIEWS_REVISION
 from kora.db.tables import artifact_lineage, artifact_version
 from kora.db.team_authorization_schema import team_authorization_available
 from kora.db.webhook_binding_schema import webhook_binding_available
@@ -150,16 +150,16 @@ async def test_artifact_reads_migration_upgrades_and_refuses_downgrade(
     assert pre_head is False
     assert (report.from_revision, report.to_revision, report.steps) == (
         WEBHOOK_BINDING_REVISION,
-        ATTEMPT_TRACES_REVISION,
-        6,
+        RUN_REVIEWS_REVISION,
+        7,
     )
     assert repeat.steps == 0
     assert head_up is True
-    assert up_rev == ATTEMPT_TRACES_REVISION
+    assert up_rev == RUN_REVIEWS_REVISION
     assert up_available is True
     assert up_team is True
     assert post_head is True
-    assert post_rev == ATTEMPT_TRACES_REVISION
+    assert post_rev == RUN_REVIEWS_REVISION
     assert post_available is True
     assert post_webhook is True
     assert ARTIFACT_RUN_STATUS_INDEX in post_artifact_indexes

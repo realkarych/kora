@@ -1,6 +1,6 @@
 # Task waits and process review
 
-These read-only components are prepared for the [console](console.md). They have no route or data reader yet. Their [view models](../web/src/workflowViews.ts) describe already authorized observations. The enclosing console page owns access checks, removes protected details during revalidation and supplies fresh data only for the same selection. A disclosure hides detail visually and provides no access control.
+The [Console run page](../web/src/RunTimeline.tsx) mounts these views through [RunReview](../web/src/RunReview.tsx). Its [reader](../web/src/api/runReview.ts) uses the [run review API](run-review.md). Their [view models](../web/src/workflowViews.ts) describe already authorized observations. The enclosing console page owns access checks, removes protected details during revalidation and supplies fresh data only for the same selection. A disclosure hides detail visually and provides no access control.
 
 ## Product engineer
 

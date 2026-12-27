@@ -173,6 +173,8 @@ The pair of issuer and subject identifies one team owner with exact, case-sensit
 
 ADR-0031 reserves a controlled maintenance window for event positions. Use the next free ordinary revision after the deployed head when preparing that change. Before switching, verify the database and release, stop old writers and admission, prepare and validate positions, and keep incomplete work resumable. Reopen only with compatible writers and startup checks. An ordinary schema migration grants no installed execution authority.
 
+Revision [`run_reviews_0045`](../src/kora/db/migrations/versions/0045_run_reviews.py) adds [run review records](../src/kora/db/run_reviews_v1.py) under the same upgrade leases and checks the attempt trace catalog first. Each entry binds a run and request key to a command digest, timestamps and a bounded JSON receipt. The earliest transcript or artifact deadline of the source runs controls visibility. Reads exclude expired rows immediately. A reservation first removes an expired row for the same run and key, then removes up to 32 other expired rows. Reviewed cases stay in Git. Stop previous writers before migrating. Downgrade requires a compatible backup.
+
 #### Personal SQLite backups and upgrades
 
 On a personal Mac, [install the new release](../scripts/install_personal.sh) in a fresh application directory. Stop the service and back up the database and artifact store together. Protect the backup like the original private state. Upgrade in place with the original state directory, ownership and permissions intact.

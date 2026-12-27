@@ -16,6 +16,7 @@ from kora.db.team_authorization_schema import (
     evaluations_available,
     experiments_available,
     protection_available,
+    run_reviews_available,
     team_authorization_available,
 )
 from kora.db.webhook_binding_schema import webhook_binding_available
@@ -110,6 +111,7 @@ class SharedMigrationLease:
                 or not await connection.run_sync(protection_available)
                 or not await connection.run_sync(experiments_available)
                 or not await connection.run_sync(attempt_traces_available)
+                or not await connection.run_sync(run_reviews_available)
             ):
                 raise MigrationLeaseUnavailable()
             if not await connection.run_sync(run_list_available):

@@ -2412,6 +2412,20 @@ def compose_application(
         )
 
     @evaluations.command(
+        name="review",
+        help="Read evidence or use --action with a JSON command on stdin.",
+    )
+    def review_run(
+        run_id: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        action: bool = typer.Option(False, "--action"),
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.run_review import review_command
+
+        review_command(environment, diagnostics, run_id, namespace, action, as_json)
+
+    @evaluations.command(
         name="compare",
         help=(
             "Compare two pinned versions using saved runs. Read the comparison "
