@@ -275,7 +275,7 @@ def test_document_measurement_manifest_and_worker_inventory() -> None:
     wide = graph_inventory(materialized_document(1000, wide=True))
     nested = graph_inventory(materialized_document(1000, nested=True))
 
-    assert len(CONFIGURATIONS) == 54
+    assert len(CONFIGURATIONS) == 53
     assert len(workloads) == 64
     assert sum(row[3] for row in workloads) == 1160
     assert flat["nodes"] == wide["nodes"] == nested["nodes"] == 1000

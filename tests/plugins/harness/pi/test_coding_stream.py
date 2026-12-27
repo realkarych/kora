@@ -8,9 +8,8 @@ from kora.ir.json import JsonObject, JsonValue
 from kora.ir.structured_json import MAX_JSON_BYTES
 from kora.plugins.harness.codex.personal import FRAME_BYTES, PersonalTurnError
 from kora.plugins.harness.codex.personal_result import PersonalResultError
-from kora.plugins.harness.pi.coding_stream import read_coding_turn
 from kora.plugins.harness.pi.personal import PiUsageSink
-from kora.plugins.harness.pi.personal_stream import read_pi_turn
+from kora.plugins.harness.pi.personal_stream import read_pi_turn, read_team_turn
 
 _ZERO: JsonObject = dict.fromkeys(
     ("input", "output", "cacheRead", "cacheWrite", "totalTokens"), 0
@@ -33,6 +32,7 @@ def _events(
     first: JsonObject = _USAGE,
     mcp: bool = False,
     codemode: bool = False,
+    image: bool = True,
 ) -> list[JsonObject]:
     events: list[JsonObject] = []
     messages: list[JsonValue] = []
@@ -76,15 +76,12 @@ def _events(
                 }
             )
         if i == 0:
-            pair(
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": "private"},
-                        {"type": "image", "mimeType": "image/png", "data": "YQ=="},
-                    ],
-                }
-            )
+            content: list[JsonValue] = [{"type": "text", "text": "private"}]
+            if image:
+                content.append(
+                    {"type": "image", "mimeType": "image/png", "data": "YQ=="}
+                )
+            pair({"role": "user", "content": content})
         usage = first if i == 0 else _USAGE
         tools = ["bash", "read"] if i < turns - 1 else []
         if mcp and tools:
@@ -204,8 +201,8 @@ def _wire(events: list[JsonObject]) -> bytes:
     return b"".join(json.dumps(event).encode() + b"\n" for event in events)
 
 
-def coding_wire() -> bytes:
-    return _wire(_events())
+def coding_wire(*, image: bool = True) -> bytes:
+    return _wire(_events(image=image))
 
 
 def _reader(data: bytes) -> asyncio.StreamReader:
@@ -221,7 +218,7 @@ async def test_parallel_or_deferred_tools_and_fenced_final_json(*, mcp: bool) ->
     sink = PiUsageSink()
     data = _wire(_events(3, answer='```json\n{"ok":true}\n```', mcp=mcp))
 
-    result = await read_coding_turn(_reader(data), sink, mcp=mcp, images=1)
+    result = await read_pi_turn(_reader(data), sink, mcp=mcp, images=1)
 
     assert result.output is not None
     assert result.output.value == {"ok": True}
@@ -241,10 +238,10 @@ async def test_parallel_or_deferred_tools_and_fenced_final_json(*, mcp: bool) ->
 async def test_partial_and_missing_usage_remain_visible() -> None:
     partial = {key: value for key, value in _USAGE.items() if key != "reasoning"}
 
-    known = await read_coding_turn(
+    known = await read_pi_turn(
         _reader(_wire(_events(first=partial))), PiUsageSink(), mcp=False, images=1
     )
-    gap = await read_coding_turn(
+    gap = await read_pi_turn(
         _reader(_wire(_events(first=_ZERO))), PiUsageSink(), mcp=False, images=1
     )
 
@@ -262,13 +259,13 @@ async def test_coding_stream_is_refused_by_other_modes() -> None:
     data = _wire(_events(3, mcp=True))
 
     with pytest.raises(PersonalTurnError):
-        await read_coding_turn(_reader(data), PiUsageSink(), mcp=False, images=1)
+        await read_pi_turn(_reader(data), PiUsageSink(), mcp=False, images=1)
     with pytest.raises(PersonalTurnError):
-        await read_coding_turn(_reader(data), PiUsageSink(), mcp=True, images=0)
+        await read_pi_turn(_reader(data), PiUsageSink(), mcp=True, images=0)
     with pytest.raises(PersonalTurnError):
         await read_pi_turn(_reader(data), PiUsageSink())
     with pytest.raises(PersonalTurnError):
-        await read_pi_turn(_reader(data), PiUsageSink(), team=True)
+        await read_team_turn(_reader(data), PiUsageSink())
 
 
 @pytest.mark.asyncio
@@ -288,7 +285,7 @@ async def test_invalid_final_output_retains_cost(answer: str) -> None:
     data = _wire(_events(answer=answer))
 
     with pytest.raises(PersonalResultError):
-        await read_coding_turn(_reader(data), sink, mcp=False, images=1)
+        await read_pi_turn(_reader(data), sink, mcp=False, images=1)
 
     assert sink.ledger.rows()[0].input_tokens == 10
 
@@ -326,7 +323,7 @@ async def test_refuses_corrupt_stream(before: str, after: str) -> None:
     changed = data.replace(before.encode(), after.encode(), 1)
 
     with pytest.raises(PersonalTurnError) as caught:
-        await read_coding_turn(_reader(changed), PiUsageSink(), mcp=False, images=1)
+        await read_pi_turn(_reader(changed), PiUsageSink(), mcp=False, images=1)
 
     assert changed != data
     assert caught.value.args == ("pi_invalid_stream",)
@@ -354,7 +351,7 @@ async def test_failed_truncated_or_replayed_turns_keep_last_observed_counts() ->
         sink = PiUsageSink()
 
         with pytest.raises(PersonalTurnError):
-            await read_coding_turn(_reader(payload), sink, mcp=False, images=1)
+            await read_pi_turn(_reader(payload), sink, mcp=False, images=1)
 
         assert sink.ledger.rows()[0].input_tokens == expected
         assert sink.ledger.coverage(result_seen=False).completeness == "partial"
@@ -366,7 +363,7 @@ async def test_cumulative_overflow_preserves_prior_row() -> None:
     sink = PiUsageSink()
 
     with pytest.raises(PersonalTurnError):
-        await read_coding_turn(
+        await read_pi_turn(
             _reader(_wire(_events(first=first))), sink, mcp=False, images=1
         )
 
@@ -378,9 +375,9 @@ async def test_coding_session_turn_bound() -> None:
     accepted = _reader(_wire(_events(128)))
     refused = _reader(_wire(_events(129)))
 
-    result = await read_coding_turn(accepted, PiUsageSink(), mcp=False, images=1)
+    result = await read_pi_turn(accepted, PiUsageSink(), mcp=False, images=1)
     with pytest.raises(PersonalTurnError):
-        await read_coding_turn(refused, PiUsageSink(), mcp=False, images=1)
+        await read_pi_turn(refused, PiUsageSink(), mcp=False, images=1)
 
     assert result.turns == 128
     assert result.usage[0].input_tokens == 640
@@ -396,7 +393,7 @@ async def test_first_failed_assistant_preserves_observation(stop: str) -> None:
     sink = PiUsageSink()
 
     with pytest.raises(PersonalTurnError):
-        await read_coding_turn(_reader(changed), sink, mcp=False, images=1)
+        await read_pi_turn(_reader(changed), sink, mcp=False, images=1)
 
     assert sink.ledger.rows()[0].output_tokens == 4
     assert not sink.ledger.result_seen
@@ -410,7 +407,7 @@ async def test_incremental_counts_replace_only_the_current_round() -> None:
     sink = PiUsageSink()
 
     with pytest.raises(PersonalTurnError):
-        await read_coding_turn(_reader(_wire(events)), sink, mcp=False, images=1)
+        await read_pi_turn(_reader(_wire(events)), sink, mcp=False, images=1)
 
     (row,) = sink.ledger.rows()
     assert row.input_tokens == 10
@@ -426,10 +423,10 @@ async def test_codemode_child_must_belong_to_an_active_call_and_match_summary() 
     )
     wrong = data.replace(b'"status": "ok"', b'"status": "error"')
 
-    result = await read_coding_turn(_reader(data), PiUsageSink(), mcp=True, images=1)
+    result = await read_pi_turn(_reader(data), PiUsageSink(), mcp=True, images=1)
     for payload in (orphan, wrong):
         with pytest.raises(PersonalTurnError):
-            await read_coding_turn(_reader(payload), PiUsageSink(), mcp=True, images=1)
+            await read_pi_turn(_reader(payload), PiUsageSink(), mcp=True, images=1)
 
     assert result.turns == 2
     assert result.usage[0].input_tokens == 10

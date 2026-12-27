@@ -1,11 +1,11 @@
 import asyncio
 import os
 import stat
-from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import canonical_bytes
+from kora.observability.errors import raise_safe
 from kora.plugins.harness.codex.personal import (
     PersonalClosure,
     PersonalTurnError,
@@ -16,6 +16,7 @@ from kora.plugins.harness.codex.personal import (
 )
 from kora.plugins.harness.codex.personal_result import PersonalUsageSink
 from kora.plugins.harness.pi.personal_stream import MODEL, read_pi_turn
+from kora.plugins.harness.workspace import AgentWorkspace
 from kora.protocols.harness import SessionResult
 from kora.protocols.lifetime import (
     EnvironmentVariable,
@@ -96,30 +97,58 @@ def profile_launch(
     )
 
 
-def pi_launch(executable: Path, home: Path, root: Path) -> ProcessLaunch:
-    return profile_launch(
+def mcp_config(home: Path) -> Path | None:
+    config = home / "mcp.json"
+    try:
+        check_profile_file(config, "pi_mcp_configuration")
+    except FileNotFoundError:
+        return None
+    return config
+
+
+def pi_launch(
+    executable: Path, home: Path, root: Path, workspace: AgentWorkspace
+) -> ProcessLaunch:
+    mcp = mcp_config(home) if workspace.mcp else None
+    options = [
+        "--no-approve",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--append-system-prompt",
+        "Complete the requested work. Your final answer must be exactly one JSON "
+        "object matching the provided output schema. No Markdown or code fences.",
+    ]
+    if workspace.mcp:
+        for extension in ("mcp", "codemode", "tool-search"):
+            options.extend(("--extension", f"builtin:{extension}"))
+    else:
+        options.append("--no-mcp")
+    for skill in workspace.skills:
+        options.extend(("--skill", str(skill)))
+    options.append("--")
+    options.extend(f"@{image}" for image in workspace.images)
+    launch = profile_launch(
         executable,
         home,
         root,
-        search_path="/usr/bin:/bin",
-        options=(
-            "--no-approve",
-            "--no-tools",
-            "--no-mcp",
-            "--no-extensions",
-            "--no-skills",
-            "--no-context-files",
-            "--no-prompt-templates",
-            "--no-themes",
-            "--system-prompt",
-            "Return one JSON object matching the provided schema. No Markdown.",
-        ),
+        options=tuple(options),
+        search_path=workspace.search_path,
     )
-
-
-_ReadTurn = Callable[
-    [asyncio.StreamReader, PersonalUsageSink], Awaitable[SessionResult]
-]
+    agent = root / "agent"
+    (agent / "settings.json").write_bytes(
+        canonical_bytes(
+            {
+                "images": {"autoResize": False},
+                "retry": {"enabled": False},
+                "compaction": {"enabled": False},
+            }
+        )
+    )
+    if mcp is not None:
+        (agent / "mcp.json").symlink_to(mcp)
+    return launch
 
 
 async def _exchange(
@@ -127,7 +156,8 @@ async def _exchange(
     payload: bytes,
     sink: PersonalUsageSink,
     stop: asyncio.Event,
-    read_turn: _ReadTurn,
+    mcp: bool,
+    images: int,
 ) -> SessionResult:
     if stop.is_set():
         raise PersonalTurnError("turn_stop_before_start")
@@ -138,7 +168,7 @@ async def _exchange(
     writer.write(payload)
     await writer.drain()
     writer.write_eof()
-    return await read_turn(reader, sink)
+    return await read_pi_turn(reader, sink, mcp=mcp, images=images)
 
 
 async def run_gated_pi_turn(
@@ -150,7 +180,8 @@ async def run_gated_pi_turn(
     deadline: float,
     stop: asyncio.Event,
     closure: PersonalClosure | None = None,
-    read_turn: _ReadTurn | None = None,
+    mcp: bool = False,
+    images: int = 0,
 ) -> SessionResult:
     registered = None
     finished = False
@@ -167,7 +198,7 @@ async def run_gated_pi_turn(
         )
         async with asyncio.timeout_at(deadline):
             work = asyncio.create_task(
-                _exchange(gate, payload, sink, stop, read_turn or read_pi_turn)
+                _exchange(gate, payload, sink, stop, mcp, images)
             )
             stopping = asyncio.create_task(stop.wait())
             try:
@@ -176,7 +207,7 @@ async def run_gated_pi_turn(
                 )
                 if stop.is_set() or not work.done():
                     raise PersonalTurnError("turn_stopped")
-                finished = read_turn is None or work.exception() is None
+                finished = work.exception() is None
                 return work.result()
             finally:
                 work.cancel()
@@ -197,6 +228,8 @@ async def run_pi_turn(
     deadline: float,
     stop: asyncio.Event,
     closure: PersonalClosure | None = None,
+    worktree: AgentWorkspace | None = None,
+    search_path: str = os.defpath,
 ) -> SessionResult:
     async with personal_process(
         executable=executable,
@@ -206,13 +239,20 @@ async def run_pi_turn(
         deadline=deadline,
         stop=stop,
         closure=closure,
-    ) as (gate, _, _):
-        return await run_gated_pi_turn(
-            gate,
-            prompt=prompt,
-            output_schema=output_schema,
-            sink=sink,
-            deadline=deadline,
-            stop=stop,
-            closure=closure,
-        )
+        worktree=worktree,
+        search_path=search_path,
+    ) as (gate, _, _, workspace):
+        try:
+            return await run_gated_pi_turn(
+                gate,
+                prompt=prompt,
+                output_schema=output_schema,
+                sink=sink,
+                deadline=deadline,
+                stop=stop,
+                closure=closure,
+                mcp=workspace.mcp,
+                images=len(workspace.images),
+            )
+        except TimeoutError:
+            raise_safe(PersonalTurnError("rpc_deadline"))

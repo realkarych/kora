@@ -73,7 +73,7 @@ def configuration_payload() -> dict[str, object]:
             for cycle in (250, 500, 750, 1000)
         ],
         "cycles": 1000,
-        "models_per_cycle": 54,
+        "models_per_cycle": 53,
         "class_schema_inventory": sorted(model.__name__ for model in CONFIGURATIONS),
         "class_schemas_unchanged": True,
         "supplemental_fixtures": 14,
@@ -466,7 +466,7 @@ def test_accounting_timing_diagnostics_refuse_invalid_samples(seconds: float) ->
         (0, 132, 2517, 0, (0,)),
         (1, 183, 2675, 27, (1, 2)),
         (2, 639, 848, 99, ()),
-        (3, 184, 2002, 0, ()),
+        (3, 181, 1932, 0, ()),
         (4, 117, 1914, 0, ()),
         (5, 88, 1750, 0, ()),
     ],
@@ -904,9 +904,9 @@ def test_ir_evidence_inventory_preserves_every_named_action_and_sample() -> None
         len(accepted.gates),
         sum(accepted.samples.values()),
     ) == (
-        361,
-        578,
-        8961,
+        358,
+        575,
+        8891,
     )
     assert accepted.nodes <= expected.nodes
     assert accepted.gates <= expected.gates
@@ -923,9 +923,9 @@ def test_ir_evidence_inventory_preserves_every_named_action_and_sample() -> None
     assert len(accounting_children()) == 126
     assert not accepted.nodes & accounting.nodes
     assert not accepted.gates & accounting.gates
-    assert len(expected.nodes) == 383
-    assert len(expected.gates) == 1343
-    assert sum(expected.samples.values()) == 11706
+    assert len(expected.nodes) == 380
+    assert len(expected.gates) == 1340
+    assert sum(expected.samples.values()) == 11636
     assert all(len(worker.nodes) == 1 for worker in workers)
     assert all(len(worker.gates) == 4 for worker in workers)
     assert all(sum(worker.samples.values()) == 4 for worker in workers)
@@ -951,7 +951,7 @@ def test_ir_shard_inventory_preserves_exact_ownership_and_multiplicity() -> None
         (22, 132, 2517),
         (16, 183, 2675),
         (57, 639, 848),
-        (89, 184, 2002),
+        (86, 181, 1932),
         (114, 117, 1914),
         (85, 88, 1750),
     ]
@@ -1170,9 +1170,9 @@ def test_ir_union_checks_all_artifact_identities(
         result = verify_union(tmp_path, REVISION)
 
         assert (result["tests"], result["gates"], result["samples"]) == (
-            383,
-            1343,
-            11706,
+            380,
+            1340,
+            11636,
         )
         assert result["schema_retention_diagnostics"] == [
             {
@@ -1229,7 +1229,7 @@ def test_ir_report_requires_only_its_selected_lifetime_payload(
         ("document_full_size_rotation", {"flat_valid": 10}),
         ("baseline_threads", True),
         ("checkpoints", []),
-        ("class_schema_inventory", ["AgentConfig"] * 54),
+        ("class_schema_inventory", ["AgentConfig"] * 53),
         ("baseline_rss_bytes", None),
         ("unknown", "metadata"),
     ],
@@ -1380,15 +1380,15 @@ def test_ir_evidence_preserves_every_upstream_vcs_ref_identity() -> None:
         )
         == 1102
     )
-    assert len(evidence.nodes - expected_nodes) == 373
-    assert len(evidence.gates - expected_gates) == 1225
+    assert len(evidence.nodes - expected_nodes) == 370
+    assert len(evidence.gates - expected_gates) == 1222
     assert (
         sum(
             multiplicity
             for (workload, _, _), multiplicity in evidence.samples.items()
             if not workload.startswith("vcs_")
         )
-        == 10604
+        == 10534
     )
 
 
@@ -1580,7 +1580,7 @@ def test_ir_new_payload_refusals_do_not_echo_input_in_tracebacks(boundary: str) 
             "action_counts",
             {"validation": 333, "serialization": 334, "render_utf8": 333},
         ),
-        ("class_schema_inventory", ["AgentConfig"] * 54),
+        ("class_schema_inventory", ["AgentConfig"] * 53),
         ("class_schemas_unchanged", False),
         ("class_schemas_unchanged", 1),
         ("schema_manifest", {}),

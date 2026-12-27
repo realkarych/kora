@@ -319,7 +319,7 @@ class EvaluationRunner:
                     prepare_facts,
                     selected,
                     request,
-                    replace(env.services.selection, coding_projects=()),
+                    replace(env.services.selection, repository_grants=()),
                     occurrence,
                     env.team,
                 )

@@ -5,7 +5,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from kora.client.personal import STATE_VARIABLE, executable_refusal, personal_directory
+from kora.client.personal import (
+    AGENT_HINTS,
+    STATE_VARIABLE,
+    executable_refusal,
+    personal_directory,
+)
 from kora.client.personal import PersonalStartupRefusal as Refusal
 from kora.client.settings import (
     CA_BUNDLE_VARIABLE,
@@ -87,6 +92,8 @@ class Harness:
         )
 
     def hint(self, reason: Refusal) -> str:
+        if reason in AGENT_HINTS:
+            return AGENT_HINTS[reason]
         issue = EXECUTABLE_ISSUES[reason]
         name = self.name.title()
         selector = PI if self.pi else f"--codex or {CODEX}"

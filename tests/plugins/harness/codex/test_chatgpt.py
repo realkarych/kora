@@ -14,7 +14,8 @@ from kora.conformance.harness import ConformanceSink, Trace
 from kora.plugins.harness.codex.app_server_rpc import RpcError, RpcFailure
 from kora.plugins.harness.codex.app_server_turn import TurnError, TurnFailure
 from kora.plugins.harness.codex.chatgpt import (
-    DISABLED_FEATURES,
+    PERSONAL_DISABLED,
+    PERSONAL_ENABLED,
     ChatGPTFailure,
     ChatGPTRefused,
     ChatGPTTurn,
@@ -24,6 +25,7 @@ from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal import verify_binary
 from kora.plugins.harness.codex.selected_startup import fields
 from kora.plugins.harness.codex.usage_events import UsageStamp
+from kora.plugins.harness.workspace import AgentWorkspace
 from kora.protocols.harness import UsageEvent
 from kora.runner.identity import NativeIdentityReader
 from kora.runner.usage import UsageLedger
@@ -56,6 +58,8 @@ from tests.plugins.harness.codex.wire_fixture import Wire, future_deadline, wire
 
 HOME = Path("/fixture/codex")
 WORK = Path("/fixture/work")
+SCRATCH = Path("/fixture/scratch")
+WORKSPACE = AgentWorkspace(WORK, (), (), "/usr/bin:/bin", False)
 TAGS = '{"M1":"delivery","M2":"billing","M3":"delivery","M4":"delivery"}'
 
 
@@ -66,7 +70,8 @@ def start(
         run_chatgpt_turn(
             connection.rpc,
             home=HOME,
-            workspace=WORK,
+            workspace=WORKSPACE,
+            scratch=SCRATCH,
             prompt="Classify the messages",
             output_schema={"type": "object"},
             deadline=future_deadline(),
@@ -86,6 +91,76 @@ async def request(connection: Wire, method: str) -> dict[str, object]:
 
 def reply(index: int, value: object) -> bytes:
     return frame({"id": index, "result": value})
+
+
+def configuration(scratch: Path, *, fault: str = "") -> dict[str, object]:
+    features = dict.fromkeys(PERSONAL_DISABLED, False) | dict.fromkeys(
+        PERSONAL_ENABLED, True
+    )
+    features["shell_tool"] = fault != "shell"
+    return {
+        "model_provider": "openai",
+        "web_search": "live",
+        "approval_policy": "never",
+        "approvals_reviewer": "user",
+        "sandbox_mode": "workspace-write",
+        "sandbox_workspace_write": {
+            "network_access": True,
+            "writable_roots": [],
+            "exclude_slash_tmp": True,
+            "exclude_tmpdir_env_var": False,
+        },
+        "notify": [],
+        "allow_login_shell": False,
+        "shell_environment_policy": {
+            "inherit": "none",
+            "include_only": ["PATH", "HOME", "SHELL", "TMPDIR"],
+            "experimental_use_profile": False,
+            "set": {
+                "SHELL": "/bin/bash",
+                "PATH": "/usr/bin:/bin",
+                "HOME": str(scratch),
+                "TMPDIR": str(scratch),
+            },
+        },
+        "features": features,
+    }
+
+
+def local_environment(workspace: Path) -> dict[str, object]:
+    return {
+        "environmentId": "local",
+        "cwd": str(workspace),
+        "runtimeWorkspaceRoots": [str(workspace)],
+    }
+
+
+def thread(workspace: Path, *, network: bool = True) -> dict[str, object]:
+    shared = {"model": "fixture", "modelProvider": "openai", "cwd": str(workspace)}
+    return {
+        **shared,
+        "approvalPolicy": "never",
+        "approvalsReviewer": "user",
+        "sandbox": {
+            "type": "workspaceWrite",
+            "networkAccess": network,
+            "writableRoots": [],
+            "excludeSlashTmp": True,
+            "excludeTmpdirEnvVar": False,
+        },
+        "runtimeWorkspaceRoots": [str(workspace)],
+        "thread": {
+            **shared,
+            "id": THREAD_ID,
+            "ephemeral": True,
+            "environments": [local_environment(workspace)],
+            "cliVersion": CODEX_VERSION,
+            "path": None,
+            "turns": [],
+            "forkedFromId": None,
+            "parentThreadId": None,
+        },
+    }
 
 
 async def prepare(connection: Wire, fault: str = "") -> None:
@@ -111,52 +186,18 @@ async def prepare(connection: Wire, fault: str = "") -> None:
     if fault == "api_key":
         return
     await request(connection, "config/read")
-    features = dict.fromkeys(DISABLED_FEATURES, False)
-    features["shell_tool"] = fault == "shell"
-    await connection.send(
-        reply(
-            3,
-            {
-                "config": {
-                    "model_provider": "openai",
-                    "web_search": "disabled",
-                    "features": features,
-                    "mcp_servers": {"personal": {"env": {"USER": PRIVATE_CANARY}}},
-                }
-            },
-        )
-    )
+    config = configuration(SCRATCH, fault=fault)
+    config["mcp_servers"] = {"personal": {"env": {"USER": PRIVATE_CANARY}}}
+    await connection.send(reply(3, {"config": config}))
     if fault == "shell":
         return
     params = await request(connection, "thread/start")
     assert params["config"] == {"mcp_servers.personal.enabled": False}
-    assert params["environments"] == []
+    assert params["environments"] == [local_environment(WORK)]
+    assert "baseInstructions" not in params
     assert params["ephemeral"] is True
     assert PRIVATE_CANARY not in str(params)
-    shared = {"model": "fixture", "modelProvider": "openai", "cwd": str(WORK)}
-    await connection.send(
-        reply(
-            4,
-            {
-                **shared,
-                "approvalPolicy": "on-request",
-                "approvalsReviewer": "user",
-                "sandbox": {"type": "readOnly", "networkAccess": fault == "network"},
-                "runtimeWorkspaceRoots": [],
-                "thread": {
-                    **shared,
-                    "id": THREAD_ID,
-                    "ephemeral": True,
-                    "environments": [],
-                    "cliVersion": CODEX_VERSION,
-                    "path": None,
-                    "turns": [],
-                    "forkedFromId": None,
-                    "parentThreadId": None,
-                },
-            },
-        )
-    )
+    await connection.send(reply(4, thread(WORK, network=fault != "network")))
     if fault == "network":
         return
     listing = await request(connection, "mcpServerStatus/list")

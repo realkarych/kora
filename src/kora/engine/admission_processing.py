@@ -142,7 +142,7 @@ class AdmissionProcessor:
             context.connection,
             run.run_id,
             personal_codex=self.installation.personal,
-            coding_projects=self.installation.coding_projects,
+            repository_grants=self.installation.repository_grants,
             checked_reviews=self.installation.recorded_codex,
             team_agent=self.installation.team_agent,
             harness=self.installation.harness,

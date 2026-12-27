@@ -33,17 +33,17 @@ from kora.models.worker_claims import WorkerClaim
 from kora.plugins.harness.codex.chatgpt import ChatGPTTurn
 from kora.plugins.harness.codex.personal import PersonalClosure, run_gated_chatgpt_turn
 from kora.plugins.harness.codex.personal_result import PersonalUsageSink
-from kora.plugins.harness.coding import CodingWorkspace
 from kora.plugins.harness.pi.personal import PiUsageSink, run_gated_pi_turn
 from kora.plugins.harness.pi.personal_stream import MODEL as PI_MODEL
+from kora.plugins.harness.workspace import AgentWorkspace
 from kora.plugins.storage.content_files import content_path
 from kora.protocols.harness import EventSink, SessionResult
 from kora.protocols.storage_models import ContentRef
 from kora.protocols.time import SystemClock
 from kora.runner.identity import IdentityObservation
 from kora.standalone._startup import prepare_database, prepare_directory
-from kora.standalone.personal_coding import PersonalCoding
 from kora.standalone.personal_exchange import PersonalClient
+from kora.standalone.personal_repositories import PersonalRepositories
 from kora.standalone.personal_service import PersonalService
 from kora.standalone.personal_worker import PersonalWorker
 from tests.api.deployment_cases import preparer
@@ -106,8 +106,8 @@ def recorded_service(
     interrupt: bool = False,
     pair: RecordedPair | None = None,
     codex_frames: bytes | None = None,
-    projects: PersonalCoding | None = None,
-    edit: Callable[[CodingWorkspace], None] | None = None,
+    projects: PersonalRepositories | None = None,
+    edit: Callable[[AgentWorkspace], None] | None = None,
 ) -> PersonalService:
     agents = RecordedPair() if pair is None else pair
 
@@ -131,12 +131,13 @@ def recorded_service(
         deadline: float,
         stop: asyncio.Event,
         closure: PersonalClosure | None = None,
-        coding: CodingWorkspace | None = None,
+        worktree: AgentWorkspace | None = None,
+        search_path: str = "/usr/bin:/bin",
     ) -> ChatGPTTurn:
         assert harness == "codex"
-        if coding is not None:
+        if worktree is not None:
             assert edit is not None
-            edit(coding)
+            edit(worktree)
         root, answer, barrier = next_turn(prompt)
         home, workspace = root / "home", root / "workspace"
         home.mkdir()
@@ -154,7 +155,8 @@ def recorded_service(
         return await run_gated_chatgpt_turn(
             gate,
             home=home,
-            workspace=workspace,
+            workspace=AgentWorkspace(workspace, (), (), "/usr/bin:/bin", False),
+            scratch=root / "scratch",
             prompt=prompt,
             output_schema=output_schema,
             sink=sink,
@@ -172,12 +174,13 @@ def recorded_service(
         deadline: float,
         stop: asyncio.Event,
         closure: PersonalClosure | None = None,
-        coding: CodingWorkspace | None = None,
+        worktree: AgentWorkspace | None = None,
+        search_path: str = "/usr/bin:/bin",
     ) -> SessionResult:
         assert harness == "pi"
-        if coding is not None:
+        if worktree is not None:
             assert edit is not None
-            edit(coding)
+            edit(worktree)
         assert isinstance(sink, PiUsageSink)
         root, answer, barrier = next_turn(prompt)
         assert barrier is None
@@ -197,8 +200,6 @@ def recorded_service(
         capacity = slots
         turn = staticmethod(recorded_turn)
         pi_turn = staticmethod(recorded_pi_turn)
-        coding_turn = staticmethod(recorded_turn)
-        pi_coding_turn = staticmethod(recorded_pi_turn)
 
         async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
             if slots == 2 and claim.execution_context.kind == "agent":
@@ -225,7 +226,7 @@ def recorded_service(
         clock,
         api_capture.diagnostics,
         harness=harness,
-        coding=projects,
+        repositories=projects,
     )
 
 

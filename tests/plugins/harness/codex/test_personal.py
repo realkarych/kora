@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import signal
+import stat
 import sys
 from pathlib import Path
 
@@ -9,7 +10,7 @@ import pytest
 
 from kora.conformance.harness import ConformanceSink, Trace
 from kora.ir.json import JsonObject
-from kora.plugins.harness.codex.chatgpt import DISABLED_FEATURES
+from kora.plugins.harness.codex.chatgpt import PERSONAL_DISABLED, PERSONAL_ENABLED
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal import (
     FRAME_BYTES,
@@ -19,6 +20,7 @@ from kora.plugins.harness.codex.personal import (
     run_gated_chatgpt_turn,
     run_personal_turn,
 )
+from kora.plugins.harness.workspace import AgentWorkspace
 from kora.protocols.evidence import (
     EvidenceScope,
     NormalCompletionQuiescence,
@@ -45,6 +47,7 @@ from tests.plugins.harness.codex.test_app_server_turn import (
     frame,
 )
 from tests.plugins.harness.codex.test_app_server_usage import FIRST, notice
+from tests.plugins.harness.codex.test_chatgpt import configuration, thread
 from tests.plugins.harness.codex.test_selected_startup import THREAD_ID
 from tests.protocols.runtime_documents import ATTEMPT, grant, grant_snapshot
 from tests.support.local_peers import identity_of
@@ -67,7 +70,13 @@ assert request("account/read") == {"refreshToken":False}
 send("account")
 request("config/read")
 send("config")
-assert request("thread/start")["environments"] == []
+start = request("thread/start")
+assert start["environments"] == [{
+    "environmentId":"local","cwd":os.getcwd(),"runtimeWorkspaceRoots":[os.getcwd()]
+}]
+assert start["sandbox"] == "workspace-write"
+assert start["approvalPolicy"] == "never"
+assert "baseInstructions" not in start
 send("thread")
 request("mcpServerStatus/list")
 send("tools")
@@ -121,9 +130,12 @@ def server(
     barrier: tuple[str, int] | None = None,
     error_code: str | None = None,
 ) -> GatedProcess:
-    workspace.mkdir()
-    launch = personal_launch(Path(sys.executable), home, root)
-    shared = {"model": "fixture", "modelProvider": "openai", "cwd": str(workspace)}
+    launch = personal_launch(
+        Path(sys.executable),
+        home,
+        root,
+        AgentWorkspace.scratch(workspace, "/usr/bin:/bin"),
+    )
     usage = notice(FIRST, thread_id=THREAD_ID, turn_id=TURN)
 
     def reply(index: int, value: object) -> str:
@@ -146,37 +158,8 @@ def server(
         "account": reply(
             2, {"requiresOpenaiAuth": True, "account": {"type": "chatgpt"}}
         ),
-        "config": reply(
-            3,
-            {
-                "config": {
-                    "model_provider": "openai",
-                    "web_search": "disabled",
-                    "features": dict.fromkeys(DISABLED_FEATURES, False),
-                }
-            },
-        ),
-        "thread": reply(
-            4,
-            {
-                **shared,
-                "approvalPolicy": "on-request",
-                "approvalsReviewer": "user",
-                "sandbox": {"type": "readOnly", "networkAccess": False},
-                "runtimeWorkspaceRoots": [],
-                "thread": {
-                    **shared,
-                    "id": THREAD_ID,
-                    "ephemeral": True,
-                    "environments": [],
-                    "cliVersion": CODEX_VERSION,
-                    "path": None,
-                    "turns": [],
-                    "forkedFromId": None,
-                    "parentThreadId": None,
-                },
-            },
-        ),
+        "config": reply(3, {"config": configuration(root / "scratch")}),
+        "thread": reply(4, thread(workspace)),
         "tools": reply(5, {"data": [], "nextCursor": None}),
         "turn": reply(6, STARTED)
         + frame({"method": usage.method, "params": usage.params}).decode(),
@@ -232,7 +215,8 @@ async def test_one_gated_session_settles(tmp_path: Path, mode: str) -> None:
         run_gated_chatgpt_turn(
             gate,
             home=home,
-            workspace=workspace,
+            workspace=AgentWorkspace(workspace, (), (), "/usr/bin:/bin", False),
+            scratch=root / "scratch",
             prompt="first run",
             output_schema={"type": "object"},
             sink=sink,
@@ -294,7 +278,8 @@ async def test_unresponsive_server_cannot_report_success(tmp_path: Path) -> None
         await run_gated_chatgpt_turn(
             gate,
             home=home,
-            workspace=workspace,
+            workspace=AgentWorkspace(workspace, (), (), "/usr/bin:/bin", False),
+            scratch=root / "scratch",
             prompt="first run",
             output_schema={"type": "object"},
             sink=Sink(),
@@ -310,27 +295,55 @@ async def test_unresponsive_server_cannot_report_success(tmp_path: Path) -> None
     assert closure.evidence.runtime.scope == EvidenceScope.LEADER_GROUP
 
 
+def test_private_scratch_starts_empty_and_refuses_an_existing_directory(
+    tmp_path: Path,
+) -> None:
+    location = tmp_path / "workspace"
+    path = "/opt/dev/bin:/usr/bin:/bin"
+
+    workspace = AgentWorkspace.scratch(location, path)
+    with pytest.raises(FileExistsError):
+        AgentWorkspace.scratch(location, path)
+
+    assert workspace.root == location
+    assert stat.S_IMODE(location.stat().st_mode) == 0o700
+    assert not list(location.iterdir())
+    assert workspace.images == workspace.skills == ()
+    assert not workspace.mcp
+    assert workspace.search_path == path
+
+
 def test_personal_launch_uses_only_the_operator_sign_in(tmp_path: Path) -> None:
     root = tmp_path.resolve()
     home, executable = root / "profile", root / "codex"
 
-    launch = personal_launch(executable, home, root)
+    launch = personal_launch(
+        executable,
+        home,
+        root,
+        AgentWorkspace(root / "workspace", (), (), "/usr/bin:/bin", False),
+    )
 
     assert {entry.name: entry.value for entry in launch.environment} == {
-        "HOME": str(root),
-        "TMPDIR": str(root),
+        "HOME": str(root / "scratch"),
+        "TMPDIR": str(root / "scratch"),
         "SHELL": "/bin/bash",
         "PATH": "/usr/bin:/bin",
         "CODEX_HOME": str(home),
         "CODEX_SQLITE_HOME": str(root),
     }
-    assert set(DISABLED_FEATURES) == {
+    assert set(PERSONAL_DISABLED) == {
         arg
         for flag, arg in zip(launch.argv, launch.argv[1:], strict=False)
         if flag == "--disable"
     }
-    assert 'web_search="disabled"' in launch.argv
-    assert 'sandbox_mode="read-only"' in launch.argv
+    assert set(PERSONAL_ENABLED) == {
+        arg
+        for flag, arg in zip(launch.argv, launch.argv[1:], strict=False)
+        if flag == "--enable"
+    }
+    assert 'web_search="live"' in launch.argv
+    assert 'sandbox_mode="workspace-write"' in launch.argv
 
 
 @pytest.mark.asyncio

@@ -53,7 +53,6 @@ The compiler accepts only the names below. Use one absolute `from` statement per
 | --- | --- | --- |
 | `kora.dsl` | `graph`, `node`, `Runtime` | Every graph |
 | `kora.dsl` | `Harness`, `Input`, `PARAMS`, `StructuredOutput` | To choose an agent, pass inputs, and name outputs. If you omit `outputs`, personal and Inbox agents default to `.summary`. |
-| `kora.dsl` | `Coding` | To [work on a trusted local project](./coding.md) at a specific commit |
 | `kora.dsl` | `select`, `optional`, `branch`, `Case`, `TriggerRule` | To select fields, choose a path, or join paths |
 | `kora.dsl` | `Project`, `Copy`, `Constant`, `Coalesce`, `Merge`, `MergeMode`, `CompareSets`, `PickWinner` | To build, combine, or compare results |
 | `kora.dsl` | `Retry`, `RetryOn`, `subgraph`, `FAIL_ATTEMPT`, `Export` | To repeat steps and return a subgraph result |
@@ -81,8 +80,8 @@ Graph function names, `namespace`, node IDs, port names, and `@subgraph` names f
 
 | Shape | Personal | Team | Example |
 | --- | --- | --- | --- |
-| [Trusted coding step](./coding.md) | Pinned manual start | No | [`local-coding`](https://github.com/realkarych/kora/blob/master/examples/local-coding/graph.py) |
-| Single tool-free Codex or Pi agent | Yes | Yes | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) |
+| [Agent with a registered project](./coding.md) | Yes | No | [`local-coding`](https://github.com/realkarych/kora/blob/master/examples/local-coding/graph.py) |
+| Single Codex or Pi agent without a project | Yes | Without tools | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) |
 | General DAG (`agent`, `transform`, `branch`, `retry`, `@subgraph`) | Yes | No | [Multi-step tutorial](./graphs.md) |
 | Fixed `feedback_report` forms (rank, branch, two-agent compare) | Yes | No | [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py) |
 | Two-agent sequential chain | Yes | No | [`ci-triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) |

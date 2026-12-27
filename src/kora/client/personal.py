@@ -26,7 +26,12 @@ DATA = ".kora-data"
 PRIVATE_LIMIT = 4096
 MANAGED = "KORA_PERSONAL_MANAGED"
 MANAGED_BINDING = "KORA_PERSONAL_BINDING"
-CODING = "KORA_PERSONAL_CODING"
+REPOSITORIES = "KORA_REPOSITORIES"
+LEGACY_REPOSITORIES = "KORA_PERSONAL_CODING"
+
+
+def repository_settings(environment: Mapping[str, str]) -> str | None:
+    return environment.get(REPOSITORIES, environment.get(LEGACY_REPOSITORIES))
 
 
 class PersonalStartupRefusal(StrEnum):
@@ -50,14 +55,14 @@ class PersonalStartupRefusal(StrEnum):
     OS_ERROR = "os_error"
 
 
-CODING_HINTS = {
+AGENT_HINTS = {
     PersonalStartupRefusal.CODING_CONFIGURATION: (
-        "Check KORA_PERSONAL_CODING. Map each trusted project name to its "
+        "Check KORA_REPOSITORIES. Map each trusted project name to its "
         "absolute Git path, full rev and optional mcp boolean. Use real directories "
         "without symlinks for the checkout and ~/src/worktrees/<project>."
     ),
     PersonalStartupRefusal.CODEX_HOST: (
-        "Coding requires the matching codex-code-mode-host next to Codex. "
+        "Codex requires the matching codex-code-mode-host next to Codex. "
         "Run kora install-agent codex."
     ),
     PersonalStartupRefusal.PI_MCP: (

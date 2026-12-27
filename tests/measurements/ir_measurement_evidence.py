@@ -1405,7 +1405,7 @@ def verify_union(directory: Path, revision: str) -> dict[str, object]:
         frozenset(selected) != full.nodes
         or frozenset(gates) != full.gates
         or samples != full.samples
-        or (len(selected), len(gates), sum(samples.values())) != (383, 1343, 11706)
+        or (len(selected), len(gates), sum(samples.values())) != (380, 1340, 11636)
     ):
         raise ValueError("incomplete IR evidence union")
     return {

@@ -18,7 +18,7 @@ In the [weekly report](../examples/weekly-report/graph.py), an agent groups mess
 | How do I change a graph, a condition or a type? | [Graph definitions](graph.md) | [Compiler](../src/kora/dsl/) and [IR](../src/kora/ir/) |
 | How do agents and people operate Kora? | [Interfaces](interfaces.md#operating-kora-through-an-agent) | [Routes](../src/kora/api/routes.py) |
 | How does a node run? | [Graph execution](execution.md) | [Engine](../src/kora/engine/) |
-| How can an agent edit and test a project? | [Personal coding](graph.md#work-on-a-trusted-project) and [local access](trust.md#trusted-personal-coding) | [Worktree preparation](../src/kora/standalone/personal_coding.py) |
+| How can an agent edit and test a project? | [Personal coding](graph.md#work-on-a-trusted-project) and [local access](trust.md#trusted-personal-coding) | [Worktree preparation](../src/kora/standalone/personal_repositories.py) |
 | What did a run produce and cost? | [Data and evidence](data.md) | [Database](../src/kora/db/) |
 | Who may use a tool, see a result or approve an action? | [Trust and permissions](trust.md) | [Provider contracts](../src/kora/protocols/) |
 | What should an operator see and do? | [Console](console.md) | [Web app](../web/src/) |

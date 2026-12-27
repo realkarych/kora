@@ -11,7 +11,6 @@ from kora.api.agent_execution import AgentExecutionRefused
 from kora.client.errors import ApiError, ClientError
 from kora.db.completion import complete
 from kora.ir import ErrorClass
-from kora.ir.coding import CodingRequest
 from kora.ir.node import ExecutionFailureReason
 from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.models.errors import ApiErrorCode
@@ -25,7 +24,6 @@ from kora.models.worker_claims import WorkerClaim
 from kora.models.worker_usage import UsageReport
 from kora.models.workers import WorkerRegistration
 from kora.plugins.harness.codex.chatgpt import ChatGPTTurn
-from kora.plugins.harness.codex.coding import run_coding_turn as run_codex_coding_turn
 from kora.plugins.harness.codex.personal import (
     PersonalClosure,
     PersonalTurnError,
@@ -38,7 +36,6 @@ from kora.plugins.harness.codex.personal_result import (
     prepare_agent_artifacts,
     prepare_personal_result,
 )
-from kora.plugins.harness.pi.coding import run_coding_turn as run_pi_coding_turn
 from kora.plugins.harness.pi.personal import PiUsageSink, run_pi_turn
 from kora.plugins.harness.pi.personal_stream import MODEL as PI_MODEL
 from kora.plugins.harness.trace_capture import observing
@@ -85,36 +82,34 @@ class PersonalWorker:
     capacity: ClassVar[int] = 1
     turn = staticmethod(run_personal_turn)
     pi_turn = staticmethod(run_pi_turn)
-    coding_turn = staticmethod(run_codex_coding_turn)
-    pi_coding_turn = staticmethod(run_pi_coding_turn)
 
     def _unstarted(self, closure: PersonalClosure) -> None:
         closure.reserve()
         closure.not_started(self.clock.now())
 
-    async def _coding_attempt(
+    async def _agent_attempt(
         self,
         attempt: str,
         request: PersonalRequest,
-        coding: CodingRequest,
         sink: PersonalUsageSink,
         deadline: float,
         stop: asyncio.Event,
         closure: PersonalClosure,
     ) -> ChatGPTTurn | SessionResult:
-        try:
-            repo, workspace = await self.channel.coding.prepare(
-                coding, attempt, stop=stop, deadline=deadline
-            )
-        except asyncio.CancelledError:
-            await complete(asyncio.to_thread(self._unstarted, closure))
-            raise
-        except (OSError, WorktreeError):
-            await complete(asyncio.to_thread(self._unstarted, closure))
-            raise PersonalTurnError("coding_workspace_unavailable") from None
-        operation = (
-            self.pi_coding_turn if self.channel.harness == "pi" else self.coding_turn
-        )
+        repo = None
+        workspace = None
+        if request.repository is not None:
+            try:
+                repo, workspace = await self.channel.repositories.prepare(
+                    request.repository, attempt, stop=stop, deadline=deadline
+                )
+            except asyncio.CancelledError:
+                await complete(asyncio.to_thread(self._unstarted, closure))
+                raise
+            except (OSError, WorktreeError):
+                await complete(asyncio.to_thread(self._unstarted, closure))
+                raise PersonalTurnError("workspace_unavailable") from None
+        operation = self.pi_turn if self.channel.harness == "pi" else self.turn
         turn = await operation(
             executable=self.executable,
             prompt=request.prompt,
@@ -123,8 +118,11 @@ class PersonalWorker:
             deadline=deadline,
             stop=stop,
             closure=closure,
-            coding=workspace,
+            worktree=workspace,
+            search_path=self.channel.repositories.search_path,
         )
+        if repo is None or workspace is None:
+            return turn
         if isinstance(turn, SessionResult):
             success = turn.error_class is None and turn.output is not None
         else:
@@ -134,12 +132,12 @@ class PersonalWorker:
         if not success:
             return turn
         if stop.is_set():
-            raise PersonalTurnError("coding_stopped")
+            raise PersonalTurnError("turn_stopped")
         try:
             await repo.save_patch(workspace.root, deadline=deadline, stop=stop)
         except (OSError, WorktreeError):
             if stop.is_set():
-                raise PersonalTurnError("coding_stopped") from None
+                raise PersonalTurnError("turn_stopped") from None
             raise PersonalResultError(ErrorClass.ARTIFACT_INVALID) from None
         return turn
 
@@ -248,7 +246,7 @@ class PersonalWorker:
                 version=self.channel.version,
                 harness=self.channel.harness,
                 draft=self.channel.draft,
-                projects=self.channel.coding.projects,
+                projects=self.channel.repositories.projects,
             )
             payload = request.payload
         attempt = claim.attempt_id
@@ -283,10 +281,9 @@ class PersonalWorker:
             raise AgentExecutionRefused()
         digest = "sha256:" + sha256(payload).hexdigest()
         now = self.clock.now()
-        coding = request.coding if request is not None else None
         budget = (
             900.0
-            if coding is not None
+            if request is not None
             else min(90.0, (lease.lease_until - now).total_seconds() - 15)
         )
         stall = claim.limits.get("stall_after_us")
@@ -349,7 +346,7 @@ class PersonalWorker:
                 )
         elif request is not None:
             descriptor = self.channel.descriptor
-            if coding is None:
+            if request.repository is None:
                 capture = capture_for(
                     descriptor.attempt_trace_version if descriptor else None,
                     self.channel.harness,
@@ -362,31 +359,13 @@ class PersonalWorker:
                     client,
                     attempt,
                     heartbeat,
-                    lease_until=lease.lease_until if coding is not None else None,
+                    lease_until=lease.lease_until,
                 ) as attempt_stop:
                     cutoff = asyncio.get_running_loop().time() + budget
-                    if coding is not None:
-                        turn = await self._coding_attempt(
-                            attempt,
-                            request,
-                            coding,
-                            sink,
-                            cutoff,
-                            attempt_stop,
-                            closure,
+                    with observing(capture):
+                        turn = await self._agent_attempt(
+                            attempt, request, sink, cutoff, attempt_stop, closure
                         )
-                    else:
-                        operation = self.pi_turn if pi else self.turn
-                        with observing(capture):
-                            turn = await operation(
-                                executable=self.executable,
-                                prompt=request.prompt,
-                                output_schema=request.schema,
-                                sink=sink,
-                                deadline=cutoff,
-                                stop=attempt_stop,
-                                closure=closure,
-                            )
                 if isinstance(turn, SessionResult):
                     if (
                         not pi

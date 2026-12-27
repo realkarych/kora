@@ -4,10 +4,15 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from kora.ir.coding import CodingProject, CodingRequest, commit_id, project_name
+from kora.ir.agent_workspace import (
+    RepositoryGrant,
+    RepositoryRequest,
+    commit_id,
+    project_name,
+)
 from kora.ir.vcs_ref_json import decode_strict_json
-from kora.plugins.harness.coding import CodingWorkspace
 from kora.plugins.harness.coding_media import MAX_IMAGE_BYTES, InvalidImage, check_image
+from kora.plugins.harness.workspace import AgentWorkspace
 from kora.plugins.vcs.git.personal import (
     PersonalRepository,
     WorktreeError,
@@ -18,7 +23,7 @@ from kora.plugins.vcs.git.personal import (
 SKILL_BYTES = 262144
 
 
-class CodingConfigurationError(Exception):
+class RepositoryConfigurationError(Exception):
     pass
 
 
@@ -37,28 +42,28 @@ def _verify_file(path: Path, blob: bytes) -> None:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
-class PersonalCoding:
+class PersonalRepositories:
     repositories: tuple[PersonalRepository, ...] = ()
-    search_path: str = ""
+    search_path: str = os.defpath
 
     @property
-    def projects(self) -> tuple[CodingProject, ...]:
+    def projects(self) -> tuple[RepositoryGrant, ...]:
         return tuple(repo.project for repo in self.repositories)
 
     @classmethod
     def configured(
         cls, value: str | None, search_path: str, home: Path
-    ) -> "PersonalCoding":
-        if value is None:
-            return cls()
+    ) -> "PersonalRepositories":
         paths = [
             part
             for part in search_path.split(os.pathsep)
             if part.startswith("/") and part.isprintable()
         ]
+        if value is None:
+            return cls(search_path=os.pathsep.join(paths) or os.defpath)
         mapping = decode_strict_json(value.encode(), 65536, 3)
         if not isinstance(mapping, dict) or not 1 <= len(mapping) <= 32 or not paths:
-            raise CodingConfigurationError()
+            raise RepositoryConfigurationError()
         repositories: list[PersonalRepository] = []
         for repo, entry in mapping.items():
             if (
@@ -71,7 +76,7 @@ class PersonalCoding:
                 or not commit_id(rev)
                 or not isinstance(mcp := entry.get("mcp", False), bool)
             ):
-                raise CodingConfigurationError()
+                raise RepositoryConfigurationError()
             source = Path(path)
             parent = home / "src" / "worktrees" / source.name
             if (
@@ -79,20 +84,20 @@ class PersonalCoding:
                 or not (source / ".git").exists()
                 or not valid_worktree_parent(parent, source)
             ):
-                raise CodingConfigurationError()
+                raise RepositoryConfigurationError()
             repositories.append(
-                PersonalRepository(CodingProject(repo, rev, mcp), source, parent)
+                PersonalRepository(RepositoryGrant(repo, rev, mcp), source, parent)
             )
         return cls(tuple(repositories), os.pathsep.join(paths))
 
     async def prepare(
         self,
-        request: CodingRequest,
+        request: RepositoryRequest,
         attempt: str,
         *,
         stop: asyncio.Event,
         deadline: float,
-    ) -> tuple[PersonalRepository, CodingWorkspace]:
+    ) -> tuple[PersonalRepository, AgentWorkspace]:
         repo = next(
             (entry for entry in self.repositories if entry.project.permits(request)),
             None,
@@ -122,7 +127,7 @@ class PersonalCoding:
         root = await repo.checkout(attempt, deadline=deadline, stop=stop)
         for name, blob in files.items():
             _verify_file(root / name, blob)
-        return repo, CodingWorkspace(
+        return repo, AgentWorkspace(
             root,
             tuple(root / name for name in request.images),
             tuple(root / name for name in request.skills),

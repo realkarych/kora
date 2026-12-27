@@ -46,6 +46,10 @@ def _events(**changes: JsonValue) -> list[JsonObject]:
         "role": "system",
         "content": "",
         "sections": {"prompt": _PRIVATE},
+        "toolsAdded": [
+            {"name": name, "description": _PRIVATE, "parameters": {}}
+            for name in ("read", "write", "edit", "bash")
+        ],
     }
     user: JsonObject = {"role": "user", "content": [{"type": "text", "text": "go"}]}
     start: JsonObject = {
@@ -68,6 +72,29 @@ def _events(**changes: JsonValue) -> list[JsonObject]:
         ],
         **changes,
     }
+    content = final["content"]
+    assert isinstance(content, list)
+    updates: list[JsonObject] = []
+    for index, block in enumerate(content):
+        assert isinstance(block, dict)
+        kind = block["type"]
+        assert isinstance(kind, str)
+        value = block.get(kind)
+        for phase in ("start", "delta", "end"):
+            update: JsonObject = {"type": f"{kind}_{phase}", "contentIndex": index}
+            if phase == "delta":
+                update["delta"] = value
+            if phase == "end":
+                update["content"] = value
+            updates.append(
+                {
+                    "type": "message_update",
+                    "usage": {
+                        key: 0 for key in _USAGE if key not in ("cost", "reasoning")
+                    },
+                    "assistantMessageEvent": update,
+                }
+            )
     return [
         {"type": "session", "version": 3, "id": _PRIVATE},
         {"type": "agent_start"},
@@ -77,15 +104,7 @@ def _events(**changes: JsonValue) -> list[JsonObject]:
         {"type": "message_start", "message": user},
         {"type": "message_end", "message": user},
         {"type": "message_start", "message": start},
-        {
-            "type": "message_update",
-            "usage": {**_USAGE, "output": 6, "totalTokens": 29},
-            "assistantMessageEvent": {
-                "type": "text_delta",
-                "contentIndex": 1,
-                "delta": _PRIVATE,
-            },
-        },
+        *updates,
         {"type": "message_end", "message": final},
         {"type": "turn_end", "message": final, "toolResults": []},
         {"type": "agent_end", "messages": [system, user, final], "willRetry": False},
@@ -110,16 +129,7 @@ def _reader(data: bytes, *, limit: int = FRAME_BYTES) -> asyncio.StreamReader:
 async def test_settled_answer_and_subscription_use_only_final_message() -> None:
     sink = _Sink()
     events = _events()
-    updates: list[JsonObject] = []
-    for index, kind in enumerate(("thinking", "text")):
-        for phase in ("start", "delta", "end"):
-            update: JsonObject = {"type": f"{kind}_{phase}", "contentIndex": index}
-            if phase == "delta":
-                update["delta"] = _PRIVATE
-            if phase == "end":
-                update["content"] = _PRIVATE
-            updates.append({**events[8], "assistantMessageEvent": update})
-    reader = _reader(_wire(events[:8] + updates + events[9:]))
+    reader = _reader(_wire(events))
 
     result = await read_pi_turn(reader, sink)
 
@@ -229,13 +239,13 @@ async def test_refuses_unsafe_or_unsuccessful_assistant(changes: JsonObject) -> 
         (8, {"type": "tool_execution_start"}),
         (8, {"assistantMessageEvent": {"type": "toolcall_start", "contentIndex": 0}}),
         (8, {"assistantMessageEvent": {"type": "error", "error": _PRIVATE}}),
-        (9, {"type": "message_start"}),
-        (10, {"toolResults": [{"role": "toolResult"}]}),
-        (10, {"message": {"role": "assistant"}}),
-        (11, {"willRetry": True}),
-        (11, {"messages": []}),
-        (12, {"aborted": True}),
-        (12, {"aborted": 0}),
+        (-4, {"type": "message_start"}),
+        (-3, {"toolResults": [{"role": "toolResult"}]}),
+        (-3, {"message": {"role": "assistant"}}),
+        (-2, {"willRetry": True}),
+        (-2, {"messages": []}),
+        (-1, {"aborted": True}),
+        (-1, {"aborted": 0}),
     ],
 )
 async def test_refuses_conflicting_events(index: int, changes: JsonObject) -> None:
@@ -302,8 +312,8 @@ async def test_strict_framing_sequence_and_limits() -> None:
 @pytest.mark.parametrize(("count", "padding"), [(16_384, 0), (16, 1 << 20)])
 async def test_update_stream_is_bounded(count: int, padding: int) -> None:
     events = _events()
-    update = b" " * padding + _wire(events[8:9])
-    reader = _reader(_wire(events[:8]) + update * count + _wire(events[9:]))
+    update = b" " * padding + _wire(events[9:10])
+    reader = _reader(_wire(events[:9]) + update * count + _wire(events[10:]))
     sink = _Sink()
 
     with pytest.raises(PersonalTurnError) as caught:

@@ -34,8 +34,8 @@ from kora.engine.quote_evidence import QuotePayloadMissing
 from kora.engine.report_inputs import BranchValue, MissingSelection, SummarySource
 from kora.engine.run_input_values import RunInputValueRejected
 from kora.ir.agent_chain import AgentChain
+from kora.ir.agent_workspace import repository_request
 from kora.ir.checked_review import QuoteUnavailable
-from kora.ir.coding import coding_request
 from kora.ir.command_result import CommandResultValidationError
 from kora.ir.cost import UsageCoverage, UsageRow
 from kora.ir.feedback import ReportTarget
@@ -77,13 +77,13 @@ class SelectionUnavailable(RunResultUnavailable):
 
 def _sealed_prompt(original: JsonObject, expected: str) -> bool:
     config = original.get("config")
-    coding = coding_request(config) if isinstance(config, dict) else None
+    repository = repository_request(config) if isinstance(config, dict) else None
     return same_descriptor(
         original.get("rendered"),
         {
             "prompt": expected,
             "system_prompt_append": None,
-            "workspace_revision": coding.rev if coding is not None else None,
+            "workspace_revision": repository.rev if repository is not None else None,
         },
     )
 

@@ -5,7 +5,12 @@ from typing import Annotated, Final, Literal
 
 from pydantic import Field, StrictInt, StringConstraints
 
-from kora.ir.coding import AGENT_FIELDS, CodingProject, CodingRequest, coding_request
+from kora.ir.agent_workspace import (
+    AGENT_FIELDS,
+    RepositoryGrant,
+    RepositoryRequest,
+    repository_request,
+)
 from kora.ir.json import (
     JsonObject,
     JsonShapeError,
@@ -79,7 +84,7 @@ def _check_grant(
     kind: str,
     *,
     runtime: str,
-    coding: CodingRequest | None = None,
+    repository: RepositoryRequest | None = None,
 ) -> None:
     context = claim.execution_context
     _check_initial_dispatch(claim)
@@ -101,7 +106,7 @@ def _check_grant(
         or context.protected_paths
         or claim.price_table_id != claim.price_table.id
         or (
-            coding is None
+            repository is None
             and claim.resolved_config.get("workspace") != {"repo": "local"}
         )
         or (
@@ -129,7 +134,7 @@ def _expected_request(
     rendered_prompt: str,
     *,
     harness: str = "fake",
-    coding: CodingRequest | None = None,
+    repository: RepositoryRequest | None = None,
 ) -> JsonObject:
     context = claim.execution_context
     return {
@@ -150,7 +155,7 @@ def _expected_request(
         "rendered": {
             "prompt": rendered_prompt,
             "system_prompt_append": None,
-            "workspace_revision": coding.rev if coding is not None else None,
+            "workspace_revision": repository.rev if repository is not None else None,
         },
         "limits": claim.limits,
         "protected_paths": [],
@@ -209,7 +214,7 @@ class PersonalRequest:
     payload: bytes
     prompt: str
     schema: JsonObject
-    coding: CodingRequest | None = None
+    repository: RepositoryRequest | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -278,7 +283,7 @@ def prepare_personal_request(
     version: str,
     harness: Literal["codex", "pi"] = "codex",
     draft: PersonalDraft | NamedInputs | UnavailableDraft | None = None,
-    projects: tuple[CodingProject, ...] = (),
+    projects: tuple[RepositoryGrant, ...] = (),
 ) -> PersonalRequest:
     return _literal_request(
         claim,
@@ -329,20 +334,20 @@ def _literal_request(
     harness: Literal["codex", "pi"] = "codex",
     runtime: str = "local",
     draft: PersonalDraft | NamedInputs | UnavailableDraft | None = None,
-    projects: tuple[CodingProject, ...] = (),
+    projects: tuple[RepositoryGrant, ...] = (),
 ) -> PersonalRequest:
     config = claim.resolved_config
-    coding = coding_request(config)
-    if coding is not None and (
+    repository = repository_request(config)
+    if repository is not None and (
         team
         or runtime != "local"
         or (
             not isinstance(draft, UnavailableDraft)
-            and not any(project.permits(coding) for project in projects)
+            and not any(project.permits(repository) for project in projects)
         )
     ):
         raise FirstAgentMismatch()
-    _check_grant(claim, installation, "agent", runtime=runtime, coding=coding)
+    _check_grant(claim, installation, "agent", runtime=runtime, repository=repository)
     schema = config.get("output_schema")
     prompt = config.get("prompt")
     binding: JsonObject = {
@@ -368,7 +373,7 @@ def _literal_request(
     if (
         installation.harness.implementation_version != version
         or version == "fake-1"
-        or (coding is None and config.keys() != keys)
+        or (repository is None and config.keys() != keys)
         or config["harness"] != harness
         or not isinstance(schema, dict)
         or not isinstance(prompt, str)
@@ -446,8 +451,8 @@ def _literal_request(
         rendered = draft.rendered(prompt, claim.params)
         bindings.append(draft.binding())
     request = _expected_request(
-        claim, installation, rendered, harness=harness, coding=coding
+        claim, installation, rendered, harness=harness, repository=repository
     )
     request["input_bindings"] = bindings
     request["render_profile"] = "kora.literal-json.v1"
-    return PersonalRequest(canonical_bytes(request), rendered, schema, coding)
+    return PersonalRequest(canonical_bytes(request), rendered, schema, repository)

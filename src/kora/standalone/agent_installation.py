@@ -131,6 +131,8 @@ class AgentInstallation:
             "kora/plugins/harness/codex/chatgpt.py",
             "kora/plugins/harness/pi/personal.py",
             "kora/plugins/harness/pi/personal_stream.py",
+            "kora/ir/agent_workspace.py",
+            "kora/plugins/harness/workspace.py",
             "kora/standalone/agent_installation.py",
         } <= {member.path for member in files.members}:
             return Reason.RELEASE

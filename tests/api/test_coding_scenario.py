@@ -1,4 +1,5 @@
 import asyncio
+from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -14,6 +15,7 @@ from kora.client.errors import ApiError
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import attempt_dispatcher
+from kora.db.tables import run as runs
 from kora.dsl import CompiledGraph, compile_graph
 from kora.ir.json import JsonObject
 from kora.models.console import LOGIN_LINK_PATH
@@ -22,7 +24,7 @@ from kora.models.run_cancellation import CancelRunRequest
 from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.schedules import ScheduleCommand
 from kora.models.worker_claims import WorkerClaim
-from kora.plugins.harness.coding import CodingWorkspace
+from kora.plugins.harness.workspace import AgentWorkspace
 from kora.standalone._startup import prepare_database, prepare_directory
 from kora.standalone.console import InstalledConsole
 from tests.api.deployment_cases import preparer
@@ -33,6 +35,7 @@ from tests.api.support import api_capture, lifespan, storage_dir
 from tests.api.test_console_graphs import DETAILS, START
 from tests.api.test_console_sessions import ORIGIN, SAME_ORIGIN
 from tests.api.test_report_scenario import recorded_service
+from tests.api.test_schedules import DUE
 from tests.api.test_webhooks import HOOK, MANAGE, install, signed
 from tests.cli.test_compile_coding import graph_source
 from tests.db.closing import until
@@ -60,13 +63,13 @@ def release(storage: Path, harness: str, revision: str, image: str) -> DeployReq
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("harness", ["codex", "pi"])
-async def test_manual_coding_binds_the_release_and_closes_bad_inputs_before_launch(
+async def test_workspace_launch_paths_bind_the_release_and_close_bad_inputs(
     storage_dir: Path,
     api_capture: Capture,
     preparer: DeploymentPreparer,
     harness: Literal["codex", "pi"],
 ) -> None:
-    clock = AuthorityClock()
+    clock = AuthorityClock(DUE - timedelta(seconds=2))
     settings, exists = prepare_directory(storage_dir)
     issued = await prepare_database(settings, exists, clock)
     assert issued.cli_credential is not None
@@ -74,9 +77,9 @@ async def test_manual_coding_binds_the_release_and_closes_bad_inputs_before_laun
     projects, request = checkout(storage_dir.resolve())
     delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
     turns: list[str] = []
-    edits: list[CodingWorkspace] = []
+    edits: list[AgentWorkspace] = []
 
-    def edit(workspace: CodingWorkspace) -> None:
+    def edit(workspace: AgentWorkspace) -> None:
         edits.append(workspace)
         (workspace.root / "data").write_text("tested\n")
 
@@ -86,7 +89,7 @@ async def test_manual_coding_binds_the_release_and_closes_bad_inputs_before_laun
         database,
         clock,
         api_capture,
-        ['{"tested":true}'],
+        ['{"tested":true}'] * 6,
         turns,
         delivered,
         harness=harness,
@@ -115,7 +118,9 @@ async def test_manual_coding_binds_the_release_and_closes_bad_inputs_before_laun
             await service.recover()
             submission = release(storage_dir, harness, request.rev, "screen.png")
             with pytest.raises(ApiError) as denied_deploy:
-                await author.deploy("default", submission)
+                await author.deploy(
+                    "default", release(storage_dir, harness, "a" * 40, "screen.png")
+                )
             bad = (
                 await operator.deploy(
                     "default", release(storage_dir, harness, request.rev, "missing.png")
@@ -124,34 +129,38 @@ async def test_manual_coding_binds_the_release_and_closes_bad_inputs_before_laun
             good = (await operator.deploy("default", submission)).response
             version = good.graph_version_id
             pinned = TriggerRequest(params=params, graph_version=version)
-            with pytest.raises(ApiError) as unpinned:
+            unpinned = (
                 await operator.trigger(
                     "default", "repair", TriggerRequest(params=params), "unpinned"
                 )
-            with pytest.raises(ApiError) as denied:
-                await author.trigger("default", "repair", pinned, "mcp")
-            link = await http.post(
-                LOGIN_LINK_PATH,
-                headers=authorization(issued.cli_credential),
-                json={"destination": "session"},
-            )
-            await http.get(link.json()["url"], headers=REDEMPTION)
-            details = await http.get(
-                DETAILS.replace("report", "repair"), headers=SAME_ORIGIN
-            )
-            browser = await http.post(
-                START.replace("report", "repair"),
-                json={"graph_version": version, "params": {}},
-                headers={
-                    **SAME_ORIGIN,
-                    "origin": ORIGIN,
-                    "x-csrf-token": http.cookies[CSRF],
-                    "idempotency-key": "console",
-                },
-            )
-            http.cookies.clear()
-            with pytest.raises(ApiError) as schedule:
-                await operator.schedule(
+            ).response
+            mcp = (await author.trigger("default", "repair", pinned, "mcp")).response
+            async with running_worker(service):
+                claims = [await asyncio.wait_for(delivered.get(), 40)]
+                clock.moment += timedelta(seconds=1)
+                claims.append(await asyncio.wait_for(delivered.get(), 40))
+                link = await http.post(
+                    LOGIN_LINK_PATH,
+                    headers=authorization(issued.cli_credential),
+                    json={"destination": "session"},
+                )
+                await http.get(link.json()["url"], headers=REDEMPTION)
+                details = await http.get(
+                    DETAILS.replace("report", "repair"), headers=SAME_ORIGIN
+                )
+                browser = await http.post(
+                    START.replace("report", "repair"),
+                    json={"graph_version": version, "params": {}},
+                    headers={
+                        **SAME_ORIGIN,
+                        "origin": ORIGIN,
+                        "x-csrf-token": http.cookies[CSRF],
+                        "idempotency-key": "console",
+                    },
+                )
+                http.cookies.clear()
+                claims.append(await asyncio.wait_for(delivered.get(), 40))
+                scheduled = await operator.schedule(
                     ScheduleCommand(
                         action="set",
                         namespace="default",
@@ -163,17 +172,17 @@ async def test_manual_coding_binds_the_release_and_closes_bad_inputs_before_laun
                         params=params,
                     )
                 )
-            binding = await http.put(
-                MANAGE.replace("report", "repair"),
-                headers=authorization(issued.cli_credential),
-            )
-            install(hooks, binding.json()["items"][0]["binding_id"])
-            hook = await http.post(
-                HOOK.replace("report", "repair"),
-                content=b"{}",
-                headers=signed(clock, b"{}"),
-            )
-            async with running_worker(service):
+                binding = await http.put(
+                    MANAGE.replace("report", "repair"),
+                    headers=authorization(issued.cli_credential),
+                )
+                install(hooks, binding.json()["items"][0]["binding_id"])
+                hook = await http.post(
+                    HOOK.replace("report", "repair"),
+                    content=b"{}",
+                    headers=signed(clock, b"{}"),
+                )
+                claims.append(await asyncio.wait_for(delivered.get(), 40))
                 failed = (
                     await operator.trigger(
                         "default",
@@ -184,41 +193,63 @@ async def test_manual_coding_binds_the_release_and_closes_bad_inputs_before_laun
                         "bad",
                     )
                 ).response
-                first = await asyncio.wait_for(delivered.get(), 45)
+                claims.append(await asyncio.wait_for(delivered.get(), 40))
                 started = (
                     await operator.trigger("default", "repair", pinned, "accepted")
                 ).response
-                claim = await asyncio.wait_for(delivered.get(), 45)
                 replayed = (
                     await operator.trigger("default", "repair", pinned, "accepted")
                 ).response
-            assert isinstance(started, AcceptedRun)
-            result = (await operator.get_run_result("default", started.run_id)).response
+                claims.append(await asyncio.wait_for(delivered.get(), 40))
+                clock.moment = DUE
+                claims.append(await asyncio.wait_for(delivered.get(), 40))
+                view = await operator.schedule(
+                    ScheduleCommand(action="show", namespace="default", graph="repair")
+                )
+                occurrence = view.response.items[0].last
+                assert occurrence is not None
+                assert occurrence.run_id is not None
+                assert isinstance(failed, AcceptedRun)
+                assert isinstance(unpinned, AcceptedRun)
+                assert isinstance(mcp, AcceptedRun)
+                assert isinstance(started, AcceptedRun)
+                assert browser.status_code == hook.status_code == 201
+                expected = {
+                    unpinned.run_id,
+                    mcp.run_id,
+                    browser.json()["run_id"],
+                    hook.json()["run_id"],
+                    occurrence.run_id,
+                    started.run_id,
+                }
+            by_run = {"run_" + item.run_id: item for item in claims}
+            results = [
+                (await operator.get_run_result("default", run_id)).response
+                for run_id in expected
+            ]
     finally:
         await database.close_sqlite_serving()
 
-    assert unpinned.value.status == 422
     assert denied_deploy.value.status == 422
-    assert denied.value.status == 422
-    assert details.headers["X-Kora-Start"] == "unavailable"
-    assert browser.status_code == 422
-    assert schedule.value.status == 422
-    assert hook.status_code == 422
-    assert isinstance(failed, AcceptedRun)
-    assert "run_" + first.run_id == failed.run_id
-    assert "run_" + claim.run_id == started.run_id
-    assert result.graph_version_id == version
-    assert result.output == {"tested": True}
-    assert result.usage
-    assert result.usage[0].billing_class == "subscription"
+    assert details.headers["X-Kora-Start"] == "request"
+    assert scheduled.response.items[0].graph_version == version
+    assert occurrence.outcome == "accepted"
+    assert len(expected) == 6
+    assert by_run.keys() == expected | {failed.run_id}
     assert replayed.run_id == started.run_id
-    assert len(turns) == 1
-    assert len(edits) == 1
-    workspace = edits[0]
-    assert workspace.images[0].read_bytes() == SCREEN.read_bytes()
-    assert workspace.skills == (workspace.root / SKILL,)
-    assert workspace.root.name == "kora-" + claim.attempt_id
-    assert "+tested" in workspace.root.with_suffix(".patch").read_text()
+    assert len(turns) == len(edits) == 6
+    assert {workspace.root.name for workspace in edits} == {
+        "kora-" + by_run[run_id].attempt_id for run_id in expected
+    }
+    for result in results:
+        assert result.graph_version_id == version
+        assert result.output == {"tested": True}
+        assert result.usage
+        assert result.usage[0].billing_class == "subscription"
+    for workspace in edits:
+        assert workspace.images[0].read_bytes() == SCREEN.read_bytes()
+        assert workspace.skills == (workspace.root / SKILL,)
+        assert "+tested" in workspace.root.with_suffix(".patch").read_text()
     assert (storage_dir / "demo" / "data").read_text() == "personal change\n"
 
 
@@ -236,9 +267,9 @@ async def test_cancelling_a_running_coding_step_closes_it_without_a_finished_pat
     started.mkdir()
     delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
     turns: list[str] = []
-    edits: list[CodingWorkspace] = []
+    edits: list[AgentWorkspace] = []
 
-    def edit(workspace: CodingWorkspace) -> None:
+    def edit(workspace: AgentWorkspace) -> None:
         edits.append(workspace)
         (workspace.root / "data").write_text("partial change\n")
 
@@ -308,7 +339,7 @@ async def test_restart_without_permission_keeps_accepted_coding_from_launching(
     database = Database(settings, observe_sqlite_serving=True)
     turns: list[str] = []
     delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
-    edits: list[CodingWorkspace] = []
+    edits: list[AgentWorkspace] = []
     service = recorded_service(
         storage_dir,
         database,
@@ -407,12 +438,8 @@ async def test_only_declared_subgraph_steps_get_fresh_coding_worktrees(
     assert issued.cli_credential is not None
     projects, request = checkout(storage_dir.resolve())
     source = storage_dir / "workflow.py"
-    project = f'Coding(repo="site", rev="{request.rev}")'
-    source.write_text(
-        LOOP.replace("PARAMS, Copy,", "PARAMS, Coding, Copy,").replace(
-            'prompt="draft",', f'prompt="draft", coding={project},'
-        )
-    )
+    project = f'repo="site", rev="{request.rev}"'
+    source.write_text(LOOP.replace('prompt="draft",', f'prompt="draft", {project},'))
     compiled = compile_graph(source)
     assert isinstance(compiled, CompiledGraph)
     submission = DeployRequest(
@@ -431,7 +458,7 @@ async def test_only_declared_subgraph_steps_get_fresh_coding_worktrees(
         '{"text":"verified"}',
     ]
 
-    def edit(workspace: CodingWorkspace) -> None:
+    def edit(workspace: AgentWorkspace) -> None:
         data = workspace.root / "data"
         edits.append((workspace.root, data.read_text()))
         data.write_text(f"edit {len(edits)}\n")
@@ -467,14 +494,15 @@ async def test_only_declared_subgraph_steps_get_fresh_coding_worktrees(
                     while "publish" not in paths:
                         paths.append((await delivered.get()).node_path)
                     while True:
-                        events = (
-                            await cli.list_run_events("default", run.run_id)
-                        ).response
-                        kinds = {event.kind for event in events.items}
-                        if kinds & {"run.succeeded", "run.failed", "run.cancelled"}:
+                        async with database.read_transaction() as reader:
+                            status = await reader.scalar(
+                                select(runs.c.status).where(runs.c.id == run.run_id[4:])
+                            )
+                        if status in ("succeeded", "failed", "cancelled"):
                             break
                         await asyncio.sleep(0.1)
-            assert "run.succeeded" in kinds
+            events = (await cli.list_run_events("default", run.run_id)).response
+            assert "run.succeeded" in {event.kind for event in events.items}
             result = (await cli.get_run_result("default", run.run_id)).response
     finally:
         await database.close_sqlite_serving()

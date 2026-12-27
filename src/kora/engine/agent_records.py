@@ -72,8 +72,8 @@ from kora.engine.run_input_values import RunInputValueRejected, decode_run_input
 from kora.ir.agent_chain import AgentChain, agent_chain
 from kora.ir.agent_session import AgentSessionValidationError, parse_agent_session_json
 from kora.ir.agent_session_validation import MAX_LOGICAL_BYTES
+from kora.ir.agent_workspace import MAX_PERSONAL_TURNS
 from kora.ir.checked_review import KINDS, checked_review
-from kora.ir.coding import MAX_CODING_TURNS, coding_request
 from kora.ir.cost import BillingClass, UsageCoverage, UsageRow
 from kora.ir.document import GraphDocument
 from kora.ir.feedback import (
@@ -346,7 +346,7 @@ async def read_agent_version(
 @dataclass(frozen=True, slots=True)
 class SessionProfile:
     harness: str
-    coding: bool
+    personal: bool
 
 
 async def _contracts(
@@ -548,7 +548,7 @@ async def _contracts(
         raise AgentRecordsRefused()
     config = _object(_object(nodes[output_path[-2]]).get("config"))
     harness = required_text(config.get("harness")) if target["kind"] == "agent" else ""
-    profile = SessionProfile(harness, not team and coding_request(config) is not None)
+    profile = SessionProfile(harness, not team)
     return results, successor, profile, checked if checked_step else None
 
 
@@ -793,13 +793,15 @@ def checked_session_metadata(
     *,
     harness: str,
     image_digest: str | None = None,
-    coding: bool = False,
+    personal: bool = False,
 ) -> JsonObject:
     metadata = _object(session.get("metadata"))
     denials = _object(session.get("denials"))
     turns = metadata.get("turns")
     maximum = (
-        MAX_CODING_TURNS if coding and harness == "pi" and image_digest is None else 1
+        MAX_PERSONAL_TURNS
+        if personal and harness == "pi" and image_digest is None
+        else 1
     )
     if (
         harness not in ("codex", "pi")
@@ -867,7 +869,7 @@ def _usage(
         session,
         harness=profile.harness,
         image_digest=image_digest,
-        coding=profile.coding and billing == "subscription",
+        personal=profile.personal and billing == "subscription",
     )
     if (
         _object(metadata.get("provenance")).get("worker_id") != target["worker_id"]

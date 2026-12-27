@@ -7,7 +7,6 @@ from kora.dsl.authoring import (
     ApprovalBindings,
     Case,
     Coalesce,
-    Coding,
     CompareSets,
     Config,
     Constant,
@@ -40,7 +39,6 @@ CONFIG_NAMES = frozenset(
         Export,
         ApprovalBindings,
         Case,
-        Coding,
         Retry,
         Schema,
         Property,
@@ -246,9 +244,11 @@ def _schema(value: ast.expr) -> JsonObject:
     return result
 
 
-def coding_options(value: ast.expr) -> JsonObject:
-    options = config_fields(value, Coding)
-    return _bounded({key: _data(item) for key, item in options.items()}, value.lineno)
+def workspace_options(options: dict[str, ast.expr]) -> JsonObject:
+    return _bounded(
+        {key: _data(item) for key, item in options.items()},
+        next(iter(options.values())).lineno,
+    )
 
 
 def schema_object(value: ast.expr) -> JsonObject:

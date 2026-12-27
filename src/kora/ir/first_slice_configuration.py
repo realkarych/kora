@@ -3,9 +3,9 @@ from dataclasses import dataclass
 from pydantic import MISSING
 
 from kora.ir.agent_chain import agent_chain
+from kora.ir.agent_workspace import repository_request, requires_repository
 from kora.ir.candidate_selection import candidate_selection_graph, draft_vcs_channel
 from kora.ir.checked_review import ROUTE, checked_review
-from kora.ir.coding import coding_request
 from kora.ir.config import AgentConfig, NodeLimits, Retry
 from kora.ir.declarations import IrSourceLocation
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
@@ -173,12 +173,15 @@ class ConfigurationChecks:
         config = node.config
         if not isinstance(config, AgentConfig):
             return
-        if config.coding is not MISSING:
-            if coding_request(config.model_dump(mode="json", by_alias=True)) is None:
+        if requires_repository(config):
+            if (
+                repository_request(config.model_dump(mode="json", by_alias=True))
+                is None
+            ):
                 self.refuse(
-                    "Declare a coding project with a pinned Git commit, optional "
+                    "Declare an agent workspace with a pinned Git commit, optional "
                     "image and SKILL.md paths and optional native MCP.",
-                    path + ("config", "coding"),
+                    path + ("config", "workspace"),
                     node.source,
                     name,
                 )

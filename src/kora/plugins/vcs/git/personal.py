@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kora.executor.launcher import LaunchSpec, ProcessLauncher
-from kora.ir.coding import CodingProject
+from kora.ir.agent_workspace import RepositoryGrant
 from kora.plugins.vcs.git.environment import git_environment, trusted_options
 
 GIT = "/usr/bin/git"
@@ -90,7 +90,7 @@ async def _git(
 
 @dataclass(frozen=True, slots=True, repr=False)
 class PersonalRepository:
-    project: CodingProject
+    project: RepositoryGrant
     source: Path
     parent: Path
 

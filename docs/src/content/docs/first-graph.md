@@ -6,6 +6,10 @@ sidebar: { label: "First graph" }
 
 A customer sends `"My parcel arrived three days late."` and an agent needs to label it `billing`, `delivery`, or `other`. You can write and compile this graph offline on macOS or Linux. To run it locally, [install Kora](./install.md) on an Apple silicon Mac.
 
+:::caution
+Even for text classification, a personal agent can run commands on your Mac and access the web. Use trusted graphs and inputs. Without a [registered project](./coding.md) the agent starts in an empty private directory.
+:::
+
 ## Write the graph
 
 Create a directory outside your Kora checkout and save this file as `graph.py`.

@@ -31,6 +31,7 @@ from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.worker_claims import WorkerClaim
 from kora.plugins.harness.codex.chatgpt import ChatGPTTurn
 from kora.plugins.harness.codex.personal import PersonalClosure, run_gated_chatgpt_turn
+from kora.plugins.harness.workspace import AgentWorkspace
 from kora.protocols.harness import EventSink
 from kora.protocols.time import SystemClock
 from kora.runner.identity import IdentityObservation
@@ -625,7 +626,10 @@ async def test_personal_worker_publishes_only_complete_schema_valid_turns(
         deadline: float,
         stop: asyncio.Event,
         closure: PersonalClosure | None = None,
+        worktree: AgentWorkspace | None = None,
+        search_path: str = "/usr/bin:/bin",
     ) -> ChatGPTTurn:
+        assert worktree is None
         index = len(observed)
         data = ObjectReader(
             prompt.split("Input data (JSON)\n")[1], allow_whitespace=True
@@ -649,7 +653,8 @@ async def test_personal_worker_publishes_only_complete_schema_valid_turns(
         return await run_gated_chatgpt_turn(
             gate,
             home=home,
-            workspace=workspace,
+            workspace=AgentWorkspace(workspace, (), (), "/usr/bin:/bin", False),
+            scratch=root / "scratch",
             prompt=prompt,
             output_schema=output_schema,
             sink=sink,

@@ -21,7 +21,7 @@ from kora.cli.install_agent import (
     latest_release,
     upgrade_hint,
 )
-from kora.plugins.harness.codex.coding import (
+from kora.plugins.harness.codex.personal import (
     CODEX_HOST_BYTES,
     CODEX_HOST_NAME,
     CODEX_HOST_SHA256,

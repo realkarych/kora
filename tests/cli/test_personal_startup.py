@@ -14,7 +14,7 @@ import typer
 from kora.__main__ import main, personal_access
 from kora.cli.personal import ServiceProcess, personal_command, spawn_service
 from kora.cli.wait import state_option
-from kora.client.personal import personal_security
+from kora.client.personal import personal_security, repository_settings
 from kora.db.attempt_traces_v1 import ATTEMPT_TRACES_REVISION
 from kora.db.evaluations_v1 import EVALUATIONS_REVISION
 from kora.observability.catalog import SCHEMA_VERSION
@@ -87,6 +87,26 @@ def refusal(reason: str) -> bytes:
     return (json.dumps(record) + "\n" + json.dumps(final) + "\n").encode()
 
 
+@pytest.mark.parametrize(
+    ("environment", "expected"),
+    [
+        ({}, None),
+        ({"KORA_PERSONAL_CODING": "old"}, "old"),
+        ({"KORA_REPOSITORIES": "new"}, "new"),
+        ({"KORA_REPOSITORIES": "new", "KORA_PERSONAL_CODING": "old"}, "new"),
+        ({"KORA_REPOSITORIES": "", "KORA_PERSONAL_CODING": "old"}, ""),
+    ],
+)
+def test_repository_registration_prefers_explicit_settings(
+    environment: dict[str, str], expected: str | None
+) -> None:
+    startup = {"HOME": "/home", **environment}
+
+    selected = repository_settings(startup)
+
+    assert selected == expected
+
+
 def failed_start(directory: Path, payload: bytes, *, pi: bool, code: int = 78) -> int:
     def launch(
         environment: Mapping[str, str], port: int, output: int | None, log: int
@@ -150,7 +170,7 @@ def test_failed_up_reports_the_selected_pin_and_private_log(
 @pytest.mark.parametrize(
     ("reason", "hint"),
     [
-        ("coding_configuration", "KORA_PERSONAL_CODING"),
+        ("coding_configuration", "KORA_REPOSITORIES"),
         ("codex_host", "kora install-agent codex"),
         ("pi_mcp", "~/.pi/agent/mcp.json"),
     ],

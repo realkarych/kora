@@ -6,6 +6,7 @@ from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.plugins.harness.codex.personal import FRAME_BYTES
 from kora.plugins.harness.pi.personal import pi_launch
+from kora.plugins.harness.workspace import AgentWorkspace
 from kora.protocols.lifetime import new_operation_id
 from kora.protocols.time import SystemClock
 from kora.runner.processes import GatedProcess, start_gated
@@ -39,12 +40,24 @@ def send(kind, **data):
 send("session", version=3)
 send("agent_start")
 send("turn_start")
+system = {"role": "system", "content": "", "toolsAdded": [
+    {"name": name, "description": "tool", "parameters": {}}
+    for name in ("read","write","edit","bash")
+]}
+send("message_start", message=system)
+send("message_end", message=system)
 send("message_start", message=user)
 send("message_end", message=user)
 send("message_start", message=assistant)
+for event in (
+    {"type":"text_start"}, {"type":"text_delta","delta":answer},
+    {"type":"text_end","content":answer},
+):
+    send("message_update", assistantMessageEvent={"contentIndex":0,**event},
+         usage=final["usage"])
 send("message_end", message=final)
 send("turn_end", message=final, toolResults=[])
-send("agent_end", messages=[user, final], willRetry=False)
+send("agent_end", messages=[system, user, final], willRetry=False)
 send("agent_settled", aborted=False)
 """
 
@@ -55,8 +68,12 @@ def pi_peer(
     home, workspace = root / "home", root / "workspace"
     home.mkdir()
     (home / "auth.json").touch(mode=0o600)
-    workspace.mkdir()
-    launch = pi_launch(Path(sys.executable), home, root)
+    launch = pi_launch(
+        Path(sys.executable),
+        home,
+        root,
+        AgentWorkspace.scratch(workspace, "/usr/bin:/bin"),
+    )
     payload = f"Output JSON schema\n{canonical_bytes(schema).decode()}\n\n{prompt}"
     argv = (sys.executable, "-I", "-c", PEER, payload, answer)
     clock = SystemClock()

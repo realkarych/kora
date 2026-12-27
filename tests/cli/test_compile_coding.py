@@ -2,10 +2,12 @@ from pathlib import Path
 from typing import Literal
 
 import pytest
+from pydantic import ValidationError
 
 from kora.dsl import CompiledGraph, CompileFindings, compile_graph
 from kora.ir.agent_secrets import UNENFORCED
-from kora.ir.coding import CodingProject
+from kora.ir.agent_workspace import RepositoryGrant
+from kora.ir.config import AgentConfig
 from kora.ir.deployment_checks import DeploymentSelection, check_deployment_document
 from kora.ir.document import GraphDocument
 from kora.ir.json import JsonObject
@@ -26,10 +28,10 @@ def graph_source(harness: str, options: JsonObject | None) -> str:
     declaration = ""
     if options is not None:
         fields = ", ".join(f"{key}={value!r}" for key, value in options.items())
-        declaration = f"\n        coding=Coding({fields}),"
+        declaration = f"\n        {fields},"
     return f"""from pydantic import BaseModel
 
-from kora.dsl import PARAMS, Coding, Harness, Input, Runtime, graph, node
+from kora.dsl import PARAMS, Harness, Input, Runtime, graph, node
 
 
 class Status(BaseModel):
@@ -54,24 +56,24 @@ def test_coding_requires_matching_personal_owner_settings(
 ) -> None:
     source = tmp_path / "graph.py"
     source.write_text(graph_source(harness, OPTIONS))
-    project = CodingProject("frontend", REVISION, True)
+    project = RepositoryGrant("frontend", REVISION, True)
     selection = DeploymentSelection(
-        harness, UNENFORCED, personal=True, coding_projects=(project,)
+        harness, UNENFORCED, personal=True, repository_grants=(project,)
     )
     refused = (
         DeploymentSelection(harness, UNENFORCED),
         DeploymentSelection(harness, UNENFORCED, personal=True),
         DeploymentSelection(
-            harness, UNENFORCED, team_agent=True, coding_projects=(project,)
+            harness, UNENFORCED, team_agent=True, repository_grants=(project,)
         ),
         *(
             DeploymentSelection(
-                harness, UNENFORCED, personal=True, coding_projects=(wrong,)
+                harness, UNENFORCED, personal=True, repository_grants=(wrong,)
             )
             for wrong in (
-                CodingProject("other", REVISION, True),
-                CodingProject("frontend", "a" * 40, True),
-                CodingProject("frontend", REVISION, False),
+                RepositoryGrant("other", REVISION, True),
+                RepositoryGrant("frontend", "a" * 40, True),
+                RepositoryGrant("frontend", REVISION, False),
             )
         ),
     )
@@ -88,8 +90,49 @@ def test_coding_requires_matching_personal_owner_settings(
     assert allowed.deployable
     assert all(not item.deployable for item in rejected)
     assert config["workspace"] == {"repo": "frontend", "rev": REVISION}
-    assert config["coding"] == {"images": ["layout.png"], "mcp": True}
+    assert "coding" not in config
+    assert config["images"] == ["layout.png"]
+    assert config["mcp"] is True
     assert config["skills"] == [".agents/skills/style/SKILL.md"]
+
+
+@pytest.mark.parametrize("harness", ["codex", "pi"])
+def test_plain_repository_requires_a_grant_even_without_attachments(
+    tmp_path: Path, harness: Literal["codex", "pi"]
+) -> None:
+    source = tmp_path / "graph.py"
+    source.write_text(graph_source(harness, {"repo": "frontend", "rev": REVISION}))
+    personal = DeploymentSelection(harness, UNENFORCED, personal=True)
+    registered = DeploymentSelection(
+        harness,
+        UNENFORCED,
+        personal=True,
+        repository_grants=(RepositoryGrant("frontend", REVISION, False),),
+    )
+
+    compiled = compile_graph(source)
+    assert isinstance(compiled, CompiledGraph)
+    document = GraphDocument.model_validate(compiled.document)
+    refused = check_deployment_document(document, personal, DEFAULT_POLICY)
+    approved = check_deployment_document(document, registered, DEFAULT_POLICY)
+
+    assert not refused.deployable
+    assert approved.deployable
+    assert child(
+        compiled.document, "graph", "nodes", "change", "config", "workspace"
+    ) == {"repo": "frontend", "rev": REVISION}
+
+
+def test_empty_options_keep_the_scratch_workspace(tmp_path: Path) -> None:
+    source = tmp_path / "graph.py"
+    source.write_text(graph_source("pi", {"images": [], "skills": [], "mcp": False}))
+
+    compiled = compile_graph(source)
+
+    assert isinstance(compiled, CompiledGraph)
+    config = child(compiled.document, "graph", "nodes", "change", "config")
+    assert config["workspace"] == {"repo": "local"}
+    assert not config.keys() & {"coding", "mcp", "images", "skills"}
 
 
 @pytest.mark.parametrize(
@@ -128,23 +171,56 @@ def test_invalid_coding_options_are_source_errors(
     "argument",
     [
         f'{{"repo": "frontend", "rev": "{REVISION}"}}',
-        f'Coding("frontend", "{REVISION}")',
-        'Coding(repo="frontend")',
-        f'Coding(repo="frontend", rev="{REVISION}", mcp=True, mcp=False)',
-        f'Coding(repo="frontend", rev="{REVISION}", images=get_images())',
-        f'Coding(repo="frontend", rev="{REVISION}", **{{}})',
+        f'coding=Coding(repo="frontend", rev="{REVISION}")',
+        'repo="frontend"',
+        f'rev="{REVISION}"',
+        "mcp=True",
+        'images=["layout.png"]',
+        'skills=["SKILL.md"]',
+        f'repo="frontend", rev="{REVISION}", mcp=True, mcp=False',
+        f'repo="frontend", rev="{REVISION}", images=get_images()',
+        f'repo="frontend", rev="{REVISION}", **{{}}',
     ],
 )
 def test_coding_requires_an_explicit_static_declaration(
     tmp_path: Path, argument: str
 ) -> None:
     source = tmp_path / "graph.py"
-    source.write_text(graph_source("codex", {}).replace("Coding()", argument))
+    source.write_text(
+        graph_source("codex", None).replace(
+            "Harness.CODEX,", f"Harness.CODEX, {argument},"
+        )
+    )
 
     result = compile_graph(source)
 
     assert isinstance(result, CompileFindings)
     assert result.diagnostics.errors
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "reason"),
+    [
+        ("coding", {"mcp": True}, "ir_record_field_unknown"),
+        ("mcp", 1, "bool_type"),
+        ("images", ["file.png"] * 5, "too_long"),
+        ("skills", ["SKILL.md", "SKILL.md"], "ir_skills_unique"),
+    ],
+)
+def test_raw_ir_rejects_invalid_agent_fields(
+    field: str, value: object, reason: str
+) -> None:
+    config = {
+        "harness": "pi",
+        "prompt": "Check the change",
+        "workspace": {"repo": "frontend", "rev": REVISION},
+        field: value,
+    }
+
+    with pytest.raises(ValidationError) as failure:
+        AgentConfig.model_validate(config)
+
+    assert [error["type"] for error in failure.value.errors()] == [reason]
 
 
 @pytest.mark.parametrize("field", ["tool_policy", "network_policy", "env", "hooks"])
@@ -155,9 +231,9 @@ def test_raw_ir_cannot_enlarge_coding_rights(tmp_path: Path, field: str) -> None
     assert isinstance(compiled, CompiledGraph)
     raw = compiled.document
     child(raw, "graph", "nodes", "change", "config")[field] = {}
-    project = CodingProject("frontend", REVISION, True)
+    project = RepositoryGrant("frontend", REVISION, True)
     selection = DeploymentSelection(
-        "codex", UNENFORCED, personal=True, coding_projects=(project,)
+        "codex", UNENFORCED, personal=True, repository_grants=(project,)
     )
 
     checked = check_deployment_document(
