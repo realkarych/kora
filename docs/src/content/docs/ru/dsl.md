@@ -45,7 +45,7 @@ from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, n
 
 Если вы используете офлайн-компилятор из исходников, [настройте Pylance](./install.md#офлайн-компилятор-на-macos-и-linux). В остальных случаях выполните в VS Code команду **Python: Select Interpreter** и выберите окружение с установленным пакетом `kora`. Наберите `from kora.dsl import`, поставьте пробел и откройте подсказки со списком доступных имён. Для выбора шага наберите `node.`. Наберите `Input(`, и редактор покажет аргументы `name` и `source`. Наведите курсор на `Input` или `node.agent`, чтобы прочитать встроенную документацию (docstring).
 
-У некоторых настроек есть фиксированный набор значений — перечисление. Наберите `Harness.`, чтобы увидеть варианты. Для персонального сервиса укажите `harness=Harness.CODEX` или `harness=Harness.PI`. Для параметров запуска используйте константу `PARAMS`. Свои имена, пути, промпты и условия пишите в кавычках. Проверьте весь граф командой `kora compile graph.py --format json`.
+У некоторых настроек есть фиксированный набор значений — перечисление. Наберите `Harness.`, чтобы увидеть варианты. Для персонального сервиса укажите `harness=Harness.CLAUDE`, `harness=Harness.CODEX` или `harness=Harness.PI`. Для параметров запуска используйте константу `PARAMS`. Свои имена, пути, промпты и условия пишите в кавычках. Проверьте весь граф командой `kora compile graph.py --format json`.
 
 Компилятор принимает только имена из таблицы. На каждый модуль допускается одна инструкция `from` с полным именем модуля. Длинный список можно заключить в скобки. Псевдонимы, повторяющиеся имена и импорт через `*` запрещены. Указывайте настройки прямо в вызове, которому они нужны.
 
@@ -81,7 +81,7 @@ from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, n
 | Форма | Личный | Командный | Пример |
 | --- | --- | --- | --- |
 | [Агент с зарегистрированным проектом](./coding.md) | Да | Нет | [`local-coding`](https://github.com/realkarych/kora/blob/master/examples/local-coding/graph.py) |
-| Один агент Codex или Pi без проекта | Да | Без инструментов | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) |
+| Один агент без проекта | Claude Code, Codex или Pi | Codex или Pi без инструментов | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) |
 | Общий DAG (`agent`, `transform`, `branch`, `retry`, `@subgraph`) | Да | Нет | [Руководство по многошаговому графу](./graphs.md) |
 | Фиксированные формы `feedback_report` (рейтинг, ветвление, сравнение двух агентов) | Да | Нет | [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py) |
 | Последовательная цепочка из двух агентов | Да | Нет | [`ci-triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) |
@@ -129,6 +129,6 @@ kora compile graph.py --format json
 | `DSL003` | Неверный вход, порт, путь, настройка повтора, связь подграфа или цикл | Проверьте `inputs=[Input("data", PARAMS)]` или `Input("draft", first.summary)` и устраните циклы |
 | `DSL011` | Неподдерживаемый именованный аргумент в узле или декораторе | Сверьте имя с подсказкой и уберите `retry` у фиксированного `feedback_report` |
 | `DSL016` | Превышен лимит размера файла, 1 024 токенов или вложенности, ошибка синтаксиса, импорта или Pydantic | Проверьте импорты, сократите схемы с помощью `BaseModel`, уберите экранирование и неподдерживаемые типы |
-| `IR018` | Поле `harness` агента не совпадает с настройкой сервиса | Укажите `Harness.CODEX` или `Harness.PI` на всех агентах в соответствии с запущенным сервисом |
+| `IR018` | Поле `harness` агента не совпадает с настройкой сервиса | Укажите `Harness.CLAUDE`, `Harness.CODEX` или `Harness.PI` на всех агентах в соответствии с запущенным сервисом |
 | `IR022` | Ошибка во встроенной JSON Schema или неразрешённая ссылка `$ref` | Исправьте ключевые слова схемы и оставьте только локальные ссылки |
 | `IR028` | Несовместимый профиль развёртывания, несовпадение типов или запрещённая политика | Уберите политики инструментов у персональных агентов, ограничьте темы `feedback_report` или выберите подходящий профиль |

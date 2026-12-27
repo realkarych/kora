@@ -8,7 +8,7 @@ Look for **Latest** on [GitHub Releases](https://github.com/realkarych/kora/rele
 
 | Platform | Package channels | Personal local agents | Optional integrations |
 | --- | --- | --- | --- |
-| Apple silicon Mac (`Darwin arm64`) | Homebrew, archive, source | Codex `0.179.0` or Pi `1.10.0` | MCP, team auth, GitHub App |
+| Apple silicon Mac (`Darwin arm64`) | Homebrew, archive, source | Claude Code `2.1.302`, Codex `0.179.0` or Pi `1.10.0` | MCP, team auth, GitHub App |
 | Intel Mac (`x86_64`, archive label `amd64`) | Homebrew, archive | Unavailable (remote CLI and offline compiler only) | Core CLI, `serve`, PostgreSQL, S3 only |
 | Linux (`arm64` or `amd64`, glibc `2.36`+) | Homebrew, APT, archive, `.deb` | Unavailable (remote CLI and offline compiler only) | MCP, team auth, GitHub App |
 
@@ -77,7 +77,7 @@ Add `export PATH="$HOME/.local/share/kora/app/bin:$PATH"` to your shell profile 
 
 ## Set up personal runs on Apple silicon
 
-Start with an offline preview. `kora demo` needs no sign-in and sends no prompts. Then run `kora setup` and check your environment with `kora doctor --personal`.
+Start with an offline preview. `kora demo` needs no sign-in and sends no prompts. The setup commands here default to Codex. You can also [set up Claude Code](#set-up-claude-code) or [use Pi](#optional-pi-setup).
 
 ```sh
 kora demo
@@ -85,7 +85,9 @@ kora setup
 kora doctor --personal
 ```
 
-`kora setup` checks for native Codex `0.179.0` under `$HOME/.local/share/kora/codex/0.179.0/` before searching `PATH`, then starts or reuses a private loopback service on a free port (`--port 0` by default). Automatic `PATH` discovery resolves symlinks with `realpath` before checking the binary, whereas an explicit `--codex`, `KORA_PERSONAL_CODEX`, or `KORA_PERSONAL_PI` path rejects symlinks. Wrapper scripts and unverified builds are always rejected.
+By default, `kora setup` looks for native Codex `0.179.0` under `$HOME/.local/share/kora/codex/0.179.0/` before searching `PATH`. It starts or reuses a private loopback service on a free port (`--port 0` by default).
+
+Kora resolves symlinks with `realpath` during automatic `PATH` discovery. If you use `--codex`, `KORA_PERSONAL_CLAUDE`, `KORA_PERSONAL_CODEX` or `KORA_PERSONAL_PI`, supply the absolute path to the executable itself. Kora rejects symlinks in explicit paths, wrapper scripts and unverified builds.
 
 If Codex `0.179.0` is missing, install and verify it with `kora install-agent codex`, sign in separately with your ChatGPT account, and repeat `kora setup` and `kora doctor --personal`.
 
@@ -96,9 +98,9 @@ kora install-agent codex
 
 `kora install-agent codex` installs `codex` and `codex-code-mode-host` together in `$HOME/.local/share/kora/codex/0.179.0/` with mode `0500` and never overwrites existing files. It verifies the SHA-256 of both downloaded archives and both extracted files. If you installed `codex` earlier, rerun `kora install-agent codex` to add a missing `codex-code-mode-host` required by every [personal agent](./coding.md) using Codex.
 
-`kora doctor --personal` verifies platform, runtime, binary, and service without launching an agent or checking your ChatGPT login.
+`kora doctor --personal` verifies platform, runtime, binary, and service without launching an agent or checking your Claude or ChatGPT login.
 
-Once signed in, you can opt in to a live test run of the bundled `feedback` graph. `kora demo --run` sends four synthetic messages through your ChatGPT subscription, publishes `feedback` as the default version, and uses idempotency key `kora-demo-feedback-v1` so repeating the command recovers the same run.
+Once signed in, you can opt in to a live test run of the bundled `feedback` graph. `kora demo --run` sends four synthetic messages through the active service’s Claude or ChatGPT subscription, publishes `feedback` as the default version, and uses idempotency key `kora-demo-feedback-v1` so repeating the command recovers the same run.
 
 ```sh
 kora demo --run
@@ -109,9 +111,24 @@ Expect `delivery` for `M1` and `M4`, and `billing` for `M2` and `M3`. Leave the 
 
 Leave `KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE`, and `KORA_MCP_TOKEN` unset in personal mode. The default directory `$HOME/.local/share/kora/personal` works automatically with `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `result`, `open`, and `doctor --personal`. Export `KORA_STATE_DIR="$HOME/.local/share/kora/personal"` for other commands such as `kora events`, `kora trace`, or `kora cost`. If startup fails, read `$HOME/.local/share/kora/personal/service.log` before retrying (the next start clears it) and check [Troubleshooting](./troubleshoot.md). For fixed ports (`kora up` uses `8000` by default), separate state directories, and SQLite upgrades, see [Settings and state](./settings.md).
 
+## Set up Claude Code
+
+Install native Claude Code `2.1.302` for Apple silicon separately and put `claude` on `PATH`. Check the version before signing in with your Claude subscription. If another harness is running in this state directory, stop it with `kora down` first.
+
+```sh
+claude --version
+claude auth login
+kora setup --claude
+kora doctor --personal --claude
+```
+
+To select a specific binary, set `KORA_PERSONAL_CLAUDE` to its absolute resolved path. For the default port of 8000, use `kora up --claude` in place of `kora setup --claude`. See [Settings](./settings.md) for other ports and state directories.
+
+Set `harness=Harness.CLAUDE` on every agent in your graph. To run the bundled example with your subscription, use `kora demo --run --claude`. This command requires a running Claude Code service. The [coding guide](./coding.md) explains local tool access and optional MCP servers.
+
 ## Optional Pi setup
 
-To run graphs with Pi `1.10.0` and a ChatGPT subscription on Apple silicon, install the verified binary, sign in, confirm the session, and start setup with `--pi`. Run `kora down` first if Codex is already running in the same state directory.
+To run graphs with Pi `1.10.0` and a ChatGPT subscription on Apple silicon, install the verified binary, sign in, confirm the session, and start setup with `--pi`. Run `kora down` first if another harness is already running in the same state directory.
 
 ```sh
 kora install-agent pi
@@ -127,7 +144,7 @@ Expect `ready` and `authType` equal to `oauth` from `auth check`. Verify the ser
 
 If you installed a Kora package on macOS or Linux, you can run `kora compile` directly without cloning the repository.
 
-Before the first published release, or when you only want the offline compiler from source, you need only `git` and [`uv`](https://docs.astral.sh/uv/getting-started/installation/). You do not need Codex, Pi, Node, `pnpm`, or a C compiler.
+Before the first published release, or when you only want the offline compiler from source, you need only `git` and [`uv`](https://docs.astral.sh/uv/getting-started/installation/). You do not need Claude Code, Codex, Pi, Node, `pnpm`, or a C compiler.
 
 Clone into `$HOME/src/kora`, sync the Python dependencies without building the web UI, and compile [`examples/walking-skeleton/graph.py`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py).
 

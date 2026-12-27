@@ -9,15 +9,15 @@ A personal graph can use `node.agent`, `node.transform`, `node.command`, `branch
 
 ## Agent nodes
 
-`node.agent(node_id, ...)` runs Codex or Pi and validates the final JSON answer against `output_schema`. Personal agents can use tools, a shell and the web even in an empty scratch directory. Team agents have tools disabled.
+`node.agent(node_id, ...)` runs Claude Code, Codex or Pi in personal mode and validates the final JSON answer against `output_schema`. Personal agents can use tools, a shell and the web even in an empty scratch directory. Team installations support Codex and Pi with tools disabled.
 
 | Keyword | Required | Default | Rules |
 | --- | --- | --- | --- |
-| `harness` | Yes | None | `Harness.CODEX` or `Harness.PI`. Every agent in the graph must match the running service harness (`IR018` otherwise). |
+| `harness` | Yes | None | `Harness.CLAUDE`, `Harness.CODEX` or `Harness.PI`. Every agent in the graph must match the running service harness (`IR018` otherwise). |
 | `repo`, `rev` | No | Scratch directory | Supply a [registered project](./coding.md) and full commit ID together |
 | `images` | No | `[]` | Up to four PNG, JPEG or WebP paths in that commit |
 | `skills` | No | `[]` | Up to 16 `SKILL.md` paths in that commit |
-| `mcp` | No | `False` | Native servers also require permission in the project registration |
+| `mcp` | No | `False` | Native servers also require permission in the [project registration](./coding.md). Claude Code reads `~/.claude/mcp.json`. |
 | `prompt` | Yes | None | Plain literal string without template markers |
 | `inputs` | Yes | None | List of 1 to 32 `Input(name, source)` objects. Use `PARAMS`, `producer.port`, `select(...)`, or `optional(...)` as the source. |
 | `output_schema` | Yes | None | `BaseModel` subclass or `Schema` describing a JSON object |

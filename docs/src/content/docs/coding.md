@@ -1,6 +1,6 @@
 ---
 title: "Edit and test a trusted Git project"
-description: "Run Codex or Pi on a pinned Git commit, attach screenshots and skills, run checks and inspect a local patch."
+description: "Run Claude Code, Codex or Pi on a pinned Git commit, attach screenshots and skills, run checks and inspect a local patch."
 sidebar:
   label: "Coding on a Mac"
 ---
@@ -13,9 +13,9 @@ On an Apple silicon Mac every personal `node.agent` can read and edit files, run
 
 ## Register a project
 
-[Install and sign in](./install.md) with Codex `0.179.0` or Pi `1.10.0`. Run `kora install-agent codex` again if you installed Codex before coding support. It also installs and verifies `codex-code-mode-host` beside the client. Put test and build tools on your `PATH` before starting Kora.
+[Install and sign in](./install.md) with Claude Code `2.1.302`, Codex `0.179.0` or Pi `1.10.0`. Run `kora install-agent codex` again if you installed Codex before coding support. It also installs and verifies `codex-code-mode-host` beside the client. Put test and build tools on your `PATH` before starting Kora.
 
-Run the following from the root of your trusted Git checkout with a working `/usr/bin/git` and Python 3. Leave `KORA_URL` and `KORA_TOKEN` unset. This example uses a separate personal state directory. If a service already uses that directory, stop it with `kora down` with the same `KORA_STATE_DIR` before changing settings. For Pi, replace `kora up --port 0` with `kora up --pi --port 0`.
+Run the following from the root of your trusted Git checkout with a working `/usr/bin/git` and Python 3. Leave `KORA_URL` and `KORA_TOKEN` unset. This example uses a separate personal state directory. If a service already uses that directory, stop it with `kora down` with the same `KORA_STATE_DIR` before changing settings. For Claude Code or Pi, replace `kora up --port 0` with `kora up --claude --port 0` or `kora up --pi --port 0`.
 
 Use real directories for the checkout and `~/src/worktrees/<checkout-name>`. Symlinks in either path and worktree locations inside the source checkout prevent startup. Kora creates missing worktree directories when the step starts.
 
@@ -36,7 +36,7 @@ The service reads this local mapping at startup. The graph refers to `app` and t
 
 ## Write a coding step
 
-Save this as `graph.py`. Replace the example commit with the value printed above and adapt the prompt to your project. For Pi, use `harness=Harness.PI`. All agents in a graph must use the same client.
+Save this as `graph.py`. Replace the example commit with the value printed above and adapt the prompt to your project. For Claude Code, use `harness=Harness.CLAUDE`. For Pi, use `harness=Harness.PI`. All agents in a graph must use the same client.
 
 ```python
 from pydantic import BaseModel
@@ -64,7 +64,7 @@ Report the commands, any failures and what changed.""",
     )
 ```
 
-The graph can pass the resulting JSON to other nodes. Each coding attempt, including a retry, starts from the pinned revision in a separate worktree. Changes from another step do not carry over. Allow retries only if repeating the commands and network requests is safe.
+The graph can pass the resulting JSON to other nodes. Each coding attempt, including a retry, starts from the pinned revision in a separate worktree. Changes from another step do not carry over. Kora disables attempt trace capture for Git worktrees. Allow retries only if repeating the commands and network requests is safe.
 
 ## Add screenshots, skills and MCP tools
 
@@ -80,8 +80,11 @@ mcp=True,
 
 - **Images.** Choose up to four committed PNG, JPEG or WebP files, at most 1 MiB combined. Each side is limited to 8,192 pixels and the area to 16,777,216 pixels. Kora supplies the images directly to the client.
 - **Skills.** Choose up to 16 committed UTF-8 files named `SKILL.md`, at most 256 KiB combined. Name the skill in the prompt and specify the expected checks. Use relative paths inside this commit for both lists. Symlinks and parent paths are rejected.
-- **Web.** Codex supports native web search. Both clients can run network tools such as `curl`. Pi can also use a configured search server. This mode has no domain filter.
-- **MCP.** The default is off. To allow your native servers, add `"mcp": True` to the Python project mapping above and set `mcp=True` in `node.agent(...)`. Codex uses enabled user servers. Pi uses your private `~/.pi/agent/mcp.json` if present. Check that it is your regular file and run `chmod 600 ~/.pi/agent/mcp.json` if needed. Review what these servers can do before enabling them. This setting controls integration with the client. A shell command can still call external programs.
+- **Web.** Claude Code and Codex support native web search. All three clients can run network tools such as `curl`. Pi can also use a configured search server. This mode has no domain filter.
+- **MCP.** To enable native MCP servers, add `"mcp": True` to the Python project mapping above, restart the service and set `mcp=True` in `node.agent(...)`. Review each server before enabling it. Shell commands can still call external programs when MCP is off.
+  - Claude Code loads servers only from `~/.claude/mcp.json`. When a registered project allows MCP, Kora checks this file at startup. Use a regular file you own with no other hard links. Run `chmod 600 ~/.claude/mcp.json`. See [`claude_mcp`](./troubleshoot.md) for startup failures.
+  - Codex uses enabled user servers.
+  - Pi uses your private `~/.pi/agent/mcp.json` if present. Check that it is a regular file you own and run `chmod 600 ~/.pi/agent/mcp.json` if needed.
 
 ## Run and review
 

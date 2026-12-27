@@ -10,23 +10,25 @@ sidebar: { label: "Устранение неполадок" }
 
 | Ошибка или симптом | Причина | Что делать |
 | --- | --- | --- |
-| `executable_symlink` | `--codex`, `KORA_PERSONAL_CODEX` или `KORA_PERSONAL_PI` указывает на симлинк вроде `/opt/homebrew/bin/codex` (`O_NOFOLLOW` отклоняет симлинки) | Передайте раскрытый путь через `kora up --codex "$(realpath /opt/homebrew/bin/codex)"` |
-| `binary_mismatch` или `executable_missing` | Файл не найден, указана обёртка либо SHA-256 не совпал с закреплённой сборкой Apple silicon для Codex `0.179.0` или Pi `1.10.0` | Выполните `kora install-agent codex` или `kora install-agent pi`, войдите по выведенной команде и повторите `kora setup` (либо передайте путь к проверенному бинарнику через `--codex` или `KORA_PERSONAL_PI`) |
+| `executable_symlink` | Путь из `--codex`, `KORA_PERSONAL_CLAUDE`, `KORA_PERSONAL_CODEX` или `KORA_PERSONAL_PI` ведёт на симлинк | Передайте путь к самому файлу, например `kora up --codex "$(realpath /opt/homebrew/bin/codex)"`. Если `claude` есть в `PATH`, сбросьте `KORA_PERSONAL_CLAUDE` и выполните `kora up --claude`. Kora раскроет симлинк автоматически. |
+| `binary_mismatch` или `executable_missing` | Файл не найден, указана обёртка либо SHA-256 не совпал с закреплённой сборкой для Apple silicon | Отдельно установите нативный Claude Code `2.1.302`, добавьте каталог с `claude` в `PATH` и выполните `kora setup --claude`. Для Codex `0.179.0` или Pi `1.10.0` выполните `kora install-agent codex` или `kora install-agent pi` и следуйте инструкциям для входа. |
 | `coding_configuration` | Некорректное значение `KORA_REPOSITORIES` или пути | Сверьтесь с [примером настройки](./coding.md) и укажите абсолютный путь к Git-проекту и полный ID коммита. В путях к репозиторию и рабочему дереву не должно быть симлинков. |
 | `codex_host` | Рядом с выбранным файлом `codex` отсутствует или не прошёл проверку `codex-code-mode-host` | Повторите `kora install-agent codex` и выберите установленный файл `codex` |
+| `claude_mcp` | Для проекта разрешён MCP, но Kora не может проверить `~/.claude/mcp.json` | Используйте обычный файл, который принадлежит вам, без симлинков и дополнительных жёстких ссылок. Выполните `chmod 600 ~/.claude/mcp.json` и перезапустите сервис. Если проекту не нужен MCP, уберите разрешение из [настроек проекта](./coding.md). |
 | `pi_mcp` | Pi не смог проверить тип файла или права доступа для `~/.pi/agent/mcp.json` | Убедитесь, что `~/.pi/agent/mcp.json` — обычный файл, принадлежащий вам, и задайте права `0600` |
 | `unsupported_platform` | Персональные `kora setup`, `kora up`, `kora api` и `kora install-agent` работают только на Mac с Apple silicon (`Darwin arm64`) | Запускайте персональный сервис на Apple silicon Mac, а на Intel Mac и Linux подключайтесь к удалённому серверу или используйте офлайн-компилятор из [Установки Kora](./install.md) |
-| Конфликт Codex и Pi | В каталоге состояния уже запущен другой агент (Codex вместо Pi или наоборот) либо переданы оба селектора сразу | Остановите сервис командой `kora down` или выделите отдельные `--state-dir` и `--port`, передавая только один селектор |
+| Конфликт клиентов | В каталоге состояния запущен другой клиент либо аргументы командной строки и переменные окружения задают разные клиенты | Выберите один клиент из трёх (Claude Code, Codex или Pi). Сбросьте конфликтующие переменные `KORA_PERSONAL_*`. Перед сменой клиента выполните `kora down` или выделите отдельные `--state-dir` и `--port`. |
 | Недоступный профиль или отсутствует `KORA_URL` | Сервис остановлен, команда не нашла каталог состояния или изменились права `0700`/`0600` | Проверьте каталог и укажите `KORA_STATE_DIR` для команд вроде `events` и `cost` |
 | `setup` или `demo --run` возвращает `78`, а `doctor --personal` сообщает об ошибке подключения и возвращает `1` | В окружении остались настройки удалённого сервиса или выбрано пространство имён, отличное от `default` | Сбросьте настройки командой `unset` из примера ниже, затем повторите `kora setup` и `kora doctor --personal` |
 | `database_upgrade_required` | Новая версия Kora требует миграции `.kora-data/kora.db` | Остановите все пишущие процессы, сделайте бэкап каталога состояния по [Настройкам и состоянию](./settings.md#резервная-копия-и-обновление-sqlite) и выполните команду обновления из того раздела |
-| Ошибка `kora doctor` на `.kora-data` | `kora doctor --state-root` проверяет каталоги local-runner с `runner.json` и `KORA_DATABASE_URL`, которых нет в персональном каталоге | Для локальной установки запускайте `kora doctor --personal` (с `--state-dir`, `--codex` или `--pi` при необходимости) и проверяйте `service.log` |
+| Ошибка `kora doctor` на `.kora-data` | `kora doctor --state-root` проверяет каталоги local-runner с `runner.json` и `KORA_DATABASE_URL`, которых нет в персональном каталоге | Для локальной установки запускайте `kora doctor --personal` (с `--state-dir`, `--claude`, `--codex` или `--pi` при необходимости) и проверяйте `service.log` |
 | Браузер показывает HTTP 403 после `kora open` по HTTPS | Ссылки входа по HTTPS требуют заголовок `Sec-Fetch-User: ?1`, который часть браузеров не передаёт при открытии ссылки | Пользуйтесь локальной HTTP-консолью по умолчанию или выберите браузер, отправляющий `Sec-Fetch-User: ?1`, и повторите `kora open` |
 
 Чтобы подключиться к локальному сервису с Codex, сбросьте настройки подключения в текущем терминале.
 
 ```sh
 unset KORA_URL KORA_TOKEN KORA_CA_BUNDLE KORA_MCP_TOKEN KORA_NAMESPACE
+unset KORA_PERSONAL_CLAUDE KORA_PERSONAL_CODEX KORA_PERSONAL_PI
 export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
 kora setup
 kora doctor --personal
@@ -39,7 +41,7 @@ kora doctor --personal
 | `DSL003` | Вызов `node.agent(...)` без присваивания, вход без имени, неверный путь или цикл | Присвойте результат вызова локальной переменной и укажите имя входа, например `inputs=[Input("data", PARAMS)]` |
 | `DSL011` | Неизвестный именованный аргумент или `retry` на фиксированном `feedback_report` | Сверьте имя с подсказкой, уберите `retry` с `kora.standalone.feedback_report` и при необходимости перенесите повторы на агента |
 | `DSL016` | Ошибка импорта, превышение лимита в 1 024 токена, 64 KiB или 16 уровней вложенности, либо позиционный аргумент вместе с `default=` в `Field(...)` | Соберите все имена Kora в одной инструкции `from kora.dsl import ...`. Сократите [схемы](./schemas.md) с помощью `BaseModel` и уберите лишние поля. |
-| `IR018` в `config.harness` | Настройка агента не совпадает с настройкой сервиса | В зависимости от сервиса укажите на всех агентах `harness=Harness.CODEX` или `harness=Harness.PI` и перекомпилируйте граф |
+| `IR018` в `config.harness` | Настройка агента не совпадает с настройкой сервиса | В зависимости от сервиса укажите на всех агентах `harness=Harness.CLAUDE`, `harness=Harness.CODEX` или `harness=Harness.PI` и перекомпилируйте граф |
 | `IR028` | Запрещённый в персональном профиле параметр (`runtime.limits.budget_usd`, `tool_policy`, `sandbox`, `network_policy`, секреты) или неверная тема `topic` в `feedback_report` | Уберите неподдерживаемые поля. В группировке `feedback_report` ограничьте `topic` значениями `billing` и `delivery` через `Literal`, `enum` или `const`, либо используйте отдельный агент. |
 
 ## Входы и старт запусков
