@@ -44,8 +44,10 @@ from kora.standalone.local_repair import (
 from kora.standalone.team_authentication import team_routes
 from kora.standalone.team_server import (
     TeamServerApps,
+    TeamServerConfigError,
     TeamServerSettings,
     build_team_server_apps,
+    read_team_server_settings,
 )
 from kora.standalone.team_storage import TeamStorageSettings
 from tests.api.deployment_cases import preparer
@@ -58,6 +60,8 @@ from tests.cli.test_flaky_verifier import WAIT, Server, cli, verifier
 from tests.engine.graph_output_cases import child
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.test_oidc import client, signer
+from tests.standalone.repair_socket import Peer, peer
+from tests.standalone.test_repair_publisher import TARGET as DESTINATION
 from tests.team_authorization.test_local_repair import (
     BASE,
     GRAPH,
@@ -71,6 +75,7 @@ from tests.team_authorization.test_team_docker_admission import (
     docker_configuration,
     docker_listener,
 )
+from tests.team_authorization.test_team_server_cli_and_worker import write_tls_material
 from tests.team_authorization.test_team_worker import TeamCase, case
 
 __all__ = [
@@ -78,6 +83,7 @@ __all__ = [
     "case",
     "client",
     "preparer",
+    "peer",
     "signer",
     "storage_dir",
     "verifier",
@@ -552,3 +558,79 @@ async def test_rechecks_binding_and_operator_during_reproduction_and_replay(
     assert replay.json() == accepted.json()
     assert disabled.status_code == unavailable.status_code == 403
     assert attempts == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex"])
+async def test_server_requires_label_dependencies_and_matching_repository(
+    tmp_path: Path, case: TeamCase, verifier: Server, peer: Peer
+) -> None:
+    directory, base = checkout(tmp_path, verifier.original)
+    tls = write_tls_material(tmp_path)
+    config = docker_configuration(case)
+    worker = tmp_path / "worker.json"
+    worker.write_text(config.model_dump_json())
+    hooks = tmp_path / "hooks"
+    hooks.mkdir(mode=0o700)
+    pin = {
+        "graph_version": "gv_" + case.service.identifiers.new(),
+        "repo": "checkout",
+        "base_commit": base,
+        "path": TARGET,
+        "check_socket": str(verifier.path.resolve()),
+        "check_sha256": verifier.digest,
+    }
+    destination = DESTINATION | {
+        "mode": "github",
+        "repository_id": LABEL["repository_id"],
+    }
+    environment = {
+        "KORA_DATABASE_URL": f"sqlite+aiosqlite:///{tmp_path / 'team.sqlite'}",
+        "KORA_TEAM_STORAGE_DIR": str(tmp_path / "staging"),
+        "KORA_TEAM_HTTPS_ORIGIN": "https://127.0.0.1:8443",
+        "KORA_TEAM_TLS_CERT_FILE": str(tls.cert_file),
+        "KORA_TEAM_TLS_KEY_FILE": str(tls.key_file),
+        "PATH": os.environ["PATH"],
+        "KORA_TEAM_WORKER_ID": config.runtime.worker_id,
+        "KORA_TEAM_WORKER_INCARNATION_ID": config.runtime.incarnation_id,
+        "KORA_TEAM_WORKER_EXECUTION_DOMAIN_ID": config.runtime.execution_domain_id,
+        "KORA_TEAM_WORKER_HARNESS": config.harness,
+        "KORA_TEAM_WORKER_PORT": "8444",
+        "KORA_TEAM_DOCKER_CONFIG": str(worker),
+        "KORA_TEAM_REVIEW_REPOSITORIES": json.dumps({"checkout": str(directory)}),
+        "KORA_TEAM_OIDC_ISSUER": "https://issuer.test",
+        "KORA_TEAM_OIDC_CLIENT_ID": "test",
+        "KORA_TEAM_OIDC_AUTH_ENDPOINT": "https://issuer.test/login",
+        "KORA_TEAM_OIDC_TOKEN_ENDPOINT": "https://issuer.test/token",
+        "KORA_TEAM_OIDC_PUBLIC_KEY_FILE": str(tls.cert_file),
+        "KORA_TEAM_WEBHOOK_SECRETS": str(hooks),
+        "KORA_TEAM_REPAIR": json.dumps(pin),
+        "KORA_TEAM_REPAIR_LABEL": json.dumps(LABEL),
+    }
+    publication = json.dumps({"socket": str(peer.path), "target": destination})
+    with_publisher = environment | {"KORA_TEAM_REPAIR_PUBLISHER": publication}
+    invalid = [
+        {key: value for key, value in environment.items() if key != omitted}
+        for omitted in ("KORA_TEAM_REPAIR", "KORA_TEAM_WEBHOOK_SECRETS")
+    ]
+    invalid.extend(
+        (
+            environment
+            | {"KORA_TEAM_REPAIR": json.dumps(pin | {"path": "tests/other.py"})},
+            environment
+            | {"KORA_TEAM_REPAIR_LABEL": '{"attempt":1,' + json.dumps(LABEL)[1:]},
+            with_publisher
+            | {"KORA_TEAM_REPAIR_LABEL": json.dumps(LABEL | {"repository_id": 101})},
+        )
+    )
+
+    plan = read_team_server_settings(with_publisher).repair
+    for settings in invalid:
+        with pytest.raises(TeamServerConfigError, match="invalid_repair_configuration"):
+            read_team_server_settings(settings)
+
+    assert plan is not None
+    assert plan.label == RepairLabel.model_validate(LABEL)
+    assert plan.publisher is not None
+    with pytest.raises(BlockingIOError):
+        peer.listener.accept()
