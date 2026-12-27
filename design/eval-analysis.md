@@ -1,6 +1,6 @@
 # Offline case comparison and recurring causes
 
-These internal engine functions analyze supplied observations for the [planned evaluation workflow](evals.md#planned-execution). They have no storage, provider, scheduler, publication or release access. The existing saved-run comparison and recorded support classifier keep their own admission and verification rules.
+The [run review API](run-review.md) applies these functions to saved recordings. These internal engine functions analyze supplied observations for the [planned evaluation workflow](evals.md#planned-execution). They have no storage, provider, scheduler, publication or release access. The existing saved-run comparison and recorded support classifier keep their own admission and verification rules.
 
 ## Reviewed examples
 

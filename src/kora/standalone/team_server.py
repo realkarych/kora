@@ -39,6 +39,7 @@ from kora.api.graph_services import GraphServices, deployment_selection
 from kora.api.inbox import InboxRoutes
 from kora.api.installed_scheduler import installed_root_admission
 from kora.api.installed_worker import installed_worker_profile
+from kora.api.review_judge import configured_judge
 from kora.api.routes import RouteName
 from kora.api.run_cancellation import RunCancellationRoutes
 from kora.api.run_cost_route import RunCostRoute
@@ -1090,6 +1091,7 @@ def build_team_server_apps(
         ),
         run_actions=RunActionsRoute(database, clock),
         run_events=RunEventRoute(database, clock),
+        review_provider=configured_judge(os.environ),
         run_result=RunResultRoute(database, records.read),
         run_artifacts=RunArtifactsRoute(database, clock),
         artifact_detail=ArtifactDetailRoute(database, clock),

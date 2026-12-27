@@ -116,3 +116,20 @@
   .workflow-facts dd + dt { margin-top: 6px; }
   .workflow-measures { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 }
+
+.process-review { margin-block: 12px; min-width: 0; overflow-wrap: anywhere; }
+.process-review details { margin-block: 12px; }
+.process-review summary { cursor: pointer; font-weight: 600; }
+.process-review form { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; margin-block: 16px; }
+.process-review label { display: grid; gap: 4px; min-width: 0; }
+.process-review label:has(textarea) { width: 100%; }
+.process-review :is(input, select, textarea) {
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 6px;
+}
+.process-review textarea { min-height: 10rem; }
+.process-review button { margin: 4px 8px 4px 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; }

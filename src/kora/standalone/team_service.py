@@ -1,4 +1,5 @@
 import asyncio
+import os
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
@@ -35,6 +36,7 @@ from kora.api.graph_services import GraphServices, deployment_selection
 from kora.api.inbox import InboxRoutes
 from kora.api.installed_scheduler import installed_root_admission
 from kora.api.installed_worker import installed_worker_profile
+from kora.api.review_judge import configured_judge
 from kora.api.run_cancellation import RunCancellationRoutes
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
@@ -233,6 +235,7 @@ class TeamService:
             ),
             run_actions=RunActionsRoute(self.database, self.clock),
             run_events=RunEventRoute(self.database, self.clock),
+            review_provider=configured_judge(os.environ),
             run_result=RunResultRoute(self.database, self.records.read),
             run_artifacts=RunArtifactsRoute(self.database, self.clock),
             artifact_detail=ArtifactDetailRoute(self.database, self.clock),

@@ -46,6 +46,7 @@ from kora.api.responses import (
     unexpected_error,
     validation_error,
 )
+from kora.api.review_judge import Provider
 from kora.api.routes import (
     CONSOLE_ROUTES,
     PROTECTED_ROUTES,
@@ -61,6 +62,7 @@ from kora.api.run_event_route import RunEventRoute
 from kora.api.run_inputs_route import RunInputsRoute
 from kora.api.run_list_route import RunListRoute
 from kora.api.run_result_route import RunResultRoute
+from kora.api.run_review import ReviewRoutes
 from kora.api.run_trigger_route import trigger_handler
 from kora.api.schedule_routes import ScheduleRoutes
 from kora.api.team_admin_routes import TeamAdminRoutes
@@ -99,6 +101,7 @@ from kora.models.run_events import RunEventPage, RunEventsQuery
 from kora.models.run_inputs import RunInputs
 from kora.models.run_list import RunListPage, RunListQuery
 from kora.models.run_result import RunResult
+from kora.models.run_review import ReviewCommand
 from kora.models.runs import AcceptedRun, SkippedRun, TriggerRequest
 from kora.models.worker_claims import WorkerClaimRequest, WorkerClaimResponse
 from kora.models.worker_history import WorkerHistoryQuery
@@ -122,6 +125,13 @@ class KoraAPI(FastAPI):
             return document
         components = cast("dict[str, object]", document["components"])
         paths = cast("dict[str, dict[str, dict[str, object]]]", document["paths"])
+        if RouteName.RUN_REVIEW in paths:
+            schema = ReviewCommand.model_json_schema(
+                ref_template="#/components/schemas/{model}"
+            )
+            schemas = cast("dict[str,object]", components["schemas"])
+            schemas.update(schema.pop("$defs"))
+            schemas["ReviewCommand"] = schema
         schemes = {"BearerAuth": {"type": "http", "scheme": "bearer"}}
         if self.session_cookie is not None:
             schemes["SessionCookie"] = {
@@ -199,6 +209,7 @@ _NO_STORE_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.RUN_LIST,
         RouteName.CANCEL_PREVIEW,
         RouteName.CANCEL_RUN,
+        RouteName.RUN_REVIEW,
         RouteName.RUN_COST,
         RouteName.ATTEMPT_TRACE,
         RouteName.RUN_INPUTS,
@@ -257,6 +268,7 @@ _CURRENT_AUTHORITY_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.RUN_LIST,
         RouteName.CANCEL_PREVIEW,
         RouteName.CANCEL_RUN,
+        RouteName.RUN_REVIEW,
         RouteName.RUN_COST,
         RouteName.ATTEMPT_TRACE,
         RouteName.RUN_INPUTS,
@@ -474,6 +486,7 @@ def create_application(
     attempt_trace: AttemptTraceRoute | None = None,
     run_actions: RunActionsRoute | None = None,
     run_result: RunResultRoute | None = None,
+    review_provider: Provider | None = None,
     run_artifacts: RunArtifactsRoute | None = None,
     artifact_detail: ArtifactDetailRoute | None = None,
     artifact_lineage: ArtifactLineageRoute | None = None,
@@ -934,6 +947,9 @@ def create_application(
         )
     if run_result is not None:
         EvalCompareRoute(run_result, authenticator, clock).register(framework)
+        ReviewRoutes(
+            run_result, authenticator, clock, console, review_provider
+        ).register(framework)
         framework.add_api_route(
             RouteName.RUN_RESULT.value,
             run_result,

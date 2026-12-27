@@ -487,3 +487,38 @@ def attempt_traces_available(connection: Connection, *, previous: bool = False) 
         return connection.execute(_TRACE_SQLITE).one() == (count, count, 0)
     absent, exact = connection.execute(_TRACE_POSTGRES).one()
     return (absent if previous else exact) is True
+
+
+_REVIEW = metadata.tables["run_review"]
+_REVIEW_SQLITE = _SQLITE_SHAPE.bindparams(
+    bindparam(
+        "definitions",
+        expanding=True,
+        value=(
+            (
+                _REVIEW.name,
+                str(CreateTable(_REVIEW).compile(dialect=sqlite_dialect())).strip(),
+            ),
+        ),
+    )
+)
+_REVIEW_POSTGRES = _POSTGRES_SHAPE.bindparams(
+    bindparam("names", expanding=True, value=(_REVIEW.name,)),
+    owner_index="",
+    objects=1,
+    indexes=1,
+    special=0,
+    columns=_columns((_REVIEW,)),
+    constraints=(
+        "fk_run_review_run_id_run:FOREIGN KEY (run_id) REFERENCES run(id)",
+        "pk_run_review:PRIMARY KEY (run_id, request_key)",
+    ),
+)
+
+
+def run_reviews_available(connection: Connection, *, previous: bool = False) -> bool:
+    if connection.dialect.name == SQLITE:
+        count = 0 if previous else 1
+        return connection.execute(_REVIEW_SQLITE).one() == (count, count, 0)
+    absent, exact = connection.execute(_REVIEW_POSTGRES).one()
+    return (absent if previous else exact) is True

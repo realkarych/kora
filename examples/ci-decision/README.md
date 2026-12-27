@@ -76,6 +76,19 @@ Check `node_path` is `triage`. Compare `output.next_action` with the expected ac
 
 For a lost response, repeat the same command with unchanged source, parameters and key. An accepted run returns the same ID without another agent turn. New work needs a new key. If deployment succeeded but the start failed, inspect the default before retrying.
 
+## Review a recorded answer
+
+Use the package run from step 3 as an Operator with transcript access. Replace `run_ID` with that run's ID. This check reads the retained input and result and records the finding. It makes no model call.
+
+```sh
+kora eval review run_ID --namespace default --json
+printf '%s\n' '{"key":"package-check-1","operation":{"action":"assess","task_id":"package-001","expected":"get_upstream_log"}}' |
+  kora eval review run_ID --namespace default --action --json
+kora eval review run_ID --namespace default --json
+```
+
+Look for `entry.assessment.check`. A quote of “No artifact to package” occurs literally but only describes the consequence. Inspect its relevance even on a pass. Reuse the same key after a lost response. Open **Task waits and process review** on this run to prepare a draft for Git and [compare reviewed examples](../../design/run-review.md#compare-and-follow-up). A confirmed cause and a passing comparison can support a separate graph change. They provide no publication approval.
+
 ## Check a change to the graph
 
 From the checkout root with the [development environment](../../design/verification.md#local-checks) installed, try the three recorded cases without a model or server.

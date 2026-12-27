@@ -111,6 +111,7 @@ from kora.db.run_queue_index_v1 import (
     SQLITE_QUEUE_KEY,
     SQLITE_QUEUE_ROWS,
 )
+from kora.db.run_reviews_v1 import run_review_elements
 from kora.db.storage_address_fence_v1 import TABLE_NAME as STORAGE_ADDRESS_FENCE_TABLE
 from kora.db.storage_address_fence_v1 import storage_address_fence_elements_v1
 from kora.db.team_authorization_v1 import TABLES as TEAM_AUTHORIZATION_TABLES
@@ -480,6 +481,8 @@ trigger_binding: Table = Table(
     Index("ix_trigger_binding_next_fire_at", "next_fire_at"),
     Index(WEBHOOK_NAME_INDEX, "graph_id", "webhook_name", unique=True),
 )
+
+run_review: Table = Table("run_review", metadata, *run_review_elements())
 
 run: Table = Table(
     "run",

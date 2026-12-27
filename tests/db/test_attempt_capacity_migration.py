@@ -111,8 +111,8 @@ async def test_capacity_migration_preserves_attempts_and_recovers_indexes(
 
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0025",
-            "attempt_traces_0044",
-            19,
+            "run_reviews_0045",
+            20,
         )
         assert repeated.steps == 0
         assert after == before
