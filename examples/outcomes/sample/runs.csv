@@ -1,0 +1,17 @@
+task,run,attempts,known_usd,coverage
+issue101,run_failed,att_failed,1.25,complete
+issue101,run_retry,att_lost att_retry,2.75,complete
+issue113,run_13,att_13,10,complete
+issue102,run_2,att_2,4,complete
+issue114,run_14,att_14,10,complete
+issue103,run_3,att_3,4,complete
+issue115,run_15,att_15,10,complete
+issue104,run_4,att_4,4,complete
+issue105,run_5,att_5,4,complete
+issue106,run_6,att_6,4,complete
+issue107,run_7,att_7,4,complete
+issue108,run_8,att_8,4,complete
+issue109,run_9,att_9,4,complete
+issue110,run_10,att_10,4,complete
+issue111,run_cancelled,att_cancelled,2,partial
+issue112,run_no_repro,att_diagnostic,,unknown

@@ -1,0 +1,52 @@
+# Did the team save time?
+
+Run the synthetic pilot from the checkout with Python 3.11+. This offline script reads three CSV files and prints JSON using only the standard library.
+
+```sh
+.venv/bin/python -I -S -B examples/outcomes/report.py examples/outcomes/sample 2026-01-22T00:00:00Z
+```
+
+| Synthetic results | Kora | Usual process |
+| --- | ---: | ---: |
+| Accepted / assigned | 9/12 | 9/12 |
+| Resolved / assigned | 8/12 | 9/12 |
+| Confirmed regressions / assessed | 1/9 | 0/9 |
+| Person-minutes / accepted | 720/9 = 80 | 900/9 = 100 |
+| Estimated USD | 42 (partial) | 30 |
+
+**Withhold a benefit claim.** Quality fell and two runs lack full pricing. In `issue101`, `e2e-checkout` failed on `test_order_ready_banner` with `AssertionError: expected ready, got pending`. Two runs covering three attempts cost $4. After PR 201 was squash merged, the failure returned. PR 301 replaced `time.sleep(2)` with a bounded wait for the order update and kept the original assertion. The correction adds 30 minutes to the same task. It earns no second acceptance.
+
+## Start a private worksheet
+
+```sh
+pilot=$(mktemp -d "$HOME/kora-pilot.XXXXXXXX") &&
+  (umask 077 && cp examples/outcomes/template/*.csv "$pilot/") &&
+  printf '%s\n' "$pilot"
+```
+
+Keep the journal and reports outside Git. Use unique aliases (letters, digits, hyphens and underscores). Omit names, logs and credentials. Separately protect the mapping to issue IDs, base commits, failure signatures, criteria versions and evidence.
+
+1. **Assign before work starts.** In one repository, pair 24 tasks by difficulty and failure frequency. Flip a coin per pair. Fill all `task` and `assigned` slots in `tasks.csv`. Freeze checks and budgets. Keep failures, cancellations and manual takeovers in their original groups.
+2. **Count active person-minutes.** In `groups.csv`, charge graph setup and maintenance once to Kora and split shared overhead equally. For 21 days from assignment, record investigation, review and failed work in `work_min`, manual corrections and regression work in `rework_min`. Exclude passive waits. Enter explicit zeros. Blanks mean unknown.
+3. **Verify acceptance.** Enter `first_pr`, `merged_pr` and space-separated additional PR numbers in `followups`. Link the final `head` to the target branch’s `merge_sha` through the merge record, even for squash. Use full lowercase hashes. Acceptance requires independent approval of that head (`verified`) before merge and `merged` within seven days of assignment. Use `none` for confirmed absence of verification or merge. Without a merge, leave final PR and hashes blank.
+4. **Watch accepted fixes for 14 days from merge.** Record the first independent target-branch stress pass (`stress_passed_at`) and first matching failure (`returned_at`). Use `none` for confirmed absence, blank for skipped checks. Set `ci_through` to the end of uninterrupted daily CI. Enter `fix_intact` at day 14 and `regression` after comparing versions, each `yes` or `no`. Resolution requires full CI, a stress pass, no return and an intact fix. A return alone cannot prove causation.
+
+## Reconcile both groups
+
+Use authorized records. These optional [Kora reads](../../design/interfaces.md#find-runs) run separately. Follow `next_cursor` with `--cursor` until null.
+
+| Source | Transfer by hand |
+| --- | --- |
+| `kora runs --namespace default --json` and `kora events run_ID --namespace default --json` | Match explicit task links. Independently count distinct runs and attempts in `run_count` and `attempt_count`, including retries and discarded work. Retain graph versions separately. |
+| [`kora cost run_ID --namespace default --json`](../../design/interfaces.md#inspect-recorded-run-cost) | One `runs.csv` row per run. Copy `nodes[].attempts[].attempt_id` separated by spaces. Take only the top-level `cost.known_usd_estimate` once. |
+| [`kora actions run_ID --namespace default --json`](../../design/interfaces.md#inspect-external-actions) | Check `confirmed_draft`, repository `external_id` and PR `number`. Retain `approval_id` and `bound_commit_sha` separately. Reconcile uncertain actions. A draft cannot prove merge. |
+
+Mark `complete` only for terminal runs with all attempts settled, `cost.completeness=complete` and `cost.pricing_status=estimated`. Use `partial` for a known subtotal, including an unsettled zero. Use `unknown` with blank USD for absent estimates or subscription-only usage. Keep observation times with the sources. Replace late totals in place. Use equivalent records for other tools. Leave inventory counts blank if coverage is uncertain.
+
+Refresh before reporting. Use UTC seconds throughout.
+
+```sh
+.venv/bin/python -I -S -B examples/outcomes/report.py "$pilot" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+```
+
+Exit 2 means invalid input. A valid report can contain unknowns (`null`). Missing effort, uncertain acceptance or zero accepted tasks suppress the ratio. Check `benefit_blocked` and `concerns` before interpreting any savings. Even with complete data, verify deadlines and evidence manually. This small pilot cannot establish causality.
