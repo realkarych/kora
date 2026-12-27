@@ -1,8 +1,10 @@
 import asyncio
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from hashlib import sha256
 from pathlib import Path
+from typing import Annotated
+
+from pydantic import Field, StrictInt
 
 from kora.db.identifiers import is_identifier
 from kora.db.types import canonical_json
@@ -11,11 +13,15 @@ from kora.engine.repair_plan import (
     CheckedChange,
     DraftPublisher,
     RepairPlan,
+    repair_delivery,
     review_form,
 )
+from kora.engine.repair_plan import repair_key as repair_key
+from kora.engine.start_records import StartRecord, StoredIdentifier
+from kora.engine.webhook_start import webhook_key
 from kora.ir.json import JsonObject
 from kora.ir.node import ErrorClass
-from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
+from kora.ir.vcs_ref_json import decode_strict_json
 from kora.plugins.vcs.git.local_candidate import (
     LocalCandidateError,
     LocalCandidateRepository,
@@ -23,16 +29,31 @@ from kora.plugins.vcs.git.local_candidate import (
 from kora.standalone.repair_check import RepairCheck, RepairCheckRefused
 from kora.standalone.repair_publisher import configured_publisher
 
+GitHubId = Annotated[StrictInt, Field(gt=0, le=2**63 - 1)]
 
-def repair_key(version: str, repo: str, base: str, path: str, check: str) -> str:
-    request: JsonObject = {
-        "graph_version": version,
-        "repo": repo,
-        "base_commit": base,
-        "path": path,
-        "check_sha256": check,
-    }
-    return "repair-" + sha256(canonical_bytes(request)).hexdigest()
+
+class RepairLabel(StartRecord):
+    binding_id: StoredIdentifier
+    owner_id: StoredIdentifier
+    repository_id: GitHubId
+    issue_id: GitHubId
+    issue_number: GitHubId
+    sender_id: GitHubId
+    run_id: GitHubId
+    attempt: GitHubId
+
+    def request(self) -> JsonObject:
+        return {
+            name: str(value) for name, value in self.model_dump(mode="json").items()
+        }
+
+
+def read_label(raw: str) -> RepairLabel:
+    return RepairLabel.model_validate(decode_strict_json(raw.encode(), 4096, 1))
+
+
+def label_delivery(key: str, label: RepairLabel) -> str:
+    return repair_delivery(key, label.model_dump(mode="json"))
 
 
 @dataclass(slots=True, repr=False)
@@ -40,6 +61,7 @@ class LocalRepair:
     repository: LocalCandidateRepository
     checker: RepairCheck
     publisher: DraftPublisher | None = None
+    label: RepairLabel | None = None
     busy: bool = False
 
     async def reproduce(self) -> bool:
@@ -75,7 +97,12 @@ class LocalRepair:
 
                 def fits(diff: str) -> bool:
                     form = review_form(
-                        question, diff, before.report, after.report, self.publisher
+                        question,
+                        diff,
+                        before.report,
+                        after.report,
+                        self.publisher,
+                        self.label,
                     )
                     return len(canonical_json(form).encode()) <= MAX_FORM_BYTES
 
@@ -119,6 +146,7 @@ def read_repair(
     search: Sequence[str],
     *,
     publication: str | None = None,
+    label: str | None = None,
 ) -> RepairPlan:
     config = decode_strict_json(raw.encode(), 16_384, 1)
     if not isinstance(config, dict) or config.keys() != {
@@ -163,15 +191,29 @@ def read_repair(
         if len(base) != 40:
             raise ValueError("invalid publication base")
         publisher = configured_publisher(publication, checker.path)
-    local = LocalRepair(repository, checker, publisher)
+    key = repair_key(version, repo, base, path, digest)
+    request = None
+    if label is not None:
+        request = read_label(label)
+        if (
+            repo != "checkout"
+            or len(base) != 40
+            or path != "tests/test_checkout.py"
+            or publisher is not None
+            and publisher.destination["repository_id"] != str(request.repository_id)
+        ):
+            raise ValueError("invalid repair label")
+        key = webhook_key(request.binding_id, label_delivery(key, request))
+    local = LocalRepair(repository, checker, publisher, request)
     return RepairPlan(
         version[3:],
         repo,
         base,
         path,
         digest,
-        repair_key(version, repo, base, path, digest),
+        key,
         local.reproduce,
         local.verify,
         publisher,
+        request,
     )

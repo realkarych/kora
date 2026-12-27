@@ -180,14 +180,27 @@ function cost(value: unknown): value is Cost {
     && value.models.length <= 1024 && value.models.every(model) && bytes(value) <= 1048576
 }
 
+function githubId(value: unknown): value is string {
+  return matches(value, /^[1-9][0-9]{0,18}$/u) && BigInt(value) <= 9223372036854775807n
+}
+
+function repairLabel(value: unknown) {
+  if (!isRecord(value) || !hasExactKeys(value, ['binding_id', 'owner_id', 'repository_id', 'issue_id',
+    'issue_number', 'sender_id', 'run_id', 'attempt'])) return
+  const { binding_id, owner_id, repository_id, issue_id, issue_number, sender_id, run_id, attempt } = value
+  if (key(binding_id) && key(owner_id) && githubId(repository_id) && githubId(issue_id)
+    && githubId(issue_number) && githubId(sender_id) && githubId(run_id) && githubId(attempt)) {
+    return { binding_id, owner_id, repository_id, issue_id, issue_number, sender_id, run_id, attempt }
+  }
+}
+
 function publication(value: unknown) {
   if (!isRecord(value) || !hasExactKeys(value, ['mode', 'owner', 'repository', 'base_branch',
     'repository_id', 'app_id', 'installation_id', 'bot_account_id'])) return
   const { mode, owner, repository, base_branch, repository_id, app_id, installation_id, bot_account_id } = value
-  const id = /^[1-9][0-9]{0,18}$/u
   if ((mode === 'simulation' || mode === 'github') && matches(owner, /^[a-zA-Z0-9_-]{1,100}$/u)
     && matches(repository, /^[a-zA-Z0-9_.-]{1,100}$/u) && text(base_branch)
-    && matches(repository_id, id) && matches(app_id, id) && matches(installation_id, id) && matches(bot_account_id, id)) {
+    && githubId(repository_id) && githubId(app_id) && githubId(installation_id) && githubId(bot_account_id)) {
     return { mode, owner, repository, base_branch, repository_id, app_id, installation_id, bot_account_id }
   }
 }
@@ -195,15 +208,20 @@ function publication(value: unknown) {
 export function localRepair({ form, target_ref: target }: BoundItem) {
   const keys = ['kind', 'question', 'diff', 'baseline', 'verification']
   const publish = Object.hasOwn(form, 'destination')
+  const labelled = Object.hasOwn(form, 'request')
+  if (publish) keys.push('destination')
+  if (labelled) keys.push('request')
   if (target?.pushed_by.kind !== 'local_service' || form.kind !== 'local_repair'
     || target.pushed_by.provider_instance !== 'kora-local'
     || target.pushed_by.stable_id !== 'kora-local-candidate'
-    || !hasExactKeys(form, publish ? [...keys, 'destination'] : keys)) return
+    || !hasExactKeys(form, keys)) return
   const { question, diff, baseline, verification } = form
   const destination = publish ? publication(form.destination) : null
-  if (typeof question === 'string' && typeof diff === 'string' && destination !== undefined
+  const request = labelled ? repairLabel(form.request) : null
+  if (request && destination && request.repository_id !== destination.repository_id) return
+  if (typeof question === 'string' && typeof diff === 'string' && destination !== undefined && request !== undefined
     && typeof baseline === 'string' && typeof verification === 'string') {
-    return { question, diff, baseline, verification, destination }
+    return { question, diff, baseline, verification, destination, request }
   }
 }
 

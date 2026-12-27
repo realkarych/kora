@@ -6,6 +6,8 @@ Run the synthetic pilot from the checkout with Python 3.11+. This offline script
 .venv/bin/python -I -S -B examples/outcomes/report.py examples/outcomes/sample 2026-01-22T00:00:00Z
 ```
 
+Keep [SYNTHETIC.md](sample/SYNTHETIC.md) with the practice files when copying the folder. Its presence marks the JSON report as `"source": "synthetic_exercise"`. Without the marker the source is `unverified_worksheet`. Neither label authenticates the evidence.
+
 | Synthetic results | Kora | Usual process |
 | --- | ---: | ---: |
 | Accepted / assigned | 9/12 | 9/12 |
@@ -43,15 +45,26 @@ Use authorized records. These optional [Kora reads](../../design/interfaces.md#f
 
 ### Check the first PR offline
 
-Set `run` from the task record, `repo_id` to the approved repository’s numeric ID and `approved_sha` to the full commit hash from the independent review. Save a fresh read without `--cursor`. A last page alone can look complete.
+Start with the task's recorded `run`. Verify its ID and pinned version in `kora runs --namespace default --graph review_checkout_repair --json`. Stop if you cannot confirm the match. The actions page omits the graph name and a [graph improvement](../flaky-test/learning/review.py) can also have a `review` step.
+
+Set `repo_id` to the numeric repository ID and `approved_sha` to the full commit hash from independent review. Read actions from the beginning without `--cursor`. A last page alone can look complete. Use the single action’s `approval_id` for the detail read. The CLI accepts `--status approved` only when listing items.
 
 ```sh
 actions=$(mktemp "$pilot/actions.XXXXXXXX") &&
-  kora actions "$run" --namespace default --json > "$actions" &&
-  .venv/bin/python -I -B examples/outcomes/first_pr.py "$run" "$repo_id" "$approved_sha" < "$actions"
+  kora actions "$run" --namespace default --json > "$actions"
 ```
 
-The helper prints only the number of a single matching draft confirmed open at observation time. On exit 2, reconcile manually. Check all linked runs for an earlier PR before filling an empty `first_pr` in `tasks.csv`. The worksheet accepts up to nine digits. This snapshot cannot establish current state, merge, acceptance or savings.
+Use snapshots from the trusted Team installation. The offline helper cannot authenticate files or distinguish a local GitHub App test double from GitHub. Keep both snapshots private. The review can contain a diff, logs and costs. With permission to read it, run the following after setting `approval_id`.
+
+```sh
+inbox=$(mktemp "$pilot/inbox.XXXXXXXX") &&
+  kora bound-inbox "$approval_id" --namespace default --json > "$inbox" &&
+  .venv/bin/python -I -B examples/outcomes/first_pr.py "$run" "$repo_id" "$approved_sha" --bound-inbox "$inbox" < "$actions"
+```
+
+The offline helper requires one confirmed draft matching the approved [Checkout review](../flaky-test/review.py) by approval ID, run, step and commit. Team must report `created` or `reconciled` for its own draft. A lookup of an existing PR is insufficient. Only `tests/test_checkout.py` may have changed. The approved GitHub destination must match the numeric repository ID and the full PR URL. The helper prints only the number or exits with code 2. Check earlier PRs across linked runs before copying up to nine digits into an empty `first_pr` in `tasks.csv`. A draft cannot establish merge, acceptance, resolution or savings.
+
+For an exercise, replace `--bound-inbox "$inbox"` with `--simulation` and skip the inbox read. This requires `url: null`, prints a warning to stderr and returns the simulated number on stdout. Keep it out of the pilot.
 
 ### Prepare one cost row offline
 
@@ -81,5 +94,7 @@ Refresh before reporting. Use UTC seconds throughout.
 ```sh
 .venv/bin/python -I -S -B examples/outcomes/report.py "$pilot" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 ```
+
+Check `source` first. A `synthetic_exercise` can never establish savings, even when `benefit_blocked` is false. That flag checks the figures and their completeness. For an `unverified_worksheet`, reconcile the records with independent evidence before drawing conclusions.
 
 Exit 2 means invalid input. A valid report can contain unknowns (`null`). Missing effort, uncertain acceptance or zero accepted tasks suppress the ratio. Check `benefit_blocked` and `concerns` before interpreting any savings. A smaller share of accepted fixes that survive the checks blocks a benefit claim even when the number of resolved tasks holds steady. Even with complete data, verify deadlines and evidence manually. This small pilot cannot establish causality.

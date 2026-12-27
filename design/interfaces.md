@@ -370,7 +370,7 @@ Use `kora result run_ID --json` to read a completed report with result access. T
 
 ### Receive a local webhook
 
-Enable the [personal HTTPS console](#open-a-saved-run-on-a-personal-mac) with `KORA_API_WEBHOOK_SECRETS` set to the absolute path of a separate private directory owned by the API user. Leave the variable unset to omit the webhook routes. A local team application can supply the directory when constructing the service. This stage accepts only direct HTTPS requests on `127.0.0.1`. Keep the listener private.
+Enable the [personal HTTPS console](#open-a-saved-run-on-a-personal-mac) with `KORA_API_WEBHOOK_SECRETS` set to the absolute path of a separate private directory owned by the API user. Leave the variable unset to omit the webhook routes. Use `KORA_TEAM_WEBHOOK_SECRETS` on the OIDC-enabled Team server. Its primary origin and the peer address seen by the application must both use `127.0.0.1`. This stage accepts only direct HTTPS requests on `127.0.0.1`. Keep the listener private.
 
 For example, after publishing the feedback graph, bind a sender called `orders`. Use `--namespace` or `KORA_NAMESPACE` for the namespace. All four commands support `--json`.
 
@@ -400,9 +400,11 @@ Send `POST /api/v1/hooks/default/feedback/orders` with the graph parameters as t
 | `webhook-timestamp` | Decimal Unix seconds within five minutes of the API clock. Refresh it and sign again for a late retry. |
 | `webhook-signature` | `v1,` followed by the standard Base64 HMAC-SHA256 of `id.timestamp.body`. Use the decoded key bytes. A space-separated list may contain several signatures, up to 1,024 bytes total. |
 
-The body contains parameters only. It cannot select a version, supply grants or override secret enforcement. Each new delivery uses the active default at acceptance. The default overlap policy for webhooks is `queue`. A new run returns 201. A skip or a [saved receipt](data.md#webhook-receipts) returns 200, including after changing the default. An HTTP 200 replay of an accepted delivery returns the original receipt with `status: "pending"` even after the run succeeds. A separately authorized reader can check the current state with `kora events run_ID` and read successful output with `kora result run_ID`.
+The body contains parameters only. It cannot select a version, supply grants or override secret enforcement. Ordinary deliveries use the active default at acceptance. For the [configured checkout label](architecture.md#receiving-a-checkout-repair-request), the server selects the pinned repair version even if the default changes. The default overlap policy for webhooks is `queue`. A new run returns 201. A skip or a [saved receipt](data.md#webhook-receipts) returns 200, including after changing the default. An HTTP 200 replay of an accepted delivery returns the original receipt with `status: "pending"` even after the run succeeds. A separately authorized reader can check the current state with `kora events run_ID` and read successful output with `kora result run_ID`.
 
 Invalid authentication returns 401 (`API007`). Paused bindings and lost permission return 403. Invalid inputs return 422. Reusing a delivery ID with different canonical parameters returns 409 (`API004`). A full backlog returns 409 (`API002`) without consuming the ID or capacity. Retry a transient failure with the same ID and parameters.
+
+The [GitHub label adapter](../examples/ci-intake/github-label.md) sends the same three headers and a bare parameter object to `POST /api/v1/hooks/default/review_checkout_repair/checkout_issue`. The binding ID, owner and [derived delivery ID](data.md#webhook-receipts) must match the server configuration. A mismatched owner or delivery is forbidden. The sender accepts only an accepted run receipt for the pinned version. The Inbox form shows the requesting GitHub user ID, issue number, repository ID and failed attempt beside the local change. If publication is configured, the reviewer also sees the destination and whether it is simulated or live.
 
 ### Graph access from the console
 

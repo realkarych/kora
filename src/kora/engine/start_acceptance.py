@@ -305,8 +305,32 @@ async def _require_replay_account(
         )
 
 
+def _webhook_allowed(
+    request: PreparedManualStartRequest,
+    principal: Principal,
+    binding_id: str,
+    key: str,
+    team: TeamExecution | None,
+) -> bool:
+    if request.allow_unenforced_secrets or not matches_webhook_key(key, binding_id):
+        return False
+    plan = team.repair if team is not None else None
+    if (
+        plan is not None
+        and plan.label is not None
+        and binding_id == plan.label.binding_id
+    ):
+        return (
+            principal.kind == "user"
+            and request.graph_version_id == plan.version_id
+            and plan.admits(binding_id, principal.owner, key)
+        )
+    return request.graph_version_id is None
+
+
 async def _require_webhook(
     connection: AsyncConnection,
+    principal: Principal,
     request: PreparedManualStartRequest,
     key: str,
     webhook: WebhookStart,
@@ -314,11 +338,7 @@ async def _require_webhook(
     *,
     lock: bool,
 ) -> None:
-    if (
-        request.graph_version_id is not None
-        or request.allow_unenforced_secrets
-        or not matches_webhook_key(key, webhook.binding_id)
-    ):
+    if not _webhook_allowed(request, principal, webhook.binding_id, key, team):
         raise GraphAccountRejected()
     await webhook.authorize(connection, lock)
     if team is not None:
@@ -347,6 +367,14 @@ async def select_manual_start(
         webhook is not None or team is None or not browser.valid(principal)
     ):
         return _completed(StartAcceptance(AcceptanceOutcome.REFUSED))
+    if (
+        webhook is None
+        and team is not None
+        and team.repair is not None
+        and team.repair.label is not None
+        and request.graph_version_id == team.repair.version_id
+    ):
+        return _completed(StartAcceptance(AcceptanceOutcome.REFUSED))
     candidate: ManualStartCandidate | None = None
     try:
         try:
@@ -354,7 +382,13 @@ async def select_manual_start(
                 try:
                     if webhook is not None:
                         await _require_webhook(
-                            connection, request, key, webhook, team, lock=False
+                            connection,
+                            principal,
+                            request,
+                            key,
+                            webhook,
+                            team,
+                            lock=False,
                         )
                     candidate = await read_manual_start_candidate(
                         connection,
@@ -557,10 +591,8 @@ class StartWrite:
     def origin(self) -> StartOrigin:
         if self.webhook_id is None:
             return StartOrigin(kind="manual" if self.cron is None else "cron")
-        if (
-            self.cron is not None
-            or self.request.graph_version_id is not None
-            or self.request.allow_unenforced_secrets
+        if self.cron is not None or not _webhook_allowed(
+            self.request, self.principal, self.webhook_id, self.key, self.facts.team
         ):
             raise StartRecordRejected()
         return StartOrigin(kind="webhook", binding_id=self.webhook_id)
@@ -947,7 +979,7 @@ async def commit_manual_start(
             raise GraphAccountRejected()
         if webhook is not None:
             await _require_webhook(
-                connection, request, key, webhook, facts.team, lock=True
+                connection, principal, request, key, webhook, facts.team, lock=True
             )
         elif facts.team is not None:
             await _require_operator(
@@ -1062,22 +1094,29 @@ async def prepare_start(
         and team.repair is not None
         and team.repair.version_id == prepared.pin.version_id
     ):
-        if webhook is not None or key != team.repair.key:
+        if not team.repair.admits(
+            webhook.binding_id if webhook is not None else None, principal.owner, key
+        ):
             return StartAcceptance(AcceptanceOutcome.REFUSED)
         try:
             async with selection.database.read_snapshot(deadline=deadline) as reader:
-                await _require_operator(
-                    reader,
-                    principal,
-                    prepared.namespace_id,
-                    team,
-                    selection.clock,
-                    lock=False,
-                    browser=browser,
-                )
-                await GraphAccounts().require_for_skip(
-                    reader, prepared.namespace_id, prepared.pin.graph_id, lock=False
-                )
+                if webhook is not None:
+                    await _require_webhook(
+                        reader, principal, request, key, webhook, team, lock=False
+                    )
+                else:
+                    await _require_operator(
+                        reader,
+                        principal,
+                        prepared.namespace_id,
+                        team,
+                        selection.clock,
+                        lock=False,
+                        browser=browser,
+                    )
+                    await GraphAccounts().require_for_skip(
+                        reader, prepared.namespace_id, prepared.pin.graph_id, lock=False
+                    )
                 if not await team.available_for(
                     reader, prepared.namespace_id, lock=False
                 ):

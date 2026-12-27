@@ -56,6 +56,12 @@ class RepairReview:
             or source.result_digest != sha256(inputs.summary).hexdigest()
         ):
             raise ValueError("repair evidence unavailable")
+        trigger = run.c.trigger
+        expected = trigger["kind"].as_string() == "manual"
+        if plan.label is not None:
+            expected = (trigger["kind"].as_string() == "webhook") & (
+                trigger["binding_id"].as_string() == plan.label.binding_id
+            )
         owners = (
             (
                 await context.connection.execute(
@@ -63,7 +69,7 @@ class RepairReview:
                     .select_from(run.join(event, event.c.run_id == run.c.id))
                     .where(
                         run.c.id == context.run_id,
-                        run.c.trigger["kind"].as_string() == "manual",
+                        expected,
                         run.c.idempotency_key == plan.key,
                         event.c.kind == "run.created",
                         event.c.actor["kind"].as_string() == "user",
@@ -74,7 +80,12 @@ class RepairReview:
             .scalars()
             .all()
         )
-        if len(owners) != 1 or not isinstance(owners[0], str) or not owners[0]:
+        if (
+            len(owners) != 1
+            or not isinstance(owners[0], str)
+            or not owners[0]
+            or (plan.label is not None and owners[0] != plan.label.owner_id)
+        ):
             return await _failed(context, node_id, step.name, source.result_id)
         if self.proposal_digest is None:
             raise RepairNeeded(inputs.summary, step.question)
@@ -90,6 +101,7 @@ class RepairReview:
             change.baseline,
             change.verification,
             plan.publisher,
+            plan.label,
         )
         if (
             ref.repo != plan.repo
