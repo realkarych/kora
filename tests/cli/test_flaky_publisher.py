@@ -67,6 +67,7 @@ class Simulation(GitHubState):
         self.base = source.base_commit
         self.head: str | None = None
         self.repo_id = REPOSITORY_ID
+        self.authorization = AUTHORIZATION
         self.records: list[JsonObject] = []
         self.history_links: tuple[str, ...] = ()
         self.reads: list[str] = []
@@ -98,12 +99,14 @@ class Simulation(GitHubState):
 
     def get(self, path: str, authorization: str, origin: str) -> Reply:
         self.reads.append(path)
-        assert authorization == AUTHORIZATION
+        assert authorization == self.authorization
         url = urlsplit(path)
         assert url.path.startswith(API_RESOURCE)
         resource = url.path.removeprefix(API_RESOURCE)
         if resource == "":
-            return response(200, {"id": self.repo_id})
+            return response(
+                200, {"id": self.repo_id, "full_name": f"{OWNER}/{REPOSITORY}"}
+            )
         if resource == "/git/ref/heads/main":
             return response(200, reference("main", self.base))
         if resource == "/git/ref/heads/" + self.source.branch:
@@ -121,7 +124,7 @@ class Simulation(GitHubState):
         return response(200, self.records, self.history_links)
 
     def post(self, path: str, authorization: str, payload: JsonObject) -> Reply | None:
-        assert authorization == AUTHORIZATION
+        assert authorization == self.authorization
         assert path.startswith(API_RESOURCE)
         resource = path.removeprefix(API_RESOURCE)
         self.writes.append((resource, payload))
@@ -215,41 +218,50 @@ async def running(
                 }
             )
         )
-        process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-I",
-            "-B",
-            SCRIPT,
-            "--simulate",
-            "--socket",
-            socket_path,
-            "--config",
-            config,
-            cwd=root,
-            env={
-                "PATH": os.environ["PATH"],
-                "HOME": str(root / "home"),
-                "TMPDIR": str(root),
-            },
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        async with launch(
+            root, socket_path, config, TARGET, str(SCRIPT), "--simulate"
+        ) as client:
+            yield sim, client
+
+
+@asynccontextmanager
+async def launch(
+    root: Path, socket_path: Path, config: Path, target: Target, *command: str
+) -> AsyncGenerator[Publisher]:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-I",
+        "-B",
+        *command,
+        "--socket",
+        socket_path,
+        "--config",
+        config,
+        cwd=root,
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(root / "home"),
+            "TMPDIR": str(root),
+        },
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        assert process.stdout is not None
+        assert await asyncio.wait_for(process.stdout.readline(), 10) == b"ready\n"
+        yield Publisher(socket_path, target)
+    finally:
+        if process.returncode is None:
+            process.terminate()
         try:
-            assert process.stdout is not None
-            assert await asyncio.wait_for(process.stdout.readline(), 10) == b"ready\n"
-            yield sim, Publisher(socket_path, TARGET)
-        finally:
-            if process.returncode is None:
-                process.terminate()
-            try:
-                output, errors = await asyncio.wait_for(process.communicate(), 10)
-            except TimeoutError:
-                process.kill()
-                await process.wait()
-                raise
-            assert (process.returncode, output, errors) == (0, b"", b"")
-            assert not socket_path.exists()
+            output, errors = await asyncio.wait_for(process.communicate(), 10)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            raise
+        assert (process.returncode, output, errors) == (0, b"", b"")
+        assert not socket_path.exists()
 
 
 @pytest.mark.asyncio
@@ -312,7 +324,7 @@ async def test_publish_create_and_observe_one_exact_draft(tmp_path: Path) -> Non
                 "/pulls",
                 {
                     "title": "Review the verified local repair",
-                    "body": "This simulated draft is for human review.",
+                    "body": "Review the code and test results before merging.",
                     "head": BRANCH,
                     "base": "main",
                     "draft": True,
@@ -354,7 +366,7 @@ async def test_rejects_wrong_admin_scope_and_tampered_git_evidence(
         replies = [
             await Publisher(client.path, target).call("publish", sim.source)
             for target in targets
-        ] + [await client.call("create", source) for source in sources]
+        ] + [await client.call("publish", source) for source in sources]
 
         assert all(
             (r.status, r.number, r.account_id) == ("refused", None, None)
@@ -473,7 +485,8 @@ async def test_unknown_create_only_reconciles_through_history(
     tmp_path: Path, fault: str, outcome: str
 ) -> None:
     async with running(tmp_path) as (sim, client):
-        sim.head = sim.source.commit
+        assert (await client.call("publish", sim.source)).status == "published"
+        before = len(sim.writes)
         sim.fault = fault
 
         first = await client.call("create", sim.source)
@@ -487,7 +500,7 @@ async def test_unknown_create_only_reconciles_through_history(
         assert lookup.status == outcome
         assert lookup.number == (NUMBER if outcome == "observed" else None)
         assert lookup.account_id == (BOT_ID if outcome == "observed" else None)
-        assert [path for path, _ in sim.writes] == ["/pulls"]
+        assert [path for path, _ in sim.writes[before:]] == ["/pulls"]
 
 
 @pytest.mark.asyncio
@@ -495,11 +508,36 @@ async def test_no_write_on_wrong_repo_moved_or_existing_ref(tmp_path: Path) -> N
     async with running(tmp_path) as (sim, client):
         source = sim.source
 
+        sim.head = source.commit
+
+        unowned = await client.call("create", source)
+        existing = await client.call("publish", source)
+        sim.head = None
+        sim.base = OTHER
+        wrong_base = await client.call("publish", source)
+        sim.base = source.base_commit
+        sim.repo_id = REPOSITORY_ID + 1
+        wrong_repository = await client.call("publish", source)
+
+        assert unowned.status == "refused"
+        assert all(
+            r.status == "unknown" for r in (existing, wrong_base, wrong_repository)
+        )
+        assert not sim.writes
+
+
+@pytest.mark.asyncio
+async def test_create_rechecks_missing_or_moved_refs(tmp_path: Path) -> None:
+    async with running(tmp_path) as (sim, client):
+        source = sim.source
+        assert (await client.call("publish", source)).status == "published"
+        before = list(sim.writes)
+
+        sim.head = None
         missing = await client.call("create", source)
         sim.head = OTHER
         moved = await client.call("create", source)
         sim.head = source.commit
-        existing = await client.call("publish", source)
         sim.base = OTHER
         wrong_base = await client.call("create", source)
         sim.base = source.base_commit
@@ -508,9 +546,9 @@ async def test_no_write_on_wrong_repo_moved_or_existing_ref(tmp_path: Path) -> N
 
         assert all(
             r.status == "unknown"
-            for r in (missing, moved, existing, wrong_base, wrong_repository)
+            for r in (missing, moved, wrong_base, wrong_repository)
         )
-        assert not sim.writes
+        assert sim.writes == before
 
 
 @pytest.mark.asyncio
@@ -539,7 +577,8 @@ async def test_ambiguous_or_closed_history_blocks_creation(tmp_path: Path) -> No
         sim.records = [{**draft, "state": "closed"}]
 
         blocked = await client.call("publish", sim.source)
-        sim.head = sim.source.commit
+        sim.records = []
+        published = await client.call("publish", sim.source)
         results: list[str] = []
         for records in cases:
             sim.records = records
@@ -552,9 +591,10 @@ async def test_ambiguous_or_closed_history_blocks_creation(tmp_path: Path) -> No
         ambiguous = await client.call("lookup", sim.source)
 
         assert blocked.status == "refused"
+        assert published.status == "published"
         assert results == ["unknown", "refused"] * len(cases)
         assert incomplete.status == ambiguous.status == "unknown"
-        assert not sim.writes
+        assert not [path for path, _ in sim.writes if path == "/pulls"]
 
 
 @pytest.mark.asyncio
@@ -582,45 +622,61 @@ async def test_published_branch_cannot_change_approval_or_revision(
         assert len(sim.records) == 1
 
 
+async def rejected_start(
+    root: Path, config: Path, socket_path: Path, *mode: str
+) -> int:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-I",
+        "-B",
+        SCRIPT,
+        *mode,
+        "--config",
+        config,
+        "--socket",
+        socket_path,
+        cwd=root,
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(root / "home"),
+            "TMPDIR": str(root),
+        },
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        out, errors = await asyncio.wait_for(process.communicate(), 10)
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    assert not out
+    assert not socket_path.exists()
+    assert process.returncode in (1, 2)
+    if process.returncode == 1:
+        assert errors == b"Publisher configuration or socket unavailable.\n"
+    return process.returncode
+
+
 @pytest.mark.asyncio
-async def test_requires_simulation_and_refuses_origin_or_credential_input(
+async def test_cli_requires_one_matching_mode_and_refuses_credentials(
     tmp_path: Path,
 ) -> None:
     async with running(tmp_path) as (sim, client):
         config = tmp_path / "settings.json"
-        config_data = config.read_bytes()
+        valid = config.read_bytes()
         extra = client.path.with_name("other.sock")
-        args = ["--config", str(config), "--socket", str(extra)]
 
-        results: list[int] = []
-        for mode, prefix in [
-            ([], b""),
-            (["--simulate"], b'"api_origin":"https://example.invalid",'),
-            (["--simulate"], b'"token":"user-value",'),
-        ]:
-            config.write_bytes(b"{" + prefix + config_data[1:])
-            process = await asyncio.create_subprocess_exec(
-                sys.executable,
-                "-I",
-                "-B",
-                SCRIPT,
-                *mode,
-                *args,
-                cwd=tmp_path,
-                env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)},
-                stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-            try:
-                results.append(await asyncio.wait_for(process.wait(), 10))
-            finally:
-                if process.returncode is None:
-                    process.kill()
-                    await process.wait()
+        absent = await rejected_start(tmp_path, config, extra)
+        both = await rejected_start(tmp_path, config, extra, "--github", "--simulate")
+        wrong = await rejected_start(tmp_path, config, extra, "--github")
+        config.write_bytes(b'{"token":"user-value",' + valid[1:])
+        secret = await rejected_start(tmp_path, config, extra, "--simulate")
+        config.write_bytes(valid.replace(b'"simulation"', b'"github"'))
+        mismatch = await rejected_start(tmp_path, config, extra, "--simulate")
 
-        assert results == [2, 1, 1]
-        assert not extra.exists()
+        assert (absent, both, wrong, secret, mismatch) == (2, 2, 1, 1, 1)
         assert client.path.is_socket()
         assert not sim.reads
         assert not sim.writes
