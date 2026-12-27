@@ -117,6 +117,49 @@ The [team server](../src/kora/standalone/team_server.py) can serve existing
 reviews with OIDC and read-only access to configured local repositories.
 It cannot turn this completed run into a commit review.
 
+### Prepare one local review commit
+
+The [local candidate writer](../src/kora/plugins/vcs/git/local_candidate.py)
+is an internal component for a trusted caller. An administrator supplies a
+separate writable bare copy, its logical repository name, an exact base commit,
+one literal file path and a trusted tool search path. Protect the copy, its
+parents, configuration and Git tools from agents and reviewers. Use a
+self-contained copy without linked worktrees or alternate object stores.
+The [Inbox reader](architecture.md#opting-in-to-commit-reviews) retains its
+own read-only permissions. Its settings never enable a writer.
+
+1. Call `read_original()` to get the original bytes, blob ID, SHA-256 digest
+   and repository binding. Git reads the pinned commit even if the default
+   branch has moved. The path consists of ASCII letters, digits, underscores,
+   dots and hyphens in slash-separated components. Each component starts with
+   a letter, digit or underscore and cannot end in a dot. Only mode `100644`
+   is eligible. Each version is limited to 64 KiB of printable UTF-8 text
+   with tabs and line endings allowed.
+2. Run the administrator's check on the exact bytes. Stop on failure or
+   cancellation. Only the trusted caller invokes
+   `commit_verified(run_id, original, replacement)`. This interface accepts
+   no commands or agent verdicts. The writer rereads the original, compares
+   the binding and bytes, then builds a single-parent commit using a private
+   Git directory and index. It checks the raw tree change, stored replacement
+   and full-index diff before creating any branch. Diffs over 128 KiB fail.
+   Git runs with bounded processes and isolated settings. No worktree,
+   filters, hooks, signing credentials or network access are needed.
+3. The only destination is `refs/heads/kora/review/<run-id>` using the run
+   ULID without `run_`. Creation requires an absent ref. A fixed Git identity
+   and timestamp make retries deterministic. The returned `VcsRef` identifies
+   a `local_service`. Keep it with the exact diff and the three SHA-256
+   digests for the original, replacement and diff. Use run history for timing.
+
+After an interrupted write, repeat the same verified request. An existing
+direct ref must match the recomputed commit exactly. A different head stops
+the operation. The writer removes temporary files on exit and leaves any
+unreachable objects to Git maintenance. Once a result is recorded, use the
+[bound review head check](trust.md#approving-the-actual-result) to detect a
+moved or deleted ref. The writer has no history of deleted refs. The
+[Git tests](../tests/plugins/vcs/git/test_local_candidate.py) exercise this
+boundary with real repositories. The writer cannot open an Inbox wait,
+push a branch or contact a code host.
+
 ### Personal step retries
 
 The [retry policy](graph.md#retry-a-step-or-repeat-a-check) belongs to the pinned node. The engine checks the failure class, attempt number and policy after validating the worker's evidence. An eligible failure closes the old grant, records the failed attempt and queues a fresh attempt of the same node in one transaction under the run and capacity locks. Its input versions stay fixed. A new claim receives a new attempt ID and starts with no prior request, grant or receipt. The transaction keeps one capacity reservation for the replacement. Before granting or replaying a retry, Kora verifies a consecutive history of stopped, failed attempts with closed grants and matching input bindings. For each failed attempt, Kora rebuilds the single execution grant from its dispatcher row, including the process identity. It recomputes the grant history digest and checks it against the dispatcher and the verified attempt history. Its dispatcher receipt must identify the same attempt, dispatcher, execution domain, worker incarnation, lease generation and closing time. Every prior failure must allow another attempt under the pinned policy. Restart applies the same checks. If Kora cannot verify a prior grant, the retry stays unclaimed and replay of a retry receipt or saved result returns HTTP 503. Cancellation or unconfirmed closure prevents a replacement.
