@@ -2,9 +2,11 @@ import asyncio
 import json
 import os
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 import pytest_asyncio
@@ -28,8 +30,9 @@ from kora.standalone.team_server import TeamServerConfigError, read_team_server_
 from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture, storage_dir
 from tests.api.test_console_bound_inbox import PUBLIC
+from tests.cli.test_flaky_learning import CHECK, PROPOSAL
 from tests.cli.test_flaky_test_example import EXAMPLE, FAILURE
-from tests.cli.test_flaky_verifier import SLEEP, WAIT, Server, cli, verifier
+from tests.cli.test_flaky_verifier import SLEEP, WAIT, Server, cli, running, verifier
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.test_oidc import client, signer
 from tests.plugins.vcs.git_support import git
@@ -41,7 +44,6 @@ from tests.team_authorization.test_team_docker_admission import (
     docker_scenario,
 )
 from tests.team_authorization.test_team_server_cli_and_worker import (
-    _base_server_env,
     write_tls_material,
 )
 from tests.team_authorization.test_team_worker import TeamCase, case
@@ -98,12 +100,12 @@ class Practice:
         return status
 
 
-def checkout(home: Path, source: str) -> tuple[Path, str]:
+def checkout(home: Path, source: str, target: str = TARGET) -> tuple[Path, str]:
     work = home / "developer"
-    (work / "tests").mkdir(parents=True)
-    (work / TARGET).write_text(source)
+    (work / target).parent.mkdir(parents=True)
+    (work / target).write_text(source)
     git(home, "init", "--initial-branch=main", cwd=work)
-    git(home, "add", TARGET, cwd=work)
+    git(home, "add", target, cwd=work)
     git(home, "commit", "-m", "Checkout at baseline", cwd=work)
     base = git(home, "rev-parse", "HEAD", cwd=work)
     directory = home / "private.git"
@@ -112,8 +114,12 @@ def checkout(home: Path, source: str) -> tuple[Path, str]:
     return directory, base
 
 
-@pytest_asyncio.fixture
-async def practice(
+class BaselineRefused(Exception):
+    pass
+
+
+@asynccontextmanager
+async def practice_flow(
     case: TeamCase,
     preparer: DeploymentPreparer,
     client: OidcClient,
@@ -121,11 +127,19 @@ async def practice(
     storage_dir: Path,
     verifier: Server,
     tmp_path: Path,
+    *,
+    learning: bool = False,
+    wrong_original: bool = False,
 ) -> AsyncGenerator[Practice]:
-    directory, base = checkout(tmp_path, verifier.original)
+    target = PROPOSAL["file"] if learning else TARGET
+    name = "review_checkout_learning" if learning else GRAPH
+    route = f"/api/v1/namespaces/default/graphs/{name}"
+    args = ("--learning",) if learning else ()
+    source = verifier.original + ("\n" if wrong_original else "")
+    directory, base = checkout(tmp_path, source, target)
     config = docker_configuration(case)
     service = case.service
-    compiled = cli(tmp_path, script=EXAMPLE / "export_docker.py")
+    compiled = cli(tmp_path, *args, script=EXAMPLE / "export_docker.py")
     assert compiled.returncode == 0, compiled.stderr
     document = parse_json_object(json.loads(compiled.stdout))
     async with service.database.transaction() as writer:
@@ -138,15 +152,15 @@ async def practice(
         case, preparer, client, signer, storage_dir, config
     ) as initial:
         deployed = await initial.browser.post(
-            BASE + "/versions",
-            json={"graph": GRAPH, "ir": document, "resources": []},
+            route + "/versions",
+            json={"graph": name, "ir": document, "resources": []},
             headers=initial.operator,
         )
         assert deployed.status_code == 201, deployed.text
         version = DeployResponse.model_validate_json(deployed.content).graph_version_id
         async with service.database.read_snapshot() as reader:
             graph_id = await reader.scalar(
-                select(graph.c.id).where(graph.c.name == GRAPH)
+                select(graph.c.id).where(graph.c.name == name)
             )
         assert isinstance(graph_id, str)
         await case.enable(graph_id, True)
@@ -156,7 +170,7 @@ async def practice(
             "graph_version": version,
             "repo": "checkout",
             "base_commit": base,
-            "path": TARGET,
+            "path": target,
             "check_socket": str(verifier.path.resolve()),
             "check_sha256": verifier.digest,
         }
@@ -168,8 +182,12 @@ async def practice(
         "snippet": verifier.original,
         "log": f"FAILED {TARGET}::test_order_ready_banner - {FAILURE}",
     }
+    if learning:
+        params = {"confirmed_case": "checkout_sleep_2"}
+        case.runner.answer = parse_json_object(PROPOSAL)
+    else:
+        case.runner.answer = parse_json_object(json.loads(WAIT))
     case.runner.expected_params = params
-    case.runner.answer = parse_json_object(json.loads(WAIT))
 
     profiles: list[TeamExecution] = []
 
@@ -179,7 +197,12 @@ async def practice(
         profiles.append(site.apps.deployment.team_execution)
         body = {"params": params, "graph_version": version}
         headers = {**site.operator, "idempotency-key": plan.key}
-        response = await site.browser.post(BASE + "/runs", headers=headers, json=body)
+        response = await site.browser.post(route + "/runs", headers=headers, json=body)
+        if wrong_original:
+            assert response.status_code == 403, response.text
+            async with service.database.read_snapshot() as reader:
+                assert await reader.scalar(select(runs.c.id)) is None
+            raise BaselineRefused
         assert response.status_code == 201, response.text
         return graph_id, AcceptedRun.model_validate_json(response.content).run_id
 
@@ -195,6 +218,22 @@ async def practice(
         start=start,
     ) as run:
         yield Practice(tmp_path, directory, base, params, plan, run, profiles[0])
+
+
+@pytest_asyncio.fixture
+async def practice(
+    case: TeamCase,
+    preparer: DeploymentPreparer,
+    client: OidcClient,
+    signer: RSAPrivateKey,
+    storage_dir: Path,
+    verifier: Server,
+    tmp_path: Path,
+) -> AsyncGenerator[Practice]:
+    async with practice_flow(
+        case, preparer, client, signer, storage_dir, verifier, tmp_path
+    ) as value:
+        yield value
 
 
 async def complete(run: DockerRun) -> None:
@@ -413,7 +452,11 @@ async def test_repair_is_an_explicit_server_binding(
         "check_sha256": verifier.digest,
     }
     environment = {
-        **_base_server_env(tmp_path, tls, 8443),
+        "KORA_DATABASE_URL": f"sqlite+aiosqlite:///{tmp_path / 'team.sqlite'}",
+        "KORA_TEAM_STORAGE_DIR": str(tmp_path / "staging"),
+        "KORA_TEAM_HTTPS_ORIGIN": "https://127.0.0.1:8443",
+        "KORA_TEAM_TLS_CERT_FILE": str(tls.cert_file),
+        "KORA_TEAM_TLS_KEY_FILE": str(tls.key_file),
         "PATH": os.environ["PATH"],
         "KORA_TEAM_WORKER_ID": config.runtime.worker_id,
         "KORA_TEAM_WORKER_INCARNATION_ID": config.runtime.incarnation_id,
@@ -491,3 +534,90 @@ async def test_competing_completions_do_not_fail_the_verifying_attempt(
     assert sorted((first.status_code, second.status_code)) == [200, 409]
     assert len(page.items) == 1
     assert run.case.runner.turns == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex"])
+async def test_no_run_or_agent_turn_without_the_confirmed_failure(
+    case: TeamCase,
+    preparer: DeploymentPreparer,
+    client: OidcClient,
+    signer: RSAPrivateKey,
+    storage_dir: Path,
+    verifier: Server,
+    tmp_path: Path,
+) -> None:
+    workflow = practice_flow(
+        case,
+        preparer,
+        client,
+        signer,
+        storage_dir,
+        verifier,
+        tmp_path,
+        wrong_original=True,
+    )
+
+    with pytest.raises(BaselineRefused):
+        async with workflow:
+            pytest.fail("unexpected worker claim")
+
+    assert case.runner.turns == 0
+    assert (
+        git(tmp_path, "branch", "--format=%(refname)", cwd=tmp_path / "private.git")
+        == "refs/heads/main"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex"])
+async def test_separate_change_to_the_graph_reaches_review_without_a_release(
+    case: TeamCase,
+    preparer: DeploymentPreparer,
+    client: OidcClient,
+    signer: RSAPrivateKey,
+    storage_dir: Path,
+    tmp_path: Path,
+) -> None:
+    digest = cli(tmp_path, "--digest", script=CHECK).stdout.decode().strip()
+    original = cli(tmp_path, "--original", script=CHECK).stdout.decode()
+    with TemporaryDirectory() as temporary:
+        path = Path(temporary).resolve() / "learning.sock"
+        checker = Server(path, digest, original)
+        with running(path, script=CHECK):
+            async with practice_flow(
+                case,
+                preparer,
+                client,
+                signer,
+                storage_dir,
+                checker,
+                tmp_path,
+                learning=True,
+            ) as p:
+                run = p.run
+
+                review = await pending(run)
+                item = review.item
+                response = await run.browser.post(
+                    f"{PUBLIC}/{item.id}/respond",
+                    headers=run.viewer,
+                    json={"decision": "approve", "revision": review.revision},
+                )
+
+                assert response.status_code == 200, response.text
+                assert await p.settle() == "succeeded"
+                assert item.target_ref is not None
+                assert item.target_ref.changed_paths == (PROPOSAL["file"],)
+                assert item.bound_digests["repair.check"] == digest
+                assert "sleep(2) blocked by schema" in str(item.form["verification"])
+                assert "stale banner failed the original assertion" in str(
+                    item.form["verification"]
+                )
+                assert '+    action: Literal["wait_for_update"]' in str(
+                    item.form["diff"]
+                )
+                assert git(p.home, "rev-parse", "main", cwd=p.directory) == p.base
+                assert (
+                    tmp_path / "developer" / PROPOSAL["file"]
+                ).read_text() == original

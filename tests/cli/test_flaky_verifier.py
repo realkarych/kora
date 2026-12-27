@@ -134,11 +134,11 @@ class Server:
 
 @contextmanager
 def running(
-    path: Path, *, audited: bool = False
+    path: Path, *, audited: bool = False, script: Path = SCRIPT
 ) -> Generator[subprocess.Popen[bytes], None, None]:
     guard = ["-c", GUARD] if audited else []
     with subprocess.Popen(
-        [sys.executable, "-I", "-B", *guard, SCRIPT, "--socket", path],
+        [sys.executable, "-I", "-B", *guard, script, "--socket", path],
         cwd=path.parent,
         env={"HOME": str(path.parent), "PATH": ""},
         stdin=subprocess.DEVNULL,
