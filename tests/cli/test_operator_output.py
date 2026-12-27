@@ -195,7 +195,15 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
 @pytest.mark.parametrize(
     ("command", "phrases"),
     [
-        ([], ["KORA_PERSONAL_CODEX", "working directory"]),
+        (
+            [],
+            [
+                "KORA_PERSONAL_CODEX",
+                "working directory",
+                "Check a graph before deployment.",
+            ],
+        ),
+        (["preflight"], ["without publishing it or starting a run"]),
         (["deploy"], ["without external command files"]),
         (
             ["api"],
