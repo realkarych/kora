@@ -14,17 +14,19 @@ from kora.runner.processes import GatedProcess, start_gated
 PEER_START = """
 import json, os, signal, sys
 
-prompt, answer, mode = sys.argv[1:]
+prompt, answer, mode, started, expected = sys.argv[1:]
 key_source = "ANTHROPIC_API_KEY" if mode == "api" else "none"
 request = json.loads(sys.stdin.buffer.read())
 assert request["type"] == "user" and request["message"]["role"] == "user"
 assert request["message"]["content"][0] == {"type": "text", "text": prompt}
 assert "KORA_TOKEN" not in os.environ
-if os.path.exists(".git"):
-    types = [item["type"] for item in request["message"]["content"]]
-    assert types == ["text","text","image"]
-else:
+types = [item["type"] for item in request["message"]["content"]]
+assert types == json.loads(expected)
+if not os.path.exists(".git"):
     assert not os.listdir()
+if started:
+    with open(os.path.join(started, str(os.getpid())), "x"):
+        pass
 
 """
 
@@ -39,10 +41,18 @@ def send(kind, **data):
             ]
             if mode != "unannounced":
                 event["tools"].append("mcp__offline__status")
+        if mode in ("read_only", "extra_tool"):
+            event["permissionMode"] = "dontAsk"
+            event["tools"] = ["StructuredOutput"]
+            if mode == "extra_tool":
+                event["tools"].append("Bash")
         if mode == "version":
             event["claude_code_version"] = "2.1.301"
     if kind == "assistant" and mode in ("connected", "project", "unannounced"):
         event["message"]["content"][0]["name"] = "mcp__offline__status"
+    if kind == "assistant" and mode == "read_only":
+        event["message"]["content"][0]["name"] = "StructuredOutput"
+        event["message"]["content"][0]["input"] = json.loads(answer)
     if kind == "result":
         if mode == "usage":
             event["modelUsage"][model]["inputTokens"] = 1
@@ -103,15 +113,34 @@ def claude_peer(
     schema: JsonObject,
     answer: str,
     mode: str = "complete",
+    started: Path | None = None,
 ) -> GatedProcess:
     launch = claude_launch(
-        Path(sys.executable), root / ".claude", root, workspace, output_schema=schema
+        Path(sys.executable),
+        root / ".claude",
+        root,
+        workspace,
+        output_schema=schema,
+        read_only=mode in ("read_only", "extra_tool"),
     )
     native_schema = {key: value for key, value in schema.items() if key != "$schema"}
     assert (
         json.loads(launch.argv[launch.argv.index("--json-schema") + 1]) == native_schema
     )
-    argv = (sys.executable, "-I", "-c", PEER, prompt, answer, mode)
+    expected = ["text"] * (1 + len(workspace.skills)) + ["image"] * len(
+        workspace.images
+    )
+    argv = (
+        sys.executable,
+        "-I",
+        "-c",
+        PEER,
+        prompt,
+        answer,
+        mode,
+        str(started or ""),
+        json.dumps(expected),
+    )
     clock = SystemClock()
     descriptor = os.open(workspace.root, os.O_RDONLY | os.O_DIRECTORY)
     try:

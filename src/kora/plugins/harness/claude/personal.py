@@ -57,7 +57,10 @@ def claude_launch(
     workspace: AgentWorkspace,
     *,
     output_schema: JsonObject,
+    read_only: bool = False,
 ) -> ProcessLaunch:
+    if read_only and (workspace.mcp or workspace.skills or workspace.images):
+        raise PersonalTurnError("invalid_read_only_workspace")
     native_schema = {
         key: value for key, value in output_schema.items() if key != "$schema"
     }
@@ -91,7 +94,8 @@ def claude_launch(
             "--max-turns",
             str(MAX_PERSONAL_TURNS),
             "--permission-mode",
-            "bypassPermissions",
+            "dontAsk" if read_only else "bypassPermissions",
+            *(("--tools", "") if read_only else ()),
             "--permission-prompts",
             "none",
             "--setting-sources",
@@ -181,6 +185,7 @@ async def run_gated_claude_turn(
     sink: CodexUsageSink,
     deadline: float,
     stop: asyncio.Event,
+    read_only: bool = False,
     closure: CodexClosure | None = None,
     authorize: Callable[[], Awaitable[None]] | None = None,
 ) -> SessionResult:
@@ -188,7 +193,12 @@ async def run_gated_claude_turn(
         gate,
         payload=lambda: claude_input(prompt, workspace),
         read=lambda reader: read_claude_turn(
-            reader, sink, output_schema, workspace, team=authorize is not None
+            reader,
+            sink,
+            output_schema,
+            workspace,
+            team=authorize is not None,
+            read_only=read_only,
         ),
         authorize=authorize,
         deadline=deadline,
@@ -205,16 +215,21 @@ async def run_claude_turn(
     sink: PersonalUsageSink,
     deadline: float,
     stop: asyncio.Event,
+    read_only: bool = False,
     closure: PersonalClosure | None = None,
     worktree: AgentWorkspace | None = None,
     search_path: str = os.defpath,
 ) -> SessionResult:
+    if read_only and worktree is not None:
+        raise PersonalTurnError("invalid_read_only_workspace")
     async with personal_process(
         separate_stdin=True,
         executable=executable,
         profile=".claude",
         copy=verified_claude_copy,
-        build_launch=partial(claude_launch, output_schema=output_schema),
+        build_launch=partial(
+            claude_launch, output_schema=output_schema, read_only=read_only
+        ),
         deadline=deadline,
         stop=stop,
         closure=closure,
@@ -228,6 +243,7 @@ async def run_claude_turn(
                 prompt=prompt,
                 output_schema=output_schema,
                 sink=sink,
+                read_only=read_only,
                 deadline=deadline,
                 stop=stop,
                 closure=closure,

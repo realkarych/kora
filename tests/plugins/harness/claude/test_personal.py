@@ -358,3 +358,91 @@ async def test_claude_mcp_uses_only_explicitly_loaded_tools(
 
     assert gate.closed
     assert gate.returncode is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ("api_error", "claude_api_error"),
+        ("status", "claude_api_error"),
+        ("success", "claude_invalid_stream"),
+        ("false_with_status", "claude_invalid_stream"),
+        ("no_signal", "claude_invalid_stream"),
+        ("bad_status", "claude_invalid_stream"),
+        ("tool_use", "claude_invalid_stream"),
+        ("session", "claude_invalid_stream"),
+        ("trailing", "claude_invalid_stream"),
+        ("repeated", "claude_invalid_stream"),
+    ],
+)
+async def test_synthetic_assistant_requires_a_terminal_api_error(
+    tmp_path: Path, change: str, expected: str
+) -> None:
+    workspace = AgentWorkspace.scratch(tmp_path / "scratch", "/bin")
+    sink = ClaudeUsageSink()
+    init: JsonObject = {
+        "type": "system",
+        "subtype": "init",
+        "session_id": "session",
+        "claude_code_version": "2.1.302",
+        "model": MODEL,
+        "apiKeySource": "none",
+        "permissionMode": "dontAsk",
+        "cwd": str(workspace.root),
+        "tools": ["StructuredOutput"],
+        "plugins": [
+            {"name": "cc-plugin-agents-md", "path": "builtin"},
+            {"name": "cc-plugin-plugin-authoring", "path": "builtin"},
+        ],
+        "mcp_servers": [],
+    }
+    message: JsonObject = {
+        "role": "assistant",
+        "model": "<synthetic>",
+        "content": [{"type": "text", "text": "private provider error"}],
+    }
+    result: JsonObject = {
+        "type": "result",
+        "session_id": "session",
+        "subtype": "success",
+        "terminal_reason": "api_error",
+        "is_error": True,
+        "modelUsage": {},
+        "permission_denials": [],
+    }
+    if change == "success":
+        result.update(is_error=False, terminal_reason="completed")
+    elif change == "false_with_status":
+        result.update(is_error=False, api_error_status=429)
+    elif change in ("status", "no_signal", "bad_status"):
+        del result["terminal_reason"]
+        if change != "no_signal":
+            result["api_error_status"] = 429 if change == "status" else True
+    elif change == "tool_use":
+        message["content"] = [
+            {"type": "text", "text": "private provider error"},
+            {"type": "tool_use", "name": "StructuredOutput", "id": "call", "input": {}},
+        ]
+    elif change == "session":
+        result["session_id"] = "other"
+    events: list[JsonObject] = [
+        {"type": "system", "subtype": "ui_invalidate"},
+        init,
+        {"type": "assistant", "session_id": "session", "message": message},
+        result,
+    ]
+    if change == "trailing":
+        events.append(result)
+    elif change == "repeated":
+        events.insert(3, events[2])
+    reader = asyncio.StreamReader(limit=FRAME_BYTES)
+    for event in events:
+        reader.feed_data(json.dumps(event).encode() + b"\n")
+    reader.feed_eof()
+
+    with pytest.raises(PersonalTurnError) as failure:
+        await read_claude_turn(reader, sink, SCHEMA, workspace, read_only=True)
+
+    assert failure.value.args == (expected,)
+    assert not sink.ledger.rows()

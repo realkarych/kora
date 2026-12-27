@@ -214,8 +214,9 @@ def recorded_service(
         assert harness == "claude"
         assert isinstance(sink, ClaudeUsageSink)
         root, answer, barrier = next_turn(prompt)
-        assert barrier is None
-        assert not interrupt
+        assert (barrier is None and not interrupt) or (
+            interrupt and barrier is not None and barrier[1] == 1
+        )
         if worktree is not None:
             assert edit is not None
             edit(worktree)
@@ -223,7 +224,13 @@ def recorded_service(
             root.resolve() / "workspace", search_path
         )
         gate = claude_peer(
-            root, workspace, prompt=prompt, schema=output_schema, answer=answer
+            root,
+            workspace,
+            prompt=prompt,
+            schema=output_schema,
+            answer=answer,
+            mode="block" if interrupt else "complete",
+            started=Path(barrier[0]) if barrier else None,
         )
         return await run_gated_claude_turn(
             gate,
