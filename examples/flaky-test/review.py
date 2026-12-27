@@ -36,7 +36,7 @@ Return only the structured proposal. Do not use tools or change any files.""",
         "review",
         result=proposal,
         question=(
-            "Is this checkout edit worth independent verification? "
-            "Review the proposed action and timeout. Approval applies no changes."
+            "Would you accept this checkout fix? Review the proposed change and "
+            "any attached evidence. This decision sends nothing to GitHub."
         ),
     )

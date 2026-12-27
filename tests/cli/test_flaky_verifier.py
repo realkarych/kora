@@ -17,6 +17,7 @@ from tempfile import TemporaryDirectory
 
 import pytest
 
+from kora.client.documents import read_graph_deployment
 from kora.dsl import CompiledGraph, compile_graph
 from kora.ir.agent_secrets import UNENFORCED
 from kora.ir.deployment_checks import DeploymentSelection, check_deployment_document
@@ -361,3 +362,46 @@ def test_team_review_only_adds_an_inbox_to_the_same_proposal() -> None:
     assert step is not None
     assert step.agent == "propose"
     assert step.name == "review"
+    assert step.question == (
+        "Would you accept this checkout fix? Review the proposed change and "
+        "any attached evidence. This decision sends nothing to GitHub."
+    )
+
+
+def test_docker_export_changes_only_the_team_runtime(tmp_path: Path) -> None:
+    compiled = compile_graph(EXAMPLE / "review.py")
+    assert isinstance(compiled, CompiledGraph)
+    local = GraphDocument.model_validate(compiled.document)
+    expected = compiled.document
+    child(expected, "runtime")["runtime"] = "docker"
+    local_team = DeploymentSelection("codex", UNENFORCED, team_agent=True)
+    docker_team = DeploymentSelection(
+        "codex", UNENFORCED, team_agent=True, runtime_name="docker"
+    )
+    path = tmp_path / "review.docker.json"
+
+    exported = cli(tmp_path, script=EXAMPLE / "export_docker.py")
+    path.write_bytes(exported.stdout)
+    deployment = read_graph_deployment(path)
+    docker = GraphDocument.model_validate(deployment.request.ir)
+
+    assert exported.returncode == 0, exported.stderr
+    assert exported.stderr == b""
+    assert decode_json(exported.stdout) == expected
+    assert deployment.request.graph == "review_checkout_repair"
+    assert local.runtime.runtime == "local"
+    assert check_deployment_document(docker, docker_team, DEFAULT_POLICY).deployable
+    assert not check_deployment_document(docker, local_team, DEFAULT_POLICY).deployable
+    assert not check_deployment_document(local, docker_team, DEFAULT_POLICY).deployable
+
+
+def test_docker_export_fails_closed_on_invalid_source(tmp_path: Path) -> None:
+    script = tmp_path / "export_docker.py"
+    shutil.copyfile(EXAMPLE / script.name, script)
+    (tmp_path / "review.py").write_text('raise RuntimeError("private")')
+
+    exported = cli(tmp_path, script=script)
+
+    assert exported.returncode == 1
+    assert exported.stdout == b""
+    assert exported.stderr == b"Cannot compile review.py.\n"
