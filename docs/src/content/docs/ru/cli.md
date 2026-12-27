@@ -45,7 +45,7 @@ sidebar: { label: "Справочник CLI" }
 ## Общие флаги
 
 - `--param 'KEY=JSON'` передаёт один JSON-литерал (`run`, `trigger`, `schedule set`). Повторяйте для каждого ключа и берите строки в двойные кавычки внутри одинарных.
-- `--idempotency-key KEY` исключает дубли запусков в `run`, `trigger` и `demo --run`. При повторе отправляйте те же входы.
+- `--idempotency-key KEY` необязателен. По умолчанию `run` и `trigger` запрашивают новый запуск. Ключ полезен для [повтора запроса из скрипта](./runs.md#повтор-запроса-из-скрипта). У `demo --run` есть встроенный ключ. Укажите новый, чтобы повторить демо с новым вызовом модели.
 - `--graph-version gv_ID` закрепляет версию в `trigger`, `launchable-graphs`, `set-default` и `schedule set`.
 - `--state-dir PATH` выбирает локальный каталог состояния в `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open` и `doctor --personal`. Остальные команды читают `KORA_STATE_DIR`.
 - `--wait` и `--timeout SECONDS` задают ожидание от `1` до `600` секунд (по умолчанию `120`) в `trigger` и `result` (`run` и `demo --run` ждут всегда и принимают `--timeout`).

@@ -44,7 +44,6 @@ test -e "$HOME/src/kora" ||
 ```sh
 cd "$HOME/src/kora"
 kora run examples/weekly-report/graph.py \
-  --idempotency-key weekly-001 \
   --param 'messages=[
     {"id": "M1", "customer_id": "C1", "text": "My parcel is late."},
     {"id": "M2", "customer_id": "C2", "text": "I was billed twice."},
@@ -63,7 +62,6 @@ kora run examples/weekly-report/graph.py \
 ```sh
 cd "$HOME/src/kora"
 kora run examples/ci-triage/graph.py \
-  --idempotency-key triage-001 \
   --param 'job="unit"' \
   --param 'log="FAILED test_api.py::test_health - assert 503 == 200"' \
   --json

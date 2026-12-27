@@ -110,7 +110,6 @@ Each new `kora run` calls Codex or Pi and uses your subscription quota. Run `kor
 
 ```sh
 kora run graph.py --json \
-  --idempotency-key route-single-001 \
   --param 'tickets={
     "incoming": "My parcel never arrived",
     "open": [
@@ -128,11 +127,10 @@ When `search` returns `{"ids": ["T-101"]}`, `choose` selects `link`, skips `revi
 
 ![route_ticket run where choose took link, skipped review, and finished at audit.](../../../public/screens/nodes-light.png)
 
-Now send an ambiguous ticket that matches two open tickets, using a new idempotency key.
+Now send an ambiguous ticket that matches two open tickets.
 
 ```sh
 kora run graph.py --json \
-  --idempotency-key route-multi-001 \
   --param 'tickets={
     "incoming": "Charged twice on my invoice",
     "open": [
