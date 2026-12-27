@@ -75,6 +75,9 @@ def _pi() -> str:
     return (
         "assert os.environ['KORA_PI_API_KEY'] == 'offline-private-fixture-key'\n"
         "assert 'kora-team/gpt-5.4' in sys.argv\n"
+        "os.set_blocking(1, False)\n"
+        "assert os.get_blocking(0)\n"
+        "os.set_blocking(1, True)\n"
         "assert b'late' in sys.stdin.buffer.read()\n"
         "assert '--skill' in sys.argv and sys.argv[-1].endswith('screen.png')\n"
         "assert open('data').read() == 'original\\n'\n"

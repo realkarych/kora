@@ -162,6 +162,16 @@ def checked_saved_facts(
         contract.get("parameters"),
         max_encoded_bytes=limits.parameter_context_bytes,
     )
+    sites = verify_graph_sites(document, limits)
+    expected = stage_graph_cel_facts(sites, comparison.remaining)
+    if saved != expected.text:
+        raise GraphValueRejected(GraphValueFailure.INVALID)
+    return GraphCelFacts(saved), document, sites
+
+
+def verify_graph_sites(
+    document: GraphDocument, limits: GraphCelReadLimits
+) -> tuple[CheckedCelSite, ...]:
     try:
         sites = checked_graph_sites(
             document,
@@ -175,7 +185,4 @@ def checked_saved_facts(
         raise GraphValueRejected(GraphValueFailure.BUDGET)
     if not isinstance(sites, tuple):
         raise GraphValueRejected(GraphValueFailure.INVALID)
-    expected = stage_graph_cel_facts(sites, comparison.remaining)
-    if saved != expected.text:
-        raise GraphValueRejected(GraphValueFailure.INVALID)
-    return GraphCelFacts(saved), document, sites
+    return sites

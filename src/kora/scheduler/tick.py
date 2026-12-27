@@ -99,7 +99,10 @@ class Tick:
             await asyncio.sleep(0)
 
     async def run_page(
-        self, sweep: RunStatusSweep | MarkedRunSweep, stopped: Callable[[], bool]
+        self,
+        sweep: RunStatusSweep | MarkedRunSweep,
+        stopped: Callable[[], bool],
+        dependencies: AdmissionDependencies | None,
     ) -> bool:
         page = await self.discovery.read(sweep.next_page, self.deadline())
         if page is None:
@@ -119,7 +122,10 @@ class Tick:
             elif sweep is self.discovery.running:
                 if self.subgraphs is not None:
                     changed |= await self.subgraphs.process(
-                        run_id, deadline=deadline, stopped=stopped
+                        run_id,
+                        deadline=deadline,
+                        stopped=stopped,
+                        dependencies=dependencies,
                     )
                     deadline = self.deadline()
                 changed |= await self.maintenance.expire_running(
@@ -136,14 +142,19 @@ class Tick:
                 )
         return changed
 
-    async def admit_page(self, stopped: Callable[[], bool]) -> bool:
+    async def admit_page(
+        self,
+        stopped: Callable[[], bool],
+        dependencies: AdmissionDependencies | None = None,
+    ) -> bool:
         page = await self.discovery.read(
             self.discovery.admission.next_page, self.deadline()
         )
         if page is None:
             return False
         changed = False
-        dependencies = AdmissionDependencies() if self.subgraphs is not None else None
+        if dependencies is None and self.subgraphs is not None:
+            dependencies = AdmissionDependencies()
         for node_id in page.node_ids:
             if stopped():
                 break
@@ -192,6 +203,7 @@ class Tick:
             return changed
         changed |= await self.pending_head_page(stopped)
         await asyncio.sleep(0)
+        dependencies = AdmissionDependencies() if self.subgraphs is not None else None
         for sweep in (
             self.discovery.running,
             self.discovery.marked,
@@ -199,8 +211,8 @@ class Tick:
         ):
             if stopped():
                 return changed
-            changed |= await self.run_page(sweep, stopped)
+            changed |= await self.run_page(sweep, stopped, dependencies)
             await asyncio.sleep(0)
         if stopped():
             return changed
-        return await self.admit_page(stopped) or changed
+        return await self.admit_page(stopped, dependencies) or changed

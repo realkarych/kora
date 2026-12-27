@@ -177,6 +177,7 @@ async def test_pi_interrupt_reaps_the_original_process(
             clock.monotonic_ns() + 10_000_000_000,
             clock,
             stdio_limit=FRAME_BYTES,
+            separate_stdin=True,
         )
     finally:
         os.close(descriptor)
