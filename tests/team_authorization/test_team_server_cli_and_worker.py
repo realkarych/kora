@@ -315,20 +315,53 @@ async def running_tls_server(
     )
     task = asyncio.create_task(server.serve())
     deadline = asyncio.get_running_loop().time() + 5.0
-    while not server.started or server.bound_port is None:
-        if task.done():
-            await task
-            raise RuntimeError("TLS test server exited before starting.")
-        if asyncio.get_running_loop().time() >= deadline:
-            server.should_exit = True
-            await task
-            raise RuntimeError("TLS test server failed to start in time.")
-        await asyncio.sleep(0.01)
     try:
+        while not server.started or server.bound_port is None:
+            if task.done():
+                raise RuntimeError("TLS test server exited before starting.")
+            if asyncio.get_running_loop().time() >= deadline:
+                raise RuntimeError("TLS test server failed to start in time.")
+            await asyncio.sleep(0.01)
         yield f"https://127.0.0.1:{server.bound_port}"
     finally:
         server.should_exit = True
         await task
+        await server.drain()
+
+
+@pytest.mark.asyncio
+async def test_worker_tls_fixture_settles_cancelled_startup(
+    api_capture: Capture,
+) -> None:
+    starting = asyncio.Event()
+    resume = asyncio.Event()
+    closed = asyncio.Event()
+
+    @asynccontextmanager
+    async def startup(app: FastAPI) -> AsyncGenerator[None]:
+        starting.set()
+        await resume.wait()
+        try:
+            yield
+        finally:
+            closed.set()
+
+    async def open_worker() -> None:
+        app = FastAPI(lifespan=startup)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        async with running_tls_server(app, context, 0, api_capture.diagnostics):
+            raise AssertionError("Cancelled startup exposed a worker address.")
+
+    async with asyncio.timeout(5):
+        task = asyncio.create_task(open_worker())
+        await starting.wait()
+
+        task.cancel()
+        resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert closed.is_set()
 
 
 def test_storage_settings_validation(tmp_path: Path) -> None:
