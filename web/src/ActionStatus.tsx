@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { readActions, type Action } from './api/actionStatus'
+import { actionKey, readActions, type Action } from './api/actionStatus'
 import type { RunScope } from './api/artifacts'
 import { HistoryTime } from './EventInspector'
 import { RunPanel } from './RunArtifacts'
@@ -14,6 +14,19 @@ const labels = {
 }
 
 function Draft({ item }: { item: Action }) {
+  if (item.action_kind !== 'draft_change_request') return <li>
+    <h3><code>{item.step}</code> · {item.destination}</h3>
+    <strong className="draft-state" data-outcome={item.status}>{labels[item.status]}</strong>
+    {item.url && <a href={item.url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
+      Open {item.action_kind} #{item.number}</a>}
+    <dl>
+      <dt>Recorded</dt><dd><HistoryTime timestamp={item.observed_at} /></dd>
+      <dt>Approval</dt><dd>{item.approval_id ?? 'Informational message'}</dd>
+      <dt>Artifact</dt><dd><code>{item.artifact_digest}</code></dd>
+      {item.bound_commit_sha && <><dt>Approved commit</dt><dd><code>{item.bound_commit_sha}</code></dd></>}
+      {item.number && <><dt>External number</dt><dd>{item.number}</dd></>}
+    </dl>
+  </li>
   return <li>
     <h3><code>{item.step}</code></h3>
     <strong className="draft-state" data-outcome={item.status}>
@@ -40,11 +53,11 @@ function Draft({ item }: { item: Action }) {
 export default function ActionStatus(scope: RunScope) {
   const [cursors, setCursors] = useState<string[]>([])
   const initial = readActions(scope, { limit: 100, cursors: [] })
-  return <RunPanel scope={scope} shortcut="Actions" label="Show external actions" title="Draft pull requests"
+  return <RunPanel scope={scope} shortcut="Actions" label="Show external actions" title="External actions"
     initial={initial} reset={() => { setCursors([]) }}>
     {(page, load) => <>
       <code>{scope.run}</code>
-      <p className="inspection-caption">Recorded actions as of <HistoryTime timestamp={page.observed_at} />. This view does not contact GitHub.</p>
+      <p className="inspection-caption">Recorded actions as of <HistoryTime timestamp={page.observed_at} />. This view uses saved receipts.</p>
       <div className="inspection-controls">
         <button type="button" onClick={() => { setCursors([]); load(initial) }}>
           {cursors.length ? 'First page' : 'Refresh actions'}</button>
@@ -52,11 +65,12 @@ export default function ActionStatus(scope: RunScope) {
           if (!page.next_cursor) return
           const next = [...cursors, page.next_cursor]
           setCursors(next)
-          load(readActions(scope, { limit: 100, cursors: next }, page.items.at(-1)?.approval_id))
+          const last = page.items.at(-1)
+          load(readActions(scope, { limit: 100, cursors: next }, last && actionKey(last)))
         }}>Next page</button>}
       </div>
       {page.items.length ? <ul className="draft-list" role="list">
-        {page.items.map(item => <Draft key={item.approval_id} item={item} />)}
+        {page.items.map(item => <Draft key={actionKey(item)} item={item} />)}
       </ul> : <p role="status">No draft PR actions recorded on this page.</p>}
     </>}
   </RunPanel>

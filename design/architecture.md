@@ -170,7 +170,7 @@ For `kora plugins list`, the [discovery child](../src/kora/cli/plugin_child.py) 
 
 ADR-0026 keeps clients and execution packages independent of server internals. The [import test](../tests/architecture/test_import_layers.py) owns the direct import rules in `LAYERS` and checks the following invariants. Packages outside a declared layer or composition root are rejected. A new dependency must satisfy the direct edges and their transitive closure.
 
-- The **server-free set** is `observability`, `cel`, `ir`, `protocols`, `models`, `client`, `executor`, `runner`, `worker`, `dsl`, `cli`, `mcp`, `mcp.stdio`, `plugins.runtime`, `plugins.harness`, `plugins.vcs`, `plugins.policy` and `plugins.secrets`.
+- The **server-free set** is `observability`, `cel`, `ir`, `protocols`, `models`, `client`, `executor`, `runner`, `worker`, `dsl`, `cli`, `mcp`, `mcp.stdio`, `plugins.runtime`, `plugins.harness`, `plugins.vcs`, `plugins.publisher`, `plugins.policy` and `plugins.secrets`.
 - The **server set** is `db`, `engine`, `api`, `scheduler`, `cel_eval`, `plugins.authentication` and `plugins.approval`.
 
 **Composition roots.** `kora.__main__`, `kora.standalone`, `kora.testing` and `kora.conformance` may import anything. No package imports a root.

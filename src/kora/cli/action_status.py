@@ -9,7 +9,7 @@ from kora.client.settings import (
     read_namespace,
 )
 from kora.client.transport import ListedActions
-from kora.models.action_status import ExternalActionPage
+from kora.models.action_status import ExternalActionPage, PublicationAction
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 from kora.protocols.identity import instant_wire
 
@@ -27,6 +27,19 @@ ACTIONS_FINISHED = CATALOG.register(
 def format_actions(page: ExternalActionPage) -> str:
     lines: list[str] = []
     for item in page.items:
+        if isinstance(item, PublicationAction):
+            lines.append(
+                f"{instant_wire(item.observed_at)} {item.step} "
+                f"{item.destination} {item.status}"
+            )
+            lines.append(f"  Artifact {item.artifact_digest}")
+            if item.approval_id is not None:
+                lines.append(f"  Approval {item.approval_id}")
+            if item.number is not None:
+                lines.append(
+                    f"  {item.action_kind} #{item.number} {item.url or ''}".rstrip()
+                )
+            continue
         lines.append(
             f"{instant_wire(item.observed_at)} {item.step} {item.approval_id} "
             f"{item.action_kind} {item.status}"

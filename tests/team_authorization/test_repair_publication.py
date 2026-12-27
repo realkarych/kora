@@ -21,7 +21,7 @@ from kora.engine.repair_plan import (
     DraftPublisher,
     DraftReply,
 )
-from kora.models.action_status import ExternalActionPage
+from kora.models.action_status import ExternalActionItem, ExternalActionPage
 from kora.models.inbox import BoundInboxReview
 from kora.plugins.authentication.oidc_identity import OidcClient
 from kora.protocols.inbox import BoundApprovalItem
@@ -422,6 +422,7 @@ async def test_shutdown_and_timeout_preserve_one_chance_to_reconcile(
     assert sum(path == "/pulls" for path, _ in sim.writes) == 1
     assert result == "succeeded"
     (action,) = page.items
+    assert isinstance(action, ExternalActionItem)
     if refuse_lookup:
         assert action.status == "unknown"
         assert action.reason == "create_outcome_unknown"

@@ -23,6 +23,7 @@ class ProtocolName(enum.StrEnum):
     RUNTIME = "runtime"
     HARNESS = "harness"
     VCS = "vcs"
+    PUBLISHER = "publisher"
     APPROVAL_CHANNEL = "approval_channel"
     SECRETS = "secrets"
     ARTIFACT_STORAGE = "artifact_storage"

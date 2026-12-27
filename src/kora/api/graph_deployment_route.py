@@ -53,6 +53,7 @@ from kora.ir.vcs_ref_json import (
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.graphs import GRAPH_VERSION_PREFIX, DeployRequest, DeployResponse
 from kora.protocols.authentication import Principal
+from kora.protocols.publisher import PublisherRefused
 from kora.protocols.time import Clock
 
 Body = TypeVar("Body", bound=BaseModel)
@@ -230,6 +231,19 @@ async def check_submission(
         )
     if isinstance(outcome, DeploymentRefusal):
         return request_rejection(REFUSALS[outcome], request_id=request_id)
+    team = services.team_execution
+    plan = team.publication if team is not None else None
+    if (
+        plan is not None
+        and plan.grant.namespace_id == namespace_id
+        and isinstance(outcome, PreparedDeployment)
+        and plan.deployment_digest == outcome.inputs.logical.digests.deployment_digest
+    ):
+        try:
+            async with services.database.read_snapshot() as reader:
+                await plan.check(reader)
+        except PublisherRefused:
+            return definitive_error(ApiErrorCode.FORBIDDEN, request_id=request_id)
     return outcome
 
 

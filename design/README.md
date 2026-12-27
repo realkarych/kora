@@ -24,6 +24,7 @@ In the [weekly report](../examples/weekly-report/graph.py), an agent groups mess
 | Who may use a tool, see a result or approve an action? | [Trust and permissions](trust.md) | [Provider contracts](../src/kora/protocols/) |
 | What should an operator see and do? | [Console](console.md) | [Web app](../web/src/) |
 | How do skills, MCPs, evals and DSL authoring evolve? | [Capabilities, evals and authoring](evals.md) | [DSL](../src/kora/dsl/) and [IR schema](../knowledge/specs/ir.schema.json) |
+| How can a checked result reach a service? | [Custom publishers](custom-publishers.md) | [Offline adapters](../src/kora/plugins/publisher/offline.py) |
 | How do I verify a change? | [Development and verification](verification.md) | [Continuous integration](../.github/workflows/ci.yml) |
 
 For pull requests, CI failures and narrow code exceptions, see [contribution rules](contributing.md).

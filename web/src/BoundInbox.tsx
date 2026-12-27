@@ -213,6 +213,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
   }
 
   const destination = view?.kind === 'review' ? localRepair(view.item)?.destination : null
+  const publishing = view?.kind === 'review' && view.item.form.kind === 'publication'
   return <section ref={section} className="bound-inbox" aria-label="Commit-bound Inbox" data-personal=""
     onKeyDown={event => {
       if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) back()
@@ -271,7 +272,8 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
             </label>
             <div className="graph-pages">
               <button type="button" className="bound-approve primary" data-focus="approve" onClick={() => { answer('approve') }}><Icon name="check" />
-                {destination ? destination.mode === 'github' ? 'Approve draft PR' : 'Approve simulation' : 'Approve commit'}
+                {publishing ? 'Approve publication'
+                  : destination ? destination.mode === 'github' ? 'Approve draft PR' : 'Approve simulation' : 'Approve commit'}
               </button>
               <button type="button" data-focus="reject" onClick={() => { answer('reject') }}>Reject</button>
             </div>
