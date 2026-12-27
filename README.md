@@ -43,10 +43,10 @@ flowchart TD
     CI["CI sees pending"] --> A["Agent proposes a fix"]
     A --> V["Independent checks"]
     V -->|"Checks pass"| H["Human reviews the fix"]
-    V -.->|"v2 blocks sleep"| C["Save the failing case"]
+    V -.->|"v2 blocks sleep"| X["Stop and report"]
     H -->|"Approves the wait"| P["Publisher opens draft PR"]
-    H -->|"v1 rejects sleep"| C
-    C --> R["Human-reviewed PR releases v2"]
+    H -->|"v1 rejects sleep"| C["Save the failing case"]
+    C --> R["Review graph PR and release v2"]
     R -.->|"Next run uses v2"| A
 ```
 
@@ -122,16 +122,16 @@ For this log, look for a recommendation like this in `output`.
 
 Kora checks the shape of the answer. Verify that the quote appears in the log and supports the decision. Repeat the same command to get the saved run without another model call. Use `kora open run_ID` with the returned `run_id` to inspect it.
 
-### Walk the full loop without a model or GitHub
+### Try the checks without a model
 
-From a checkout with the local environment installed, follow the same `test_order_ready_banner` story offline — no model quota, running server, or GitHub writes:
+Use a trusted checkout with the [development environment](design/verification.md#local-checks) installed. The exercises run offline and leave GitHub untouched.
 
 1. Start in the [example catalog](examples/README.md) for the CI triage exercises.
 2. In [`examples/flaky-test`](examples/flaky-test/README.md), reproduce the race (`check.py --params`), see [`sleep.json`](examples/flaky-test/sleep.json) fail (`rejected`, exit 1), and verify [`wait.json`](examples/flaky-test/wait.json) (`verified`, exit 0).
-3. In [`examples/ci-decision`](examples/ci-decision/README.md), check a diagnosis change against recorded controls with [`compare.py`](examples/ci-decision/compare.py) (or [compare saved runs](design/evals.md#compare-saved-runs) across published versions).
-4. In [`examples/outcomes`](examples/outcomes/README.md), score a synthetic 24-task pilot — person-minutes per accepted fix, returns after merge, and partial spend.
+3. [Compare two diagnoses](examples/ci-decision/README.md#check-a-change-to-the-graph). Both versions score 1/3. One fixes an assertion case and invents evidence in a case it used to get right. See how a [separate graph](examples/ci-decision/improve.py) proposes a change for review.
+4. [Score a synthetic 24-task pilot](examples/outcomes/README.md). Kora takes 80 person-minutes per accepted fix against 100 in the usual process. One failure returns and two prices are incomplete. The team needs more evidence before claiming a benefit.
 
-For local code edits on an Apple silicon Mac, [try a coding step](https://realkarych.github.io/kora/coding/) in a separate Git worktree; it leaves a local patch for you to review. On a configured team server, a teammate can [review a prepared commit](design/architecture.md#opting-in-to-commit-reviews). The full workflow from a GitHub event through independent verification to a draft PR is still planned.
+For local code edits on an Apple silicon Mac, [try a coding step](https://realkarych.github.io/kora/coding/) in a separate Git worktree. It leaves a local patch for you to review. On a configured team server, a teammate can [review a prepared commit](design/architecture.md#opting-in-to-commit-reviews). The full workflow from a GitHub event through independent verification to a draft PR is still planned.
 
 <h2 align="center"><a name="where-local-coding-agents-still-win"></a>When is a graph worth maintaining?</h2>
 

@@ -40,6 +40,18 @@ Try the [quote exercise](https://github.com/realkarych/kora/blob/master/examples
 
 Judge the support messages with `accept` or `reject`, then choose 1, 2 or 3 for each CI log. Answer B fixes the first decision but invents a quote in the runner case. Type `q` to stop. This saves no decisions. The team Inbox exercise requires a separate test installation.
 
+### Check the fix and compare versions
+
+In the [flaky-test exercise](https://github.com/realkarych/kora/blob/master/examples/flaky-test/README.md), the checker reproduces a race. A two-second sleep fails when the order takes three seconds. Waiting for the update passes all four schedules and times out when the update never arrives.
+
+Compare [two sets of recorded answers](https://github.com/realkarych/kora/blob/master/examples/ci-decision/README.md). Both versions score 1/3. The second fixes one case and breaks another. Use the same interpreter as in the exercise above.
+
+```sh
+"$HOME/.local/share/kora/app/bin/python" -I -B examples/ci-decision/compare.py
+```
+
+For a [24-task pilot](https://github.com/realkarych/kora/blob/master/examples/outcomes/README.md), include the whole team’s time, rejected work and failures that return after merge.
+
 ## Choose the next step on a personal Mac
 
 On Apple silicon, install and sign in to Codex `0.179.0` as described in [Installation](./install.md). Use a personal shell without team connection settings. The health check does not test your login.
@@ -125,7 +137,7 @@ kora lineage art_ID --direction upstream
 
 Your team owns the copy it adopts. Record the source commit, path and Kora version. Review changes in Git and repeat all three cases. Verify the harness, namespace and graph name. Both `review` and `feedback` declare `default/feedback`, so use distinct names if you need both.
 
-1. The [bundled Compose stack](./team-setup.md) alone cannot run this agent. The handoff test uses local replies. For live work, have the operator verify graph compatibility, the Codex worker and the model connection.
+1. [Compose](./team-setup.md) starts a worker. Configure Codex separately for this graph. The handoff test uses local replies. Before live work, check graph compatibility, worker readiness and model access.
 2. Pause automatic starts and record the current default ID if present. For an unprotected graph, an Editor [publishes from a reviewed commit](./releases.md) using `examples/ci-decision/graph.py`. Keep the receipt with the commit ID. An Admin enables the graph account.
 3. A colleague with [Viewer, Operator and Transcripts](./team.md) opens a separate authenticated team session and checks the published schema, version number and ID against the handoff.
 

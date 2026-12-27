@@ -76,9 +76,21 @@ Check `node_path` is `triage`. Compare `output.next_action` with the expected ac
 
 For a lost response, repeat the same command with unchanged source, parameters and key. An accepted run returns the same ID without another agent turn. New work needs a new key. If deployment succeeded but the start failed, inspect the default before retrying.
 
+## Check a change to the graph
+
+From the checkout root with the [development environment](../../design/verification.md#local-checks) installed, try the three recorded cases without a model or server.
+
+```sh
+uv run --offline --no-sync python -I -B examples/ci-decision/compare.py
+```
+
+Both versions score **1/3**. In B, the cart assertion goes to the right person but the evidence for the disconnected runner is invented. Check each case before keeping a rule. A missing answer blocks the decision too.
+
+[Try different answers](../../design/evals.md#rehearse-a-ci-diagnosis-change-offline) with `--proposal unit-tests`. Then [preview a prompt change](../../design/evals.md#propose-one-ci-prompt-change-for-review) from the [improvement graph](improve.py). That graph asks a human whether the suggestion is worth testing. It cannot approve its own rollout. A preview gives you a patch for a separate Git review. Test it on fresh runs before claiming an improvement.
+
 ## Hand a reviewed version to a teammate
 
-**Check availability first.** The [bundled Compose stack](../../docs/src/content/docs/team-setup.md) alone cannot run this agent. The [handoff test](../../tests/team_authorization/installed_codex.py) uses local model replies. For live work, confirm the server admits a single local Codex step and the operator has verified the worker and model connection. A successful compile or deployment cannot confirm worker readiness.
+**Check availability first.** The [Compose stack](../../docs/src/content/docs/team-setup.md) starts a worker. Configure Codex separately for this example. The [handoff test](../../tests/team_authorization/installed_codex.py) uses local model replies. For live work, confirm the server admits a single local Codex step and the operator has verified the worker and model connection. A successful compile or deployment cannot confirm worker readiness.
 
 **Prepare the release.** Your team owns its copy. Record the upstream commit, path and Kora version. Review changes to the graph, cases and permissions in Git. Test all three actions and quotes before rollout. Use a separate authenticated [team CLI session](../../docs/src/content/docs/team.md) per person. Share no credentials.
 

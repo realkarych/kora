@@ -1,14 +1,17 @@
 # Choose a task
 
-**Why did checkout fail?** Start with a synthetic log from `test_order_ready_banner`. These examples help you choose what to inspect. They do not fetch logs, change code or open a PR.
+**Why did checkout fail?** Start with a synthetic log from `test_order_ready_banner`. Decide where to look, reproduce a race, then find out whether a proposed change really helps. The exercises use synthetic data and leave GitHub untouched.
 
 | Task | Start here | What to check |
 | --- | --- | --- |
 | Choose the next step from one log | [ci_decision](ci-decision/README.md) · one Codex step on a personal Mac | Check the action and quote on [three cases](ci-decision/README.md#try-one-log-at-a-time). [Team handoff](ci-decision/README.md#hand-a-reviewed-version-to-a-teammate) uses a pinned release. |
 | Ask a second agent to check the diagnosis | [ci_triage](ci-triage/graph.py) · two personal Codex steps | [Run the chain](#get-a-second-opinion-on-apple-silicon). Read `supported` even when the run succeeds. |
 | Catch an invented quote before review | [checked-review](checked-review/rehearse.py) · offline | [Compare recorded answers](#start-without-a-model). The [Inbox exercise](checked-review/README.md) uses a separate test installation. |
+| Reproduce the race and check a proposed fix | [flaky test](flaky-test/README.md) · offline | Wait for the update. Check the original assertion and a missing event. |
+| Spot a regression hidden by an unchanged score | [compare two diagnoses](ci-decision/README.md#check-a-change-to-the-graph) · offline | Compare the target and every control. A [separate graph](ci-decision/improve.py) can ask for human review on Team. |
+| Decide whether the team saved time | [pilot worksheet](outcomes/README.md) · offline | Include failed attempts, reviewer time and returns after merge. |
 
-Kora maintains these examples in Git. Your team owns the copy it adopts. Record the source commit, path and Kora version. Review changes in Git. A team needs its own grants, enabled graph account and compatible worker. The [bundled Compose stack](../docs/src/content/docs/team-setup.md) alone cannot run these agents.
+Kora maintains these examples in Git. Your team owns the copy it adopts. Record the source commit, path and Kora version. Review changes in Git. A team needs its own grants, enabled graph account and compatible worker. The [Compose stack](../docs/src/content/docs/team-setup.md) starts a worker. Agent steps need a separate harness installation and model access.
 
 ## Start without a model
 
