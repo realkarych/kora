@@ -23,6 +23,7 @@ from kora.db.tokens import revoke_token
 from kora.engine.graph_accounts import GraphAccounts
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_registration import Registration, register_worker
+from kora.ir.agent_workspace import RepositoryGrant
 from kora.models.preflight import AccountStatus, ExecutorEvidence
 from kora.plugins.authentication.oidc_identity import OidcClient
 from kora.standalone.team_authentication import team_routes
@@ -217,9 +218,15 @@ async def test_current_authority_after_upload_and_before_the_next_body(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("local", [False, True])
 async def test_registration_is_evidence_only_and_requires_live_worker_authority(
-    database: Database, team: Team
+    database: Database, team: Team, local: bool
 ) -> None:
+    policy = (RepositoryGrant("checkout", "a" * 40, False),) if local else ()
+    selection = replace(
+        team.services.selection, local_team=local, repository_grants=policy
+    )
+    team = replace(team, services=replace(team.services, selection=selection))
     identity = await service_identity(database, team.namespace_id)
     worker = registration(identity)
     binding = TeamWorkerBindingSettings(
@@ -227,7 +234,9 @@ async def test_registration_is_evidence_only_and_requires_live_worker_authority(
     )
     controller = TeamServerController(database, team.namespace_id, binding, team.clock)
     controller.activate()
-    execution = controller.execution()
+    execution = replace(
+        controller.execution(), local_team=local, repository_grants=policy
+    )
     payload = submission()
 
     async with team.http(execution) as http:
@@ -256,6 +265,11 @@ async def test_registration_is_evidence_only_and_requires_live_worker_authority(
             replay = report(await recorded.post(PATH, json=payload))
         async with team.http(replace(execution, harness="pi")) as mismatched:
             mismatch = report(await mismatched.post(PATH, json=payload))
+        async with team.http(replace(execution, local_team=not local)) as drift:
+            wrong_mode = report(await drift.post(PATH, json=payload))
+        grants = (RepositoryGrant("other", "b" * 40, True),)
+        async with team.http(replace(execution, repository_grants=grants)) as stale:
+            wrong_policy = report(await stale.post(PATH, json=payload))
         async with database.transaction() as writer:
             await revoke_token(writer, identity.principal.token_id)
         revoked = report(await http.post(PATH, json=payload))
@@ -266,6 +280,8 @@ async def test_registration_is_evidence_only_and_requires_live_worker_authority(
     assert registered.executor is ExecutorEvidence.REGISTRATION_ONLY
     assert replay.executor is ExecutorEvidence.RECORDED_ONLY
     assert mismatch.executor is ExecutorEvidence.MISMATCH
+    assert wrong_mode.executor is ExecutorEvidence.MISMATCH
+    assert wrong_policy.executor is ExecutorEvidence.MISMATCH
     assert revoked.executor is ExecutorEvidence.AUTHORITY_UNAVAILABLE
     assert inactive.executor is ExecutorEvidence.INACTIVE
     for observation in (unregistered, registered, replay, mismatch, revoked, inactive):

@@ -383,6 +383,7 @@ def preflight_command(
         as_json,
         _preflight_summary,
         lambda checked: checked.document,
+        api_hints={"API011": "Retry preflight with the same graph."},
     )
 
 

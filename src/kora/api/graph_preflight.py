@@ -108,6 +108,8 @@ async def _executor(
         team.namespace_id != namespace_id
         or team.runtime != selection.runtime_name
         or team.harness != selection.harness
+        or team.local_team != selection.local_team
+        or team.repository_grants != selection.repository_grants
     ):
         return ExecutorEvidence.MISMATCH
     if team.confirmed() is not True:
@@ -135,7 +137,11 @@ async def _executor(
         return ExecutorEvidence.NOT_REGISTERED
     if team.confirmed() is not True:
         return ExecutorEvidence.INACTIVE
-    if team.recorded_profile is not None or selection.recorded_codex:
+    if (
+        team.recorded_profile is not None
+        or team.recorded_supervisor is not None
+        or selection.recorded_codex
+    ):
         return ExecutorEvidence.RECORDED_ONLY
     return ExecutorEvidence.REGISTRATION_ONLY
 
