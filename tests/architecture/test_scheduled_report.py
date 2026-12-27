@@ -619,6 +619,7 @@ def test_tracker_refuses_redirects_without_forwarding_the_token(
         tracker.open_issues()
 
     assert refused.value.code == 302
+    assert refused.value.closed
     assert len(issue_api.received) == 1
     assert other_host.received == []
 

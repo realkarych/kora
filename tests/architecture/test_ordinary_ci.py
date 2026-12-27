@@ -192,6 +192,8 @@ LANE_NAMES = [
     ("macos-15", "local-runtime", True),
     ("ubuntu-24.04", "local-runtime-2", False),
     ("macos-15", "local-runtime-2", False),
+    ("ubuntu-24.04", "worker-graphs", False),
+    ("macos-15", "worker-graphs", False),
     *(
         (system, lane, True)
         for system in ("ubuntu-24.04", "macos-15")
@@ -279,6 +281,11 @@ def test_lane_shell_admits_only_planned_lane_names(
         ("ubuntu-24.04", "3.14.0", "local-runtime-2", False),
         ("macos-15", "3.11.18", "local-runtime-2", True),
         ("macos-15", "3.15.3", "local-runtime-2", False),
+        ("ubuntu-24.04", "3.11.18", "worker-graphs", True),
+        ("ubuntu-24.04", "3.15.3", "worker-graphs", True),
+        ("ubuntu-24.04", "3.14.0", "worker-graphs", False),
+        ("macos-15", "3.11.18", "worker-graphs", True),
+        ("macos-15", "3.15.3", "worker-graphs", False),
         *(("macos-15", "3.11.18", lane, True) for lane in MACOS_ONLY_LAUNCH_LANES),
         *(("macos-15", "3.15.3", lane, False) for lane in MACOS_ONLY_LAUNCH_LANES),
         *(("ubuntu-24.04", "3.11.18", lane, False) for lane in MACOS_ONLY_LAUNCH_LANES),
@@ -315,11 +322,12 @@ def test_lane_shell_restricts_extra_lanes_to_their_platform_and_python(
         for lane in (
             "local-runtime",
             "local-runtime-2",
+            "worker-graphs",
             *local_runtime_launch_lanes(system),
         )
     ],
 )
-def test_local_runtime_shell_selects_nonmeasurement_tests(
+def test_runtime_and_worker_shell_selects_nonmeasurement_tests(
     tmp_path: Path, system: str, lane: str
 ) -> None:
     environment = {
