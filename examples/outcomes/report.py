@@ -6,7 +6,7 @@ from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 PAIRS = 12
@@ -63,7 +63,7 @@ def count(value: str) -> int:
 
 def usd(value: str) -> Decimal:
     require(
-        re.fullmatch(r"(0|[1-9][0-9]{0,8})(\.[0-9]{1,12})?", value) is not None,
+        re.fullmatch(r"(0|[1-9][0-9]{0,13})(\.[0-9]{1,12})?", value) is not None,
         "invalid USD amount",
     )
     return Decimal(value)
@@ -415,7 +415,8 @@ def main() -> int:
         sys.stderr.write("Usage: report.py DIRECTORY YYYY-MM-DDTHH:MM:SSZ\n")
         return 2
     try:
-        result = report(Path(sys.argv[1]), instant(sys.argv[2]))
+        with localcontext(prec=40):
+            result = report(Path(sys.argv[1]), instant(sys.argv[2]))
     except Invalid as error:
         sys.stderr.write(f"Invalid journal: {error}\n")
         return 2
