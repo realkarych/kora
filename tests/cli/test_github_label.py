@@ -314,8 +314,14 @@ async def test_signed_relabel_and_replay_use_one_delivery(
         "repair-" + sha256(canonical_bytes({"repair": key, "label": LABEL})).hexdigest()
     )
     requests: list[Request] = []
+    timeouts: list[object] = []
     keys = webhook_keys(peer.directory)
     assert keys is not None
+
+    class DeliveryTransport(httpx.ASGITransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            timeouts.append(request.extensions["timeout"])
+            return await super().handle_async_request(request)
 
     async def receive(request: Request) -> JSONResponse:
         await SignedDelivery.parse(request).verify(
@@ -324,7 +330,7 @@ async def test_signed_relabel_and_replay_use_one_delivery(
         requests.append(request)
         return JSONResponse(RECEIPT, status_code=201 if len(requests) == 1 else 200)
 
-    transport = httpx.ASGITransport(
+    transport = DeliveryTransport(
         app=Starlette(routes=[Route(HOOK, receive, methods=["POST"])])
     )
 
@@ -342,6 +348,7 @@ async def test_signed_relabel_and_replay_use_one_delivery(
     )
 
     assert first == replay == relabel
+    assert timeouts == [httpx.Timeout(25.0).as_dict()] * 3
     assert len(requests) == 3
     assert len(peer.calls) == 3 * (len(peer.data) - 1)
     for request in requests:

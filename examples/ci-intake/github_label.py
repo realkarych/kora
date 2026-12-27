@@ -44,6 +44,7 @@ sys.path.pop(0)
 PROJECT = Path(__file__).resolve().parents[2]
 HOOK = "/api/v1/hooks/default/review_checkout_repair/checkout_issue"
 LIMIT = 256 * 1024
+DELIVERY_SECONDS = 25.0
 READ: JsonObject = {"metadata": "read", "actions": "read", "issues": "read"}
 Exchange = Callable[
     [str, ssl.SSLContext, str], AbstractAsyncContextManager[github_http.GitHubExchange]
@@ -272,6 +273,7 @@ async def send(
     async with (
         httpx.AsyncClient(
             verify=tls,
+            timeout=DELIVERY_SECONDS,
             trust_env=False,
             follow_redirects=False,
             transport=transport,
@@ -338,7 +340,7 @@ def handle(
     tls.load_verify_locations(certifi.where())
 
     async def forward() -> AcceptedRun:
-        async with asyncio.timeout(25):
+        async with asyncio.timeout(DELIVERY_SECONDS):
             token = await mint(
                 config,
                 label.repository_id,

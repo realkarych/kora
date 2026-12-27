@@ -25,7 +25,7 @@ from kora.db.tables import (
     trigger_binding,
 )
 from kora.db.types import canonical_json
-from kora.engine.repair_plan import RepairPlan
+from kora.engine.repair_plan import RepairPlan, repair_evidence_matches
 from kora.engine.webhook_start import webhook_key
 from kora.ir.json import JsonObject, parse_json_object
 from kora.ir.vcs_ref_json import canonical_bytes
@@ -471,11 +471,20 @@ async def test_request_and_initiator_are_bound_through_review(
         attempt = await claim_repair(site, intake, accepted.json()["run_id"])
         review = await pending(attempt)
         item = review.item
+        ref = item.target_ref
+        assert ref is not None
+        wrong_repo = ref.model_copy(update={"repo": "another"})
+        wrong_base = ref.model_copy(update={"base_commit": "a" * 64})
         route = f"{PUBLIC}/{item.id}/respond"
         answer = {"decision": "approve", "revision": review.revision}
         async with db.read_snapshot() as reader:
             trigger = parse_json_object(await reader.scalar(select(run.c.trigger)))
 
+        valid = repair_evidence_matches(item)
+        unexpected = [
+            repair_evidence_matches(item.model_copy(update={"target_ref": altered}))
+            for altered in (wrong_repo, wrong_base)
+        ]
         own = await site.http.post(route, headers=intake.operator, json=answer)
         async with db.transaction() as writer:
             await writer.execute(
@@ -486,11 +495,19 @@ async def test_request_and_initiator_are_bound_through_review(
             )
         tampered = await site.http.post(route, headers=intake.viewer, json=answer)
         async with db.transaction() as writer:
+            await writer.execute(
+                update(run).values(trigger=trigger | {"overlap": "skip"})
+            )
+        mismatch = await site.http.post(route, headers=intake.viewer, json=answer)
+        async with db.transaction() as writer:
             await writer.execute(update(run).values(trigger=trigger))
         approved = await site.http.post(route, headers=intake.viewer, json=answer)
 
+    assert valid
+    assert not any(unexpected)
     assert own.status_code == 403
     assert tampered.status_code == 409, tampered.text
+    assert mismatch.status_code == 409, mismatch.text
     assert approved.status_code == 200, approved.text
     assert item.form["request"] == {
         key: str(value) for key, value in delivery.label.model_dump(mode="json").items()

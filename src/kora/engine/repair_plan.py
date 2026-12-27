@@ -146,14 +146,20 @@ def _label_key(item: BoundApprovalItem) -> str | None:
         return None
     owner, binding = request["owner_id"], request["binding_id"]
     destination = item.form.get("destination")
+    check = item.bound_digests.get("repair.check")
+    ref = item.target_ref
     if (
         not isinstance(owner, str)
         or not is_identifier(owner)
         or not isinstance(binding, str)
         or not is_identifier(binding)
-        or sha256(owner.encode()).hexdigest() != item.bound_digests["repair.initiator"]
-        or item.target_ref is None
-        or item.target_ref.changed_paths != ("tests/test_checkout.py",)
+        or sha256(owner.encode()).hexdigest()
+        != item.bound_digests.get("repair.initiator")
+        or check is None
+        or ref is None
+        or ref.repo != "checkout"
+        or len(ref.base_commit) != 40
+        or ref.changed_paths != ("tests/test_checkout.py",)
         or isinstance(destination, dict)
         and destination.get("repository_id") != request["repository_id"]
     ):
@@ -171,13 +177,12 @@ def _label_key(item: BoundApprovalItem) -> str | None:
         ):
             return None
         label[name] = int(value)
-    ref = item.target_ref
     key = repair_key(
         item.graph_version_id,
         ref.repo,
         ref.base_commit,
         ref.changed_paths[0],
-        item.bound_digests["repair.check"],
+        check,
     )
     return webhook_key(binding, repair_delivery(key, label))
 
