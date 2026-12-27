@@ -92,6 +92,31 @@ The [Git adapter](../src/kora/plugins/vcs/git/personal.py) creates `~/src/worktr
 
 After a successful native turn, the worker checks the worktree, repository and branch. A private alternate Git index captures tracked changes and non-ignored new files against the pinned revision. The worker writes the sibling `kora-<attempt>.patch` with mode 0600, never overwrites it and rejects patches larger than 8 MiB. No changes produce an empty file. A cancelled or failed turn may leave a partial worktree. The worktree, branch and patch remain local for manual review and cleanup. They are outside artifact retention. The service neither applies edits to the original checkout nor invokes a publisher.
 
+### Offline checkout repair
+
+The [flaky checkout exercise](../examples/flaky-test/README.md) separates a
+single typed proposal from the decision to accept it. The trusted checker
+reproduces the original assertion failure and a passing control before exposing
+the synthetic input. It models one insertion on a virtual clock, runs the
+unchanged assertion under each schedule and checks missing and stale updates.
+The proposal cannot choose the schedule, replace the assertion or supply code.
+The [example tests](../tests/cli/test_flaky_test_example.py) run the compiled
+graph on a local personal service with recorded replies. The service saves
+both schema-valid proposals. A separate process reads the saved output and
+rejects the fixed delay even when it covers every scheduled update.
+
+This offline result has no publication authority. The
+[planned Git workflow](evals.md#planned-git-flaky-test-workflow) still needs
+an admitted team execution path, a trusted checkout, isolated verification of
+the exact candidate commit and a producer of [commit-bound
+reviews](interfaces.md#review-a-commit-bound-approval). The producer must call
+[`open_bound_approval`](../src/kora/engine/bound_approval.py) on an active run
+with a review node, an artifact from that run, a trusted Git reference and
+digests of the diff and checks. The example graph ends when the proposal is saved.
+The [team server](../src/kora/standalone/team_server.py) can serve existing
+reviews with OIDC and read-only access to configured local repositories.
+It cannot turn this completed run into a commit review.
+
 ### Personal step retries
 
 The [retry policy](graph.md#retry-a-step-or-repeat-a-check) belongs to the pinned node. The engine checks the failure class, attempt number and policy after validating the worker's evidence. An eligible failure closes the old grant, records the failed attempt and queues a fresh attempt of the same node in one transaction under the run and capacity locks. Its input versions stay fixed. A new claim receives a new attempt ID and starts with no prior request, grant or receipt. The transaction keeps one capacity reservation for the replacement. Before granting or replaying a retry, Kora verifies a consecutive history of stopped, failed attempts with closed grants and matching input bindings. For each failed attempt, Kora rebuilds the single execution grant from its dispatcher row, including the process identity. It recomputes the grant history digest and checks it against the dispatcher and the verified attempt history. Its dispatcher receipt must identify the same attempt, dispatcher, execution domain, worker incarnation, lease generation and closing time. Every prior failure must allow another attempt under the pinned policy. Restart applies the same checks. If Kora cannot verify a prior grant, the retry stays unclaimed and replay of a retry receipt or saved result returns HTTP 503. Cancellation or unconfirmed closure prevents a replacement.
