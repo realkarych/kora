@@ -1,0 +1,9 @@
+{
+  "repository_id": 31,
+  "run_id": 61,
+  "attempt": 2,
+  "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "job": "e2e-checkout",
+  "conclusion": "failure",
+  "requested_action": "kora-fix"
+}

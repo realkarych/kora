@@ -109,6 +109,8 @@ class AuthoredCheckResult:
 
 @dataclass(frozen=True, slots=True)
 class DeploymentCheckResult(AuthoredCheckResult):
+    authored_valid: bool
+
     @property
     def deployable(self) -> bool:
         return self.complete and self.diagnostics.valid
@@ -502,8 +504,9 @@ def check_deployment_document(
     policy: NamespaceSecretPolicy,
 ) -> DeploymentCheckResult:
     runtimes = {selection.runtime_name: selection.runtime}
+    authored = _authored_outcomes(document)
     outcomes = (
-        *_authored_outcomes(document),
+        *authored,
         (installation_findings(document, selection), True),
         (
             approval_installation_findings(document, reads_heads=selection.reads_heads),
@@ -522,4 +525,5 @@ def check_deployment_document(
             errors=len(diagnostics.errors) + diagnostics.errors_omitted,
             warnings=len(diagnostics.warnings) + diagnostics.warnings_omitted,
         )
-    return DeploymentCheckResult(diagnostics, checked.complete)
+    authored_valid = all(result.valid and complete for result, complete in authored)
+    return DeploymentCheckResult(diagnostics, checked.complete, authored_valid)

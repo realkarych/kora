@@ -6,6 +6,19 @@ sidebar: { label: "Releases and rollback" }
 
 Suppose you edit the prompt in `$HOME/kora-tutorial/graph.py`, deploy version `2`, and see worse classifications. Separating `deploy`, `trigger`, and `set-default` lets you inspect a version before running it, pin runs to an exact `gv_` ID, and switch future starts back to version `1` immediately.
 
+## Check before publishing
+
+Check the installation where you intend to run the graph. This publishes no version, leaves the default alone and makes no model call. On Team you need the Editor role.
+
+```sh
+cd "$HOME/kora-tutorial"
+kora preflight graph.py --json
+```
+
+Read `installation.valid` first. If it is `false`, check `installation.errors`. For example, the graph may request Codex on a server configured for Pi. Exit code `0` means the server returned a report, even if the graph is incompatible.
+
+Next check `operator` (your permission to start runs), `account` (the graph account) and `executor` (the available evidence about the worker). For a new team graph, `requires_publication` means you can check the account after publication. A `registration_only` result confirms only registration. On a personal installation, `personal_unverified` means the check did not exercise the agent. The service checks access again at start.
+
 ## Deploy and inspect the active default
 
 From `$HOME/kora-tutorial` with your personal service running (or with `KORA_URL`, `KORA_TOKEN`, and `KORA_NAMESPACE` exported), publish `graph.py` and read its active schema. Deployment compiles Python statically and calls no model.

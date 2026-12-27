@@ -1848,6 +1848,22 @@ def compose_application(
         compile_command(diagnostics, path, output_format)
 
     @app.command(
+        name="preflight",
+        cls=SingleValueCommand,
+        short_help="Check a graph before deployment.",
+        help="Check a Python, JSON or YAML graph against this installation "
+        "without publishing it or starting a run.",
+    )
+    def preflight(
+        path: Path,
+        state_dir: StateDir = None,
+        as_json: bool = typer.Option(False, "--json", help="Print the API response."),
+    ) -> None:
+        from kora.cli.graphs import preflight_command
+
+        preflight_command(operator_profile(state_dir), diagnostics, path, as_json)
+
+    @app.command(
         name="deploy",
         cls=SingleValueCommand,
         short_help="Deploy a Python, JSON or YAML graph.",
@@ -2838,6 +2854,7 @@ def main(
                         "down",
                         "run",
                         "runs",
+                        "preflight",
                         "deploy",
                         "result",
                         "open",

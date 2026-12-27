@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from enum import StrEnum
+from hashlib import sha256
 
 from pydantic import MISSING
 
@@ -53,6 +54,12 @@ class PreparedDeployment:
 @dataclass(frozen=True, slots=True)
 class DeploymentFindings:
     diagnostics: DiagnosticCollection
+
+
+@dataclass(frozen=True, slots=True)
+class UnsupportedDeployment(DeploymentFindings):
+    ir_digest: str
+    secret_policy: NamespaceSecretPolicy
 
 
 DeploymentPreparation = PreparedDeployment | DeploymentFindings | DeploymentRefusal
@@ -112,6 +119,10 @@ async def prepare_graph_deployment(
     if not checks.complete:
         return DeploymentRefusal.INCOMPLETE
     if not checks.diagnostics.valid:
+        if checks.authored_valid:
+            return UnsupportedDeployment(
+                checks.diagnostics, sha256(text.encode("ascii")).hexdigest(), policy
+            )
         return DeploymentFindings(checks.diagnostics)
     try:
         prepared = await prepare_graph_deployment_inputs(

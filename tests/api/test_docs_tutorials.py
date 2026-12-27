@@ -17,16 +17,76 @@ __all__ = ["api_capture", "preparer", "storage_dir"]
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDES = ROOT / "docs/src/content/docs"
+CI_DECISION = ROOT / "examples/ci-decision/graph.py"
 
 
-def test_readme_shows_the_first_tutorial_graph() -> None:
+def test_readme_shows_the_ci_decision_graph() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    tutorial = (GUIDES / "first-graph.md").read_text(encoding="utf-8")
+    canonical = CI_DECISION.read_text(encoding="utf-8")
 
-    (example,) = [code for kind, code in FENCE.findall(readme) if kind == "python"]
-    (graph,) = [code for kind, code in FENCE.findall(tutorial) if kind == "python"]
+    blocks = FENCE.findall(readme)
+    (example,) = [code for kind, code in blocks if kind == "python"]
+    (compile_command,) = [
+        code
+        for kind, code in blocks
+        if kind == "sh" and code.startswith("kora compile ")
+    ]
 
-    assert example == graph
+    assert example == canonical
+    assert shlex.split(compile_command) == [
+        "kora",
+        "compile",
+        CI_DECISION.relative_to(ROOT).as_posix(),
+        "--format",
+        "json",
+    ]
+
+
+def test_first_tutorial_examples_match_across_languages() -> None:
+    english = (GUIDES / "first-graph.md").read_text(encoding="utf-8")
+    russian = (GUIDES / "ru/first-graph.md").read_text(encoding="utf-8")
+
+    english_blocks = FENCE.findall(english)
+    russian_blocks = FENCE.findall(russian)
+
+    assert english_blocks == russian_blocks
+    assert len([code for kind, code in english_blocks if kind == "python"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_readme_ci_decision_command_runs_and_replays_with_recorded_reply(
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    blocks = FENCE.findall((ROOT / "README.md").read_text(encoding="utf-8"))
+    (run,) = [
+        code for kind, code in blocks if kind == "sh" and code.startswith("kora run ")
+    ]
+    (output,) = [code for kind, code in blocks if kind == "json"]
+    args = shlex.split(run.replace("\\\n", ""))
+    command = ["run", str(CI_DECISION), *args[3:]]
+    expected = {
+        "next_action": "inspect_test",
+        "quote": "AssertionError: expected ready, got pending",
+    }
+    answers = [json.dumps(expected)]
+
+    async with (
+        personal(storage_dir, api_capture, preparer, answers) as app,
+        running_worker(app.service),
+    ):
+        saved = RunResult.model_validate_json(await app.cli(*command))
+        replay = RunResult.model_validate_json(await app.cli(*command))
+        (prompt,) = app.turns
+        payload = json.loads(prompt.rsplit("\n", 1)[-1])
+
+    assert args[:3] == ["kora", "run", CI_DECISION.relative_to(ROOT).as_posix()]
+    assert replay == saved
+    assert saved.node_path == "triage"
+    assert saved.output == expected == json.loads(output)
+    assert payload["job"] == "e2e-checkout"
+    assert expected["quote"] in payload["log"]
 
 
 def tutorial_graph(page: str, directory: Path) -> Path:

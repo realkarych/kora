@@ -47,7 +47,7 @@ sidebar: { label: "Справочник CLI" }
 - `--param 'KEY=JSON'` передаёт один JSON-литерал (`run`, `trigger`, `schedule set`). Повторяйте для каждого ключа и берите строки в двойные кавычки внутри одинарных.
 - `--idempotency-key KEY` необязателен. По умолчанию `run` и `trigger` запрашивают новый запуск. Ключ полезен для [повтора запроса из скрипта](./runs.md#повтор-запроса-из-скрипта). У `demo --run` есть встроенный ключ. Укажите новый, чтобы повторить демо с новым вызовом модели.
 - `--graph-version gv_ID` закрепляет версию в `trigger`, `launchable-graphs`, `set-default` и `schedule set`.
-- `--state-dir PATH` выбирает локальный каталог состояния в `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open` и `doctor --personal`. Остальные команды читают `KORA_STATE_DIR`.
+- `--state-dir PATH` выбирает локальный каталог состояния в `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open` и `doctor --personal`. Остальные команды читают `KORA_STATE_DIR`.
 - `--wait` и `--timeout SECONDS` задают ожидание от `1` до `600` секунд (по умолчанию `120`) в `trigger` и `result` (`run` и `demo --run` ждут всегда и принимают `--timeout`).
 - `--limit N` и `--cursor TOKEN` листают списки (`1`–`100`) и `kora trace` (`--limit` принимает `1`–`50` только для `--view turns`). Передавая `next_cursor`, сохраняйте те же фильтры, `--attempt`, `--view` и `--limit`.
 
@@ -76,6 +76,7 @@ sidebar: { label: "Справочник CLI" }
 | Команда | Назначение |
 | --- | --- |
 | `kora compile PATH --format json` | Статическая компиляция локального Python-графа в JSON IR |
+| `kora preflight PATH` | Проверить граф, права на запуск и данные об исполнителе без публикации (`--state-dir`, `--json`) |
 | `kora deploy PATH` | Публикация Python, JSON или YAML и возврат `gv_` (`--state-dir`, `--json`) |
 | `kora launchable-graphs [GRAPH]` | Список версий по умолчанию или просмотр схемы и `--topology` |
 | `kora set-default GRAPH` | Смена версии по умолчанию (`--graph-version`, `--expected-graph-version`) |

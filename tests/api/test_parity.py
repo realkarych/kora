@@ -80,6 +80,9 @@ async def test_parity_operations_are_reachable(
 
     assert all("compile" not in path.lower() for path in paths)
     assert DEPLOY in schema_operations(paths)
+    assert ("POST", "/api/v1/namespaces/{}/graphs/{}/preflight") in schema_operations(
+        paths
+    )
     assert ("POST", "/api/v1/workers") in schema_operations(paths)
     assert "/api/v1/auth/current-session" not in paths
     assert uncovered_operations(paths, SOURCE_ROOT) == []

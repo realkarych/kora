@@ -30,6 +30,8 @@ For pull requests, CI failures and narrow code exceptions, see [contribution rul
 
 ## What exists
 
+Start with the [task catalog](../examples/README.md). The [offline checkout example](../examples/flaky-test/README.md) reproduces a race on fixed event schedules and checks a bounded proposal. The [diagnosis exercise](evals.md#rehearse-a-ci-diagnosis-change-offline) compares individual cases and the [improvement graph](evals.md#propose-one-ci-prompt-change-for-review) separates suggesting a change from reviewing it. These exercises require no GitHub connection.
+
 Personal installations and [Team servers with a local worker](interfaces.md#team-server-and-decoupled-worker) run the same [bounded DAGs](graph.md#compose-personal-graphs). The limit of 32 nodes includes all possible subgraph iterations. Combine branches, joins, `node.transform` operations, the pinned `feedback_report` command and [retries](../docs/src/content/docs/retries.md) on eligible steps. Examples include a [weekly report](../examples/weekly-report/graph.py), [branching matcher](../examples/match-request/graph.py), [two-agent comparison](../examples/compare-matches/graph.py) and [CI triage chain](../examples/ci-triage/graph.py).
 
 Each `node.agent` uses the installation's Claude Code, Codex or Pi harness. A fresh attempt gets private scratch space or a worktree at a registered `repo` and `rev` with optional committed `images`, `skills` and explicitly permitted `mcp`. Team operators set `KORA_TEAM_REPOSITORIES` on the server and worker, with `KORA_REPOSITORIES` as the fallback. Only the worker needs the checkout. [Schedules](../docs/src/content/docs/automation.md) pin a version. [Signed webhooks](../docs/src/content/docs/webhooks.md) use the current default and require `KORA_TEAM_WEBHOOK_SECRETS` on the OIDC-enabled server.
@@ -70,7 +72,7 @@ Submit 1,000 independent runs of one graph version, one per target. Verify that 
 
 After technical acceptance, run a pilot with 20 to 30 comparable tasks from the team's backlog. Split them between Kora and the current process. Apply the same quality checks and performance targets to both groups.
 
-Measure human time per accepted result, including time spent building and maintaining the graph, reviewing outputs and fixing mistakes. Compare acceptance rates, regressions and agent spend. The pilot succeeds if human effort falls, quality and acceptance hold up, and spend stays within the team's budget.
+The [pilot worksheet](../examples/outcomes/README.md) uses 12 pairs, a seven-day acceptance window and 14 days of observation after each merge. Measure human time per accepted result, including time spent building and maintaining the graph, reviewing outputs and fixing mistakes. Compare acceptance rates, regressions and agent spend. The pilot succeeds if human effort falls, quality and acceptance hold up, and spend stays within the team's budget.
 
 ## Integration evidence
 

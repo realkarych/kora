@@ -20,6 +20,7 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
+from zipfile import ZipFile
 
 import httpx
 import pytest
@@ -40,7 +41,9 @@ from kora.models.run_events import RunEvent, RunEventPage
 from kora.models.run_list import RunListPage
 from kora.models.runs import AcceptedRun
 from kora.sqlite.driver import Connection as GuardedConnection
+from kora.standalone.personal_installation import prepare_personal_files
 from scripts.ci.mutation_process import ClosureFailure, Execution, Stop
+from scripts.install_personal import manifest
 from tests.api.deployment_cases import GRAPH, NAMESPACE, skeleton_ir
 from tests.api.run_events_codegen import verify_run_events_codegen
 from tests.api.serving_lifecycle_child import SLOW_RESPONSE_BYTES, serving_event
@@ -222,6 +225,40 @@ def postgres_serving_installation(
         serve=True,
         postgres=True,
     )
+
+
+def test_installed_wheel_passes_the_personal_release_check(
+    core_wheel: Path, tmp_path: Path
+) -> None:
+    root = tmp_path.resolve()
+    prefix = installed_core(core_wheel, root, copy_payload=True).parent.parent
+    prefix.chmod(0o700)
+    interpreter = root / "python"
+    library = root / "libpython.dylib"
+    interpreter.write_bytes(b"native")
+    interpreter.chmod(0o600)
+    library.write_bytes(b"library")
+    library.chmod(0o600)
+    release = prefix / "kora-release"
+    release.mkdir(mode=0o700)
+    image = release / "kora.whl"
+    shutil.copyfile(core_wheel, image)
+    image.chmod(0o600)
+    inventory = release / "manifest.json"
+    with ZipFile(image) as archive:
+        names = set(archive.namelist())
+    (metadata,) = {
+        name.partition("/")[0] for name in names if name.endswith(".dist-info/WHEEL")
+    }
+
+    inventory.write_bytes(manifest(image, interpreter, library))
+    inventory.chmod(0o600)
+    files = prepare_personal_files(prefix, interpreter, library)
+
+    assert {member.path for member in files.members} == names - {
+        f"{metadata}/RECORD",
+        f"{metadata}/licenses/LICENSE",
+    }
 
 
 def test_installed_api_application_uses_only_runtime_dependencies(
@@ -1800,6 +1837,7 @@ async def test_installed_sqlite_api_deploys_and_replays_manual_trigger(
     assert isinstance(paths, dict)
     assert set(paths) == {
         RouteName.HEALTH.value,
+        RouteName.GRAPH_PREFLIGHT.value,
         RouteName.GRAPH_VERSIONS.value,
         RouteName.GRAPH_DEFAULT.value,
         RouteName.GRAPH_RUNS.value,

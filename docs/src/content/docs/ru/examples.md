@@ -1,12 +1,20 @@
 ---
 title: "Примеры графов"
-description: "Готовые примеры из репозитория Kora для запуска локально на Mac, офлайн через Python и на командном сервере."
+description: "Разберите сбой CI, проверьте цитату и передайте версию графа коллеге. Начните без обращения к модели."
 sidebar: { label: "Примеры" }
 ---
 
-Встроенный пример `feedback` можно посмотреть без Git-копии репозитория командой `kora demo`. Для офлайн-предпросмотра не нужны ни настройка, ни аккаунт. Команда `kora setup` требуется только перед `kora demo --run`, который отправляет пример через вашу подписку.
+**Почему упал тест оформления заказа?** Начните с синтетического лога. В [каталоге Kora в Git](https://github.com/realkarych/kora/blob/master/examples/README.md) есть три способа разобраться в сбое. Эти примеры не воспроизводят ошибку, не меняют тесты и не открывают PR.
 
-Остальные примеры находятся в репозитории Kora в каталоге `$HOME/src/kora`. Если вы установили Kora из пакета и локальной копии ещё нет, клонируйте репозиторий, не перезаписывая существующий каталог.
+| Задача | Пример | Среда |
+| --- | --- | --- |
+| Выбрать следующий шаг и привести цитату | [`ci_decision`](https://github.com/realkarych/kora/blob/master/examples/ci-decision/README.md) | Один шаг Codex на личном Mac или на командном сервере с совместимым исполнителем |
+| Сверить диагноз с исходным логом | [`ci_triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Два шага Codex на личном Mac или на сервере Team с локальным исполнителем |
+| Найти выдуманную цитату | [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/rehearse.py) | Офлайн-упражнение с записанными ответами |
+
+## Начните без вызова модели
+
+[Установите Kora](./install.md). Встроенный пример `feedback` можно посмотреть офлайн командой `kora demo` без копии репозитория. Для примеров CI нужна доверенная копия исходников той же версии, что и установленная Kora. Следующие команды сохранят существующий каталог, если он уже есть.
 
 ```sh
 mkdir -p "$HOME/src"
@@ -14,26 +22,149 @@ test -e "$HOME/src/kora" ||
   git clone https://github.com/realkarych/kora.git "$HOME/src/kora"
 ```
 
-Локальные примеры по умолчанию используют `harness=Harness.CODEX`. Если у вас запущен `kora setup --pi`, скопируйте файл и замените `harness=Harness.CODEX` на `harness=Harness.PI`.
+На macOS или Linux сверьте версию Kora и коммит, проверьте локальные изменения. Компилятор проверит граф без публикации и обращения к модели. Готовность исполнителя проверяют отдельно.
 
-## Примеры по задачам
+```sh
+cd "$HOME/src/kora"
+kora --version
+git rev-parse HEAD
+git status --short -- examples
+kora compile examples/ci-decision/graph.py --format json
+```
+
+Пройдите [упражнение с цитатами](https://github.com/realkarych/kora/blob/master/examples/checked-review/README.md) без учётной записи и сервиса. Ниже указан путь к Python при установке из исходников. Для пакетной установки используйте `<bundle>/runtime/bin/python3.11`.
+
+```sh
+"$HOME/.local/share/kora/app/bin/python" -I -B examples/checked-review/rehearse.py
+```
+
+Оцените ответы на обращения в поддержку командами `accept` или `reject`, затем выберите 1, 2 или 3 для каждого лога CI. Вариант B исправляет первое решение, но приводит выдуманную цитату о сбое исполнителя. Для выхода введите `q`. Решения не сохраняются. Для упражнения с командным Inbox нужен отдельный стенд.
+
+### Проверьте исправление и сравните версии
+
+В [примере с нестабильным тестом](https://github.com/realkarych/kora/blob/master/examples/flaky-test/README.md) проверка воспроизводит гонку. Когда заказ готов только через три секунды, задержка на две секунды не помогает. Ожидание события проходит все четыре сценария. Если событие не приходит, ожидание завершается по таймауту.
+
+Сравните [два набора записанных ответов](https://github.com/realkarych/kora/blob/master/examples/ci-decision/README.md). У обеих версий 1/3, но вторая исправляет один пример и ломает другой. Для этой проверки используйте тот же интерпретатор, что и в упражнении выше.
+
+```sh
+"$HOME/.local/share/kora/app/bin/python" -I -B examples/ci-decision/compare.py
+```
+
+Для [пилота на 24 задачах](https://github.com/realkarych/kora/blob/master/examples/outcomes/README.md) учитывайте труд всей команды, отказы и повторные сбои после слияния.
+
+## Выберите следующий шаг на личном Mac
+
+На Mac с Apple silicon установите Codex `0.179.0` и войдите в аккаунт по [инструкции](./install.md). Откройте терминал без переменных подключения к командному серверу. Команда диагностики не проверяет вход в аккаунт.
+
+```sh
+kora setup
+kora doctor --personal
+```
+
+Для Pi или Claude Code выберите соответствующий параметр запуска сервиса. В своей копии графа замените все `Harness.CODEX` на `Harness.PI` или `Harness.CLAUDE` и повторите компиляцию.
+
+**Личные агенты могут выполнять команды и обращаться к сети.** Используйте доверенные графы и синтетические логи. Каждый новый запуск отправляет данные модели и расходует квоту подписки. Новая версия при публикации становится основной, даже если запуск затем не удастся. Для упражнений используйте отдельную установку.
+
+Граф [`ci_decision`](https://github.com/realkarych/kora/blob/master/examples/ci-decision/graph.py) принимает имя задания `job` (1–128 символов) и фрагмент лога `log` (1–4096 символов). Сравните ответ с каждым из трёх примеров.
+
+Без `--idempotency-key` каждая команда `kora run` создаёт новый запуск. В примерах CI ниже ключ задан с первой попытки, чтобы при потере ответа можно было [безопасно повторить запрос](./runs.md).
+
+### Проверить тест
+
+```sh
+kora run examples/ci-decision/graph.py \
+  --idempotency-key flaky-checkout-001 \
+  --param 'job="e2e-checkout"' \
+  --param 'log="FAILED tests/test_checkout.py::test_order_ready_banner - AssertionError: expected ready, got pending"' \
+  --json
+```
+
+Ожидаем `inspect_test` в `output.next_action` и дословную цитату в `output.quote`, например `AssertionError: expected ready, got pending`. По одному сбою нельзя установить гонку. Если воспроизвели гонку, дождитесь обновления заказа с таймаутом и сохраните исходную проверку баннера. Фиксированная задержка `time.sleep(2)` не поможет, если обновление займёт три секунды.
+
+### Проверить исполнителя CI
+
+```sh
+kora run examples/ci-decision/graph.py \
+  --idempotency-key ci-runner-001 \
+  --param 'job="integration-tests"' \
+  --param 'log="Setup failed. Runner lost connection before tests started."' \
+  --json
+```
+
+Ожидаем `inspect_runner`. Цитата должна подтверждать, что связь оборвалась **до** начала тестов.
+
+### Запросить лог предыдущей сборки
+
+```sh
+kora run examples/ci-decision/graph.py \
+  --idempotency-key ci-upstream-001 \
+  --param 'job="package"' \
+  --param 'log="No artifact to package. Upstream build failed."' \
+  --json
+```
+
+Ожидаем `get_upstream_log` с обоснованием, например `Upstream build failed`. Если данные противоречивы или их недостаточно, тоже запросите подробности.
+
+Сохраните `run_id` и `graph_version_id` каждого запуска. Подставьте идентификатор запуска вместо `run_ID`, чтобы перечитать ответ. Даже если запуск успешен, отклоните ответ, если цитата отсутствует в логе или не подтверждает вывод. [Сравнение сохранённых запусков](./compare.md) проверяет весь ожидаемый JSON, включая точный текст цитаты.
+
+```sh
+kora result run_ID --json
+```
+
+Если ответ потерян, повторите команду с тем же файлом, параметрами и ключом. Для уже принятого запуска вы получите тот же ID без повторного вызова модели. Для новой работы выберите новый ключ.
+
+### Разбор падения CI двумя агентами
+
+`ci_triage` сначала запускает `triage` для диагноза и цитаты из лога, а затем передаёт исходные входы и `triage.summary` шагу `check_evidence` (всего два агентных шага).
+
+```sh
+kora run examples/ci-triage/graph.py \
+  --idempotency-key triage-checkout-001 \
+  --param 'job="e2e-checkout"' \
+  --param 'log="FAILED tests/test_checkout.py::test_order_ready_banner - AssertionError: expected ready, got pending"' \
+  --json
+```
+
+Проверьте `node_path` (`"check_evidence"`) и поля `output` (`supported` и `next_step`). Запуск может завершиться успешно со значением `"supported": false`, поэтому проверяйте сами поля.
+
+Чтобы найти черновик, который прочитал `check_evidence`, подставьте ID запуска вместо `run_ID`. Из списка артефактов возьмите ID `StructuredOutput` шага `check_evidence` и подставьте его вместо `art_ID`. Ниже указан стандартный каталог личного сервиса.
+
+```sh
+export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
+kora artifacts run_ID
+kora lineage art_ID --direction upstream
+```
+
+## Передайте граф диагностики коллеге
+
+Команда отвечает за принятую копию. Запишите исходный коммит, путь и версию Kora. Проверяйте изменения в Git и повторяйте все три случая. Сверьте клиент модели, пространство имён и имя графа. И `review`, и `feedback` объявляют `default/feedback`. Если нужны оба, задайте разные имена.
+
+1. [Compose](./team-setup.md) запускает исполнителя. Для этого графа нужно отдельно настроить Codex. В тестах используются записанные ответы. Перед реальным запуском проверьте совместимость графа, исполнителя и доступ к модели.
+2. Приостановите автоматические запуски и сохраните ID текущей основной версии, если она есть. Для незащищённого графа участник с правом Editor [публикует граф из проверенного коммита](./releases.md), указав путь `examples/ci-decision/graph.py`. Сохраните квитанцию вместе с ID коммита. Admin включает учётную запись графа.
+3. Коллега с правами [Viewer, Operator и Transcripts](./team.md) открывает отдельную сессию на командном сервере и сверяет схему, номер и ID опубликованной версии с полученными данными.
+
+```sh
+kora launchable-graphs ci_decision --namespace default --json
+```
+
+При расхождении остановитесь. В разделе **Graphs** проверьте ID командной версии и запустите её с примером обрыва связи. Запуск расходует командную квоту. Откройте результат по ID запуска и проверьте `inspect_runner` и цитату. В [пошаговом примере](https://github.com/realkarych/kora/blob/master/examples/ci-decision/README.md) показано, как закрепить ID командной версии через `--graph-version`.
+
+При регрессии оставьте автоматические запуски на паузе. Для незащищённого графа Editor может [вернуть предыдущую активную версию](./releases.md) через `kora set-default`, указав ожидаемый текущий ID. Перед возобновлением сверьте основную версию. Принятые запуски сохраняют свои версии. Расписания и другие явные привязки обновляйте отдельно.
+
+## Другие примеры
+
+Вернитесь в терминал личного сервиса и выполните `kora demo --run`, чтобы классифицировать четыре сообщения. Ожидаем `delivery` для M1 и M4 и `billing` для M2 и M3. Запуск расходует квоту и может сменить основную версию `feedback`. По умолчанию повтор `kora demo --run` вернёт тот же запуск. Для нового запуска укажите новый ключ через `--idempotency-key`.
 
 | Пример | Что показывает | Где запускается |
 | --- | --- | --- |
 | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/README.md) | Один агент размечает `M1`..`M4` как `delivery` или `billing` | Локально на Mac (`kora setup` или `kora demo --run`) |
 | [`weekly_report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/README.md) | Группировка агентом и проверка Python с подсчётом уникальных клиентов | Локально на Mac (`kora setup`) |
-| [`ci_triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Цепочка из двух агентов, где второй проверяет цитату первого по логу | Локально на Mac (`kora setup`) |
 | [`match_request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py) | Ветвление CEL по числу совпадений между `link` и `review` | Локально на Mac (`kora setup`) |
 | [`compare_matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/README.md) | Сравнение двух агентов по причине и симптому плюс пересечение списков без модели | Локально на Mac (`kora setup`) |
 | [`walking-skeleton`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py) | Статическая компиляция агента, команды и CLI-подтверждения | Офлайн-компиляция (macOS, Linux) |
 | [`sql_orders`](https://github.com/realkarych/kora/blob/master/examples/sql_orders/graph.py) | Сравнение двух SQL-кандидатов с привязкой к коммиту плюс локальный скрипт SQLite | Офлайн-компиляция и скрипт Python |
-| [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/rehearse.py) | Интерактивная проверка цитат на примерах из поддержки и CI без подключения к сети (в [README](https://github.com/realkarych/kora/blob/master/examples/checked-review/README.md) описан командный стенд с записанными ответами) | Локальный скрипт Python |
-| [`review`](https://github.com/realkarych/kora/blob/master/examples/review/graph.py) | Один агент с шагом проверки `node.human_input` в Inbox | Командный сервер |
+| [`review`](https://github.com/realkarych/kora/blob/master/examples/review/graph.py) | Один агент с шагом проверки `node.human_input` в Inbox | Командный профиль с совместимым исполнителем |
 | [Оценки `support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/evals/README.md) | Защищённый командный граф на записанных ответах Codex и синтетической очереди A/B | Локальный командный стенд (записанные ответы) |
-
-## Живые примеры на Mac
-
-Убедитесь, что локальный сервис запущен командой `kora setup` (или `kora setup --pi` для Pi). Каждый новый `kora run` использует квоту вашей подписки Codex или Pi.
 
 ### Еженедельный отчёт с подсчётом уникальных клиентов
 
@@ -42,7 +173,6 @@ test -e "$HOME/src/kora" ||
 В этом пакете клиент `C1` прислал два сообщения о доставке (`M1` и `M3`), клиент `C3` — `M4`, а клиент `C2` — одно сообщение по оплате (`M2`).
 
 ```sh
-cd "$HOME/src/kora"
 kora run examples/weekly-report/graph.py \
   --param 'messages=[
     {"id": "M1", "customer_id": "C1", "text": "My parcel is late."},
@@ -54,36 +184,5 @@ kora run examples/weekly-report/graph.py \
 ```
 
 Проверьте `node_path` (`"rank"`) и `output.topics`. На первом месте должна быть тема `delivery` со значением `customers`, равным `2` (по `M1`, `M3`, `M4`), а на втором — `billing` со значением `customers`, равным `1` (по `M2`). В [веб-консоли](./console.md) этот результат отображается в таблице **Feedback report**. Для запуска по расписанию смотрите [`examples/friday-report/README.md`](https://github.com/realkarych/kora/blob/master/examples/friday-report/README.md) и [Еженедельные расписания](./automation.md).
-
-### Разбор падения CI двумя агентами
-
-`ci_triage` сначала запускает `triage` для диагноза и цитаты из лога, а затем передаёт исходные входы и `triage.summary` шагу `check_evidence` (всего два агентных шага).
-
-```sh
-cd "$HOME/src/kora"
-kora run examples/ci-triage/graph.py \
-  --param 'job="unit"' \
-  --param 'log="FAILED test_api.py::test_health - assert 503 == 200"' \
-  --json
-```
-
-Проверьте `node_path` (`"check_evidence"`) и поля `output` (`supported` и `next_step`). Запуск может завершиться успешно со значением `"supported": false`, поэтому проверяйте сами поля.
-
-Чтобы посмотреть черновик, который прочитал `check_evidence`, экспортируйте `KORA_STATE_DIR` (пропустите строку, если заданы `KORA_URL` и `KORA_TOKEN`), выведите артефакты запуска и проследите восходящие связи от `StructuredOutput` шага `check_evidence`.
-
-```sh
-export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
-kora artifacts run_ID
-kora lineage art_ID --direction upstream
-```
-
-## Офлайн-упражнения без модели
-
-Запустите интерактивную проверку цитат из `$HOME/src/kora` с помощью Python из установленного окружения Kora. Для неё не нужны запущенный сервис, вход в аккаунт или подписка. Команда ниже использует путь сборки из исходников (`$HOME/.local/share/kora/app/bin/python`). Для пакетной установки замените его на `<bundle>/runtime/bin/python3.11` (например `/usr/lib/kora/runtime/bin/python3.11` при установке через APT или `runtime/bin/python3.11` внутри распакованного архива либо `$HOME/.kora-homebrew`).
-
-```sh
-cd "$HOME/src/kora"
-"$HOME/.local/share/kora/app/bin/python" -I -B examples/checked-review/rehearse.py
-```
 
 Чтобы собрать собственный многошаговый граф с ветвлением и трансформациями, переходите к [Многошаговым графам](./graphs.md) и [Python DSL](./dsl.md).

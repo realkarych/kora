@@ -436,6 +436,7 @@ async def test_catalog_and_dispatch_preserve_root_path(
 
 
 DEPLOYMENT_METHODS = {
+    "/api/v1/namespaces/{ns}/graphs/{graph}/preflight": "POST",
     "/api/v1/namespaces/{ns}/graphs/{graph}/versions": "POST",
     "/api/v1/namespaces/{ns}/graphs/{graph}/runs": "POST",
     "/api/v1/namespaces/{ns}/graphs/{graph}/default-version": "PUT",
@@ -494,6 +495,7 @@ async def test_parity_client_side_operations(
         "kora_compile",
         "kora_set_default",
         "kora_stage_candidate",
+        "kora_preflight",
     ]
     paths = parse_json_object(schema["paths"])
     assert {

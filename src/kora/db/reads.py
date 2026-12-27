@@ -236,6 +236,11 @@ async def token_by_digest(connection: AsyncConnection, digest: str) -> TokenRow 
     return await first_row(connection, TokenRow, statement)
 
 
+async def token_by_id(connection: AsyncConnection, token_id: str) -> TokenRow | None:
+    statement = select(*TOKEN_COLUMNS).where(api_token.c.id == token_id)
+    return await first_row(connection, TokenRow, statement)
+
+
 async def worker_by_id(connection: AsyncConnection, worker_id: str) -> WorkerRow | None:
     statement = select(*WORKER_COLUMNS).where(worker.c.id == worker_id)
     return await first_row(connection, WorkerRow, statement)

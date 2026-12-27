@@ -24,6 +24,7 @@ class RouteName(StrEnum):
     LAUNCHABLE_GRAPHS = "/api/v1/namespaces/{ns}/launchable-graphs"
     LAUNCHABLE_GRAPH = "/api/v1/namespaces/{ns}/launchable-graphs/{graph}"
     GRAPH_TOPOLOGY = LAUNCHABLE_GRAPH + "/topology"
+    GRAPH_PREFLIGHT = "/api/v1/namespaces/{ns}/graphs/{graph}/preflight"
     GRAPH_VERSIONS = "/api/v1/namespaces/{ns}/graphs/{graph}/versions"
     CANDIDATES = "/api/v1/namespaces/{ns}/graphs/{graph}/candidates"
     CONSOLE_CANDIDATES = "/console" + CANDIDATES
@@ -170,6 +171,7 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.LAUNCHABLE_GRAPHS: frozenset({"GET"}),
     RouteName.LAUNCHABLE_GRAPH: frozenset({"GET"}),
     RouteName.GRAPH_TOPOLOGY: frozenset({"GET"}),
+    RouteName.GRAPH_PREFLIGHT: frozenset({"POST"}),
     RouteName.GRAPH_VERSIONS: frozenset({"POST"}),
     RouteName.EVALUATIONS: frozenset({"GET", "POST"}),
     RouteName.EXPERIMENTS: frozenset({"GET", "POST"}),
@@ -225,6 +227,7 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.LAUNCHABLE_GRAPHS,
         RouteName.LAUNCHABLE_GRAPH,
         RouteName.GRAPH_TOPOLOGY,
+        RouteName.GRAPH_PREFLIGHT,
         RouteName.GRAPH_VERSIONS,
         RouteName.EVALUATIONS,
         RouteName.EXPERIMENTS,

@@ -60,6 +60,7 @@ class StageArguments(WireRecord):
 
 STAGE_TOOL = "kora_stage_candidate"
 SET_DEFAULT_TOOL = "kora_set_default"
+PREFLIGHT_TOOL = "kora_preflight"
 DEPLOY_TOOL = "kora_deploy"
 DEPLOY_SCHEMA: dict[str, object] = {
     "type": "object",
@@ -144,6 +145,14 @@ class AuthoringTools:
                     "as a trial only. Use the revision from kora_candidates.",
                     input_schema=StageArguments.model_json_schema(),
                 ),
+                types.Tool(
+                    name=PREFLIGHT_TOOL,
+                    description="Check a compiled JSON or YAML graph against this "
+                    "installation without publishing or starting it. For Python "
+                    "sources use kora_compile and save its JSON document first. "
+                    "The report grants no access and reserves no worker.",
+                    input_schema=DEPLOY_SCHEMA,
+                ),
             ]
         )
 
@@ -178,21 +187,27 @@ class AuthoringTools:
                 stage = StageArguments.model_validate(arguments)
             except ValidationError:
                 return usage_error("Invalid path or protection revision.")
-        elif params.name != DEPLOY_TOOL or set(arguments) != {"path"}:
-            return usage_error(f"Call {DEPLOY_TOOL} with exactly one path argument.")
+        elif params.name not in (PREFLIGHT_TOOL, DEPLOY_TOOL):
+            return usage_error("Unknown authoring tool.")
+        elif set(arguments) != {"path"}:
+            return usage_error(f"Call {params.name} with exactly one path argument.")
         if not isinstance(path, str) or not path:
             return usage_error("The path argument must be a nonempty string.")
         try:
             deployment = await asyncio.to_thread(read_graph_deployment, Path(path))
             with graph_diagnostics(deployment):
-                if stage is not None:
-                    deployed = await self.client.stage_candidate(
+                if params.name == PREFLIGHT_TOOL:
+                    result = await self.client.preflight(
+                        deployment.namespace, deployment.request
+                    )
+                elif stage is not None:
+                    result = await self.client.stage_candidate(
                         deployment.namespace,
                         deployment.request,
                         expected_revision=stage.expected_revision,
                     )
                 else:
-                    deployed = await self.client.deploy(
+                    result = await self.client.deploy(
                         deployment.namespace, deployment.request
                     )
         except GraphDocumentError as error:
@@ -205,7 +220,7 @@ class AuthoringTools:
             self.finished(params.name, "client_error", error.code)
             return tool_result(cast("JsonObject", error.envelope()), is_error=True)
         self.finished(params.name, "ok", "none")
-        return tool_result(deployed.document)
+        return tool_result(result.document)
 
     async def compile(self, arguments: dict[str, object]) -> types.CallToolResult:
         path = arguments.get("path")

@@ -90,6 +90,18 @@ The [list](../tests/team_authorization/test_access_tokens.py) returns up to 100 
 
 All three requests require `Sec-Fetch-Site: same-origin`. If present, `Origin` must match the console. POST and DELETE require it and a matching `X-CSRF-Token` header, `__Host-kora_csrf` cookie and session secret. Supply a CLI token through `KORA_TOKEN` or an MCP token through `KORA_MCP_TOKEN`. Neither client manages browser credentials.
 
+### Check a graph before publication
+
+Run `kora preflight graph.py --json` against the intended installation. The CLI compiles Python locally. The authoring MCP tool `kora_preflight` takes a `path` to compiled JSON or YAML. Both use `KoraClient.preflight` and `POST /api/v1/namespaces/{ns}/graphs/{graph}/preflight`. Send the same `graph`, `ir` and empty `resources` as a deployment, up to 4 MiB. Publication access (Editor on Team) is required even for a new graph. Callers cannot specify an executor or override permissions.
+
+A completed assessment returns HTTP 200 and the digest of the submitted IR. Read these fields independently.
+
+- `installation.valid` reports compatibility. Read errors, warnings and their omitted counts under `installation`. A profile mismatch is a completed assessment and can stop preparation before later checks run. Invalid requests and authoring errors use the existing deployment errors.
+- `operator` reports the caller's start permission. The graph account can be `enabled`, `unavailable`, `requires_publication` for a new team graph or `not_required` outside Team.
+- `executor` describes current evidence. A configured worker can be inactive, unavailable or registered only. A recorded worker proves only the recorded path. Personal execution remains unverified. No result attests to provider access, capacity or successful execution.
+
+The CLI exits zero when it obtains a report, including an incompatible one. The [client checks](../tests/api/test_preflight_clients.py) compare the HTTP, CLI and MCP reports and verify the returned IR digest. No version, default, run, permission or worker reservation changes. The service still authorizes publication and start independently, applies graph protection, checks actual inputs and rechecks execution eligibility.
+
 ### Publish a graph from Git
 
 Use the [support topic graph](../examples/support-topic/graph.py) with a Codex-compatible installation. Set `KORA_URL` and your own `KORA_TOKEN`. The author needs Editor in `default`. Deployment takes its namespace and graph name from the compiled document. Check both in review.

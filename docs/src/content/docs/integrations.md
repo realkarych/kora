@@ -92,7 +92,7 @@ When you finish these HTTP and Python calls in this terminal, run `unset KORA_UR
 
 Keep `KORA_TOKEN`, your state directory, and `credentials` outside the agent's workspace and prompt context. The initial `KORA_MCP_TOKEN` can read schedules with `kora_schedule` (`action="show"`) and cannot create or pause them.
 
-- `authoring` handles local compilation and releases (`kora_compile`, `kora_deploy`, `kora_set_default`, `kora_stage_candidate`). Local file paths stay on the authoring machine. Unlike CLI `kora deploy`, `kora_deploy` and `kora_stage_candidate` accept only compiled JSON or YAML files, so compile `.py` files with `kora_compile` and write the IR file first.
+- `authoring` compiles, checks and publishes graphs. For a `.py` file, use `kora_compile` and save the returned JSON. Pass its local path to `kora_preflight` for a [check before publication](./releases.md), `kora_deploy` for publication or `kora_stage_candidate` for a trial. All three also accept compiled YAML. Paths stay on the authoring machine. Use `kora_set_default` to switch the default.
 - `operating` handles runtime discovery and inspection. Start by calling `kora_session` to list accessible namespaces, then inspect graphs (`kora_launchable_graphs`), start runs (`kora_trigger`), and read results (`kora_result`). Your MCP host lists every available tool and schema on startup.
 
 Both MCP servers reject duplicate JSON keys locally. On personal installations, calling team-only tools such as `kora_inbox` returns `API001`.
