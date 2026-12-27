@@ -12,6 +12,8 @@ from kora.db.grant_history import HistoryReadLimits
 from kora.db.identifiers import is_identifier
 from kora.db.tables import artifact_version, attempt, event, node_instance
 from kora.db.types import normalise_timestamp
+from kora.engine.admission_preparation import checked_admission_graph
+from kora.engine.admission_snapshot import AdmissionSnapshotLimits
 from kora.engine.agent_completion import close_stopped_attempt
 from kora.engine.attempt_publication import PublishedInput, published_input
 from kora.engine.branch_selection import BranchFailure, BranchInputs, evaluate_branch
@@ -34,9 +36,11 @@ from kora.engine.expiry_context import (
     ExpiryState,
 )
 from kora.engine.expiry_reads import read_expiry_run, timeout_reached
-from kora.engine.graph_cel_facts import checked_saved_facts
+from kora.engine.graph_cel_facts import verify_graph_sites
 from kora.engine.graph_execution_contract import CheckedExecutionContract
 from kora.engine.graph_projection_paths import GraphProjectionReadLimits
+from kora.engine.graph_snapshot import AcquiredGraphSnapshot
+from kora.engine.graph_types import read_document
 from kora.engine.lease_recovery import close_undispatched_attempt
 from kora.engine.readiness import (
     PreparedReadiness,
@@ -45,6 +49,7 @@ from kora.engine.readiness import (
     branch_targets,
     ordinary_readiness,
 )
+from kora.engine.run_input_values import decode_run_input_value
 from kora.engine.run_promotion_read import read_promotion_status
 from kora.engine.run_settlement import (
     RunSettlementState,
@@ -54,7 +59,7 @@ from kora.engine.run_settlement import (
 from kora.engine.staging_maintenance import retire_scheduling_mark
 from kora.ir.document import GraphDocument
 from kora.ir.expression_fields import CheckedCelSite
-from kora.ir.graph_json import ObjectReader
+from kora.ir.graph_json import ObjectReader, TextBudget
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.node import ErrorClass
 from kora.ir.structured_json import MAX_JSON_BYTES
@@ -93,17 +98,19 @@ class SubgraphPlan:
     def prepare(
         cls,
         run_id: str,
-        checked: CheckedExecutionContract,
-        limits: GraphProjectionReadLimits,
-        params: JsonObject,
+        snapshot: AcquiredGraphSnapshot,
+        admission: AdmissionSnapshotLimits,
+        raw_params: bytes,
         closure_limits: tuple[HistoryReadLimits, int] | None = None,
         *,
         local_team: bool = False,
     ) -> "SubgraphPlan":
+        checked = checked_admission_graph(snapshot, admission)
+        params = decode_run_input_value(raw_params, max_bytes=admission.inputs.params)
+        limits = admission.graph.projection
         contract = ObjectReader(checked.canonical_contract).object()
-        _, document, sites = checked_saved_facts(
-            checked.canonical_ir, contract, limits.cel
-        )
+        document = read_document(checked.canonical_ir, TextBudget(limits.cel.ir_bytes))
+        sites = verify_graph_sites(document, limits.cel)
         root = ordinary_readiness(checked, limits.cel.ir_bytes, None)
         outputs = cast(list[JsonObject], contract["outputs"])
         digests = {
