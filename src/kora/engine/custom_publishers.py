@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from hashlib import sha256
 from typing import Generic, Literal, Self, TypeVar
 
 from pydantic import model_validator
@@ -216,6 +217,8 @@ async def advance_publication(
     clock: Clock,
     deadline: float,
     stopped: Callable[[], bool],
+    *,
+    recovery_only: bool = False,
 ) -> bool | None:
     """Advance one privileged operation for a pinned, checked result."""
     intent = PublicationIntent.model_validate_json(intent.model_dump_json())
@@ -254,15 +257,22 @@ async def advance_publication(
         operation = next_operation(stage, vcs=vcs)
         if operation is None:
             raise PublisherRefused()
-        if operation == "lookup" and isinstance(intent.target, TelegramTarget):
-            await _save(writer, state("closed", unknown))
-            return True
-        expiry = await guard_publication(writer, intent, payload)
-        until = clock() + RESERVATION_LIFETIME
-        if expiry is not None:
-            until = min(until, expiry)
-        if clock() >= until:
-            raise PublisherRefused()
+        until = None
+        if operation == "lookup":
+            if sha256(payload).hexdigest() != intent.artifact_digest:
+                raise PublisherRefused()
+            if isinstance(intent.target, TelegramTarget):
+                await _save(writer, state("closed", unknown))
+                return True
+        else:
+            if recovery_only:
+                return False
+            expiry = await guard_publication(writer, intent, payload)
+            until = clock() + RESERVATION_LIFETIME
+            if expiry is not None:
+                until = min(until, expiry)
+            if clock() >= until:
+                raise PublisherRefused()
         reserved = state(
             "lookup"
             if operation == "lookup"
@@ -347,27 +357,36 @@ class PublicationPlan:
     ) -> bool | None:
         grant, node = self.grant, node_instance.c
         async with database.read_snapshot(deadline=deadline) as reader:
-            key = await reader.scalar(
-                select(node.id)
-                .join(run, run.c.id == node.run_id)
-                .where(
-                    run.c.id == run_id,
-                    run.c.namespace_id == grant.namespace_id,
-                    run.c.graph_id == grant.graph_id,
-                    run.c.graph_version_id == grant.graph_version_id,
-                    run.c.status.in_(("running", "succeeded")),
-                    run.c.needs_scheduling,
-                    node.top_level.is_(True),
-                    node.node_path == grant.step,
-                    node.status == "succeeded",
+            row = (
+                await reader.execute(
+                    select(node.id, run.c.status, run.c.needs_scheduling)
+                    .join(run, run.c.id == node.run_id)
+                    .where(
+                        run.c.id == run_id,
+                        run.c.namespace_id == grant.namespace_id,
+                        run.c.graph_id == grant.graph_id,
+                        run.c.graph_version_id == grant.graph_version_id,
+                        node.top_level.is_(True),
+                        node.node_path == grant.step,
+                        node.status == "succeeded",
+                    )
                 )
-            )
-            if key is None:
+            ).one_or_none()
+            if row is None:
                 return None
+            key, status, scheduled = row
             previous = await publication_state(reader, key)
             if previous is not None and previous.stage == "closed":
                 return None
-            await self.check(reader)
+            recovery_only = previous is not None and previous.stage in (
+                "publishing",
+                "creating",
+                "lookup",
+            )
+            if not recovery_only:
+                if status not in ("running", "succeeded") or not scheduled:
+                    return None
+                await self.check(reader)
         if stopped():
             return False
         async with asyncio.timeout_at(deadline):
@@ -375,5 +394,12 @@ class PublicationPlan:
         if intent.grant != grant or intent.run_id != run_id or intent.node_id != key:
             raise PublisherRefused()
         return await advance_publication(
-            database, self.catalog, intent, payload, clock, deadline, stopped
+            database,
+            self.catalog,
+            intent,
+            payload,
+            clock,
+            deadline,
+            stopped,
+            recovery_only=recovery_only,
         )

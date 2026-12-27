@@ -42,7 +42,9 @@ The [shared dispatcher](../src/kora/engine/custom_publishers.py) and [repair int
 | `lookup` | Read history without writing |
 | `closed` | None |
 
-A lost reply never authorizes a second write. A confirmed lookup requires exactly one open draft at the checked head with the right destination, or one Confluence page with the intent marker and matching contents. Missing, conflicting, paginated or unavailable history leaves the result unknown. Telegram cannot prove delivery by lookup. Inspect the destination manually on an unknown outcome. Restarting Kora or reusing a start key cannot resend it.
+A lost reply never authorizes a second write. An open reservation can still be reconciled after approval expiry, revocation of write access, cancellation or failure of the run. Read-only lookup checks the configured destination, intent digest and artifact bytes. A confirmed branch alone (`published`) still requires current write authority to create a draft request.
+
+A confirmed lookup requires exactly one open draft at the checked head with the right destination, or one Confluence page with the intent marker and matching contents. Missing, conflicting, paginated or unavailable history leaves the result unknown. Telegram cannot prove delivery by lookup. Inspect the destination manually on an unknown outcome. Restarting Kora or reusing a start key cannot resend it.
 
 [Actions](interfaces.md#inspect-external-actions) returns bounded identifiers, digests, status, time and validated links. Each link must match the configured host, resource and returned number exactly. Telegram has no link. No payloads, review comments, tokens, headers or raw provider errors appear in these receipts.
 

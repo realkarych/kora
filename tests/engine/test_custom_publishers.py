@@ -32,6 +32,7 @@ from kora.engine.bound_approval import (
 )
 from kora.engine.custom_publishers import (
     Operation,
+    PublicationPlan,
     PublicationState,
     advance_publication,
     publication_state,
@@ -64,6 +65,7 @@ from kora.protocols.publisher import (
     RepositoryTarget,
     TelegramTarget,
 )
+from tests.db.seed import DIGEST as DEPLOYMENT_DIGEST
 from tests.db.seed import START, Seeder
 from tests.engine.promotion_support import READ_LIMITS
 from tests.engine.test_bound_approval import (
@@ -161,6 +163,22 @@ class Stand:
             self.catalog,
             self.intent,
             CONTENT,
+            self.case.clock.now,
+            asyncio.get_running_loop().time() + 10,
+            lambda: False,
+        )
+
+    async def advance_plan(self, payload: bytes = CONTENT) -> bool | None:
+        async def checked(run_id: str, node_id: str) -> tuple[PublicationIntent, bytes]:
+            assert (run_id, node_id) == (self.case.run_id, self.case.node_id)
+            return self.intent, payload
+
+        plan = PublicationPlan(
+            self.intent.grant, DEPLOYMENT_DIGEST, self.catalog, checked
+        )
+        return await plan.advance(
+            self.database,
+            self.case.run_id,
             self.case.clock.now,
             asyncio.get_running_loop().time() + 10,
             lambda: False,
@@ -503,6 +521,181 @@ async def test_recover_without_repeating_a_write(
     else:
         assert calls == ["create", "lookup"]
         assert after.reply.status == "observed"
+
+
+async def ready_to_create(
+    database: Database, target: Destination, change: str
+) -> Stand:
+    stand = await setup(database, target)
+    async with database.transaction() as writer:
+        await writer.execute(update(run).values(needs_scheduling=True))
+    if change == "expired":
+        stand.case.clock.advance(3590)
+    if isinstance(target, RepositoryTarget):
+        await stand.advance_plan()
+    return stand
+
+
+async def stop_writes(stand: Stand, change: str) -> None:
+    case = stand.case
+    case.clock.advance(60)
+    if change == "expired":
+        return
+    async with stand.database.transaction() as writer:
+        if change == "reviewer":
+            await writer.execute(update(team_membership).values(approve=False))
+        elif change == "account":
+            await GraphAccounts().set_enabled(
+                writer,
+                case.scope.namespace_id,
+                case.scope.graph_id,
+                False,
+                case.clock.now(),
+            )
+        else:
+            await writer.execute(
+                update(run).values(
+                    status=change, finished_at=case.clock.now(), needs_scheduling=False
+                )
+            )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", [GITLAB, PAGE])
+@pytest.mark.parametrize(
+    "change", ["expired", "reviewer", "account", "cancelled", "failed"]
+)
+async def test_plan_reconciles_lost_create_after_write_authority_ends(
+    database: Database, target: Destination, change: str
+) -> None:
+    stand = await ready_to_create(database, target, change)
+    case = stand.case
+    calls: list[Operation] = []
+
+    async def lost(publisher: Publisher, operation: Operation) -> PublisherReply:
+        calls.append(operation)
+        reply = await custom_publishers.invoke(publisher, operation)
+        if operation == "create":
+            raise TimeoutError
+        return reply
+
+    stand.with_effect(lost)
+    await stand.advance_plan()
+    before = await stand.state()
+    writes = stand.writes()
+    await stop_writes(stand, change)
+
+    recovered = await stand.advance_plan()
+    repeated = await stand.advance_plan()
+    after = await stand.state()
+    async with database.read_transaction() as reader:
+        (row,) = await read_publications(
+            reader, case.scope.namespace_id, case.run_id, None, 10
+        )
+    receipt = publication_item(row, case.scope.namespace_id, case.run_id)
+
+    assert before.stage == "creating"
+    assert recovered is True
+    assert repeated is None
+    assert after.stage == "closed"
+    assert after.reply.status == "observed"
+    assert receipt.status == "reconciled"
+    assert calls == ["create", "lookup"]
+    assert stand.writes() == writes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", [GITLAB, PAGE])
+@pytest.mark.parametrize(
+    "change", ["expired", "reviewer", "account", "cancelled", "failed"]
+)
+async def test_plan_blocks_new_create_after_write_authority_ends(
+    database: Database, target: Destination, change: str
+) -> None:
+    stand = await ready_to_create(database, target, change)
+    await stop_writes(stand, change)
+
+    if change in ("cancelled", "failed"):
+        assert await stand.advance_plan() is None
+    else:
+        with pytest.raises(PublisherRefused):
+            await stand.advance_plan()
+    async with database.read_transaction() as reader:
+        state = await publication_state(reader, stand.case.node_id)
+
+    if isinstance(target, RepositoryTarget):
+        assert state is not None
+        assert state.stage == "published"
+        assert stand.writes() == (1, 0, 0, 0)
+    else:
+        assert state is None
+        assert stand.writes() == (0, 0, 0, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["publishing", "lookup"])
+async def test_cancelled_run_finishes_pending_reservation(
+    database: Database, stage: str
+) -> None:
+    stand = await setup(database, GITLAB if stage == "publishing" else PAGE)
+    calls: list[Operation] = []
+
+    async def lost(publisher: Publisher, operation: Operation) -> PublisherReply:
+        calls.append(operation)
+        reply = await custom_publishers.invoke(publisher, operation)
+        if operation == "publish":
+            raise TimeoutError
+        if operation == "create":
+            raise OSError
+        return reply
+
+    stand.with_effect(lost)
+    await stand.advance()
+    before = await stand.state()
+    await stop_writes(stand, "cancelled")
+
+    recovered = await stand.advance_plan()
+    after = await stand.state()
+
+    assert before.stage == stage
+    assert recovered is True
+    assert after.stage == "closed"
+    if stage == "publishing":
+        assert after.reply.status == "unknown"
+        assert calls == ["publish"]
+    else:
+        assert after.reply.status == "observed"
+        assert calls == ["create", "lookup"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["payload", "intent"])
+async def test_lookup_rejects_substituted_result(
+    database: Database, change: str
+) -> None:
+    stand = await setup(database, PAGE)
+
+    async def lost(publisher: Publisher, operation: Operation) -> PublisherReply:
+        await custom_publishers.invoke(publisher, operation)
+        raise TimeoutError
+
+    stand.with_effect(lost)
+    await stand.advance()
+    before = await stand.state()
+    await stop_writes(stand, "cancelled")
+    if change == "intent":
+        stand.intent = stand.intent.model_copy(
+            update={"artifact_id": stand.case.identifiers.new()}
+        )
+    payload = b"changed" if change == "payload" else CONTENT
+
+    with pytest.raises(PublisherRefused):
+        await stand.advance_plan(payload)
+    after = await stand.state()
+
+    assert before.stage == "creating"
+    assert after == before
+    assert len(stand.remote.pages) == 1
 
 
 @pytest.mark.asyncio
