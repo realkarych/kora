@@ -221,6 +221,11 @@ class Run:
 
     @property
     def human_minutes(self) -> int | None:
+        for step in self.steps.values():
+            if step.approval_responses and not any(
+                action.kind == "review" for action in step.actions
+            ):
+                return None
         return human_minutes(
             action.minutes for step in self.steps.values() for action in step.actions
         )
@@ -440,7 +445,7 @@ def _run(journal: RunJournal) -> Run:
                 raise ValueError("duplicate branch decision")
             prefix = path.rpartition(".")[0]
             selections[path] = tuple(
-                f"{prefix}.{target}" if prefix else target
+                f"{prefix}.{target}" if prefix and target != "$fail_attempt" else target
                 for target in event.selected_targets
             )
             edges.update((path, target) for target in selections[path])

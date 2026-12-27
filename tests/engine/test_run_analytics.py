@@ -197,6 +197,37 @@ def test_explicit_waits_pause_only_their_step_and_rework_preserves_success() -> 
     assert step.waiting["worker"] == timedelta(minutes=1)
 
 
+@pytest.mark.parametrize(
+    ("reviews", "expected"),
+    [
+        ((), None),
+        ((HumanAction("draft", "review", 4),), None),
+        ((HumanAction("review", "review", 0),), 20),
+        ((HumanAction("review", "review", 4),), 24),
+    ],
+)
+def test_rework_cannot_fill_missing_approval_effort(
+    reviews: tuple[HumanAction, ...], expected: int | None
+) -> None:
+    base = completed()
+    journal = replace(
+        base,
+        events=(
+            *base.events[:-1],
+            event(7, 10, "approval.requested", "review"),
+            event(8, 15, "approval.responded", "review"),
+            event(9, 15, "node.succeeded", "review"),
+            event(10, 15, "run.succeeded"),
+        ),
+        actions=(HumanAction("draft", "rework", 20), *reviews),
+    )
+
+    run = history(journal).runs[journal.run_id]
+
+    assert run.success_with_rework
+    assert run.human_minutes == expected
+
+
 def test_only_production_is_eligible_for_automatic_feedback() -> None:
     production = completed()
     evaluation = completed(2, origin="evaluation")
@@ -541,7 +572,7 @@ def test_branch_selection_share_excludes_unknown_decisions() -> None:
             "production",
             (event(1, 1, "branch.selected", "loop@2.route", run=run, targets=targets),),
         )
-        for run, targets in enumerate((("fix",), ("stop",), None), 1)
+        for run, targets in enumerate((("fix",), ("$fail_attempt",), None), 1)
     )
 
     result = history(*journals)
@@ -549,6 +580,10 @@ def test_branch_selection_share_excludes_unknown_decisions() -> None:
 
     assert fix.run_ids == (journals[0].run_id,)
     assert fix.selection_share == 0.5
+    assert result.runs[journals[1].run_id].selections["loop@2.route"] == (
+        "$fail_attempt",
+    )
+    assert result.transitions["loop@2.route", "$fail_attempt"].selection_share == 0.5
     assert result.runs[journals[2].run_id].partial
 
 

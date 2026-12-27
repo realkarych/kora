@@ -8,9 +8,9 @@ Supply one journal per run, combining its retained pages. Mark known gaps with `
 
 - Logical elapsed time runs from creation to the terminal run event. Physical work can finish after cancellation. Each attempt has its own queue and claim. A retry preserves the failed attempt.
 - Worker queue time runs from `node.queued` to `attempt.claimed`, or to cancellation for an unclaimed attempt in a complete journal. Claim to physical completion measures occupied execution time. Subtract explicit waits on that step. The journal does not measure CPU time.
-- Approval requests and responses, expiry, invalidation or cancellation delimit review waits. The response alone gives no person-minutes. Supply observed CI, dependency and next-action waits, manual effort and rework separately. Use authorized observations on the same clock. Leave unexplained gaps unclassified.
+- Approval requests and responses, expiry, invalidation or cancellation delimit review waits. Each response needs recorded review minutes on the same step for the run's human effort to be known. An explicit zero counts. Supply observed CI, dependency and next-action waits, manual effort and rework separately. Use authorized observations on the same clock. Leave unexplained gaps unclassified.
 - Sum work across attempts. Take the union of intervals for elapsed active time and for each wait category. Different branches can wait for different reasons while another branch executes. Use `waiting_without_work` for the union of waits outside all active intervals.
-- Branch choices resolve local names within the same iteration. Selection share uses only observed choices at that source. Supply other traversed edges from confirmed dependency evidence. Adjacent events alone establish no edge.
+- Branch choices resolve local names within the same iteration. The reserved action `$fail_attempt` keeps its name in every iteration. Selection share uses only observed choices at that source. Supply other traversed edges from confirmed dependency evidence. Adjacent events alone establish no edge.
 
 ## Outcomes and cost
 
