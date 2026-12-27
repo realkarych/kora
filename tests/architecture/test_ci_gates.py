@@ -716,11 +716,20 @@ def test_scaffold_join_requires_current_macos_checks(
     assert recorded(output) == ""
 
 
-def test_scaffold_join_refuses_the_build_as_type_evidence(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("target", "other"),
+    [
+        ("MACOS_TYPE_CHECKS", "MACOS_OFFLINE_BUILD"),
+        ("MACOS_OFFLINE_BUILD", "MACOS_TYPE_CHECKS"),
+    ],
+)
+def test_scaffold_join_refuses_evidence_from_the_other_macos_job(
+    tmp_path: Path, target: str, other: str
+) -> None:
     output = tmp_path / "output"
     values: dict[str, str | None] = {
         **SCAFFOLD_SUCCESS,
-        "MACOS_TYPE_CHECKS": MACOS_OFFLINE_BUILD,
+        target: SCAFFOLD_SUCCESS[other],
     }
 
     result = run_gate(["scaffold-evidence"], values, output)
