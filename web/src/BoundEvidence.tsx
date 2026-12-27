@@ -63,7 +63,7 @@ function RepairEvidence({ repair, revision }: { repair: NonNullable<ReturnType<t
     <h4>Proposed diff</h4>
     <pre className="bound-patch" role="region" tabIndex={0} aria-label="Proposed diff">{lines.map((line, index) => {
       if (hunk < 0 || index <= hunk || (line[0] !== '+' && line[0] !== '-')) return line
-      return <span key={index} data-change={line[0]}>{line}</span>
+      return <span key={index} data-change={line[0] === '+' ? 'Added' : 'Removed'}>{line}</span>
     })}</pre>
     <h4>Baseline report</h4>
     <pre role="region" tabIndex={0} aria-label="Baseline report">{visible(repair.baseline)}</pre>

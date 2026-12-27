@@ -86,8 +86,8 @@
 .bound-repair h4 { margin: 16px 0 0; font-size: 14px; }
 .bound-repair pre { overflow-wrap: anywhere; tab-size: 4; }
 .bound-repair .bound-patch { white-space: pre; }
-.bound-patch [data-change="+"] { background: var(--positive-bg); color: var(--positive); }
-.bound-patch [data-change="-"] { background: var(--danger-bg); color: var(--danger); }
+.bound-patch [data-change="Added"] { background: var(--positive-bg); color: var(--positive); }
+.bound-patch [data-change="Removed"] { background: var(--danger-bg); color: var(--danger); }
 .bound-inbox textarea { resize: vertical; background: var(--canvas); border: 1px solid var(--line-gray); font: inherit; }
 .bound-inbox .bound-approve:hover { text-decoration: underline; }
 @media (max-width: 880px) {
