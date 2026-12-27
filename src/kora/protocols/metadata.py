@@ -30,6 +30,7 @@ class ProtocolName(enum.StrEnum):
     OBSERVABILITY_EXPORTER = "observability_exporter"
     AUTHENTICATION = "authentication"
     SENSOR = "sensor"
+    STEP = "step"
     POLICY = "policy"
 
 
