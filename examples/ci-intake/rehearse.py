@@ -55,23 +55,25 @@ def read_event(name: str) -> JsonObject:
     return event
 
 
-def current_failure(ci: FailedJob) -> bool:
+def current_failure(ci: FailedJob, expected_head: str = HEAD) -> bool:
     return (
         ci.repository_id == REPOSITORY
-        and ci.head_sha == HEAD
+        and ci.head_sha == expected_head
         and ci.job == "e2e-checkout"
         and ci.conclusion == "failure"
     )
 
 
-def issue_request(event: JsonObject, issue: CurrentIssue, ci: FailedJob) -> JsonObject:
+def issue_request(
+    event: JsonObject, issue: CurrentIssue, ci: FailedJob, *, expected_head: str = HEAD
+) -> JsonObject:
     if (
         (issue.app_id, issue.installation_id, issue.repository_id)
         != (11, 21, REPOSITORY)
         or not issue.can_request
         or not issue.open_issue
         or LABEL not in issue.labels
-        or not current_failure(ci)
+        or not current_failure(ci, expected_head)
         or issue.linked_attempt != (ci.run_id, ci.attempt)
     ):
         return {"outcome": "reject"}

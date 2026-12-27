@@ -25,3 +25,43 @@ KORA_TEST_DATABASES=sqlite uv run --offline --no-sync pytest -q tests/cli/test_c
 ```
 
 For a trusted local sender, [rehearse the Team webhook](team-webhook.md) through a diagnostic worker claim. The server selects the current default when it accepts the delivery.
+
+## Prepare one manual Team start offline
+
+The Operator first confirms that user 41 may request a fix for issue #17 and
+that run 61, attempt 2 is still the linked failure. Keep [that record](confirmed.json)
+separate from the event. Its delivery UUID and SHA-256 identify the exact body.
+For a different checkout, use a private copy with the independently confirmed CI
+`head_sha`. It must match the repair file's `base_commit`.
+
+Try these synthetic pins from the checkout root, or use a file containing the
+six-field JSON value of `KORA_TEAM_REPAIR`.
+
+```sh
+repair=$(mktemp)
+cat > "$repair" <<'JSON'
+{
+  "graph_version": "gv_01J00000000000000000000000",
+  "repo": "checkout",
+  "path": "tests/test_checkout.py",
+  "base_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "check_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "check_socket": "/private/check.sock"
+}
+JSON
+d=examples/ci-intake
+uv run --offline --no-sync python -I -B "$d/label.py" "$repair" "$d/confirmed.json" \
+  issues 8da91e5a-5069-4a09-8696-c959a29470e6 \
+  sha256=b23b9c2bc7dd483f0953745337cf519a7fd208abe1ce03ab2c52b766cae40409 < "$d/github.json"
+rm "$repair"
+```
+
+The final arguments represent `X-GitHub-Event`, `X-GitHub-Delivery` and
+`X-Hub-Signature-256`. The public test key `kora-synthetic-only` signs the raw
+bytes including the final LF. Anyone can sign this exercise. Never use it for live input.
+
+Review the single output line before a manual Operator start. Use `key` as the
+idempotency key and `body` as the request. A freshly confirmed relabel keeps
+the same key for the same repair. Only [check.py](../flaky-test/check.py)
+`--params` supplies model input. The script sends nothing, stores no events
+and leaves repository and verifier checks to Team.
