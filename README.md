@@ -43,9 +43,10 @@ flowchart TD
     CI["CI sees pending"] --> A["Agent proposes a fix"]
     A --> V["Independent checks"]
     V -->|"Checks pass"| H["Human reviews the fix"]
-    H -->|"Approves the wait"| P["Draft PR for the test"]
-    H -->|"Rejects sleep"| C["Save the failing case"]
-    C --> R["PR updates skill and check"]
+    V -.->|"v2 blocks sleep"| C["Save the failing case"]
+    H -->|"Approves the wait"| P["Publisher opens draft PR"]
+    H -->|"v1 rejects sleep"| C
+    C --> R["Human-reviewed PR releases v2"]
     R -.->|"Next run uses v2"| A
 ```
 
@@ -53,7 +54,7 @@ flowchart TD
 
 **The graph PR changes the next run.** In `v1`, a human caught the sleep. Save the failing test and base commit as a regression case. Update the testing skill with the reviewer's advice. Add an independent check for new sleeps, skips, or retry markers. Verify that it rejects the sleep and accepts the event-based fix. Compare `v2` with `v1` on that case and on tests that used to pass. Review the graph PR in Git, then publish `v2` in Kora. The next time an agent adds a sleep, the check catches it before human review.
 
-This is how a graph earns more autonomy. Keep human approval until independent checks and regression results justify letting that graph open draft PRs on its own. If quality drops, restore the approval step or switch the default back. Existing runs and pinned schedules keep their versions.
+Keep human decisions on both releasing `v2` and opening draft PRs until independent checks and regression results justify less manual review. If quality drops, restore approval or switch the default back. Existing runs and pinned schedules keep their versions.
 
 <h2 align="center"><a name="what-a-graph-looks-like"></a>Try the first step on a CI log</h2>
 
@@ -121,9 +122,16 @@ For this log, look for a recommendation like this in `output`.
 
 Kora checks the shape of the answer. Verify that the quote appears in the log and supports the decision. Repeat the same command to get the saved run without another model call. Use `kora open run_ID` with the returned `run_id` to inspect it.
 
-You can also [rehearse a quote check](examples/checked-review/rehearse.py) on [recorded CI cases](examples/ci-decision/cases.json), [compare saved runs](design/evals.md#compare-saved-runs) across graph versions, or [try a coding step](https://realkarych.github.io/kora/coding/) in a separate Git worktree. That step leaves a local patch for you to review.
+### Walk the full loop without a model or GitHub
 
-On a configured team server, a teammate can [review a prepared commit](design/architecture.md#opting-in-to-commit-reviews). The full workflow from a GitHub event through independent verification to a draft PR is still planned.
+From a checkout with the local environment installed, follow the same `test_order_ready_banner` story offline — no model quota, running server, or GitHub writes:
+
+1. Start in the [example catalog](examples/README.md) for the CI triage exercises.
+2. In [`examples/flaky-test`](examples/flaky-test/README.md), reproduce the race (`check.py --params`), see [`sleep.json`](examples/flaky-test/sleep.json) fail (`rejected`, exit 1), and verify [`wait.json`](examples/flaky-test/wait.json) (`verified`, exit 0).
+3. In [`examples/ci-decision`](examples/ci-decision/README.md), check a diagnosis change against recorded controls with [`compare.py`](examples/ci-decision/compare.py) (or [compare saved runs](design/evals.md#compare-saved-runs) across published versions).
+4. In [`examples/outcomes`](examples/outcomes/README.md), score a synthetic 24-task pilot — person-minutes per accepted fix, returns after merge, and partial spend.
+
+For local code edits on an Apple silicon Mac, [try a coding step](https://realkarych.github.io/kora/coding/) in a separate Git worktree; it leaves a local patch for you to review. On a configured team server, a teammate can [review a prepared commit](design/architecture.md#opting-in-to-commit-reviews). The full workflow from a GitHub event through independent verification to a draft PR is still planned.
 
 <h2 align="center"><a name="where-local-coding-agents-still-win"></a>When is a graph worth maintaining?</h2>
 
