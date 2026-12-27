@@ -1,9 +1,32 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { join } from 'node:path'
+import type { Page } from 'playwright'
 import { checkKeyboardFocus } from './page.ts'
 import { journey, origin, root } from './run-list.ts'
 import { eventGraph, saved } from './run-result.ts'
+
+export async function holdDeniedTraceBody(page: Page, endpoint: string) {
+  await page.evaluate(url => {
+    const fetch = window.fetch.bind(window)
+    window.fetch = async (input, init) => {
+      const request = new Request(input, init)
+      const response = await fetch(input, init)
+      if (request.url !== url || (response.status !== 401 && response.status !== 403)) return response
+      const bytes = await response.bytes()
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes)
+          request.signal.addEventListener('abort', () => {
+            document.body.dataset.traceAborted = String(response.status)
+            controller.error(new TypeError('Aborted'))
+          }, { once: true })
+        },
+      })
+      return new Response(body, { status: response.status, headers: response.headers })
+    }
+  }, endpoint)
+}
 
 export async function checkAttemptTrace(output: string) {
   await journey('disabled', async (page, diagnostics) => {
@@ -66,6 +89,15 @@ export async function checkAttemptTrace(output: string) {
     })
     await page.setViewportSize({ width: 390, height: 844 })
     const rounds = panel.locator('.round-history')
+    const inspectAttempt = async () => {
+      await Promise.all([
+        page.waitForEvent('requestfinished', request => request.url() === origin + '/api/v1/auth/current-session?limit=100'),
+        page.goto(origin + '/console/runs/default/' + run),
+      ])
+      await press('Inspect step node_' + key(3))
+      await choose(prior)
+      await page.evaluate(async () => { await document.fonts.ready })
+    }
     for (const [kind, message] of [
       ['subgraph.exhausted', 'The subgraph exhausted its retry limit.'],
       ['subgraph.retry_denied', 'The retry policy did not allow another round.'],
@@ -76,9 +108,7 @@ export async function checkAttemptTrace(output: string) {
         ...eventGraph, items: history, observed_at: at, next_cursor: null,
       } }), { times: 1 })
 
-      await page.goto(origin + '/console/runs/default/' + run)
-      await press('Inspect step node_' + key(3))
-      await choose(prior)
+      await inspectAttempt()
 
       assert((await rounds.innerText()).includes(message))
       assert.doesNotMatch(await rounds.innerText(), /cannot tell/u)
@@ -87,9 +117,7 @@ export async function checkAttemptTrace(output: string) {
       assert.equal(await cause.locator('strong').getAttribute('data-symbol'), 'error')
     }
 
-    await page.goto(origin + '/console/runs/default/' + run)
-    await press('Inspect step node_' + key(3))
-    await choose(prior)
+    await inspectAttempt()
 
     assert.equal(calls.length, 0)
     assert.match(await panel.locator('.round-history').innerText(), /Round 2 .*Rejected by desk@2.gate/u)
@@ -253,25 +281,7 @@ export async function checkAttemptTrace(output: string) {
     await open()
     await page.clock.install({ time: 1000 })
     await page.clock.pauseAt(5000)
-    await page.evaluate(url => {
-      const fetch = window.fetch.bind(window)
-      window.fetch = async (input, init) => {
-        const request = new Request(input, init)
-        const response = await fetch(input, init)
-        if (request.url !== url || (response.status !== 401 && response.status !== 403)) return response
-        const bytes = await response.bytes()
-        const body = new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.enqueue(bytes)
-            request.signal.addEventListener('abort', () => {
-              document.body.dataset.traceAborted = String(response.status)
-              controller.error(new TypeError('Aborted'))
-            }, { once: true })
-          },
-        })
-        return new Response(body, { status: response.status, headers: response.headers })
-      }
-    }, more)
+    await holdDeniedTraceBody(page, more)
     await page.route(more, route => route.fulfill({ status: 403, contentType: 'application/json', body: 'private' }), { times: 1 })
 
     await press('Load more')

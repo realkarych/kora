@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline'
 import { promisify } from 'node:util'
 import type { Browser, BrowserContext, CDPSession, Locator, Page, Request, Response } from 'playwright'
 import { ArtifactLimit } from './artifacts.ts'
+import { navigationResponse, type ReadResponse } from './navigation-response.ts'
 import { checkLogo } from './page.ts'
 import { checkChoices, checkSessionEditor, checkShortName, chooseRun } from './session-run.ts'
 import { checkCleanup, childEnvironment, closeOwners, Ownership } from './ownership.ts'
@@ -27,9 +28,9 @@ type PaginationStep = 'start' | 'focus-reload' | 'tab-sign-out' | 'tab-earlier'
   | 'restored-focus' | 'append-event' | 'complete'
   | `${PageSelection}-${'enter' | 'response' | 'headers' | 'selector' | 'dom'}`
 type HeldReadDelivery = 'unobserved' | 'finished' | 'failed' | 'deadline'
-type BodyCaptureStep = 'response-pause' | 'response-metadata' | 'body-acquisition'
+type BodyCaptureStep = 'response-pause' | 'response-finish' | 'response-metadata' | 'body-acquisition'
   | 'response-continuation' | 'body-validation'
-type BodyCaptureRefusal = BodyCaptureStep | 'response-pause-deadline'
+type BodyCaptureRefusal = BodyCaptureStep | 'response-pause-deadline' | 'response-finish-deadline'
 type ReadRefusal = BodyCaptureRefusal
   | 'observer-setup' | 'unexpected-interception' | 'response-match' | 'response-match-deadline'
   | 'response-agreement' | 'exercise' | 'request-settlement' | 'detach'
@@ -460,9 +461,10 @@ type Pause = {
 type Exercise = (response: Promise<PageRead>, began: number) => Promise<Response>
 type ReadPage = (exercise: Exercise, observation?: LatestReadEvidence, held?: () => Promise<void>) => Promise<void>
 type Capture = {
+  mode: 'pause' | 'finish'
   held?: () => Promise<void>
   record?: (request: Request) => void
-  accept?: (event: Pause) => void
+  accept?: (response: ReadResponse) => void
   observation?: LatestReadEvidence
 }
 
@@ -470,33 +472,36 @@ async function observePageBody(
   devtools: CDPSession, capture: Capture, observation: LatestReadEvidence | undefined,
 ): Promise<{ url: string; body: Document }> {
   let metadataRefusal: Error | undefined
-  let pauseDeadline: Error | undefined
-  const paused = new Promise<{ requestId: string; url: string; length: number }>((resolve, reject) => {
-    capture.accept = event => {
-      const length = Number(event.responseHeaders?.find(header => header.name.toLowerCase() === 'content-length')?.value)
-      if (event.responseStatusCode !== 200 || !Number.isSafeInteger(length) || length < 1 || length > pageByteLimit) {
+  let captureDeadline: Error | undefined
+  const received = new Promise<ReadResponse>((resolve, reject) => {
+    capture.accept = response => {
+      const { status, length } = response
+      if (status !== 200 || !Number.isSafeInteger(length) || length < 1 || length > pageByteLimit) {
         metadataRefusal = new Error('Unexpected event response metadata')
         reject(metadataRefusal)
-      } else resolve({ requestId: event.requestId, url: event.request.url, length })
+      } else resolve(response)
     }
   })
   const timeout = AbortSignal.timeout(browserTimeoutMs)
-  let step: BodyCaptureStep = 'response-pause'
+  let step: BodyCaptureStep = `response-${capture.mode}`
   const advance = (next: BodyCaptureStep) => {
     step = next
     if (observingRead(observation)) observation.captureStep = next
   }
-  advance('response-pause')
+  advance(step)
   try {
-    const { requestId, url, length } = await Promise.race([paused, once(timeout, 'abort').then(() => {
-      pauseDeadline = new Error('Event response capture deadline')
-      throw pauseDeadline
+    const { requestId, url, length } = await Promise.race([received, once(timeout, 'abort').then(() => {
+      captureDeadline = new Error('Event response capture deadline')
+      throw captureDeadline
     })])
     advance('body-acquisition')
-    const wire = await devtools.send('Fetch.getResponseBody', { requestId })
-    if (capture.held) await capture.held()
-    advance('response-continuation')
-    await devtools.send('Fetch.continueResponse', { requestId })
+    const method = capture.mode === 'pause' ? 'Fetch.getResponseBody' : 'Network.getResponseBody'
+    const wire = await devtools.send(method, { requestId })
+    if (capture.mode === 'pause') {
+      if (capture.held) await capture.held()
+      advance('response-continuation')
+      await devtools.send('Fetch.continueResponse', { requestId })
+    }
     advance('body-validation')
     const bytes = Buffer.from(wire.body, wire.base64Encoded ? 'base64' : 'utf8')
     assert.equal(bytes.length, length)
@@ -507,7 +512,8 @@ async function observePageBody(
   } catch (error) {
     if (error === metadataRefusal && metadataRefusal !== undefined) advance('response-metadata')
     if (observingRead(observation)) {
-      const refusal = error === pauseDeadline && pauseDeadline !== undefined ? 'response-pause-deadline' : step
+      const refusal: BodyCaptureRefusal = error === captureDeadline && captureDeadline !== undefined
+        ? `response-${capture.mode}-deadline` : step
       observation.captureRefusal = refusal
       recordReadRefusal(observation, refusal)
     }
@@ -515,8 +521,10 @@ async function observePageBody(
   }
 }
 
-async function withPageReads(page: Page, path: string, use: (read: ReadPage) => Promise<void>): Promise<void> {
-  const capture: Capture = {}
+async function withPageReads(
+  page: Page, path: string, use: (read: ReadPage) => Promise<void>, mode: Capture['mode'] = 'pause',
+): Promise<void> {
+  const capture: Capture = { mode }
   const observations: LatestReadEvidence[] = []
   const refusal = new AbortController()
   const devtools = await page.context().newCDPSession(page)
@@ -526,33 +534,53 @@ async function withPageReads(page: Page, path: string, use: (read: ReadPage) => 
     evidence.checks.push('unexpected-page-interception')
     refusal.abort()
   }
+  const prefix = origin + path + '?'
   const record = (request: Request) => {
+    if (request.url().startsWith(prefix) && request.method() !== 'GET') {
+      unexpectedRead()
+      return
+    }
     if (!isPageRead(request, path)) return
     if (capture.record) capture.record(request)
     else unexpectedRead()
   }
-  const pause = (event: Pause) => {
+  const acceptResponse = (response: ReadResponse) => {
     const accept = capture.accept
     delete capture.accept
-    if (!accept || event.request.method !== 'GET' || !event.request.url.startsWith(origin + path + '?')) {
+    if (!accept) unexpectedRead()
+    else accept(response)
+  }
+  const pause = (event: Pause) => {
+    if (event.request.method !== 'GET' || !event.request.url.startsWith(prefix)) {
       unexpectedRead()
       return
     }
-    accept(event)
+    const length = Number(event.responseHeaders?.find(header => header.name.toLowerCase() === 'content-length')?.value)
+    acceptResponse({ requestId: event.requestId, url: event.request.url, status: event.responseStatusCode, length })
   }
+  const navigation = navigationResponse(prefix, acceptResponse, unexpectedRead)
   let failed = true
   let active: Promise<void> | undefined
   page.on('request', record)
-  devtools.on('Fetch.requestPaused', pause)
   try {
-    await devtools.send('Fetch.enable', {
-      patterns: [{ urlPattern: origin + path + '\\?*', requestStage: 'Response' }],
-    })
+    if (mode === 'finish') {
+      devtools.on('Network.responseReceived', navigation.received)
+      devtools.on('Network.loadingFinished', navigation.finished)
+      await devtools.send('Network.enable', { maxResourceBufferSize: pageByteLimit, maxTotalBufferSize: pageByteLimit * 2 })
+    } else {
+      devtools.on('Fetch.requestPaused', pause)
+      await devtools.send('Fetch.enable', {
+        patterns: [{ urlPattern: origin + path + '\\?*', requestStage: 'Response' }],
+      })
+    }
     assert(!refusal.signal.aborted)
     const interrupted = once(refusal.signal, 'abort').then(() => { throw new Error('Unexpected page interception') })
     const read: ReadPage = async (exercise, observation, held) => {
       assert(!refusal.signal.aborted && !capture.record && !capture.accept)
-      if (held) capture.held = held
+      if (held) {
+        assert.equal(mode, 'pause')
+        capture.held = held
+      }
       if (observation) {
         observations.push(observation)
         capture.observation = observation
@@ -576,6 +604,8 @@ async function withPageReads(page: Page, path: string, use: (read: ReadPage) => 
     } finally {
       page.off('request', record)
       devtools.off('Fetch.requestPaused', pause)
+      devtools.off('Network.responseReceived', navigation.received)
+      devtools.off('Network.loadingFinished', navigation.finished)
       if (refusal.signal.aborted && active) await Promise.allSettled([active])
     }
   }
@@ -1999,7 +2029,7 @@ async function navigationRead(
         && !document.querySelector('textarea')
     }))
     return response
-  }, emptyTarget ? evidence.pagination.latestRead : undefined))
+  }, emptyTarget ? evidence.pagination.latestRead : undefined), 'finish')
   if (emptyTarget) stage('paged-navigation')
 }
 

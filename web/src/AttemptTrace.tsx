@@ -1,28 +1,25 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { readAttemptTrace, sections, type Diagnosis, type Outline, type Prompt, type Trace } from './api/attemptTrace'
-import type { InspectionFailure, RunScope } from './api/artifacts'
+import { readAttemptTrace, sections, type Diagnosis, type Outline, type Query, type Trace } from './api/attemptTrace'
+import type { Inspection, InspectionFailure, RunScope } from './api/artifacts'
 import { csrfToken } from './api/currentSession'
 import { JsonEvidence } from './Inbox'
 import { restoreFocus } from './runNavigation'
+import { CaptureFlags, Comparison, TurnList, Waterfall } from './TraceDetails'
+import { compare, comparisonLimit, matchesPrompt, update, visible, type Candidate, type Evidence } from './traceEvidence'
 
-type Evidence = { outline: Outline; prompt?: Prompt & { loaded: number }; diagnosis?: Diagnosis | null }
-type Read = 'outline' | 'prompt' | 'validation'
+type Read = Trace['view'] | 'comparison'
 const labels = { prompt: 'Prompt', validation: 'Validation', raw_output: 'Raw output', turns: 'Turns' } as const
 
 function readable(section: Outline['sections']['prompt']) {
   return ['present', 'truncated', 'masked'].includes(section.availability)
 }
 
-function visible(text: string) {
-  return text.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu, character => character === '\n' || character === '\t'
-    ? character : '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'))
-}
-
-function Validation({ issue }: { issue: Diagnosis }) {
-  return <section className="trace-validation">
+function Validation({ issue, candidate, id }: { issue: Diagnosis; candidate?: number | null; id?: string }) {
+  return <section className="trace-validation" id={id}>
     <h3>Validation diagnosis</h3>
     <dl>
+      {candidate != null && <><dt>Candidate</dt><dd>{candidate}</dd></>}
       <dt>Stage</dt><dd>{issue.stage.replaceAll('_', ' ')}</dd>
       <dt>Rule</dt><dd><code>{issue.rule}</code></dd>
       {issue.instance_path !== null && <><dt>JSON Pointer</dt><dd><code>{visible(issue.instance_path) || 'Document root'}</code></dd></>}
@@ -45,23 +42,35 @@ function failureMessage(failure: InspectionFailure) {
   return 'Could not read the attempt trace. Try again.'
 }
 
-function update(previous: Evidence | undefined, value: Trace): Evidence | undefined {
-  if (value.view === 'outline') return { outline: value, diagnosis: value.validation_diagnosis ?? undefined }
-  if (!previous || value.view === 'raw_output' || value.view === 'turns') return
-  const { outline, prompt } = previous
-  if (value.node_path !== outline.node_path || value.node_kind !== outline.node_kind
-    || value.attempt_number !== outline.attempt_number || value.subgraph_attempt !== outline.subgraph_attempt
-    || value.schema_digest !== outline.schema_digest) return
-  if (value.view === 'validation') return { ...previous, diagnosis: value.diagnosis }
-  if (value.instruction_digest !== outline.instruction_digest || (prompt && (prompt.total_bytes !== value.total_bytes
-    || prompt.render_profile !== value.render_profile || prompt.loaded !== value.offset_bytes))) return
-  return { ...previous, prompt: {
-    ...value,
-    loaded: value.offset_bytes + new TextEncoder().encode(value.prompt_chunk).length,
-    prompt_chunk: (prompt?.prompt_chunk ?? '') + visible(value.prompt_chunk),
-    resolved_inputs: prompt ? prompt.resolved_inputs : value.resolved_inputs,
-    resolved_inputs_truncated: prompt ? prompt.resolved_inputs_truncated : value.resolved_inputs_truncated,
-  } }
+const invalid: InspectionFailure = { kind: 'failed', code: 'CLT003', requestId: null, errorRequestId: null }
+
+async function read(scope: RunScope, attempt: string, signal: AbortSignal, view: Read,
+  evidence?: Evidence, candidate?: Candidate): Promise<Inspection<Evidence>> {
+  const active = () => !signal.aborted && scope.marker === csrfToken()
+  const fetchPage = (query: Query) => readAttemptTrace(scope, attempt, query)(signal)
+  if (view === 'comparison') {
+    if (!evidence || !candidate || comparisonLimit(evidence, candidate)) return invalid
+    const prompt = await fetchPage({ view: 'prompt' })
+    if (prompt.kind === 'failed') return prompt
+    if (!active() || !matchesPrompt(evidence, prompt.value)) return invalid
+    const output = await fetchPage({ view: 'raw_output', cursor: candidate.startCursor })
+    if (output.kind === 'failed') return output
+    if (!active()) return invalid
+    const value = compare(evidence, candidate, prompt.value, output.value)
+    return value ? { kind: 'ready', value } : invalid
+  }
+  if (view === 'raw_output' && evidence && evidence.candidateIndex === undefined && readable(evidence.outline.sections.validation)) {
+    const validation = await fetchPage({ view: 'validation' })
+    if (validation.kind === 'failed') return validation
+    evidence = update(evidence, validation.value)
+    if (!evidence || !active()) return invalid
+  }
+  const previous = view === 'raw_output' ? evidence?.raw_output?.at(-1)
+    : view === 'prompt' || view === 'turns' ? evidence?.[view] : undefined
+  const page = await fetchPage({ view, cursor: previous?.next_cursor ?? undefined, limit: view === 'turns' ? 20 : undefined })
+  if (page.kind === 'failed') return page
+  const value = update(evidence, page.value)
+  return value ? { kind: 'ready', value } : invalid
 }
 
 type Props = { scope: RunScope; attempt: string; denied: () => void }
@@ -73,9 +82,12 @@ export default function AttemptTrace({ scope, attempt, denied }: Props) {
   const [failure, fail] = useState<InspectionFailure>()
   const pending = useRef<AbortController | null>(null)
   const toggle = useRef<HTMLButtonElement>(null)
+  const content = useRef<HTMLDivElement>(null)
   const promptRegion = useRef<HTMLPreElement>(null)
   const prompt = evidence?.prompt
   const outline = evidence?.outline
+  const candidates = evidence?.raw_output
+  const turns = evidence?.turns
   const open = !!busy || !!evidence || !!failure
 
   useLayoutEffect(() => () => { pending.current?.abort() }, [])
@@ -88,12 +100,14 @@ export default function AttemptTrace({ scope, attempt, denied }: Props) {
     fail(undefined)
   }
 
-  async function load(view: Read) {
+  async function load(view: Read, candidate?: Candidate) {
     if (pending.current) return
     if (scope.marker !== csrfToken()) { scope.expire(); return }
     const active = document.activeElement
     const request = new AbortController()
     pending.current = request
+    const current = evidence && { ...evidence, comparison: undefined }
+    show(current)
     setBusy(view)
     fail(undefined)
     const onAccessLost = (status: 401 | 403) => {
@@ -104,21 +118,33 @@ export default function AttemptTrace({ scope, attempt, denied }: Props) {
       })
       if (focused) restoreFocus(document.getElementById('trace-denied'))
     }
-    const result = await readAttemptTrace({ ...scope, onAccessLost }, attempt,
-      { view, cursor: view === 'prompt' ? prompt?.next_cursor ?? undefined : undefined })(request.signal)
+    const onNotFound = () => {
+      const focused = active === document.activeElement
+      flushSync(() => { show(undefined) })
+      if (focused) restoreFocus(toggle.current)
+    }
+    const result = await read({ ...scope, onAccessLost, onNotFound }, attempt, request.signal, view, current, candidate)
     if (request.signal.aborted) return
     pending.current = null
     if (scope.marker !== csrfToken()) { scope.expire(); return }
-    const next = result.kind === 'ready' ? update(evidence, result.value) : undefined
+    const next = result.kind === 'ready' ? result.value : undefined
     const focused = active === document.activeElement
     flushSync(() => {
       setBusy(undefined)
       show(next)
-      if (!next) fail(result.kind === 'failed' ? result : { kind: 'failed', code: 'CLT003', requestId: null, errorRequestId: null })
+      if (result.kind === 'failed') fail(result)
     })
     if (!focused) return
     if (view === 'prompt' && next?.prompt) {
       if (!prompt || !next.prompt.next_cursor) restoreFocus(promptRegion.current)
+    } else if (next && (view === 'raw_output' || view === 'turns' || view === 'comparison')) {
+      const position = turns?.turns.length ?? 0
+      const rows = view === 'turns' ? content.current?.querySelectorAll<HTMLElement>('.trace-turns li') : undefined
+      const row = rows?.[position] ?? rows?.[position - 1]
+      const target = view === 'turns' ? row?.querySelector('pre') ?? row
+        : view === 'raw_output' ? content.current?.querySelector<HTMLElement>('.trace-candidate:last-of-type pre')
+          : content.current?.querySelector<HTMLElement>('.trace-diff')
+      restoreFocus(target ?? null)
     } else {
       toggle.current?.focus({ preventScroll: true })
       toggle.current?.scrollIntoView({ block: 'start' })
@@ -130,7 +156,7 @@ export default function AttemptTrace({ scope, attempt, denied }: Props) {
       onClick={() => { if (open) close(); else void load('outline') }}>
       {open ? 'Hide attempt trace' : 'Show attempt trace'}
     </button>
-    <div id={id} hidden={!open}>
+    <div ref={content} id={id} hidden={!open}>
       {failure && <>
         <p role="alert"><code>{failure.code}</code> {failureMessage(failure)}</p>
         {failure.status !== 404 && <button type="button" onClick={() => { void load('outline') }}>Retry trace</button>}
@@ -141,10 +167,12 @@ export default function AttemptTrace({ scope, attempt, denied }: Props) {
           <span>Step attempt {outline.attempt_number}{outline.attempt_number > 1 && ' (retry)'}
             {outline.node_path.includes('@') && <> · Round {outline.subgraph_attempt}</>} · {outline.status}</span>
         </div>
-        {evidence.diagnosis && <Validation issue={evidence.diagnosis} />}
+        {evidence.diagnosis && !candidates &&
+          <Validation issue={evidence.diagnosis} candidate={evidence.candidateIndex} />}
         {evidence.diagnosis === undefined && readable(outline.sections.validation) &&
           <button type="button" aria-disabled={!!busy} onClick={() => { void load('validation') }}>Show validation diagnosis</button>}
         {evidence.diagnosis === null && <p>No validation diagnosis was recorded.</p>}
+        <Waterfall spans={outline.spans} />
         <h3>Kora request</h3>
         <dl>
           <dt>State</dt><dd>{outline.request_state}</dd>
@@ -162,25 +190,71 @@ export default function AttemptTrace({ scope, attempt, denied }: Props) {
         </details>
         <dl className="trace-sections">{sections.map(key =>
           <div key={key}><dt>{labels[key]}</dt><dd>{outline.sections[key].availability}</dd></div>)}</dl>
-        {readable(outline.sections.prompt) && <button type="button" aria-expanded={!!prompt} aria-disabled={!!busy}
-          onClick={() => {
-            if (busy) return
-            if (prompt) show({ ...evidence, prompt: undefined })
-            else void load('prompt')
-          }}>{prompt ? 'Hide prompt & inputs' : 'Show prompt & inputs'}</button>}
+        <div className="trace-actions">
+          {(['prompt', 'raw_output', 'turns'] as const).map(view => readable(outline.sections[view]) &&
+            <button key={view} type="button" aria-expanded={!!evidence[view]} aria-disabled={!!busy}
+              onClick={() => {
+                if (busy) return
+                if (evidence[view]) show({ ...evidence, [view]: undefined, comparison: undefined })
+                else void load(view)
+              }}>{evidence[view] ? 'Hide' : 'Show'} {view === 'prompt' ? 'prompt & inputs' : labels[view].toLowerCase()}</button>)}
+        </div>
+        {(outline.turn_count !== null || outline.tool_call_count !== null) && <p className="trace-row">
+          {outline.turn_count !== null && <span>Turns {outline.turn_count}</span>}
+          {outline.tool_call_count !== null && <span>Tool calls {outline.tool_call_count}</span>}
+        </p>}
       </>}
       {prompt && <>
         <h3>Rendered Kora prompt</h3>
-        <pre ref={promptRegion} role="region" aria-label="Rendered Kora prompt" tabIndex={0}>{prompt.prompt_chunk}</pre>
+        <pre ref={promptRegion} role="region" aria-label="Rendered Kora prompt" tabIndex={0}>{visible(prompt.prompt_chunk)}</pre>
         <p aria-live="polite">Offset {prompt.offset_bytes} · {prompt.loaded} of {prompt.total_bytes} bytes
           {prompt.truncated && ' · Truncated'}</p>
-        {prompt.next_cursor && <button type="button" aria-disabled={!!busy} onClick={() => { void load('prompt') }}>Load more</button>}
+        {prompt.next_cursor && <button type="button" aria-disabled={!!busy} aria-description="Continue the prompt"
+          onClick={() => { void load('prompt') }}>Load more</button>}
         <h3>Resolved inputs</h3>
         {prompt.resolved_inputs_truncated ? <p>Resolved inputs were truncated and omitted.</p>
           : prompt.resolved_inputs === null ? <p>Resolved inputs unavailable.</p>
             : <JsonEvidence title="Resolved inputs" json={prompt.resolved_inputs} />}
       </>}
-      {busy && <p role="status">Loading {busy === 'outline' ? 'attempt trace' : busy}…</p>}
+      {evidence && candidates && <div className="trace-raw">
+        <h3>Raw output · {evidence.outline.sections.raw_output.availability}</h3>
+        {evidence.diagnosis && (evidence.candidateIndex == null || !candidates[evidence.candidateIndex]) && <>
+          <Validation issue={evidence.diagnosis} candidate={evidence.candidateIndex} />
+          <p>{evidence.candidateIndex == null ? 'No candidate was identified for this diagnosis.'
+            : 'The identified candidate has not been loaded.'}</p>
+        </>}
+        {candidates.map(candidate => {
+          const index = candidate.candidate_index
+          const limit = comparisonLimit(evidence, candidate)
+          const result = evidence.comparison?.index === index ? evidence.comparison : undefined
+          const issue = index === evidence.candidateIndex && evidence.diagnosis
+          return <section className="trace-candidate" key={index} aria-label={'Candidate ' + String(index)}>
+            <div className="trace-row">
+              <strong>Candidate {index}</strong>
+              <CaptureFlags {...candidate} />
+            </div>
+            {issue && <Validation id={id + '-diagnosis'} issue={issue} candidate={index} />}
+            <pre role="region" tabIndex={0} aria-label={'Candidate ' + String(index) + ' raw output'}
+              aria-describedby={issue ? id + '-diagnosis' : undefined}>{visible(candidate.content_chunk)}</pre>
+            <p aria-live="polite">Offset {candidate.offset_bytes} · {candidate.loaded} of {candidate.total_bytes} bytes</p>
+            {limit ? <p>{limit}</p> : <button type="button" aria-disabled={!!busy} aria-expanded={!!result}
+              onClick={() => {
+                if (busy) return
+                if (result) show({ ...evidence, comparison: undefined })
+                else void load('comparison', candidate)
+              }}>{result ? 'Close comparison' : 'Compare with prompt'}</button>}
+            {result && <Comparison result={result} />}
+          </section>
+        })}
+        {candidates.at(-1)?.next_cursor && <button type="button" aria-disabled={!!busy} aria-description="Continue raw output"
+          onClick={() => { void load('raw_output') }}>Load more</button>}
+      </div>}
+      {turns && <div className="trace-turns">
+        <TurnList page={turns} />
+        {turns.next_cursor && <button type="button" aria-disabled={!!busy} aria-description="Continue recorded turns"
+          onClick={() => { void load('turns') }}>Load more</button>}
+      </div>}
+      {busy && <p role="status">Loading {busy === 'outline' ? 'attempt trace' : busy.replaceAll('_', ' ')}…</p>}
     </div>
   </div>
 }

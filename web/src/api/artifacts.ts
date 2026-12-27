@@ -10,6 +10,7 @@ export type RunScope = {
   run: string
   marker: string
   expire: () => void
+  onNotFound?: () => void
   onAccessLost?: (status: 401 | 403) => void
 }
 export type InspectionFailure = {
@@ -71,6 +72,7 @@ export function requestInspection<T>(
       }).then(wire => {
         status = wire.status
         if ((status === 401 || status === 403) && !signal.aborted) scope.onAccessLost?.(status)
+        if (status === 404 && !signal.aborted) scope.onNotFound?.()
         return wire
       }), budget.check, exchange, marker)
       const data: unknown = JSON.parse(await response.text(), preserveNumbers)
