@@ -42,16 +42,16 @@ In the <a name="planned-git-flaky-test-workflow" href="design/evals.md#planned-g
 flowchart TD
     CI["CI sees pending"] --> A["Agent proposes a fix"]
     A --> V["Independent checks"]
-    V -->|"Waits for the update"| H["Human reviews the fix"]
-    H -->|"Approved"| P["Draft PR for the test"]
-    V -->|"Adds a sleep"| C["Save the failing case"]
-    C --> R["PR to reject sleeps"]
+    V -->|"Checks pass"| H["Human reviews the fix"]
+    H -->|"Approves the wait"| P["Draft PR for the test"]
+    H -->|"Rejects sleep"| C["Save the failing case"]
+    C --> R["PR updates skill and check"]
     R -.->|"Next run uses v2"| A
 ```
 
-**The test PR fixes this race.** First reproduce the failure on the original commit. If it won't reproduce, hand the evidence to an engineer. Otherwise, the agent can propose a patch without push credentials. A good patch waits for the order update with a timeout and keeps the original assertion. Independent checks stress-run the test and reject new sleeps, skips, and retry markers. A person approves the exact commit and check digests. If the branch moves, the patch needs fresh approval. A separate publisher opens the draft PR.
+**The test PR fixes this race.** First reproduce the failure on the original commit. If it won't reproduce, hand the evidence to an engineer. Otherwise, the agent can propose a patch without push credentials. A good patch waits for the order update with a timeout and keeps the original assertion. An independent check stress-runs the test. Even if every run passes, a reviewer can reject a patch that hides the race. A person approves the exact commit and check digests. If the branch moves, the patch needs fresh approval. A separate publisher opens the draft PR.
 
-**The graph PR changes the next run.** Take the rejected patch from `v1`. Save the failing test and base commit as a regression case. Update the testing skill with the reviewer's advice. Check that the new rule rejects the sleep and accepts the event-based fix. Compare `v2` with `v1` on that case and on tests that used to pass. Review the change in Git before releasing `v2`. Now a teammate can use the improved graph without finding the original chat.
+**The graph PR changes the next run.** In `v1`, a human caught the sleep. Save the failing test and base commit as a regression case. Update the testing skill with the reviewer's advice. Add an independent check for new sleeps, skips, or retry markers. Verify that it rejects the sleep and accepts the event-based fix. Compare `v2` with `v1` on that case and on tests that used to pass. Review the graph PR in Git, then publish `v2` in Kora. The next time an agent adds a sleep, the check catches it before human review.
 
 This is how a graph earns more autonomy. Keep human approval until independent checks and regression results justify letting that graph open draft PRs on its own. If quality drops, restore the approval step or switch the default back. Existing runs and pinned schedules keep their versions.
 

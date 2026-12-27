@@ -24,9 +24,22 @@ def test_readme_shows_the_ci_decision_graph() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     canonical = CI_DECISION.read_text(encoding="utf-8")
 
-    (example,) = [code for kind, code in FENCE.findall(readme) if kind == "python"]
+    blocks = FENCE.findall(readme)
+    (example,) = [code for kind, code in blocks if kind == "python"]
+    (compile_command,) = [
+        code
+        for kind, code in blocks
+        if kind == "sh" and code.startswith("kora compile ")
+    ]
 
     assert example == canonical
+    assert shlex.split(compile_command) == [
+        "kora",
+        "compile",
+        CI_DECISION.relative_to(ROOT).as_posix(),
+        "--format",
+        "json",
+    ]
 
 
 def test_first_tutorial_examples_match_across_languages() -> None:
