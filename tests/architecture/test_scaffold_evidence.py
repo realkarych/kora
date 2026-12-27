@@ -100,9 +100,13 @@ GENERAL_NODES = (
     "tests/test_engine.py::test_value",
     "tests/cli/test_surface.py::test_value",
 )
-WORKER_TEST = (
+TEAM_BRANCH_TEST = (
     "tests/team_authorization/test_team_local_worker.py"
     "::test_local_worker_executes_branch_over_tls"
+)
+PERSONAL_COVERAGE_TEST = (
+    "tests/api/test_personal_dag_coverage.py"
+    "::test_g42_language_checks_coverage_and_customer_totals"
 )
 STORAGE_NODES = ("tests/plugins/storage/test_value.py::test_value[sqlite]",)
 INSTALLED_ASSIGNMENTS = {
@@ -306,11 +310,12 @@ def worker_nodes(operating_system: str) -> tuple[str, ...]:
     databases = (
         ("sqlite",) if operating_system == "macos-15" else ("sqlite", "postgresql")
     )
-    return tuple(
-        f"{WORKER_TEST}[{database}-branch-{harness}]"
+    branches = tuple(
+        f"{TEAM_BRANCH_TEST}[{database}-branch-{harness}]"
         for database in databases
         for harness in ("codex", "pi", "claude")
     )
+    return (*branches, PERSONAL_COVERAGE_TEST)
 
 
 def complete_nodes(operating_system: str, *extra: str) -> tuple[str, ...]:
@@ -379,7 +384,7 @@ def lane_files(directory: Path, lane: str, operating_system: str, python: str) -
         )
     elif lane == "local-runtime-2":
         write_junit(directory / "junit.xml", identities(SECOND_LOCAL_NODES))
-    elif lane == "team-worker":
+    elif lane == "worker-graphs":
         write_junit(directory / "junit.xml", identities(worker_nodes(operating_system)))
     elif lane in local_runtime_launch_lanes(operating_system):
         collection_files(
@@ -444,7 +449,7 @@ def verify(
 
 def pull_request_evidence(root: Path) -> None:
     complete_evidence(root)
-    for lane in ("team-worker", *general_lanes(LANES)):
+    for lane in ("worker-graphs", *general_lanes(LANES)):
         shutil.rmtree(lane_directory(root, "macos-15", "3.11.18", lane))
 
 
@@ -455,11 +460,8 @@ def event_evidence(root: Path, event: str) -> None:
         complete_evidence(root)
 
 
-def local_total() -> int:
-    return sum(
-        len(local_nodes(system)) + len(launch_nodes(system))
-        for system, _, _ in ENVIRONMENTS
-    )
+def complete_total() -> int:
+    return sum(len(complete_nodes(system)) for system, _, _ in ENVIRONMENTS)
 
 
 @pytest.mark.parametrize("lane", local_runtime_launch_lanes("macos-15"))
@@ -507,7 +509,7 @@ def test_scaffold_receipts_prove_complete_planned_execution(
     assert (result.environments, result.lanes, result.tests) == (
         3,
         31,
-        54 + local_total(),
+        complete_total(),
     )
 
 
@@ -523,7 +525,7 @@ def test_platform_event_receipts_prove_the_platform_lanes_of_macos(
     assert (result.environments, result.lanes, result.tests) == (
         3,
         28,
-        51 - len(GENERAL_NODES) + local_total(),
+        complete_total() - len(GENERAL_NODES) - len(worker_nodes("macos-15")),
     )
 
 
@@ -537,12 +539,13 @@ def test_platform_event_evidence_refuses_a_general_macos_lane(
         verify(tmp_path, event=event)
 
 
-def test_only_the_tls_branch_test_leaves_the_general_worker_selection() -> None:
-    module = module_of(WORKER_TEST)
+def test_only_the_two_selected_worker_tests_leave_general_jobs() -> None:
+    module = module_of(TEAM_BRANCH_TEST)
     neighbours = (
         f"{module}::test_local_worker_runs_feedback_report[sqlite-report-claude]",
-        f"{WORKER_TEST}_extra[sqlite-branch-pi]",
-        WORKER_TEST.replace("test_team_local_worker.py", "test_other.py"),
+        f"{TEAM_BRANCH_TEST}_extra[sqlite-branch-pi]",
+        TEAM_BRANCH_TEST.replace("test_team_local_worker.py", "test_other.py"),
+        f"{PERSONAL_COVERAGE_TEST}_extra",
     )
 
     selected = general_nodes((*worker_nodes("ubuntu-24.04"), *neighbours))
@@ -559,61 +562,85 @@ def test_only_the_tls_branch_test_leaves_the_general_worker_selection() -> None:
         ("macos-15", "3.11.18", "workflow_dispatch"),
     ],
 )
-def test_team_worker_report_is_required_with_each_general_matrix(
+def test_worker_graph_report_is_required_with_each_general_matrix(
     tmp_path: Path, system: str, python: str, event: str
 ) -> None:
     event_evidence(tmp_path, event)
-    shutil.rmtree(lane_directory(tmp_path, system, python, "team-worker"))
+    shutil.rmtree(lane_directory(tmp_path, system, python, "worker-graphs"))
 
     with pytest.raises(EvidenceFailure, match="exactly the planned lanes"):
         verify(tmp_path, event=event)
 
 
 @pytest.mark.parametrize(
-    ("change", "match"),
+    "reported",
     [
-        ("omitted", "Team worker results"),
-        ("other harness", "Team worker results"),
-        ("database", "Team worker results"),
-        ("moved", "Team worker results"),
-        ("duplicate", "duplicate tests"),
-        ("stale collection", "do not partition"),
-        ("wrong arguments", "different pytest arguments"),
+        worker_nodes("macos-15")[1:],
+        worker_nodes("macos-15")[:-1],
+        (f"{TEAM_BRANCH_TEST}[sqlite-branch-other]", *worker_nodes("macos-15")[1:]),
+        (f"{TEAM_BRANCH_TEST}[postgresql-branch-codex]", *worker_nodes("macos-15")[1:]),
     ],
+    ids=["missing branch", "missing personal", "other harness", "wrong database"],
 )
-def test_team_worker_evidence_requires_each_case_once_in_its_own_job(
-    tmp_path: Path, change: str, match: str
+def test_worker_graph_report_requires_the_exact_cases(
+    tmp_path: Path, reported: tuple[str, ...]
 ) -> None:
     complete_evidence(tmp_path)
-    system, python = "macos-15", "3.11.18"
-    worker = lane_directory(tmp_path, system, python, "team-worker")
-    first, *others = worker_nodes(system)
-    if change == "wrong arguments":
-        receipt = worker / "receipt.json"
-        data = parse_json_object(json.loads(receipt.read_text()))
-        data["arguments"] = ["-m", "not measurement", module_of(WORKER_TEST)]
-        receipt.write_text(json.dumps(data))
-    elif change == "stale collection":
-        nodes = tuple(node for node in complete_nodes(system) if node != first)
-        for lane in general_lanes(LANES):
-            directory = lane_directory(tmp_path, system, python, lane)
-            collection_files(directory, nodes)
-            rehash(directory, ["complete.txt"])
-    else:
-        if change in ("moved", "duplicate"):
-            general = lane_directory(tmp_path, system, python, "general-1")
-            child = assign(GENERAL_NODES, DURATIONS, LANES)[0][0]
-            write_junit(general / "child-1.xml", identities((*child.nodes, first)))
-            rehash(general, ["child-1.xml"])
-        if change == "other harness":
-            others.append(first.replace("codex", "other"))
-        if change == "database":
-            others.append(first.replace("sqlite", "postgresql"))
-        if change != "duplicate":
-            write_junit(worker / "junit.xml", identities(tuple(others)))
-            rehash(worker, ["junit.xml"])
+    worker = lane_directory(tmp_path, "macos-15", "3.11.18", "worker-graphs")
+    write_junit(worker / "junit.xml", identities(reported))
+    rehash(worker, ["junit.xml"])
+
+    with pytest.raises(EvidenceFailure, match="Worker graph results"):
+        verify(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("moved", "match"), [(True, "Worker graph results"), (False, "duplicate tests")]
+)
+def test_worker_graph_cases_cannot_move_to_or_repeat_in_general_jobs(
+    tmp_path: Path, moved: bool, match: str
+) -> None:
+    complete_evidence(tmp_path)
+    system, python = "ubuntu-24.04", "3.11.18"
+    general = lane_directory(tmp_path, system, python, "general-1")
+    child = assign(GENERAL_NODES, DURATIONS, LANES)[0][0]
+    write_junit(
+        general / "child-1.xml", identities((*child.nodes, PERSONAL_COVERAGE_TEST))
+    )
+    rehash(general, ["child-1.xml"])
+    if moved:
+        worker = lane_directory(tmp_path, system, python, "worker-graphs")
+        write_junit(worker / "junit.xml", identities(worker_nodes(system)[:-1]))
+        rehash(worker, ["junit.xml"])
 
     with pytest.raises(EvidenceFailure, match=match):
+        verify(tmp_path)
+
+
+def test_worker_graph_cases_must_be_in_the_complete_collection(tmp_path: Path) -> None:
+    complete_evidence(tmp_path)
+    system, python = "macos-15", "3.11.18"
+    nodes = tuple(
+        node for node in complete_nodes(system) if node != PERSONAL_COVERAGE_TEST
+    )
+    for lane in general_lanes(LANES):
+        directory = lane_directory(tmp_path, system, python, lane)
+        collection_files(directory, nodes)
+        rehash(directory, ["complete.txt"])
+
+    with pytest.raises(EvidenceFailure, match="do not partition"):
+        verify(tmp_path)
+
+
+def test_worker_graph_receipt_refuses_a_module_selector(tmp_path: Path) -> None:
+    complete_evidence(tmp_path)
+    worker = lane_directory(tmp_path, "macos-15", "3.11.18", "worker-graphs")
+    receipt = worker / "receipt.json"
+    data = parse_json_object(json.loads(receipt.read_text()))
+    data["arguments"] = ["-m", "not measurement", module_of(TEAM_BRANCH_TEST)]
+    receipt.write_text(json.dumps(data))
+
+    with pytest.raises(EvidenceFailure, match="different pytest arguments"):
         verify(tmp_path)
 
 
@@ -1008,7 +1035,7 @@ def test_launch_selection_preserves_each_native_collection_order(
 
     result = verify(tmp_path)
 
-    assert result == Verification(3, 31, 54 + local_total())
+    assert result == Verification(3, 31, complete_total())
 
 
 def test_sequence_failure_record_cannot_accompany_passing_evidence(
@@ -1528,7 +1555,7 @@ def test_general_lanes_may_collect_the_same_tests_in_another_order(
     result = verify(tmp_path)
 
     assert len(timings) == 3 * LANES
-    assert result.tests == 54 + local_total()
+    assert result.tests == complete_total()
 
 
 def test_observed_timings_cover_every_general_child(tmp_path: Path) -> None:
@@ -2017,7 +2044,7 @@ def test_linux_pull_request_lanes_keep_unscheduled_neighbours(
 
     result = verify(tmp_path)
 
-    assert result.tests == 55 + local_total()
+    assert result.tests == complete_total() + 1
 
 
 def test_macos_storage_receipt_requires_the_scheduled_ignores(tmp_path: Path) -> None:
@@ -2464,17 +2491,18 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
     ]
     assert [row["lane"] for row in rows["linux"][-2:]] == ["general-1", "general-1"]
     assert [row["lane"] for row in rows["macos_general"]] == [
-        "team-worker",
+        "worker-graphs",
         "general-1",
     ]
+    worker_arguments = f"{TEAM_BRANCH_TEST} {PERSONAL_COVERAGE_TEST}"
     assert [
         (row["os"], row["python"], row["databases"], row["pytest-arguments"])
         for row in (*rows["linux"], *rows["macos_general"])
-        if row["lane"] == "team-worker"
+        if row["lane"] == "worker-graphs"
     ] == [
-        ("ubuntu-24.04", "3.11.18", "sqlite,postgresql", WORKER_TEST),
-        ("ubuntu-24.04", "3.15.3", "sqlite,postgresql", WORKER_TEST),
-        ("macos-15", "3.11.18", "sqlite", WORKER_TEST),
+        ("ubuntu-24.04", "3.11.18", "sqlite,postgresql", worker_arguments),
+        ("ubuntu-24.04", "3.15.3", "sqlite,postgresql", worker_arguments),
+        ("macos-15", "3.11.18", "sqlite", worker_arguments),
     ]
     assert [row["lane"] for row in rows["linux"]].count("static-checks") == 2
     assert all(row["lane"] not in MACOS_ONLY_LAUNCH_LANES for row in rows["linux"])

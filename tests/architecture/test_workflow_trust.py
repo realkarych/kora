@@ -2271,7 +2271,10 @@ def macos_admission_violations(workflows: Workflows, plan: Plan) -> list[str]:
             f"{platform} plan: lane {row['lane']}"
             for platform in MACOS_PLATFORMS
             for row in plan[platform]
-            if (str(row["lane"]).startswith("general-") or row["lane"] == "team-worker")
+            if (
+                str(row["lane"]).startswith("general-")
+                or row["lane"] == "worker-graphs"
+            )
             != (platform == "macos_general")
         ),
         *(
@@ -2683,11 +2686,11 @@ def plan_a_general_macos_lane_into_the_platform_matrix(
     plan["macos"].append(plan["macos_general"].pop())
 
 
-def plan_the_team_worker_in_the_macos_platform_matrix(
+def plan_worker_graphs_in_the_macos_platform_matrix(
     workflows: Workflows, plan: Plan
 ) -> None:
     scheduled = plan["macos_general"]
-    worker = next(row for row in scheduled if row["lane"] == "team-worker")
+    worker = next(row for row in scheduled if row["lane"] == "worker-graphs")
     scheduled.remove(worker)
     plan["macos"].append(worker)
 
@@ -2723,7 +2726,7 @@ def add_a_macos_job_that_only_mentions_pushes(workflows: Workflows, plan: Plan) 
         run_storage_preparation_beside_the_macos_matrix,
         run_the_general_macos_lanes_in_pull_requests,
         plan_a_general_macos_lane_into_the_platform_matrix,
-        plan_the_team_worker_in_the_macos_platform_matrix,
+        plan_worker_graphs_in_the_macos_platform_matrix,
         run_the_macos_mutation_tooling_in_pull_requests,
         add_a_macos_job_to_pull_requests,
         add_a_macos_job_that_only_mentions_pushes,

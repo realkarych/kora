@@ -48,7 +48,7 @@ LANE_OUTCOMES = {
     "storage": TESTS_ONLY,
     "storage-source": TESTS_ONLY,
     "storage-installed-2": TESTS_ONLY,
-    "team-worker": TESTS_ONLY,
+    "worker-graphs": TESTS_ONLY,
     "local-runtime": WITHOUT_STATIC_CHECKS,
     "local-runtime-2": WITHOUT_STATIC_CHECKS,
     **dict.fromkeys(local_runtime_launch_lanes(MACOS), TESTS_ONLY),
@@ -79,7 +79,7 @@ UNPLANNED_LANES = (
     "local-runtime-launch",
     "local-runtime-launch-6",
     "local-runtime-pi",
-    "team-worker-2",
+    "worker-graphs-2",
 )
 SCAFFOLD_JOIN_FIELDS = (
     "PLAN_RESULT",
@@ -243,7 +243,7 @@ def lane_gate(platform: str | None, lane: str | None) -> str:
     if (
         platform == MACOS
         and lane
-        and (lane.startswith("general-") or lane == "team-worker")
+        and (lane.startswith("general-") or lane == "worker-graphs")
     ):
         return "macos-general"
     return "scaffold-lane"
@@ -255,7 +255,7 @@ def expected_lane_outcomes(platform: str, lane: str) -> dict[str, str]:
             "DEPENDENCIES_OUTCOME": "success",
             "FRONTEND_OUTCOME": "success",
             "TESTS_OUTCOME": "success",
-            "PRESERVE_OUTCOME": "skipped" if lane == "team-worker" else "success",
+            "PRESERVE_OUTCOME": "skipped" if lane == "worker-graphs" else "success",
             "UPLOAD_OUTCOME": "success",
             "FINAL_SYNC_OUTCOME": "success",
             "WORKFLOW_CANCELLED": "false",
@@ -352,7 +352,7 @@ def test_lane_completion_rejects_every_incomplete_outcome(
             in (
                 "local-runtime",
                 "local-runtime-2",
-                "team-worker",
+                "worker-graphs",
                 "storage-source",
                 "storage-installed-2",
             )
@@ -363,7 +363,7 @@ def test_lane_completion_rejects_every_incomplete_outcome(
     versions = (
         ("3.11.18", "3.15.3")
         if platform == LINUX
-        and lane in ("local-runtime", "local-runtime-2", "team-worker")
+        and lane in ("local-runtime", "local-runtime-2", "worker-graphs")
         else (values["KORA_SCAFFOLD_PYTHON"],)
     )
 
@@ -391,7 +391,7 @@ def test_lane_completion_rejects_every_incomplete_outcome(
         (MACOS, None, False),
     ],
 )
-@pytest.mark.parametrize("lane", ["local-runtime-2", "team-worker"])
+@pytest.mark.parametrize("lane", ["local-runtime-2", "worker-graphs"])
 def test_runtime_and_worker_lanes_require_a_supported_environment(
     tmp_path: Path, system: str, python: str | None, admitted: bool, lane: str
 ) -> None:
@@ -561,7 +561,7 @@ def test_lane_completion_accepts_exact_platform_and_lane_outcomes(
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("lane", ["general-1", "team-worker"])
+@pytest.mark.parametrize("lane", ["general-1", "worker-graphs"])
 def test_specialized_macos_gate_rejects_general_lanes(
     tmp_path: Path, lane: str
 ) -> None:
@@ -587,9 +587,9 @@ def test_specialized_macos_gate_rejects_general_lanes(
     [
         (MACOS, "3.11.18", "general-26", True),
         (MACOS, "3.11.18", "general-27", False),
-        (MACOS, "3.11.18", "team-worker", True),
-        (MACOS, "3.15.3", "team-worker", False),
-        (LINUX, "3.11.18", "team-worker", False),
+        (MACOS, "3.11.18", "worker-graphs", True),
+        (MACOS, "3.15.3", "worker-graphs", False),
+        (LINUX, "3.11.18", "worker-graphs", False),
         (MACOS, "3.11.18", "storage", False),
         (MACOS, "3.11.18", "static-checks", False),
         (MACOS, "3.15.3", "general-1", False),
@@ -601,7 +601,7 @@ def test_macos_general_gate_only_admits_the_scheduled_matrix(
 ) -> None:
     values: dict[str, str | None] = {
         **expected_lane_outcomes(
-            MACOS, "team-worker" if lane == "team-worker" else "general-1"
+            MACOS, "worker-graphs" if lane == "worker-graphs" else "general-1"
         ),
         "KORA_SCAFFOLD_OS": system,
         "KORA_SCAFFOLD_PYTHON": python,
