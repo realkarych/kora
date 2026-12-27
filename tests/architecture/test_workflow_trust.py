@@ -4,6 +4,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import cast
@@ -65,11 +66,16 @@ ALLOWED_WRITE_SCOPES = frozenset(
         "osv-scanner.yml:full-scan:security-events",
         "pages.yml:deploy:id-token",
         "pages.yml:deploy:pages",
+        "publish.yml:publish:actions",
+        "publish.yml:publish:contents",
     }
 )
 ALLOWED_TRIGGERS = frozenset({"pull_request", "push", "schedule", "workflow_dispatch"})
 RECOVERY_WORKFLOW = "ci-recovery.yml"
 RECOVERY_TRIGGER = {"workflow_run": {"workflows": ["CI"], "types": ["completed"]}}
+PUBLISH_TRIGGER = {
+    "workflow_run": {"workflows": ["Release packages"], "types": ["completed"]}
+}
 RECOVERY_STEP = "Classify the run and rerun an infrastructure failure once"
 RECOVERY_JOB = {
     "name": "Rerun a CI run that GitHub never executed",
@@ -114,6 +120,12 @@ ALLOWED_SECRET_SITES = frozenset(
         "daily-lanes.yml:jobs:report:steps:report:env:GITHUB_TOKEN",
         f"{RECOVERY_WORKFLOW}:jobs:recover:steps:{RECOVERY_STEP}:env:GITHUB_TOKEN",
         "ci.yml:jobs:report-master-lanes:steps:report:env:GITHUB_TOKEN",
+        "publish.yml:jobs:review:steps:candidate:env:GH_TOKEN",
+        "publish.yml:jobs:publish:steps:download:env:GH_TOKEN",
+        "publish.yml:jobs:publish:steps:sign:env:KORA_APT_SIGNING_KEY",
+        "publish.yml:jobs:publish:steps:sign:env:KORA_APT_PASSPHRASE",
+        "publish.yml:jobs:publish:steps:distribute:env:GH_TOKEN",
+        "publish.yml:jobs:publish:steps:distribute:env:KORA_TAP_DEPLOY_KEY",
     }
 )
 ISSUE_WRITER_CONDITIONS = {
@@ -406,7 +418,13 @@ def unreviewed_triggers(workflows: Workflows) -> list[str]:
         f"{name}: {trigger}"
         for name, document in workflows.items()
         if not (name == RECOVERY_WORKFLOW and document["on"] == RECOVERY_TRIGGER)
+        if not (name == "publish.yml" and document["on"] == PUBLISH_TRIGGER)
         for trigger in sorted(triggers(document) - ALLOWED_TRIGGERS)
+        if not (
+            name == "packages.yml"
+            and trigger == "release"
+            and table(document["on"])[trigger] == {"types": ["published"]}
+        )
     ]
 
 
@@ -1210,6 +1228,145 @@ def test_workflow_and_job_permissions_are_minimal() -> None:
     assert granted_writes == ALLOWED_WRITE_SCOPES
 
 
+@pytest.mark.parametrize(
+    ("tag", "on_master", "accepted"),
+    [
+        ("v0.3.0", True, True),
+        ("v0.3.0", False, False),
+        ("v0.3.0-rc.1", True, False),
+        ("v0.3.0\nartifact=injected", True, False),
+    ],
+)
+def test_release_event_binds_the_build_to_the_selected_tag_and_master_history(
+    tmp_path: Path, tag: str, on_master: bool, accepted: bool
+) -> None:
+    workflow = workflow_document("packages.yml")
+    source = table(table(workflow["jobs"])["source"])
+    step = step_list(source)[-1]
+    for path in (
+        "scripts/release/version.py",
+        "pyproject.toml",
+        "uv.lock",
+        "web/package.json",
+        "tests/fixtures/provider_tooling/project.toml",
+    ):
+        destination = tmp_path / path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / path, destination)
+    git(tmp_path, "init", "-q", "-b", "master")
+    git(tmp_path, "commit", "-q", "--allow-empty", "-m", "first")
+    git(tmp_path, "commit", "-q", "--allow-empty", "-m", "tagged")
+    sha = git(tmp_path, "rev-parse", "HEAD")
+    git(
+        tmp_path,
+        "update-ref",
+        "refs/remotes/origin/master",
+        "HEAD" if on_master else "HEAD^",
+    )
+    output = tmp_path / "output"
+
+    result = subprocess.run(
+        ["/bin/bash", "-e", "-c", str(step["run"])],
+        cwd=tmp_path,
+        env={
+            **git_environment(tmp_path),
+            "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+            "GITHUB_EVENT_NAME": "release",
+            "GITHUB_REF": f"refs/tags/{tag}",
+            "GITHUB_SHA": sha,
+            "GITHUB_RUN_ATTEMPT": "2",
+            "GITHUB_OUTPUT": str(output),
+            "RELEASE_TAG": tag,
+            "RELEASE_ID": "12345678",
+        },
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+
+    assert (result.returncode == 0) is accepted
+    if accepted:
+        assert (
+            output.read_text() == f"tag={tag}\nartifact=kora-{sha}-2-12345678-{tag}\n"
+        )
+    else:
+        assert not output.exists()
+
+
+def test_only_owner_release_builds_can_request_publication_from_master() -> None:
+    packages = workflow_document("packages.yml")
+    workflow = workflow_document("publish.yml")
+    master = (
+        "github.repository == 'realkarych/kora' && github.ref == 'refs/heads/master'"
+    )
+    checkout = {
+        "uses": "actions/checkout@" + REVIEWED_ACTION_COMMITS["actions/checkout"],
+        "with": {"fetch-depth": 0, "persist-credentials": False},
+    }
+
+    source = table(table(packages["jobs"])["source"])
+    jobs = table(workflow["jobs"])
+    review = table(jobs["review"])
+    publish = table(jobs["publish"])
+
+    assert table(packages["on"])["release"] == {"types": ["published"]}
+    assert source["if"] == (
+        "github.event_name != 'release' || (github.repository == 'realkarych/kora'"
+        " && github.event.release.prerelease && (github.actor == 'realkarych'"
+        " || github.actor == 'klukashka'))"
+    )
+    assert packages["name"] == "Release packages"
+    assert workflow["on"] == PUBLISH_TRIGGER
+    assert set(jobs) == {"review", "publish"}
+    assert review["if"] == (
+        master + " && github.event.workflow_run.event == 'release'"
+        " && github.event.workflow_run.conclusion == 'success'"
+        " && github.event.workflow_run.head_repository.id == github.event.repository.id"
+        " && (github.event.workflow_run.actor.login == 'realkarych'"
+        " || github.event.workflow_run.actor.login == 'klukashka')"
+    )
+    assert review["permissions"] == {"actions": "read", "contents": "read"}
+    assert "environment" not in review
+    assert review["outputs"] == {
+        "tag": "${{ steps.candidate.outputs.tag }}",
+        "review": "${{ steps.candidate.outputs.review }}",
+    }
+    assert publish["if"] == master + " && needs.review.outputs.review != ''"
+    assert publish["needs"] == "review"
+    assert publish["environment"] == "kora-release"
+    assert publish["permissions"] == {
+        "actions": "write",
+        "contents": "write",
+        "pages": "read",
+    }
+    assert publish["concurrency"] == {
+        "group": "kora-publication",
+        "cancel-in-progress": False,
+    }
+    for job in (review, publish):
+        assert job["runs-on"] == "ubuntu-24.04"
+        assert "continue-on-error" not in job
+        assert "env" not in job
+        assert step_list(job)[0] == checkout
+        for step in step_list(job):
+            assert "if" not in step
+            assert "continue-on-error" not in step
+    assert [step.get("run") for step in step_list(review)] == [
+        None,
+        "scripts/release/candidate.sh review",
+    ]
+    assert [step.get("run") for step in step_list(publish)] == [
+        None,
+        "scripts/release/candidate.sh download",
+        "scripts/release/sign-candidate.sh",
+        "scripts/release/publish.sh",
+    ]
+    assert step_list(publish)[1]["env"] == {
+        "GH_TOKEN": "${{ github.token }}",
+        "APPROVED": "${{ needs.review.outputs.review }}",
+    }
+
+
 def test_pages_publishes_only_the_checked_master_build() -> None:
     workflows = repository_workflows()
     master = (
@@ -1283,11 +1440,20 @@ def test_pages_requires_signed_metadata_after_the_first_release(
         git(tmp_path, "update-ref", ref, "HEAD")
     if ref is not None:
         git(tmp_path, "remote", "add", "origin", str(tmp_path))
+    curl = tmp_path / "curl"
+    curl.write_text(
+        "#!/bin/sh\necho '302 https://github.com/realkarych/kora/releases/tag/v1.2.3'\n"
+    )
+    curl.chmod(0o700)
 
     result = subprocess.run(
         [str(ROOT / "scripts/release/pages.sh"), str(site)],
         cwd=tmp_path,
-        env={**git_environment(tmp_path), "GIT_ALLOW_PROTOCOL": "file"},
+        env={
+            **git_environment(tmp_path),
+            "GIT_ALLOW_PROTOCOL": "file",
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        },
         capture_output=True,
         check=False,
         timeout=10,

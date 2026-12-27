@@ -4,7 +4,7 @@ description: "Choose a Kora package or source install for Apple silicon personal
 sidebar: { label: "Install" }
 ---
 
-Check [GitHub Releases](https://github.com/realkarych/kora/releases) first. If no release is listed there yet, Homebrew, APT, and standalone archives are not published yet. Start with [Install from source](#install-from-source) on an Apple silicon Mac, or [Offline compiler on macOS or Linux](#offline-compiler-on-macos-or-linux) on Intel macOS or Linux.
+Look for **Latest** on [GitHub Releases](https://github.com/realkarych/kora/releases). A pre-release may still be waiting for packages. Until the first stable release, start with [Install from source](#install-from-source) on an Apple silicon Mac, or [Offline compiler on macOS or Linux](#offline-compiler-on-macos-or-linux) on Intel macOS or Linux.
 
 | Platform | Package channels | Personal local agents | Optional integrations |
 | --- | --- | --- | --- |

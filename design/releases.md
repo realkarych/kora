@@ -1,6 +1,6 @@
 # Installing and releasing Kora
 
-The Kora application has its own `X.Y.Z` version. Graph releases, database migrations and pinned agents have separate lifecycles. Check [GitHub Releases](https://github.com/realkarych/kora/releases) for published versions. Before the first release, use the [source installation](../README.md#install-from-a-trusted-checkout).
+The Kora application has its own `X.Y.Z` version. Graph releases, database migrations and pinned agents have separate lifecycles. Check [GitHub Releases](https://github.com/realkarych/kora/releases) for the version marked **Latest**. Before the first stable release, use the [source installation](../docs/src/content/docs/install.md#install-from-source).
 
 | Operating system | Architecture | Package channels | Personal agents |
 | --- | --- | --- | --- |
@@ -90,79 +90,42 @@ The checksum detects corruption. The archive and its checksum share the GitHub r
 
 ## Personal setup and upgrades
 
-On Apple silicon, run `kora setup` for Codex or `kora setup --pi` for Pi. Kora looks for the pinned native executable under `$HOME/.local/share/kora/<agent>/<version>/` before searching `PATH`. An explicit `--codex`, `KORA_PERSONAL_CODEX` or `KORA_PERSONAL_PI` selects an absolute native path. Kora refuses wrappers. To install a missing agent, run `kora install-agent codex` or `kora install-agent pi` and follow the printed sign-in instructions. Repeat setup and check `kora doctor --personal`. See the [personal example](../README.md#install-kora) for the difference between preview and execution.
+On Apple silicon, run `kora setup` for Codex or `kora setup --pi` for Pi. Kora looks for the pinned native executable under `$HOME/.local/share/kora/<agent>/<version>/` before searching `PATH`. An explicit `--codex`, `KORA_PERSONAL_CODEX` or `KORA_PERSONAL_PI` selects an absolute native path. Kora refuses wrappers. To install a missing agent, run `kora install-agent codex` or `kora install-agent pi` and follow the printed sign-in instructions. Repeat setup and check `kora doctor --personal`. See the [personal example](../docs/src/content/docs/install.md#set-up-personal-runs-on-apple-silicon) for the difference between preview and execution.
 
 `kora update` checks GitHub on demand and shows upgrade advice. It changes no files. Before upgrading, stop the personal service with `kora down` and [back up the data](data.md#personal-sqlite-backups-and-upgrades). Use `brew upgrade realkarych/tap/kora`, `sudo apt update && sudo apt install --only-upgrade kora` or a new archive directory. Follow the database upgrade procedure when required, then check `kora --version`, `kora setup` and `kora doctor --personal`. A software downgrade cannot reverse a schema change. Removing a package preserves personal data, agent installations and private Homebrew copies. Remove unused version directories only after their processes have stopped.
 
 ## Release cycle
 
-Use a clean checkout, the project's [development tools](verification.md#local-checks), Bash, Git, GitHub CLI, `jq`, `shasum`, `curl` and GnuPG with `gpgv`. Authenticate `gh` and Git as an owner with write access to Kora and the existing `realkarych/homebrew-tap`. The [package workflow](../.github/workflows/packages.yml) has read-only repository access. It receives no signing key or tap token. Keep GitHub Pages configured for Actions, with deployment restricted to `master`.
+Release Kora from GitHub. The tag sets the version. You need no local checkout, version PR, command or subscription.
 
-### One-time signing setup
+1. In [Releases](https://github.com/realkarych/kora/releases), choose **Draft a new release**. Create a new tag such as `v0.1.0` on `master`. Add a title and notes, select **This is a pre-release** and click **Publish release**. Leave the asset list empty. The pre-release and source are public immediately.
+2. After [Release packages](https://github.com/realkarych/kora/actions/workflows/packages.yml) finishes, open the matching [Publish Kora](https://github.com/realkarych/kora/actions/workflows/publish.yml) run. Choose **Review deployments**, select **kora-release** and click **Approve and deploy**. Either `realkarych` or `klukashka` can start and approve a release.
 
-Generate a dedicated signing key outside the checkout. Protect it with a passphrase and keep an offline backup and revocation certificate. Never commit the key or use a personal signing key for APT.
+Use a higher `vX.Y.Z` each time. After `v0.1.0`, choose `v0.1.1` for a patch, `v0.2.0` for a minor release or `v1.0.0` for a major release. Each component has up to nine decimal digits with no leading zeroes. Use the pre-release checkbox on the final version tag. Saving a draft, pushing a tag alone or editing release notes does not start distribution.
 
-```sh
-export GNUPGHOME="$HOME/.local/share/kora-apt-signing"
-install -d -m 700 "$GNUPGHOME"
-gpg --quick-generate-key 'Kora APT <realkarych@users.noreply.github.com>' ed25519 sign 2y
-gpg --fingerprint
-```
+### What gets published
 
-Record the full primary fingerprint. For each release export `GNUPGHOME` and `KORA_APT_FINGERPRINT` in the publishing shell. The publisher checks the existing Pages key before any release write. Coordinate key renewal or rotation separately.
+The [build](../.github/workflows/packages.yml) runs with read-only access. Each runner applies the tag version to its disposable checkout using the pinned uv. Only Kora's version may change in the lockfile. The Python package, console, fixture, launchers, archives, Debian packages and formula use that version. The source checkout keeps its development version. The build binds the packages to the tag, commit, release ID and workflow attempt.
 
-### Bump the version
+The [publisher](../.github/workflows/publish.yml) runs from `master`. Its summary links the pre-release, commit, build and candidate digest. Approval authorizes just that build. The publisher downloads the same artifact, verifies its digest and contents, and signs the APT indexes. It adds the four archives, two Debian packages, `SHA256SUMS` and the public key `kora.asc` to the existing pre-release. Once the eight uploaded digests match, it keeps the title and notes, appends installation information and the signing fingerprint, and marks the release **Latest**.
 
-From clean, up-to-date `master` run **one** command. The initial `0.1.0` candidate already has a version, so start it at [qualification](#qualify-a-candidate).
+The publisher then updates only `Formula/kora.rb` in `realkarych/homebrew-tap`, pushes the signed indexes and public key to Kora's `gh-pages` branch, and starts **Documentation** on `master`. The [Pages build](../scripts/release/pages.sh) verifies the signatures and the two Debian packages downloaded from Releases before serving them alongside the guide under `/apt/`. The publisher checks the served files. Wait for **Publish Kora** to finish before starting the next release.
 
-```sh
-scripts/release.sh bump patch
-```
+### Recovery
 
-Choose `patch` for a fix, `minor` for new functionality or `major` for a breaking release. This creates a task worktree under `~/src/worktrees/kora`, updates the project and lockfile with `uv version`, synchronizes the console and provider fixture, checks the lockfile, commits and opens a PR. If your `uv` differs, the command fetches a temporary copy of the hash-pinned CI version to avoid lockfile format changes. Pass `--local` to stop before pushing. The checkout running the command stays on its original branch. Follow the [normal review and merge rules](contributing.md). A version PR never tags or publishes.
+If publication is interrupted, use **Re-run failed jobs** in the same **Publish Kora** run and approve the deployment again when prompted. Matching files and commits are reused. If GitHub left an [empty upload](https://docs.github.com/en/rest/releases/assets#upload-a-release-asset), the publisher removes only its own unfinished placeholder for an expected pre-release asset. The publisher refuses a moved tag, changed candidate, conflicting upload or channel downgrade. Never replace published files. Fix a bad stable release with a higher patch version. Candidate artifacts expire after 30 days.
 
-### Qualify a candidate
+If the build itself fails, the pre-release stays public and the stable channels stay put. Apply the [CI rerun rules](contributing.md#ci-reruns) to that build. An eligible build retry needs **Re-run all jobs** so every package belongs to one attempt. For a source fix, merge the fix and choose a new tag.
 
-After the squash merge, fast-forward a clean `master` and run
+### Repository configuration
 
-```sh
-git pull --ff-only origin master
-scripts/release.sh prepare
-scripts/release.sh status
-```
+Keep the `kora-release` environment restricted to the `master` branch with the two owners as required reviewers and administrator bypass disabled. Only the publishing job uses it. Keep release immutability off because the pre-release must accept files after it becomes public. The Pages deployment environment stays restricted to `master`.
 
-`prepare` dispatches missing manual runs of full CI, storage, conformance lifetime and packages. It never retries an unsuccessful run. Check [rerun rules](contributing.md#ci-reruns) before any recovery. `status` reads the latest manual runs for this exact commit. It fails on missing or unsuccessful jobs and checks the candidate artifact identity and expiry. If master moves, use a clean worktree at the already qualified master commit to inspect or publish it. Never mix evidence across revisions.
+| Environment setting | Purpose |
+| --- | --- |
+| Secret `KORA_APT_SIGNING_KEY` | ASCII-armored dedicated OpenPGP signing subkey, with the primary private key kept offline |
+| Secret `KORA_APT_PASSPHRASE` | Unlocks the subkey in an isolated temporary keyring |
+| Variable `KORA_APT_FINGERPRINT` | Full uppercase primary fingerprint |
+| Secret `KORA_TAP_DEPLOY_KEY` | SSH deploy key with write access to `realkarych/homebrew-tap` only |
 
-Inspect every linked run and its evidence, including the [release measurements](verification.md#measurements-and-qualification). On an Apple silicon Mac, download the qualified candidate to a fresh directory. The command verifies the ZIP digest, revision, six packages, Homebrew formula and APT indexes.
-
-```sh
-review="$HOME/kora-review-$(git rev-parse --short HEAD)"
-scripts/release.sh status --download "$review"
-tar -xzf "$review"/assets/kora-*-darwin-arm64.tar.gz -C "$review"
-app="$review/kora-$(uv version --short)-darwin-arm64/bin/kora"
-"$app" --version
-```
-
-### Check live compatibility
-
-On Apple silicon, use `"$app" install-agent codex` and `"$app" install-agent pi` for first-time setup. Sign in to both using the printed commands. After inspecting the evidence, opt in to the [live Codex](verification.md#codex-with-a-chatgpt-subscription) and [live Pi](verification.md#pi-with-a-chatgpt-subscription) checks outside CI. **This step consumes your ChatGPT subscription.** It runs one native Codex check, then two batches of feedback and two weekly reports per agent, including service restarts.
-
-```sh
-scripts/release.sh live --use-subscription
-```
-
-This downloads and verifies the qualified candidate again, checks both pinned executables and uses the bundled Python and CLI in a private temporary installation. The native Codex check adds locked test dependencies in a temporary virtual environment. The command stops on the first failure. After all five checks pass, it writes `$HOME/kora-live-<artifact-id>.md` with the review ID, versions, checks and UTC completion times. It records no credentials or conversation content. Inspect the report. Repeating the command can spend more usage and requires moving the previous report first.
-
-### Publish the reviewed bytes
-
-Only an owner who has verified complete successful evidence may publish. Use the command printed by `live` with the actual review ID and report path. The ID binds the commit, workflow runs, attempts and candidate artifact. The live report stays on the owner's machine. The publisher checks the review ID and successful version labels in that file. The owner verifies the results.
-
-```sh
-scripts/release.sh publish --reviewed "$review_id" --live-report "$HOME/kora-live-$artifact_id.md"
-```
-
-The command verifies the candidate archive, inventory, checksums and regenerated formula. It signs and verifies APT metadata locally, checks the tap and Pages destinations and fills a draft GitHub release with the six packages, `SHA256SUMS` and the public key `kora.asc`. Only after verifying every uploaded digest does it publish `vX.Y.Z`, update `Formula/kora.rb`, push the signed indexes and public key to `gh-pages` and dispatch the documentation workflow on `master`. Release notes include the APT fingerprint.
-
-The [Pages build](../scripts/release/pages.sh) reserves `/apt/` alongside the documentation. Before the first release it leaves the site alone. On every subsequent publication it checks the key against the latest release, verifies both signatures, downloads the two corresponding Debian packages from GitHub Releases and verifies them against the signed indexes. Only metadata lives on `gh-pages`. The publisher checks the public key, signed index, package lists and both served packages against the reviewed files.
-
-Publication across services is sequential. If interrupted, preserve the candidate and run the same publish command again. It accepts matching assets, fills missing draft uploads and resumes incomplete channels. Mismatched tags, modified files and newer versions stop publication. Investigate conflicting drafts or partial failed uploads before correcting them. Never overwrite a published asset. Ship a new patch for a bad public release. Candidates expire after 30 days, so finish publication while the reviewed artifact is still available.
+Keep the encrypted backup and revocation certificate separate from the repository. The initial primary fingerprint is `EE6B04CF781C847E67E580C570B8B464B11ADFC5`. Plan renewal before the signing subkey expires on 25 December 2028 UTC. Coordinate key rotation separately. The publisher stops if the public key differs from the one already on Pages.

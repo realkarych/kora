@@ -8,7 +8,13 @@ fail() {
   exit 1
 }
 
-[[ $# == 2 && -d $1 && ! -L $1 ]] || fail 'Usage: sign-apt.sh OUT FINGERPRINT'
+[[ ( $# == 2 || ( $# == 3 && $3 == --passphrase-stdin ) ) && -d $1 && ! -L $1 ]] ||
+  fail 'Usage: sign-apt.sh OUT FINGERPRINT [--passphrase-stdin]'
+passphrase=
+if [[ $# == 3 ]]; then
+  IFS= read -r passphrase
+  [[ -n $passphrase ]] || fail 'Empty signing passphrase'
+fi
 [[ $2 =~ ^[[:xdigit:]]{40}$ ]] || fail 'Expected a full primary fingerprint'
 fingerprint=$(printf '%s' "$2" | tr 'a-f' 'A-F')
 [[ ${GNUPGHOME:-} == /* && -d $GNUPGHOME && -O $GNUPGHOME && ! -L $GNUPGHOME ]] ||
@@ -32,9 +38,12 @@ primary=$("${gpg[@]}" --with-colons --show-keys "$stage/kora.asc" |
 "${gpg[@]}" --output "$stage/keyring.gpg" --dearmor "$stage/kora.asc"
 
 stable=dists/stable
-sign=(gpg --no-options --homedir "$home" --local-user "$fingerprint" --digest-algo SHA256)
-"${sign[@]}" --output "$stage/Release.gpg" --armor --detach-sign "$stage/Release"
-"${sign[@]}" --output "$stage/InRelease" --clearsign "$stage/Release"
+sign=("${gpg[@]}" --local-user "$fingerprint" --digest-algo SHA256)
+if [[ $# == 3 ]]; then
+  sign+=(--pinentry-mode loopback --passphrase-fd 3)
+fi
+"${sign[@]}" --output "$stage/Release.gpg" --armor --detach-sign "$stage/Release" 3<<< "$passphrase"
+"${sign[@]}" --output "$stage/InRelease" --clearsign "$stage/Release" 3<<< "$passphrase"
 gpgv --keyring "$stage/keyring.gpg" "$stage/Release.gpg" "$stable/Release"
 gpgv --keyring "$stage/keyring.gpg" "$stage/InRelease"
 chmod 644 "$stage/kora.asc" "$stage/Release.gpg" "$stage/InRelease"
