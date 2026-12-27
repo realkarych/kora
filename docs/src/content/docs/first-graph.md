@@ -87,11 +87,10 @@ If you are on Linux or only checking the compiler, you can stop here and continu
 
 ## Run on synthetic input
 
-Running the graph requires the local service on an Apple silicon Mac. Each new `kora run` uses your Codex or Pi subscription quota. Start the service if stopped (`kora setup` or `kora up`, adding `--pi` for Pi), then start a run with `kora run`.
+Running the graph requires the local service on an Apple silicon Mac. Each time you run the example below, Kora calls the model and uses your Codex or Pi subscription quota. Start the service if stopped (`kora setup` or `kora up`, adding `--pi` for Pi), then start a run with `kora run`.
 
 ```sh
 kora run graph.py \
-  --idempotency-key support-001 \
   --param 'message="My parcel arrived three days late."' \
   --json
 ```
@@ -135,15 +134,12 @@ kora open run_ID
 
 See [Use the web console](./console.md) for filtering runs, inspecting branches, and launching graphs from the browser.
 
-## Test replay and a second message
+## <span id="test-replay-and-a-second-message"></span>Try a second message
 
-Run the exact `support-001` command again with the same message. Kora returns the saved run without calling the model again. Sending `support-001` with a different message fails with `API004`. Omitting a required `--param` fails with `API003` and leaves the key free.
-
-Use a fresh idempotency key for a new message.
+Use `kora result run_ID` to read the saved answer again. To start a new run, change the message in `--param` and run the command below.
 
 ```sh
 kora run graph.py \
-  --idempotency-key support-002 \
   --param 'message="My card was charged twice for one order."' \
   --json
 ```

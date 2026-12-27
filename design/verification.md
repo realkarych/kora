@@ -476,7 +476,9 @@ PY
 
 When a build, test, generator or fixture starts reading Markdown, check its inputs in both revisions, even for unchanged documents. In that PR, either keep the reader running on editorial changes or require full CI for its inputs and add a regression test.
 
-Tests read import invariants from the architecture chapter, CEL limits from the graph chapter and shell-policy vocabulary from the trust chapter. Changes to those three chapters require full CI. The tutorial tests read [Your first graph](../docs/src/content/docs/first-graph.md) and [Build a multi-step graph](../docs/src/content/docs/graphs.md). Changes under `docs/` also run full CI. Preserve schema pointer coverage in [the IR tests](../tests/ir/test_ir_schema_generation.py).
+Tests read import invariants from the architecture chapter, CEL limits from the graph chapter and shell-policy vocabulary from the trust chapter. Changes to those three chapters require full CI. Preserve schema pointer coverage in [the IR tests](../tests/ir/test_ir_schema_generation.py).
+
+The [tutorial tests](../tests/api/test_docs_tutorials.py) run commands from [Your first graph](../docs/src/content/docs/first-graph.md), [Build a multi-step graph](../docs/src/content/docs/graphs.md), [Runs and diagnostics](../docs/src/content/docs/runs.md) and [Troubleshooting](../docs/src/content/docs/troubleshoot.md). Changes under `docs/` run full CI in either language.
 
 For pull requests, `change-scope` checks out the full history and runs the [classifier](../scripts/ci/editorial_scope.py) from the base revision. An unknown input, incomplete comparison, mixed change or structural edit requires full verification. On pushes to master, scheduled runs and manual runs, the same step selects full verification without checking out the repository.
 

@@ -197,6 +197,7 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
     [
         ([], ["KORA_PERSONAL_CODEX", "working directory"]),
         (["deploy"], ["without external command files"]),
+        (["demo"], ["recovers the same run by default", "new key for a fresh demo"]),
         (
             ["api"],
             [
@@ -218,6 +219,8 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
             [
                 "API003",
                 "--idempotency-key",
+                "Optional. Omit for a new run.",
+                "reuse the same key and inputs",
                 "original pending receipt",
                 "kora runs or kora events",
             ],
@@ -238,7 +241,15 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
         ),
         (["experiment"], ["recorded team installation", "KORA_URL", "KORA_TOKEN"]),
         (["runs"], ["Supply each filter only once"]),
-        (["run"], ["Supply once per start", "Repeat for each input"]),
+        (
+            ["run"],
+            [
+                "--idempotency-key",
+                "Optional. Omit for a new run.",
+                "reuse the same key and inputs",
+                "Repeat for each input",
+            ],
+        ),
     ],
 )
 async def test_operator_help(command: list[str], phrases: list[str]) -> None:

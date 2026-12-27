@@ -75,6 +75,10 @@ CONFIGURATION_PREFIX: str = "kora: invalid logging configuration"
 DATABASE_CONFIGURATION_PREFIX: str = "kora: invalid database configuration"
 DATABASE_GROUP: str = "db"
 GRAPH_VERSION_HELP = "Graph version ID (gv_... from deploy or launchable-graphs)."
+START_KEY_HELP = (
+    "Optional. Omit for a new run. For retries, reuse the same key and inputs "
+    "with the same graph version."
+)
 StateDir = Annotated[
     str | None,
     typer.Option(
@@ -1661,7 +1665,7 @@ def compose_application(
         short_help="Preview or run the bundled feedback graph.",
         help="Preview four sample messages offline. With --run, deploy feedback "
         "and wait for a real personal agent. New versions become the default. "
-        "Repeat the command with the same key to recover the run.",
+        "Repeating the command recovers the same run by default.",
     )
     def demo(
         run: bool = typer.Option(
@@ -1672,7 +1676,7 @@ def compose_application(
         ),
         state_dir: StateDir = None,
         idempotency_key: str | None = typer.Option(
-            None, "--idempotency-key", help="Use a fresh key only for new work."
+            None, "--idempotency-key", help="Optional. Use a new key for a fresh demo."
         ),
         timeout: WaitTimeout = None,
         as_json: bool = typer.Option(False, "--json"),
@@ -2067,9 +2071,7 @@ def compose_application(
         namespace: str | None = typer.Option(None, "--namespace"),
         state_dir: StateDir = None,
         idempotency_key: str | None = typer.Option(
-            None,
-            "--idempotency-key",
-            help="Supply once per start. Reuse the same key and inputs for a retry.",
+            None, "--idempotency-key", help=START_KEY_HELP
         ),
         param: Annotated[
             list[str] | None,
@@ -2121,9 +2123,7 @@ def compose_application(
             None, "--graph-version", help=GRAPH_VERSION_HELP
         ),
         idempotency_key: str | None = typer.Option(
-            None,
-            "--idempotency-key",
-            help="Supply once per start. Reuse the same key and inputs for a retry.",
+            None, "--idempotency-key", help=START_KEY_HELP
         ),
         param: Annotated[
             list[str] | None,

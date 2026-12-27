@@ -110,7 +110,6 @@ kora compile graph.py --format json >graph.json
 
 ```sh
 kora run graph.py --json \
-  --idempotency-key route-single-001 \
   --param 'tickets={
     "incoming": "My parcel never arrived",
     "open": [
@@ -128,11 +127,10 @@ kora run graph.py --json \
 
 ![Запуск route_ticket, где choose выбрал link, пропустил review и завершился на audit.](../../../../public/screens/nodes-light.png)
 
-Теперь передайте неоднозначное обращение, подходящее к двум открытым тикетам, указав новый ключ идемпотентности.
+Теперь передайте неоднозначное обращение, подходящее к двум открытым тикетам.
 
 ```sh
 kora run graph.py --json \
-  --idempotency-key route-multi-001 \
   --param 'tickets={
     "incoming": "Charged twice on my invoice",
     "open": [
