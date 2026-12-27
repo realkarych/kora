@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
+from scripts.ci.lane_limits import FALLBACK_LANES
 from scripts.ci.lane_plan import (
     LOCAL_RUNTIME_LAUNCH_LANES,
     MACOS_ONLY_LAUNCH_LANES,
-    MAXIMUM_LANES,
     local_runtime_launch_lanes,
 )
 from tests.support.workflows import table, workflow_document
@@ -44,7 +44,7 @@ LANE_OUTCOMES = {
     "general-8": TESTS_ONLY,
     "general-10": TESTS_ONLY,
     "general-20": TESTS_ONLY,
-    f"general-{MAXIMUM_LANES}": TESTS_ONLY,
+    f"general-{FALLBACK_LANES}": TESTS_ONLY,
     "storage": TESTS_ONLY,
     "storage-source": TESTS_ONLY,
     "storage-installed-2": TESTS_ONLY,
@@ -70,7 +70,7 @@ PLATFORM_LANES = tuple(
 )
 UNPLANNED_LANES = (
     "general-0",
-    f"general-{MAXIMUM_LANES + 1}",
+    f"general-{FALLBACK_LANES + 1}",
     "general-01",
     "general-",
     "conformance",
@@ -414,7 +414,7 @@ def test_penultimate_general_lane_requires_uploaded_evidence(
     values: dict[str, str | None] = {
         **expected_lane_outcomes(LINUX, "general-1"),
         "KORA_SCAFFOLD_OS": LINUX,
-        "KORA_SCAFFOLD_LANE": f"general-{MAXIMUM_LANES - 1}",
+        "KORA_SCAFFOLD_LANE": f"general-{FALLBACK_LANES - 1}",
         "UPLOAD_OUTCOME": upload,
     }
 
@@ -424,14 +424,14 @@ def test_penultimate_general_lane_requires_uploaded_evidence(
 
 
 @pytest.mark.parametrize("upload", ["success", "skipped"])
-@pytest.mark.parametrize("number", range(24, 40))
+@pytest.mark.parametrize("number", range(24, 46))
 @pytest.mark.parametrize(
     ("system", "python", "limit"),
     [
-        (LINUX, "3.11.18", 38),
-        (LINUX, "3.15.3", 38),
+        (LINUX, "3.11.18", 44),
+        (LINUX, "3.15.3", 44),
         (LINUX, "3.14.0", 26),
-        (MACOS, "3.11.18", 26),
+        (MACOS, "3.11.18", 30),
     ],
 )
 def test_general_lane_requires_its_environment_limit_and_uploaded_evidence(
@@ -585,8 +585,8 @@ def test_specialized_macos_gate_rejects_general_lanes(
 @pytest.mark.parametrize(
     ("system", "python", "lane", "admitted"),
     [
-        (MACOS, "3.11.18", "general-26", True),
-        (MACOS, "3.11.18", "general-27", False),
+        (MACOS, "3.11.18", "general-30", True),
+        (MACOS, "3.11.18", "general-31", False),
         (MACOS, "3.11.18", "worker-graphs", True),
         (MACOS, "3.15.3", "worker-graphs", False),
         (LINUX, "3.11.18", "worker-graphs", False),

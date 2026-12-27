@@ -8,10 +8,10 @@ from typing import cast
 
 import pytest
 
+from scripts.ci.lane_limits import FALLBACK_LANES
 from scripts.ci.lane_plan import (
     LOCAL_RUNTIME_LAUNCH_LANES,
     MACOS_ONLY_LAUNCH_LANES,
-    MAXIMUM_LANES,
     local_runtime_launch_lanes,
 )
 from tests.measurements.storage_evidence_common import EvidenceFailure, junit_nodes
@@ -212,9 +212,9 @@ LANE_NAMES = [
     ("macos-15", "general-17", True),
     ("macos-15", "general-19", True),
     ("macos-15", "general-20", True),
-    ("macos-15", f"general-{MAXIMUM_LANES - 1}", True),
-    ("macos-15", f"general-{MAXIMUM_LANES}", True),
-    ("macos-15", f"general-{MAXIMUM_LANES + 1}", False),
+    ("macos-15", f"general-{FALLBACK_LANES - 1}", True),
+    ("macos-15", f"general-{FALLBACK_LANES}", True),
+    ("macos-15", f"general-{FALLBACK_LANES + 1}", False),
     ("macos-15", "general-01", False),
     ("ubuntu-24.04", "general-9", True),
     ("ubuntu-24.04", "general-10", True),
@@ -224,9 +224,9 @@ LANE_NAMES = [
     ("ubuntu-24.04", "general-17", True),
     ("ubuntu-24.04", "general-19", True),
     ("ubuntu-24.04", "general-20", True),
-    ("ubuntu-24.04", f"general-{MAXIMUM_LANES - 1}", True),
-    ("ubuntu-24.04", f"general-{MAXIMUM_LANES}", True),
-    ("ubuntu-24.04", f"general-{MAXIMUM_LANES + 1}", False),
+    ("ubuntu-24.04", f"general-{FALLBACK_LANES - 1}", True),
+    ("ubuntu-24.04", f"general-{FALLBACK_LANES}", True),
+    ("ubuntu-24.04", f"general-{FALLBACK_LANES + 1}", False),
     ("ubuntu-24.04", "general-01", False),
     ("ubuntu-24.04", "conformance", False),
     ("macos-15", "remainder", False),
@@ -265,12 +265,12 @@ def test_lane_shell_admits_only_planned_lane_names(
         *(
             (system, python, f"general-{number}", number <= limit)
             for system, python, limit in (
-                ("ubuntu-24.04", "3.11.18", 38),
-                ("ubuntu-24.04", "3.15.3", 38),
+                ("ubuntu-24.04", "3.11.18", 44),
+                ("ubuntu-24.04", "3.15.3", 44),
                 ("ubuntu-24.04", "3.14.0", 26),
-                ("macos-15", "3.11.18", 26),
+                ("macos-15", "3.11.18", 30),
             )
-            for number in range(24, 40)
+            for number in range(24, 46)
         ),
         ("macos-15", "3.11.18", "storage-source", True),
         ("macos-15", "3.15.3", "storage-source", False),

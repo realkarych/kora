@@ -1,13 +1,16 @@
 import sys
 
-MAXIMUM_LANES = 26
+MAXIMUM_LANES = 30
+FALLBACK_LANES = 26
 UBUNTU_PYTHON_FLOOR = "ubuntu-24.04-3.11.18"
-UBUNTU_LANE_LIMITS = {UBUNTU_PYTHON_FLOOR: 38, "ubuntu-24.04-3.15.3": 38}
+UBUNTU_LANE_LIMITS = {UBUNTU_PYTHON_FLOOR: 44, "ubuntu-24.04-3.15.3": 44}
 UBUNTU_MAXIMUM_LANES = max(UBUNTU_LANE_LIMITS.values())
 
 
 def general_lane_limit(key: str) -> int:
-    return UBUNTU_LANE_LIMITS.get(key, MAXIMUM_LANES)
+    if key == "macos-15-3.11.18":
+        return MAXIMUM_LANES
+    return UBUNTU_LANE_LIMITS.get(key, FALLBACK_LANES)
 
 
 def general_lanes(count: int) -> tuple[str, ...]:

@@ -82,12 +82,16 @@ UBUNTU_LANE_COUNTS = (
     ("3.11.18", 30),
     ("3.11.18", 31),
     ("3.11.18", 38),
+    ("3.11.18", 39),
+    ("3.11.18", 44),
     ("3.15.3", 24),
     ("3.15.3", 27),
     ("3.15.3", 28),
     ("3.15.3", 31),
     ("3.15.3", 32),
     ("3.15.3", 38),
+    ("3.15.3", 39),
+    ("3.15.3", 44),
 )
 GENERAL_NODES = (
     "tests/test_general.py::TestCase::test_value[sqlite-a::b/c]",
@@ -1887,10 +1891,10 @@ def test_record_refuses_an_unplanned_lane_before_reading_evidence(
 @pytest.mark.parametrize(
     ("system", "python", "databases", "lane"),
     [
-        ("ubuntu-24.04", "3.15.3", "sqlite,postgresql", "general-39"),
+        ("ubuntu-24.04", "3.15.3", "sqlite,postgresql", "general-45"),
         ("macos-15", "3.15.3", "sqlite", "local-runtime-2"),
         ("macos-15", "3.11.18", "sqlite,postgresql", "local-runtime-2"),
-        ("ubuntu-24.04", "3.11.18", "sqlite,postgresql", "general-39"),
+        ("ubuntu-24.04", "3.11.18", "sqlite,postgresql", "general-45"),
     ],
 )
 def test_record_refuses_extra_lanes_outside_the_supported_environment(
@@ -2307,8 +2311,8 @@ def test_lane_assignment_writes_planned_nodes_and_records_evidence(
     [
         ("macos-15", "3.11.18", "general-3", "2"),
         ("macos-15", "3.11.18", "general-1", str(MAXIMUM_LANES + 1)),
-        ("ubuntu-24.04", "3.11.18", "general-1", "39"),
-        ("ubuntu-24.04", "3.15.3", "general-1", "39"),
+        ("ubuntu-24.04", "3.11.18", "general-1", "45"),
+        ("ubuntu-24.04", "3.15.3", "general-1", "45"),
     ],
 )
 def test_lane_assignment_refuses_a_lane_outside_its_plan(
@@ -2375,10 +2379,10 @@ def test_capacity_reports_bounded_module_names_without_parameters() -> None:
 @pytest.mark.parametrize(
     ("cases", "second_rate", "required"),
     [
-        (117, TARGET_MILLISECONDS // 2, (39, 20)),
-        (115, TARGET_MILLISECONDS, (None, None)),
-        (117, TARGET_MILLISECONDS, (39, 39)),
-        (120, TARGET_MILLISECONDS, (40, 40)),
+        (135, TARGET_MILLISECONDS // 2, (45, 23)),
+        (133, TARGET_MILLISECONDS, (None, None)),
+        (135, TARGET_MILLISECONDS, (45, 45)),
+        (138, TARGET_MILLISECONDS, (46, 46)),
     ],
 )
 def test_plan_reports_all_environments_when_a_linux_profile_overflows(
@@ -2412,14 +2416,14 @@ def test_plan_reports_all_environments_when_a_linux_profile_overflows(
     ):
         key = f"ubuntu-24.04-{python}"
         expected = "no fit" if count is None else str(count)
-        refused = count is None or count > 38
+        refused = count is None or count > 44
         assert key in line
-        assert f"{expected}/38 lanes" in line
+        assert f"{expected}/44 lanes" in line
         assert f"{cases} tests in {cases} new modules" in line
         assert ("no admitted plan" in line) is refused
         assert (key in str(error.value)) is refused
     assert "macos-15" in lines[2]
-    assert "1/26 lanes" in lines[2]
+    assert "1/30 lanes" in lines[2]
     assert "private" not in summary.getvalue()
 
 
@@ -2801,8 +2805,8 @@ def test_scaffold_joins_exact_evidence_from_the_last_ubuntu_lane(
     ("key", "count"),
     [
         ("macos-15-3.11.18", MAXIMUM_LANES + 1),
-        ("ubuntu-24.04-3.11.18", 39),
-        ("ubuntu-24.04-3.15.3", 39),
+        ("ubuntu-24.04-3.11.18", 45),
+        ("ubuntu-24.04-3.15.3", 45),
     ],
 )
 def test_planned_counts_refuse_the_first_lane_above_each_limit(
