@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 from typing import Literal
 
@@ -28,6 +29,7 @@ from tests.api.personal_dag_support import (
 from tests.api.personal_wave2_support import SINGLE_RETRY
 from tests.api.test_attempt_trace_api import AGENT, trace_path
 from tests.api.test_attempt_trace_retries import RejectedRetry
+from tests.db.closing import WriterCutoffLoop
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
 
@@ -151,6 +153,52 @@ async def test_rejected_candidate_and_retry_have_separate_evidence(
         "StructuredOutput",
     ]
     assert b"private_marker" not in api_capture.reader.data
+
+
+@pytest.mark.parametrize(("delay", "expected"), [(3, "present"), (10, "unavailable")])
+def test_personal_trace_storage_respects_worker_budget_on_validation_failure(
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+    delay: int,
+    expected: str,
+) -> None:
+    loop = WriterCutoffLoop()
+    staged: list[str] = []
+
+    class Delayed(AgentArtifacts):
+        async def save_trace(
+            self, ctx: ProtocolContext, claim: WorkerClaim, payload: bytes
+        ) -> ContentRef:
+            staged.append(claim.attempt_id)
+            loop.advance_to(loop.time() + delay)
+            return await super().save_trace(ctx, claim, payload)
+
+    async def exercise() -> AttemptTraceOutlineResponse:
+        async with running_scenario(
+            storage_dir, api_capture, preparer, storage=Delayed
+        ) as flow:
+            await flow.execute(
+                AGENT, {"input": "test"}, {"triage": {"groups": [{}]}}, fails=True
+            )
+            identity = (await trace_path(flow, "triage")).split("/")[-2]
+            outline = (
+                await flow.client.attempt_trace("default", flow.run_id, identity)
+            ).response
+            assert isinstance(outline, AttemptTraceOutlineResponse)
+            return outline
+
+    with asyncio.Runner(loop_factory=lambda: loop) as runner:
+        outline = runner.run(exercise())
+
+    assert staged == [outline.attempt_id[4:]]
+    assert outline.status == "failed"
+    assert outline.validation_diagnosis is not None
+    assert outline.validation_diagnosis.rule == "required"
+    assert outline.sections["prompt"].availability == "present"
+    assert outline.sections["validation"].availability == "present"
+    assert outline.sections["raw_output"].availability == expected
+    assert outline.sections["turns"].availability == expected
 
 
 @pytest.mark.asyncio

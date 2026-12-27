@@ -81,6 +81,9 @@ from kora.protocols.time import Clock
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.protocols.worker_heartbeats import WorkerHeartbeat
 
+TRACE_CHECK_SECONDS = 2.0
+SETTLEMENT_RESERVE_SECONDS = 3.0
+
 
 class AgentExecutionRefused(ValueError):
     def __init__(self) -> None:
@@ -497,11 +500,11 @@ class AgentExecution:
             or not self._supports_trace(claim)
         ):
             return None
-        deadline = asyncio.get_running_loop().time() + min(
-            2.0, self.limits.read_seconds
-        )
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        deadline = started + min(TRACE_CHECK_SECONDS, self.limits.read_seconds)
         try:
-            async with asyncio.timeout_at(deadline):
+            async with asyncio.timeout_at(deadline) as timer:
                 checked = decode_trace(trace.payload, digest=trace.digest)
                 if not checked.turns:
                     return None
@@ -541,15 +544,21 @@ class AgentExecution:
                     )
                 if self.team is not None:
                     self._confirm()
-                now = self.clock.now()
-                if any(
-                    cutoff is not None and (cutoff - now).total_seconds() < 3
-                    for cutoff in (
-                        current.attempt.deadline,
-                        current.attempt.lease_until,
-                    )
-                ):
+                lease = current.attempt.lease_until
+                if lease is None:
                     return None
+                cutoff = min(lease, current.attempt.deadline or lease)
+                now = loop.time()
+                remaining = (cutoff - self.clock.now()).total_seconds()
+                if remaining < SETTLEMENT_RESERVE_SECONDS:
+                    return None
+                if self.team is None:
+                    timer.reschedule(
+                        min(
+                            started + self.limits.read_seconds,
+                            now + remaining - SETTLEMENT_RESERVE_SECONDS,
+                        )
+                    )
                 content = await self.records.stage_trace(
                     claim, descriptor, checked.payload
                 )
