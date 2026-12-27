@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Decide what a failed job may trigger | [CI intake](ci-intake/README.md) · offline | Only the authorized `kora-fix` label requests a fix. A direct CI event can ask for a diagnosis. |
 | Choose the next step from one log | [ci_decision](ci-decision/README.md) · one Codex step on a personal Mac | Check the action and quote on [three cases](ci-decision/README.md#try-one-log-at-a-time). [Team handoff](ci-decision/README.md#hand-a-reviewed-version-to-a-teammate) uses a pinned release. |
-| Ask a second agent to check the diagnosis | [ci_triage](ci-triage/graph.py) · two personal Codex steps | [Run the chain](#get-a-second-opinion-on-apple-silicon). Read `supported` even when the run succeeds. |
+| Ask a second agent to check the diagnosis | [ci_triage](ci-triage/graph.py) · two Codex steps on a personal Mac or a Team server with a local worker | [Run the chain](#get-a-second-opinion-on-apple-silicon). Read `supported` even when the run succeeds. |
 | Catch an invented quote before review | [checked-review](checked-review/rehearse.py) · offline | [Compare recorded answers](#start-without-a-model). The [Inbox exercise](checked-review/README.md) uses a separate test installation. |
 | Reproduce the race and check a proposed fix | [flaky test](flaky-test/README.md) · offline | Wait for the update. Check the original assertion and a missing event. |
 | Spot a regression hidden by an unchanged score | [compare two diagnoses](ci-decision/README.md#check-a-change-to-the-graph) · offline | Compare the target and every control. A [separate graph](ci-decision/improve.py) can ask for human review on Team. |

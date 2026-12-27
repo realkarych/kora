@@ -481,6 +481,34 @@ def test_maintenance_can_consume_all_savings_at_equal_quality(
     assert bool(report["concerns"]) is blocked
 
 
+def test_extra_acceptance_without_a_durable_fix_blocks_benefit(journal: Path) -> None:
+    tasks = read(journal / "tasks.csv")
+    tasks[0].update(returned_at="none", fix_intact="yes", regression="no")
+    late = next(task for task in tasks if task["task"] == "issue110")
+    late.update(
+        merged=tasks[0]["merged"],
+        ci_through=CUTOFF,
+        stress_passed_at="none",
+        returned_at="none",
+        fix_intact="yes",
+        regression="no",
+    )
+    save(journal / "tasks.csv", tasks)
+    runs = read(journal / "runs.csv")
+    for row in runs:
+        if row["coverage"] != "complete":
+            row.update(known_usd="3", coverage="complete")
+    save(journal / "runs.csv", runs)
+
+    report = snapshot(journal)
+
+    assert report["kora"]["accepted"] == 10
+    assert report["usual"]["accepted"] == 9
+    assert report["kora"]["resolved"] == report["usual"]["resolved"] == 9
+    assert report["concerns"] == ["lower resolution rate among accepted tasks"]
+    assert report["benefit_blocked"] is True
+
+
 def test_row_order_cannot_change_the_report(journal: Path) -> None:
     original = snapshot(journal)
     for path in journal.glob("*.csv"):

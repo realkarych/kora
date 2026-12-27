@@ -70,4 +70,4 @@ Refresh before reporting. Use UTC seconds throughout.
 .venv/bin/python -I -S -B examples/outcomes/report.py "$pilot" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 ```
 
-Exit 2 means invalid input. A valid report can contain unknowns (`null`). Missing effort, uncertain acceptance or zero accepted tasks suppress the ratio. Check `benefit_blocked` and `concerns` before interpreting any savings. Even with complete data, verify deadlines and evidence manually. This small pilot cannot establish causality.
+Exit 2 means invalid input. A valid report can contain unknowns (`null`). Missing effort, uncertain acceptance or zero accepted tasks suppress the ratio. Check `benefit_blocked` and `concerns` before interpreting any savings. A smaller share of accepted fixes that survive the checks blocks a benefit claim even when the number of resolved tasks holds steady. Even with complete data, verify deadlines and evidence manually. This small pilot cannot establish causality.

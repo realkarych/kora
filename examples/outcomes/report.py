@@ -360,8 +360,11 @@ def concerns(kora: Group, usual: Group) -> list[str]:
     ):
         warnings.append("no reduction in minutes per acceptance")
     if not (kora.quality_unknown or usual.quality_unknown):
-        if sum(kora.weeks.values()) < sum(usual.weeks.values()):
+        fixed, baseline = sum(kora.weeks.values()), sum(usual.weeks.values())
+        if fixed < baseline:
             warnings.append("fewer resolved tasks")
+        elif fixed * b < baseline * a:
+            warnings.append("lower resolution rate among accepted tasks")
         if kora.regressions * b > usual.regressions * a:
             warnings.append("higher regression rate")
         if kora.returned * b > usual.returned * a:

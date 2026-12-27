@@ -9,7 +9,7 @@ sidebar: { label: "Examples" }
 | Goal | Example | Environment |
 | --- | --- | --- |
 | Choose the next step and cite evidence | [`ci_decision`](https://github.com/realkarych/kora/blob/master/examples/ci-decision/README.md) | One Codex step on a personal Mac or a team server with a compatible worker |
-| Check a diagnosis against the original log | [`ci_triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Two Codex steps on a personal Mac |
+| Check a diagnosis against the original log | [`ci_triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Two Codex steps on a personal Mac or a Team server with a local worker |
 | Spot invented evidence | [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/rehearse.py) | Offline rehearsal with recorded answers |
 
 ## Start without a model

@@ -9,7 +9,7 @@ sidebar: { label: "Примеры" }
 | Задача | Пример | Среда |
 | --- | --- | --- |
 | Выбрать следующий шаг и привести цитату | [`ci_decision`](https://github.com/realkarych/kora/blob/master/examples/ci-decision/README.md) | Один шаг Codex на личном Mac или на командном сервере с совместимым исполнителем |
-| Сверить диагноз с исходным логом | [`ci_triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Два шага Codex на личном Mac |
+| Сверить диагноз с исходным логом | [`ci_triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Два шага Codex на личном Mac или на сервере Team с локальным исполнителем |
 | Найти выдуманную цитату | [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/rehearse.py) | Офлайн-упражнение с записанными ответами |
 
 ## Начните без вызова модели

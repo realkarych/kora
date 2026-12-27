@@ -1,7 +1,7 @@
 import csv
 import re
 import sys
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from kora.ir.cost import RunCost
 from kora.ir.json import parse_json_object
@@ -29,8 +29,11 @@ def check_totals(parent: RunCost, children: list[RunCost]) -> None:
             raise ValueError
     elif parent.models and not known:
         raise ValueError
-    elif sum(known, Decimal(0)) != Decimal(parent.known_usd_estimate):
-        raise ValueError
+    else:
+        with localcontext() as context:
+            context.prec = 64
+            if sum(known, Decimal(0)) != Decimal(parent.known_usd_estimate):
+                raise ValueError
 
 
 def cost_row(
