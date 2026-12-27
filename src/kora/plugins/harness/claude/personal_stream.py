@@ -156,6 +156,7 @@ class _Stream:
         self.calls: set[str] = set()
         self.pending: set[str] = set()
         self.messages: set[str] = set()
+        self.awaiting_api_error = False
         self.totals: dict[TokenField, int] = {}
         self.known = FINAL_FIELDS
 
@@ -205,7 +206,8 @@ class _Stream:
         message = _object(event.get("message"))
         role = event["type"]
         _require(message.get("role") == role)
-        if role == "assistant":
+        synthetic = role == "assistant" and message.get("model") == "<synthetic>"
+        if role == "assistant" and not synthetic:
             _require(message.get("model") == MODEL and event.get("error") is None)
             identity = require_identifier(message.get("id"))
             if identity not in self.messages:
@@ -228,6 +230,15 @@ class _Stream:
         blocks = message.get("content")
         if not isinstance(blocks, list) or not blocks:
             raise PersonalTurnError(_INVALID)
+        if synthetic:
+            _require(not self.pending)
+            for item in blocks:
+                block = _object(item)
+                _require(
+                    block.get("type") == "text" and isinstance(block.get("text"), str)
+                )
+            self.awaiting_api_error = True
+            return
         for item in blocks:
             block = _object(item)
             kind = block.get("type")
@@ -252,6 +263,16 @@ class _Stream:
                 _require(kind in ("thinking", "redacted_thinking", "text"))
 
     def result(self, event: JsonObject, schema: JsonObject) -> SessionResult:
+        if self.awaiting_api_error:
+            status = event.get("api_error_status")
+            _require(
+                event.get("is_error") is True
+                and (
+                    event.get("terminal_reason") == "api_error"
+                    or (type(status) is int and 400 <= status <= 599)
+                )
+            )
+            raise PersonalTurnError("claude_api_error")
         rows = _object(event.get("modelUsage"))
         _require(rows.keys() == {MODEL})
         entry = _object(rows[MODEL])
@@ -339,13 +360,16 @@ async def read_claude_turn(
             _require(
                 stream.session is not None and event.get("session_id") == stream.session
             )
+            _require(not stream.awaiting_api_error or kind == "result")
             if kind == "result":
-                observe_stdout(line)
+                if not stream.awaiting_api_error:
+                    observe_stdout(line)
                 _require(await reader.read(1) == b"")
                 return stream.result(event, output_schema)
             if kind in ("assistant", "user"):
                 stream.message(event)
-                observe_stdout(line)
+                if not stream.awaiting_api_error:
+                    observe_stdout(line)
             else:
                 _require(
                     kind in ("rate_limit_event", "tool_progress", "system")
