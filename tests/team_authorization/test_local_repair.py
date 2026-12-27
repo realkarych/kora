@@ -30,6 +30,7 @@ from kora.standalone.team_server import TeamServerConfigError, read_team_server_
 from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture, storage_dir
 from tests.api.test_console_bound_inbox import PUBLIC
+from tests.cli.test_checkout_label import INTAKE, prepare
 from tests.cli.test_flaky_learning import CHECK, PROPOSAL
 from tests.cli.test_flaky_test_example import EXAMPLE, FAILURE
 from tests.cli.test_flaky_verifier import SLEEP, WAIT, Server, cli, running, verifier
@@ -132,6 +133,7 @@ async def practice_flow(
     *,
     learning: bool = False,
     wrong_original: bool = False,
+    labelled: bool = False,
 ) -> AsyncGenerator[Practice]:
     target = PROPOSAL["file"] if learning else TARGET
     name = "review_checkout_learning" if learning else GRAPH
@@ -199,6 +201,17 @@ async def practice_flow(
         profiles.append(site.apps.deployment.team_execution)
         body = {"params": params, "graph_version": version}
         headers = {**site.operator, "idempotency-key": plan.key}
+        if labelled:
+            request = prepare(
+                tmp_path,
+                (INTAKE / "github.json").read_bytes(),
+                settings=parse_json_object(json.loads(settings)),
+                confirmation={"head_sha": base},
+            )
+            assert request.returncode == 0, request.stderr
+            trusted = parse_json_object(json.loads(request.stdout))
+            assert trusted == {"body": body, "key": plan.key}
+            body = parse_json_object(trusted["body"])
         response = await site.browser.post(route + "/runs", headers=headers, json=body)
         if wrong_original:
             assert response.status_code == 403, response.text
@@ -238,6 +251,22 @@ async def practice(
         yield value
 
 
+@pytest_asyncio.fixture
+async def labelled_repair(
+    case: TeamCase,
+    preparer: DeploymentPreparer,
+    client: OidcClient,
+    signer: RSAPrivateKey,
+    storage_dir: Path,
+    verifier: Server,
+    tmp_path: Path,
+) -> AsyncGenerator[Practice]:
+    async with practice_flow(
+        case, preparer, client, signer, storage_dir, verifier, tmp_path, labelled=True
+    ) as value:
+        yield value
+
+
 async def complete(run: DockerRun) -> None:
     seal = await run.seal()
     assert seal.status_code == 200, seal.text
@@ -265,9 +294,9 @@ async def pending(run: DockerRun) -> BoundInboxReview:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("team_harness", ["codex"])
 async def test_review_a_verified_local_commit(
-    practice: Practice, verifier: Server
+    labelled_repair: Practice, verifier: Server
 ) -> None:
-    p = practice
+    p = labelled_repair
     run = p.run
     review = await pending(run)
     item = review.item
