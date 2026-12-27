@@ -1,0 +1,23 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Origin: Kora
+Label: Kora
+Suite: stable
+Codename: stable
+Version: 0.1.0
+Date: Sun, 27 Dec 2026 16:20:21 GMT
+Architectures: amd64 arm64
+Components: main
+SHA256:
+ 505cfb045649124e6a22f3abe7236debd1794bd7934e7611189ce28cfb753927 455 main/binary-amd64/Packages
+ e39451f56094910e4e022338c4e11075161168f792b59e7efb110fb87c69d7ca 343 main/binary-amd64/Packages.gz
+ 187a64cac03fd189cacb499476e5a4bcc650a134262a32968df430a8d5af3076 455 main/binary-arm64/Packages
+ e10bc274fd15ed82af8c1cd20ec5fb837578f71739b7fc30823ae20f9e45ced3 347 main/binary-arm64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iHUEARYIAB0WIQQpfSiifd12qWAlU/gTE2VUhqo/PAUCazE7DwAKCRATE2VUhqo/
+PM0QAQD3ms9d5prZM7ctZkTCHBQKoNxWPNqR7ADjyKLN+sQ4OQEApipdOLyNVwn5
+YtVeR4ogdSjzBcGuovYP5VYqAZ9oVwg=
+=eW7L
+-----END PGP SIGNATURE-----
