@@ -2,7 +2,6 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
-from unittest.mock import create_autospec
 
 import httpx
 import pytest
@@ -85,25 +84,33 @@ async def team(
         namespace_id = await Seeder(writer).namespace()
     await grant(database, directory, owner, namespace_id)
     clock = AuthorityClock()
-    routes = team_routes(
-        ORIGIN,
-        ConsoleAssets(b"doc", {}),
-        database,
-        clock,
-        replace(client, redirect_uri=ORIGIN + CALLBACK),
-        create_autospec(httpx.AsyncClient, instance=True),
-    )
-    services = deployment_services(database, preparer, "codex")
-    services = replace(services, selection=replace(services.selection, team_agent=True))
-    context = replace(authentication_context(api_capture), clock=clock)
-    token = await routes.issue(owner, "cli", context)
-    try:
-        yield Team(
-            services, routes, api_capture, namespace_id, clock, "Bearer " + token.token
+    async with httpx.AsyncClient(trust_env=False) as oidc:
+        routes = team_routes(
+            ORIGIN,
+            ConsoleAssets(b"doc", {}),
+            database,
+            clock,
+            replace(client, redirect_uri=ORIGIN + CALLBACK),
+            oidc,
         )
-    finally:
-        routes.console.sessions.close()
-        routes.close()
+        services = deployment_services(database, preparer, "codex")
+        services = replace(
+            services, selection=replace(services.selection, team_agent=True)
+        )
+        context = replace(authentication_context(api_capture), clock=clock)
+        token = await routes.issue(owner, "cli", context)
+        try:
+            yield Team(
+                services,
+                routes,
+                api_capture,
+                namespace_id,
+                clock,
+                "Bearer " + token.token,
+            )
+        finally:
+            routes.console.sessions.close()
+            routes.close()
 
 
 @pytest.mark.asyncio
