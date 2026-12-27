@@ -41,7 +41,28 @@ Use authorized records. These optional [Kora reads](../../design/interfaces.md#f
 | [`kora cost run_ID --namespace default --json`](../../design/interfaces.md#inspect-recorded-run-cost) | One `runs.csv` row per run. Copy `nodes[].attempts[].attempt_id` separated by spaces. Take only the top-level `cost.known_usd_estimate` once. |
 | [`kora actions run_ID --namespace default --json`](../../design/interfaces.md#inspect-external-actions) | Check `confirmed_draft`, repository `external_id` and PR `number`. Retain `approval_id` and `bound_commit_sha` separately. Reconcile uncertain actions. A draft cannot prove merge. |
 
-Mark `complete` only for terminal runs with all attempts settled, `cost.completeness=complete` and `cost.pricing_status=estimated`. Use `partial` for a known subtotal, including an unsettled zero. Use `unknown` with blank USD for absent estimates or subscription-only usage. Keep observation times with the sources. Replace late totals in place. Use equivalent records for other tools. Leave inventory counts blank if coverage is uncertain.
+### Prepare one cost row offline
+
+Use the checkout's Kora environment for this optional helper. Save the JSON privately. Replace `run_ID` with the linked run and `issue101` with your local alias.
+
+```sh
+run=run_ID
+cost=$(mktemp "$pilot/cost.XXXXXXXX") &&
+  kora cost "$run" --namespace default --json > "$cost" &&
+  .venv/bin/python -I -B examples/outcomes/cost_row.py issue101 < "$cost"
+```
+
+Only `kora cost` contacts the configured service. The helper validates the saved response and prints one CSV row without a header. The cost snapshot lacks run status. By default, known amounts are `partial`, including interim zeros. Missing or subscription-only prices yield `unknown` with blank USD.
+
+If `kora runs` confirmed this run finished **before** the snapshot, pass its ID again. This manual confirmation permits `complete` only for a nonempty history of settled attempts with full coverage and estimated pricing throughout.
+
+```sh
+.venv/bin/python -I -B examples/outcomes/cost_row.py issue101 --terminal "$run" < "$cost"
+```
+
+Check the task link and attempt inventory against history before copying one row into `runs.csv`. Replace late totals in place. Keep observation times with the protected sources. Use equivalent records for other tools. Leave inventory counts blank if uncertain.
+
+## Read the report
 
 Refresh before reporting. Use UTC seconds throughout.
 
