@@ -18,12 +18,20 @@
 </p>
 
 <p align="center">
-  <a href="#try-it-yourself"><b>Try the example</b></a> ·
-  <a href="https://realkarych.github.io/kora/install/">Install</a> ·
+  <a href="https://realkarych.github.io/kora/install/#install-a-published-package"><b>Install Kora</b></a> ·
   <a href="https://realkarych.github.io/kora/">Documentation</a> ·
-  <a href="examples/README.md">Examples</a> ·
+  <a href="https://realkarych.github.io/kora/examples/">Examples</a> ·
   <a href="design/README.md">Design</a>
 </p>
+
+Install Kora with **Homebrew** on macOS or Linux. [APT and standalone archives](https://realkarych.github.io/kora/install/#install-a-published-package) are also available.
+
+```sh
+brew install realkarych/tap/kora
+kora demo
+```
+
+You should see `Feedback preview` and four sample messages. This works offline without an account. [Write your first graph](https://realkarych.github.io/kora/first-graph/) or [try the CI example with your coding agent](#try-it-yourself).
 
 ## Everyone has an agent. What's next?
 
@@ -63,6 +71,8 @@ That's what we mean by a **software factory**. When you find a better way to do 
 5. **Keep the lesson.** Save a confirmed mistake as a regression case. Change the skill, prompt or check, compare versions on the same inputs, then review and release the improvement.
 
 ### What you can use today
+
+This overview follows `master`. Some features may be newer than the [latest release](https://github.com/realkarych/kora/releases/latest).
 
 | Task | Available in Kora |
 | --- | --- |
@@ -144,28 +154,17 @@ Today you can [compare graph versions on recorded cases](examples/ci-decision/RE
 
 ## Try it yourself
 
-From the root of a trusted Kora checkout, run `uv sync --locked --all-extras --group build` once to [set up the environment](design/verification.md#local-checks). Then try both proposals offline. No model, server or GitHub account is required.
+Try the first step of the checkout investigation with the [Kora CLI](https://realkarych.github.io/kora/install/#install-a-published-package). Copy the graph below into `graph.py` in an empty directory, or give your coding agent this prompt.
 
-```sh
-uv run --no-sync python -I -B \
-  examples/flaky-test/check.py \
-  < examples/flaky-test/sleep.json
+```text
+Save just this file as graph.py in a new directory.
+https://raw.githubusercontent.com/realkarych/kora/master/examples/ci-decision/graph.py
+Run `kora compile graph.py --format json` with the installed CLI.
+Explain the three decisions the triage step can make. Stop before deployment.
 ```
-
-Look for `"status": "rejected"` and exit code 1. Now change just the proposal.
-
-```sh
-uv run --no-sync python -I -B \
-  examples/flaky-test/check.py \
-  < examples/flaky-test/wait.json
-```
-
-This time you should see `"status": "verified"` and exit code 0. Inspect the [timing cases and controls](examples/flaky-test/README.md) or run the first diagnostic step with an agent.
 
 <details>
-<summary><strong>Read the Python graph and run it on the same CI failure</strong></summary>
-
-The [diagnostic graph](examples/ci-decision/graph.py) recommends what to inspect and quotes the log. A single log can point to a failed assertion. Reproducing the race takes a separate check.
+<summary><strong>Copy the Python graph</strong></summary>
 
 ```python
 from typing import Literal
@@ -202,16 +201,23 @@ Quote a short exact substring of the log that supports the choice.""",
     )
 ```
 
-From the root of a Kora checkout, [install Kora](https://realkarych.github.io/kora/install/) and compile the graph offline on macOS or Linux. Compilation uses no model quota.
+</details>
+
+Compile the graph offline on macOS or Linux. Kora reads the graph without executing the file or calling a model.
 
 ```sh
-kora compile examples/ci-decision/graph.py --format json
+kora compile graph.py --format json
 ```
 
-On an Apple silicon Mac, sign in to Codex and start your personal service with `kora setup`. The next command publishes the graph as the default version of `ci_decision` and uses your Codex subscription. Personal agents can run commands and access the web with your account's permissions. Use trusted graphs and inputs like this synthetic log.
+Look for `ci_decision` and its `triage` step in the JSON. The agent will recommend where to look next and quote the log. Reproducing the race takes a separate [check](examples/flaky-test/README.md).
+
+<details>
+<summary><strong>Run the graph with Codex on an Apple silicon Mac</strong></summary>
+
+[Set up Codex and your personal service](https://realkarych.github.io/kora/install/#set-up-personal-runs-on-apple-silicon). The next command publishes the graph as the default version of `ci_decision` and uses your Codex subscription. Personal agents can run commands and access the web with your account's permissions. Use trusted graphs and inputs like this synthetic log.
 
 ```sh
-kora run examples/ci-decision/graph.py \
+kora run graph.py \
   --idempotency-key flaky-checkout-001 \
   --param 'job="e2e-checkout"' \
   --param 'log="FAILED tests/test_checkout.py::test_order_ready_banner - AssertionError: expected ready, got pending"' \
@@ -247,8 +253,8 @@ Kora checks the shape of the answer. Verify that the quote appears in the log an
 <hr>
 
 <p align="center">
-  <a href="https://realkarych.github.io/kora/install/">Install</a> ·
-  <a href="examples/README.md">Example catalog</a> ·
+  <a href="https://realkarych.github.io/kora/install/#install-a-published-package">Install Kora</a> ·
+  <a href="https://realkarych.github.io/kora/first-graph/">Your first graph</a> ·
   <a href="https://realkarych.github.io/kora/coding/">Coding on a Mac</a> ·
   <a href="https://realkarych.github.io/kora/dsl/">Python DSL</a> ·
   <a href="LICENSE">Apache License 2.0</a>

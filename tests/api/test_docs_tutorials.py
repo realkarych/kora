@@ -36,7 +36,7 @@ def test_readme_shows_the_ci_decision_graph() -> None:
     assert shlex.split(compile_command) == [
         "kora",
         "compile",
-        CI_DECISION.relative_to(ROOT).as_posix(),
+        "graph.py",
         "--format",
         "json",
     ]
@@ -55,6 +55,7 @@ def test_first_tutorial_examples_match_across_languages() -> None:
 
 @pytest.mark.asyncio
 async def test_readme_ci_decision_command_runs_and_replays_with_recorded_reply(
+    tmp_path: Path,
     storage_dir: Path,
     api_capture: Capture,
     preparer: DeploymentPreparer,
@@ -65,7 +66,10 @@ async def test_readme_ci_decision_command_runs_and_replays_with_recorded_reply(
     ]
     (output,) = [code for kind, code in blocks if kind == "json"]
     args = shlex.split(run.replace("\\\n", ""))
-    command = ["run", str(CI_DECISION), *args[3:]]
+    (source,) = [code for kind, code in blocks if kind == "python"]
+    graph = tmp_path / "graph.py"
+    graph.write_text(source, encoding="utf-8")
+    command = ["run", str(graph), *args[3:]]
     expected = {
         "next_action": "inspect_test",
         "quote": "AssertionError: expected ready, got pending",
@@ -81,7 +85,7 @@ async def test_readme_ci_decision_command_runs_and_replays_with_recorded_reply(
         (prompt,) = app.turns
         payload = json.loads(prompt.rsplit("\n", 1)[-1])
 
-    assert args[:3] == ["kora", "run", CI_DECISION.relative_to(ROOT).as_posix()]
+    assert args[:3] == ["kora", "run", "graph.py"]
     assert replay == saved
     assert saved.node_path == "triage"
     assert saved.output == expected == json.loads(output)
