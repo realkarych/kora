@@ -20,7 +20,7 @@ Local Mac examples default to `harness=Harness.CODEX`. If you run `kora setup --
 
 | Example | What it shows | Where it runs |
 | --- | --- | --- |
-| [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py) | Single agent labeling `M1`..`M4` as `delivery` or `billing` | Local Mac (`kora setup` or `kora demo --run`) |
+| [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/README.md) | Single agent labeling `M1`..`M4` as `delivery` or `billing` | Local Mac (`kora setup` or `kora demo --run`) |
 | [`weekly_report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/README.md) | Agent grouping plus Python check ranking topics by unique customers | Local Mac (`kora setup`) |
 | [`ci_triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Two-agent chain where the second agent checks the first log quote | Local Mac (`kora setup`) |
 | [`match_request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py) | CEL branch routing one match to `link` and other counts to `review` | Local Mac (`kora setup`) |

@@ -67,8 +67,9 @@ from tests.team_authorization.test_team_clients import serve
 __all__ = ["api_capture", "preparer", "storage_dir"]
 
 ROOT = Path(__file__).resolve().parents[2]
-README = ROOT / "README.md"
 FEEDBACK = ROOT / "examples/feedback/graph.py"
+FEEDBACK_README = FEEDBACK.with_name("README.md")
+WEEKLY_REPORT_README = ROOT / "examples/weekly-report/README.md"
 STATE_PATH = Path(".local/share/kora/personal")
 README_HTTPS = httpx.URL("https://127.0.0.1:8000")
 CA_BUNDLE = "KORA_CA_BUNDLE"
@@ -107,16 +108,16 @@ def joined(block: str) -> str:
     return re.sub(r" \\\n[ \t]*", " ", block)
 
 
-def documented(*lines: str) -> None:
+def documented(source: Path, *lines: str) -> None:
     expected = "\n".join(lines)
-    blocks = shell_blocks(README.read_text(encoding="utf-8"))
+    blocks = shell_blocks(source.read_text(encoding="utf-8"))
     if not any(f"\n{expected}\n" in f"\n{joined(block)}\n" for block in blocks):
-        pytest.fail(f"Missing README example:\n{expected}")
+        pytest.fail(f"Missing example in {source}:\n{expected}")
 
 
 def documented_inspection(text: str) -> None:
-    section = text.partition("\n### Personal CLI quickstart\n")[2]
-    quickstart = section.partition("\n#### Manual service and deployment\n")[0]
+    section = text.partition("\n## Personal CLI quickstart\n")[2]
+    quickstart = section.partition("\n## Manual service and deployment\n")[0]
     blocks = shell_blocks(quickstart)
     if not blocks or joined(blocks[0]) != f"kora up\n{command(RUN)}":
         pytest.fail("Unexpected README personal startup commands")
@@ -303,7 +304,7 @@ async def inspect_saved_feedback(home: Path, saved: RunResult) -> None:
 async def test_feedback_retries_after_losing_the_answer(
     storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
 ) -> None:
-    documented_inspection(README.read_text(encoding="utf-8"))
+    documented_inspection(FEEDBACK_README.read_text(encoding="utf-8"))
     directory = storage_dir / STATE_PATH
     directory.mkdir(mode=0o700, parents=True)
     started = asyncio.Event()
@@ -342,9 +343,9 @@ async def test_feedback_retry_counts_both_attempts_in_cost(
     preparer: DeploymentPreparer,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    text = README.read_text(encoding="utf-8")
+    text = FEEDBACK_README.read_text(encoding="utf-8")
     documented_inspection(text)
-    section = text.partition("\n#### Retries and cost\n")[2].partition("\n#### ")[0]
+    section = text.partition("\n## Retries and cost\n")[2].partition("\n## ")[0]
     retry = "retry=Retry(max_attempts=2)"
     for literal in (retry, "kora events run_ID --json", "kora cost run_ID --json"):
         if f"`{literal}`" not in section:
@@ -426,7 +427,7 @@ async def test_feedback_with_pi(
     api_capture: Capture,
     preparer: DeploymentPreparer,
 ) -> None:
-    documented(command(RUN))
+    documented(FEEDBACK_README, command(RUN))
     source = tmp_path / "graph.py"
     source.write_text(FEEDBACK.read_text().replace("Harness.CODEX", "Harness.PI"))
     args = ["run", str(source), "--idempotency-key", "feedback-pi-001", *PARAMS]
@@ -462,6 +463,7 @@ async def test_support_topics_from_compiled_json(
         *PARAMS,
     ]
     documented(
+        FEEDBACK_README,
         f"kora compile {source.name} --format json >{document.name}",
         f"kora deploy {document.name}",
         command(inspect),
@@ -514,7 +516,7 @@ async def automation(
     preparer: DeploymentPreparer,
     caplog: pytest.LogCaptureFixture,
 ) -> AsyncGenerator[Personal]:
-    documented_login(README.read_text(encoding="utf-8"))
+    documented_login(FEEDBACK_README.read_text(encoding="utf-8"))
     async with personal(
         storage_dir, api_capture, preparer, [json.dumps(LABELS)], https=True
     ) as app:
@@ -717,7 +719,7 @@ async def test_orders_webhook_signs_the_exact_body_and_replays_once(
     preparer: DeploymentPreparer,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    documented_orders(README.read_text(encoding="utf-8"))
+    documented_orders(FEEDBACK_README.read_text(encoding="utf-8"))
     payload = json.dumps(ORDERS, separators=(",", ":")).encode()
     assert f"body = {payload!r}" in SEND_ORDERS.splitlines()
     source = support_graph(tmp_path)
@@ -794,6 +796,7 @@ async def test_weekly_report_release_gate_on_saved_runs(
     strict = ".counts | .total > 0 and .incomplete == 0 and .candidate_passed == .total"
     report_path = tmp_path / "report.json"
     documented(
+        WEEKLY_REPORT_README,
         f"{command(compare)} <comparison.json >{report_path.name} &&",
         f"  jq -e '{gate}' {report_path.name}",
     )

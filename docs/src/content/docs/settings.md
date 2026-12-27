@@ -42,6 +42,8 @@ kora up --pi --state-dir "$HOME/.local/share/kora/pi-personal" --port 8001
 
 Confirm that stdout prints port `8001` and the new state directory. To switch harnesses inside one state directory, stop the service first with `kora down`.
 
+For [trusted Git projects](./coding.md), the service reads `KORA_PERSONAL_CODING` when it starts. Commands in coding steps run on your Mac with your user account's access. After changing that variable, stop the service with `kora down` targeting the same state directory, then restart it with `kora up` using the same options.
+
 Kora checks that every managed state directory is owned by your user with mode `0700` on directories and `0600` on files. Inside the directory, `.kora-data` stores `kora.db` and `artifacts`, `credentials` stores the one-time `KORA_TOKEN` and `KORA_MCP_TOKEN`, `service.log` collects JSON logs (truncated when a new personal service starts, preserved when `kora setup` or `kora up` reuses a running one), and `runtime.json` tracks the running PID, port, and harness.
 
 Keep state directories outside Git repositories and agent workspaces. Use `KORA_TOKEN` in your CLI shell, pass only `KORA_MCP_TOKEN` to local MCP clients, and keep personal ChatGPT logins (`~/.codex`, `~/.pi/agent/auth.json`) separate from team API keys.

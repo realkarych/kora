@@ -1,4 +1,4 @@
-import { satteri } from '@astrojs/markdown-satteri'
+import { satteri, satteriHeadingIdsPlugin } from '@astrojs/markdown-satteri'
 import starlight from '@astrojs/starlight'
 import { defineConfig } from 'astro/config'
 import { copyFileSync } from 'node:fs'
@@ -17,16 +17,13 @@ copyFileSync(
 
 function keepTogether(text) {
   return text
-    .replace(/(\d) (?=(?:KiB|MiB|GiB|bytes)\b|байт|\d{3}(?!\d))/g, '$1\u00a0')
-    .replace(/(^|\s)([авикосу]) (?=\p{Script=Cyrillic})/giu, '$1$2\u00a0')
+    .replace(/(\d) (?=[KMG]iB\b|[КМГ]иБ|bytes?\b|байт|\d{3}(?!\d))/g, '$1\u00a0')
+    .replace(/(\d) (?=(?:second|minute|hour|day|token|pixel)s?\b|секунд|минут|час|дней|токен|пиксел)/g, '$1\u00a0')
+    .replace(/(?<![\p{L}\p{N}_])([авикосу]) (?=\p{L})/giu, '$1\u00a0')
 }
 
 const guideMarkup = {
   name: 'guide-markup',
-  text(node, context) {
-    const value = keepTogether(node.value)
-    if (value !== node.value) context.setField(node, 'value', value)
-  },
   table(node, context) {
     const [head, ...rows] = node.children
     const labels = head.children.map(cell => keepTogether(context.textContent(cell)))
@@ -59,21 +56,46 @@ const guideMarkup = {
   },
 }
 
+const prose = new Set(['p', 'li', 'a', 'em', 'strong', 'th', 'td', 'h2', 'h3'])
+
+const typography = {
+  name: 'guide-typography',
+  text(node, context) {
+    if (!prose.has(context.parent(node)?.tagName)) return
+    const value = keepTogether(node.value)
+    if (value !== node.value) context.setField(node, 'value', value)
+  },
+  element: {
+    filter: ['h2', 'h3'],
+    visit(node, context) {
+      const id = node.properties.id
+      const legacy = id.replace(/(^|-)([авикосу])-(?=\p{Script=Cyrillic})/gu, '$1$2')
+      if (legacy === id) return
+      const alias = { type: 'element', tagName: 'span', properties: { id: legacy }, children: [] }
+      context.setField(node, 'children', [alias, ...node.children])
+    },
+  },
+}
+
 const shortInlineCode = 20
 const maxUnbrokenWord = 26
+const hexId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i
 const breakPoint = () => ({ type: 'element', tagName: 'wbr', properties: {}, children: [] })
 
 function unit(token) {
   return { type: 'element', tagName: 'span', properties: { className: ['unit'] }, children: [token] }
 }
 
+function splitWord(word) {
+  if (word.length <= maxUnbrokenWord && !word.includes('/')) return [word]
+  if (hexId.test(word)) return word.match(/.{8}/g)
+  return word.split(/(?<=[/=|,(])(?=[^/)])|(?<=[a-z_)]\.)(?=[a-z])/i)
+}
+
 function codeParts(text) {
   const children = []
   for (const word of text.split(/(\s+)/)) {
-    const parts = word.length > maxUnbrokenWord || word.includes('/')
-      ? word.split(/(?<=[/=|,(])(?=[^/])|(?<=[a-z_]\.)(?=[a-z])/i)
-      : [word]
-    for (const [index, value] of parts.entries()) {
+    for (const [index, value] of splitWord(word).entries()) {
       if (index) children.push(breakPoint())
       const token = { type: 'text', value }
       if (value) children.push(value.trim() ? unit(token) : token)
@@ -89,7 +111,8 @@ const inlineCode = {
     visit(node, context) {
       if (context.parent(node)?.tagName === 'pre') return
       const [text] = node.children
-      if (node.children.length !== 1 || text.type !== 'text' || /^\w+$/.test(text.value)) return
+      if (node.children.length !== 1 || text.type !== 'text') return
+      if (/^\w+$/.test(text.value) && !hexId.test(text.value)) return
       const parts = text.value.length <= shortInlineCode ? [unit(text)] : codeParts(text.value)
       context.setField(node, 'children', parts)
     },
@@ -121,7 +144,12 @@ export default defineConfig({
   site: 'https://realkarych.github.io',
   base,
   trailingSlash: 'always',
-  markdown: { processor: satteri({ mdastPlugins: [guideMarkup], hastPlugins: [inlineCode] }) },
+  markdown: {
+    processor: satteri({
+      mdastPlugins: [guideMarkup],
+      hastPlugins: [satteriHeadingIdsPlugin(), typography, inlineCode],
+    }),
+  },
   integrations: [
     starlight({
       title: { en: 'Kora Docs', ru: 'Kora · Документация' },

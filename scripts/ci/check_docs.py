@@ -17,6 +17,7 @@ FENCE = re.compile(r"^```([\w+-]+)[^\n]*\n(.*?)^```[ \t]*$", re.MULTILINE | re.D
 class Page(HTMLParser):
     def __init__(self, file: Path) -> None:
         super().__init__()
+        self._file = file
         self.ids: set[str] = set()
         self.links: set[str] = set()
         self.translations: set[tuple[str, str]] = set()
@@ -36,6 +37,8 @@ class Page(HTMLParser):
             if not value:
                 continue
             if name == "id":
+                if value in self.ids:
+                    raise ValueError(f"{self._file}: duplicate id: {value}")
                 self.ids.add(value)
             if name in {"href", "src"}:
                 self.links.add(value)

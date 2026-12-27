@@ -11,3 +11,12 @@ kora trigger weekly_report --param 'messages=[{"id":"M1","customer_id":"A","text
 ```
 
 If both messages are classified as `delivery`, the report should list both IDs and count one customer. See the [report contract](../../design/graph.md#data-flow) for validation rules.
+
+## Gate a release on saved runs
+
+Save the [comparison request](../../design/evals.md#compare-saved-runs) for two versions of `weekly_report` as `comparison.json`. A completed comparison exits successfully even when cases regress. Install `jq` and use `jq -e` in CI to fail on any regression or incomplete case.
+
+```sh
+kora eval compare weekly_report --namespace default --json <comparison.json >report.json &&
+  jq -e '.counts.regressed == 0 and .counts.incomplete == 0' report.json
+```

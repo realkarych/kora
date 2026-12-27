@@ -452,7 +452,7 @@ Start with `kora trace run_ID`. The CLI follows event pages newest first and sel
 | --- | --- |
 | HTTP | `GET /api/v1/namespaces/{ns}/runs/{run}/attempts/{attempt}/trace` with a user bearer token |
 | CLI | `kora trace run_ID [--attempt att_ID] [--view VIEW] [--cursor CURSOR] [--limit N] [--max-bytes N] [--namespace NS] [--json]` |
-| [Python](../README.md#python-sdk-quickstart) | `await client.attempt_trace(namespace, run_id, attempt_id, view="outline", cursor=None, limit=None, max_bytes=None)` |
+| [Python](../docs/src/content/docs/integrations.md#use-the-async-python-client) | `await client.attempt_trace(namespace, run_id, attempt_id, view="outline", cursor=None, limit=None, max_bytes=None)` |
 | Operating MCP | `kora_attempt_trace(namespace, run_id, attempt_id, view="outline", cursor=None, limit=None, max_bytes=None)` |
 
 Use `kora_runs` with `mode="events"` in MCP to find the attempt. The CLI with `--json`, the SDK's `.document` and MCP structured content preserve the HTTP document. All views identify the namespace, run, attempt, node path and kind, step attempt number, subgraph round, status and error class. Clients reject mismatched identities or views with `CLT003`.

@@ -18,7 +18,7 @@ Plain `kora run` prints only the answer JSON. Running `classify_support` from th
 
 **Why does one run sometimes have several `att_` IDs?** Sending a new key (`support-002`) starts a second `run_`. Retrying the `classify` node stays inside the same `run_` and creates a new attempt (`att_...`).
 
-## How to read a run result
+## <span id="status-artifacts-usage-and-failures"></span>How to read a run result
 
 **Does `succeeded` mean the label is right?** No. `succeeded` only means `classify` finished and returned JSON matching `TopicResult`. Kora checks the shape and allowed values, while you still judge whether `"delivery"` is the right topic for the message.
 

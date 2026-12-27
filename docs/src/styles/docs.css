@@ -188,8 +188,7 @@ main :is(h1, h2, h3) {
   white-space: nowrap;
 }
 
-.sl-markdown-content code .unit:not(:first-child, :last-child),
-.expressive-code pre .unit {
+.sl-markdown-content code .unit:not(:first-child, :last-child) {
   display: inline-block;
 }
 
@@ -209,7 +208,7 @@ main :is(h1, h2, h3) {
   }
 
   .expressive-code pre.wrap .ec-line .code {
-    --continuation: min(var(--ecIndent, 0ch), 2ch);
+    --continuation: clamp(2ch, var(--ecIndent, 0ch), 100cqi - 36ch);
     padding-inline: calc(0.5rem + var(--continuation)) 0.5rem;
     text-indent: calc(-1 * var(--continuation));
   }

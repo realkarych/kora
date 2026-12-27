@@ -36,6 +36,18 @@ def search_labels() -> dict[str, str]:
     return {key.removeprefix("pagefind."): text for key, text in messages.items()}
 
 
+def test_duplicate_bookmark_and_heading_ids_are_rejected(tmp_path: Path) -> None:
+    source = tmp_path / "index.html"
+    source.write_text(
+        '<span id="sample"></span><h2 id="sample">Sample</h2>', encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="duplicate id: sample") as error:
+        Page(source)
+
+    assert str(source) in str(error.value)
+
+
 def test_article_links_to_its_translation_and_copies_the_source(tmp_path: Path) -> None:
     page = page_with_links(
         tmp_path,

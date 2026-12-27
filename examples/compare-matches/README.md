@@ -36,7 +36,7 @@ def common_ids() -> None:
     )
 ```
 
-With the [personal service](../../README.md#personal-cli-quickstart) running, try these lists.
+With the [personal service](../feedback/README.md#personal-cli-quickstart) running, try these lists.
 
 ```sh
 kora run common_ids.py --idempotency-key common-001 \
