@@ -8,7 +8,6 @@ import time
 from collections.abc import Callable, Coroutine, Mapping
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
-from hashlib import sha256
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID
@@ -21,7 +20,6 @@ from kora.db.identifiers import is_identifier
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.structured_output import same_descriptor
 from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
-from kora.models.run_events import ULID_PATTERN
 from kora.models.runs import AcceptedRun
 from kora.plugins.secrets.file import read_file
 from kora.plugins.vcs.git import github_app, github_http
@@ -36,6 +34,7 @@ from kora.plugins.vcs.git.github_model import (
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.secret_value import MAX_TRANSFER_BYTES
+from kora.standalone.local_repair import RepairLabel, label_delivery, read_label
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from label import params, repair
@@ -49,18 +48,6 @@ READ: JsonObject = {"metadata": "read", "actions": "read", "issues": "read"}
 Exchange = Callable[
     [str, ssl.SSLContext, str], AbstractAsyncContextManager[github_http.GitHubExchange]
 ]
-Ulid = Annotated[StrictStr, Field(pattern=f"^{ULID_PATTERN}$")]
-
-
-class Label(BoundaryModel):
-    binding_id: Ulid
-    owner_id: Ulid
-    repository_id: HostId
-    issue_id: HostId
-    issue_number: HostId
-    sender_id: HostId
-    run_id: HostId
-    attempt: HostId
 
 
 class Settings(BoundaryModel):
@@ -95,7 +82,7 @@ def record(raw: bytes, limit: int = 16_384) -> JsonObject:
     return item
 
 
-def issue_fields(value: JsonValue, label: Label) -> JsonObject:
+def issue_fields(value: JsonValue, label: RepairLabel) -> JsonObject:
     issue = fields(value, id=label.issue_id, number=label.issue_number, state="open")
     if "pull_request" in issue:
         raise ValueError("delivery_refused")
@@ -103,7 +90,11 @@ def issue_fields(value: JsonValue, label: Label) -> JsonObject:
 
 
 def verify_event(
-    raw: bytes, env: Mapping[str, str], secret: str, config: Settings, label: Label
+    raw: bytes,
+    env: Mapping[str, str],
+    secret: str,
+    config: Settings,
+    label: RepairLabel,
 ) -> tuple[str, int]:
     signature = env.get("HTTP_X_HUB_SIGNATURE_256", "")
     delivery = env.get("HTTP_X_GITHUB_DELIVERY", "")
@@ -198,7 +189,7 @@ async def mint(
 async def confirm(
     api: github_http.GitHubExchange,
     config: Settings,
-    label: Label,
+    label: RepairLabel,
     login: str,
     tag_id: int,
     base: str,
@@ -256,11 +247,6 @@ async def confirm(
         raise ValueError("delivery_refused")
     if "permissions" in user:
         fields(user["permissions"], push=True)
-
-
-def label_delivery(key: str, label: Label) -> str:
-    data = canonical_bytes({"repair": key, "label": label.model_dump(mode="json")})
-    return "repair-" + sha256(data).hexdigest()
 
 
 async def send(
@@ -323,7 +309,7 @@ def handle(
     config = Settings.model_validate(
         record(private(directory, "settings.json").encode())
     )
-    label = Label.model_validate(record(env.get("KORA_TEAM_REPAIR_LABEL", "").encode()))
+    label = read_label(env.get("KORA_TEAM_REPAIR_LABEL", ""))
     version, base, key = repair(record(env.get("KORA_TEAM_REPAIR", "").encode()))
     if (
         not LOGIN.fullmatch(config.owner)

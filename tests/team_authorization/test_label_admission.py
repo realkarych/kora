@@ -618,6 +618,13 @@ async def test_server_requires_label_dependencies_and_matching_repository(
             environment
             | {"KORA_TEAM_REPAIR": json.dumps(pin | {"path": "tests/other.py"})},
             environment
+            | {
+                "KORA_TEAM_REPAIR": json.dumps(pin | {"repo": "other"}),
+                "KORA_TEAM_REVIEW_REPOSITORIES": json.dumps({"other": str(directory)}),
+            },
+            environment
+            | {"KORA_TEAM_REPAIR": json.dumps(pin | {"base_commit": "a" * 64})},
+            environment
             | {"KORA_TEAM_REPAIR_LABEL": '{"attempt":1,' + json.dumps(LABEL)[1:]},
             with_publisher
             | {"KORA_TEAM_REPAIR_LABEL": json.dumps(LABEL | {"repository_id": 101})},

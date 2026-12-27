@@ -48,6 +48,10 @@ class RepairLabel(StartRecord):
         }
 
 
+def read_label(raw: str) -> RepairLabel:
+    return RepairLabel.model_validate(decode_strict_json(raw.encode(), 4096, 1))
+
+
 def label_delivery(key: str, label: RepairLabel) -> str:
     return repair_delivery(key, label.model_dump(mode="json"))
 
@@ -190,11 +194,12 @@ def read_repair(
     key = repair_key(version, repo, base, path, digest)
     request = None
     if label is not None:
-        request = RepairLabel.model_validate(
-            decode_strict_json(label.encode(), 4096, 1)
-        )
-        if path != "tests/test_checkout.py" or (
-            publisher is not None
+        request = read_label(label)
+        if (
+            repo != "checkout"
+            or len(base) != 40
+            or path != "tests/test_checkout.py"
+            or publisher is not None
             and publisher.destination["repository_id"] != str(request.repository_id)
         ):
             raise ValueError("invalid repair label")
