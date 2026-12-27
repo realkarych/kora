@@ -11,6 +11,7 @@ from kora.conformance.capture import Capture
 from kora.db.tables import artifact_version, attempt_trace, usage_record
 from kora.models.attempt_trace import (
     AttemptTraceOutlineResponse,
+    AttemptTracePromptResponse,
     AttemptTraceRawOutputResponse,
     AttemptTraceTurnsResponse,
 )
@@ -71,13 +72,13 @@ async def candidate_text(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("harness", ["codex", "pi"])
+@pytest.mark.parametrize("harness", ["codex", "pi", "claude"])
 @pytest.mark.parametrize("suffix", ["}", ""])
 async def test_rejected_candidate_and_retry_have_separate_evidence(
     storage_dir: Path,
     api_capture: Capture,
     preparer: DeploymentPreparer,
-    harness: Literal["codex", "pi"],
+    harness: Literal["codex", "pi", "claude"],
     suffix: str,
 ) -> None:
     flow = RejectedRetry(storage_dir, api_capture, preparer, {}, harness=harness)
@@ -100,6 +101,15 @@ async def test_rejected_candidate_and_retry_have_separate_evidence(
             ).response
             assert isinstance(outline, AttemptTraceOutlineResponse)
             outlines.append(outline)
+            prompt = (
+                await client.attempt_trace(
+                    "default", flow.run_id, identity, view="prompt"
+                )
+            ).response
+            assert isinstance(prompt, AttemptTracePromptResponse)
+            assert prompt.prompt_chunk.startswith("b")
+            assert prompt.schema_digest == outline.schema_digest
+            assert outline.spans[0].duration_ms is not None
             candidates.append(
                 await candidate_text(client, flow.run_id, identity, "raw_output")
             )
@@ -115,11 +125,24 @@ async def test_rejected_candidate_and_retry_have_separate_evidence(
             ).all()
 
     assert states == {"b": ("succeeded", 2)}
+    assert cost.cost.usd_estimate is None
+    if harness == "claude":
+        (model,) = cost.cost.models
+        assert model.billing_classes == ("subscription",)
+        totals = cost.token_totals
+        assert (
+            totals.input_tokens,
+            totals.cached_input_tokens,
+            totals.cache_creation_tokens,
+            totals.output_tokens,
+            totals.reasoning_tokens,
+        ) == (100, 40, 60, 20, 4)
     assert candidates == messages == [flow.rejected, '{"text":"accepted"}']
     assert outlines[0].validation_diagnosis is not None
     assert outlines[0].validation_diagnosis.stage == ("schema" if suffix else "parse")
     assert outlines[1].next_recommended_view == "raw_output"
-    assert all(item.turn_count and item.tool_call_count == 0 for item in outlines)
+    calls = 1 if harness == "claude" else 0
+    assert all(item.turn_count and item.tool_call_count == calls for item in outlines)
     assert len(metadata) == 2
     assert "private_marker" not in str(metadata)
     assert {item.attempt_id for item in artifacts} == {attempts[1].attempt_id[4:]}

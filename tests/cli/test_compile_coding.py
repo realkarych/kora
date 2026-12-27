@@ -50,9 +50,9 @@ def repair() -> None:
 """
 
 
-@pytest.mark.parametrize("harness", ["codex", "pi"])
+@pytest.mark.parametrize("harness", ["codex", "pi", "claude"])
 def test_coding_requires_matching_personal_owner_settings(
-    tmp_path: Path, harness: Literal["codex", "pi"]
+    tmp_path: Path, harness: Literal["codex", "pi", "claude"]
 ) -> None:
     source = tmp_path / "graph.py"
     source.write_text(graph_source(harness, OPTIONS))
@@ -96,9 +96,9 @@ def test_coding_requires_matching_personal_owner_settings(
     assert config["skills"] == [".agents/skills/style/SKILL.md"]
 
 
-@pytest.mark.parametrize("harness", ["codex", "pi"])
+@pytest.mark.parametrize("harness", ["codex", "pi", "claude"])
 def test_plain_repository_requires_a_grant_even_without_attachments(
-    tmp_path: Path, harness: Literal["codex", "pi"]
+    tmp_path: Path, harness: Literal["codex", "pi", "claude"]
 ) -> None:
     source = tmp_path / "graph.py"
     source.write_text(graph_source(harness, {"repo": "frontend", "rev": REVISION}))

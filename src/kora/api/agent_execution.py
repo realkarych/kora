@@ -59,6 +59,7 @@ from kora.engine.report_inputs import BranchValue
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import ClaimPollLimits
 from kora.ir import ErrorClass
+from kora.ir.agent_workspace import PERSONAL_HARNESSES
 from kora.ir.json import JsonObject
 from kora.ir.node import ExecutionFailureReason
 from kora.ir.personal_dag import MAX_ATTEMPTS
@@ -358,6 +359,10 @@ class AgentExecution:
         ):
             raise_safe(AgentExecutionRefused())
 
+    def _supports_trace(self, claim: WorkerClaim) -> bool:
+        harness = claim.resolved_config.get("harness")
+        return harness in (PERSONAL_HARNESSES if self.team is None else ("codex", "pi"))
+
     async def seal(
         self,
         claim: WorkerClaim,
@@ -398,7 +403,7 @@ class AgentExecution:
             if (
                 trace_version == TRACE_VERSION
                 and claim.execution_context.kind == "agent"
-                and claim.resolved_config.get("harness") in ("codex", "pi")
+                and self._supports_trace(claim)
                 and await trace_allowed(
                     authority.connection, claim.namespace_id, claim.run_id
                 )
@@ -489,7 +494,7 @@ class AgentExecution:
             trace is None
             or descriptor.attempt_trace_version != TRACE_VERSION
             or claim.execution_context.kind != "agent"
-            or claim.resolved_config.get("harness") not in ("codex", "pi")
+            or not self._supports_trace(claim)
         ):
             return None
         deadline = asyncio.get_running_loop().time() + min(

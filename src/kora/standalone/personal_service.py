@@ -7,7 +7,6 @@ from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 from ssl import SSLContext
-from typing import Literal
 
 from kora.api.action_status import RunActionsRoute
 from kora.api.agent_execution import AgentExecution
@@ -49,14 +48,15 @@ from kora.cli.app import kora_version, write_stderr
 from kora.client.personal import (
     AGENT_HINTS,
     PersonalStartupRefusal,
-    classify_executable_error,
     executable_refusal,
     supported_platform,
 )
+from kora.client.personal import classify_executable_error as classify_executable_error
 from kora.db.connection import Database
 from kora.db.identifiers import IdentifierGenerator
 from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.worker_claim_poll import WorkerClaimPoll
+from kora.ir.agent_workspace import PersonalHarness
 from kora.models.first_agent import FirstAgentInstallation, FirstAgentProvider
 from kora.models.workers import WorkerRegistration
 from kora.observability import (
@@ -68,14 +68,9 @@ from kora.observability import (
     ProcessDiagnostics,
 )
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
-from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
-from kora.plugins.harness.codex.personal import (
-    PersonalTurnError,
-    verify_codex,
-    verify_codex_host,
-)
-from kora.plugins.harness.pi.personal import mcp_config, verify_pi
-from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
+from kora.plugins.harness.claude.personal import claude_mcp_config
+from kora.plugins.harness.codex.personal import PersonalTurnError
+from kora.plugins.harness.pi.personal import mcp_config
 from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
 from kora.protocols.time import Clock
 from kora.runner.filesystem import FilesystemError
@@ -105,6 +100,7 @@ from kora.standalone.personal_exchange import (
     PersonalClaims,
     PersonalClient,
 )
+from kora.standalone.personal_harness import VERSIONS, check_binary
 from kora.standalone.personal_installation import verify_personal_installation
 from kora.standalone.personal_repositories import (
     PersonalRepositories,
@@ -132,11 +128,11 @@ class PersonalService:
         clock: Clock,
         diagnostics: ProcessDiagnostics,
         *,
-        harness: Literal["codex", "pi"] = "codex",
+        harness: PersonalHarness = "codex",
         repositories: PersonalRepositories | None = None,
     ) -> None:
         self.repositories = repositories or PersonalRepositories()
-        self.harness: Literal["codex", "pi"] = harness
+        self.harness: PersonalHarness = harness
         self.database = database
         self.clock = clock
         self.diagnostics = diagnostics
@@ -168,10 +164,8 @@ class PersonalService:
             self.capabilities,
         )
         capacity = self.worker_type.capacity
-        native_turn = (
-            self.worker_type.pi_turn is PersonalWorker.pi_turn
-            if harness == "pi"
-            else self.worker_type.turn is PersonalWorker.turn
+        native_turn = self.worker_type.operation(harness) is PersonalWorker.operation(
+            harness
         )
         if (
             type(capacity) is not int
@@ -257,9 +251,7 @@ class PersonalService:
             execution_domain_id="domain-" + domain,
             runtime=selected(kora_version()),
             vcs=selected(kora_version()),
-            harness=selected(
-                PI_SUITE_VERSION if self.harness == "pi" else CODEX_VERSION
-            ),
+            harness=selected(VERSIONS[self.harness]),
         )
 
     async def _work(self) -> None:
@@ -473,7 +465,7 @@ def serve_personal(
     preparer: DeploymentPreparer,
     *,
     console_settings: PersonalConsole | None,
-    harness: Literal["codex", "pi"] = "codex",
+    harness: PersonalHarness = "codex",
     webhook_secrets: Path | None = None,
     managed_binding: str | None = None,
     repository_settings: str | None = None,
@@ -518,19 +510,17 @@ def serve_personal(
             )
         if console_settings is not None:
             console = InstalledConsole.load(console_settings.origin)
-        try:
-            verify = verify_pi if harness == "pi" else verify_codex
-            verify(executable)
-        except OSError as error:
-            return _refuse_personal(
-                diagnostics, log, classify_executable_error(error), harness
-            )
-        if harness == "codex":
+        refusal = check_binary(executable, harness)
+        if refusal is not None:
+            return _refuse_personal(diagnostics, log, refusal, harness)
+        if harness == "claude" and any(
+            project.mcp for project in repositories.projects
+        ):
             try:
-                verify_codex_host(executable)
+                claude_mcp_config(Path.home() / ".claude")
             except (OSError, PersonalTurnError):
                 return _refuse_personal(
-                    diagnostics, log, PersonalStartupRefusal.CODEX_HOST
+                    diagnostics, log, PersonalStartupRefusal.CLAUDE_MCP
                 )
         if harness == "pi" and any(project.mcp for project in repositories.projects):
             try:

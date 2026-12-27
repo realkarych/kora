@@ -151,9 +151,9 @@ The compiler emits a built-in command with a system `CommandResult` and a `Struc
 
 ### Keep schemas compact
 
-The personal examples also run with [Pi](verification.md#pi-with-a-chatgpt-subscription). Set `harness=Harness.PI` on each agent and deploy to a Pi service. All agents must match the selected harness. This applies to single agents, checked report steps, branches, comparisons and the two-step draft check. A team installation accepts one tool-free agent with an optional Inbox review. Only the recorded Codex stand admits the additional quote check and its fixed branch.
+The personal examples also run with [Claude Code](verification.md#personal-claude-code) and [Pi](verification.md#pi-with-a-chatgpt-subscription). Set `harness=Harness.CLAUDE` or `harness=Harness.PI` on each agent and deploy to the corresponding service. All agents must match the selected harness. This applies to single agents, checked report steps, branches, comparisons and the two-step draft check. A team installation accepts one tool-free agent with an optional Inbox review. Only the recorded Codex stand admits the additional quote check and its fixed branch.
 
-For a personal Codex or Pi graph, pass Pydantic `BaseModel` subclasses to `params` and `output_schema`. The compiler generates the JSON Schema keys, required field lists and object constraints for you. The class declarations count toward the token limit, but the generated schema does not. Keep `params` so Kora can validate input before a run.
+For a personal Claude Code, Codex or Pi graph, pass Pydantic `BaseModel` subclasses to `params` and `output_schema`. The compiler generates the JSON Schema keys, required field lists and object constraints for you. The class declarations count toward the token limit, but the generated schema does not. Keep `params` so Kora can validate input before a run.
 
 Save this example as `graph.py` and run `kora compile graph.py --format json`. If you used the source checkout above, run `PYTHONPATH=src uv run --no-sync python -m kora compile graph.py --format json`. The compiled input schema requires a nonempty `message` string and rejects extra fields. The output schema restricts `topic` to two choices.
 
@@ -241,7 +241,7 @@ Each path is a distinct, printable, repository-relative name of at most 512 UTF-
 
 ### Compose personal graphs
 
-Personal Codex and Pi installations accept up to 32 nodes with 1 to 32 named inputs each, within the source and token limits above. Set every agent’s `harness` to the service’s selected harness, either `Harness.CODEX` or `Harness.PI`. A mixed graph fails deployment at each mismatched agent. Use local Git, a manual trigger, literal prompts and object schemas. Keep each agent configuration and each transform specification within 64 KiB. Personal graphs support bounded subgraphs. Omit `tool_policy`, `permission_mode`, `sandbox` and `network_policy`, including restrictive overrides. Graph-provided secrets, arbitrary command nodes and human steps stay unavailable. Team execution retains its separate single-agent and Inbox forms.
+Personal Claude Code, Codex and Pi installations accept up to 32 nodes with 1 to 32 named inputs each, within the source and token limits above. Set every agent’s `harness` to the service’s selected harness, one of `Harness.CLAUDE`, `Harness.CODEX` or `Harness.PI`. A mixed graph fails deployment at each mismatched agent. Use local Git, a manual trigger, literal prompts and object schemas. Keep each agent configuration and each transform specification within 64 KiB. Personal graphs support bounded subgraphs. Omit `tool_policy`, `permission_mode`, `sandbox` and `network_policy`, including restrictive overrides. Graph-provided secrets, arbitrary command nodes and human steps stay unavailable. Team execution retains its separate single-agent and Inbox forms.
 
 This graph finds matching IDs and reports whether to link a ticket or send it for review. Only the selected command runs. The final command reads that command's output.
 
@@ -423,7 +423,7 @@ def workflow():
 
 Call each body once with a limit of 1 through 3 iterations. Count the wrapper once and each body node once per allowed iteration toward the 32-node limit. A body reads run parameters and its own outputs. A step marked `attempt_invariant=True` can depend only on parameters and other invariants and must finish before the branch. A later draft receives no implicit copy of a rejected draft or check.
 
-Put one binary branch in each body and leave the outer graph branch-free. Use one complete structured output as the branch input. Route one choice to `FAIL_ATTEMPT` and the other to a local step. Return one `Export` with the complete structured output from the terminal step of the successful route. With `Export("result", accept.output)` the outer graph can use `refined.result`. For a custom export name use `refined.port`. The compiler rejects nested bodies, recursion and cycles. These controls are exclusive to personal Codex and Pi graphs.
+Put one binary branch in each body and leave the outer graph branch-free. Use one complete structured output as the branch input. Route one choice to `FAIL_ATTEMPT` and the other to a local step. Return one `Export` with the complete structured output from the terminal step of the successful route. With `Export("result", accept.output)` the outer graph can use `refined.result`. For a custom export name use `refined.port`. The compiler rejects nested bodies, recursion and cycles. These controls are exclusive to personal Claude Code, Codex and Pi graphs.
 
 ### Built-in data operations
 

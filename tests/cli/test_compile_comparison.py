@@ -68,7 +68,7 @@ def test_comparison_uses_explicit_inputs_and_requires_personal_execution(
         ('"compare"', '"cause"'),
         ('"right"', '"left"'),
         ('"left"', '"other"'),
-        ("Harness.CODEX", "Harness.CLAUDE"),
+        ("Harness.CODEX", "Harness.UNKNOWN"),
         ('"kora.standalone.feedback_report"', '"untrusted"'),
         ("output_schema=Matches", "output_schema=NumericMatches"),
     ],

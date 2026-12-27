@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import typer
 
 from kora.cli.compile import validated_graph
-from kora.cli.first_use import CODEX, PI, REMOTE_HINT, local_only
+from kora.cli.first_use import REMOTE_HINT, local_only, select_harness
 from kora.cli.graphs import EXIT_CONFIGURATION, TriggerOptions, trigger_command
 from kora.cli.output import human_json, invalid_argument
 from kora.cli.wait import state_option
@@ -26,7 +26,7 @@ DEFAULT_KEY = "kora-demo-feedback-v1"
 EXPECTED = "Expect delivery for M1 and M4 and billing for M2 and M3."
 NOTICE = (
     "A real run sends these four synthetic messages to the personal agent and "
-    "uses your ChatGPT subscription. Publishing a new feedback version makes "
+    "uses your ChatGPT or Claude subscription. Publishing a new feedback version makes "
     "it the default."
 )
 RETRY = (
@@ -80,8 +80,11 @@ def demo_command(
     key: str | None,
     timeout: str | None,
     as_json: bool,
+    claude: bool = False,
 ) -> None:
     if not run:
+        if claude:
+            invalid_argument("--claude requires --run.", as_json)
         if key is not None or timeout is not None:
             invalid_argument("--idempotency-key and --timeout require --run.", as_json)
         _preview(environment, as_json)
@@ -90,10 +93,14 @@ def demo_command(
         invalid_argument(REMOTE_HINT, as_json, exit_code=EXIT_CONFIGURATION)
 
     def deployment(service: PersonalRuntime | None) -> GraphDeployment:
-        if (
-            service is None
-            or (PI if service.harness == "codex" else CODEX) in environment
-        ):
+        harness = select_harness(
+            environment,
+            None,
+            False,
+            claude,
+            default=service.harness if service else "codex",
+        )
+        if service is None or harness is None or harness.name != service.harness:
             invalid_argument(
                 "Select the running personal harness. Check kora doctor --personal.",
                 as_json,
@@ -104,9 +111,9 @@ def demo_command(
             with TemporaryDirectory(prefix="kora-demo-") as directory:
                 path = Path(directory) / "graph.py"
                 path.write_text(
-                    source.replace("Harness.CODEX", "Harness.PI")
-                    if service.harness == "pi"
-                    else source,
+                    source.replace(
+                        "Harness.CODEX", f"Harness.{service.harness.upper()}"
+                    ),
                     encoding="utf-8",
                 )
                 compiled = validated_graph(diagnostics, path, as_json=as_json)

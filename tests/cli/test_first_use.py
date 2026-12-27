@@ -9,6 +9,7 @@ import pytest
 from kora.__main__ import main
 from kora.cli.demo import SOURCE
 from kora.cli.first_use import Harness
+from kora.ir.agent_workspace import PersonalHarness
 from kora.models.run_result import RunResult
 from tests.api.support import storage_dir
 from tests.cli.process import kora
@@ -124,22 +125,24 @@ async def test_explicit_remote_wins_and_demo_never_submits_to_it(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("agent", ["codex", "pi"])
+@pytest.mark.parametrize("agent", ["codex", "pi", "claude"])
 async def test_demo_retries_the_pinned_start_on_the_running_harness(
     storage_dir: Path, agent: str
 ) -> None:
     home = {"HOME": str(storage_dir), "PATH": str(storage_dir)}
     directory = storage_dir / ".local/share/kora/personal"
     profile = {"KORA_STATE_DIR": str(directory)}
-    mode = "demo" if agent == "codex" else "demo-pi"
+    mode = "demo" if agent == "codex" else f"demo-{agent}"
     other = "KORA_PERSONAL_PI" if agent == "codex" else "KORA_PERSONAL_CODEX"
     args = ["demo", "--run", "--json"]
+    if agent == "claude":
+        args.append("--claude")
 
     started = await start_personal(storage_dir, mode=mode)
     try:
         doctor = await kora(["doctor", "--personal", "--json"], home)
         setup = await kora(
-            ["setup", "--json", *(["--pi"] if agent == "pi" else [])], home
+            ["setup", "--json", *([] if agent == "codex" else [f"--{agent}"])], home
         )
         preview = await kora(["demo", "--json"], home)
         mismatch = await kora(args, {**home, other: "private-value"})
@@ -216,9 +219,11 @@ def test_demo_preview_works_without_a_service(
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize(("agent", "pin"), [("codex", "0.179.0"), ("pi", "1.10.0")])
+@pytest.mark.parametrize(
+    ("agent", "pin"), [("codex", "0.179.0"), ("pi", "1.10.0"), ("claude", "2.1.302")]
+)
 def test_versioned_executable_precedes_resolved_path_without_running_either(
-    tmp_path: Path, agent: str, pin: str, capfd: pytest.CaptureFixture[str]
+    tmp_path: Path, agent: PersonalHarness, pin: str, capfd: pytest.CaptureFixture[str]
 ) -> None:
     home = tmp_path.resolve()
     folder = home / ".local/share/kora" / agent / pin
@@ -229,8 +234,8 @@ def test_versioned_executable_precedes_resolved_path_without_running_either(
     alias = home / agent
     alias.symlink_to(sys.executable)
     env = {"HOME": str(home), "PATH": str(home)}
-    harness = Harness(agent == "pi")
-    flags = ["--pi"] if agent == "pi" else []
+    harness = Harness(agent)
+    flags = [] if agent == "codex" else [f"--{agent}"]
     variable = "KORA_PERSONAL_" + agent.upper()
     state = home / ".local/share/kora/personal"
 
@@ -269,8 +274,12 @@ def test_versioned_executable_precedes_resolved_path_without_running_either(
     assert "symlink" in symlink.out
     assert "realpath" in symlink.out
     assert "missing" in absent.out
-    assert f"kora install-agent {agent}" in absent.out
-    assert f"$HOME/.local/share/kora/{agent}/{pin}/{agent}" in absent.out
+    if agent == "claude":
+        assert "KORA_PERSONAL_CLAUDE" in absent.out
+        assert "install-agent" not in absent.out
+    else:
+        assert f"kora install-agent {agent}" in absent.out
+        assert f"$HOME/.local/share/kora/{agent}/{pin}/{agent}" in absent.out
     assert not (state / "credentials").exists()
     assert not (state / "runtime.json").exists()
     assert not (state / "service.log").exists()
@@ -288,6 +297,10 @@ def test_first_use_rejects_conflicting_options_without_starting(
         (["doctor", "--personal", "--state-root", "private-value"], 2),
         (["doctor", "--state-dir", "private-value"], 2),
         (["doctor", "--pi"], 2),
+        (["doctor", "--claude"], 2),
+        (["demo", "--claude"], 2),
+        (["setup", "--claude", "--pi"], 78),
+        (["up", "--claude", "--codex", "private-value"], 78),
         (["demo", "--run", "--timeout", "0"], 2),
         (["demo", "--run", "--idempotency-key", ""], 2),
         (["demo", "--run", "--run"], 2),

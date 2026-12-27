@@ -15,6 +15,7 @@ from typing import ClassVar, Literal, Self
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from kora.client.transport import TOKEN
+from kora.ir.agent_workspace import PersonalHarness
 from kora.models.console import is_loopback_http_origin
 from kora.protocols.identity_records import Pid, ProcessIdentity
 
@@ -44,6 +45,7 @@ class PersonalStartupRefusal(StrEnum):
     BINARY_MISMATCH = "binary_mismatch"
     CODING_CONFIGURATION = "coding_configuration"
     CODEX_HOST = "codex_host"
+    CLAUDE_MCP = "claude_mcp"
     PI_MCP = "pi_mcp"
     INSTALLATION_REFUSED = "installation_refused"
     DATABASE_UPGRADE_REQUIRED = "database_upgrade_required"
@@ -64,6 +66,10 @@ AGENT_HINTS = {
     PersonalStartupRefusal.CODEX_HOST: (
         "Codex requires the matching codex-code-mode-host next to Codex. "
         "Run kora install-agent codex."
+    ),
+    PersonalStartupRefusal.CLAUDE_MCP: (
+        "Native Claude MCP requires a private, regular file you own. "
+        "Check ~/.claude/mcp.json and set its mode to 0600."
     ),
     PersonalStartupRefusal.PI_MCP: (
         "Native Pi MCP requires a private, regular file you own. "
@@ -157,7 +163,7 @@ class PersonalRuntime(BaseModel):
 
     url: str
     namespace: Literal["default"] = "default"
-    harness: Literal["codex", "pi"] = "codex"
+    harness: PersonalHarness = "codex"
     pid: Pid
     pgid: Pid
     identity: ProcessIdentity

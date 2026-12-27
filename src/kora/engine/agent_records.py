@@ -177,7 +177,7 @@ class AgentPublication:
 @dataclass(frozen=True, slots=True)
 class AgentRecordRules:
     limits: GraphVersionIdentityLimits
-    source_digest: Callable[[str, str, str, str, str, str], str]
+    source_digest: Callable[[str, str, str, str, str, str, str], str]
     team_namespace: str | None = None
 
     @property
@@ -556,6 +556,7 @@ def _validation(
     target: RowMapping,
     artifacts: tuple[AgentArtifact, AgentArtifact],
     rules: AgentRecordRules,
+    harness: str,
 ) -> JsonObject:
     descriptor = ClaimRequestDescriptor.model_validate(
         payload(target, "execution_request", MAX_REQUEST_DESCRIPTOR_BYTES)
@@ -588,6 +589,7 @@ def _validation(
         model,
         artifacts[0].digest,
         artifacts[1].digest,
+        harness,
     )
     return {
         "outcome": "valid",
@@ -765,7 +767,7 @@ async def _pair(
         summary_version=artifacts[0].version_id if target["kind"] == "agent" else None,
     )
     _check(target, run_id, artifacts, contracts)
-    expected = _validation(target, artifacts, rules)
+    expected = _validation(target, artifacts, rules, profile.harness)
     if any(item.validation_result != expected for item in artifacts):
         raise AgentRecordsRefused()
     if any(row["payload_state"] != "present" for row in rows):
@@ -800,11 +802,12 @@ def checked_session_metadata(
     turns = metadata.get("turns")
     maximum = (
         MAX_PERSONAL_TURNS
-        if personal and harness == "pi" and image_digest is None
+        if personal and harness in ("pi", "claude") and image_digest is None
         else 1
     )
     if (
         harness not in ("codex", "pi")
+        and not (harness == "claude" and personal and image_digest is None)
         or metadata.get("harness") != harness
         or _object(metadata.get("provenance")).get("image_digest") != image_digest
         or metadata.get("stop_reason") != "completed"
@@ -1269,7 +1272,7 @@ async def publish_agent_records(
         ):
             raise AgentRecordsRefused()
         _check(target, claim.run_id, artifacts, contracts)
-        validation = _validation(target, artifacts, rules)
+        validation = _validation(target, artifacts, rules, profile.harness)
         expected = {
             key: validation[key]
             for key in (

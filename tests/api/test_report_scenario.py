@@ -30,6 +30,8 @@ from kora.models.graphs import DeployRequest, OpaqueObject
 from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.schedules import ScheduleCommand
 from kora.models.worker_claims import WorkerClaim
+from kora.plugins.harness.claude.personal import run_gated_claude_turn
+from kora.plugins.harness.claude.personal_stream import ClaudeUsageSink
 from kora.plugins.harness.codex.chatgpt import ChatGPTTurn
 from kora.plugins.harness.codex.personal import PersonalClosure, run_gated_chatgpt_turn
 from kora.plugins.harness.codex.personal_result import PersonalUsageSink
@@ -54,6 +56,7 @@ from tests.cli.test_compile_command import compile_json
 from tests.client.support import running_app
 from tests.mcp.session import start as start_mcp
 from tests.plugins.authentication.support import AuthorityClock
+from tests.plugins.harness.claude.personal_peer import claude_peer
 from tests.plugins.harness.codex.test_personal import server
 from tests.plugins.harness.pi.personal_peer import pi_peer
 from tests.support.ci_progress import progress
@@ -101,7 +104,7 @@ def recorded_service(
     delivered: asyncio.Queue[WorkerClaim],
     after: Callable[[WorkerClaim], Awaitable[None]] | None = None,
     *,
-    harness: Literal["codex", "pi"] = "codex",
+    harness: Literal["codex", "pi", "claude"] = "codex",
     slots: int = 1,
     interrupt: bool = False,
     pair: RecordedPair | None = None,
@@ -196,10 +199,48 @@ def recorded_service(
             closure=closure,
         )
 
+    async def recorded_claude_turn(
+        *,
+        executable: Path,
+        prompt: str,
+        output_schema: JsonObject,
+        sink: PersonalUsageSink,
+        deadline: float,
+        stop: asyncio.Event,
+        closure: PersonalClosure | None = None,
+        worktree: AgentWorkspace | None = None,
+        search_path: str = "/usr/bin:/bin",
+    ) -> SessionResult:
+        assert harness == "claude"
+        assert isinstance(sink, ClaudeUsageSink)
+        root, answer, barrier = next_turn(prompt)
+        assert barrier is None
+        assert not interrupt
+        if worktree is not None:
+            assert edit is not None
+            edit(worktree)
+        workspace = worktree or AgentWorkspace.scratch(
+            root.resolve() / "workspace", search_path
+        )
+        gate = claude_peer(
+            root, workspace, prompt=prompt, schema=output_schema, answer=answer
+        )
+        return await run_gated_claude_turn(
+            gate,
+            workspace=workspace,
+            prompt=prompt,
+            output_schema=output_schema,
+            sink=sink,
+            deadline=deadline,
+            stop=stop,
+            closure=closure,
+        )
+
     class RecordedWorker(PersonalWorker):
         capacity = slots
         turn = staticmethod(recorded_turn)
         pi_turn = staticmethod(recorded_pi_turn)
+        claude_turn = staticmethod(recorded_claude_turn)
 
         async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
             if slots == 2 and claim.execution_context.kind == "agent":

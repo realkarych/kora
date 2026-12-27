@@ -2,11 +2,11 @@ from dataclasses import dataclass
 
 from pydantic import MISSING
 
-from kora.ir.agent_chain import agent_chain
+from kora.ir.agent_chain import agent_chain, literal_agent_config
 from kora.ir.agent_workspace import repository_request, requires_repository
 from kora.ir.candidate_selection import candidate_selection_graph, draft_vcs_channel
 from kora.ir.checked_review import ROUTE, checked_review
-from kora.ir.config import AgentConfig, NodeLimits, Retry
+from kora.ir.config import NodeLimits, Retry
 from kora.ir.declarations import IrSourceLocation
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
 from kora.ir.diagnostics import Diagnostic
@@ -25,7 +25,7 @@ from kora.ir.graph_links import COMPONENT, outputs, safe_source
 from kora.ir.inbox import inbox_graph
 from kora.ir.link_cycles import cyclic_vertices
 from kora.ir.personal_dag import BUILTIN, dag_issue, general_graph, personal_retry
-from kora.ir.topology import CommandNode, Graph, Node
+from kora.ir.topology import AgentNode, CommandNode, Graph, Node
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 
 Path = tuple[str | int, ...]
@@ -163,17 +163,17 @@ class ConfigurationChecks:
             and node.retry is not MISSING
             and personal_retry(node.retry)
             and (
-                isinstance(node.config, AgentConfig)
-                and node.config.harness in ("codex", "pi")
+                isinstance(node, AgentNode)
+                and literal_agent_config(node, named=True)
                 or isinstance(node, CommandNode)
                 and node.config.cmd[0] == BUILTIN
             )
         ):
             self.retry(node.retry, path + ("retry",), node.source, name)
-        config = node.config
-        if not isinstance(config, AgentConfig):
+        if not isinstance(node, AgentNode):
             return
-        if requires_repository(config):
+        config = node.config
+        if requires_repository(node):
             if (
                 repository_request(config.model_dump(mode="json", by_alias=True))
                 is None

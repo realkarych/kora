@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import timedelta
 from pathlib import Path
 from typing import Literal
@@ -62,12 +63,12 @@ def release(storage: Path, harness: str, revision: str, image: str) -> DeployReq
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("harness", ["codex", "pi"])
+@pytest.mark.parametrize("harness", ["codex", "pi", "claude"])
 async def test_workspace_launch_paths_bind_the_release_and_close_bad_inputs(
     storage_dir: Path,
     api_capture: Capture,
     preparer: DeploymentPreparer,
-    harness: Literal["codex", "pi"],
+    harness: Literal["codex", "pi", "claude"],
 ) -> None:
     clock = AuthorityClock(DUE - timedelta(seconds=2))
     settings, exists = prepare_directory(storage_dir)
@@ -449,6 +450,16 @@ async def test_only_declared_subgraph_steps_get_fresh_coding_worktrees(
     turns: list[str] = []
     delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
     edits: list[tuple[Path, str]] = []
+
+    def check_diagnostics() -> None:
+        records = api_capture.reader.drain_records()
+        diagnostics = json.dumps(records)
+        assert all(isinstance(record.get("event"), str) for record in records)
+        assert str(storage_dir) not in diagnostics
+        assert "personal change" not in diagnostics
+        assert "edit 1" not in diagnostics
+        assert "edit 2" not in diagnostics
+
     answers = [
         '{"text":"seed"}',
         '{"text":"revise"}',
@@ -493,6 +504,7 @@ async def test_only_declared_subgraph_steps_get_fresh_coding_worktrees(
                 async with asyncio.timeout(90):
                     while "publish" not in paths:
                         paths.append((await delivered.get()).node_path)
+                        check_diagnostics()
                     while True:
                         async with database.read_transaction() as reader:
                             status = await reader.scalar(
@@ -507,6 +519,7 @@ async def test_only_declared_subgraph_steps_get_fresh_coding_worktrees(
     finally:
         await database.close_sqlite_serving()
 
+    check_diagnostics()
     assert result.output == {"text": "verified"}
     assert len(turns) == len(answers)
     assert "repeat" in turns[-1]

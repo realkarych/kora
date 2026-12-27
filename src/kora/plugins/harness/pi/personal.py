@@ -1,6 +1,5 @@
 import asyncio
 import os
-import stat
 from pathlib import Path
 
 from kora.ir.json import JsonObject
@@ -9,12 +8,11 @@ from kora.observability.errors import raise_safe
 from kora.plugins.harness.codex.personal import (
     PersonalClosure,
     PersonalTurnError,
-    finish_gate,
-    joined,
     personal_process,
     verify_binary,
 )
 from kora.plugins.harness.codex.personal_result import PersonalUsageSink
+from kora.plugins.harness.personal_cli import check_profile_file, run_gated_cli
 from kora.plugins.harness.pi.personal_stream import MODEL, read_pi_turn
 from kora.plugins.harness.workspace import AgentWorkspace
 from kora.protocols.harness import SessionResult
@@ -24,7 +22,6 @@ from kora.protocols.lifetime import (
     ProcessLaunch,
     new_operation_id,
 )
-from kora.protocols.time import SystemClock
 from kora.runner.processes import GatedProcess
 
 DARWIN_ARM64 = "853d4f2c3669741e9f801e2ab2946746123df5991ec258e2d4bb3ec65c41dfde"
@@ -42,17 +39,6 @@ def verified_pi_copy(source: Path, root: Path) -> Path:
 
 def verify_pi(source: Path, target: Path | None = None) -> None:
     verify_binary(source, target, 103773026, DARWIN_ARM64)
-
-
-def check_profile_file(source: Path, reason: str) -> None:
-    info = source.lstat()
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or info.st_uid != os.getuid()
-        or info.st_mode & 0o077
-        or info.st_nlink != 1
-    ):
-        raise PersonalTurnError(reason)
 
 
 def profile_launch(
@@ -151,26 +137,6 @@ def pi_launch(
     return launch
 
 
-async def _exchange(
-    gate: GatedProcess,
-    payload: bytes,
-    sink: PersonalUsageSink,
-    stop: asyncio.Event,
-    mcp: bool,
-    images: int,
-) -> SessionResult:
-    if stop.is_set():
-        raise PersonalTurnError("turn_stop_before_start")
-    await gate.acknowledge()
-    reader, writer = gate.borrow_stdio()
-    if stop.is_set():
-        raise PersonalTurnError("turn_stop_before_start")
-    writer.write(payload)
-    await writer.drain()
-    writer.write_eof()
-    return await read_pi_turn(reader, sink, mcp=mcp, images=images)
-
-
 async def run_gated_pi_turn(
     gate: GatedProcess,
     *,
@@ -183,40 +149,19 @@ async def run_gated_pi_turn(
     mcp: bool = False,
     images: int = 0,
 ) -> SessionResult:
-    registered = None
-    finished = False
-    try:
-        registration = await gate.prepare()
-        if closure is not None:
-            registered = closure
-            await joined(asyncio.to_thread(closure.register, registration))
-        payload = (
+    return await run_gated_cli(
+        gate,
+        payload=lambda: (
             b"Output JSON schema\n"
             + canonical_bytes(output_schema)
             + b"\n\n"
             + prompt.encode()
-        )
-        async with asyncio.timeout_at(deadline):
-            work = asyncio.create_task(
-                _exchange(gate, payload, sink, stop, mcp, images)
-            )
-            stopping = asyncio.create_task(stop.wait())
-            try:
-                await asyncio.wait(
-                    (work, stopping), return_when=asyncio.FIRST_COMPLETED
-                )
-                if stop.is_set() or not work.done():
-                    raise PersonalTurnError("turn_stopped")
-                finished = work.exception() is None
-                return work.result()
-            finally:
-                work.cancel()
-                stopping.cancel()
-                await joined(asyncio.gather(work, stopping, return_exceptions=True))
-    finally:
-        await joined(
-            finish_gate(gate, SystemClock(), registered, interrupted=not finished)
-        )
+        ),
+        read=lambda reader: read_pi_turn(reader, sink, mcp=mcp, images=images),
+        deadline=deadline,
+        stop=stop,
+        closure=closure,
+    )
 
 
 async def run_pi_turn(

@@ -154,7 +154,7 @@ def test_invalid_output_schema_is_refused(tmp_path: Path, fields: str) -> None:
 @pytest.mark.parametrize(
     ("old", "new"),
     [
-        ("Harness.CODEX", "Harness.CLAUDE"),
+        ("Harness.CODEX", "Harness.UNKNOWN"),
         ('"triage"', '"not valid"'),
         ("Runtime.LOCAL", "Runtime.REMOTE"),
         ('Input("data", PARAMS)', 'Input("data", "another")'),

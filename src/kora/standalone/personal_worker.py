@@ -5,12 +5,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Protocol
 
 from kora.api.agent_execution import AgentExecutionRefused
 from kora.client.errors import ApiError, ClientError
 from kora.db.completion import complete
 from kora.ir import ErrorClass
+from kora.ir.agent_workspace import PersonalHarness
+from kora.ir.json import JsonObject
 from kora.ir.node import ExecutionFailureReason
 from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.models.errors import ApiErrorCode
@@ -23,6 +25,9 @@ from kora.models.first_agent import (
 from kora.models.worker_claims import WorkerClaim
 from kora.models.worker_usage import UsageReport
 from kora.models.workers import WorkerRegistration
+from kora.plugins.harness.claude.personal import run_claude_turn
+from kora.plugins.harness.claude.personal_stream import MODEL as CLAUDE_MODEL
+from kora.plugins.harness.claude.personal_stream import ClaudeUsageSink
 from kora.plugins.harness.codex.chatgpt import ChatGPTTurn
 from kora.plugins.harness.codex.personal import (
     PersonalClosure,
@@ -39,6 +44,7 @@ from kora.plugins.harness.codex.personal_result import (
 from kora.plugins.harness.pi.personal import PiUsageSink, run_pi_turn
 from kora.plugins.harness.pi.personal_stream import MODEL as PI_MODEL
 from kora.plugins.harness.trace_capture import observing
+from kora.plugins.harness.workspace import AgentWorkspace
 from kora.plugins.vcs.git.personal import WorktreeError
 from kora.protocols.deadline_records import parsed_instant
 from kora.protocols.harness import SessionResult
@@ -68,6 +74,22 @@ from kora.standalone.worker_cancellation import (
 )
 
 
+class _Turn(Protocol):
+    async def __call__(
+        self,
+        *,
+        executable: Path,
+        prompt: str,
+        output_schema: JsonObject,
+        sink: PersonalUsageSink,
+        deadline: float,
+        stop: asyncio.Event,
+        closure: PersonalClosure,
+        worktree: AgentWorkspace | None,
+        search_path: str,
+    ) -> ChatGPTTurn | SessionResult: ...
+
+
 @dataclass(frozen=True, slots=True)
 class PersonalWorker:
     executable: Path
@@ -82,6 +104,13 @@ class PersonalWorker:
     capacity: ClassVar[int] = 1
     turn = staticmethod(run_personal_turn)
     pi_turn = staticmethod(run_pi_turn)
+    claude_turn = staticmethod(run_claude_turn)
+
+    @classmethod
+    def operation(cls, harness: PersonalHarness) -> _Turn:
+        if harness == "claude":
+            return cls.claude_turn
+        return cls.pi_turn if harness == "pi" else cls.turn
 
     def _unstarted(self, closure: PersonalClosure) -> None:
         closure.reserve()
@@ -109,7 +138,7 @@ class PersonalWorker:
             except (OSError, WorktreeError):
                 await complete(asyncio.to_thread(self._unstarted, closure))
                 raise PersonalTurnError("workspace_unavailable") from None
-        operation = self.pi_turn if self.channel.harness == "pi" else self.turn
+        operation = self.operation(self.channel.harness)
         turn = await operation(
             executable=self.executable,
             prompt=request.prompt,
@@ -352,8 +381,12 @@ class PersonalWorker:
                     self.channel.harness,
                     team=False,
                 )
-            pi = self.channel.harness == "pi"
-            sink = PiUsageSink() if pi else PersonalUsageSink()
+            harness = self.channel.harness
+            sink = {
+                "pi": PiUsageSink,
+                "claude": ClaudeUsageSink,
+                "codex": PersonalUsageSink,
+            }[harness]()
             try:
                 async with self._attempt_stop(
                     client,
@@ -367,24 +400,25 @@ class PersonalWorker:
                             attempt, request, sink, cutoff, attempt_stop, closure
                         )
                 if isinstance(turn, SessionResult):
+                    model = CLAUDE_MODEL if harness == "claude" else PI_MODEL
                     if (
-                        not pi
-                        or turn.harness != "pi"
+                        harness == "codex"
+                        or turn.harness != harness
                         or turn.installed_version != self.channel.version
                         or turn.billing_class != "subscription"
                         or turn.usage != sink.ledger.rows()
                         or turn.usage_coverage != sink.ledger.coverage(result_seen=True)
                         or any(
-                            row.model != PI_MODEL
+                            row.model != model
                             or row.billing_class != "subscription"
-                            or row.reported_usd is not None
+                            or (harness == "pi" and row.reported_usd is not None)
                             for row in turn.usage
                         )
                     ):
                         raise PersonalResultError()
                     outcome = prepare_agent_artifacts(
                         turn,
-                        model=PI_MODEL,
+                        model=model,
                         attempt_id=attempt,
                         node_path=claim.node_path,
                         worker_id=grant.worker_id,
@@ -393,7 +427,7 @@ class PersonalWorker:
                         request_digest=digest,
                     )
                 else:
-                    if pi:
+                    if harness != "codex":
                         raise PersonalResultError()
                     if (
                         self.stop.is_set()

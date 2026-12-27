@@ -359,12 +359,19 @@ async def personal_process(
             raise PersonalTurnError("rpc_deadline")
         if sys.platform != "darwin":
             raise PersonalTurnError("requires_macos")
+        login = (
+            "claude_login_required"
+            if profile == ".claude"
+            else "chatgpt_login_required"
+        )
         try:
-            home = (Path.home() / profile).resolve(strict=True)
+            home = Path.home() / profile
+            if profile != ".claude":
+                home = home.resolve(strict=True)
         except (RuntimeError, OSError):
-            raise PersonalTurnError("chatgpt_login_required") from None
+            raise PersonalTurnError(login) from None
         if not home.is_dir():
-            raise PersonalTurnError("chatgpt_login_required")
+            raise PersonalTurnError(login)
         root = Path(tempfile.mkdtemp(prefix="kora-personal-")).resolve()
         verified = await joined(asyncio.to_thread(copy, executable, root))
         workspace = worktree or AgentWorkspace.scratch(root / "workspace", search_path)
@@ -398,11 +405,8 @@ async def personal_process(
         root = None
         raise
     except (OSError, ChannelError, ProcessError, FilesystemError, ValidationError):
-        raise PersonalTurnError(
-            "codex_process_unavailable"
-            if profile == ".codex"
-            else "pi_process_unavailable"
-        ) from None
+        harness = profile.split("/")[0].removeprefix(".")
+        raise PersonalTurnError(f"{harness}_process_unavailable") from None
     finally:
         try:
             if closure is not None and closure.awaiting_launch:

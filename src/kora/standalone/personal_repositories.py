@@ -12,6 +12,7 @@ from kora.ir.agent_workspace import (
 )
 from kora.ir.vcs_ref_json import decode_strict_json
 from kora.plugins.harness.coding_media import MAX_IMAGE_BYTES, InvalidImage, check_image
+from kora.plugins.harness.coding_media import SKILL_BYTES as SKILL_BYTES
 from kora.plugins.harness.workspace import AgentWorkspace
 from kora.plugins.vcs.git.personal import (
     PersonalRepository,
@@ -19,8 +20,6 @@ from kora.plugins.vcs.git.personal import (
     canonical_path,
     valid_worktree_parent,
 )
-
-SKILL_BYTES = 262144
 
 
 class RepositoryConfigurationError(Exception):

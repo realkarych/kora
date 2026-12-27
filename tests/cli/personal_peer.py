@@ -36,7 +36,11 @@ def launch(
     log: int,
 ) -> ServiceProcess:
     assert port == 0
-    if sys.argv[1] in {"pi", "demo-pi"}:
+    if sys.argv[1] == "demo-claude":
+        assert environment["KORA_PERSONAL_CLAUDE"] == os.path.realpath(sys.executable)
+        assert "KORA_PERSONAL_CODEX" not in environment
+        assert "KORA_PERSONAL_PI" not in environment
+    elif sys.argv[1] in {"pi", "demo-pi"}:
         assert environment["KORA_PERSONAL_PI"] == os.path.realpath(sys.executable)
         assert "KORA_PERSONAL_CODEX" not in environment
     else:
@@ -50,7 +54,7 @@ def launch(
         extra = [str(os.getpid()), sys.argv[2]]
     elif sys.argv[1].startswith("swap-"):
         extra = [sys.argv[1]]
-    elif sys.argv[1] in {"demo", "demo-pi"}:
+    elif sys.argv[1] in {"demo", "demo-pi", "demo-claude"}:
         extra = ["demo"]
     return spawn_service(
         ["-m", "tests.cli.personal_peer", "api", environment[MANAGED], *extra],
@@ -188,7 +192,11 @@ async def serve(directory: Path, status: ControlStatus) -> None:
                     answers,
                     [],
                     asyncio.Queue(),
-                    harness="pi" if "KORA_PERSONAL_PI" in os.environ else "codex",
+                    harness="claude"
+                    if "KORA_PERSONAL_CLAUDE" in os.environ
+                    else "pi"
+                    if "KORA_PERSONAL_PI" in os.environ
+                    else "codex",
                 )
                 await service.recover()
                 async with (
@@ -360,6 +368,12 @@ if __name__ == "__main__":
             try:
                 if sys.argv[1] == "interrupt":
                     interrupt_start(int(sys.argv[2]))
+                elif sys.argv[1] == "demo-claude":
+                    profile = {
+                        **os.environ,
+                        "KORA_PERSONAL_CLAUDE": os.path.realpath(sys.executable),
+                    }
+                    personal_command(profile, True, port=0, claude=True, launch=launch)
                 elif sys.argv[1] in {"pi", "demo-pi"}:
                     profile = {
                         **os.environ,

@@ -7,6 +7,7 @@ from pydantic import Field, StrictInt, StringConstraints
 
 from kora.ir.agent_workspace import (
     AGENT_FIELDS,
+    PersonalHarness,
     RepositoryGrant,
     RepositoryRequest,
     repository_request,
@@ -281,7 +282,7 @@ def prepare_personal_request(
     installation: FirstAgentInstallation,
     *,
     version: str,
-    harness: Literal["codex", "pi"] = "codex",
+    harness: PersonalHarness = "codex",
     draft: PersonalDraft | NamedInputs | UnavailableDraft | None = None,
     projects: tuple[RepositoryGrant, ...] = (),
 ) -> PersonalRequest:
@@ -301,7 +302,7 @@ def prepare_team_request(
     installation: FirstAgentInstallation,
     *,
     version: str,
-    harness: Literal["codex", "pi"] = "codex",
+    harness: PersonalHarness = "codex",
 ) -> PersonalRequest:
     return _literal_request(
         claim, installation, version=version, team=True, harness=harness
@@ -331,11 +332,13 @@ def _literal_request(
     *,
     version: str,
     team: bool,
-    harness: Literal["codex", "pi"] = "codex",
+    harness: PersonalHarness = "codex",
     runtime: str = "local",
     draft: PersonalDraft | NamedInputs | UnavailableDraft | None = None,
     projects: tuple[RepositoryGrant, ...] = (),
 ) -> PersonalRequest:
+    if team and harness not in ("codex", "pi"):
+        raise FirstAgentMismatch()
     config = claim.resolved_config
     repository = repository_request(config)
     if repository is not None and (
