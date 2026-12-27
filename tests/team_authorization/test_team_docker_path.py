@@ -43,7 +43,6 @@ from tests.team_authorization.test_team_docker_admission import (
 from tests.team_authorization.test_team_docker_attach import NativePeer
 from tests.team_authorization.test_team_docker_worker import docker_profile
 from tests.team_authorization.test_team_server_cli_and_worker import (
-    free_port,
     running_tls_server,
 )
 from tests.team_authorization.test_team_worker import BASE, TeamCase, case
@@ -189,9 +188,7 @@ async def team_execution(
         assert app is not None
         assert scheduler is not None
         async with (
-            running_tls_server(
-                app, authority.context, free_port(), service.diagnostics
-            ) as url,
+            running_tls_server(app, authority.context, 0, service.diagnostics) as url,
             registered_worker(
                 config,
                 storage_dir,

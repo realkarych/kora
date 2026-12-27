@@ -210,6 +210,7 @@ async def run_claude_turn(
     search_path: str = os.defpath,
 ) -> SessionResult:
     async with personal_process(
+        separate_stdin=True,
         executable=executable,
         profile=".claude",
         copy=verified_claude_copy,

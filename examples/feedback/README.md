@@ -8,7 +8,7 @@ The [graph](graph.py) takes four sample customer messages and labels each `billi
 
 ```sh
 kora up
-kora run graph.py --idempotency-key feedback-001 \
+kora run graph.py \
   --param 'M1="My parcel is missing."' --param 'M2="I was charged twice."' \
   --param 'M3="Where is my invoice?"' --param 'M4="My shipment is late."'
 ```
@@ -23,9 +23,9 @@ kora runs --graph feedback
 kora result run_ID --json
 ```
 
-If a required input is missing, correct it and reuse the same idempotency key. An `API003` refusal leaves the key available. If you lose the response after acceptance, retry with the same key, graph and inputs. Choose a new key for new work.
+If a required input is missing (`API003`), add it and try again. If the response is lost, check `kora runs --graph feedback` first. Repeating the example starts a new run. For scripts, see [how to retry a request safely](https://realkarych.github.io/kora/runs/#retry-a-start-from-a-script).
 
-To use **Pi with ChatGPT**, [set up Pi](https://realkarych.github.io/kora/install/#optional-pi-setup). Set `harness=Harness.PI` on every agent in your copy of the graph. Start with `kora up --pi` and use the same `kora run` command with a fresh idempotency key. Use `kora down` before changing harnesses or give each service a separate `--state-dir` and port.
+To use **Pi with ChatGPT**, [set up Pi](https://realkarych.github.io/kora/install/#optional-pi-setup). Set `harness=Harness.PI` on every agent in your copy of the graph. Start with `kora up --pi` and use the same `kora run` command. Use `kora down` before changing harnesses or give each service a separate `--state-dir` and port.
 
 ## Retries and cost
 
@@ -33,7 +33,7 @@ Personal steps default to one attempt. To allow one automatic retry, import `Ret
 
 The default policy covers `RetryOn.ATTEMPT_FAILED`, `RetryOn.ARTIFACT_INVALID`, `RetryOn.TIMEOUT` and `RetryOn.HARNESS_ERROR`. A provider limit stops the step. To retry only invalid answers, also import `RetryOn` and use `retry=Retry(max_attempts=2, retry_on=[RetryOn.ARTIFACT_INVALID])`. An answer that passes the schema but gets a label wrong will not trigger this retry.
 
-An eligible failure repeats just that step with the same inputs once Kora verifies shutdown. A retry can consume more subscription usage. Replaying the original request with its key returns the same run even after retries run out. Look for `attempt.failed` followed by `node.queued` with a new attempt ID for that step in `kora events run_ID --json`.
+An eligible failure repeats just that step with the same inputs once Kora verifies shutdown. A retry can consume more subscription usage. Look for `attempt.failed` followed by `node.queued` with a new attempt ID for that step in `kora events run_ID --json`.
 
 Use `kora cost run_ID --json` for [recorded usage](../../design/data.md#cost-of-one-useful-result) across attempts, including failed and cancelled work. Result usage covers successful attempts. Missing usage stays unknown and subscription usage has no USD estimate. Personal deployment rejects `runtime.limits.budget_usd` (`API003` / `IR028`). An attempt limit bounds the number of tries and provides no dollar cap.
 
@@ -67,7 +67,7 @@ mkdir "$HOME/my-kora-graph" &&
 kora compile graph.py --format json >graph.json
 kora deploy graph.json
 kora launchable-graphs support_topics
-kora trigger support_topics --wait --idempotency-key support-topics-001 \
+kora trigger support_topics --wait \
   --param 'M1="My parcel is missing."' --param 'M2="I was charged twice."' \
   --param 'M3="Where is my invoice?"' --param 'M4="My shipment is late."'
 ```

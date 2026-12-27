@@ -67,6 +67,8 @@ kora doctor --personal
 
 Граф [`ci_decision`](https://github.com/realkarych/kora/blob/master/examples/ci-decision/graph.py) принимает имя задания `job` (1–128 символов) и фрагмент лога `log` (1–4096 символов). Сравните ответ с каждым из трёх примеров.
 
+Без `--idempotency-key` каждая команда `kora run` создаёт новый запуск. В примерах CI ниже ключ задан с первой попытки, чтобы при потере ответа можно было [безопасно повторить запрос](./runs.md).
+
 ### Проверить тест
 
 ```sh
@@ -151,7 +153,7 @@ kora launchable-graphs ci_decision --namespace default --json
 
 ## Другие примеры
 
-Вернитесь в терминал личного сервиса и выполните `kora demo --run`, чтобы классифицировать четыре сообщения. Ожидаем `delivery` для M1 и M4 и `billing` для M2 и M3. Запуск расходует квоту и может сменить основную версию `feedback`. Повтор команды с тем же ключом вернёт тот же запуск.
+Вернитесь в терминал личного сервиса и выполните `kora demo --run`, чтобы классифицировать четыре сообщения. Ожидаем `delivery` для M1 и M4 и `billing` для M2 и M3. Запуск расходует квоту и может сменить основную версию `feedback`. По умолчанию повтор `kora demo --run` вернёт тот же запуск. Для нового запуска укажите новый ключ через `--idempotency-key`.
 
 | Пример | Что показывает | Где запускается |
 | --- | --- | --- |
@@ -172,7 +174,6 @@ kora launchable-graphs ci_decision --namespace default --json
 
 ```sh
 kora run examples/weekly-report/graph.py \
-  --idempotency-key weekly-001 \
   --param 'messages=[
     {"id": "M1", "customer_id": "C1", "text": "My parcel is late."},
     {"id": "M2", "customer_id": "C2", "text": "I was billed twice."},

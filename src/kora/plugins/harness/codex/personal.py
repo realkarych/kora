@@ -388,6 +388,7 @@ async def personal_process(
     closure: CodexClosure | None,
     worktree: AgentWorkspace | None,
     search_path: str,
+    separate_stdin: bool = False,
 ) -> AsyncGenerator[tuple[GatedProcess, Path, Path, AgentWorkspace]]:
     root = None
     try:
@@ -446,6 +447,7 @@ async def personal_process(
                 cutoff,
                 clock,
                 stdio_limit=FRAME_BYTES,
+                separate_stdin=separate_stdin,
             )
         finally:
             os.close(descriptor)

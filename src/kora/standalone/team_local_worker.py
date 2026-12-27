@@ -222,6 +222,7 @@ class LocalWorker:
         digest = "sha256:" + sha256(request.payload).hexdigest()
         try:
             async with personal_process(
+                separate_stdin=self.harness in ("pi", "claude"),
                 executable=self.executable,
                 profile=None,
                 copy=partial(_copy, directory=directory, harness=self.harness),

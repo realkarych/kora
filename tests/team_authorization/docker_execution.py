@@ -49,7 +49,6 @@ from tests.team_authorization.test_team_docker_path import (
     team_execution,
 )
 from tests.team_authorization.test_team_server_cli_and_worker import (
-    free_port,
     running_tls_server,
 )
 from tests.team_authorization.test_team_worker import TeamCase, case
@@ -218,7 +217,7 @@ async def test_running_worker_interruption(
             assert app is not None
             assert scheduler is not None
             async with running_tls_server(
-                app, authority.context, free_port(), service.diagnostics
+                app, authority.context, 0, service.diagnostics
             ) as url:
                 reader, writer = multiprocessing.Pipe(duplex=False)
                 with (
@@ -290,7 +289,7 @@ async def test_running_worker_interruption(
                 assert app is not None
                 async with (
                     running_tls_server(
-                        app, authority.context, free_port(), service.diagnostics
+                        app, authority.context, 0, service.diagnostics
                     ) as url,
                     registered_worker(
                         replacement,

@@ -12,6 +12,9 @@ from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import run
 from kora.dsl import CompiledGraph, compile_graph
+from kora.engine.graph_execution_contract import check_detached_execution_contract
+from kora.engine.graph_output_inventory import read_graph_output_inventory
+from kora.engine.readiness import prepare_readiness
 from kora.engine.subgraphs import Work
 from kora.scheduler.loop import bounded_claim_scheduler
 from kora.scheduler.subgraphs import SubgraphScheduler
@@ -22,6 +25,7 @@ from tests.api.support import api_capture, application, client_for, deployment_s
 from tests.api.worker_support import CAPABILITIES
 from tests.db.closing import ConnectionLedger
 from tests.engine.claim_support import state
+from tests.engine.test_graph_output_inventory import observe_calls
 from tests.engine.test_pending_promotion import (
     graph_path,
     promotion_statements,
@@ -56,6 +60,8 @@ async def promoted_loop(
     api_capture: Capture,
     tmp_path: Path,
     harness: str,
+    *,
+    publish: bool = False,
 ) -> tuple[str, SubgraphScheduler]:
     setup = await scheduler_claim_setup(
         database, preparer, api_capture, harness=harness
@@ -64,9 +70,8 @@ async def promoted_loop(
     installation = replace(services.selection, personal=True)
     app = application(database, api_capture, replace(services, selection=installation))
     path = tmp_path / "graph.py"
-    source = LOOP.split("    publish =")[0].replace(
-        "Harness.CODEX", f"Harness.{harness.upper()}"
-    )
+    source = LOOP if publish else LOOP.split("    publish =")[0]
+    source = source.replace("Harness.CODEX", f"Harness.{harness.upper()}")
     path.write_text(source.replace('namespace="default"', f'namespace="{NAMESPACE}"'))
     compiled = compile_graph(path)
     assert isinstance(compiled, CompiledGraph)
@@ -93,6 +98,33 @@ async def promoted_loop(
     owner = SubgraphScheduler(admission, unexpected_output)
     await tick(owner)
     return accepted.run_id.removeprefix("run_"), owner
+
+
+@pytest.mark.asyncio
+async def test_admission_defers_the_first_node_waiting_on_a_subgraph(
+    database: Database,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    tmp_path: Path,
+) -> None:
+    _, owner = await promoted_loop(
+        database, preparer, api_capture, tmp_path, "pi", publish=True
+    )
+    operations = (
+        check_detached_execution_contract.__code__,
+        read_graph_output_inventory.__code__,
+        prepare_readiness.__code__,
+    )
+
+    with observe_calls(operations) as checks:
+        await tick(owner)
+    saved = await state(database)
+    statuses = {row["node_path"]: row["status"] for row in saved["node_instance"]}
+
+    assert statuses["refine"] == "running"
+    assert statuses["publish"] == "pending"
+    assert checks == [1, 1, 0]
+    assert database.units_in_flight() == 0
 
 
 @pytest.mark.asyncio

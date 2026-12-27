@@ -94,6 +94,8 @@ async function localRepairChecks(output: string) {
     await appearance(page, output, 'bound-repair')
 
     assert.equal(await diff.textContent(), form.diff)
+    assert.equal(await diff.locator('[data-change="Removed"]').textContent(), '-    time.sleep(2)\n')
+    assert.equal(await diff.locator('[data-change="Added"]').textContent(), '+    order.wait_for_update(timeout=4)\n')
     assert.equal(await baseline.textContent(), form.baseline)
     assert.equal(await verification.textContent(), form.verification)
     assert.equal(await page.getByRole('region', { name: 'Review question' }).textContent(), form.question)

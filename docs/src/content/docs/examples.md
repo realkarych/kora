@@ -67,6 +67,8 @@ For Pi or Claude Code, use the matching setup option and replace every `Harness.
 
 The [`ci_decision` graph](https://github.com/realkarych/kora/blob/master/examples/ci-decision/graph.py) takes a `job` name (1–128 characters) and a `log` excerpt (1–4096 characters). Check each of the three answers below.
 
+Without `--idempotency-key`, each `kora run` command starts a new run. The CI examples below supply a key on the first attempt so you can [retry safely](./runs.md) if the reply is lost.
+
 ### Inspect the test
 
 ```sh
@@ -151,7 +153,7 @@ If a new default regresses, keep inputs paused. For an unprotected graph, an Edi
 
 ## Other examples
 
-Use `kora demo --run` in a personal shell after setup to classify four messages. Expect `delivery` for M1 and M4 and `billing` for M2 and M3. This spends quota and can change the default `feedback` version. Repeating it with the same key returns the same run.
+Use `kora demo --run` in a personal shell after setup to classify four messages. Expect `delivery` for M1 and M4 and `billing` for M2 and M3. This spends quota and can change the default `feedback` version. By default, repeating `kora demo --run` returns the same run. To start a fresh demo, supply a new key with `--idempotency-key`.
 
 | Example | What it shows | Where it runs |
 | --- | --- | --- |
@@ -172,7 +174,6 @@ In this batch, customer `C1` sends two delivery complaints (`M1` and `M3`), `C3`
 
 ```sh
 kora run examples/weekly-report/graph.py \
-  --idempotency-key weekly-001 \
   --param 'messages=[
     {"id": "M1", "customer_id": "C1", "text": "My parcel is late."},
     {"id": "M2", "customer_id": "C2", "text": "I was billed twice."},

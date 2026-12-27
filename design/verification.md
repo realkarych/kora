@@ -307,7 +307,7 @@ KORA_TEST_DOCKER_IMAGE="$image" KORA_TEST_DATABASES=sqlite,postgresql \
 docker image rm "${image%@*}"
 ```
 
-Expect eight passing cases. Each successful session reports `{"ok":true}` and fixture usage of 100 input and 10 output tokens. Confirm that both the container and its volume disappear. The check supplies an internal server binding, a test identity exchange and a loopback model reply. It does not qualify a live provider, a production image, Git publication or the bundled Compose worker. The [ordinary HTTPS test](../tests/team_authorization/test_team_docker_path.py) uses a private Engine peer and needs no candidate image.
+Expect eight passing cases. Each successful session reports `{"ok":true}` and fixture usage of 100 input and 10 output tokens. Confirm that both the container and its volume disappear. The check supplies an internal server binding, a test identity exchange and a loopback model reply. It does not qualify a live provider, a production image, Git publication or the bundled Compose worker. The [ordinary HTTPS test](../tests/team_authorization/test_team_docker_path.py) uses a private Engine peer and needs no candidate image. Team worker tests ask the operating system to assign a port when the TLS listener opens. Clients connect to that bound port so another process cannot take it between setup and startup.
 
 ### Offline team worker
 
@@ -476,7 +476,9 @@ PY
 
 When a build, test, generator or fixture starts reading Markdown, check its inputs in both revisions, even for unchanged documents. In that PR, either keep the reader running on editorial changes or require full CI for its inputs and add a regression test.
 
-Tests read import invariants from the architecture chapter, CEL limits from the graph chapter and shell-policy vocabulary from the trust chapter. Changes to those three chapters require full CI. The tutorial tests read [Your first graph](../docs/src/content/docs/first-graph.md) and [Build a multi-step graph](../docs/src/content/docs/graphs.md). Changes under `docs/` also run full CI. Preserve schema pointer coverage in [the IR tests](../tests/ir/test_ir_schema_generation.py).
+Tests read import invariants from the architecture chapter, CEL limits from the graph chapter and shell-policy vocabulary from the trust chapter. Changes to those three chapters require full CI. Preserve schema pointer coverage in [the IR tests](../tests/ir/test_ir_schema_generation.py).
+
+The [tutorial tests](../tests/api/test_docs_tutorials.py) run commands from [Your first graph](../docs/src/content/docs/first-graph.md), [Build a multi-step graph](../docs/src/content/docs/graphs.md), [Runs and diagnostics](../docs/src/content/docs/runs.md) and [Troubleshooting](../docs/src/content/docs/troubleshoot.md). Changes under `docs/` run full CI in either language.
 
 For pull requests, `change-scope` checks out the full history and runs the [classifier](../scripts/ci/editorial_scope.py) from the base revision. An unknown input, incomplete comparison, mixed change or structural edit requires full verification. On pushes to master, scheduled runs and manual runs, the same step selects full verification without checking out the repository.
 
@@ -494,7 +496,9 @@ The [lane limits](../scripts/ci/lane_limits.py) allow up to 38 general lanes on 
 
 After verified daily or manual Scaffold runs on master, the evidence job publishes a candidate `lane_durations.json` in `scaffold-durations-attempt-<attempt>` for 14 days. Compare both profiles on the same collection in the candidate preparation log. The four independent projections add 181 or 500 tests in a new module, increase all weights by 10%, or add one 420-second test. These projections cannot extend the matrix. An actual collection that exceeds the approved limits fails planning without emitting a partial matrix. Check the run, attempt, revision and successful completion of the entire CI workflow before proposing the table in a reviewed PR. CI reads only the checked-in table.
 
-List the specialized jobs for both Linux interpreters before the general jobs. The macOS matrices run in sequence with up to four concurrent jobs per matrix. List static checks and launcher jobs 1–3 first. Put the two local runtime jobs before launcher jobs 4 and 5 so the shorter jobs can free slots for installed storage checks. List source storage last. When assessing the order or the concurrency limit, compare runner acquisition failures, queue time and completion time across concurrent workflows.
+List the specialized jobs for both Linux interpreters before the general jobs. The macOS matrices run in sequence with up to four concurrent jobs per matrix. Start with the type and static checks, followed by launcher jobs 1–3. Put the two local runtime jobs before launcher jobs 4 and 5 so the shorter jobs can free slots for installed storage checks. List source storage last. When assessing the order or the concurrency limit, compare runner acquisition failures, queue time and completion time across concurrent workflows.
+
+On macOS, `type-checks` runs strict Pyright over the full project with the pinned Node version. It skips the frontend installation. `static-checks` builds the distributions offline, checks the lockfile and runs Ruff, frontend lint and the frontend build. Each job has ten minutes and reports success only after the final sync and dependency comparison. The evidence job requires both reports from the same workflow run, attempt, checkout and requested revision. Neither job publishes test results.
 
 The Linux static jobs check the lockfile and run Ruff before the frontend installation and package builds. Keep the final sync and the comparison of dependency files. The static frontend build includes type checking. The browser job type checks and lints first. Its [runner](../web/tests/browser/run.ts) builds the production assets once and verifies their hashes after the checks. The installed console still exercises a separate distribution.
 

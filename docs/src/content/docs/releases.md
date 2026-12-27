@@ -42,7 +42,6 @@ Save the verified `graph_version_id` into `gv_v1` and pass it to `--graph-versio
 gv_v1="gv_01J00000000000000000000001"
 kora trigger classify_support \
   --graph-version "$gv_v1" \
-  --idempotency-key support-pin-001 \
   --param 'message="My parcel arrived three days late."' \
   --wait --json
 ```
@@ -68,7 +67,7 @@ Confirm that `kora launchable-graphs classify_support` now shows version `1` (`g
 Switching the default affects future unpinned starts (`kora trigger` without `--graph-version`, console launches on default, and local webhooks). Everything already pinned stays fixed.
 
 - Pending and running runs finish on the `gv_` version recorded at acceptance.
-- Replaying an accepted `--idempotency-key` returns the receipt for its original version.
+- A [retry with the original key and arguments](./runs.md#retry-a-start-from-a-script) returns the receipt for the original version.
 - Explicit `--graph-version "$gv_v2"` triggers still run `gv_v2` while it remains active.
 - Existing [weekly schedules](./automation.md) keep the version configured in `kora schedule set`.
 
