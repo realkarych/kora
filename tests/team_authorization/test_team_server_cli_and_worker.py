@@ -1085,6 +1085,7 @@ def test_cli_serve_team_and_worker_help_and_refusals(api_capture: Capture) -> No
     assert "--namespace" in serve_help.output
     assert worker_help.exit_code == 0
     assert "--worker-id" in worker_help.output
+    assert "--claude" in worker_help.output
     assert "--once" in worker_help.output
     assert "code 78" in " ".join(worker_help.output.split())
     assert worker_exit == WORKER_EXIT_CONFIG
@@ -1553,3 +1554,46 @@ async def test_team_server_reads_bound_docker_configuration_without_engine_acces
         )
     with pytest.raises(TeamServerConfigError, match="invalid_docker_configuration"):
         read_team_server_settings({**environment, "KORA_TEAM_WORKER_RUNTIME": "local"})
+    with pytest.raises(TeamServerConfigError, match="invalid_docker_configuration"):
+        read_team_server_settings({**environment, TEAM_WORKER_HARNESS_ENV: "claude"})
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason"),
+    [
+        ({"KORA_WORKER_HARNESS": "pi"}, "invalid_harness"),
+        ({"KORA_WORKER_EXECUTABLE": "relative"}, "invalid_worker_directory"),
+        ({"KORA_PERSONAL_CLAUDE": "relative"}, "invalid_worker_directory"),
+        ({"KORA_DATABASE_URL": "private"}, "forbidden_worker_credentials"),
+        ({"AWS_SESSION_TOKEN": "private"}, "forbidden_worker_credentials"),
+    ],
+)
+def test_claude_worker_refuses_conflicting_or_unsafe_settings(
+    tmp_path: Path,
+    api_capture: Capture,
+    overrides: dict[str, str],
+    reason: str,
+) -> None:
+    tls = write_tls_material(tmp_path)
+    environment = {
+        "KORA_URL": "https://127.0.0.1:8443",
+        WORKER_AUTH_VARIABLE: BEARER,
+        "KORA_WORKER_ID": "worker-1",
+        "KORA_WORKER_INCARNATION_ID": "incarnation",
+        "KORA_WORKER_EXECUTION_DOMAIN_ID": "domain-alpha",
+        "KORA_CA_BUNDLE": str(tls.ca_bundle),
+        "KORA_WORKER_AGENT_DIR": str(tmp_path),
+        **overrides,
+    }
+    errors: list[str] = []
+
+    code = run_worker_command(
+        environment,
+        api_capture.diagnostics,
+        errors.append,
+        runtime="local",
+        claude=True,
+    )
+
+    assert code == WORKER_EXIT_CONFIG
+    assert errors == [f"kora: worker startup refused ({reason})\n"]

@@ -369,7 +369,11 @@ class AgentExecution:
 
     def _supports_trace(self, claim: WorkerClaim) -> bool:
         harness = claim.resolved_config.get("harness")
-        return harness in (PERSONAL_HARNESSES if self.team is None else ("codex", "pi"))
+        return harness in (
+            PERSONAL_HARNESSES
+            if self.team is None or self.team.local_team
+            else ("codex", "pi")
+        )
 
     async def seal(
         self,

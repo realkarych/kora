@@ -794,6 +794,7 @@ def run_worker_command(
     incarnation_id: str | None = None,
     execution_domain_id: str | None = None,
     runtime: str | None = None,
+    claude: bool = False,
     docker_config: str | None = None,
     docker_host: DockerHost | None = None,
     ca_bundle: str | None = None,
@@ -819,7 +820,7 @@ def run_worker_command(
             from kora.cli.app import kora_version
 
             clock = SystemClock()
-            if settings.runtime == "docker" and docker_config:
+            if settings.runtime == "docker" and docker_config and not claude:
                 from kora.standalone.team_docker_worker import open_docker_worker
 
                 executor = open_docker_worker(
@@ -833,7 +834,9 @@ def run_worker_command(
             ):
                 from kora.standalone.team_local_worker import open_local_worker
 
-                executor = open_local_worker(environment, diagnostics, clock)
+                executor = open_local_worker(
+                    environment, diagnostics, clock, claude=claude
+                )
                 prepare = None
             else:
                 raise HttpWorkerConfigError("worker_runtime_unavailable")

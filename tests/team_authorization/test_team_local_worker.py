@@ -15,7 +15,7 @@ from kora.api.console_assets import ConsoleAssets
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.conformance.authentication import authentication_context
 from kora.conformance.capture import Capture
-from kora.db.tables import attempt_dispatcher, node_instance, run
+from kora.db.tables import attempt, attempt_dispatcher, node_instance, run
 from kora.db.tables import worker as registration
 from kora.db.team_authentication import TeamDirectory
 from kora.dsl import CompiledGraph, compile_graph
@@ -73,7 +73,7 @@ class Note(BaseModel):
 @graph(namespace="default",runtime=Runtime.LOCAL)
 def feedback():
 """
-    if harness == "pi":
+    if harness in ("pi", "claude"):
         body = (
             "@subgraph\ndef seed_body():"
             + seed
@@ -226,6 +226,7 @@ class LiveTeam:
 
 @pytest_asyncio.fixture
 async def live(
+    harness: str,
     scenario: str,
     case: TeamCase,
     tmp_path: Path,
@@ -252,18 +253,21 @@ async def live(
     worker_id = case.credential.principal.owner
     workspace = ""
     projects: dict[str, str] = {}
-    if service.harness == "pi":
+    if scenario == "branch" and harness in ("pi", "claude"):
         repos, request = checkout(tmp_path)
         workspace = (
             f'repo="site", rev="{request.rev}", '
             f'images=["screen.png"], skills=["{SKILL}"],'
         )
+        if harness == "claude":
+            workspace += "mcp=True,"
         projects = {
             "KORA_TEAM_REPOSITORIES": json.dumps(
                 {
                     "site": {
                         "path": str(repos.repositories[0].source),
                         "rev": request.rev,
+                        "mcp": harness == "claude",
                     }
                 }
             )
@@ -276,7 +280,7 @@ async def live(
             "KORA_TEAM_TLS_CERT_FILE": str(tls.cert_file),
             "KORA_TEAM_TLS_KEY_FILE": str(tls.key_file),
             "KORA_TEAM_WORKER_ID": worker_id,
-            "KORA_TEAM_WORKER_HARNESS": service.harness,
+            "KORA_TEAM_WORKER_HARNESS": harness,
             "KORA_TEAM_WORKER_INCARNATION_ID": incarnation,
             "KORA_TEAM_WORKER_EXECUTION_DOMAIN_ID": domain,
             "KORA_TEAM_WORKER_PORT": str(port),
@@ -286,11 +290,32 @@ async def live(
         port=8443,
     )
     path = tmp_path / "feedback.py"
-    peer = provision_peer(tmp_path, service.harness, scenario)
+    peer = provision_peer(tmp_path, harness, scenario)
+    options: tuple[str, ...] = ()
+    selection = {"KORA_WORKER_HARNESS": harness}
+    if harness == "claude":
+        if scenario == "branch":
+            options = ("--claude",)
+            selection = {
+                "KORA_WORKER_EXECUTABLE": str(
+                    (peer / "claude").rename(tmp_path / "custom")
+                )
+            }
+        elif scenario == "report":
+            selection = {
+                "KORA_PERSONAL_CLAUDE": str((peer / "claude").rename(tmp_path / "peer"))
+            }
+        elif scenario == "missing":
+            (peer / "claude").unlink()
+        elif scenario == "digest":
+            (peer / "claude.sha256").write_text("0" * 64)
     if scenario == "branch":
-        path.write_text(_workflow(service.harness, workspace))
+        path.write_text(_workflow(harness, workspace))
     else:
-        path.write_text(_SIMPLE + (_REPORT if scenario == "report" else ""))
+        path.write_text(
+            _SIMPLE.replace("Harness.CODEX", f"Harness.{harness.upper()}")
+            + (_REPORT if scenario == "report" else "")
+        )
     compiled = compile_graph(path)
     assert isinstance(compiled, CompiledGraph), compiled
     workflow = replace(case, ir=compiled.document)
@@ -338,6 +363,7 @@ async def live(
                 "worker",
                 "--runtime",
                 "local",
+                *options,
                 env={
                     "PATH": os.defpath,
                     "HOME": str(tmp_path),
@@ -345,7 +371,10 @@ async def live(
                     "KORA_CA_BUNDLE": str(tls.ca_bundle),
                     "KORA_WORKER_TOKEN": case.credential.token,
                     "KORA_WORKER_ID": worker_id,
-                    "KORA_WORKER_HARNESS": service.harness,
+                    **selection,
+                    "ANTHROPIC_BASE_URL": "https://invalid.test",
+                    "CLAUDE_CODE_OAUTH_TOKEN": "never-inherit",
+                    "CLAUDE_CONFIG_DIR": str(tmp_path / "private-profile"),
                     "KORA_WORKER_AGENT_DIR": str(peer),
                     **projects,
                     "KORA_WORKER_INCARNATION_ID": incarnation,
@@ -388,15 +417,16 @@ async def live(
                 assert worker.returncode == 0, stderr.decode()
                 assert not stdout
                 assert case.credential.token.encode() not in stderr
+                assert b"offline-private-fixture-key" not in stderr
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("team_harness", ["codex", "pi"])
+@pytest.mark.parametrize("harness", ["codex", "pi", "claude"])
 @pytest.mark.parametrize("scenario", ["branch"])
 async def test_local_worker_executes_branch_over_tls(
-    live: LiveTeam, tmp_path: Path
+    live: LiveTeam, tmp_path: Path, harness: str
 ) -> None:
-    service = live.workflow.service
+    expected_tokens = 8 if harness == "pi" else 10
 
     reference = await live.start()
     rows = await live.finish(reference)
@@ -405,7 +435,11 @@ async def test_local_worker_executes_branch_over_tls(
     assert result.output == {"text": "analyzed"}
     assert len(result.usage) == 1
     assert result.usage[0].billing_class == "api_key"
-    assert result.usage[0].output_tokens == (8 if service.harness == "pi" else 10)
+    assert result.usage[0].output_tokens == expected_tokens
+    if harness == "claude":
+        assert result.usage[0].model == "claude-sonnet-5-5"
+        assert result.usage[0].reasoning_tokens == 2
+        assert result.usage[0].reported_usd == "0.00125"
     trace_path = (
         f"/api/v1/namespaces/default/runs/{reference}"
         f"/attempts/{result.attempt_id}/trace"
@@ -424,7 +458,7 @@ async def test_local_worker_executes_branch_over_tls(
         assert trace.status_code == 200, trace.text
         assert expected in trace.content
         assert b"offline-private-fixture-key" not in trace.content
-    if service.harness == "codex":
+    if harness == "codex":
         assert (tmp_path / "first").exists()
         assert ("unused", "skipped") in rows
     else:
@@ -436,7 +470,7 @@ async def test_local_worker_executes_branch_over_tls(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("team_harness", ["codex"])
+@pytest.mark.parametrize("harness", ["codex", "claude"])
 @pytest.mark.parametrize("scenario", ["report"])
 async def test_local_worker_runs_feedback_report(live: LiveTeam) -> None:
     reference = await live.start()
@@ -450,7 +484,7 @@ async def test_local_worker_runs_feedback_report(live: LiveTeam) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("team_harness", ["codex"])
+@pytest.mark.parametrize("harness", ["codex", "claude"])
 @pytest.mark.parametrize("scenario", ["cancel"])
 async def test_local_worker_closes_running_attempt_on_cancel(
     live: LiveTeam, tmp_path: Path
@@ -477,3 +511,19 @@ async def test_local_worker_closes_running_attempt_on_cancel(
     assert preview.json()["outstanding_attempts"] == 0
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("harness", ["claude"])
+@pytest.mark.parametrize("scenario", ["subscription", "digest", "missing"])
+async def test_local_claude_refuses_wrong_account_or_unverified_binary(
+    live: LiveTeam,
+) -> None:
+    reference = await live.start()
+
+    rows = await live.finish(reference)
+    async with live.workflow.service.database.read_snapshot() as reader:
+        error = await reader.scalar(select(attempt.c.error_class))
+
+    assert rows == {("analyze", "failed")}
+    assert error == "harness_error"

@@ -21,6 +21,7 @@ from kora.plugins.harness.claude.usage import (
 )
 from kora.plugins.harness.codex.personal import FRAME_BYTES, PersonalTurnError
 from kora.plugins.harness.codex.personal_result import (
+    CodexUsageSink,
     PersonalResultError,
     PersonalUsageSink,
 )
@@ -61,18 +62,22 @@ def _object(value: JsonValue) -> JsonObject:
 
 
 def _emit(
-    sink: PersonalUsageSink,
+    sink: CodexUsageSink,
     counts: dict[TokenField, int],
     known: frozenset[TokenField],
     sequence: int,
     *,
+    team: bool,
     cost: str | None = None,
     final: bool = False,
 ) -> None:
     clock = SystemClock().now()
+    observation_id = (
+        f"claude-team-{sequence}" if team else f"claude-subscription-{sequence}"
+    )
     coverage = UsageCoverage(
         version=1,
-        observation_id=f"claude-subscription-{sequence}",
+        observation_id=observation_id,
         observation_sequence=sequence,
         observed_at=clock,
         completeness="complete" if final and len(known) == 5 else "partial",
@@ -80,10 +85,10 @@ def _emit(
         observation_gap=False,
     )
     data = UsageData(
-        observation_id=f"claude-subscription-{sequence}",
+        observation_id=observation_id,
         observation_sequence=sequence,
         observed_at=clock,
-        message_id=ClaudeUsageSink.message,
+        message_id="claude-team-turn" if team else ClaudeUsageSink.message,
         model=MODEL,
         input_tokens=counts["input_tokens"],
         cached_input_tokens=counts["cached_input_tokens"],
@@ -93,7 +98,7 @@ def _emit(
         known_token_fields=known,
         basis="harness_list" if cost is not None else "price_table",
         reported_usd=cost,
-        billing_class="subscription",
+        billing_class="api_key" if team else "subscription",
         coverage=coverage,
     )
     sink.emit("usage", parse_json_object(data.model_dump(mode="json")))
@@ -134,7 +139,10 @@ def _output(event: JsonObject, schema: JsonObject) -> OutputCandidate:
 
 
 class _Stream:
-    def __init__(self, workspace: AgentWorkspace, sink: PersonalUsageSink) -> None:
+    def __init__(
+        self, workspace: AgentWorkspace, sink: CodexUsageSink, *, team: bool
+    ) -> None:
+        self.team = team
         self.workspace = workspace
         self.sink = sink
         self.session: str | None = None
@@ -153,7 +161,8 @@ class _Stream:
             self.session is None
             and event.get("claude_code_version") == CLAUDE_VERSION
             and event.get("model") == MODEL
-            and event.get("apiKeySource") == "none"
+            and event.get("apiKeySource")
+            == ("ANTHROPIC_API_KEY" if self.team else "none")
             and event.get("permissionMode") == "bypassPermissions"
             and event.get("cwd") == str(self.workspace.root)
             and plugins is not None
@@ -199,7 +208,13 @@ class _Stream:
                 for key, count in counts.items():
                     self.totals[key] = self.totals.get(key, 0) + count
                 if any(self.totals.values()):
-                    _emit(self.sink, self.totals, self.known, len(self.messages))
+                    _emit(
+                        self.sink,
+                        self.totals,
+                        self.known,
+                        len(self.messages),
+                        team=self.team,
+                    )
         blocks = message.get("content")
         if not isinstance(blocks, list) or not blocks:
             raise PersonalTurnError(_INVALID)
@@ -242,7 +257,13 @@ class _Stream:
             cost = None
         if any(counts.values()):
             _emit(
-                self.sink, counts, known, len(self.messages) + 1, cost=cost, final=True
+                self.sink,
+                counts,
+                known,
+                len(self.messages) + 1,
+                team=self.team,
+                cost=cost,
+                final=True,
             )
         else:
             self.sink.observe_dropped("usage")
@@ -264,7 +285,7 @@ class _Stream:
             harness="claude",
             session_id=self.session,
             installed_version=CLAUDE_VERSION,
-            billing_class="subscription",
+            billing_class="api_key" if self.team else "subscription",
             stop_reason="completed",
             terminal_reason=None,
             api_error_status=None,
@@ -284,11 +305,13 @@ class _Stream:
 
 async def read_claude_turn(
     reader: asyncio.StreamReader,
-    sink: PersonalUsageSink,
+    sink: CodexUsageSink,
     output_schema: JsonObject,
     workspace: AgentWorkspace,
+    *,
+    team: bool = False,
 ) -> SessionResult:
-    stream = _Stream(workspace, sink)
+    stream = _Stream(workspace, sink, team=team)
     remaining = 16 * 1024 * 1024
     try:
         for _ in range(16384):

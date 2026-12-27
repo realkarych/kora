@@ -1,6 +1,6 @@
 ---
 title: "Настройка командного сервера"
-description: "Запустите командный HTTPS-сервер и локальный воркер через Compose, настройте OIDC, подключите Codex или Pi и включите аккаунты графов."
+description: "Запустите командный HTTPS-сервер и локальный воркер через Compose, настройте OIDC, подключите Claude Code, Codex или Pi и включите аккаунты графов."
 sidebar: { label: "Настройка сервера" }
 ---
 
@@ -8,7 +8,7 @@ sidebar: { label: "Настройка сервера" }
 
 Скрипт `deploy/team/check.sh` выполняет одноразовую локальную проверку PostgreSQL и версионируемого S3 и сразу удаляет свои контейнеры и тома. Стек `deploy/team-server/` запускает постоянный HTTPS-сервер `kora serve-team` с PostgreSQL 16 и RustFS (или внешним S3) для проверки миграций, TLS-проб `/healthz`, входа через OIDC, ролей `kora admin` и публикации графов.
 
-[`deploy/team-server/docker-compose.yml`](https://github.com/realkarych/kora/blob/master/deploy/team-server/docker-compose.yml) запускает `kora worker --runtime local` в отдельном контейнере. Воркер проверяет TLS-сертификат сервера, регистрируется по HTTPS, запрашивает задания и выполняет встроенные преобразования и `feedback_report`. Для шагов с агентами подключите отдельную установку Codex или Pi. При необходимости можно настроить отдельный Docker-воркер.
+[`deploy/team-server/docker-compose.yml`](https://github.com/realkarych/kora/blob/master/deploy/team-server/docker-compose.yml) запускает `kora worker --runtime local` в отдельном контейнере. Воркер проверяет TLS-сертификат сервера, регистрируется по HTTPS, запрашивает задания и выполняет встроенные преобразования и `feedback_report`. Для шагов с агентами подключите отдельную установку Claude Code, Codex или Pi. При необходимости можно настроить отдельный Docker-воркер.
 
 ## Локальная проверка PostgreSQL и S3
 
@@ -29,7 +29,7 @@ bash deploy/team/check.sh
 
 Скопируйте [`deploy/team-server/.env.example`](https://github.com/realkarych/kora/blob/master/deploy/team-server/.env.example) в приватный `.env` внутри `deploy/team-server/`. Замените все заглушки случайными значениями (`openssl rand -hex 24` для `POSTGRES_PASSWORD`, случайные ключи S3, 64 строчных hex-символа для `KORA_TEAM_S3_STORE_ID` и временный `KORA_WORKER_TOKEN` для валидации Compose). Не храните пользовательские CLI- и MCP-токены в `.env`.
 
-Оставьте `KORA_WORKER_RUNTIME=local` и выберите `KORA_WORKER_HARNESS=codex` или `pi`. Сохраняйте `KORA_WORKER_EXECUTION_DOMAIN_ID` для этого тома воркера. При каждой замене процесса генерируйте новый `KORA_WORKER_INCARNATION_ID` командой `openssl rand -hex 16`. Compose передаёт те же настройки серверу, поэтому пересоздавайте оба сервиса вместе.
+Оставьте `KORA_WORKER_RUNTIME=local` и выберите `KORA_WORKER_HARNESS=codex`, `pi` или `claude`. Сохраняйте `KORA_WORKER_EXECUTION_DOMAIN_ID` для этого тома воркера. При каждой замене процесса генерируйте новый `KORA_WORKER_INCARNATION_ID` командой `openssl rand -hex 16`. Compose передаёт те же настройки серверу, поэтому пересоздавайте оба сервиса вместе.
 
 Укажите в `.env` внутренний адрес воркера `KORA_URL`.
 
@@ -109,9 +109,11 @@ kora admin account set support_topic --namespace default --enabled --json
 
 Коллега может проверить доступ командой `kora session --json`. Для отзыва используйте `kora admin identities set "$owner_id" --disabled --json` или `kora admin tokens revoke "$token_id" --json`.
 
-## Запуск Codex или Pi на локальном воркере
+## Запуск Claude Code, Codex или Pi на локальном воркере
 
-Для доверенных заданий выделите воркеру отдельную учётную запись. В файле переопределения Compose задайте воркеру `KORA_WORKER_AGENT_DIR` и подключите этот приватный каталог в режиме чтения. Владелец каталога — UID 10001, права — `0700`. Поместите отдельный ключ провайдера в `api-key` и добавьте исполняемые файлы для Linux amd64 нужной версии — Codex 0.179.0 (`codex` и `codex-code-mode-host`) или Pi 1.10.0 (`pi`). Рядом с каждым файлом создайте `<binary>.sha256` с проверенной контрольной суммой SHA-256 в нижнем регистре. Задайте файлам ключа и контрольных сумм права `0600`.
+Для доверенных заданий выделите воркеру отдельную учётную запись. В файле переопределения Compose задайте воркеру `KORA_WORKER_AGENT_DIR` и подключите этот приватный каталог в режиме чтения. Владелец каталога — UID 10001, права — `0700`. Поместите отдельный ключ провайдера в `api-key` и добавьте исполняемые файлы для Linux amd64 нужной версии — Claude Code 2.1.302 (`claude`), Codex 0.179.0 (`codex` и `codex-code-mode-host`) или Pi 1.10.0 (`pi`). Рядом с каждым файлом создайте `<binary>.sha256` с проверенной контрольной суммой SHA-256 в нижнем регистре. Задайте файлам ключа и контрольных сумм права `0600`.
+
+Для Claude Code сохраните в `api-key` отдельный ключ API Anthropic. При выборе `KORA_WORKER_HARNESS=claude` Compose задаёт на сервере `KORA_TEAM_WORKER_HARNESS=claude`. Вне Compose можно выбрать Claude командой `kora worker --runtime local --claude`. Чтобы указать другой исполняемый файл, задайте абсолютный путь в `KORA_WORKER_EXECUTABLE`. Если эта переменная не задана, воркер читает `KORA_PERSONAL_CLAUDE`. Оставьте `claude.sha256` и `api-key` в приватном каталоге воркера. Для каждой попытки воркер создаёт новый профиль и не использует личный аккаунт Claude.
 
 По умолчанию сеть воркера изолирована. Настройте ограниченный доступ к провайдеру по [примеру Compose для воркера](https://github.com/realkarych/kora/blob/master/deploy/team-server/README.md#run-agents). Укажите [доверенные проекты](./coding.md) на обоих сервисах, а [ключи вебхуков](./webhooks.md) только на сервере. Запустите граф с агентом и преобразованием. В [консоли](./console.md) проверьте сохранённый ответ, трассировку попытки и расход токенов.
 
@@ -119,5 +121,5 @@ kora admin account set support_topic --namespace default --enabled --json
 
 - **Внешний S3 и staging.** Отключите `objects` и `bucket-init` через Compose-override (и уберите их из `serve-team.depends_on`), укажите `https://` в `KORA_TEAM_S3_ENDPOINT` и задайте `KORA_TEAM_S3_ALLOW_HTTP=0`. Монтируйте `/staging` на постоянный ext4-том (`staging_data`). Файловая система `tmpfs` не проходит проверки локального staging.
 - **Проверки коммитов.** На Linux-сервере с OIDC, Git `2.43+` и `prlimit` в `PATH` задайте `KORA_TEAM_REVIEW_REPOSITORIES` как JSON-карту имён репозиториев на локальные read-only bare Git-пути (см. [`design/architecture.md`](https://github.com/realkarych/kora/blob/master/design/architecture.md#opting-in-to-commit-reviews)).
-- **Docker-воркер.** Для отдельного режима Docker с одним агентом задайте абсолютный путь в `KORA_TEAM_DOCKER_CONFIG` на сервере. На Linux-воркере выполните `kora worker --runtime docker --docker-config /path/worker.json` с такой же конфигурацией. Для сессий агента задайте `attach_stdio` равным `true`. Нужны Engine API 1.45, cgroup v2 с контроллерами памяти и PID, а также заранее загруженный образ с закреплённым дайджестом. Не подключайте сокет Engine к серверу и контейнерам из комплекта Compose. См. [требования к Docker-воркеру](https://github.com/realkarych/kora/blob/master/design/architecture.md#opting-in-to-a-docker-worker).
+- **Docker-воркер.** Для отдельного режима Docker с одним агентом Codex или Pi задайте абсолютный путь в `KORA_TEAM_DOCKER_CONFIG` на сервере. На Linux-воркере выполните `kora worker --runtime docker --docker-config /path/worker.json` с такой же конфигурацией. Для сессий агента задайте `attach_stdio` равным `true`. Нужны Engine API 1.45, cgroup v2 с контроллерами памяти и PID, а также заранее загруженный образ с закреплённым дайджестом. Не подключайте сокет Engine к серверу и контейнерам из комплекта Compose. См. [требования к Docker-воркеру](https://github.com/realkarych/kora/blob/master/design/architecture.md#opting-in-to-a-docker-worker).
 - **Резервные копии.** Делайте бэкап PostgreSQL (`pg_dump` по сети `data`) вместе с версионируемыми объектами S3, их version ID и `KORA_TEAM_S3_STORE_ID`, чтобы ссылки `ContentRef` оставались валидными после восстановления.

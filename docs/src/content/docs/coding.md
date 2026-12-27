@@ -22,7 +22,7 @@ Set `KORA_TEAM_REPOSITORIES` on both `kora serve-team` and `kora worker --runtim
 
 Replace the example revision with the full commit ID on both hosts and in the graph. Only the worker needs the checkout and permission to create Git worktrees. In Compose, pass the two values through service-specific overrides and mount the project on the worker. Restart both services after changing pins.
 
-To enable native MCP, set `"mcp":true` on both sides and `mcp=True` on the agent. Review the worker's private `mcp.toml` (Codex) or `mcp.json` (Pi) in `KORA_WORKER_AGENT_DIR`. The token used to operate Kora through MCP stays with the external client.
+To enable native MCP, set `"mcp":true` on both sides and `mcp=True` on the agent. Review the worker's private `mcp.toml` (Codex) or `mcp.json` (Claude Code or Pi) in `KORA_WORKER_AGENT_DIR`. A Claude Code attempt with MCP enabled requires this file. The worker copies it to a fresh profile and accepts only servers from that configuration. The token used to operate Kora through MCP stays with the external client.
 
 ## Register a personal project
 
@@ -94,7 +94,7 @@ mcp=True,
 - **Images.** Choose up to four committed PNG, JPEG or WebP files, at most 1 MiB combined. Each side is limited to 8,192 pixels and the area to 16,777,216 pixels. Kora supplies the images directly to the client.
 - **Skills.** Choose up to 16 committed UTF-8 files named `SKILL.md`, at most 256 KiB combined. Name the skill in the prompt and specify the expected checks. Use relative paths inside this commit for both lists. Symlinks and parent paths are rejected.
 - **Web.** Claude Code and Codex support native web search. All three clients can run network tools such as `curl`. Pi can also use a configured search server. This mode has no domain filter.
-- **MCP.** For Team, use the project permissions above. On a personal Mac, to enable native MCP servers, add `"mcp": True` to the Python project mapping above, restart the service and set `mcp=True` in `node.agent(...)`. Review each server before enabling it. Shell commands can still call external programs when MCP is off.
+- **MCP.** For Team, use the project permissions above. On a personal Mac, add `"mcp": True` to the Python project mapping above, restart the service and set `mcp=True` in `node.agent(...)`. Review each server before enabling it. Shell commands can still call external programs when MCP is off.
   - Claude Code loads servers only from `~/.claude/mcp.json`. When a registered project allows MCP, Kora checks this file at startup. Use a regular file you own with no other hard links. Run `chmod 600 ~/.claude/mcp.json`. See [`claude_mcp`](./troubleshoot.md) for startup failures.
   - Codex uses enabled user servers.
   - Pi uses your private `~/.pi/agent/mcp.json` if present. Check that it is a regular file you own and run `chmod 600 ~/.pi/agent/mcp.json` if needed.

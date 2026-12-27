@@ -364,7 +364,8 @@ def installation_findings(
             )
         )
     if selection.team_agent and (
-        selection.harness not in ("codex", "pi")
+        selection.harness
+        not in (PERSONAL_HARNESSES if selection.supports_dag else ("codex", "pi"))
         or selection.personal
         or not (
             checked

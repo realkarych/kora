@@ -1,13 +1,15 @@
 from types import MappingProxyType
-from typing import Final, Literal, TypeGuard
+from typing import Final, TypeGuard
 
+from kora.ir.agent_workspace import PersonalHarness
+from kora.plugins.harness.claude.personal_stream import CLAUDE_VERSION
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 
-TeamHarness = Literal["codex", "pi"]
+TeamHarness = PersonalHarness
 
 TEAM_HARNESS_VERSIONS: Final[MappingProxyType[TeamHarness, str]] = MappingProxyType(
-    {"codex": CODEX_VERSION, "pi": PI_SUITE_VERSION}
+    {"claude": CLAUDE_VERSION, "codex": CODEX_VERSION, "pi": PI_SUITE_VERSION}
 )
 
 

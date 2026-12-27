@@ -11,10 +11,11 @@ from kora.protocols.lifetime import new_operation_id
 from kora.protocols.time import SystemClock
 from kora.runner.processes import GatedProcess, start_gated
 
-PEER = """
+PEER_START = """
 import json, os, signal, sys
 
 prompt, answer, mode = sys.argv[1:]
+key_source = "ANTHROPIC_API_KEY" if mode == "api" else "none"
 request = json.loads(sys.stdin.buffer.read())
 assert request["type"] == "user" and request["message"]["role"] == "user"
 assert request["message"]["content"][0] == {"type": "text", "text": prompt}
@@ -25,11 +26,12 @@ if os.path.exists(".git"):
 else:
     assert not os.listdir()
 
+"""
+
+STREAM = """
 def send(kind, **data):
     event = dict(type=kind, session_id="session", **data)
     if kind == "system":
-        if mode == "api":
-            event["apiKeySource"] = "ANTHROPIC_API_KEY"
         if mode in ("mcp", "connected", "project", "unannounced"):
             source = "project" if mode == "project" else "dynamic"
             event["mcp_servers"] = [
@@ -60,8 +62,9 @@ def send(kind, **data):
 
 model = "claude-sonnet-5-5"
 send("system", subtype="init", cwd=os.getcwd(), claude_code_version="2.1.302",
-    permissionMode="bypassPermissions", apiKeySource="none", model=model, plugins=[],
-    mcp_servers=[], tools=["Bash","Read","Edit","Write","WebFetch","WebSearch",
+    permissionMode="bypassPermissions", apiKeySource=key_source, model=model,
+    plugins=[], mcp_servers=[],
+    tools=["Bash","Read","Edit","Write","WebFetch","WebSearch",
         "StructuredOutput"])
 usage = dict(input_tokens=50, cache_read_input_tokens=20,
     cache_creation_input_tokens=30, output_tokens=10)
@@ -87,6 +90,9 @@ send("result", subtype="success", terminal_reason="completed", permission_denial
 if mode == "fail":
     sys.exit(1)
 """
+
+
+PEER = PEER_START + STREAM
 
 
 def claude_peer(

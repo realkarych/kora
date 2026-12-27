@@ -21,7 +21,8 @@ sidebar: { label: "Справочник CLI" }
 | `KORA_TEAM_WEBHOOK_SECRETS` | Абсолютный путь к приватному [каталогу ключей подписи](./webhooks.md) на командном сервере с OIDC. Для персонального HTTPS-сервера используется `KORA_API_WEBHOOK_SECRETS`. |
 | `KORA_WORKER_TOKEN`, `KORA_WORKER_ID`, `KORA_WORKER_INCARNATION_ID`, `KORA_WORKER_EXECUTION_DOMAIN_ID` | Сервисный токен и идентификаторы воркера. Три ID должны совпадать со значениями `KORA_TEAM_WORKER_*` на сервере. |
 | `KORA_WORKER_RUNTIME`, `KORA_WORKER_STATE_DIR` | По умолчанию используется `local`. Укажите абсолютный путь к приватному каталогу состояния воркера. По умолчанию это `~/.kora-team-worker`, в Compose — `/worker/state`. |
-| `KORA_WORKER_HARNESS`, `KORA_WORKER_AGENT_DIR` | Выберите тот же клиент `codex` или `pi`, что и в `KORA_TEAM_WORKER_HARNESS`. Укажите приватный каталог воркера с проверенными исполняемыми файлами и ключом провайдера. |
+| `KORA_WORKER_HARNESS`, `KORA_WORKER_AGENT_DIR` | Выберите тот же клиент `codex`, `pi` или `claude`, что и в `KORA_TEAM_WORKER_HARNESS`. Укажите приватный каталог воркера с проверенными исполняемыми файлами и ключом провайдера. |
+| `KORA_WORKER_EXECUTABLE` | Абсолютный путь к исполняемому файлу агента на локальном воркере. Если клиент не задан, `KORA_PERSONAL_CLAUDE` выбирает Claude Code и задаёт запасной путь. Храните контрольную сумму и ключ провайдера в `KORA_WORKER_AGENT_DIR`. |
 | `KORA_TEAM_DOCKER_CONFIG` | Необязательный абсолютный путь к копии настроек Docker-воркера на сервере. |
 
 Для [работы в команде](./team.md) войдите напрямую через OIDC. В разделе **Your session → Access tokens** выберите **Create CLI token** или **Create MCP token**. Скопируйте значение сразу. Токен действует 8 часов. Для отзыва найдите токен по ID в списке активных и нажмите **Revoke → Confirm revocation**.
@@ -126,7 +127,7 @@ sidebar: { label: "Справочник CLI" }
 | `kora admin account show\|set` / `tokens revoke` | Управление сервисными аккаунтами графов (`--enabled/--disabled`) и отзыв токенов |
 | `kora db upgrade` / `bootstrap-team` / `issue-worker-token` | Миграции БД, первичная настройка владельца и выпуск токенов воркера (`--rotate`) |
 | `kora serve-team` | Запуск командного HTTPS API (`--host`, `--port`, `--worker-port`, `--namespace`) |
-| `kora worker --runtime local` | Регистрация по HTTPS с проверкой сертификата, выполнение встроенных команд и шагов агента. Флаг `--once` ограничивает запуск одним опросом. |
+| `kora worker --runtime local` | Регистрация по HTTPS с проверкой сертификата, выполнение встроенных команд и шагов агента. Флаг `--claude` выбирает Claude Code с отдельным ключом Anthropic. Флаг `--once` ограничивает запуск одним опросом. |
 | `kora worker --runtime docker --docker-config PATH` | Запуск отдельного Docker-воркера на Linux с согласованными настройками сервера |
 | `kora mcp --server authoring\|operating` | Локальные stdio MCP-серверы Kora (`--url`) |
 | `kora plugins list` / `kora doctor` / `kora conformance` | Список провайдеров (`--schema`), проверка локальной установки (`--personal`, `--state-dir`, `--claude`, `--codex`, `--pi`) или local-runner (`--state-root`) и тесты соответствия |

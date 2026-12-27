@@ -9,7 +9,7 @@ from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
-from typing import Final, cast
+from typing import Final, Literal, cast
 
 from kora.client.team_http_worker import WORKER_AUTH_VARIABLE
 from kora.ir.graph_json import ObjectReader
@@ -79,7 +79,7 @@ from kora.runner.registry import (
     write_atomically,
 )
 from kora.standalone.team_docker_session import AttachedTurn, team_outcome
-from kora.standalone.team_harness import TEAM_HARNESS_VERSIONS, TeamHarness
+from kora.standalone.team_harness import TEAM_HARNESS_VERSIONS
 from kora.standalone.team_http_worker_loop import (
     FORBIDDEN_WORKER_ENV,
     HttpWorkerConfigError,
@@ -96,7 +96,7 @@ class DockerWorkerConfiguration(BoundaryModel):
     attach_stdio: bool = False
     runtime: DockerRuntimeConfiguration
     installation: FirstAgentInstallation
-    harness: TeamHarness = "codex"
+    harness: Literal["codex", "pi"] = "codex"
 
 
 def read_docker_config(path: Path) -> DockerWorkerConfiguration:
@@ -321,7 +321,7 @@ class DockerWorkerExecutor:
     host: DockerHost
     diagnostics: ProcessDiagnostics
     clock: Clock
-    harness: TeamHarness = "codex"
+    harness: Literal["codex", "pi"] = "codex"
 
     @property
     def process(self) -> ProcessIdentity:

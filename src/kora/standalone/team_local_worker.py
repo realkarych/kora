@@ -3,6 +3,7 @@ import os
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import closing
 from dataclasses import dataclass
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from pydantic import ValidationError
 
 from kora.client.errors import ApiError, ClientError
 from kora.ir import ErrorClass
-from kora.ir.json import JsonShapeError
+from kora.ir.json import JsonObject, JsonShapeError
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.first_agent import PersonalRequest
 from kora.models.graphs import OpaqueObject
@@ -21,6 +22,8 @@ from kora.models.team_http_worker import (
 )
 from kora.models.worker_claims import WorkerClaim
 from kora.observability import ProcessDiagnostics, SecretAdmissionError
+from kora.plugins.harness.claude.personal import claude_launch, run_gated_claude_turn
+from kora.plugins.harness.claude.personal_stream import MODEL as CLAUDE_MODEL
 from kora.plugins.harness.codex.launch_configuration import (
     PROVIDER_KEY,
     CodexLaunchProfile,
@@ -79,19 +82,16 @@ def _read(directory: Path, name: str, limit: int) -> str:
         return read_private_file(anchor, name, limit).decode().strip()
 
 
-def _copy(source: Path, root: Path) -> Path:
-    for path in (
-        (source, source.with_name(CODEX_HOST_NAME))
-        if source.name == "codex"
-        else (source,)
-    ):
+def _copy(source: Path, root: Path, *, directory: Path, harness: TeamHarness) -> Path:
+    paths = [(source, harness)]
+    if harness == "codex":
+        paths.append((source.with_name(CODEX_HOST_NAME), CODEX_HOST_NAME))
+    for path, name in paths:
         size = path.lstat().st_size
         if not 0 < size <= 512 * 1024**2:
             raise PersonalTurnError("binary_mismatch")
-        verify_binary(
-            path, root / path.name, size, _read(path.parent, path.name + ".sha256", 128)
-        )
-    return root / source.name
+        verify_binary(path, root / name, size, _read(directory, name + ".sha256", 128))
+    return root / harness
 
 
 def _launch(
@@ -102,9 +102,21 @@ def _launch(
     *,
     directory: Path,
     key: str,
+    schema: JsonObject,
     marker: EnvironmentVariable,
 ) -> ProcessLaunch:
-    if executable.name == "pi":
+    if executable.name == "claude":
+        profile = home / ".claude"
+        profile.mkdir(mode=0o700)
+        if workspace.mcp:
+            config_path = profile / "mcp.json"
+            config_path.touch(mode=0o600)
+            config_path.write_text(_read(directory, "mcp.json", 65536))
+        launch = claude_launch(
+            executable, profile, root, workspace, output_schema=schema
+        )
+        variable = "ANTHROPIC_API_KEY"
+    elif executable.name == "pi":
         launch = pi_launch(executable, directory, root, workspace, team=True)
         variable = PI_KEY
         (root / "agent" / "models.json").write_bytes(
@@ -147,6 +159,7 @@ class LocalWorker:
     repositories: PersonalRepositories
     harness: TeamHarness
     agent_dir: Path | None
+    executable: Path | None
     clock: Clock
     diagnostics: ProcessDiagnostics
 
@@ -170,7 +183,7 @@ class LocalWorker:
         worktree = None
         started = self.clock.monotonic_ns()
         try:
-            if directory is None:
+            if directory is None or self.executable is None:
                 raise PersonalTurnError("agent_unavailable")
             key = _read(directory, "api-key", 4096)
             if not key.isascii() or not key.isprintable() or " " in key:
@@ -202,15 +215,16 @@ class LocalWorker:
                 workspace,
                 directory=directory,
                 key=key,
+                schema=request.schema,
                 marker=marker,
             )
 
         digest = "sha256:" + sha256(request.payload).hexdigest()
         try:
             async with personal_process(
-                executable=directory / self.harness,
+                executable=self.executable,
                 profile=None,
-                copy=_copy,
+                copy=partial(_copy, directory=directory, harness=self.harness),
                 build_launch=launch,
                 deadline=deadline,
                 stop=stop,
@@ -218,33 +232,48 @@ class LocalWorker:
                 worktree=worktree,
                 search_path=self.repositories.search_path,
             ) as (gate, home, root, workspace):
-                if self.harness == "pi":
-                    session = await run_gated_pi_turn(
-                        gate,
-                        prompt=request.prompt,
-                        output_schema=request.schema,
-                        sink=sink,
-                        deadline=deadline,
-                        stop=stop,
-                        closure=closure,
-                        authorize=authorize,
-                        mcp=workspace.mcp,
-                        images=len(workspace.images),
-                    )
+                if self.harness in ("pi", "claude"):
+                    if self.harness == "claude":
+                        model = CLAUDE_MODEL
+                        session = await run_gated_claude_turn(
+                            gate,
+                            workspace=workspace,
+                            prompt=request.prompt,
+                            output_schema=request.schema,
+                            sink=sink,
+                            deadline=deadline,
+                            stop=stop,
+                            closure=closure,
+                            authorize=authorize,
+                        )
+                    else:
+                        model = MODEL
+                        session = await run_gated_pi_turn(
+                            gate,
+                            prompt=request.prompt,
+                            output_schema=request.schema,
+                            sink=sink,
+                            deadline=deadline,
+                            stop=stop,
+                            closure=closure,
+                            authorize=authorize,
+                            mcp=workspace.mcp,
+                            images=len(workspace.images),
+                        )
                     if (
                         session.billing_class != "api_key"
                         or session.usage != sink.ledger.rows()
                         or session.usage_coverage
                         != sink.ledger.coverage(result_seen=True)
                         or any(
-                            row.model != MODEL or row.billing_class != "api_key"
+                            row.model != model or row.billing_class != "api_key"
                             for row in session.usage
                         )
                     ):
                         raise PersonalResultError()
                     result = prepare_agent_artifacts(
                         session,
-                        model=MODEL,
+                        model=model,
                         price=claim.price_table,
                         worker_id=claim.current_grant.worker_id,
                         attempt_id=claim.attempt_id,
@@ -402,11 +431,19 @@ class LocalWorker:
 
 
 def open_local_worker(
-    environment: Mapping[str, str], diagnostics: ProcessDiagnostics, clock: Clock
+    environment: Mapping[str, str],
+    diagnostics: ProcessDiagnostics,
+    clock: Clock,
+    *,
+    claude: bool = False,
 ) -> LocalWorker:
     try:
-        harness = environment.get("KORA_WORKER_HARNESS", "codex")
-        if not supported_team_harness(harness):
+        claude_path = environment.get("KORA_PERSONAL_CLAUDE")
+        harness = environment.get(
+            "KORA_WORKER_HARNESS",
+            "claude" if claude or claude_path is not None else "codex",
+        )
+        if not supported_team_harness(harness) or (claude and harness != "claude"):
             raise HttpWorkerConfigError("invalid_harness")
         state = Path(
             environment.get(
@@ -418,8 +455,19 @@ def open_local_worker(
             if "KORA_WORKER_AGENT_DIR" in environment
             else None
         )
-        if not state.is_absolute() or (
-            directory is not None and not directory.is_absolute()
+        override = environment.get(
+            "KORA_WORKER_EXECUTABLE", claude_path if harness == "claude" else None
+        )
+        executable = None if directory is None else directory / harness
+        if override is not None:
+            executable = Path(override)
+        if (
+            not state.is_absolute()
+            or (directory is not None and not directory.is_absolute())
+            or (
+                executable is not None
+                and (directory is None or not executable.is_absolute())
+            )
         ):
             raise HttpWorkerConfigError("invalid_worker_directory")
         with closing(open_created_directory(state)):
@@ -449,6 +497,7 @@ def open_local_worker(
             repositories,
             harness,
             directory,
+            executable,
             clock,
             diagnostics,
         )

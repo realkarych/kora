@@ -21,7 +21,8 @@ Run `kora --version` to verify the binary, and pass `--help` to any command or s
 | `KORA_TEAM_WEBHOOK_SECRETS` | Absolute, private [signing key directory](./webhooks.md) on the OIDC-enabled Team server. Personal HTTPS uses `KORA_API_WEBHOOK_SECRETS`. |
 | `KORA_WORKER_TOKEN`, `KORA_WORKER_ID`, `KORA_WORKER_INCARNATION_ID`, `KORA_WORKER_EXECUTION_DOMAIN_ID` | Worker service token and identity. Match the three IDs to the server's `KORA_TEAM_WORKER_*` binding. |
 | `KORA_WORKER_RUNTIME`, `KORA_WORKER_STATE_DIR` | The runtime defaults to `local`. Use an absolute private state directory. The default is `~/.kora-team-worker`. Compose uses `/worker/state`. |
-| `KORA_WORKER_HARNESS`, `KORA_WORKER_AGENT_DIR` | Match `codex` or `pi` to `KORA_TEAM_WORKER_HARNESS` and supply the private worker directory with pinned executables and provider key. |
+| `KORA_WORKER_HARNESS`, `KORA_WORKER_AGENT_DIR` | Match `codex`, `pi` or `claude` to `KORA_TEAM_WORKER_HARNESS` and supply the private worker directory with pinned executables and provider key. |
+| `KORA_WORKER_EXECUTABLE` | Override the local worker's executable by absolute path. For Claude Code, `KORA_PERSONAL_CLAUDE` also selects Claude when no harness is set and supplies the fallback path. Keep the digest and provider key in `KORA_WORKER_AGENT_DIR`. |
 | `KORA_TEAM_DOCKER_CONFIG` | Optional absolute path to the server's copy of the Docker worker configuration. |
 
 For [Team access](./team.md), sign in directly with OIDC. In **Your session → Access tokens**, choose **Create CLI token** or **Create MCP token**. Copy the value once. Each token expires after 8 hours. Use the active list to find a token by ID, then choose **Revoke → Confirm revocation**.
@@ -126,7 +127,7 @@ Guides in [Team setup](./team-setup.md), [Integrations](./integrations.md), and 
 | `kora admin account show\|set` / `tokens revoke` | Toggle graph service accounts (`--enabled/--disabled`) or revoke API tokens |
 | `kora db upgrade` / `bootstrap-team` / `issue-worker-token` | Migrate databases, bootstrap team owners, and issue worker tokens (`--rotate`) |
 | `kora serve-team` | Serve the Team HTTPS API (`--host`, `--port`, `--worker-port`, `--namespace`) |
-| `kora worker --runtime local` | Register over verified HTTPS and execute built-in commands and agent steps. `--once` polls once. |
+| `kora worker --runtime local` | Register over verified HTTPS and execute built-in commands and agent steps. `--claude` selects Claude Code with a dedicated Anthropic key. `--once` polls once. |
 | `kora worker --runtime docker --docker-config PATH` | Use the separate Linux Docker runtime with matching server configuration |
 | `kora mcp --server authoring\|operating` | Serve Kora stdio MCP tools (`--url`) |
 | `kora plugins list` / `kora doctor` / `kora conformance` | Inspect providers (`--schema`), check personal setup (`--personal`, `--state-dir`, `--claude`, `--codex`, `--pi`) or local-runner roots (`--state-root`), and run conformance |

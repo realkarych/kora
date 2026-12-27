@@ -51,7 +51,7 @@ Expect your owner name and each namespace where you hold **Viewer** access with 
 
 With `kora worker --runtime local`, a Team server accepts the same [bounded DAGs](./graphs.md) as Personal. The **32-node limit** includes every possible subgraph iteration. Combine branches, joins, `node.transform` built-ins and the fixed `feedback_report` command. [Retries](./retries.md) allow up to three attempts for eligible agents, transforms and subgraphs. Branches and `feedback_report` do not accept `retry`.
 
-Use `node.agent` for both scratch work and [trusted Git projects](./coding.md). All agents must match the worker's Codex or Pi selection. A project can supply `repo`, `rev`, committed `images` and `skills`, and permission for `mcp`. An Operator can also configure [weekly schedules](./automation.md) and [signed webhooks](./webhooks.md). Team keeps the separate agent-and-Inbox review flow.
+Use `node.agent` for both scratch work and [trusted Git projects](./coding.md). All agents must match the worker's Claude Code, Codex or Pi selection. A project can supply `repo`, `rev`, committed `images` and `skills`, and permission for `mcp`. An Operator can also configure [weekly schedules](./automation.md) and [signed webhooks](./webhooks.md). Team keeps the separate agent-and-Inbox review flow.
 
 ## Launch a published graph and check target history
 

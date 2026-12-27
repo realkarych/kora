@@ -9,6 +9,7 @@ from kora.plugins.harness.codex.launch_configuration import (
     MODEL_PROVIDER,
     PROVIDER_KEY,
 )
+from tests.plugins.harness.claude.personal_peer import STREAM
 from tests.plugins.harness.codex.test_app_server_output import (
     item,
     terminal_frame,
@@ -21,6 +22,47 @@ from tests.plugins.harness.codex.test_selected_startup import THREAD_ID
 from tests.plugins.harness.pi.test_coding_stream import coding_wire
 
 _ANSWER = '{"text":"analyzed"}'
+
+
+def _claude(root: Path, scenario: str) -> str:
+    mode = {"branch": "connected", "cancel": "block"}
+    answer = _ANSWER if scenario == "branch" else '{"ids":["M1"]}'
+    return (
+        f"""
+import json,signal
+from pathlib import Path
+assert os.environ["ANTHROPIC_API_KEY"] == "offline-private-fixture-key"
+assert "CLAUDE_CODE_OAUTH_TOKEN" not in os.environ
+assert "ANTHROPIC_BASE_URL" not in os.environ
+assert "CLAUDE_CONFIG_DIR" not in os.environ
+assert Path(os.environ["HOME"]).parent == Path(os.environ["TMPDIR"])
+assert "--strict-mcp-config" in sys.argv
+assert "--no-session-persistence" in sys.argv
+assert sys.argv[sys.argv.index("--model")+1] == "claude-sonnet-5-5"
+schema = json.loads(sys.argv[sys.argv.index("--json-schema")+1])
+assert "$schema" not in schema
+request = json.loads(sys.stdin.buffer.read())
+content = request["message"]["content"]
+assert "late" in content[0]["text"]
+key_source = {"none" if scenario == "subscription" else "ANTHROPIC_API_KEY"!r}
+mode = {mode.get(scenario, "complete")!r}
+answer = {answer!r}
+assert json.loads(answer).keys() == schema["properties"].keys()
+if mode == "connected":
+    assert "Run tests." in content[1]["text"]
+    assert content[2]["source"]["media_type"] == "image/png"
+    config = Path(sys.argv[sys.argv.index("--mcp-config")+1])
+    assert config.parent == Path(os.environ["HOME"]) / ".claude"
+    assert "offline" in json.loads(config.read_text())["mcpServers"]
+    assert Path("data").read_text() == "original\\n"
+    Path("data").write_text("tested\\n")
+else:
+    assert not os.listdir() and "--mcp-config" not in sys.argv
+    if mode == "block":
+        Path({str(root / "ready")!r}).write_text(str(os.getpid()))
+"""
+        + STREAM
+    )
 
 
 def _pi() -> str:
@@ -107,33 +149,35 @@ for line in sys.stdin:
 def provision_peer(root: Path, harness: str, scenario: str) -> Path:
     directory = root / "agent"
     directory.mkdir(mode=0o700)
-    executable = (
-        f"#!{sys.executable}\n"
-        "import os,sys\n"
-        "assert 'KORA_WORKER_TOKEN' not in os.environ\n"
-        "assert 'KORA_DATABASE_URL' not in os.environ\n"
-        + (
-            _pi()
-            if harness == "pi"
-            else (
+    if harness == "claude":
+        body = _claude(root, scenario)
+    elif harness == "pi":
+        body = _pi()
+    else:
+        body = _codex(
+            '{"ids":["M1"]}' if scenario == "report" else _ANSWER,
+            root / "ready" if scenario == "cancel" else None,
+        )
+        if scenario == "branch":
+            body = (
                 f"marker = {str(root / 'first')!r}\n"
                 "if not os.path.exists(marker):\n"
                 "    open(marker,'x').close()\n"
                 "    sys.exit(1)\n"
-                if scenario == "branch"
-                else ""
-            )
-            + _codex(
-                '{"ids":["M1"]}' if scenario == "report" else _ANSWER,
-                root / "ready" if scenario == "cancel" else None,
-            )
-        )
+            ) + body
+    executable = (
+        f"#!{sys.executable}\n"
+        "import os,sys\n"
+        "assert 'KORA_WORKER_TOKEN' not in os.environ\n"
+        "assert 'KORA_DATABASE_URL' not in os.environ\n" + body
     ).encode()
     files = {harness: executable}
     if harness == "codex":
         files["codex-code-mode-host"] = b"unused"
     for name, contents in tuple(files.items()):
         files[name + ".sha256"] = sha256(contents).hexdigest().encode()
+    if harness == "claude" and scenario == "branch":
+        files["mcp.json"] = b'{"mcpServers":{"offline":{"command":"offline"}}}'
     files["api-key"] = b"offline-private-fixture-key"
     for name, contents in files.items():
         file = directory / name

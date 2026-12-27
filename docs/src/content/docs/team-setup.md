@@ -1,6 +1,6 @@
 ---
 title: "Self-hosted team setup"
-description: "Start the Team HTTPS server and local worker with Compose, configure OIDC, connect Codex or Pi and enable graph accounts."
+description: "Start the Team HTTPS server and local worker with Compose, configure OIDC, connect Claude Code, Codex or Pi and enable graph accounts."
 sidebar: { label: "Team setup" }
 ---
 
@@ -8,7 +8,7 @@ These steps require a Git checkout of Kora under `$HOME/src/kora` for the check 
 
 `deploy/team/check.sh` runs a disposable local check of PostgreSQL and versioned S3 storage, then deletes its containers and volumes. `deploy/team-server/` runs the persistent HTTPS team API (`kora serve-team`) with PostgreSQL 16 and RustFS (or external S3) so you can test migrations, TLS health checks, OIDC sign-in, `kora admin` roles, and graph releases.
 
-[`deploy/team-server/docker-compose.yml`](https://github.com/realkarych/kora/blob/master/deploy/team-server/docker-compose.yml) starts `kora worker --runtime local` in its own container. The worker registers over verified HTTPS, polls for work and runs built-in transforms and `feedback_report`. Add a dedicated Codex or Pi installation for agent steps. A separate Docker runtime is optional.
+[`deploy/team-server/docker-compose.yml`](https://github.com/realkarych/kora/blob/master/deploy/team-server/docker-compose.yml) starts `kora worker --runtime local` in its own container. The worker registers over verified HTTPS, polls for work and runs built-in transforms and `feedback_report`. Add a dedicated Claude Code, Codex or Pi installation for agent steps. A separate Docker runtime is optional.
 
 ## Run the disposable storage check
 
@@ -29,7 +29,7 @@ The stack in [`deploy/team-server/`](https://github.com/realkarych/kora/blob/mas
 
 Copy [`deploy/team-server/.env.example`](https://github.com/realkarych/kora/blob/master/deploy/team-server/.env.example) to a private `.env` inside `deploy/team-server/`. Replace every placeholder with random values (`openssl rand -hex 24` for `POSTGRES_PASSWORD`, random S3 keys, 64 lowercase hex characters for `KORA_TEAM_S3_STORE_ID`, and a placeholder `KORA_WORKER_TOKEN` for Compose validation). Never put user CLI or MCP tokens in `.env`.
 
-Keep `KORA_WORKER_RUNTIME=local` and choose `KORA_WORKER_HARNESS=codex` or `pi`. Use a stable `KORA_WORKER_EXECUTION_DOMAIN_ID` for this worker volume. Generate a fresh `KORA_WORKER_INCARNATION_ID` with `openssl rand -hex 16` whenever you replace the worker process. Compose passes the same binding to the server, so recreate both services together.
+Keep `KORA_WORKER_RUNTIME=local` and choose `KORA_WORKER_HARNESS=codex`, `pi` or `claude`. Use a stable `KORA_WORKER_EXECUTION_DOMAIN_ID` for this worker volume. Generate a fresh `KORA_WORKER_INCARNATION_ID` with `openssl rand -hex 16` whenever you replace the worker process. Compose passes the same binding to the server, so recreate both services together.
 
 Choose the worker's internal `KORA_URL` in `.env`.
 
@@ -109,9 +109,11 @@ kora admin account set support_topic --namespace default --enabled --json
 
 Have the teammate verify access with `kora session --json`. Revoke access later with `kora admin identities set "$owner_id" --disabled --json` or `kora admin tokens revoke "$token_id" --json`.
 
-## Run Codex or Pi on the local worker
+## Run Claude Code, Codex or Pi on the local worker
 
-Use a dedicated worker account for trusted jobs. In a Compose override, set `KORA_WORKER_AGENT_DIR` on the worker and mount that private directory read-only. It must belong to UID 10001 with mode `0700`. Supply a dedicated provider key in `api-key` and the pinned Linux amd64 executables for Codex 0.179.0 (`codex` and `codex-code-mode-host`) or Pi 1.10.0 (`pi`). Give each binary a sibling `<binary>.sha256` containing its trusted lowercase SHA-256 digest. Protect the key and digest files with mode `0600`.
+Use a dedicated worker account for trusted jobs. In a Compose override, set `KORA_WORKER_AGENT_DIR` on the worker and mount that private directory read-only. It must belong to UID 10001 with mode `0700`. Supply a dedicated provider key in `api-key` and the pinned Linux amd64 executables for Claude Code 2.1.302 (`claude`), Codex 0.179.0 (`codex` and `codex-code-mode-host`) or Pi 1.10.0 (`pi`). Give each binary a sibling `<binary>.sha256` containing its trusted lowercase SHA-256 digest. Protect the key and digest files with mode `0600`.
+
+For Claude Code, use an Anthropic API key in `api-key`. Compose sets `KORA_TEAM_WORKER_HARNESS=claude` on the server when you select `KORA_WORKER_HARNESS=claude`. For a standalone worker, you can also select Claude with `kora worker --runtime local --claude`. Set `KORA_WORKER_EXECUTABLE` to override the executable path or use `KORA_PERSONAL_CLAUDE` as a fallback. Use an absolute path and keep `claude.sha256` and `api-key` in the private worker directory. Each attempt gets a fresh profile. The worker does not use your personal Claude login.
 
 The default worker network is internal. Follow the [worker-only Compose override](https://github.com/realkarych/kora/blob/master/deploy/team-server/README.md#run-agents) to allow restricted provider access. Configure [trusted projects](./coding.md) on both services and [webhook keys](./webhooks.md) only on the server. Start a graph with an agent and a transform, then verify the saved result, attempt trace and usage in the [console](./console.md).
 
@@ -119,5 +121,5 @@ The default worker network is internal. Follow the [worker-only Compose override
 
 - **External S3 and staging.** Override Compose to disable `objects` and `bucket-init` (and remove them from `serve-team.depends_on`), set `KORA_TEAM_S3_ENDPOINT` to your `https://` URL, and set `KORA_TEAM_S3_ALLOW_HTTP=0`. Mount `/staging` on a persistent ext4 volume (`staging_data`). `tmpfs` fails local staging checks.
 - **Commit reviews.** On a Linux OIDC server with Git `2.43+` and `prlimit` on `PATH`, set `KORA_TEAM_REVIEW_REPOSITORIES` to a JSON map of repo names to read-only local bare Git paths (see [`design/architecture.md`](https://github.com/realkarych/kora/blob/master/design/architecture.md#opting-in-to-commit-reviews)).
-- **Docker worker.** For the separate single-agent Docker profile set `KORA_TEAM_DOCKER_CONFIG` to an absolute path on the server. Run `kora worker --runtime docker --docker-config /path/worker.json` with a matching copy on the Linux worker. Set `attach_stdio` to `true` for native sessions. This requires Engine API 1.45, cgroup v2 with memory and PID controllers, and a preloaded digest-pinned image. Keep the Engine socket off the server and out of the bundled Compose containers. See [Docker worker requirements](https://github.com/realkarych/kora/blob/master/design/architecture.md#opting-in-to-a-docker-worker).
+- **Docker worker.** For the separate single-agent Codex or Pi Docker profile set `KORA_TEAM_DOCKER_CONFIG` to an absolute path on the server. Run `kora worker --runtime docker --docker-config /path/worker.json` with a matching copy on the Linux worker. Set `attach_stdio` to `true` for native sessions. This requires Engine API 1.45, cgroup v2 with memory and PID controllers, and a preloaded digest-pinned image. Keep the Engine socket off the server and out of the bundled Compose containers. See [Docker worker requirements](https://github.com/realkarych/kora/blob/master/design/architecture.md#opting-in-to-a-docker-worker).
 - **Backups.** Back up PostgreSQL (`pg_dump` over the `data` network) together with versioned S3 objects, their version IDs, and `KORA_TEAM_S3_STORE_ID` so stored `ContentRef` pins stay valid after restore.

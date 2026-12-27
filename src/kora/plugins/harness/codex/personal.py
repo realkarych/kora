@@ -454,7 +454,7 @@ async def personal_process(
         root = None
         raise
     except (OSError, ChannelError, ProcessError, FilesystemError, ValidationError):
-        harness = profile.split("/")[0].removeprefix(".")
+        harness = profile.split("/")[0].removeprefix(".") if profile else "team"
         raise PersonalTurnError(f"{harness}_process_unavailable") from None
     finally:
         try:

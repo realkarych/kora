@@ -57,6 +57,7 @@ from kora.db.team_authentication import TeamDirectory
 from kora.dsl import CompiledGraph, compile_graph
 from kora.engine.graph_accounts import GraphAccounts
 from kora.engine.team_execution import TeamExecution
+from kora.engine.worker_registration import Registration, register_worker
 from kora.ir.json import JsonObject
 from kora.models.candidates import Candidate, CandidateStatus
 from kora.models.team_admin import IdentityAllowlistEntry
@@ -65,13 +66,17 @@ from kora.plugins.authentication.oidc_identity import OidcClient
 from kora.standalone.team_authentication import team_routes
 from kora.standalone.team_server import (
     TeamServerConfigError,
+    TeamServerController,
+    TeamWorkerBindingSettings,
     open_team_server,
     read_team_server_settings,
     verify_team_database,
 )
 from tests.api.deployment_cases import preparer
+from tests.api.scheduler_claim_support import service_identity
 from tests.api.support import RequestIds, api_capture, deployment_services, storage_dir
 from tests.api.test_console_sessions import SAME_ORIGIN
+from tests.api.worker_support import registration
 from tests.cli.process import kora
 from tests.client.support import write_tls_material
 from tests.db.seed import Seeder
@@ -146,7 +151,7 @@ class Stand:
 
 @pytest_asyncio.fixture
 async def stand(
-    team_harness: Literal["codex", "pi"],
+    team_harness: Literal["codex", "pi", "claude"],
     database: Database,
     directory: TeamDirectory,
     client: OidcClient,
@@ -182,12 +187,49 @@ async def stand(
     ctx = replace(authentication_context(api_capture), clock=clock)
     source = SOURCE.replace("Harness.CODEX", f"Harness.{team_harness.upper()}")
     original = deployment_services(database, preparer, team_harness)
+    if team_harness == "claude":
+        identity = await service_identity(database, namespace)
+        worker = registration(identity)
+        async with database.transaction() as writer:
+            await register_worker(
+                writer,
+                Registration(
+                    worker.name,
+                    worker.incarnation_id,
+                    worker.runtime,
+                    worker.execution_domain_id,
+                    worker.version,
+                    worker.capacity,
+                    worker.process,
+                ),
+                identity.principal,
+                portable=False,
+                now=clock.now(),
+                event_id=Seeder(writer).new_id(),
+            )
+        controller = TeamServerController(
+            database,
+            namespace,
+            TeamWorkerBindingSettings(
+                worker.name,
+                worker.incarnation_id,
+                worker.execution_domain_id,
+                harness=team_harness,
+            ),
+            clock,
+        )
+        controller.activate()
+        execution = replace(controller.execution(), local_team=True)
+    else:
+        execution = TeamExecution(
+            team_harness, "local", "worker", "incarnation", "domain", lambda: True
+        )
     services = replace(
         original,
-        selection=replace(original.selection, team_agent=True),
-        team_execution=TeamExecution(
-            team_harness, "local", "worker", "incarnation", "domain", lambda: True
+        selection=replace(
+            original.selection, team_agent=True, local_team=execution.local_team
         ),
+        team_execution=execution,
     )
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -278,7 +320,7 @@ async def stand(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("team_harness", ["codex", "pi"])
+@pytest.mark.parametrize("team_harness", ["codex", "pi", "claude"])
 async def test_isolated_prompt_registration_preserves_every_released_identity(
     stand: Stand, database: Database, tmp_path: Path
 ) -> None:
@@ -428,7 +470,7 @@ async def test_isolated_prompt_registration_preserves_every_released_identity(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("team_harness", ["codex", "pi"])
+@pytest.mark.parametrize("team_harness", ["codex", "pi", "claude"])
 async def test_protection_survives_restart_and_requires_an_explicit_cas_to_unlock(
     stand: Stand,
     database: Database,
@@ -447,8 +489,8 @@ async def test_protection_survives_restart_and_requires_an_explicit_cas_to_unloc
         "KORA_TEAM_TLS_CERT_FILE": str(tls.certificate),
         "KORA_TEAM_TLS_KEY_FILE": str(tls.key),
     }
-    if stand.services.selection.harness == "pi":
-        environment["KORA_TEAM_WORKER_HARNESS"] = "pi"
+    if stand.services.selection.harness != "codex":
+        environment["KORA_TEAM_WORKER_HARNESS"] = stand.services.selection.harness
     editor = headers(stand.editor)
     key = "KORA_TEAM_GRAPH_PROTECTION"
     changed = document(tmp_path, stand.source.replace("Return", "Changed. Return"))
@@ -593,7 +635,7 @@ async def test_protection_survives_restart_and_requires_an_explicit_cas_to_unloc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("team_harness", ["codex", "pi"])
+@pytest.mark.parametrize("team_harness", ["codex", "pi", "claude"])
 async def test_incompatible_candidates_and_untrusted_settings_never_write(
     stand: Stand,
     database: Database,
@@ -707,7 +749,7 @@ async def test_console_requires_same_origin_live_editor_and_csrf(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("team_harness", ["codex", "pi"])
+@pytest.mark.parametrize("team_harness", ["codex", "pi", "claude"])
 async def test_cli_python_and_mcp_share_the_trial_receipt(
     stand: Stand, tmp_path: Path
 ) -> None:
