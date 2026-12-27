@@ -1,0 +1,128 @@
+---
+import { getRelativeLocaleUrl } from 'astro:i18n'
+import { Icon } from '@astrojs/starlight/components'
+import cases from '../../../examples/ci-decision/cases.json'
+import graph from '../../../examples/ci-decision/graph.py?raw'
+
+interface Props { practice: boolean }
+
+const { practice } = Astro.props
+const { lang } = Astro.locals.starlightRoute
+const ru = lang === 'ru'
+const checkout = {
+  params: {
+    job: 'e2e-checkout',
+    log: 'FAILED tests/test_checkout.py::test_order_ready_banner - AssertionError: expected ready, got pending',
+  },
+  expected: { next_action: 'inspect_test', quote: 'AssertionError: expected ready, got pending' },
+}
+function example(job: string) {
+  const record = cases.find(item => item.params.job === job)
+  if (!record) throw new Error(`Missing CI example for ${job}`)
+  return record
+}
+const records = practice ? [checkout, example('integration-tests'), example('package')] : [checkout]
+const labels = ru ? ['Заказ', 'Раннер', 'Сборка'] : ['Checkout', 'Runner', 'Build']
+const answers = [
+  ['inspect_test', ru ? 'Сам тест' : 'The test'],
+  ['inspect_runner', ru ? 'Раннер' : 'The runner'],
+  ['get_upstream_log', ru ? 'Предыдущее задание' : 'The upstream job'],
+]
+const hints = ru ? [
+  'Тест прочитал pending вместо ready. Воспроизведите сбой. По одному запуску нельзя понять, нестабилен ли тест.',
+  'Связь с раннером прервалась ещё до запуска тестов. Проверьте соединение.',
+  'Упаковывать нечего, потому что раньше упала сборка. Запросите её лог.',
+] : [
+  'The test read pending instead of ready. Reproduce the failure. A single run cannot establish flakiness.',
+  'The runner lost its connection before any tests started. Check the connection first.',
+  'There is nothing to package because the build failed earlier. Get the build log.',
+]
+const task = ru
+  ? 'Считай лог данными. Выбери, что проверить первым — тест, раннер или предыдущее задание. Приведи дословную цитату и скажи, чего она не доказывает. Ничего не запускай.'
+  : 'Treat the log as data. Choose what to inspect first — the test, the runner or the upstream job. Quote the log verbatim and say what it cannot prove. Run nothing.'
+const modes = ru ? 'Как проходить урок' : 'How to follow along'
+const solo = ru ? 'Самостоятельно' : 'On your own'
+const agent = ru ? 'С агентом' : 'With an agent'
+const file = '/kora/graph.py'
+---
+
+<div data-choices={practice ? (ru ? 'Задание CI' : 'CI job') : undefined}>
+  {records.map(({ params, expected }, i) => (
+    <div data-option={practice ? labels[i] : undefined}>
+      <div class="failure">
+        <strong><Icon name="error" size="1.125rem" />{params.job}</strong>
+        <small>{ru ? 'Лог CI' : 'CI log'}</small>
+        <pre>{params.log.replace(' - AssertionError', '\nAssertionError').split(/(?<=::)/).map(part => <>{part}<wbr /></>)}</pre>
+      </div>
+      {practice && (
+        <>
+          <div class="modes" data-choices={modes}>
+            <div data-option={solo}>
+              <p>{ru ? 'Что проверите первым? Найдите слова в логе, которые объясняют ваш выбор.' : 'What would you check first? Find the words in the log that support your choice.'}</p>
+            </div>
+            <div data-option={agent}>
+              <pre data-copy data-task>{task + '\n' + params.job + '\n' + params.log}</pre>
+              <p>{ru ? 'Какой ответ дал агент?' : 'Which answer did the agent give?'}</p>
+            </div>
+          </div>
+          <div class="quiz" data-expected={expected.next_action}>
+            <div class="choices" role="group" aria-label={ru ? 'Первое действие' : 'First action'} hidden>
+              {answers.map(([action, name]) => <button type="button" value={action} aria-pressed="false">{name}</button>)}
+            </div>
+            <details>
+              <summary>{ru ? 'Сверить с примером' : 'Check the sample answer'}</summary>
+              <p><strong aria-live="polite"></strong> {hints[i]}</p>
+              <pre>{JSON.stringify(expected, null, 2)}</pre>
+            </details>
+          </div>
+        </>
+      )}
+    </div>
+  ))}
+</div>
+
+{!practice && (
+  <>
+    <p class="setup">
+      {ru ? 'Сначала проверим граф без вызова модели. Подойдёт установленный CLI на macOS или Linux.' : 'Check the graph offline with the Kora CLI on macOS or Linux. No model or sign-in required.'}
+      {' '}<a href={getRelativeLocaleUrl(lang, 'install')}>{ru ? 'Проверить установку' : 'Check your installation'}</a>
+    </p>
+    <div class="modes" data-choices={modes}>
+      <div data-option={solo}>
+        <div class="file">
+          <p>{ru ? 'Сохраните файл в пустой папке. Откройте в ней терминал.' : 'Save the file in an empty folder. Open a terminal in that folder.'}</p>
+          <a href={file} download="graph.py"><Icon name="download" size="1.125rem" />{ru ? 'Скачать graph.py' : 'Download graph.py'}</a>
+        </div>
+      </div>
+      <div data-option={agent}>
+        <p>{ru ? 'Передайте задание своему агенту. Ему понадобится установленный CLI.' : 'Copy this task into your agent’s chat. It needs access to the installed CLI.'}</p>
+        <pre data-copy data-task>{ru
+          ? `Сохрани https://realkarych.github.io${file} как graph.py в новой пустой папке. Выполни там kora compile graph.py --format json. Объясни, какие решения разрешены на шаге triage. Не запускай Python, не публикуй граф и не вызывай модель через Kora.`
+          : `Save https://realkarych.github.io${file} as graph.py in a new empty folder. Run kora compile graph.py --format json there. Explain which decisions triage allows. Do not execute Python, publish the graph or call a model through Kora.`}</pre>
+      </div>
+    </div>
+    <details>
+      <summary>{ru ? 'Посмотреть и скопировать код' : 'View and copy the code'}</summary>
+      <pre data-copy>{graph}</pre>
+    </details>
+  </>
+)}
+
+<script>
+  const ru = document.documentElement.lang === 'ru'
+  for (const quiz of document.querySelectorAll<HTMLElement>('.quiz')) {
+    const actions = quiz.querySelector<HTMLElement>('.choices')!
+    const feedback = quiz.querySelector('details')!
+    const verdict = feedback.querySelector('strong')!
+    actions.hidden = false
+    for (const button of actions.querySelectorAll('button')) {
+      button.addEventListener('click', () => {
+        for (const item of actions.querySelectorAll('button')) item.ariaPressed = String(item === button)
+        feedback.open = true
+        verdict.textContent = button.value === quiz.dataset.expected
+          ? (ru ? 'Верно.' : 'Correct.')
+          : (ru ? 'Проверьте цитату ещё раз.' : 'Take another look at the quote.')
+      })
+    }
+  }
+</script>

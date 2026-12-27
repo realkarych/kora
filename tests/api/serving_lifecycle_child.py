@@ -247,6 +247,11 @@ def refused_lifespan(database: Database) -> ASGIApp:
     return application
 
 
+def observe_worker_bind(event: str, _args: tuple[object, ...]) -> None:
+    if event == "socket.bind":
+        os.write(1, b"socket_bind\n")
+
+
 class HeldWorkerRecovery(WorkerClaimPoll):
     release: int
     native_sigterm: bool
@@ -644,6 +649,7 @@ def launch() -> int:
                 requested_port,
                 release,
             ]:
+                sys.addaudithook(observe_worker_bind)
                 preparer = serving_deployment_preparer(SystemClock())
                 make_application = partial(
                     worker_lifecycle_app,

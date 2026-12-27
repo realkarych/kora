@@ -1,0 +1,132 @@
+---
+import { getRelativeLocaleUrl } from 'astro:i18n'
+import Default from '@astrojs/starlight/components/TableOfContents.astro'
+
+const { entry, lang } = Astro.locals.starlightRoute
+const lesson = Number(entry.data.sidebar.attrs['data-lesson'])
+const ru = lang === 'ru'
+const steps = lesson === 4 ? [
+  ['Reproduce', 'Fast and slow orders', 'Воспроизвести', 'Быстрый и медленный заказ'],
+  ['Check the fix', 'Wait for the update', 'Проверить правку', 'Дождаться обновления'],
+  ['Review the graph', 'Exclude fixed delays', 'Улучшить граф', 'Исключить паузы'],
+  ['Measure', 'Check for a recurrence', 'Оценить результат', 'Вернулся ли сбой?'],
+] : [
+  ['Input', 'Job name and log', 'Вход', 'Имя задания и лог'],
+  ['Triage', 'Agent chooses an action', 'Шаг triage', 'Агент выбирает действие'],
+  ['Output', 'Decision and quote', 'Результат', 'Решение и цитата'],
+  ['Review', 'Does the quote support it?', 'Проверка', 'Подходит ли цитата?'],
+]
+const links = lesson === 4 ? [
+  ['compare', 'Compare versions', 'Сравнение версий'],
+  ['releases', 'Review a release', 'Выпуск графа'],
+  ['team', 'Team review', 'Ревью в команде'],
+] : [
+  ['dsl', 'Python DSL', 'Язык графов'],
+  ['cli', 'CLI reference', 'Команды CLI'],
+  ['integrations', 'Integrations and MCP', 'Интеграции и MCP'],
+]
+---
+
+{lesson ? (
+  <div class="outline">
+    <h2>{lesson === 4 ? (ru ? 'От сбоя до правила' : 'From failure to rule') : (ru ? 'Как устроен граф' : 'How the graph works')}</h2>
+    <ol>
+      {steps.map(([title, hint, name, tip], i) => (
+        <li class:list={{ active: i === (lesson === 4 ? 2 : lesson) }}>
+          <strong>{ru ? name : title}</strong>
+          <span>{ru ? tip : hint}</span>
+        </li>
+      ))}
+    </ol>
+    <h2>{ru ? 'Полезные ссылки' : 'Useful links'}</h2>
+    {links.map(([path, label, name]) => <a href={getRelativeLocaleUrl(lang, path)}>{ru ? name : label}</a>)}
+    <a class="help" href={getRelativeLocaleUrl(lang, 'troubleshoot')}>{ru ? 'Устранение ошибок' : 'Troubleshooting'}</a>
+  </div>
+) : <Default />}
+
+<style>
+  .outline {
+    padding-block: 1.25rem;
+    font-size: 0.9375rem;
+    line-height: 1.45;
+  }
+
+  .outline h2 {
+    font-size: 1rem;
+    font-weight: 700;
+  }
+
+  ol {
+    margin: 1.5rem 0 2rem 0.45rem;
+    padding: 0;
+    list-style: none;
+  }
+
+  li {
+    padding-inline-start: 1.125rem;
+    position: relative;
+  }
+
+  li + li {
+    padding-top: 1rem;
+  }
+
+  li::before {
+    content: '';
+    position: absolute;
+    top: 0.32rem;
+    left: -0.31rem;
+    width: 0.65rem;
+    height: 0.65rem;
+    border-radius: 50%;
+    border: 2px solid var(--sl-color-gray-4);
+    background: var(--sl-color-black);
+    z-index: 1;
+  }
+
+  li + li::before {
+    top: 1.32rem;
+  }
+
+  li:not(:last-child)::after {
+    content: '';
+    position: absolute;
+    inset: 0.5rem auto -1.5rem 0;
+    border-left: 1px solid var(--sl-color-gray-5);
+  }
+
+  li.active::before {
+    border-color: var(--sl-color-accent);
+    box-shadow: 0 0 0 4px var(--sl-color-accent-low);
+  }
+
+  strong {
+    color: var(--sl-color-white);
+  }
+
+  .active strong, .outline a {
+    color: var(--sl-color-text-accent);
+  }
+
+  span {
+    display: block;
+    margin-top: 0.125rem;
+    font-size: 0.875rem;
+    color: var(--sl-color-gray-3);
+  }
+
+  .outline a {
+    margin-top: 0.625rem;
+    font-size: inherit;
+  }
+
+  .outline a:hover {
+    text-decoration: underline;
+  }
+
+  .outline .help {
+    border-top: 1px solid var(--sl-color-gray-5);
+    margin-top: 1.25rem;
+    padding-top: 1rem;
+  }
+</style>

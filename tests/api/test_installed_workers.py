@@ -116,8 +116,10 @@ def available_port() -> int:
 
 
 async def assert_port_closed(port: int) -> None:
-    with pytest.raises(ConnectionRefusedError):
-        await asyncio.open_connection(LOOPBACK, port)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.setblocking(False)
+        with pytest.raises(ConnectionRefusedError):
+            await asyncio.get_running_loop().sock_connect(probe, (LOOPBACK, port))
 
 
 def assert_api_error(response: httpx.Response, status: int, code: str) -> None:
@@ -609,7 +611,6 @@ async def test_installed_worker_stop_during_recovery_never_binds(
     database = Database(settings)
     try:
         _, wait_id, cutoff = await latched_expiry(database)
-        port = available_port()
         native_sigterm = stop is signal.SIGTERM and not expired
         mode = (
             "hold_worker_recovery_native_term"
@@ -621,13 +622,12 @@ async def test_installed_worker_stop_during_recovery_never_binds(
             tmp_path,
             str(settings.url),
             mode,
-            port,
+            0,
         ) as (child, release):
             assert child.stdout is not None
             assert child.stderr is not None
             held = await child.stdout.readline()
             assert held == b"native_sqlite_held\n"
-            await assert_port_closed(port)
 
             if native_sigterm:
                 os.write(release, b"s")
@@ -641,10 +641,8 @@ async def test_installed_worker_stop_during_recovery_never_binds(
                     refused = await serving_event(child.stderr, "api.serving_refused")
             retained = child.returncode is None
             pending = await expiry_wait_state(database, wait_id)
-            await assert_port_closed(port)
             os.write(release, b"r")
             output, trailing = await child.communicate()
-            await assert_port_closed(port)
         observed = await expiry_wait_state(database, wait_id)
     finally:
         await database.close()
@@ -658,6 +656,7 @@ async def test_installed_worker_stop_during_recovery_never_binds(
         assert refused["reason"] == "drain_unfinished"
     assert b"api.serving_refused" not in trailing
     assert b"api.serving_bound" not in trailing
+    assert b"socket_bind" not in output
     assert output.splitlines() == [
         b"native_sqlite_returned",
         b"native_sqlite_result_closed",
@@ -781,6 +780,7 @@ async def test_installed_worker_claim_admission_releases_before_socket_drain(
             assert child.stdout is not None
             assert child.stderr is not None
             port, _ = await read_bound_port(child)
+            assert await child.stdout.readline() == b"socket_bind\n"
             origin = f"http://{LOOPBACK}:{port}"
             async with KoraClient(origin, bearer(service)) as worker_client:
                 worker = await worker_client.register_worker(identity)

@@ -1,68 +1,87 @@
 ---
-const { entry } = Astro.locals.starlightRoute
-const { title, hero } = entry.data
+import { getRelativeLocaleUrl } from 'astro:i18n'
+import { Icon } from '@astrojs/starlight/components'
+import Diagnosis from './Diagnosis.astro'
+import Timing from './Timing.astro'
+import '../styles/tutorial.css'
+
+const { entry, lang } = Astro.locals.starlightRoute
+const { title, hero, sidebar } = entry.data
+const lesson = Number(sidebar.attrs['data-lesson'])
+const ru = lang === 'ru'
 ---
 
 <div class="intro">
-  <h1 id="_top" data-page-title>{title}</h1>
-  <p>{hero?.tagline}</p>
-  <div class="actions">
-    {hero?.actions.map(({ text, link }) => <a href={link}>{text}</a>)}
+  <div class="trail" data-pagefind-ignore>
+    <a href={getRelativeLocaleUrl(lang, '')}>{ru ? 'Документация' : 'Docs'}</a>
+    <Icon name="right-caret" />
+    {lesson ? (
+      <>
+        <span>{ru ? 'Учебник по CI' : 'CI tutorial'}</span>
+        <Icon name="right-caret" />
+        <span>{ru ? `Урок ${lesson} из 4` : `Lesson ${lesson} of 4`}</span>
+      </>
+    ) : <span>{ru ? 'Начало работы' : 'Get started'}</span>}
+    <a class="release" href="https://github.com/realkarych/kora/releases/tag/v0.1.0">CLI v0.1.0</a>
   </div>
+  <h1 id="_top" data-page-title>{title}</h1>
+  <p class="lead">{hero?.tagline}</p>
+  {(lesson === 1 || lesson === 3) && <Diagnosis practice={lesson === 3} />}
+  {lesson === 4 && <Timing />}
 </div>
 
-<style>
-  .intro {
-    padding-block: 1rem 0.25rem;
+<script>
+  const ru = document.documentElement.lang === 'ru'
+  const modes: Array<(index: number) => void> = []
+  for (const group of document.querySelectorAll<HTMLElement>('[data-choices]')) {
+    const panels = Array.from(group.querySelectorAll<HTMLElement>(':scope > [data-option]'))
+    const controls = document.createElement('div')
+    controls.className = 'choices'
+    controls.setAttribute('role', 'group')
+    controls.ariaLabel = group.dataset.choices!
+    const mode = group.classList.contains('modes')
+    if (mode) modes.push(select)
+    const buttons = panels.map((panel, index) => {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.textContent = panel.dataset.option!
+      button.addEventListener('click', () => {
+        if (mode) modes.forEach(choose => choose(index))
+        else select(index)
+      })
+      controls.append(button)
+      return button
+    })
+    function select(selected: number) {
+      panels.forEach((panel, index) => {
+        panel.hidden = index !== selected
+        buttons[index].ariaPressed = String(index === selected)
+      })
+    }
+    group.prepend(controls)
+    select(Math.max(0, panels.findIndex(panel => panel.hasAttribute('data-default'))))
   }
 
-  h1 {
-    color: var(--sl-color-white);
-    font-size: clamp(2.1rem, 4vw, 3.25rem);
-    line-height: 1.1;
-    letter-spacing: -0.04em;
-    text-wrap: balance;
+  for (const block of document.querySelectorAll<HTMLElement>('pre[data-copy]')) {
+    const copy = document.createElement('button')
+    const label = block.hasAttribute('data-task')
+      ? (ru ? 'Скопировать задание' : 'Copy task')
+      : (ru ? 'Скопировать код' : 'Copy code')
+    copy.className = 'copy-text'
+    copy.type = 'button'
+    copy.textContent = label
+    copy.setAttribute('aria-live', 'polite')
+    let reset: number | undefined
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(block.textContent)
+        copy.textContent = ru ? 'Скопировано' : 'Copied'
+      } catch {
+        copy.textContent = ru ? 'Выделите и скопируйте текст вручную' : 'Select and copy the text manually'
+      }
+      window.clearTimeout(reset)
+      reset = window.setTimeout(() => { copy.textContent = label }, 2400)
+    })
+    block.after(copy)
   }
-
-  p {
-    max-width: 66ch;
-    margin-top: 1rem;
-    font-size: clamp(1.05rem, 1.4vw, 1.25rem);
-    line-height: 1.55;
-    text-wrap: balance;
-  }
-
-  .actions {
-    display: flex;
-    align-items: center;
-    gap: 0.75rem;
-    flex-wrap: wrap;
-    margin-top: 1.5rem;
-  }
-
-  a {
-    display: inline-flex;
-    align-items: center;
-    min-height: 2.75rem;
-    padding: 0.5rem 1.125rem;
-    background: var(--sl-color-black);
-    border: 1px solid var(--sl-color-gray-5);
-    border-radius: 0.5rem;
-    color: var(--sl-color-white);
-    font-weight: 700;
-    font-size: 1rem;
-    line-height: 1.35;
-    text-decoration: none;
-  }
-
-  a:first-child {
-    background: var(--sl-color-text-accent);
-    color: var(--sl-color-black);
-    border-color: transparent;
-  }
-
-  a:hover {
-    box-shadow: 0 0 0 3px var(--sl-color-accent-low);
-    border-color: var(--sl-color-text-accent);
-  }
-</style>
+</script>

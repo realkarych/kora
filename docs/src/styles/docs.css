@@ -329,8 +329,28 @@ main :is(h1, h2, h3) {
   font-size: 1rem;
 }
 
-:root[data-has-hero] {
-  --sl-content-width: 58rem;
+.sidebar .top-level a[data-lesson] {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+.sidebar a[data-lesson]::before {
+  content: attr(data-lesson);
+  display: grid;
+  place-content: center;
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  font-size: 0.8125rem;
+  border: 1px solid var(--sl-color-gray-4);
+  border-radius: 50%;
+}
+
+.sidebar a[data-lesson][aria-current]::before {
+  color: var(--sl-color-black);
+  background: var(--sl-color-accent);
+  border-color: transparent;
 }
 
 @media (max-width: 49.99rem) {

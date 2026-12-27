@@ -7,11 +7,12 @@ import pytest
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.conformance.capture import Capture
 from kora.models.run_result import RunResult
-from scripts.ci.check_docs import FENCE
+from scripts.ci.check_docs import FENCE, check_examples
 from tests.api.deployment_cases import preparer
 from tests.api.personal_mcp import running_worker
 from tests.api.support import api_capture, storage_dir
 from tests.api.test_readme_examples import personal
+from tests.cli.process import kora
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
 
@@ -42,6 +43,28 @@ def test_readme_shows_the_ci_decision_graph() -> None:
     ]
 
 
+@pytest.mark.asyncio
+async def test_ci_tutorial_compiles_one_file_offline(tmp_path: Path) -> None:
+    command, sample = check_examples(GUIDES / "index.md", GUIDES / "ru/index.md")
+    graph = tmp_path / "graph.py"
+    graph.write_bytes(CI_DECISION.read_bytes())
+    args = shlex.split(command)
+
+    result = await kora(["compile", str(graph), *args[3:]], {"HOME": str(tmp_path)})
+    document = json.loads(result.stdout)["graph"]
+
+    assert args == ["kora", "compile", "graph.py", "--format", "json"]
+    assert result.code == 0
+    assert json.loads(sample) == {
+        "graph": {
+            "id": document["id"],
+            "nodes": {
+                name: {"kind": node["kind"]} for name, node in document["nodes"].items()
+            },
+        }
+    }
+
+
 def test_first_tutorial_examples_match_across_languages() -> None:
     english = (GUIDES / "first-graph.md").read_text(encoding="utf-8")
     russian = (GUIDES / "ru/first-graph.md").read_text(encoding="utf-8")
@@ -65,6 +88,9 @@ async def test_readme_ci_decision_command_runs_and_replays_with_recorded_reply(
         code for kind, code in blocks if kind == "sh" and code.startswith("kora run ")
     ]
     (output,) = [code for kind, code in blocks if kind == "json"]
+    lesson, team_inputs, recorded = check_examples(
+        GUIDES / "ci-run.md", GUIDES / "ru/ci-run.md"
+    )
     args = shlex.split(run.replace("\\\n", ""))
     (source,) = [code for kind, code in blocks if kind == "python"]
     graph = tmp_path / "graph.py"
@@ -85,6 +111,9 @@ async def test_readme_ci_decision_command_runs_and_replays_with_recorded_reply(
         (prompt,) = app.turns
         payload = json.loads(prompt.rsplit("\n", 1)[-1])
 
+    assert lesson == run.strip()
+    assert json.loads(team_inputs) == payload
+    assert json.loads(recorded) == saved.output
     assert args[:3] == ["kora", "run", "graph.py"]
     assert replay == saved
     assert saved.node_path == "triage"
