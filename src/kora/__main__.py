@@ -1846,6 +1846,7 @@ def compose_application(
     @app.command(
         name="preflight",
         cls=SingleValueCommand,
+        short_help="Check a graph before deployment.",
         help="Check a Python, JSON or YAML graph against this installation "
         "without publishing it or starting a run.",
     )
