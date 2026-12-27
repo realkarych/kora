@@ -180,9 +180,37 @@ function cost(value: unknown): value is Cost {
     && value.models.length <= 1024 && value.models.every(model) && bytes(value) <= 1048576
 }
 
+function publication(value: unknown) {
+  if (!isRecord(value) || !hasExactKeys(value, ['mode', 'owner', 'repository', 'base_branch',
+    'repository_id', 'app_id', 'installation_id', 'bot_account_id'])) return
+  const { mode, owner, repository, base_branch, repository_id, app_id, installation_id, bot_account_id } = value
+  const id = /^[1-9][0-9]{0,18}$/u
+  if ((mode === 'simulation' || mode === 'github') && matches(owner, /^[a-zA-Z0-9_-]{1,100}$/u)
+    && matches(repository, /^[a-zA-Z0-9_.-]{1,100}$/u) && text(base_branch)
+    && matches(repository_id, id) && matches(app_id, id) && matches(installation_id, id) && matches(bot_account_id, id)) {
+    return { mode, owner, repository, base_branch, repository_id, app_id, installation_id, bot_account_id }
+  }
+}
+
+export function localRepair({ form, target_ref: target }: BoundItem) {
+  const keys = ['kind', 'question', 'diff', 'baseline', 'verification']
+  const publish = Object.hasOwn(form, 'destination')
+  if (target?.pushed_by.kind !== 'local_service' || form.kind !== 'local_repair'
+    || target.pushed_by.provider_instance !== 'kora-local'
+    || target.pushed_by.stable_id !== 'kora-local-candidate'
+    || !hasExactKeys(form, publish ? [...keys, 'destination'] : keys)) return
+  const { question, diff, baseline, verification } = form
+  const destination = publish ? publication(form.destination) : null
+  if (typeof question === 'string' && typeof diff === 'string' && destination !== undefined
+    && typeof baseline === 'string' && typeof verification === 'string') {
+    return { question, diff, baseline, verification, destination }
+  }
+}
+
 export function actionable({ item }: Review, now: number) {
   return item.status === 'pending' && item.target_ref !== null && item.error === null
     && (item.observed_head_sha === null || item.observed_head_sha === item.bound_commit_sha)
+    && (item.form.kind !== 'local_repair' || !!localRepair(item))
     && (item.deadline === null || Date.parse(item.deadline) > now)
 }
 

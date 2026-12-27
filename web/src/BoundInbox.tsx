@@ -2,7 +2,7 @@ import Icon from './Icon'
 import { useNavigationLock } from './navigationLock'
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { actionable, requestBound, statuses, type Decision, type Page, type Review, type Selection } from './api/boundInbox'
+import { actionable, localRepair, requestBound, statuses, type Decision, type Page, type Review, type Selection } from './api/boundInbox'
 import { csrfToken } from './api/currentSession'
 import type { Problem } from './api/runList'
 import { rememberRecheck } from './runNavigation'
@@ -212,6 +212,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
     void load(selected.current, { decision, review: view, comments: draft?.comments ?? '' })
   }
 
+  const destination = view?.kind === 'review' ? localRepair(view.item)?.destination : null
   return <section ref={section} className="bound-inbox" aria-label="Commit-bound Inbox" data-personal=""
     onKeyDown={event => {
       if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) back()
@@ -269,7 +270,9 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
                 value={draft?.comments ?? ''} onChange={event => { save({ review: view, comments: event.target.value }) }} />
             </label>
             <div className="graph-pages">
-              <button type="button" className="bound-approve primary" data-focus="approve" onClick={() => { answer('approve') }}><Icon name="check" />Approve commit</button>
+              <button type="button" className="bound-approve primary" data-focus="approve" onClick={() => { answer('approve') }}><Icon name="check" />
+                {destination ? destination.mode === 'github' ? 'Approve draft PR' : 'Approve simulation' : 'Approve commit'}
+              </button>
               <button type="button" data-focus="reject" onClick={() => { answer('reject') }}>Reject</button>
             </div>
           </div>)}

@@ -133,7 +133,32 @@ async function localRepairChecks(output: string) {
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     assert(await baseline.evaluate(el => el.scrollWidth <= el.clientWidth))
 
+    const destination = { mode: 'github', owner: 'shop', repository: 'checkout', base_branch: 'release/main',
+      repository_id: '9223372036854775807', app_id: '456', installation_id: '789', bot_account_id: '1099' }
+    const panel = page.getByRole('region', { name: 'Publication destination' })
+    for (const [mode, label, message] of [
+      ['simulation', 'Approve simulation', 'No code goes to GitHub.'],
+      ['github', 'Approve draft PR', 'Kora will not merge it.'],
+    ] as const) {
+      item = { ...repair, form: { ...form, destination: { ...destination, mode } } }
+      version = (mode === 'github' ? '5' : '4').repeat(64)
+
+      await refresh.press('Enter')
+      await page.getByRole('button', { name: label, exact: true }).waitFor()
+      await panel.getByText(message, { exact: false }).waitFor()
+
+      assert(await panel.getByText('shop/checkout').isVisible())
+      assert(await panel.getByText('release/main').isVisible())
+      assert(await panel.getByText(destination.repository_id, { exact: true }).isVisible())
+      assert.equal(await panel.getByRole('link').count(), 0)
+      assert.equal(await page.getByRole('button', { name: 'Approve commit' }).count(), 0)
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    }
+
     for (const other of [
+      { ...repair, form: { ...form, destination: { ...destination, app_id: 456 } } },
+      { ...repair, form: { ...form, destination: { ...destination, mode: 'other' } } },
+      { ...repair, form: { ...form, destination: { ...destination, url: 'https://example.org' } } },
       { ...repair, target_ref: target }, { ...repair, target_ref: null },
       { ...repair, form: { ...form, kind: 'other' } },
       { ...repair, form: { ...form, approved: true } },
@@ -146,6 +171,7 @@ async function localRepairChecks(output: string) {
       await original.waitFor()
 
       assert.equal(await toggle.count(), 0)
+      assert.equal(await panel.count(), 0)
       assert.equal(await original.textContent(), JSON.stringify(other.form, null, 2))
     }
     diagnostics.check()
