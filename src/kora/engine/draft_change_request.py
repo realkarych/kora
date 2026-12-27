@@ -427,6 +427,44 @@ def _approval_refusal_reason(loaded: _LoadedApproval) -> str | None:
     return None
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class ApprovedDraft:
+    reviewer: str
+    revision: str
+    observation: PendingHeadObservation
+    active: bool
+
+
+async def approved_draft(
+    connection: AsyncConnection, namespace_id: str, approval_id: str
+) -> ApprovedDraft | None:
+    loaded = await _load_dispatch_row(connection, namespace_id, approval_id)
+    if loaded is None or _approval_refusal_reason(loaded) is not None:
+        return None
+    response = _parse_bounded_json_object(loaded.response, MAX_RESPONSE_BYTES)
+    actor = _parse_bounded_json_object(loaded.approver, MAX_APPROVER_BYTES)
+    observation = _read_observation(loaded.raw_observation)
+    if (
+        loaded.revision is None
+        or response is None
+        or response.get("version") != 2
+        or actor is None
+        or actor.get("kind") != "user"
+        or not isinstance(actor.get("owner"), str)
+        or observation is None
+        or observation.current is None
+        or observation.bound_commit_sha != loaded.bound_commit_sha
+        or observation.last_observed_head_sha != loaded.bound_commit_sha
+    ):
+        return None
+    reviewer = actor["owner"]
+    if not isinstance(reviewer, str) or not reviewer:
+        return None
+    return ApprovedDraft(
+        reviewer, loaded.revision, observation, _inactive_run_reason(loaded) is None
+    )
+
+
 async def _snapshot_approved(
     database: Database,
     namespace_id: str,

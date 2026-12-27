@@ -43,6 +43,7 @@ paths, base SHA, port and target IDs with the test fixture's values.
   "port": 9443,
   "ca_file": "/private/fixture/test-ca.pem",
   "target": {
+    "mode": "simulation",
     "owner": "fixture-owner",
     "repository": "fixture-repository",
     "repository_id": 619,

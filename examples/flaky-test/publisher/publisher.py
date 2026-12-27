@@ -443,6 +443,8 @@ def main() -> int:
         with args.config.open("rb") as stream:
             raw = decode_strict_json(stream.read(LIMIT + 1), LIMIT, 4)
         settings = Settings.model_validate(raw, strict=True)
+        if settings.target.mode != "simulation":
+            raise ValueError
         publisher = Publisher(settings)
         asyncio.run(serve(args.socket, publisher))
     except (OSError, ValueError, KoraProtocolError, FilesystemError):

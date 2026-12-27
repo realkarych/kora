@@ -1,6 +1,7 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from hashlib import sha256
+from typing import Literal
 
 from kora.db.types import canonical_json
 from kora.ir.json import JsonObject
@@ -21,6 +22,29 @@ class CheckedChange:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class DraftReply:
+    status: Literal["published", "created", "observed", "unknown", "refused"]
+    number: int | None = None
+
+
+DraftOperation = Literal["publish", "create", "lookup"]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class DraftIntent:
+    digest: str
+    repository: str
+    account: str
+    send: Callable[[DraftOperation], Awaitable[DraftReply]]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class DraftPublisher:
+    destination: JsonObject
+    prepare: Callable[[BoundApprovalItem], DraftIntent]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class RepairPlan:
     version_id: str
     repo: str
@@ -30,18 +54,31 @@ class RepairPlan:
     key: str
     reproduce: Callable[[], Awaitable[bool]]
     verify: Callable[[str, bytes, str], Awaitable[CheckedChange | ErrorClass | None]]
+    publisher: DraftPublisher | None = None
 
 
 def review_form(
-    question: str, diff: str, baseline: str, verification: str
+    question: str,
+    diff: str,
+    baseline: str,
+    verification: str,
+    publisher: DraftPublisher | None = None,
 ) -> JsonObject:
-    return {
+    form: JsonObject = {
         "kind": "local_repair",
         "question": question,
         "diff": diff,
         "baseline": baseline,
         "verification": verification,
     }
+    if publisher is not None:
+        form["question"] = (
+            "Open one draft PR for this verified change on GitHub?"
+            if publisher.destination["mode"] == "github"
+            else "Open one draft PR for this verified change in the GitHub simulation?"
+        )
+        form["destination"] = publisher.destination
+    return form
 
 
 def repair_evidence_matches(item: BoundApprovalItem) -> bool:
@@ -59,7 +96,10 @@ def repair_evidence_matches(item: BoundApprovalItem) -> bool:
         return True
     if (
         item.form.get("kind") != "local_repair"
-        or item.form.keys() != {"kind", "question", "diff", "baseline", "verification"}
+        or set(item.form).difference({"destination"})
+        != {"kind", "question", "diff", "baseline", "verification"}
+        or "destination" in item.form
+        and not isinstance(item.form["destination"], dict)
         or not isinstance(item.form["question"], str)
         or gates.keys()
         != {

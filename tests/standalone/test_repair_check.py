@@ -11,7 +11,9 @@ import pytest
 from kora.ir.json import JsonObject
 from kora.standalone.repair_check import CheckResult, RepairCheck, RepairCheckRefused
 from kora.standalone.repair_transport import RepairTransport
-from tests.standalone.conftest import Peer, encode, listen, receive
+from tests.standalone.repair_socket import Peer, encode, listen, peer, receive
+
+__all__ = ["peer"]
 
 DIGEST = sha256(b"pinned verifier").hexdigest()
 ORIGINAL = b"def test_order_ready_banner():\n    sleep(2)\n    assert ready\n"

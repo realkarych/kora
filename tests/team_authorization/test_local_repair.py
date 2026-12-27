@@ -1,7 +1,7 @@
 import asyncio
 import json
 import os
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from hashlib import sha256
@@ -37,7 +37,7 @@ from tests.cli.test_flaky_verifier import SLEEP, WAIT, Server, cli, running, ver
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.test_oidc import client, signer
 from tests.plugins.vcs.git_support import git
-from tests.standalone.test_repair_check import Peer, encode, peer, receive
+from tests.standalone.repair_socket import Peer, encode, peer, receive
 from tests.team_authorization.test_team_docker_admission import (
     DockerListener,
     DockerRun,
@@ -134,6 +134,7 @@ async def practice_flow(
     learning: bool = False,
     wrong_original: bool = False,
     labelled: bool = False,
+    publisher: Callable[[Path, str, str], Awaitable[str]] | None = None,
 ) -> AsyncGenerator[Practice]:
     target = PROPOSAL["file"] if learning else TARGET
     name = "review_checkout_learning" if learning else GRAPH
@@ -180,7 +181,10 @@ async def practice_flow(
         }
     )
     heads = GitHeadReader.for_repositories(repositories, os.get_exec_path())
-    plan = read_repair(settings, repositories, os.get_exec_path())
+    publication = await publisher(directory, base, target) if publisher else None
+    plan = read_repair(
+        settings, repositories, os.get_exec_path(), publication=publication
+    )
     params: JsonObject = {
         "job": "e2e-checkout",
         "snippet": verifier.original,

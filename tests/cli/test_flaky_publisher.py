@@ -44,6 +44,7 @@ BRANCH = f"kora/review/{RUN}"
 FILE = "keep/old.txt"
 OTHER = "a" * 40
 TARGET = Target(
+    mode="simulation",
     owner=OWNER,
     repository=REPOSITORY,
     repository_id=REPOSITORY_ID,
@@ -72,8 +73,13 @@ class Simulation(GitHubState):
         self.writes: list[tuple[str, JsonObject]] = []
         self.fault = ""
         self.base_tree = git(home, "rev-parse", self.base + "^{tree}", cwd=root)
+        self.bind(source, home)
+
+    def bind(self, source: Source, home: Path) -> None:
+        self.source = source
+        root = self.published.root
         self.tree = git(home, "rev-parse", source.commit + "^{tree}", cwd=root)
-        self.blob = git(home, "rev-parse", source.commit + ":" + FILE, cwd=root)
+        self.blob = git(home, "rev-parse", source.commit + ":" + source.path, cwd=root)
 
     def draft(self) -> JsonObject:
         return {
@@ -84,7 +90,7 @@ class Simulation(GitHubState):
             "number": NUMBER,
             "head": {
                 "repo": {"id": REPOSITORY_ID},
-                "ref": BRANCH,
+                "ref": self.source.branch,
                 "sha": self.source.commit,
             },
             "base": {"repo": {"id": REPOSITORY_ID}, "ref": "main", "sha": self.base},
@@ -100,16 +106,16 @@ class Simulation(GitHubState):
             return response(200, {"id": self.repo_id})
         if resource == "/git/ref/heads/main":
             return response(200, reference("main", self.base))
-        if resource == "/git/ref/heads/" + BRANCH:
+        if resource == "/git/ref/heads/" + self.source.branch:
             if self.head is None:
                 return refused(404)
-            return response(200, reference(BRANCH, self.head))
+            return response(200, reference(self.source.branch, self.head))
         if resource == "/git/commits/" + self.base:
             return response(200, {"sha": self.base, "tree": {"sha": self.base_tree}})
         assert resource == "/pulls"
         assert parse_qs(url.query) == {
             "state": ["all"],
-            "head": [f"{OWNER}:{BRANCH}"],
+            "head": [f"{OWNER}:{self.source.branch}"],
             "per_page": ["100"],
         }
         return response(200, self.records, self.history_links)
@@ -140,7 +146,7 @@ class Simulation(GitHubState):
             self.head = OTHER if self.fault == "ref_moved" else self.source.commit
             if self.fault == "ref_lost":
                 return None
-            return response(201, reference(BRANCH, self.source.commit))
+            return response(201, reference(self.source.branch, self.source.commit))
         assert resource == "/pulls"
         if self.fault == "failed":
             return refused(503)
@@ -184,9 +190,9 @@ async def prepare(root: Path) -> Simulation:
 
 @asynccontextmanager
 async def running(
-    root: Path, *, wrong_ca: bool = False
+    root: Path, *, wrong_ca: bool = False, simulation: Simulation | None = None
 ) -> AsyncGenerator[tuple[Simulation, Publisher]]:
-    sim = await prepare(root)
+    sim = simulation or await prepare(root)
     ca = create_authority(root)
     if wrong_ca:
         ca = create_authority(root / "home")
@@ -200,10 +206,10 @@ async def running(
             canonical_bytes(
                 {
                     "target": TARGET.model_dump(mode="json"),
-                    "repo": "local",
+                    "repo": sim.source.repo,
                     "directory": str(sim.published.root),
                     "base_commit": sim.base,
-                    "path": FILE,
+                    "path": sim.source.path,
                     "port": host.server_port,
                     "ca_file": str(ca.bundle),
                 }

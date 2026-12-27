@@ -7,7 +7,13 @@ from typing import Annotated, ClassVar, Literal, Self
 
 from pydantic import ConfigDict, Field, StrictInt, field_validator, model_validator
 
-from kora.ir.vcs_ref_json import canonical_bytes
+from kora.engine.repair_plan import (
+    DraftIntent,
+    DraftOperation,
+    DraftPublisher,
+    DraftReply,
+)
+from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
 from kora.models.run_events import ULID_PATTERN
 from kora.observability.errors import clear_exception_details, raise_safe
 from kora.plugins.vcs.git.github_model import LOGIN, OBJECT_NAME
@@ -15,12 +21,13 @@ from kora.plugins.vcs.git.plans import is_checkout_branch
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.draft_action import PullNumber
 from kora.protocols.identity import Sha256
+from kora.protocols.inbox import BoundApprovalItem
 from kora.protocols.vcs import BranchText, RelativePath, RepoText
 from kora.standalone.repair_transport import RepairTransport
 
 Operation = Literal["publish", "create", "lookup"]
 Status = Literal["published", "created", "observed", "refused", "unknown"]
-PositiveId = Annotated[StrictInt, Field(gt=0)]
+PositiveId = Annotated[StrictInt, Field(gt=0, le=9223372036854775807)]
 Commit = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
 _SUCCESS: dict[Operation, Status] = {
     "publish": "published",
@@ -38,6 +45,7 @@ class _Record(BoundaryModel):
 
 
 class Target(_Record):
+    mode: Literal["simulation", "github"]
     owner: str
     repository: str
     repository_id: PositiveId
@@ -177,3 +185,51 @@ class Publisher:
         except (OSError, ValueError):
             del self, operation, source
             raise_safe(PublisherRefused())
+
+
+def configured_publisher(raw: str, checker: Path) -> DraftPublisher:
+    config = decode_strict_json(raw.encode(), 16384, 2)
+    if (
+        not isinstance(config, dict)
+        or config.keys() != {"socket", "target"}
+        or not isinstance(config["socket"], str)
+        or Path(config["socket"]) == checker
+    ):
+        raise PublisherRefused()
+    target = Target.model_validate(config["target"])
+    publisher = Publisher(Path(config["socket"]), target)
+
+    def prepare(item: BoundApprovalItem) -> DraftIntent:
+        ref = item.target_ref
+        if ref is None or len(ref.changed_paths) != 1:
+            raise PublisherRefused()
+        source = Source(
+            repo=ref.repo,
+            branch=ref.branch,
+            base_commit=ref.base_commit,
+            commit=ref.commit,
+            path=ref.changed_paths[0],
+            diff_sha256=item.bound_digests["repair.diff"],
+            replacement_sha256=item.bound_digests["repair.replacement"],
+            approval_id=item.id,
+            revision=item.revision(),
+        )
+
+        async def send(operation: DraftOperation) -> DraftReply:
+            try:
+                reply = await publisher.call(operation, source)
+            except PublisherRefused:
+                return DraftReply("unknown")
+            return DraftReply(reply.status, reply.number)
+
+        return DraftIntent(
+            intent_digest(target, source),
+            str(target.repository_id),
+            str(target.bot_account_id),
+            send,
+        )
+
+    return DraftPublisher(
+        {key: str(value) for key, value in target.model_dump(mode="json").items()},
+        prepare,
+    )

@@ -21,9 +21,12 @@ from kora.standalone.repair_publisher import (
     intent_digest,
 )
 from kora.standalone.repair_transport import RepairTransport
-from tests.standalone.conftest import Peer, encode, listen, receive
+from tests.standalone.repair_socket import Peer, encode, listen, peer, receive
+
+__all__ = ["peer"]
 
 TARGET: JsonObject = {
+    "mode": "simulation",
     "owner": "test-org",
     "repository": "checkout",
     "repository_id": 123,
@@ -122,6 +125,7 @@ def test_shared_request_binds_every_field_to_canonical_utf8() -> None:
         {"intent_sha256": "f" * 64},
         {"intent_sha256": INTENT.upper()},
         {"target": TARGET | {"installation_id": 346}},
+        {"target": TARGET | {"mode": "github"}},
         {"source": SOURCE | {"commit": "f" * 40}},
         {"source": SOURCE | {"revision": "f" * 64}},
         {"dry_run": True},
@@ -145,6 +149,7 @@ def test_invalid_or_unbound_request_is_refused(change: JsonObject) -> None:
         {"base_branch": "main..other"},
         {"repository_id": True},
         {"app_id": 0},
+        {"mode": "automatic"},
         {"installation_id": 1.0},
         {"bot_account_id": "456"},
         {"api_origin": "untrusted"},
