@@ -368,6 +368,73 @@ async def test_recovery_after_external_write_before_saving_response(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("team_harness", ["codex"])
+@pytest.mark.parametrize("refuse_lookup", [True, False])
+async def test_shutdown_and_timeout_preserve_one_chance_to_reconcile(
+    stand: Stand, refuse_lookup: bool
+) -> None:
+    p, sim = stand.practice, stand.remote
+    clock = p.run.case.service.clock
+    publisher = p.plan.publisher
+    assert isinstance(clock, AuthorityClock)
+    assert publisher is not None
+    prepare = publisher.prepare
+    calls: list[DraftOperation] = []
+    stopping = asyncio.Event()
+
+    def wrap(item: BoundApprovalItem) -> DraftIntent:
+        intent = prepare(item)
+        stopping.set()
+
+        async def send(operation: DraftOperation) -> DraftReply:
+            calls.append(operation)
+            if operation == "lookup" and refuse_lookup:
+                return DraftReply("refused")
+            reply = await intent.send(operation)
+            if operation == "create":
+                assert reply.status == "created"
+                raise TimeoutError
+            return reply
+
+        return replace(intent, send=send)
+
+    plan = replace(p.plan, publisher=replace(publisher, prepare=wrap))
+    worker = replace(p, team=replace(p.team, repair=plan))
+    await stand.decide("approve")
+
+    await worker.settle(stopped=stopping.is_set)
+    initial = await stand.actions()
+    await worker.settle()
+    await worker.settle()
+    clock.moment += timedelta(seconds=59)
+    await worker.settle()
+    before = list(calls)
+    clock.moment += timedelta(seconds=1)
+    stopping.clear()
+    await worker.settle(stopped=stopping.is_set)
+    interrupted = list(calls)
+    await worker.settle()
+    result = await worker.settle()
+    page = await stand.actions()
+
+    assert initial.items[0].status == "pending_dispatch"
+    assert before == interrupted == ["publish", "create"]
+    assert calls == ["publish", "create", "lookup"]
+    assert sum(path == "/pulls" for path, _ in sim.writes) == 1
+    assert result == "succeeded"
+    (action,) = page.items
+    if refuse_lookup:
+        assert action.status == "unknown"
+        assert action.reason == "create_outcome_unknown"
+        assert action.confirmed_draft is None
+        assert action.number is None
+    else:
+        assert action.status == "reconciled"
+        assert action.confirmed_draft is True
+        assert action.number == NUMBER
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex"])
 async def test_publication_cannot_follow_a_switch_from_simulation_to_github(
     stand: Stand,
 ) -> None:

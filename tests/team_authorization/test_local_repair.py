@@ -77,7 +77,7 @@ class Practice:
     run: DockerRun
     team: TeamExecution
 
-    async def settle(self) -> str:
+    async def settle(self, *, stopped: Callable[[], bool] = lambda: False) -> str:
         run_id = self.run.run_id.removeprefix("run_")
         service = self.run.case.service
         limits = service.profile.limits
@@ -94,7 +94,7 @@ class Practice:
         await maintenance.settle_marked(
             run_id,
             deadline=asyncio.get_running_loop().time() + 5,
-            stopped=lambda: False,
+            stopped=stopped,
         )
         async with service.database.read_snapshot() as reader:
             status = await reader.scalar(

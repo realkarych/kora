@@ -394,6 +394,9 @@ async def test_cli_pins_key_and_has_no_github_endpoint_overrides(
     exposed = key.with_suffix(".public")
     exposed.write_bytes(key.read_bytes())
     exposed.chmod(0o644)
+    malformed = key.with_suffix(".invalid")
+    malformed.write_bytes(b"invalid key")
+    malformed.chmod(0o600)
     oversized = key.with_suffix(".large")
     oversized.write_bytes(b"a" * 16385)
     oversized.chmod(0o600)
@@ -414,6 +417,7 @@ async def test_cli_pins_key_and_has_no_github_endpoint_overrides(
             for path in (
                 linked,
                 exposed,
+                malformed,
                 oversized,
                 inside,
                 shared,

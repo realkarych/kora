@@ -186,6 +186,7 @@ class App:
         self.target = settings.target
         self.client_id = settings.client_id
         self.key = read_key(settings)
+        assertion(self.key, self.client_id, datetime.now(UTC))
 
     async def mint(
         self,

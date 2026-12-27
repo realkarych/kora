@@ -157,12 +157,13 @@ def read_repair(
         path=path,
         search_path=search,
     )
+    checker = RepairCheck(Path(endpoint), digest)
     publisher = None
     if publication is not None:
         if len(base) != 40:
             raise ValueError("invalid publication base")
-        publisher = configured_publisher(publication, Path(endpoint))
-    local = LocalRepair(repository, RepairCheck(Path(endpoint), digest), publisher)
+        publisher = configured_publisher(publication, checker.path)
+    local = LocalRepair(repository, checker, publisher)
     return RepairPlan(
         version[3:],
         repo,

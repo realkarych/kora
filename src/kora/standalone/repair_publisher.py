@@ -193,11 +193,12 @@ def configured_publisher(raw: str, checker: Path) -> DraftPublisher:
         not isinstance(config, dict)
         or config.keys() != {"socket", "target"}
         or not isinstance(config["socket"], str)
-        or Path(config["socket"]) == checker
     ):
         raise PublisherRefused()
     target = Target.model_validate(config["target"])
     publisher = Publisher(Path(config["socket"]), target)
+    if publisher.path.samefile(checker):
+        raise PublisherRefused()
 
     def prepare(item: BoundApprovalItem) -> DraftIntent:
         ref = item.target_ref

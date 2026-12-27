@@ -175,6 +175,9 @@ Refresh `pending_dispatch` or an in-progress `unknown` by reading again.
 For a refusal or unresolved outcome inspect the branch and all PR history.
 Do not repeat a write. The installed scheduler has ten seconds per pass for this
 run. The publisher can still be working when the server times out.
+For an interrupted write, allow one minute from reservation for the scheduler
+to close the branch attempt or look up the draft. A refused history check
+leaves the draft outcome unknown.
 
 ## Effect order and recovery
 
