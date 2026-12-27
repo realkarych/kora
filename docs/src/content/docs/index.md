@@ -1,41 +1,39 @@
 ---
-title: "Kora documentation"
-description: "Static Python graphs for coding agents with schema checks, saved runs, and a web console."
-sidebar: { label: "Overview" }
-tableOfContents: false
-next: false
+title: "Investigate your first CI failure"
+description: "Download one Python file and check a Kora graph that chooses what to inspect next when a checkout test fails."
+sidebar: { label: "Your first CI graph", attrs: { data-lesson: "1" } }
 hero:
-  tagline: "Self-hosted orchestration for coding agents. The graph is the team's second product, kept in Git beside the app."
-  actions:
-    - text: Install Kora
-      link: ./install/
-    - text: Your first graph
-      link: ./first-graph/
+  tagline: "A checkout test failed. Teach an agent to choose what to inspect next and back up its answer with a line from the log."
 ---
 
-## What this solves
+```sh frame="none"
+kora compile graph.py --format json
+```
 
-A new support message could match two open tickets. A local agent picks one. You explain in chat that ambiguous cases need a human review. Tomorrow a teammate has to explain the same rule in a new chat.
+## <span id="what-this-solves"></span>Check the result
 
-With Kora, your team writes that flow as a Python graph in Git beside the app. In `route_ticket` below, the agent proposes matching ticket IDs and a branch recommends `link` for a single match or `review` when zero or multiple tickets match. Kora checks the agent's answer against a schema and saves the run.
+Look for the graph `ci_decision` and its one agent step, `triage`. Here’s a small part of the JSON.
 
-When an agent gets it wrong, fix the prompt, schema or rule in Git for the whole team. Keep the ticket as a test case and [compare the saved results](./compare.md) of both versions on the same input.
+```json
+{
+  "graph": {
+    "id": "ci_decision",
+    "nodes": { "triage": { "kind": "agent" } }
+  }
+}
+```
 
-The goal is a shared server that starts these graphs from a webhook or schedule without anyone opening a local session. The team can see which version ran, which attempts failed and how many tokens each one used. People step in when a decision or a fix is needed.
+Kora read the file and checked its structure without running the Python code. The agent hasn’t seen the log yet. Keep `graph.py` for the next lesson.
 
-**How much team time goes into one accepted result?** Count all of it, from writing the graph and reviewing outputs to maintaining it and handling failed runs.
+<details>
+<summary>Can’t find the file?</summary>
 
-![The route_ticket graph on synthetic ticket data. After search, choose selects link, skips review, and reaches audit.](../../../public/screens/nodes-light.png)
+Check that the terminal is in the folder where you saved `graph.py`. Some browsers add a `.txt` extension. If your shell can’t find `kora`, [check your installation](./install.md).
 
-In this [ticket routing example](./graphs.md), `search` found one matching ticket. The graph chose `link`, skipped `review`, and returned `{"action":"link"}`. The example uses test data and leaves real tickets untouched.
+</details>
 
-[Install Kora](./install.md) and run `kora demo` to preview the bundled `feedback` graph offline. No sign-in is required. On an Apple silicon Mac, follow [Your first graph](./first-graph.md) to write and run a graph of your own. On Intel macOS and Linux, you can use the remote CLI or the [offline compiler](./install.md#offline-compiler-on-macos-or-linux).
+## <span id="explore-kora"></span>What can the agent decide?
 
-[Give Codex or Pi a trusted project](./coding.md) on an Apple silicon Mac. Run a coding step with a screenshot and a skill, then inspect its local patch.
+The graph is a Python file your team can review in Git. Its `Decision` schema limits the next action to inspecting the test, checking the runner or requesting an earlier log. It also requires a quote. You’ll check the evidence yourself in lesson 3.
 
-## Explore Kora
-
-- [See how a run works](./concepts.md) and what each ID means.
-- [Open a run in the console](./console.md) to see why a branch was skipped.
-- [Choose an example](./examples.md) or look up the [Python DSL](./dsl.md).
-- [Join a team](./team.md) or [set up a team server](./team-setup.md) for reviews.
+[Get a decision for this log](./ci-run.md) or [connect to a team server](./team.md).

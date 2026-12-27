@@ -30,13 +30,15 @@ The [PostgreSQL fixture](../tests/support/databases.py) pulls the official image
 
 ### User documentation
 
-The [root README](../README.md) states the problem and shows one graph. The [user guide](https://realkarych.github.io/kora/) covers setup. Worked CLI examples sit beside the [feedback](../examples/feedback/README.md) and [weekly report](../examples/weekly-report/README.md) graphs.
+The [root README](../README.md) leads from the package install to the [CI tutorial](https://realkarych.github.io/kora/). The home page uses the [same graph](../examples/ci-decision/graph.py) for the download and code preview. Its four lessons cover compilation, an optional live run, checking the evidence and learning from a rejected fix. The recorded path needs no service or model. Worked CLI examples sit beside the [feedback](../examples/feedback/README.md) and [weekly report](../examples/weekly-report/README.md) graphs.
 
 The guide uses Astro Starlight for static HTML, localized navigation and Pagefind search. Its [package](../docs/package.json) uses the same Node and pnpm versions as the console and has its own lockfile. The [overrides](../docs/pnpm-workspace.yaml) keep Starlight's MDX dependency compatible with its Markdown processor and select patched selector packages for SVG processing.
 
 Edit the [English pages](../docs/src/content/docs) and the matching files in [ru](../docs/src/content/docs/ru). Use the same examples and relative Markdown links such as `./install.md` in both languages. The [site configuration](../docs/astro.config.mjs) turns these links into routes under `/kora/`. It reuses the console's logos, fonts, font license and favicon. For screenshots use the built console and [browser fixtures](../web/tests/browser) with synthetic data. Capture the same view in both themes under [screens](../docs/public/screens) and link the `-light.png` file in Markdown. The site selects the matching image for each theme.
 
 The documentation check matches each language link to the same article and compares the copy button text with the original code blocks. In the preview, check both languages on narrow and wide screens, especially around the sidebar breakpoints at 800 and 1152 CSS pixels. The menu shows the current language. Inline identifiers stay intact and narrow tables group their values by row, with labels for multiple fields. Try copying a wrapped example.
+
+For the CI tutorial, download `graph.py` into an empty directory and compare its bytes with the source. Compile it with the published CLI. Try both the manual steps and the copyable tasks without sending them to an agent. Check the three logs, the recorded result and the separate live instructions. Compare the five timing choices with the [offline checker](../examples/flaky-test/README.md#compare-the-two-edits), including the missing update. The site must not launch commands or send prompts.
 
 Add typographic spaces only after Starlight generates heading IDs so bookmarks keep working, and place an empty `<span id="old-id"></span>` at the start of a retitled heading to preserve old fragments.
 

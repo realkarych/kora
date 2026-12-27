@@ -1,7 +1,7 @@
 ---
 title: "Your first graph"
 description: "Write a Python graph with typed inputs and outputs, compile it offline, and check how it classifies a sample message."
-sidebar: { label: "First graph" }
+sidebar: { label: "Write a graph" }
 ---
 
 A customer sends `"My parcel arrived three days late."` and an agent needs to label it `billing`, `delivery`, or `other`. You can write and compile this graph offline on macOS or Linux. To run it locally, [install Kora](./install.md) on an Apple silicon Mac.
@@ -12,16 +12,23 @@ Even for text classification, a personal agent can run commands on your Mac and 
 
 ## Write the graph
 
-Create a directory outside your Kora checkout and save this file as `graph.py`.
+Use a new folder for this example. If you already have a `graph.py` from the [CI tutorial](./index.md), keep it in a separate folder.
 
 ```sh
 mkdir -p "$HOME/kora-tutorial"
 cd "$HOME/kora-tutorial"
 ```
 
+Save the example below as `graph.py`.
+
+<details>
+<summary>Optional editor hints for a Python environment</summary>
+
 In VS Code, choose the environment with `kora` installed using **Python: Select Interpreter**. If you run the offline compiler from source, [configure Pylance for the checkout](./install.md#offline-compiler-on-macos-or-linux). Type `from kora.dsl import` followed by a space and open suggestions to find `Input` and `StructuredOutput`. Hover over either name to read its docstring. Type `node.agent(` to see the arguments and their types.
 
 Type `Harness.` to see the choices for `harness`. The example uses `harness=Harness.CODEX`. For Pi, set `harness=Harness.PI`. Write these choices and `PARAMS` without quotes. Keep names such as `"data"` and labels like `"delivery"` in quotes.
+
+</details>
 
 ```python title="graph.py"
 from typing import Literal

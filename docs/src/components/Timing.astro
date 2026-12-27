@@ -1,0 +1,111 @@
+---
+import pause from '../../../examples/flaky-test/sleep.json'
+import wait from '../../../examples/flaky-test/wait.json'
+
+const ru = Astro.locals.starlightRoute.lang === 'ru'
+const time = (seconds: number) => seconds + (ru ? ' с' : ' s')
+const success = (seconds: number) => seconds === 0
+  ? (ru ? 'Успех сразу' : 'Pass immediately')
+  : (ru ? 'Успех через ' : 'Pass at ') + time(seconds)
+const trials = [0, 1, 3, 4, null].map(update => {
+  const late = update === null || update > pause.seconds
+  const label = update === null ? (ru ? 'Не пришло' : 'Never') : update ? time(update) : (ru ? 'Сразу' : 'Now')
+  const rows = [
+    {
+      method: `sleep(${pause.seconds})`,
+      elapsed: pause.seconds,
+      result: late ? (ru ? 'Ошибка через ' : 'Fail at ') + time(pause.seconds) : success(pause.seconds),
+      state: late ? 'fail' : 'pass',
+    },
+    {
+      method: ru ? 'Ждать событие' : 'Wait for update',
+      elapsed: update ?? wait.seconds,
+      result: update === null ? (ru ? 'Таймаут через ' : 'Timeout at ') + time(wait.seconds) : success(update),
+      state: update === null ? 'timeout' : 'pass',
+    },
+  ]
+  const hint = update === null
+    ? (ru ? 'Таймаут явно сообщает, что обновление не пришло. После паузы видно только неверное значение баннера.' : 'The timeout identifies the missing update. A fixed delay only tells you that the banner was wrong.')
+    : late
+      ? (ru ? 'Пауза закончилась раньше события. Тест прочитал pending. Если ждать обновления, тест увидит ready.' : 'The pause ends too soon and the test reads pending. Waiting for the update lets it see ready.')
+      : (ru ? 'Оба варианта проходят. Лишнее ожидание при фиксированной паузе составило ' : 'Both pass. The fixed delay wastes ') + time(pause.seconds - update) + '.'
+  return { label, rows, hint, update }
+})
+---
+
+<div class="modes" data-choices={ru ? 'Как проходить урок' : 'How to follow along'}>
+  <div data-option={ru ? 'Самостоятельно' : 'On your own'}>
+    <p>{ru ? 'Попробуйте сначала медленный заказ, затем быстрый. Что покажет тест, если событие потерялось?' : 'Try a slow order, then a fast one. What does the test report if the event never arrives?'}</p>
+  </div>
+  <div data-option={ru ? 'С агентом' : 'With an agent'}>
+    <pre data-copy data-task>{ru
+      ? 'Сравни sleep(2) и ожидание события с таймаутом 4 секунды. Заказ обновляется сразу, через 1, 3, 4 секунды или никогда. До обновления баннер показывает pending, после него — ready. Назови исход и время каждого варианта. Какое правило стоит сохранить? Не меняй файлы и не запускай тесты.'
+      : 'Compare sleep(2) with waiting for an event for up to 4 seconds. The order updates at 0, 1, 3, 4 seconds or never. The banner reads pending before the event and ready afterwards. Predict each outcome and elapsed time. Which rule should we keep? Do not edit files or run tests.'}</pre>
+  </div>
+</div>
+<section class="trial">
+  <strong>{ru ? 'Когда пришло обновление заказа?' : 'When did the order update arrive?'}</strong>
+  <div data-choices={ru ? 'Время обновления' : 'Update time'}>
+    {trials.map(({ label, rows, hint, update }) => (
+      <div data-option={label} data-default={update === 3 || undefined}>
+        {rows.map(({ method, result, elapsed, state }) => (
+          <div class={state}>
+            <div class="row"><strong>{method}</strong><span>{result}</span></div>
+            <div class="track" aria-hidden="true"><div style={{ width: 100 * elapsed / wait.seconds + '%' }}></div></div>
+          </div>
+        ))}
+        <p>{hint}</p>
+      </div>
+    ))}
+  </div>
+</section>
+
+<style>
+  .trial {
+    border: 1px solid var(--sl-color-gray-5);
+    border-radius: 0.625rem;
+    margin-top: 1.25rem;
+    padding: 1.125rem;
+  }
+
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.75rem;
+    justify-content: space-between;
+    margin-top: 1rem;
+  }
+
+  strong {
+    color: var(--sl-color-white);
+  }
+
+  .pass {
+    color: var(--success);
+  }
+
+  .fail {
+    color: var(--failure);
+  }
+
+  .timeout {
+    color: var(--sl-color-text-accent);
+  }
+
+  .track {
+    background: var(--sl-color-gray-6);
+    border-radius: 1rem;
+    margin-top: 0.32rem;
+  }
+
+  .track div {
+    height: 0.5rem;
+    background: currentColor;
+    border-radius: inherit;
+  }
+
+  p {
+    margin-top: 1.25rem;
+    line-height: 1.55;
+  }
+</style>
