@@ -4,7 +4,7 @@ These internal engine functions analyze supplied observations for the [planned e
 
 ## Reviewed examples
 
-[CaseDraft and ReviewedCase](../src/kora/engine/eval_cases.py) identify the source task, run, graph version and pre-decision conditions. The revision, sanitized fixture and environment are pinned by digest. The records accept bounded references and a closed set of decisions. They have no fields for raw input, patches, logs or credentials. Common credential forms are rejected even in references.
+[CaseDraft and ReviewedCase](../src/kora/engine/eval_cases.py) identify the source task, run, graph version and pre-decision conditions. The revision must be a nonzero 40- or 64-digit hexadecimal Git commit ID. Digests pin the sanitized fixture and environment. The records accept bounded references and a closed set of decisions. They have no fields for raw input, patches, logs or credentials. Common credential forms are rejected even in references.
 
 Only a reviewed case carries an expected decision, label revision, partition, sanitization outcome and reviewer. The curator must actually inspect the fixture and remove sensitive content. A digest cannot establish that review, access, retention or reproducibility are still valid. An integrating service must check them before use.
 
@@ -20,8 +20,8 @@ The advisory comparison withholds a choice on incomplete evidence. A variant tha
 
 ## From a hypothesis to review
 
-[Recurring causes](../src/kora/engine/eval_causes.py) groups production evidence by task class, graph version, step and normalized reason code. Repeated delivery of the same attempt contributes once per group. Multiple reasons can share one attempt, so group totals must not be added across groups. The default threshold is two distinct tasks. A caller may inspect a single serious case explicitly.
+[Recurring causes](../src/kora/engine/eval_causes.py) groups production evidence by task class, graph version, step and normalized reason code. The outcome belongs to the attempt. One run may include a failed attempt and a later success with manual rework. Repeated delivery of the same attempt contributes once per group. Multiple reasons can share one attempt, so group totals must not be added across groups. The default threshold is two distinct tasks. A caller may inspect a single serious case explicitly.
 
 A human confirmation, one matching reviewed example, independent controls and a pinned checker are required for a graph change proposal. The supported proposals narrow the flaky-test edit schema or revise the CI decision quote prompt. The comparison must reproduce the target failure, fix it and pass every control on every candidate repeat with complete evidence. This is evidence for a separate graph review. The graph diff, permissions, independent review, draft PR and release remain outside this module.
 
-After pinning, only fresh production tasks of the matching class, step, cause and version count. The report distinguishes recurrence, incomplete evidence, no observations and no recurrence among checked tasks. A finite sample cannot establish permanent elimination.
+After pinning, only fresh production tasks of the matching class, step, cause and version count. A confirmed recurrence takes precedence over unknown observations for the same task. Otherwise any missing result keeps that task incomplete, even alongside a negative check. The report distinguishes this from having no observations and from a complete set of negative checks. A finite sample cannot establish permanent elimination.

@@ -145,3 +145,25 @@ def test_refuses_invalid_or_double_counted_costs(field: str, value: object) -> N
         Effort.model_validate(data)
 
     assert field in str(error.value)
+
+
+@pytest.mark.parametrize("size", [40, 64])
+def test_reviewed_cases_allow_full_nonzero_commit_ids(size: int) -> None:
+    case = example()
+    revision = "0" * (size - 1) + "a"
+    conditions = case.conditions.model_copy(update={"revision": revision})
+
+    plan = plan_for(case.model_copy(update={"conditions": conditions}))
+
+    assert plan.cases[0].conditions.revision == revision
+
+
+@pytest.mark.parametrize("revision", ["0" * 40, "0" * 64, "a" * 41, "a" * 63, "x" * 64])
+def test_rejects_null_or_malformed_commit_ids(revision: str) -> None:
+    case = example()
+    conditions = case.conditions.model_copy(update={"revision": revision})
+
+    with pytest.raises(ValidationError) as error:
+        plan_for(case.model_copy(update={"conditions": conditions}))
+
+    assert "revision" in str(error.value)

@@ -317,3 +317,120 @@ def test_post_release_requires_a_new_version() -> None:
         after_release(group_for(), release, ())
 
     assert "expected" in str(error.value)
+
+
+def test_incomplete_follow_up_survives_negative_results_until_recurrence() -> None:
+    group = group_for()
+    mixed = (follow_up("T3", False), follow_up("T3", None))
+    confirmed = follow_up("T3", True)
+
+    partial = after_release(group, PIN, mixed)
+    reversed_partial = after_release(group, PIN, tuple(reversed(mixed)))
+    recurrence = after_release(group, PIN, (confirmed, *mixed))
+
+    assert partial == reversed_partial
+    assert partial.status == "incomplete"
+    assert partial.unknown == {"T3"}
+    assert not partial.checked
+    assert recurrence.status == "recurred"
+    assert recurrence.checked == recurrence.recurred == {"T3"}
+    assert not recurrence.unknown
+
+
+def test_follow_up_revalidates_reason_before_matching() -> None:
+    group = group_for()
+    row = follow_up("T3", True).model_copy(update={"reason": " Fixed--DELAY "})
+
+    result = after_release(group, PIN, (row,))
+
+    assert result.recurred == {"T3"}
+
+
+@pytest.mark.parametrize("field", ["pinned_at", "observed_at"])
+def test_rejects_naive_times_before_comparing_release_and_follow_up(field: str) -> None:
+    group = group_for()
+    release = PIN
+    row = follow_up("T3", False)
+    naive = PIN.pinned_at.replace(tzinfo=None)
+    if field == "pinned_at":
+        release = PIN.model_copy(update={field: naive})
+    else:
+        row = row.model_copy(update={field: naive})
+
+    with pytest.raises(ValidationError) as error:
+        after_release(group, release, (row,))
+
+    assert field in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "token_expired",
+        "token_budget_exceeded",
+        "secret_missing",
+        "api_key_missing",
+        "token_refresh",
+    ],
+)
+def test_credential_related_step_and_reason_codes_are_valid(code: str) -> None:
+    row = observation(1, 1, 1).model_copy(update={"step": code, "reason": code})
+
+    (group,) = recurring_causes((row,), min_tasks=1)
+
+    assert group.key.step == group.key.reason == code
+
+
+@pytest.mark.parametrize("field", ["reason", "step"])
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "ghp_",
+        "github_pat_",
+        "sk-",
+        "xoxb-",
+        "xoxp-",
+        "AKIA",
+        "ASIA",
+        "eyJ",
+        "glpat-",
+        "bearer_",
+        "token=",
+        "api_key=",
+        "password=",
+    ],
+)
+def test_rejects_credential_values_even_when_normalizing_causes(
+    field: str, prefix: str
+) -> None:
+    row = observation(1, 1, 1).model_copy(update={field: prefix + "private-input"})
+
+    with pytest.raises(ValidationError) as error:
+        recurring_causes((row,), min_tasks=1)
+
+    assert field in str(error.value)
+    assert "private" not in str(error.value)
+
+
+def test_one_run_can_recover_after_a_failed_attempt() -> None:
+    failed = observation(1, 1, 1)
+    recovered = observation(1, 1, 2).model_copy(
+        update={"outcome": "succeeded_with_rework", "intervention_ids": ("i1",)}
+    )
+
+    (group,) = recurring_causes((failed, recovered), min_tasks=1)
+
+    assert (group.tasks, group.runs, group.attempts) == (1, 1, 2)
+    assert group.reworked_runs == {"r1"}
+    assert group.interventions == 1
+    assert group.costs.usd.total == Decimal("0.24")
+
+
+def test_same_attempt_cannot_claim_different_outcomes_for_different_reasons() -> None:
+    failed = observation(1, 1, 1)
+    conflict = failed.model_copy(update={"reason": "other", "outcome": "succeeded"})
+
+    with pytest.raises(ValueError, match="inconsistent attempt identity") as error:
+        recurring_causes((failed, conflict), min_tasks=1)
+
+    assert "attempt" in str(error.value)

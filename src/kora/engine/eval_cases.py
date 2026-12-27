@@ -11,6 +11,7 @@ from pydantic import (
 
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.identity import Sha256
+from kora.protocols.inbox import CommitSha
 
 
 class EvalRecord(BoundaryModel):
@@ -19,8 +20,8 @@ class EvalRecord(BoundaryModel):
 
 def _check_reference(value: str) -> str:
     if re.search(
-        r"(?:^|[._-])(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA|ASIA|"
-        r"eyJ|glpat-|bearer[._-]|(?:api[._-]?key|secret|token|password)[._-])",
+        r"(?:^|[._-])(?:gh[pousr]_|github_pat_|sk[-_]|xox[a-z0-9]+[-_]|"
+        r"AKIA|ASIA|eyJ|glpat[-_]|bearer[._-])",
         value,
         re.IGNORECASE,
     ):
@@ -53,8 +54,14 @@ REFUSALS: frozenset[Behavior] = frozenset(
 )
 
 
+def _nonzero_revision(value: str) -> str:
+    if not value.strip("0"):
+        raise ValueError("a null object ID cannot identify a revision")
+    return value
+
+
 class RunConditions(EvalRecord):
-    revision: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
+    revision: Annotated[CommitSha, AfterValidator(_nonzero_revision)]
     fixture_sha256: Sha256
     environment_sha256: Sha256
 

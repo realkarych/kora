@@ -24,7 +24,10 @@ class CauseSource(EvalRecord):
     def normalize(cls, value: object) -> str:
         if not isinstance(value, str) or len(value) > 128 or not value.isascii():
             raise ValueError("invalid reason code")
-        return re.sub(r"[ _-]+", "_", value.strip().lower())
+        code = value.strip().lower()
+        if re.search(r"(?:^|[ ._-])(?:api[._-]?key|secret|token|password) +", code):
+            raise ValueError("expected a non-sensitive reason code")
+        return re.sub(r"[ _-]+", "_", code)
 
 
 class CauseObservation(CauseSource):
@@ -69,14 +72,14 @@ def recurring_causes(
     if min_tasks < 1:
         raise ValueError("minimum task count must be positive")
     groups: dict[CauseKey, dict[str, CauseObservation]] = defaultdict(dict)
-    runs: dict[str, tuple[str, str, str, str]] = {}
-    attempts: dict[str, tuple[str, str, Effort]] = {}
+    runs: dict[str, tuple[str, str, str]] = {}
+    attempts: dict[str, tuple[str, str, str, Effort]] = {}
     for item in observations:
         row = CauseObservation.model_validate(item)
         if row.origin != "production":
             continue
-        run = (row.task_class, row.task_id, row.version_id, row.outcome)
-        attempt = (row.run_id, row.step, row.effort)
+        run = (row.task_class, row.task_id, row.version_id)
+        attempt = (row.run_id, row.step, row.outcome, row.effort)
         if runs.setdefault(row.run_id, run) != run:
             raise ValueError("inconsistent run identity")
         if attempts.setdefault(row.attempt_id, attempt) != attempt:
@@ -235,6 +238,7 @@ class Effect:
 def after_release(
     group: CauseGroup, release: PinnedRelease, observations: tuple[FollowUp, ...]
 ) -> Effect:
+    release = PinnedRelease.model_validate(release)
     key = group.key
     if release.version_id == key.version_id:
         raise ValueError("expected a new pinned version")
@@ -242,7 +246,8 @@ def after_release(
     checked: set[str] = set()
     recurred: set[str] = set()
     unknown: set[str] = set()
-    for row in observations:
+    for item in observations:
+        row = FollowUp.model_validate(item)
         if (
             row.origin != "production"
             or row.task_id in previous
@@ -259,10 +264,11 @@ def after_release(
             checked.add(row.task_id)
             if row.recurred:
                 recurred.add(row.task_id)
+    unknown -= recurred
     return Effect(
         key.version_id,
         release.version_id,
-        frozenset(checked),
+        frozenset(checked - unknown),
         frozenset(recurred),
-        frozenset(unknown - checked),
+        frozenset(unknown),
     )
