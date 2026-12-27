@@ -74,6 +74,7 @@ from kora.protocols.identity import ProcessIdentity
 from kora.protocols.worker_heartbeats import HeartbeatResponse, WorkerHeartbeat
 from kora.standalone.agent_artifacts import AgentArtifacts
 from kora.standalone.team_authentication import team_routes
+from kora.standalone.team_harness import TeamHarness
 from kora.standalone.team_http_worker_loop import (
     EXIT_CONFIGURATION as WORKER_EXIT_CONFIG,
 )
@@ -1559,14 +1560,14 @@ def test_team_repository_grants_and_webhook_keys_are_server_settings(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("team_harness", ["codex", "pi"])
+@pytest.mark.parametrize("harness", ["codex", "pi", "claude"])
 async def test_team_server_reads_bound_docker_configuration_without_engine_access(
-    case: TeamCase, tmp_path: Path
+    case: TeamCase, tmp_path: Path, harness: TeamHarness
 ) -> None:
     from tests.team_authorization.test_team_docker_admission import docker_configuration
 
     tls = write_tls_material(tmp_path)
-    config = docker_configuration(case)
+    config = docker_configuration(case, harness)
     path = tmp_path / "worker.json"
     path.write_text(config.model_dump_json())
     runtime = config.runtime
@@ -1591,7 +1592,12 @@ async def test_team_server_reads_bound_docker_configuration_without_engine_acces
     with pytest.raises(TeamServerConfigError, match="invalid_docker_configuration"):
         read_team_server_settings({**environment, "KORA_TEAM_WORKER_RUNTIME": "local"})
     with pytest.raises(TeamServerConfigError, match="invalid_docker_configuration"):
-        read_team_server_settings({**environment, TEAM_WORKER_HARNESS_ENV: "claude"})
+        read_team_server_settings(
+            {
+                **environment,
+                TEAM_WORKER_HARNESS_ENV: "codex" if harness == "claude" else "claude",
+            }
+        )
 
 
 @pytest.mark.parametrize(

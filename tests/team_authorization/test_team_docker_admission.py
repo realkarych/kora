@@ -52,6 +52,7 @@ from kora.protocols.history import GrantHistoryPage
 from kora.protocols.worker_heartbeats import WorkerHeartbeat
 from kora.standalone.team_authentication import team_routes
 from kora.standalone.team_docker_worker import DockerWorkerConfiguration
+from kora.standalone.team_harness import TEAM_HARNESS_VERSIONS, TeamHarness
 from kora.standalone.team_server import (
     TeamServerApps,
     TeamServerConfigError,
@@ -248,8 +249,11 @@ class DockerRun:
         }
 
 
-def docker_configuration(case: TeamCase) -> DockerWorkerConfiguration:
+def docker_configuration(
+    case: TeamCase, harness: TeamHarness | None = None
+) -> DockerWorkerConfiguration:
     service = case.service
+    selected = harness or service.harness
     ids = service.identifiers
     registration = case.runner.worker.model_copy(
         update={"runtime": "docker", "execution_domain_id": ids.new()}
@@ -257,6 +261,9 @@ def docker_configuration(case: TeamCase) -> DockerWorkerConfiguration:
     original = case.runner.installation
     installation = original.model_copy(
         update={
+            "harness": original.harness.model_copy(
+                update={"implementation_version": TEAM_HARNESS_VERSIONS[selected]}
+            ),
             "runtime": original.runtime.model_copy(
                 update={"implementation_version": "1"}
             ),
@@ -266,7 +273,7 @@ def docker_configuration(case: TeamCase) -> DockerWorkerConfiguration:
     )
     return DockerWorkerConfiguration(
         installation=installation,
-        harness=service.harness,
+        harness=selected,
         runtime=DockerRuntimeConfiguration(
             socket_path="/run/docker.sock",
             state_root="/worker",
@@ -324,7 +331,7 @@ async def docker_listener(
             runtime.incarnation_id,
             runtime.execution_domain_id,
             "docker",
-            service.harness,
+            config.harness,
             config,
         ),
     )

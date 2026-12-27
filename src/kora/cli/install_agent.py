@@ -10,7 +10,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import BinaryIO, NoReturn
+from typing import IO, BinaryIO, NoReturn
 from uuid import uuid4
 
 import httpx
@@ -19,6 +19,7 @@ from packaging.version import Version
 
 from kora.cli.app import UNINSTALLED_VERSION, kora_version
 from kora.cli.first_use import (
+    CLAUDE_VERSION,
     CODEX_VERSION,
     PI_VERSION,
     PLATFORM_HINT,
@@ -35,7 +36,7 @@ class Distribution:
     url: str
     size: int
     digest: str
-    member: str
+    member: str | None
     binary_size: int
     binary_digest: str
 
@@ -50,7 +51,18 @@ CODEX_HOST = Distribution(
     "688664cd7a94fd10e14f5620356fef2114141ddd419e0da50c7d6aacffd332cf",
 )
 
+CLAUDE_SIZE = 267956720
+CLAUDE_SHA256 = "5262ce9de86243fed0d21edc39b271555d56780d0112e2b194439fe1c6662d37"
+
 DISTRIBUTIONS = {
+    "claude": Distribution(
+        f"https://downloads.claude.ai/claude-code-releases/{CLAUDE_VERSION}/darwin-arm64/claude",
+        CLAUDE_SIZE,
+        CLAUDE_SHA256,
+        None,
+        CLAUDE_SIZE,
+        CLAUDE_SHA256,
+    ),
     "codex": Distribution(
         f"https://github.com/openai/codex/releases/download/rust-v{CODEX_VERSION}/"
         "codex-aarch64-apple-darwin.tar.gz",
@@ -88,7 +100,7 @@ def _bounded(response: httpx.Response, limit: int, deadline: float) -> Iterator[
         yield data
 
 
-def _archive(client: httpx.Client, package: Distribution) -> Iterator[bytes]:
+def _download(client: httpx.Client, package: Distribution) -> Iterator[bytes]:
     deadline = time.monotonic() + 300
     url = httpx.URL(package.url)
     for attempt in range(2):
@@ -96,7 +108,8 @@ def _archive(client: httpx.Client, package: Distribution) -> Iterator[bytes]:
             if attempt == 0 and r.is_redirect:
                 url = httpx.URL(r.headers.get("Location", ""))
                 if (
-                    url.scheme != "https"
+                    package.member is None
+                    or url.scheme != "https"
                     or url.host != "release-assets.githubusercontent.com"
                     or url.port is not None
                     or url.userinfo
@@ -107,8 +120,22 @@ def _archive(client: httpx.Client, package: Distribution) -> Iterator[bytes]:
             return
 
 
-def _extract(source: BinaryIO, target: BinaryIO, package: Distribution) -> None:
+def _copy_binary(source: IO[bytes], target: BinaryIO, package: Distribution) -> None:
     digest = hashlib.sha256()
+    while data := source.read(CHUNK):
+        target.write(data)
+        digest.update(data)
+    if (
+        target.tell() != package.binary_size
+        or digest.hexdigest() != package.binary_digest
+    ):
+        raise ValueError("Incorrect executable")
+
+
+def _extract(source: BinaryIO, target: BinaryIO, package: Distribution) -> None:
+    if package.member is None:
+        _copy_binary(source, target, package)
+        return
     with tarfile.open(fileobj=source, mode="r:gz") as archive:
         member = archive.getmember(package.member)
         if not member.isfile() or member.size != package.binary_size:
@@ -117,14 +144,7 @@ def _extract(source: BinaryIO, target: BinaryIO, package: Distribution) -> None:
         if stream is None:
             raise ValueError("Missing executable")
         with stream:
-            while data := stream.read(CHUNK):
-                target.write(data)
-                digest.update(data)
-    if (
-        target.tell() != package.binary_size
-        or digest.hexdigest() != package.binary_digest
-    ):
-        raise ValueError("Incorrect executable")
+            _copy_binary(stream, target, package)
 
 
 def _installed(root: int, name: str, package: Distribution) -> bool:
@@ -153,11 +173,11 @@ def install(client: httpx.Client, root: int, name: str, package: Distribution) -
         return
     with TemporaryFile() as source:
         digest = hashlib.sha256()
-        for data in _archive(client, package):
+        for data in _download(client, package):
             source.write(data)
             digest.update(data)
         if source.tell() != package.size or digest.hexdigest() != package.digest:
-            raise ValueError("Incorrect archive")
+            raise ValueError("Incorrect download")
         source.seek(0)
         stage = f".install-{uuid4().hex}"
         fd = os.open(stage, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=root)
@@ -176,11 +196,11 @@ def install(client: httpx.Client, root: int, name: str, package: Distribution) -
 def install_agent_command(
     environment: Mapping[str, str], agent: str, as_json: bool
 ) -> None:
-    if agent not in DISTRIBUTIONS:
-        _fail("Choose codex or pi.", as_json)
+    if agent not in ("claude", "codex", "pi"):
+        _fail("Choose claude, codex or pi.", as_json)
     if not supported_platform():
         _fail(PLATFORM_HINT, as_json)
-    harness = Harness("pi" if agent == "pi" else "codex")
+    harness = Harness(agent)
     directory = (Path(environment.get("HOME", "")) / harness.location).parent
     try:
         with (
@@ -191,14 +211,14 @@ def install_agent_command(
             if agent == "codex":
                 install(client, root, "codex-code-mode-host", CODEX_HOST)
     except (OSError, ValueError, KeyError, EOFError, httpx.HTTPError, tarfile.TarError):
+        host = "downloads.claude.ai" if agent == "claude" else "GitHub"
         _fail(
             f"Could not verify or install {agent} {harness.version}. "
-            f"Check GitHub access and $HOME/{harness.location}. "
+            f"Check {host} access and $HOME/{harness.location}. "
             "Existing files are never replaced.",
             as_json,
         )
-    login = "auth login openai-codex" if harness.name == "pi" else "login"
-    command = f'"$HOME/{harness.location}" {login}'
+    command = harness.login_command
     result = {"agent": agent, "version": harness.version, "login": command}
     typer.echo(
         json.dumps(result)

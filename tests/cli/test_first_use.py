@@ -274,12 +274,9 @@ def test_versioned_executable_precedes_resolved_path_without_running_either(
     assert "symlink" in symlink.out
     assert "realpath" in symlink.out
     assert "missing" in absent.out
-    if agent == "claude":
-        assert "KORA_PERSONAL_CLAUDE" in absent.out
-        assert "install-agent" not in absent.out
-    else:
-        assert f"kora install-agent {agent}" in absent.out
-        assert f"$HOME/.local/share/kora/{agent}/{pin}/{agent}" in absent.out
+    assert variable in absent.out
+    assert f"kora install-agent {agent}" in absent.out
+    assert f"$HOME/.local/share/kora/{agent}/{pin}/{agent}" in absent.out
     assert not (state / "credentials").exists()
     assert not (state / "runtime.json").exists()
     assert not (state / "service.log").exists()
@@ -300,6 +297,8 @@ def test_first_use_rejects_conflicting_options_without_starting(
         (["doctor", "--claude"], 2),
         (["demo", "--claude"], 2),
         (["setup", "--claude", "--pi"], 78),
+        (["up", "private-value"], 2),
+        (["doctor", "--personal", "--pi", "private-value"], 2),
         (["up", "--claude", "--codex", "private-value"], 78),
         (["demo", "--run", "--timeout", "0"], 2),
         (["demo", "--run", "--idempotency-key", ""], 2),
@@ -328,3 +327,24 @@ def test_version_matches_current_installation(
     result = capfd.readouterr()
 
     assert (code, result.out, result.err) == (0, f"kora {installed}\n", "")
+
+
+@pytest.mark.parametrize("command", [["setup"], ["up"], ["doctor", "--personal"]])
+def test_claude_path_overrides_discovery_without_executing(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], command: list[str]
+) -> None:
+    link = tmp_path / "private-claude"
+    link.symlink_to(sys.executable)
+    env = {"HOME": str(tmp_path), "KORA_PERSONAL_CLAUDE": "/missing"}
+
+    result = main([*command, "--claude", str(link)], env)
+    output = capfd.readouterr()
+
+    assert result == (1 if command[0] == "doctor" else 78)
+    if command[0] == "setup" and not (
+        sys.platform == "darwin" and os.uname().machine == "arm64"
+    ):
+        assert "Apple silicon" in output.err
+    else:
+        assert "symlink" in output.out + output.err
+    assert str(link) not in output.out + output.err

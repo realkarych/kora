@@ -12,16 +12,20 @@ from typing import Literal
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.vcs_ref_json import canonical_bytes
+from kora.plugins.harness.claude.personal_stream import MODEL as CLAUDE_MODEL
 from kora.plugins.harness.codex.launch_configuration import PROVIDER_KEY
 from kora.plugins.runtime.docker.profile import (
+    CLAUDE_KEY,
     MODEL,
     PI_KEY,
     WORKSPACE,
     DockerTeamLaunch,
     team_launch,
 )
+from tests.plugins.harness.claude.scripted_model import tool_stream
 
-Harness = Literal["codex", "pi"]
+Harness = Literal["codex", "pi", "claude"]
+KEYS = {"codex": PROVIDER_KEY, "pi": PI_KEY, "claude": CLAUDE_KEY}
 PROMPT = 'Kora Docker offline probe\n\nInput data (JSON)\n{"marker":"docker-session"}'
 SCHEMA: JsonObject = {
     "type": "object",
@@ -83,6 +87,10 @@ def response() -> bytes:
     body = "".join(
         f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events
     ).encode()
+    return event_stream(body)
+
+
+def event_stream(body: bytes) -> bytes:
     return (
         b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n"
         + f"Content-Length: {len(body)}\r\n\r\n".encode()
@@ -90,9 +98,17 @@ def response() -> bytes:
     )
 
 
-def request_size(headers: bytes, key: str) -> int:
+def request_size(headers: bytes, key: str, harness: Harness) -> int:
     first, *lines = headers[:-4].split(b"\r\n")
-    if len(headers) > HEADER_LIMIT or first != b"POST /v1/responses HTTP/1.1":
+    routes = (b"POST /v1/responses HTTP/1.1",)
+    header, value_expected = b"authorization", b"Bearer " + key.encode()
+    if harness == "claude":
+        routes = (
+            b"POST /v1/messages HTTP/1.1",
+            b"POST /v1/messages?beta=true HTTP/1.1",
+        )
+        header, value_expected = b"x-api-key", key.encode()
+    if len(headers) > HEADER_LIMIT or first not in routes:
         raise ProbeRefused()
     fields: dict[bytes, bytes] = {}
     for line in lines:
@@ -106,9 +122,7 @@ def request_size(headers: bytes, key: str) -> int:
         fields.get(b"host") != b"127.0.0.1:8081"
         or b"transfer-encoding" in fields
         or not key
-        or not hmac.compare_digest(
-            fields.get(b"authorization", b""), b"Bearer " + key.encode()
-        )
+        or not hmac.compare_digest(fields.get(header, b""), value_expected)
         or len(size) > 7
         or not size.isdigit()
         or not 0 < int(size) <= BODY_LIMIT
@@ -123,15 +137,51 @@ def last(value: JsonValue) -> JsonObject:
     return value[-1]
 
 
+def claude_response(body: JsonObject) -> bytes:
+    message = last(body.get("messages"))
+    content = message.get("content")
+    tools = body.get("tools")
+    if (
+        body.get("model") != CLAUDE_MODEL
+        or body.get("stream") is not True
+        or message.get("role") != "user"
+        or not isinstance(tools, list)
+        or len(tools) != 1
+        or last(tools).get("name") != "StructuredOutput"
+        or body.get("mcp_servers")
+    ):
+        raise ProbeRefused()
+    if isinstance(content, list):
+        text = last(content)
+        if text.get("type") != "text":
+            raise ProbeRefused()
+        content = text.get("text")
+    if content != PROMPT:
+        raise ProbeRefused()
+    return event_stream(
+        tool_stream(
+            CLAUDE_MODEL,
+            "StructuredOutput",
+            {"ok": True},
+            input_tokens=100,
+            output_tokens=10,
+        )
+    )
+
+
 async def exchange(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
     harness: Harness,
     key: str,
 ) -> None:
-    size = request_size(await reader.readuntil(b"\r\n\r\n"), key)
+    size = request_size(await reader.readuntil(b"\r\n\r\n"), key, harness)
     payload = await reader.readexactly(size)
     body = ObjectReader(payload.decode(), allow_whitespace=True).object()
+    if harness == "claude":
+        writer.write(claude_response(body))
+        await writer.drain()
+        return
     message = last(body.get("input"))
     content = last(message.get("content"))
     if (
@@ -212,9 +262,14 @@ async def run(harness: Harness) -> None:
         or {name for _, name in socket.if_nameindex()} != {"lo"}
     ):
         raise ProbeRefused()
-    launch = team_launch(harness, f"/opt/kora/{harness}")
+    if harness == "claude":
+        expected = canonical_bytes(SCHEMA) + b"\n"
+        with os.fdopen(os.dup(0), "rb", buffering=0) as stream:
+            if stream.readline(len(expected)) != expected:
+                raise ProbeRefused()
+    launch = team_launch(harness, f"/opt/kora/{harness}", schema=SCHEMA)
     prepare(launch)
-    key = launch.env[PROVIDER_KEY if harness == "codex" else PI_KEY]
+    key = launch.env[KEYS[harness]]
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, stop.set)
@@ -235,10 +290,10 @@ async def run(harness: Harness) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or sys.argv[1] not in ("codex", "pi"):
+    if len(sys.argv) != 2 or sys.argv[1] not in ("codex", "pi", "claude"):
         raise SystemExit(78)
     try:
-        asyncio.run(run("codex" if sys.argv[1] == "codex" else "pi"))
+        asyncio.run(run(sys.argv[1]))
     except (
         ProbeRefused,
         OSError,

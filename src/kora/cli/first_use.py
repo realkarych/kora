@@ -87,31 +87,31 @@ class Harness:
         return f".local/share/kora/{self.name}/{self.version}/{self.name}"
 
     @property
+    def login_command(self) -> str:
+        arguments = {
+            "claude": "auth login",
+            "codex": "login",
+            "pi": "auth login openai-codex",
+        }
+        return f'"$HOME/{self.location}" {arguments[self.name]}'
+
+    @property
     def login(self) -> str:
-        if self.name == "claude":
-            return (
-                "Kora has not checked your Claude subscription. "
-                "Sign in separately with claude auth login."
-            )
-        arguments = "auth login openai-codex" if self.name == "pi" else "login"
+        account = "Claude subscription" if self.name == "claude" else "ChatGPT login"
         return (
-            "Kora has not checked your ChatGPT login. Sign in separately with "
+            f"Kora has not checked your {account}. Sign in separately with "
             "the pinned executable. For kora install-agent installations, run\n"
-            f'  "$HOME/{self.location}" {arguments}'
+            f"  {self.login_command}"
         )
 
     def hint(self, reason: Refusal) -> str:
         if reason in AGENT_HINTS:
             return AGENT_HINTS[reason]
         issue = EXECUTABLE_ISSUES[reason]
-        name = self.name.title()
-        if self.name == "claude":
-            return (
-                f"Claude Code {issue} Use native Claude Code {self.version} "
-                "for Apple silicon. "
-                f"Put claude on PATH or set {CLAUDE} to its absolute path."
-            )
-        selector = PI if self.name == "pi" else f"--codex or {CODEX}"
+        name = "Claude Code" if self.name == "claude" else self.name.title()
+        selector = VARIABLES[self.name]
+        if self.name != "pi":
+            selector = f"--{self.name} or {selector}"
         return (
             f"{name} {issue} Use native {name} {self.version} for Apple silicon. "
             f"Run kora install-agent {self.name} to install it at "

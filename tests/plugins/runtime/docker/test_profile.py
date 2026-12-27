@@ -83,3 +83,28 @@ def test_pi_launch_has_only_empty_local_stores_and_loopback_model(
 def test_invalid_binary_path_is_refused(binary: str) -> None:
     with pytest.raises(ValueError, match="invalid_harness_executable"):
         team_launch("codex", binary)
+
+
+def test_claude_uses_a_fresh_loopback_key_and_only_structured_output() -> None:
+    path = "/opt/kora/claude"
+
+    first = team_launch("claude", path, schema={"type": "object"})
+    second = team_launch("claude", path, schema={"type": "object"})
+
+    assert first.directories == ("/work/home", "/work/tmp", "/work/home/.claude")
+    assert first.files == {}
+    assert first.env["HOME"] == "/work/home"
+    assert first.env["ANTHROPIC_BASE_URL"] == "http://127.0.0.1:8081"
+    assert first.env["DISABLE_AUTOUPDATER"] == "1"
+    key = first.env["ANTHROPIC_API_KEY"]
+    assert key
+    assert key != second.env["ANTHROPIC_API_KEY"]
+    assert key not in repr(first) + repr(first.argv)
+    argv = first.argv
+    assert argv[0] == path
+    assert argv[argv.index("--json-schema") + 1] == '{"type":"object"}'
+    assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
+    assert argv[argv.index("--tools") + 1] == ""
+    assert argv[argv.index("--max-turns") + 1] == "1"
+    assert "--strict-mcp-config" in argv
+    assert "--mcp-config" not in argv

@@ -1,5 +1,3 @@
-from typing import Literal, cast
-
 import pytest
 
 from kora.ir.graph_json import ObjectReader
@@ -33,19 +31,21 @@ def claude_claim(runtime: str = "local") -> tuple[WorkerClaim, FirstAgentInstall
     )
 
 
-def test_local_team_claude_request_preserves_policy_and_literal_input() -> None:
-    claim, installation = claude_claim()
-
-    request = prepare_team_request(
-        claim, installation, harness="claude", version=CLAUDE_VERSION
+@pytest.mark.parametrize("runtime", ["local", "docker"])
+def test_team_claude_request_preserves_policy_and_literal_input(runtime: str) -> None:
+    claim, installation = claude_claim(runtime)
+    prepare = (
+        prepare_docker_team_request if runtime == "docker" else prepare_team_request
     )
+
+    request = prepare(claim, installation, harness="claude", version=CLAUDE_VERSION)
     payload = ObjectReader(request.payload.decode()).object()
 
     assert child(payload, "providers", "harness") == installation.harness.record(
         "claude"
     )
     assert child(payload, "providers", "runtime") == installation.runtime.record(
-        "local"
+        runtime
     )
     assert child(payload, "config", "tool_policy") == {"deny": ["*"]}
     assert payload["execution_policy"] == claim.execution_policy
@@ -59,8 +59,12 @@ def test_local_team_claude_request_preserves_policy_and_literal_input() -> None:
 
 
 @pytest.mark.parametrize("change", ["policy", "repository", "harness", "version"])
-def test_local_team_claude_rejects_mismatched_claim(change: str) -> None:
-    claim, installation = claude_claim()
+@pytest.mark.parametrize("runtime", ["local", "docker"])
+def test_team_claude_rejects_mismatched_claim(change: str, runtime: str) -> None:
+    claim, installation = claude_claim(runtime)
+    prepare = (
+        prepare_docker_team_request if runtime == "docker" else prepare_team_request
+    )
     config = OpaqueObject(claim.resolved_config)
     if change == "policy":
         config["tool_policy"] = {}
@@ -72,14 +76,4 @@ def test_local_team_claude_rejects_mismatched_claim(change: str) -> None:
     version = "2.1.301" if change == "version" else CLAUDE_VERSION
 
     with pytest.raises(FirstAgentMismatch):
-        prepare_team_request(claim, installation, harness="claude", version=version)
-
-
-def test_docker_team_refuses_claude_even_with_matching_runtime_and_version() -> None:
-    claim, installation = claude_claim("docker")
-    unsupported = cast(Literal["codex", "pi"], claim.resolved_config["harness"])
-
-    with pytest.raises(FirstAgentMismatch):
-        prepare_docker_team_request(
-            claim, installation, harness=unsupported, version=CLAUDE_VERSION
-        )
+        prepare(claim, installation, harness="claude", version=version)

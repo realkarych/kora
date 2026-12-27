@@ -62,9 +62,32 @@ Run `uv run --no-sync pytest tests/db/test_shared_migration.py tests/db/test_pos
 
 ### Personal Claude Code
 
-On Apple silicon, install native Claude Code 2.1.302 separately. Put `claude` on `PATH` or set `KORA_PERSONAL_CLAUDE` to its absolute resolved path. Run `claude auth login` separately for subscription access. Run `kora setup --claude` and `kora doctor --personal --claude` to check discovery and the running service. Neither command tests the login. Only with permission for a live subscription run, use `kora demo --run --claude` and check the summary, session and token counts. The service uses `claude-sonnet-5-5` with [trusted local tools](trust.md#trusted-personal-coding).
+On Apple silicon, run `kora install-agent claude`. The [installer](../src/kora/cli/install_agent.py) downloads the native [Claude Code 2.1.302 executable](https://downloads.claude.ai/claude-code-releases/2.1.302/darwin-arm64/claude) directly. Compare the size (267956720 bytes) and SHA-256 (`5262ce9de86243fed0d21edc39b271555d56780d0112e2b194439fe1c6662d37`) with the `darwin-arm64` entry in [Anthropic’s manifest](https://downloads.claude.ai/claude-code-releases/2.1.302/manifest.json). The [offline installer tests](../tests/cli/test_distribution.py) exercise repeated installation, corrupted downloads and unexpected redirects.
+
+```sh
+claude="$HOME/.local/share/kora/claude/2.1.302/claude"
+"$claude" auth login
+kora setup --claude
+kora doctor --personal --claude
+```
+
+Sign in separately. Setup and doctor check discovery and the service without testing the login. To override discovery, use `--claude /absolute/path/to/claude` or `KORA_PERSONAL_CLAUDE`. The service uses `claude-sonnet-5-5` with [trusted local tools](trust.md#trusted-personal-coding).
 
 The [offline process checks](../tests/plugins/harness/claude/test_personal.py) drive a gated CLI peer through completion, malformed streams and cancellation. The [coding scenario](../tests/api/test_coding_scenario.py) checks the worktree and saved patch. The [trace checks](../tests/api/test_attempt_trace_capture_api.py) cover separate rejected and successful attempts.
+
+Each of the following live checks requires explicit permission and spends subscription usage. Choose only the authorized check. For a single read-only classification, use the [standalone check](../tests/plugins/harness/claude/live_claude.py) from the source root. It verifies the four synthetic messages, distinct customer counts, session and usage. For the running service, `kora demo --run --claude` checks feedback through the installed graph.
+
+```sh
+uv run --no-sync python -m tests.plugins.harness.claude.live_claude "$claude"
+```
+
+For the [installed feedback and weekly report checks](#run-the-feedback-graph-on-a-mac), use a private installation at `$app` and fresh state directories. Each checks results and subscription usage across a restart.
+
+```sh
+checks=$(mktemp -d "$HOME/kora-claude.XXXXXXXX")
+"$app/bin/python" -I tests/plugins/harness/codex/live_graph.py --claude "$claude" "$checks/feedback"
+"$app/bin/python" -I tests/plugins/harness/codex/live_report.py --claude "$claude" "$checks/weekly"
+```
 
 ### Claude Code in the installed local runner
 
@@ -186,12 +209,14 @@ Use the [offline worker scenario](../tests/api/test_local_scenario.py) and [inst
 
 ### Verify local coding on a Mac
 
-Run the [coding walkthrough](../docs/src/content/docs/coding.md) only with a trusted project and account. The following opt-in checks use real subscription calls, local shell commands, Git and public web access. Use a fresh directory for each check and a private installed wheel. From the Kora source root, point `app` at that installation. Install the pinned clients with `kora install-agent codex` and `kora install-agent pi`, then sign in separately. The Codex installer also supplies the required host executable. No server MCP access is requested by these graphs.
+Run the [coding walkthrough](../docs/src/content/docs/coding.md) only with a trusted project and account. The following opt-in checks use real subscription calls, local shell commands, Git and public web access. Use a fresh directory for each check and a private installed wheel. From the Kora source root, point `app` at that installation. Install the selected client with `kora install-agent claude`, `kora install-agent codex` or `kora install-agent pi`, then sign in separately. Run only the corresponding check. The Codex installer also supplies the required host executable. No server MCP access is requested by these graphs.
 
 ```sh
 umask 077
 checks=$(mktemp -d "$HOME/kora-checks.XXXXXXXX")
 clients="$HOME/.local/share/kora"
+"$app/bin/python" -I -B tests/plugins/harness/codex/live_coding.py --claude \
+  "$clients/claude/2.1.302/claude" "$checks/claude"
 "$app/bin/python" -I -B tests/plugins/harness/codex/live_coding.py \
   "$clients/codex/0.179.0/codex" "$checks/codex"
 "$app/bin/python" -I -B tests/plugins/harness/codex/live_coding.py --pi \
@@ -200,7 +225,7 @@ clients="$HOME/.local/share/kora"
 
 Each check creates a synthetic Git project, pins its commit in the [repair example](../examples/local-coding/graph.py), compiles and deploys the graph and starts its exact release. The answer must identify the screenshot's button and the title of `https://example.com/`. Check the source stayed unchanged, the agent fixed the calculation, the original test remains intact, the skill produced its marker and the patch passes `git apply --check`. A restart without the project registration must return the same result and subscription usage. The fixture directories contain private service credentials. Retain them privately or remove them after reviewing and removing the corresponding worktrees.
 
-For deterministic checks, use `uv run --no-sync pytest tests/cli/test_compile_coding.py tests/engine/test_coding_session.py tests/plugins/vcs/test_personal_worktree.py tests/plugins/harness/test_coding_media.py tests/plugins/harness/{codex,pi}/test_coding.py tests/plugins/harness/pi/test_coding_stream.py tests/api/test_coding_{scenario,clients}.py` in a shell with brace expansion. These checks never require real provider access.
+For deterministic checks, use `uv run --no-sync pytest tests/cli/test_compile_coding.py tests/engine/test_coding_session.py tests/plugins/vcs/test_personal_worktree.py tests/plugins/harness/test_coding_media.py tests/plugins/harness/claude/test_{personal,live_claude}.py tests/plugins/harness/{codex,pi}/test_coding.py tests/plugins/harness/pi/test_coding_stream.py tests/api/test_coding_{scenario,clients}.py` in a shell with brace expansion. These checks never require real provider access.
 
 ### Create a personal graph through MCP
 
@@ -290,24 +315,25 @@ Use the same empty Engine and the synced development environment for the [file t
 
 ### Docker team execution on Linux
 
-The [opt-in test](../tests/team_authorization/docker_execution.py) starts the team applications, a private HTTPS worker listener and a Docker worker. It exercises native Codex and Pi through a saved result read by another user. It also cancels a running Pi attempt and kills a worker after container startup. A fresh worker recovers the grant history and retires the original container twice to verify replay. The multi-grant attempt remains outstanding.
+The [opt-in test](../tests/team_authorization/docker_execution.py) starts the team applications, a private HTTPS worker listener and a Docker worker. It exercises native Claude Code, Codex and Pi through a saved result and trace read by another user. It also cancels a running Pi attempt and kills a worker after container startup. A fresh worker recovers the grant history and retires the original container twice to verify replay. The multi-grant attempt remains outstanding.
 
 Use a disposable Linux ARM64 host with the [Engine setup above](#docker-supervisor-restart-on-linux), the synced development environment and a trusted clean checkout. The account needs the private `/run/docker.sock`, access to the host cgroup hierarchy and permission to start a new session. Start with an empty Engine. The tests can also run alongside their own pinned PostgreSQL fixture. Keep user credentials and personal profiles off this host.
 
-Place `codex-aarch64-unknown-linux-musl.tar.gz` from [Codex 0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0) and `pi-linux-arm64.tar.gz` from [Pi 1.10.0](https://github.com/earendil-works/pi/releases/tag/v1.10.0) in `$archives`. The [builder](../tests/plugins/runtime/docker/build_candidate.sh) checks both archive digests and uses committed sources from `HEAD`. Host dependency setup can fetch hash-pinned wheels. Docker builds with networking disabled. The [test entrypoint](../tests/plugins/runtime/docker/candidate.py) accepts one specific synthetic request on the container's loopback interface.
+Place `codex-aarch64-unknown-linux-musl.tar.gz` from [Codex 0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0) and `pi-linux-arm64.tar.gz` from [Pi 1.10.0](https://github.com/earendil-works/pi/releases/tag/v1.10.0) in `$archives`. Save the uncompressed [Claude Code 2.1.302 Linux ARM64 executable](https://downloads.claude.ai/claude-code-releases/2.1.302/linux-arm64/claude) as `$archives/claude-linux-arm64`. Its [manifest](https://downloads.claude.ai/claude-code-releases/2.1.302/manifest.json) lists SHA-256 `2bd4f4e5ed5cb09955b490098f745321cb5491e7ea8c752ba1e3bb010cdadb10` for `linux-arm64`. The [builder](../tests/plugins/runtime/docker/build_candidate.sh) checks the executable and both archive digests and uses committed sources from `HEAD`. Host dependency setup can fetch hash-pinned wheels. Docker builds with networking disabled. The [test entrypoint](../tests/plugins/runtime/docker/candidate.py) accepts one specific synthetic request on the container's loopback interface.
 
 ```sh
 set -eu
 export DOCKER_HOST=unix:///run/docker.sock
 image=$(bash tests/plugins/runtime/docker/build_candidate.sh \
   "$archives/codex-aarch64-unknown-linux-musl.tar.gz" \
-  "$archives/pi-linux-arm64.tar.gz")
+  "$archives/pi-linux-arm64.tar.gz" \
+  "$archives/claude-linux-arm64")
 KORA_TEST_DOCKER_IMAGE="$image" KORA_TEST_DATABASES=sqlite,postgresql \
   setsid --wait "$PWD/.venv/bin/python" -I -m pytest -q tests/team_authorization/docker_execution.py
 docker image rm "${image%@*}"
 ```
 
-Expect eight passing cases. Each successful session reports `{"ok":true}` and fixture usage of 100 input and 10 output tokens. Confirm that both the container and its volume disappear. The check supplies an internal server binding, a test identity exchange and a loopback model reply. It does not qualify a live provider, a production image, Git publication or the bundled Compose worker. The [ordinary HTTPS test](../tests/team_authorization/test_team_docker_path.py) uses a private Engine peer and needs no candidate image. Team worker tests ask the operating system to assign a port when the TLS listener opens. Clients connect to that bound port so another process cannot take it between setup and startup.
+Expect ten passing cases across the two databases. Each successful session reports `{"ok":true}` and fixture usage of 100 input and 10 output tokens. Confirm that both the container and its volume disappear. The check supplies an internal server binding, a test identity exchange and a loopback model reply. It does not qualify a live provider, a production image, Git publication or the bundled Compose worker. The [ordinary HTTPS test](../tests/team_authorization/test_team_docker_path.py) uses a private Engine peer and needs no candidate image. Team worker tests ask the operating system to assign a port when the TLS listener opens. Clients connect to that bound port so another process cannot take it between setup and startup.
 
 ### Offline team worker
 
@@ -403,6 +429,8 @@ Use a trusted checkout, the pinned tools above, Docker for PostgreSQL and the [A
   "$app/bin/python" -I -B scripts/install_personal.py
   umask 022
   PATH="$app/bin:$PATH" KORA_TEST_DATABASES=sqlite,postgresql \
+    "$app/bin/python" -I -m pytest tests/team_authorization/installed_claude.py
+  PATH="$app/bin:$PATH" KORA_TEST_DATABASES=sqlite,postgresql \
     KORA_TEST_TEAM_CODEX=/absolute/path/to/codex-aarch64-apple-darwin \
     "$app/bin/python" -I -m pytest tests/team_authorization/installed_codex.py
   PATH="$app/bin:$PATH" KORA_TEST_DATABASES=sqlite,postgresql \
@@ -410,6 +438,8 @@ Use a trusted checkout, the pinned tools above, Docker for PostgreSQL and the [A
     "$app/bin/python" -I -m pytest tests/team_authorization/installed_pi.py
 )
 ```
+
+The [Claude Code scenario](../tests/team_authorization/installed_claude.py) checks the installed wheel with an offline CLI peer and a disposable key. It verifies the selected release, usage and restart, rejects subscription credentials and a mismatched binary, and checks recovery after invalid output and cancellation. It requires no native Claude binary.
 
 The [Codex scenario](../tests/team_authorization/installed_codex.py) and [Pi scenario](../tests/team_authorization/installed_pi.py) run the pinned app-server or CLI with a one-use credential against a local Responses peer. The signed OIDC replies are synthetic. The console routes run in process. An editor publishes a Git revision. A colleague selects it and starts it after another publication. Expect one execution on replay, API-key usage, an identical result after reopening the database and a fresh login, and refusal without a worker. The editor lacks transcript access.
 

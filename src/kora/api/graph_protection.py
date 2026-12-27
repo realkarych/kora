@@ -54,8 +54,7 @@ def supports_protection(services: GraphServices) -> bool:
     return (
         selection.team_agent
         and not selection.personal
-        and selection.harness
-        in (PERSONAL_HARNESSES if selection.supports_dag else ("codex", "pi"))
+        and selection.supports_team_harness
     )
 
 

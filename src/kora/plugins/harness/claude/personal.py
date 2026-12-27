@@ -58,6 +58,7 @@ def claude_launch(
     *,
     output_schema: JsonObject,
     read_only: bool = False,
+    max_turns: int = MAX_PERSONAL_TURNS,
 ) -> ProcessLaunch:
     if read_only and (workspace.mcp or workspace.skills or workspace.images):
         raise PersonalTurnError("invalid_read_only_workspace")
@@ -92,7 +93,7 @@ def claude_launch(
             "--model",
             MODEL,
             "--max-turns",
-            str(MAX_PERSONAL_TURNS),
+            str(max_turns),
             "--permission-mode",
             "dontAsk" if read_only else "bypassPermissions",
             *(("--tools", "") if read_only else ()),

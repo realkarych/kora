@@ -244,7 +244,9 @@ class TeamWorkerBindingSettings:
         if config is None or self.runtime != "docker":
             raise TeamServerConfigError("invalid_docker_configuration")
         runtime, installation = config.runtime, config.installation
-        version = TEAM_HARNESS_VERSIONS[config.harness]
+        if not supported_team_harness(self.harness) or config.harness != self.harness:
+            raise TeamServerConfigError("invalid_docker_configuration")
+        version = TEAM_HARNESS_VERSIONS[self.harness]
         if (
             runtime.worker_id != self.worker_id
             or runtime.incarnation_id != self.incarnation_id
@@ -259,7 +261,6 @@ class TeamWorkerBindingSettings:
             or installation.runtime.implementation_version != docker_metadata().version
             or installation.vcs.implementation_version != git_metadata().version
             or installation.harness.implementation_version != version
-            or config.harness != self.harness
         ):
             raise TeamServerConfigError("invalid_docker_configuration")
 

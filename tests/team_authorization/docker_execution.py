@@ -32,6 +32,7 @@ from kora.standalone.team_docker_worker import (
     DockerWorkerConfiguration,
     DockerWorkerExecutor,
 )
+from kora.standalone.team_harness import TeamHarness
 from kora.standalone.team_http_worker_loop import WorkerExecutionOutcome
 from tests.api.deployment_cases import preparer
 from tests.api.support import COMPONENT, api_capture, captured, storage_dir
@@ -76,8 +77,9 @@ def linux_target() -> tuple[Path, DockerHost, str, EngineClient, tuple[str, ...]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("team_harness", ["codex", "pi"])
+@pytest.mark.parametrize("harness", ["codex", "pi", "claude"])
 async def test_linux_docker_team_execution(
+    harness: TeamHarness,
     case: TeamCase,
     preparer: DeploymentPreparer,
     client: OidcClient,
@@ -95,6 +97,7 @@ async def test_linux_docker_team_execution(
         socket=socket,
         host=host,
         image=image,
+        harness=harness,
     )
 
     assert result.output == {"ok": True}
