@@ -23,6 +23,7 @@ from kora.standalone._agent_files import (
     PackageMember,
     Reason,
 )
+from kora.standalone.agent_installation import release_status
 from tests.plugins.runtime.local.frames_support import StepClock
 
 MARKER: Final = b"private-archive-2291"
@@ -436,3 +437,30 @@ def test_single_lifetime_includes_final_release(
         assert timer.held > before
     if stage == "settled" and stop is None:
         assert timer.held == before
+
+
+@pytest.mark.parametrize("missing", [None, "personal.py", "personal_stream.py"])
+def test_personal_release_requires_both_claude_modules(
+    tmp_path: Path, missing: str | None
+) -> None:
+    files = payloads()
+    for path in (
+        "kora/plugins/harness/claude/personal.py",
+        "kora/plugins/harness/claude/personal_stream.py",
+        "kora/plugins/harness/codex/personal.py",
+        "kora/plugins/harness/codex/chatgpt.py",
+        "kora/plugins/harness/pi/personal.py",
+        "kora/plugins/harness/pi/personal_stream.py",
+        "kora/ir/agent_workspace.py",
+        "kora/plugins/harness/workspace.py",
+        "kora/standalone/agent_installation.py",
+    ):
+        files[path] = path.encode()
+    if missing is not None:
+        del files["kora/plugins/harness/claude/" + missing]
+    site = tmp_path.resolve() / "site"
+    install(site, files)
+
+    status = release_status(compare(wheel(files), reference(site, files)))
+
+    assert status == (Reason.VERIFIED if missing is None else Reason.RELEASE)

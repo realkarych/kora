@@ -4,6 +4,7 @@ import os
 import re
 import sys
 from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -29,6 +30,7 @@ from kora.plugins.authentication.team_credentials import TeamCredentials
 from kora.protocols.time import SystemClock
 from kora.standalone.team_authentication import team_routes
 from kora.standalone.team_server import (
+    TeamServerSettings,
     build_team_server_apps,
     build_team_tls_context,
     read_team_server_settings,
@@ -170,6 +172,7 @@ class LiveTeam:
     viewer: dict[str, str]
     worker: asyncio.subprocess.Process
     scheduler: asyncio.Task[None]
+    settings: TeamServerSettings
 
     async def start(self) -> str:
         _, version = await self.workflow.publish(self.browser, self.operator)
@@ -287,6 +290,23 @@ class LiveTeam:
 
 @pytest_asyncio.fixture
 async def live(
+    harness: str,
+    scenario: str,
+    case: TeamCase,
+    tmp_path: Path,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    directory: TeamDirectory,
+    client: OidcClient,
+) -> AsyncGenerator[LiveTeam]:
+    async with local_team(
+        harness, scenario, case, tmp_path, preparer, api_capture, directory, client
+    ) as team:
+        yield team
+
+
+@asynccontextmanager
+async def local_team(
     harness: str,
     scenario: str,
     case: TeamCase,
@@ -464,6 +484,7 @@ async def live(
                     {"authorization": "Bearer " + viewer.value},
                     worker,
                     task,
+                    settings,
                 )
             finally:
                 if worker.returncode is None:

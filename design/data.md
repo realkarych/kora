@@ -75,6 +75,16 @@ The existing `trigger_binding` row for a [weekly schedule](interfaces.md#schedul
 
 The [receipt key](../src/kora/engine/webhook_start.py) contains the prefix `webhook:`, one space, the binding ID, a colon and the SHA-256 digest of the sender's delivery ID. The manual and weekly key spaces remain separate. Commit the accepted run or overlap skip together with the `inbound_event` receipt. Its authentication kind is `hmac` and its payload is empty. Retain the compact outcome, binding ID and canonical request digest independently of the input body and any short-lived response cache. Neither timestamp nor signature affects replay identity. At promotion verify the stored trigger, receipt, authentication kind, binding ID and overlap policy against the accepted release.
 
+### Custom trigger bindings
+
+The [Team trigger engine](../src/kora/engine/custom_triggers.py) accepts installation-provisioned bindings for trusted [sensor adapters](../src/kora/protocols/trigger.py). A version 1 `trigger_binding` specification with kind `custom` pins a namespace, graph, active version, graph account revision, initiating operator and credential ID, provider, mode, sender list and delivery limits. A new target needs a new binding ID. The installation resolves a separate secret by binding ID. Preflight checks the enabled binding, current authority, provider and secret. The engine exposes one poll tick and one webhook delivery. Scheduling and public management routes are outside this slice.
+
+The adapter authenticates its source and assigns a stable delivery key and origin. The engine caps raw webhooks at 256 KiB, accepts only production events from listed senders and validates parameters against the pinned graph. Routing belongs to the graph's CEL branch. The [offline examples](../tests/team_authorization/trigger_adapters.py) verify HMAC over exact bytes and read a queue by offset.
+
+Custom starts use the existing pinned manual start and receipt format. The internal key combines `trigger:`, a space, the binding ID, a colon and the SHA-256 digest of the delivery key. The space excludes caller-supplied HTTP keys. An identical retry returns the original run ID. Changed parameters for the same delivery fail. The writer locks the binding and rechecks the operator, worker and graph account before accepting or replaying a start.
+
+A poll adapter returns at most the configured number of events, each with its own next cursor. It must support rereading from the supplied cursor until Kora advances it. Each successful start or replay commits its cursor in `last_fired_key` and increments `binding_revision` in the same transaction. A stale poll cannot overwrite a newer revision. An interruption leaves the first uncommitted event available for the next tick. A refused start also leaves the cursor in place.
+
 ### Artifact handling
 
 Graphs inherit namespace retention defaults (ADR-0007). By default, transcripts and artifact payloads expire 30 days after the run finishes. Keep run metadata, provenance, usage and reference-only artifacts such as `VcsRef` indefinitely. Cleanup must delete expired payloads while retaining their records.

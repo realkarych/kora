@@ -12,7 +12,13 @@ from kora.models.runs import AcceptedRun
 if __package__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
-from tests.plugins.harness.codex.live_graph import cli, serving, setup
+from tests.plugins.harness.codex.live_graph import (
+    LiveSettings,
+    cli,
+    serving,
+    setup,
+    valid_usage,
+)
 
 GRAPH = Path(__file__).resolve().parents[4] / "examples" / "weekly-report" / "graph.py"
 
@@ -75,8 +81,9 @@ def check_steps(events: RunEventPage, result: RunResult) -> None:
 
 
 def execute(
-    directory: Path, env: dict[str, str], version: str, *, swapped: bool
+    settings: LiveSettings, env: dict[str, str], version: str, *, swapped: bool
 ) -> RunResult:
+    directory = settings.directory
     accepted = AcceptedRun.model_validate(
         cli(
             directory,
@@ -114,9 +121,7 @@ def execute(
         or result.node_path != "rank"
         or result.output != expected_report(swapped)
         or len(result.usage) != 1
-        or result.usage[0].billing_class != "subscription"
-        or result.usage[0].reported_usd is not None
-        or result.usage[0].source
+        or not valid_usage(result.usage[0], settings.harness)
         or "output_tokens" not in result.usage[0].known_token_fields
         or result.usage[0].output_tokens == 0
     ):
@@ -125,15 +130,16 @@ def execute(
 
 
 def main() -> None:
-    directory, executable, pi, compiled = setup(GRAPH)
+    settings, compiled = setup(GRAPH)
+    directory = settings.directory
     document = directory / "weekly_report.json"
     document.write_text(json.dumps(compiled))
-    with serving(directory, executable, pi=pi, restart=False) as env:
+    with serving(settings, restart=False) as env:
         deploy = DeployResponse.model_validate(
             cli(directory, env, "deploy", str(document), "--json")
         )
         results = [
-            execute(directory, env, deploy.graph_version_id, swapped=swapped)
+            execute(settings, env, deploy.graph_version_id, swapped=swapped)
             for swapped in (False, True)
         ]
     if (
@@ -141,7 +147,7 @@ def main() -> None:
         or results[0].attempt_id == results[1].attempt_id
     ):
         raise RuntimeError("runs shared an identity")
-    with serving(directory, executable, pi=pi, restart=True) as env:
+    with serving(settings, restart=True) as env:
         for result in results:
             stored = cli(directory, env, "result", result.run_id, "--json")
             if RunResult.model_validate(stored) != result:

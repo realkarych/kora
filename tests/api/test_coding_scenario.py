@@ -255,8 +255,12 @@ async def test_workspace_launch_paths_bind_the_release_and_close_bad_inputs(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("harness", ["codex", "claude"])
 async def test_cancelling_a_running_coding_step_closes_it_without_a_finished_patch(
-    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+    harness: Literal["codex", "claude"],
 ) -> None:
     clock = AuthorityClock()
     settings, exists = prepare_directory(storage_dir)
@@ -282,12 +286,13 @@ async def test_cancelling_a_running_coding_step_closes_it_without_a_finished_pat
         lambda _: ("{}", (str(started), 1)),
         turns,
         delivered,
+        harness=harness,
         projects=projects,
         edit=edit,
         interrupt=True,
     )
     app = service.application(preparer)
-    submission = release(storage_dir, "codex", request.rev, "screen.png")
+    submission = release(storage_dir, harness, request.rev, "screen.png")
 
     try:
         async with (
@@ -329,8 +334,12 @@ async def test_cancelling_a_running_coding_step_closes_it_without_a_finished_pat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("harness", ["codex", "claude"])
 async def test_restart_without_permission_keeps_accepted_coding_from_launching(
-    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+    harness: Literal["codex", "claude"],
 ) -> None:
     clock = AuthorityClock()
     settings, exists = prepare_directory(storage_dir)
@@ -349,11 +358,12 @@ async def test_restart_without_permission_keeps_accepted_coding_from_launching(
         [],
         turns,
         delivered,
+        harness=harness,
         projects=projects,
         edit=edits.append,
     )
     app = service.application(preparer)
-    submission = release(storage_dir, "codex", request.rev, "screen.png")
+    submission = release(storage_dir, harness, request.rev, "screen.png")
     try:
         async with (
             lifespan(app),
@@ -379,11 +389,12 @@ async def test_restart_without_permission_keeps_accepted_coding_from_launching(
         ['{"tested":true}'],
         turns,
         delivered,
+        harness=harness,
         edit=edits.append,
     )
     app = reopened.application(preparer)
     source = storage_dir / "plain.py"
-    source.write_text(graph_source("codex", None))
+    source.write_text(graph_source(harness, None))
     compiled = compile_graph(source)
     assert isinstance(compiled, CompiledGraph)
     plain = DeployRequest(
@@ -430,8 +441,12 @@ async def test_restart_without_permission_keeps_accepted_coding_from_launching(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("harness", ["codex", "claude"])
 async def test_only_declared_subgraph_steps_get_fresh_coding_worktrees(
-    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+    harness: Literal["codex", "claude"],
 ) -> None:
     clock = AuthorityClock()
     settings, exists = prepare_directory(storage_dir)
@@ -440,7 +455,8 @@ async def test_only_declared_subgraph_steps_get_fresh_coding_worktrees(
     projects, request = checkout(storage_dir.resolve())
     source = storage_dir / "workflow.py"
     project = f'repo="site", rev="{request.rev}"'
-    source.write_text(LOOP.replace('prompt="draft",', f'prompt="draft", {project},'))
+    loop = LOOP.replace("Harness.CODEX", f"Harness.{harness.upper()}")
+    source.write_text(loop.replace('prompt="draft",', f'prompt="draft", {project},'))
     compiled = compile_graph(source)
     assert isinstance(compiled, CompiledGraph)
     submission = DeployRequest(
@@ -482,6 +498,7 @@ async def test_only_declared_subgraph_steps_get_fresh_coding_worktrees(
         answers,
         turns,
         delivered,
+        harness=harness,
         projects=projects,
         edit=edit,
     )
