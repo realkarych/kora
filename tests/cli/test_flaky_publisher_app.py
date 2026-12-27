@@ -318,16 +318,19 @@ async def test_authentication_failures_never_reach_the_repository(
             REPOSITORIES: ["many", "partial", "visible"],
             USER: ["bot", "human", "login"],
         }
-        results: list[tuple[str, str]] = []
+        results: list[tuple[str, list[str]]] = []
 
         for faults in stages.values():
             for fault in faults:
+                host.calls.clear()
                 host.auth_fault = fault
                 reply = await client.call("publish", host.source)
-                results.append((reply.status, host.calls[-1]))
+                results.append((reply.status, list(host.calls)))
 
         assert results == [
-            ("unknown", path) for path, faults in stages.items() for _ in faults
+            ("unknown", list(stages)[:index])
+            for index, faults in enumerate(stages.values(), 1)
+            for _ in faults
         ]
         assert not host.reads
         assert not host.writes

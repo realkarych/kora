@@ -82,6 +82,11 @@ class Simulation(GitHubState):
         self.tree = git(home, "rev-parse", source.commit + "^{tree}", cwd=root)
         self.blob = git(home, "rev-parse", source.commit + ":" + source.path, cwd=root)
 
+    def take_reads(self) -> list[str]:
+        paths = [urlsplit(read).path.removeprefix(API_RESOURCE) for read in self.reads]
+        self.reads.clear()
+        return paths
+
     def draft(self) -> JsonObject:
         return {
             "user": {"id": BOT_ID, "type": "Bot", "login": BOT_LOGIN},
@@ -507,18 +512,30 @@ async def test_unknown_create_only_reconciles_through_history(
 async def test_no_write_on_wrong_repo_moved_or_existing_ref(tmp_path: Path) -> None:
     async with running(tmp_path) as (sim, client):
         source = sim.source
-
         sim.head = source.commit
 
         unowned = await client.call("create", source)
+        unowned_reads = sim.take_reads()
         existing = await client.call("publish", source)
+        existing_reads = sim.take_reads()
         sim.head = None
         sim.base = OTHER
         wrong_base = await client.call("publish", source)
+        wrong_base_reads = sim.take_reads()
         sim.base = source.base_commit
         sim.repo_id = REPOSITORY_ID + 1
         wrong_repository = await client.call("publish", source)
+        wrong_repository_reads = sim.take_reads()
 
+        assert not unowned_reads
+        assert existing_reads == [
+            "",
+            "/pulls",
+            "/git/ref/heads/main",
+            "/git/ref/heads/" + source.branch,
+        ]
+        assert wrong_base_reads == ["", "/pulls", "/git/ref/heads/main"]
+        assert wrong_repository_reads == [""]
         assert unowned.status == "refused"
         assert all(
             r.status == "unknown" for r in (existing, wrong_base, wrong_repository)
@@ -532,22 +549,34 @@ async def test_create_rechecks_missing_or_moved_refs(tmp_path: Path) -> None:
         source = sim.source
         assert (await client.call("publish", source)).status == "published"
         before = list(sim.writes)
+        sim.reads.clear()
 
         sim.head = None
         missing = await client.call("create", source)
+        missing_reads = sim.take_reads()
         sim.head = OTHER
         moved = await client.call("create", source)
+        moved_reads = sim.take_reads()
         sim.head = source.commit
         sim.base = OTHER
         wrong_base = await client.call("create", source)
+        wrong_base_reads = sim.take_reads()
         sim.base = source.base_commit
         sim.repo_id = REPOSITORY_ID + 1
         wrong_repository = await client.call("create", source)
+        wrong_repository_reads = sim.take_reads()
 
         assert all(
             r.status == "unknown"
             for r in (missing, moved, wrong_base, wrong_repository)
         )
+        assert (
+            missing_reads
+            == moved_reads
+            == ["", "/pulls", "/git/ref/heads/main", "/git/ref/heads/" + source.branch]
+        )
+        assert wrong_base_reads == ["", "/pulls", "/git/ref/heads/main"]
+        assert wrong_repository_reads == [""]
         assert sim.writes == before
 
 
