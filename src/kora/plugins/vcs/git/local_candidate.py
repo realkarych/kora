@@ -2,7 +2,7 @@ import asyncio
 import os
 import re
 import tempfile
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -165,9 +165,14 @@ class LocalCandidateRepository:
             return replacement
 
     async def commit_verified(
-        self, run_id: str, original: CandidateOriginal, replacement: bytes
+        self,
+        run_id: str,
+        original: CandidateOriginal,
+        replacement: bytes,
+        *,
+        allow_diff: Callable[[str], bool] | None = None,
     ) -> LocalCandidate:
-        """Commit bytes accepted by the caller's trusted check for this original."""
+        """Create the review ref only after any caller check of the full diff."""
         if type(run_id) is not str or re.fullmatch(f"(?:run_)?{_ULID}", run_id) is None:
             raise LocalCandidateError("invalid_run_id")
         _require_text(replacement)
@@ -182,9 +187,16 @@ class LocalCandidateRepository:
                 raise LocalCandidateError("original_changed")
             if current.content == replacement:
                 raise LocalCandidateError("unchanged")
-            return await git.commit_verified(
+            candidate = await git.prepare_candidate(
                 run_id.removeprefix("run_"), current, replacement
             )
+            if (
+                allow_diff is not None
+                and allow_diff(candidate.diff.decode()) is not True
+            ):
+                raise LocalCandidateError("invalid_diff")
+            await git.create_ref(candidate.ref)
+            return candidate
 
     @asynccontextmanager
     async def _session(self) -> AsyncGenerator["_Git"]:
@@ -346,7 +358,7 @@ class _Git:
             raise LocalCandidateError("invalid_file")
         return blob, content
 
-    async def commit_verified(
+    async def prepare_candidate(
         self, run_id: str, original: CandidateOriginal, replacement: bytes
     ) -> LocalCandidate:
         branch = f"kora/review/{run_id}"
@@ -388,11 +400,9 @@ class _Git:
                 },
             }
         )
-        result = LocalCandidate(
+        return LocalCandidate(
             ref, diff, original.sha256, sha256(replacement).hexdigest()
         )
-        await self.create_ref(ref)
-        return result
 
     async def checked_diff(
         self, original: CandidateOriginal, commit: str, blob: str

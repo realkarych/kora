@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import subprocess
 from dataclasses import replace
@@ -456,6 +457,33 @@ async def test_an_oversized_diff_cannot_create_a_ref(project: World) -> None:
     assert not any("update-ref" in spec.argv for spec in recorded.specs)
     assert all(not spec.cwd.exists() for spec in recorded.specs)
     assert refs(project) == state
+
+
+@pytest.mark.asyncio
+async def test_rendered_diff_budget_is_checked_before_ref_creation(
+    project: World,
+) -> None:
+    writer = repository(project)
+    original = await writer.read_original()
+    before = refs(project)
+    edit = b"\t" * 512 + b"\n"
+    rendered: list[str] = []
+
+    def fits(diff: str) -> bool:
+        rendered.append(diff)
+        return len(json.dumps(diff).encode()) <= 1024
+
+    with pytest.raises(LocalCandidateError, match="invalid_diff"):
+        await writer.commit_verified(RUN, original, edit, allow_diff=fits)
+    after_refusal = refs(project)
+    saved = await writer.commit_verified(
+        RUN, original, edit, allow_diff=lambda diff: diff == rendered[0]
+    )
+
+    assert after_refusal == before
+    assert rendered == [saved.diff.decode()]
+    assert len(saved.diff) <= 1024 < len(json.dumps(rendered[0]).encode())
+    assert read(project, "rev-parse", REF) == f"{saved.ref.commit}\n".encode()
 
 
 @pytest.mark.asyncio
