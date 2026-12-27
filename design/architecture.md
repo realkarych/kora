@@ -68,6 +68,12 @@ An administrator sets `KORA_TEAM_REPAIR` on the server to one JSON object of at 
 
 Run one server for this binding. Protect the repository, checker, socket directory, accounts and machine from agents. Drain earlier jobs and their reviews before changing these settings. A changed checker, base or file requires a new binding. Restart the server after replacing a socket. The worker and model receive no repository grant from this setting.
 
+### Receiving a checkout repair request
+
+An administrator can replace the manual start for that version with one signed [Team webhook](interfaces.md#receive-a-local-webhook). Configure `KORA_TEAM_WEBHOOK_SECRETS` and `KORA_TEAM_REPAIR_LABEL` alongside `KORA_TEAM_REPAIR`. The [label record](../src/kora/standalone/local_repair.py) is a closed JSON object of at most 4 KiB. It pairs a binding and its Operator with one engineer, repository, issue and workflow attempt. This mode requires the logical repository `checkout`, a 40-character base SHA and `tests/test_checkout.py`. An optional publisher must name the same numeric repository ID.
+
+A separate [ingress adapter](../examples/ci-intake/github-label.md) verifies one GitHub delivery per process and sends only local parameters to the primary Team HTTPS listener on loopback. Run it outside the API and worker with its own read-only GitHub App. The server uses the existing webhook, admission, receipt and commit review paths. It needs neither a public listener nor GitHub credentials. Publication remains a separate opt-in.
+
 ### Publishing an approved repair
 
 By default a repair ends at local review. To offer one draft PR, run a [separate trusted publisher](../examples/flaky-test/publisher/README.md) alongside the checker before starting Team. The server owns the review, authorization and durable scheduling. The publisher reads the dedicated bare copy, checks the approved bytes and owns the connection to the host. Neither the worker nor the graph selects the publisher.

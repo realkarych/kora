@@ -75,6 +75,10 @@ The existing `trigger_binding` row for a [weekly schedule](interfaces.md#schedul
 
 The [receipt key](../src/kora/engine/webhook_start.py) contains the prefix `webhook:`, one space, the binding ID, a colon and the SHA-256 digest of the sender's delivery ID. The manual and weekly key spaces remain separate. Commit the accepted run or overlap skip together with the `inbound_event` receipt. Its authentication kind is `hmac` and its payload is empty. Retain the compact outcome, binding ID and canonical request digest independently of the input body and any short-lived response cache. Neither timestamp nor signature affects replay identity. At promotion verify the stored trigger, receipt, authentication kind, binding ID and overlap policy against the accepted release.
 
+For [labelled checkout repairs](architecture.md#receiving-a-checkout-repair-request), derive the delivery ID as `repair-` plus the lowercase SHA-256 of canonical JSON with two fields, `repair` (the manual repair key) and `label` (the complete label record). Keep the two raw ULIDs as strings and the six GitHub identifiers and counters as positive signed 64-bit integers. The GitHub delivery UUID is deliberately absent. A redelivery or a new label event for the same pins resolves to one webhook receipt.
+
+The commit review form stores the eight fields in `request`, converting the integers to decimal strings to preserve precision in browsers. The `repair.form` digest covers that request and the optional publication `destination` together. The [decision check](../src/kora/engine/repair_plan.py) reconstructs the receipt key and compares the run trigger, its creation event, the initiating owner and the HMAC receipt. No GitHub event body, signature or additional delivery ledger is stored.
+
 ### Artifact handling
 
 Graphs inherit namespace retention defaults (ADR-0007). By default, transcripts and artifact payloads expire 30 days after the run finishes. Keep run metadata, provenance, usage and reference-only artifacts such as `VcsRef` indefinitely. Cleanup must delete expired payloads while retaining their records.
