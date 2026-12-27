@@ -3,8 +3,9 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Generic, Literal, TypeAlias, TypeVar
 
+from kora.protocols.evaluator import Check as Check
+
 Input = TypeVar("Input")
-Check: TypeAlias = Literal["pass", "fail", "incomplete", "error"]
 
 
 @dataclass(frozen=True)

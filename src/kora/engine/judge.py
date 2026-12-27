@@ -6,12 +6,13 @@ from pydantic import ConfigDict, Field, StringConstraints, model_validator
 from kora.engine.authorization import NamespaceOperation, permits
 from kora.engine.ci_eval import Answer
 from kora.engine.deterministic_eval import Check
+from kora.protocols.agent_node import AgentNodeSpec
 from kora.protocols.authentication import Principal
 from kora.protocols.boundary import BoundaryModel
+from kora.protocols.evaluator import Source as Source
 from kora.protocols.identity import Count, Identifier, Sha256
 
 Label: TypeAlias = Literal["supports", "does_not_support", "insufficient_evidence"]
-Source: TypeAlias = Literal["log", "event", "check", "diff", "rework"]
 Origin: TypeAlias = Literal["production", "evaluation", "judge", "improvement"]
 Blocked: TypeAlias = Literal[
     "unavailable", "insufficient_evidence", "deterministic_failure", "checker_error"
@@ -167,7 +168,7 @@ def prepare_review(
     )
     if (
         evidence.visibility != "full"
-        or hard_check == "incomplete"
+        or hard_check != "pass"
         or ("log" in required and answer is None)
         or {fact.source for fact in facts} != required
     ):
@@ -198,6 +199,29 @@ class JudgeProfile(ReviewModel):
     model: Identifier
     harness: Identifier
     settings_digest: Sha256
+    agent: AgentNodeSpec | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @classmethod
+    def bind(cls, agent: AgentNodeSpec) -> Self:
+        target = agent.target
+        return cls(
+            model=target.model,
+            harness=target.harness,
+            settings_digest=agent.digest,
+            agent=agent,
+        )
+
+    @model_validator(mode="after")
+    def matches_agent(self) -> Self:
+        if self.agent is not None and (
+            self.agent.digest != self.settings_digest
+            or self.agent.target.model != self.model
+            or self.agent.target.harness != self.harness
+        ):
+            raise ValueError("judge profile does not match agent")
+        return self
 
 
 class Recorded(ReviewModel):
