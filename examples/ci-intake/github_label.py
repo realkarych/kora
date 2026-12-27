@@ -4,7 +4,6 @@ import hmac
 import os
 import ssl
 import sys
-import time
 from collections.abc import Callable, Coroutine, Mapping
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
@@ -34,6 +33,7 @@ from kora.plugins.vcs.git.github_model import (
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.secret_value import MAX_TRANSFER_BYTES
+from kora.protocols.time import Clock, SystemClock
 from kora.standalone.local_repair import RepairLabel, label_delivery, read_label
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -256,9 +256,10 @@ async def send(
     delivery: str,
     version: str,
     transport: httpx.ASGITransport | None,
+    clock: Clock,
 ) -> AcceptedRun:
     body = canonical_bytes(params())
-    stamp = str(int(time.time()))
+    stamp = str(int(clock.now().timestamp()))
     signed = f"{delivery}.{stamp}.".encode() + body
     signature = base64.b64encode(hmac.digest(secret, signed, "sha256")).decode()
     headers = {
@@ -299,6 +300,7 @@ def handle(
     *,
     transport: httpx.ASGITransport | None = None,
     exchange: Exchange = github_http.github_exchange,
+    delivery_clock: Clock | None = None,
 ) -> Coroutine[None, None, AcceptedRun]:
     if (
         not directory.is_absolute()
@@ -353,6 +355,7 @@ def handle(
                 label_delivery(key, label),
                 version,
                 transport,
+                delivery_clock if delivery_clock is not None else SystemClock(),
             )
 
     return forward()

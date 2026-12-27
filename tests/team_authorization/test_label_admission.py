@@ -196,6 +196,8 @@ class Delivery:
     label: RepairLabel
     message: str
     manual_key: str
+    directory: Path
+    settings: str
 
     async def send(
         self,
@@ -331,7 +333,9 @@ async def delivery(
         raw, repositories, os.get_exec_path(), label=label.model_dump_json()
     )
     key = repair_key(version, "checkout", base, TARGET, verifier.digest)
-    return Delivery(intake, plan, label, label_delivery(key, label), key)
+    return Delivery(
+        intake, plan, label, label_delivery(key, label), key, directory, raw
+    )
 
 
 @pytest.mark.asyncio

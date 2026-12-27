@@ -34,7 +34,7 @@ from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.runs import AcceptedRun
 from kora.plugins.vcs.git import github_http
 from kora.protocols.errors import KoraProtocolError
-from kora.protocols.time import SystemClock
+from kora.protocols.time import Clock, SystemClock
 from kora.standalone.local_repair import repair_key
 from kora.standalone.webhook_keys import webhook_keys
 from tests.api.support import api_capture
@@ -95,6 +95,7 @@ class Adapter(Protocol):
         env: Mapping[str, str],
         *,
         transport: httpx.ASGITransport | None = None,
+        delivery_clock: Clock = ...,
     ) -> AcceptedRun: ...
 
 
@@ -130,10 +131,18 @@ def environment(raw: bytes) -> dict[str, str]:
     }
 
 
-def replies() -> dict[str, JsonObject]:
-    repo: JsonObject = {"id": 31, "full_name": "fixture/checkout"}
+def replies(
+    *,
+    owner: str = "fixture",
+    repository: str = "checkout",
+    repo_id: int = 31,
+    base: str = BASE,
+) -> dict[str, JsonObject]:
+    repo: JsonObject = {"id": repo_id, "full_name": f"{owner}/{repository}"}
+    path = f"/repos/{owner}/{repository}"
+    run = path + "/actions/runs/61"
     failed: JsonObject = {
-        "head_sha": BASE,
+        "head_sha": base,
         "run_attempt": 2,
         "status": "completed",
         "conclusion": "failure",
@@ -146,7 +155,7 @@ def replies() -> dict[str, JsonObject]:
             "permissions": PERMISSIONS,
             "repository_selection": "selected",
             "suspended_at": None,
-            "account": {"login": "fixture"},
+            "account": {"login": owner},
             "target_type": "Organization",
         },
         MINT: {
@@ -155,22 +164,22 @@ def replies() -> dict[str, JsonObject]:
             "expires_at": (datetime.now(UTC) + timedelta(minutes=10)).isoformat(),
         },
         VISIBLE: {"total_count": 1, "repositories": [repo]},
-        REPO: dict(repo),
-        RUN: {**failed, "id": 61, "repository": repo, "head_repository": repo},
-        JOBS: {
+        path: dict(repo),
+        run: {**failed, "id": 61, "repository": repo, "head_repository": repo},
+        run + "/attempts/2/jobs?per_page=100": {
             "total_count": 1,
             "jobs": [
                 {**failed, "run_id": 61, "name": "e2e-checkout", "log": "untrusted"}
             ],
         },
-        ISSUE: {
+        path + "/issues/17": {
             "id": 51,
             "number": 17,
             "state": "open",
             "body": "untrusted",
             "labels": [{"id": 19, "name": "kora-fix"}],
         },
-        PERMISSION: {
+        path + "/collaborators/engineer/permission": {
             "permission": "write",
             "user": {"id": 41, "login": "engineer", "type": "User"},
         },

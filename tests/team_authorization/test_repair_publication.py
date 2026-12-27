@@ -56,6 +56,43 @@ __all__ = [
 ]
 
 
+def checkout_simulation(
+    directory: Path, base: str, path: str, home: Path
+) -> Simulation:
+    source = Source(
+        repo="checkout",
+        base_commit=base,
+        commit=base,
+        branch=BRANCH,
+        path=path,
+        diff_sha256="0" * 64,
+        replacement_sha256="0" * 64,
+        approval_id="0" * 26,
+        revision="0" * 64,
+    )
+    return Simulation(directory, source, home)
+
+
+def bind_review(sim: Simulation, review: BoundInboxReview, home: Path) -> None:
+    item = review.item
+    ref = item.target_ref
+    assert ref is not None
+    sim.bind(
+        Source(
+            repo=ref.repo,
+            base_commit=ref.base_commit,
+            commit=ref.commit,
+            branch=ref.branch,
+            path=ref.changed_paths[0],
+            diff_sha256=item.bound_digests["repair.diff"],
+            replacement_sha256=item.bound_digests["repair.replacement"],
+            approval_id=item.id,
+            revision=review.revision,
+        ),
+        home,
+    )
+
+
 @dataclass(frozen=True)
 class Stand:
     practice: Practice
@@ -103,18 +140,7 @@ async def stand(
     async with AsyncExitStack() as services:
 
         async def configure(directory: Path, base: str, path: str) -> str:
-            source = Source(
-                repo="checkout",
-                base_commit=base,
-                commit=base,
-                branch=BRANCH,
-                path=path,
-                diff_sha256="0" * 64,
-                replacement_sha256="0" * 64,
-                approval_id="0" * 26,
-                revision="0" * 64,
-            )
-            fixture = Simulation(directory, source, home)
+            fixture = checkout_simulation(directory, base, path, home)
             host, publisher = await services.enter_async_context(
                 running_app(tmp_path, fixture)
                 if app_target
@@ -143,28 +169,13 @@ async def stand(
         )
         review = await pending(p.run)
         item = review.item
-        ref = item.target_ref
-        assert ref is not None
         assert item.form["destination"] == {
             name: str(value) for name, value in target.model_dump(mode="json").items()
         }
         assert "draft PR" in str(item.form["question"])
         assert ("simulation" not in str(item.form["question"])) == app_target
         (sim,) = hosts
-        sim.bind(
-            Source(
-                repo=ref.repo,
-                base_commit=ref.base_commit,
-                commit=ref.commit,
-                branch=ref.branch,
-                path=ref.changed_paths[0],
-                diff_sha256=item.bound_digests["repair.diff"],
-                replacement_sha256=item.bound_digests["repair.replacement"],
-                approval_id=item.id,
-                revision=review.revision,
-            ),
-            home,
-        )
+        bind_review(sim, review, home)
         if isinstance(sim, AppHost):
             assert not sim.grants
         assert not sim.reads
