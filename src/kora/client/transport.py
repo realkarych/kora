@@ -125,6 +125,7 @@ from kora.models.launchable_graphs import (
     SetDefaultCommand,
     VersionId,
 )
+from kora.models.preflight import PreflightResponse
 from kora.models.request_uploads import RequestUploadRequest
 from kora.models.run_cancellation import (
     CancellationCursor,
@@ -208,6 +209,7 @@ EVALUATIONS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/evals"
 CANDIDATES_RESPONSE_BYTES: int = 64 * 1024
 CANDIDATES_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/candidates"
 GRAPH_DEFAULT_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/default-version"
+GRAPH_PREFLIGHT_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/preflight"
 GRAPH_VERSIONS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/versions"
 DEPLOY_RESPONSE_BYTES: int = 2 * 1024 * 1024
 TRIGGERS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers"
@@ -307,6 +309,20 @@ class OpenAPIFields(BaseModel):
 def openapi_document(value: JsonObject) -> JsonObject:
     OpenAPIFields.model_validate(value)
     return value
+
+
+def _check_graph_digest(body: JsonObject, digest: str) -> None:
+    ir = render_object(body["ir"], TextBudget(MAX_DOCUMENT_BYTES))
+    if digest != sha256(ir.encode("ascii")).hexdigest():
+        raise ValueError("the response identifies a different graph document")
+
+
+@dataclass(frozen=True, slots=True)
+class GraphPreflight:
+    """The installation's assessment of an unpublished graph."""
+
+    response: PreflightResponse
+    document: JsonObject
 
 
 @dataclass(frozen=True, slots=True)
@@ -873,6 +889,30 @@ class KoraClient:
             "GET", OPENAPI_PATH, openapi_document, response_limit=OPENAPI_RESPONSE_BYTES
         )
 
+    async def preflight(
+        self, namespace: NamespaceName, request: DeployRequest
+    ) -> GraphPreflight:
+        """Check a compiled definition without publishing it or starting a run.
+
+        The assessment is a snapshot. It grants no access and reserves no worker.
+        """
+        body = request.model_dump(mode="json")
+
+        def decode(value: JsonObject) -> GraphPreflight:
+            response = PreflightResponse.model_validate(value)
+            _check_graph_digest(body, response.ir_digest)
+            return GraphPreflight(response, value)
+
+        return await self._request_json(
+            "POST",
+            GRAPH_PREFLIGHT_PATH.format(
+                ns=quote(namespace, safe=""), graph=quote(request.graph, safe="")
+            ),
+            decode,
+            response_limit=DEPLOY_RESPONSE_BYTES,
+            body=body,
+        )
+
     async def deploy(
         self, namespace: NamespaceName, request: DeployRequest
     ) -> DeployedGraphVersion:
@@ -886,9 +926,7 @@ class KoraClient:
 
         def decode(value: JsonObject) -> DeployedGraphVersion:
             response = DeployResponse.model_validate(value)
-            ir = render_object(body["ir"], TextBudget(MAX_DOCUMENT_BYTES))
-            if response.ir_digest != sha256(ir.encode("ascii")).hexdigest():
-                raise ValueError("the response identifies a different graph document")
+            _check_graph_digest(body, response.ir_digest)
             return DeployedGraphVersion(response, value)
 
         return await self._request_json(

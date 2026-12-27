@@ -15,6 +15,7 @@ from kora.cli.app import CLI_COMPONENT
 from kora.cli.compile import validated_graph
 from kora.cli.filters import invalid_version
 from kora.cli.output import (
+    MAX_DISPLAYED_FINDINGS,
     ApiHint,
     api_message,
     human_json,
@@ -58,6 +59,7 @@ from kora.client.transport import (
     CandidateListing,
     DeployedGraphVersion,
     GraphDefault,
+    GraphPreflight,
     SavedRunResult,
     StagedCandidate,
     TriggeredRun,
@@ -65,6 +67,7 @@ from kora.client.transport import (
 from kora.ir.json import JsonObject
 from kora.models.graphs import OpaqueObject
 from kora.models.launchable_graphs import SetDefaultCommand
+from kora.models.preflight import AccountStatus, ExecutorEvidence
 from kora.models.runs import SkippedRun, TriggerRequest
 from kora.observability import (
     CATALOG,
@@ -86,6 +89,15 @@ START_BUSY = (
     "if supplied. Without a key, check for an existing run before retrying."
 )
 Result = TypeVar("Result")
+PREFLIGHT_FINISHED: EventSpec = CATALOG.register(
+    EventSpec(
+        "cli.preflight.finished",
+        CLI_COMPONENT,
+        Level.DEBUG,
+        "kora preflight finished",
+        {"outcome": FieldKind.STRING, "code": FieldKind.STRING},
+    )
+)
 DEPLOY_FINISHED: EventSpec = CATALOG.register(
     EventSpec(
         "cli.deploy.finished",
@@ -307,6 +319,70 @@ def _deployment_notice(graph: str, deployed: DeployedGraphVersion, options: str)
         + "\nTo roll back, replace gv_PREVIOUS with the ID from the previous receipt.\n"
         f"  kora set-default {graph} --graph-version gv_PREVIOUS "
         f"--expected-graph-version {version}{options}"
+    )
+
+
+def _preflight_summary(checked: GraphPreflight) -> str:
+    status = checked.response
+    findings = status.installation
+    accounts = {
+        AccountStatus.NOT_REQUIRED: "not required",
+        AccountStatus.REQUIRES_PUBLICATION: "check again after first publication",
+        AccountStatus.ENABLED: "enabled",
+        AccountStatus.UNAVAILABLE: "unavailable",
+    }
+    executors = {
+        ExecutorEvidence.PERSONAL_UNVERIFIED: "personal worker not checked",
+        ExecutorEvidence.UNBOUND: "no worker configured for this installation",
+        ExecutorEvidence.INACTIVE: "worker inactive",
+        ExecutorEvidence.MISMATCH: "worker does not match this profile or namespace",
+        ExecutorEvidence.UNSUPPORTED_POLICY: "worker cannot enforce namespace policy",
+        ExecutorEvidence.AUTHORITY_UNAVAILABLE: "worker authority unavailable",
+        ExecutorEvidence.NOT_REGISTERED: "no current worker registration",
+        ExecutorEvidence.RECORDED_ONLY: "recorded responses only",
+        ExecutorEvidence.REGISTRATION_ONLY: "registered, live execution unverified",
+    }
+    lines = [
+        f"Graph support  {'supported' if findings.valid else 'unsupported'}",
+        f"Start permission  {'granted' if status.operator else 'missing'}",
+        f"Graph account  {accounts[status.account]}",
+        f"Executor  {executors[status.executor]}",
+    ]
+    for label, issues, omitted in (
+        ("Error", findings.errors, findings.errors_omitted),
+        ("Warning", findings.warnings, findings.warnings_omitted),
+    ):
+        for issue in issues[:MAX_DISPLAYED_FINDINGS]:
+            node = f" ({safe_text(issue.node)})" if issue.node else ""
+            lines.append(f"{label} {issue.code}{node}  {safe_text(issue.message)}")
+        if omitted or len(issues) > MAX_DISPLAYED_FINDINGS:
+            lines.append("Additional findings omitted.")
+    lines.append(
+        "No version published or worker reserved. Access is checked again at start."
+    )
+    return "\n".join(lines)
+
+
+def preflight_command(
+    environment: Mapping[str, str],
+    diagnostics: ProcessDiagnostics,
+    path: Path,
+    as_json: bool,
+) -> None:
+    async def call() -> GraphPreflight:
+        settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
+        deployment = _deployment(path, diagnostics, as_json)
+        async with settings.client(diagnostics) as client:
+            with graph_diagnostics(deployment):
+                return await client.preflight(deployment.namespace, deployment.request)
+
+    report(
+        diagnostics,
+        PREFLIGHT_FINISHED,
+        call,
+        as_json,
+        _preflight_summary,
+        lambda checked: checked.document,
     )
 
 

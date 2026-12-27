@@ -86,6 +86,7 @@ async def test_mcp_deploy_without_files(
         "kora_compile",
         "kora_set_default",
         "kora_stage_candidate",
+        "kora_preflight",
     ]
     assert "local file path" in str(tools[0]["description"])
     assert "compiled IR document" in str(tools[1]["description"])

@@ -47,7 +47,7 @@ Most API and inspection commands print compact text by default and accept `--jso
 - `--param 'KEY=JSON'` passes one JSON literal (`run`, `trigger`, `schedule set`). Repeat per key and wrap strings in double quotes inside single shell quotes.
 - `--idempotency-key KEY` deduplicates starts on `run`, `trigger`, and `demo --run`. Reuse with identical inputs on retry.
 - `--graph-version gv_ID` pins a version on `trigger`, `launchable-graphs`, `set-default`, and `schedule set`.
-- `--state-dir PATH` selects a personal state directory on `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open`, and `doctor --personal`. Other commands read `KORA_STATE_DIR`.
+- `--state-dir PATH` selects a personal state directory on `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open`, and `doctor --personal`. Other commands read `KORA_STATE_DIR`.
 - `--wait` and `--timeout SECONDS` wait `1` to `600` seconds (default `120`) on `trigger` and `result` (`run` and `demo --run` always wait and take `--timeout`).
 - `--limit N` and `--cursor TOKEN` paginate list endpoints (`1` to `100`) and `kora trace` (`--limit` accepts `1` to `50` on `--view turns` only). Keep the same filters, `--attempt`, `--view`, and `--limit` with `next_cursor`.
 
@@ -76,6 +76,7 @@ Guides in [First graph](./first-graph.md) and [Releases](./releases.md).
 | Command | Purpose |
 | --- | --- |
 | `kora compile PATH --format json` | Statically compile a local Python graph to JSON IR |
+| `kora preflight PATH` | Check the graph, start permission and worker status without publishing (`--state-dir`, `--json`) |
 | `kora deploy PATH` | Deploy Python, JSON, or YAML and return its `gv_` ID (`--state-dir`, `--json`) |
 | `kora launchable-graphs [GRAPH]` | List active defaults or inspect a version's schema and `--topology` |
 | `kora set-default GRAPH` | Switch default version (`--graph-version`, `--expected-graph-version`) |

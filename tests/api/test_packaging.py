@@ -1800,6 +1800,7 @@ async def test_installed_sqlite_api_deploys_and_replays_manual_trigger(
     assert isinstance(paths, dict)
     assert set(paths) == {
         RouteName.HEALTH.value,
+        RouteName.GRAPH_PREFLIGHT.value,
         RouteName.GRAPH_VERSIONS.value,
         RouteName.GRAPH_DEFAULT.value,
         RouteName.GRAPH_RUNS.value,
