@@ -1619,7 +1619,7 @@ def compose_application(
     @app.command(
         name="install-agent",
         cls=SingleValueCommand,
-        help="Install a pinned personal Claude Code, Codex or Pi executable.",
+        help="Install a pinned version of Claude Code, Codex or Pi.",
     )
     def install_agent(
         agent: Annotated[str, typer.Argument(help="claude, codex or pi")],

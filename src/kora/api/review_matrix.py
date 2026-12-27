@@ -329,8 +329,9 @@ def report(prepared: Prepared, rows: tuple[Trial, ...]) -> BenchmarkReport:
                     else "still_failing",
                 )
             )
-    return prepared.preview.model_copy(
-        update={
+    return BenchmarkReport.model_validate(
+        {
+            **prepared.preview.model_dump(),
             "state": "running" if result.next_batch else "finished",
             "scores": scores,
             "cases": tuple(cases),

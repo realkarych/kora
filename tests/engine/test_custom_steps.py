@@ -22,9 +22,9 @@ from kora.engine.custom_steps import (
 )
 from kora.ir.agent_secrets import UNENFORCED, NamespaceSecretPolicy, RuntimeEnforcement
 from kora.ir.json import JsonObject
-from kora.observability import LoggingSettings
+from kora.observability import LoggingSettings, SecretAdmissionError
 from kora.protocols.metadata import ProtocolName, parse_protocol_name
-from kora.protocols.secret_value import SecretScope
+from kora.protocols.secret_value import SecretScope, encode_step_request
 from kora.protocols.step import StepContract, StepEffect, StepError, StepPin, StepResult
 
 DEFAULT_LIMITS = StepLimits()
@@ -403,6 +403,25 @@ json.dump({{"message": value if {echo} else "ok"}}, sys.stdout)
     assert plain not in repr((records, secrets, result))
     assert b"fixture-private" not in capture.reader.data
     assert scope.released
+
+
+@pytest.mark.parametrize("released", [False, True])
+def test_step_request_refuses_foreign_or_released_secrets(
+    capture: Capture, released: bool
+) -> None:
+    owner = SecretScope(capture.diagnostics)
+    values = {DATABASE: owner.admit("offline-fixture")}
+    if released:
+        owner.release()
+    scope = owner if released else capture.scope
+
+    try:
+        with pytest.raises(SecretAdmissionError) as error:
+            encode_step_request({}, "request", SECRETS, scope, values)
+    finally:
+        owner.release()
+
+    assert str(error.value) == "step secret unavailable"
 
 
 @pytest.mark.asyncio

@@ -233,7 +233,7 @@ class CustomTriggers:
                 secret = self.resolve(binding.binding_id, scope)
             except (SecretAdmissionError, OSError, ValueError):
                 raise_safe(TriggerRejected("secret_unavailable"))
-            if secret is None or not secret.belongs_to(scope) or not secret.reveal():
+            if type(secret) is not SecretValue or not secret.usable_in(scope):
                 raise TriggerRejected("secret_unavailable")
             yield adapter, secret
         finally:

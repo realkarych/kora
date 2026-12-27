@@ -242,6 +242,21 @@ async def test_preflight_requires_enabled_binding_provider_and_secret(
 
 
 @pytest.mark.asyncio
+async def test_preflight_refuses_a_released_trigger_secret(setup: Setup) -> None:
+    def resolve(binding_id: str, scope: SecretScope) -> SecretValue:
+        value = scope.admit(KEY)
+        scope.release()
+        return value
+
+    engine = replace(setup.engine, resolve=resolve)
+
+    with pytest.raises(TriggerRejected, match="secret_unavailable"):
+        await engine.preflight(setup.binding.binding_id)
+
+    assert not any((await start_rows(engine.database)).values())
+
+
+@pytest.mark.asyncio
 async def test_poll_restart_resumes_after_last_commit_and_replays_duplicates(
     setup: Setup,
 ) -> None:

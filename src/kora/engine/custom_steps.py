@@ -26,7 +26,12 @@ from kora.ir.structured_json import (
 from kora.observability import SecretAdmissionError
 from kora.protocols.common import is_identifier
 from kora.protocols.secret_patterns import SecretMatcher
-from kora.protocols.secret_value import SecretRevealRefused, SecretScope, SecretValue
+from kora.protocols.secret_value import (
+    SecretRevealRefused,
+    SecretScope,
+    SecretValue,
+    encode_step_request,
+)
 from kora.protocols.step import (
     StepAttempt,
     StepContract,
@@ -182,9 +187,7 @@ class StepRegistry:
                 return None
             for ref in required:
                 value = secrets.values.get(ref)
-                if type(value) is not SecretValue or not value.belongs_to(
-                    secrets.scope
-                ):
+                if type(value) is not SecretValue or not value.usable_in(secrets.scope):
                     return None
         source = entry.verified_source()
         return None if source is None else (contract, source)
@@ -234,7 +237,13 @@ class StepRegistry:
                 )
                 if not _valid(data, contract.input_schema, matcher):
                     return StepResult(StepError.INPUT_INVALID, tuple(attempts))
-                payload = _request(contract, secrets, data, key)
+                payload = encode_step_request(
+                    data,
+                    key,
+                    contract.allowed_secrets,
+                    secrets.scope if secrets else None,
+                    secrets.values if secrets else {},
+                )
             except (SecretAdmissionError, SecretRevealRefused):
                 return StepResult(StepError.STEP_UNAVAILABLE, tuple(attempts))
             if len(payload) > limits.input_bytes:
@@ -261,18 +270,6 @@ class StepRegistry:
             ):
                 break
         return StepResult(attempts[-1].error, tuple(attempts), output)
-
-
-def _request(
-    contract: StepContract, secrets: StepSecrets | None, data: JsonValue, key: str
-) -> bytes:
-    supplied: JsonObject = {}
-    if secrets is not None:
-        for ref in contract.allowed_secrets:
-            supplied[ref] = secrets.values[ref].reveal()
-    return encode_snapshot(
-        {"input": data, "step_idempotency_key": key, "secrets": supplied}
-    )
 
 
 def _valid(data: JsonValue, schema: JsonObject, matcher: SecretMatcher) -> bool:

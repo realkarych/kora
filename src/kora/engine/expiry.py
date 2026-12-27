@@ -383,7 +383,7 @@ async def close_expired_waits(
 ) -> None:
     connection = context.connection
     due = (
-        select(wait.c.id, wait.c.kind == WAIT_KIND_EXTERNAL_EVENT)
+        select(wait.c.id)
         .where(wait.c.node_instance_id == node_id, wait.c.status == "open")
         .order_by(wait.c.id)
         .limit(100)
@@ -399,16 +399,9 @@ async def close_expired_waits(
     closed = set_json_field(connection, closed, "revision", next_revision)
     while True:
         with await connection.execute(due) as result:
-            rows = result.all()
-        open_waits = [identity for identity, _ in rows]
+            open_waits = list(result.scalars())
         if not open_waits:
             return
-        for identity, external in rows:
-            if external:
-                await release_route(connection, context.scope.namespace_id, identity)
-                await context.event(
-                    "wait.cancelled", {"wait_id": identity}, now, node_id
-                )
         await connection.execute(
             update(approval_request)
             .where(approval_request.c.wait_id.in_(open_waits))
@@ -432,7 +425,7 @@ async def close_expired_waits(
                 updated_at=now,
             )
         )
-        await connection.execute(
+        with await connection.execute(
             update(wait)
             .where(wait.c.id.in_(open_waits))
             .values(
@@ -445,7 +438,15 @@ async def close_expired_waits(
                 ),
                 updated_at=now,
             )
-        )
+            .returning(wait.c.id, wait.c.kind == WAIT_KIND_EXTERNAL_EVENT)
+        ) as cancelled:
+            external = {identity for identity, is_event in cancelled if is_event}
+        for identity in open_waits:
+            if identity in external:
+                await release_route(connection, context.scope.namespace_id, identity)
+                await context.event(
+                    "wait.cancelled", {"wait_id": identity}, now, node_id
+                )
 
 
 async def expire_run(context: ExpiryContext) -> ExpiryState:

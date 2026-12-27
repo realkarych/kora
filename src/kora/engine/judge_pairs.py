@@ -15,7 +15,7 @@ def blind_orders(a: JudgeRequest, b: JudgeRequest) -> tuple[BlindPair, BlindPair
     if (
         a.answer is None
         or b.answer is None
-        or a.model_copy(update={"answer": b.answer}) != b
+        or a.model_dump(exclude={"answer"}) != b.model_dump(exclude={"answer"})
         or a.answer == b.answer
     ):
         raise ValueError("expected distinct answers to the same question")

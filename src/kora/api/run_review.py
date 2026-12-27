@@ -45,6 +45,7 @@ from kora.models.run_review import (
     REVIEW_BYTES,
     Assess,
     Assessment,
+    BenchmarkReport,
     Decide,
     Draft,
     Handoff,
@@ -160,8 +161,9 @@ class Action:
         end = min((item.expires_at for item in items if item.expires_at), default=None)
         return replace(
             self,
-            entry=self.entry.model_copy(
-                update={
+            entry=ReviewEntry.model_validate(
+                {
+                    **self.entry.model_dump(),
                     "expires_at": end,
                     "sources": tuple("run_" + item.id for item in items),
                 }
@@ -233,7 +235,9 @@ class Action:
             rubric=RUBRIC.version,
             needs_human_review=operation.judge or checked.check != "pass",
         )
-        initial = self.entry.model_copy(update={"assessment": assessment})
+        initial = ReviewEntry.model_validate(
+            {**self.entry.model_dump(), "assessment": assessment}
+        )
         await self.store_entry(initial)
         if not operation.judge:
             return initial
@@ -251,7 +255,9 @@ class Action:
                 checked,
                 assessment,
             )
-        final = self.entry.model_copy(update={"assessment": verdict})
+        final = ReviewEntry.model_validate(
+            {**self.entry.model_dump(), "assessment": verdict}
+        )
         await self.store_entry(final, previous=initial)
         return final
 
@@ -260,16 +266,19 @@ class Action:
     ) -> tuple[ReviewEntry, tuple[Trial, ...]]:
         access = self.access
         preview = prepared.preview
-        current = self.entry.model_copy(
-            update={
-                "comparison": preview.model_copy(
-                    update={"state": "running", "reason": "partial"}
-                )
+        current = ReviewEntry.model_validate(
+            {
+                **self.entry.model_dump(),
+                "comparison": BenchmarkReport.model_validate(
+                    {**preview.model_dump(), "state": "running", "reason": "partial"}
+                ),
             }
         )
         if isinstance(operation, Matrix):
             if operation.action == "preview":
-                return self.entry.model_copy(update={"comparison": preview}), ()
+                return ReviewEntry.model_validate(
+                    {**self.entry.model_dump(), "comparison": preview}
+                ), ()
             if operation.plan_digest != preview.plan_digest or (
                 preview.budget in ("unknown", "over")
                 and not operation.accept_unknown_or_over
@@ -299,8 +308,8 @@ class Action:
                     ),
                 )
                 rows += trials(prepared, pair, repeat, answers)
-                updated = current.model_copy(
-                    update={"comparison": report(prepared, rows)}
+                updated = ReviewEntry.model_validate(
+                    {**current.model_dump(), "comparison": report(prepared, rows)}
                 )
                 if isinstance(operation, Matrix):
                     await self.store_entry(updated, previous=current)
@@ -330,8 +339,12 @@ class Action:
                 for run in group.view.runs
             ]
             if isinstance(operation, Decide):
-                entry = self.include(tuple(items)).entry.model_copy(
-                    update={"cause_id": operation.cause_id, "reason": operation.reason}
+                entry = ReviewEntry.model_validate(
+                    {
+                        **self.include(tuple(items)).entry.model_dump(),
+                        "cause_id": operation.cause_id,
+                        "reason": operation.reason,
+                    }
                 )
             else:
                 saved = await store.entries(
@@ -360,8 +373,9 @@ class Action:
                     plan.cases[0], plan.cases[1:], plan.checker_sha256
                 )
                 items.extend(record.source for record in prepared.inputs.values())
-                entry = self.include(tuple(dict.fromkeys(items))).entry.model_copy(
-                    update={
+                entry = ReviewEntry.model_validate(
+                    {
+                        **self.include(tuple(dict.fromkeys(items))).entry.model_dump(),
                         "cause_id": operation.cause_id,
                         "reason": evidence.change,
                         "benchmark_key": benchmark.key,
@@ -397,8 +411,9 @@ class Action:
                 or comparison.state != "running"
             ):
                 raise Refused()
-            cancelled = comparison.model_copy(
-                update={
+            cancelled = BenchmarkReport.model_validate(
+                {
+                    **comparison.model_dump(),
                     "state": "cancelled",
                     "recommendation": None,
                     "reason": "stopped",
@@ -409,12 +424,17 @@ class Action:
                 access.selected.id,
                 previous.key,
                 saved[0].document,
-                _encode(previous.model_copy(update={"comparison": cancelled})),
+                _encode(
+                    ReviewEntry.model_validate(
+                        {**previous.model_dump(), "comparison": cancelled}
+                    )
+                ),
                 access.now,
             ):
                 raise Refused()
-            entry = self.entry.model_copy(
-                update={
+            entry = ReviewEntry.model_validate(
+                {
+                    **self.entry.model_dump(),
                     "benchmark_key": previous.key,
                     "sources": previous.sources,
                     "expires_at": previous.expires_at,

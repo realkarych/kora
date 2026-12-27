@@ -258,8 +258,12 @@ async def judge(
     assessment: Assessment,
 ) -> Assessment:
     if provider is None or not sample.ci:
-        return assessment.model_copy(
-            update={"judge": "unavailable", "needs_human_review": True}
+        return Assessment.model_validate(
+            {
+                **assessment.model_dump(),
+                "judge": "unavailable",
+                "needs_human_review": True,
+            }
         )
     run = "unavailable" if result is None else result.run_id
     answer = checked.answer
@@ -304,11 +308,12 @@ async def judge(
         checked.check,
     )
     if isinstance(request, str):
-        return assessment.model_copy(
-            update={"judge": request, "needs_human_review": True}
+        return Assessment.model_validate(
+            {**assessment.model_dump(), "judge": request, "needs_human_review": True}
         )
-    base = assessment.model_copy(
-        update={
+    base = Assessment.model_validate(
+        {
+            **assessment.model_dump(),
             "model": provider.profile.model,
             "profile_digest": provider.profile.settings_digest,
             "request_digest": request.digest,
@@ -327,8 +332,9 @@ async def judge(
             cost_microusd=reply.cost_microusd,
             budget_microusd=2**63 - 1,
         )
-        base = base.model_copy(
-            update={
+        base = Assessment.model_validate(
+            {
+                **base.model_dump(),
                 "input_tokens": reply.input_tokens,
                 "output_tokens": reply.output_tokens,
                 "judge_microusd": reply.cost_microusd,
@@ -347,8 +353,9 @@ async def judge(
             verdict=reply.verdict,
         )
         label = judgment.verdict.label
-        return base.model_copy(
-            update={
+        return Assessment.model_validate(
+            {
+                **base.model_dump(),
                 "judge": label,
                 "citation": judgment.verdict.citations[0].ref.event_id,
                 "reason": "weak_quote"
@@ -358,6 +365,6 @@ async def judge(
             }
         )
     except (httpx.HTTPError, TimeoutError, OSError):
-        return base.model_copy(update={"judge": "unavailable"})
+        return Assessment.model_validate({**base.model_dump(), "judge": "unavailable"})
     except (ValidationError, ValueError):
         return base
