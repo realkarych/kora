@@ -158,8 +158,12 @@ def assess(
     result: Judgment | None,
     calibration: Calibration | None,
 ) -> Assessment:
+    if current == "unavailable":
+        return "unavailable"
     if hard_check == "fail":
         return "fail"
+    if hard_check == "error":
+        return "checker_error"
     if isinstance(current, str):
         return current
     if hard_check != "pass" or result is None:
@@ -197,8 +201,12 @@ def automatic_coverage(slots: tuple[ReviewSlot, ...]) -> Coverage:
     eligible = [row.assessment for row in slots if row.origin == "production"]
     skipped = eligible.count("not_selected")
     selected = len(eligible) - skipped
-    scored = sum(
-        value in ("supports", "does_not_support", "needs_human_review")
-        for value in eligible
+    scored_outcomes = (
+        "supports",
+        "does_not_support",
+        "needs_human_review",
+        "fail",
+        "deterministic_failure",
     )
+    scored = sum(value in scored_outcomes for value in eligible)
     return Coverage(len(eligible), selected, scored, selected - scored, skipped)

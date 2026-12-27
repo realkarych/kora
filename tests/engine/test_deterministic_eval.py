@@ -120,7 +120,7 @@ def test_confirmed_failure_survives_incomplete_evidence() -> None:
 
 @pytest.mark.parametrize(
     ("matches", "updates"),
-    [(False, (0, 1, 3, 4)), (True, (0, 0, 0, 0))],
+    [(False, (0, 1, 3, 4)), (True, (0, 0, 0, 0)), (True, (1, 1, 3, 4))],
 )
 def test_checkout_counterfactuals(matches: bool, updates: tuple[int, ...]) -> None:
     observation = reproduction(matches, updates)

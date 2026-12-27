@@ -49,7 +49,11 @@ class Checkout:
 def reproduction(
     source_matches: bool, updates: tuple[int, ...]
 ) -> Literal["late_update", "not_reproduced"]:
-    if not source_matches or not any(0 < delay <= 4 for delay in updates):
+    if (
+        not source_matches
+        or 0 not in updates
+        or not any(0 < delay <= 4 for delay in updates)
+    ):
         return "not_reproduced"
     return "late_update"
 

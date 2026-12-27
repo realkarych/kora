@@ -200,6 +200,19 @@ def test_no_request_or_result_after_loss_of_access(change: dict[str, object]) ->
     result = assess("pass", packet, prior, None)
 
     assert packet == result == "unavailable"
+    assert assess("fail", packet, prior, None) == "unavailable"
+    assert assess("error", packet, prior, None) == "unavailable"
+
+
+def test_checker_error_and_incomplete_evidence_remain_distinct() -> None:
+    packet = request()
+    prior = judge(packet, "supports")
+
+    error = assess("error", packet, prior, None)
+    incomplete = assess("incomplete", packet, prior, None)
+
+    assert error == "checker_error"
+    assert incomplete == "incomplete"
 
 
 def test_expired_source_never_produces_judge_input() -> None:
@@ -208,6 +221,7 @@ def test_expired_source_never_produces_judge_input() -> None:
     packet = prepare_review(access(), expired, None, RUBRIC, "incomplete")
 
     assert packet == "unavailable"
+    assert assess("fail", packet, None, None) == "unavailable"
 
 
 @pytest.mark.parametrize(
@@ -395,6 +409,21 @@ def test_swapped_blind_pairs_expose_position_and_length_effects() -> None:
     assert longer == PairAudit(order_sensitive=False, longer_choices=2, human_matches=2)
 
 
+def test_coverage_counts_confirmed_failures_as_scored() -> None:
+    slots = (
+        ReviewSlot("production", "fail"),
+        ReviewSlot("production", "deterministic_failure"),
+        ReviewSlot("production", "checker_error"),
+        ReviewSlot("production", "incomplete"),
+    )
+
+    report = automatic_coverage(slots)
+
+    assert report == Coverage(
+        eligible=4, selected=4, scored=2, unknown=2, not_selected=0
+    )
+
+
 def test_coverage_keeps_unknown_and_excludes_feedback_loops() -> None:
     slots = (
         *([ReviewSlot("production", "supports")] * 3),
@@ -474,6 +503,7 @@ def test_no_automatic_review_of_feedback(origin: str) -> None:
     packet = prepare_review(access(), prior, CAUSE, RUBRIC, "pass")
 
     assert packet == "unavailable"
+    assert assess("fail", packet, None, None) == "unavailable"
 
 
 @pytest.mark.parametrize(
