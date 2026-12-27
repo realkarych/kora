@@ -100,7 +100,7 @@ kora install-agent codex
 
 `kora doctor --personal` verifies platform, runtime, binary, and service without launching an agent or checking your Claude or ChatGPT login.
 
-Once signed in, you can opt in to a live test run of the bundled `feedback` graph. `kora demo --run` sends four synthetic messages through the active service’s Claude or ChatGPT subscription, publishes `feedback` as the default version, and uses idempotency key `kora-demo-feedback-v1` so repeating the command recovers the same run.
+Once signed in, you can opt in to a live test run of the bundled `feedback` graph. `kora demo --run` sends four synthetic messages through the active service’s Claude or ChatGPT subscription and publishes `feedback` as the default version. Repeating `kora demo --run` brings back the same run by default.
 
 ```sh
 kora demo --run

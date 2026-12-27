@@ -131,11 +131,11 @@ Give your teammate the namespace, graph name, `number` and `graph_version_id` fr
 kora launchable-graphs support_topic --namespace default --json
 ```
 
-Check that both the number and ID match the receipt and that `params_schema` requires `message`. Stop on a mismatch. Replace `gv_ID` with that ID and use a fresh request key for each new run.
+Check that both the number and ID match the receipt and that `params_schema` requires `message`. Stop on a mismatch. Replace `gv_ID` with that ID.
 
 ```sh
 kora trigger support_topic --namespace default --graph-version gv_ID \
-  --param 'message="Late delivery"' --idempotency-key ticket-123 --json
+  --param 'message="Late delivery"' --json
 ```
 
 Before publishing, `kora run` checks the supplied parameters against the local graph schema. A refusal exits with status 1 and `API003` without publishing a version or changing the default. The service still validates each start. If deployment succeeds and the start request fails, human output identifies the published or reused version. A newly published version became the default even if the start failed. Use the printed [rollback command](#switch-the-default-version) with the ID from the previous receipt. The CLI preserves the API error envelope with `--json`.
@@ -146,7 +146,7 @@ For an existing compiled YAML definition, use `kora deploy graph.yaml --json` or
 
 Preserve the key order and value types when converting a definition. Equivalent YAML and JSON reuse the same release under the same execution contract. The clients send JSON to the API, which checks the full request against its 4 MiB limit and validates the graph. Compilation still produces JSON.
 
-The shared client checks the returned `ir_digest` against the submitted definition and an accepted run's version against any explicit selection. A mismatch yields `CLT003` with an unknown outcome. Check server state before retrying. To recover a start receipt, reuse the same request key and arguments.
+The shared client checks the returned `ir_digest` against the submitted definition and an accepted run's version against any explicit selection. A mismatch yields `CLT003` with an unknown outcome. Check server state before retrying. If the original start included a key, reuse it with the same arguments to recover the receipt.
 
 The [two-commit test](../tests/team_authorization/test_git_release.py) uses separate users and a test execution profile. It stops at run acceptance. Repeating a deployment with the same definition and execution contract reuses its active version. With versions 1 and 2 both active, publishing version 1 again returns its ID. The catalog and a new unpinned start still select version 2.
 
@@ -285,7 +285,9 @@ kora open run_ID
 
 Use `--json` on either discovery command for the API response. The operating MCP tool `kora_launchable_graphs` takes `namespace` for the list and also `graph` for details. Pass the details' `graph_version_id` as `graph_version` to `kora_trigger`. A later deployment or rollback can change the next lookup. Pinning the version preserves the schema you inspected.
 
-Supply a fresh `idempotency_key` (`--idempotency-key` in the CLI) for each intended start. If the response is lost, check the run state before retrying. Replaying an accepted start with the same key and arguments returns the original receipt with `status: pending`, even after the run finishes. Check `kora runs` or `kora events run_ID` for the current state. Without a key, a retry can create another run. The CLI warns about uncertain delivery in human-readable output.
+By default, `kora run`, `kora trigger` and `kora_trigger` request a new run each time. The [API](../src/kora/api/run_trigger_route.py) generates a fresh key when the client omits `Idempotency-Key`. If a response is lost, check `kora runs` before resubmitting. The CLI warns about uncertain delivery in human-readable output.
+
+For [scripted retries](../docs/src/content/docs/runs.md#retry-a-start-from-a-script), supply an optional `--idempotency-key` (MCP `idempotency_key`) on the first request. Choose a unique key for each intended start. Replaying an accepted start with the same key and arguments returns the original receipt with `status: pending`, even after the run finishes. Check `kora runs` or `kora events run_ID` for the current state.
 
 Add `--wait` to `kora trigger` to wait for the accepted run or use `kora result run_ID --wait` to resume waiting. Like `kora run`, both commands poll run events for up to 120 seconds by default and fetch the result when the run finishes. Set `--timeout` to 1–600 seconds to change the wait. A timeout or Ctrl-C stops waiting without cancelling the run. After `run` or `trigger --wait` receives an accepted start, Ctrl-C with `--json` prints that receipt to stdout, sends recovery guidance to stderr and exits with status 130. This receipt describes acceptance. Use `kora result` to retrieve the final output.
 
@@ -309,7 +311,7 @@ The API checks namespace access, the request body and selectors before a list, d
 
 Writes still fail fast when the preparation slot is busy. If a write competes with queued reads, the next reader gives a retry up to 50 milliseconds to take the free slot. A full queue, an expired wait or preparer shutdown returns HTTP 503 (`API011`). Retry the read with the same selectors. Once admitted, a read that exceeds its time or size budget returns HTTP 409 (`read_budget_exceeded`).
 
-On HTTP 503 (`API011`), `kora deploy` and the deployment step of `kora run` retry the same version request up to three times, waiting 100, 250 and 500 milliseconds. The CLI never retries a start automatically. If the service stays busy, human output identifies the failed step. Retry a start with the same idempotency key and arguments.
+On HTTP 503 (`API011`), `kora deploy` and the deployment step of `kora run` retry the same version request up to three times, waiting 100, 250 and 500 milliseconds. The CLI never retries a start automatically. If the service stays busy, human output identifies the failed step. If the start included a key, retry with the same key and arguments. Otherwise check for an existing run first.
 
 The CLI, operating MCP and [console](../web/tests/browser/graph-launch.ts) reject the entire [catalog page](../tests/client/test_graph_pages.py) with `CLT003` if graph names repeat or arrive out of order, two graphs share a `graph_version_id`, the page exceeds the requested limit, or `next_cursor` repeats the supplied cursor. Different graphs can have the same version number. An empty page with a new cursor is valid.
 

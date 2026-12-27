@@ -61,7 +61,6 @@ kora session
 kora launchable-graphs support_topic --json
 gv_id="gv_01J00000000000000000000001"
 kora trigger support_topic --graph-version "$gv_id" \
-  --idempotency-key ticket-123 \
   --param 'message="My parcel arrived three days late."' \
   --json
 ```

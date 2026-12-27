@@ -14,9 +14,9 @@ Plain `kora run` prints only the answer JSON. Running `classify_support` from th
 
 ## Replays, new runs, and retries
 
-**What happens if I send the same request twice?** Repeating `--idempotency-key support-001` with the same parameters returns the original `run_` without calling the model again. Reusing `support-001` with different parameters fails with `API004`.
+**What happens if I run the same command twice?** By default, `kora run` requests a new run each time. Use `kora result run_ID` to read a saved answer. A script can [retry a request without starting a second run](./runs.md#retry-a-start-from-a-script).
 
-**Why does one run sometimes have several `att_` IDs?** Sending a new key (`support-002`) starts a second `run_`. Retrying the `classify` node stays inside the same `run_` and creates a new attempt (`att_...`).
+**Why does one run sometimes have several `att_` IDs?** Retrying the `classify` node stays inside the same `run_` and creates a new attempt (`att_...`).
 
 ## <span id="status-artifacts-usage-and-failures"></span>How to read a run result
 

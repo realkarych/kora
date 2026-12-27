@@ -48,22 +48,21 @@ kora doctor --personal
 
 | Код | Причина | Что делать |
 | --- | --- | --- |
-| `API003` | Пропущен обязательный параметр, строка в `--param` не оформлена как JSON, целое потеряло точность как float или канонический `params` больше 65 536 байт на агентных запусках (общий лимит 4 MiB) | Посмотрите схему через `kora launchable-graphs <graph>`, заключите JSON-строки в двойные кавычки внутри одинарных и повторите с тем же `--idempotency-key` (ключ остаётся свободным) |
-| `API004` | Тот же `--idempotency-key` передан с другими параметрами или другой версией графа | Выберите новый `--idempotency-key` для новой задачи или отправьте точно те же исходные параметры и версию, чтобы получить исходную квитанцию |
-| `API002` (`run_backlog_full`) | Пространство имён достигло лимита `max_pending_runs` (ключ остался свободным) | Проверьте `kora runs --status running` и `kora runs --status pending`, дождитесь освобождения очереди и повторите с тем же ключом и входами |
+| `API003` | Пропущен обязательный параметр, строка в `--param` не оформлена как JSON, целое потеряло точность как float или канонический `params` больше 65 536 байт на агентных запусках (общий лимит 4 MiB) | Посмотрите схему через `kora launchable-graphs <graph>`, заключите JSON-строки в двойные кавычки внутри одинарных и повторите команду с исправленными параметрами |
+| `API004` | Тот же `--idempotency-key` передан с другими параметрами или другой версией графа | Для нового запуска уберите флаг или выберите новый ключ. Чтобы [найти исходный запуск](./runs.md#повтор-запроса-из-скрипта), повторите исходный запрос с его ключом |
+| `API002` (`run_backlog_full`) | Пространство имён достигло лимита `max_pending_runs` | Проверьте `kora runs --status running` и `kora runs --status pending`, дождитесь места в очереди и повторите команду |
+
+Для [первого графа](./first-graph.md) команда `kora launchable-graphs classify_support` покажет схему входов опубликованной версии. Чтобы запустить граф из локального файла, передайте `message` как JSON-строку.
 
 ```sh
-kora launchable-graphs classify_support
-kora run graph.py \
-  --idempotency-key support-001 \
-  --param 'message="My parcel is missing."'
+kora run graph.py --param 'message="My parcel is missing."'
 ```
 
 ## Ошибки выходов, схем и ветвлений
 
 | Ошибка или симптом | Причина | Что делать |
 | --- | --- | --- |
-| Запуск успешен, но метка неверна или получено `false` | `succeeded` подтверждает только валидный JSON по `output_schema`, при этом модель может ошибиться или вернуть `approved: false` | Проверьте `kora inputs run_ID` и `kora trace run_ID --view prompt`, уточните промпт в `graph.py` и запустите с новым ключом |
+| Запуск успешен, но метка неверна или получено `false` | `succeeded` подтверждает только валидный JSON по `output_schema`, при этом модель может ошибиться или вернуть `approved: false` | Проверьте `kora inputs run_ID` и `kora trace run_ID --view prompt`, уточните промпт в `graph.py` и запустите граф заново |
 | `artifact_invalid` | Ответ нарушил `output_schema`, путь `select(...)` не нашёл поле или `Coalesce` получил ноль либо несколько активных входов | Выполните `kora trace run_ID` и сопоставьте `attempt_id` с `standalone.personal_artifact_invalid` в `service.log` (`output_schema_*`, `missing_field`, `coalesce_requires_one_input`) |
 | `unknown_message_id`, `duplicate_message_id`, `missing_message_id`, `invalid_topic`, `unknown_candidate_id`, `duplicate_candidate_id` | Встроенная проверка отчёта нашла выдуманный, пропущенный или дублирующийся ID либо недопустимую тему | Сверьте `kora inputs run_ID` с `kora artifacts run_ID` и `kora artifact art_ID` или откройте **Compare with run inputs** в [веб-консоли](./console.md) |
 | `cel_bound_exceeded` | Проекция данных для ветвления превысила 256 значений (с учётом контейнеров) или 4 096 байт компактного UTF-8 JSON | Найдите `engine.branch.failed` в `service.log` (`values_limit_256` или `bytes_limit_4096`) и сузьте вход ветвления через `select(...)` |
@@ -83,8 +82,8 @@ kora artifact art_ID
 | --- | --- | --- |
 | Таймаут `CLT002` или Ctrl-C | `kora run`, `trigger --wait` и `result --wait` по умолчанию ждут 120 секунд (`--timeout` принимает от `1` до `600`). Прерывание оставляет запуск активным. | Продолжите ожидание через `kora result run_ID --wait --timeout 600`, проверьте `kora events run_ID` или отмените через `kora cancel run_ID --preview` |
 | Шаг не повторился после сбоя | По умолчанию даётся одна попытка. Ошибка `provider_limited` сразу останавливает шаг. Неверная метка, которую допускает схема, не вызывает `artifact_invalid`. | Добавьте `Retry` в импорт из `kora.dsl` и укажите `retry=Retry(max_attempts=2)` на [подходящем шаге](./retries.md). Проверьте `kora events run_ID` и сделайте паузу после `provider_limited`. |
-| `worker_shutdown` | Персональный сервис остановили во время работы шага | Перезапустите `kora up`, проверьте учтённый расход через `kora cost run_ID` и создайте новый запуск с новым `--idempotency-key` |
-| HTTP 503 `API011` при публикации или чтении | Временно заняты слоты подготовки графов или чтения | `kora deploy` и `kora run` сами повторяют публикацию до 3 раз. Чтения повторите напрямую, а старт — с тем же `--idempotency-key` и входами. |
+| `worker_shutdown` | Персональный сервис остановили во время работы шага | Перезапустите `kora up`, проверьте учтённый расход через `kora cost run_ID` и создайте новый запуск |
+| HTTP 503 `API011` при публикации, запуске или чтении | Временно заняты слоты подготовки графов или чтения | `kora deploy` и `kora run` сами повторяют публикацию до 3 раз. Запрос на чтение можно повторить сразу. Если при запуске указали ключ, повторите запрос с тем же ключом и параметрами. Иначе сначала проверьте `kora runs`. |
 
 ```sh
 kora events run_ID
