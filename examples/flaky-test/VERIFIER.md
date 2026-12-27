@@ -109,8 +109,10 @@ verifier above under the server account and keeps it running. Use the printed
 absolute directory as `private` in the next terminal. Do not use an existing
 developer repository. The bare copy must be private and writable by the server.
 
-1. Create a local baseline from the exact test printed by the verifier.
-   Use a new directory and a clean Git configuration. The example needs no remote.
+### 1. Create the local baseline
+
+Create a local baseline from the exact test printed by the verifier.
+Use a new directory and a clean Git configuration. The example needs no remote.
 
 ```sh
 mkdir -p "$private/source/tests"
@@ -124,18 +126,22 @@ git -C "$private/checkout.git" remote remove origin
 base=$(git -C "$private/checkout.git" rev-parse main)
 ```
 
-2. An Editor publishes the Docker export on that installation. Ask the
-   namespace Admin to enable the graph account. Give the operator the
-   returned version ID. Keep every user's CLI token separate.
+### 2. Publish the graph
+
+An Editor publishes the Docker export on that installation. Ask the
+namespace Admin to enable the graph account. Give the operator the
+returned version ID. Keep every user's CLI token separate.
 
 ```sh
 kora deploy "$private/review.docker.json" --json > "$private/release.json"
 version=$(jq -er .graph_version_id "$private/release.json")
 ```
 
-3. On the server host, with the approved version in `version`, pin the local
-   repository, file and check. The binding admits one explicit manual request.
-   Use the same checkout, environment and Git search path as the server.
+### 3. Configure the repair
+
+On the server host, with the approved version in `version`, pin the local
+repository, file and check. The binding admits one explicit manual request.
+Use the same checkout, environment and Git search path as the server.
 
 ```sh
 export KORA_TEAM_REVIEW_REPOSITORIES=$(jq -cn --arg dir "$private/checkout.git" '{checkout:$dir}')
@@ -160,9 +166,11 @@ Restart `kora serve-team` with both variables added to its existing settings.
 Wait for the bound worker to register. Give the Operator the version and key.
 No repository access or checker credentials need to go to the worker.
 
-4. The Operator checks the [confirmed issue](../ci-intake/README.md) and
-   starts that exact graph. Use the values from steps 2 and 3 for `version`
-   and `key`. Retain the original JSON inputs and key for an interrupted retry.
+### 4. Start one attempt
+
+The Operator checks the [confirmed issue](../ci-intake/README.md) and
+starts that exact graph. Use the values from steps 2 and 3 for `version`
+and `key`. Retain the original JSON inputs and key for an interrupted retry.
 
 ```sh
 params=$(.venv/bin/python -I -B examples/flaky-test/check.py --params)
@@ -177,9 +185,11 @@ turn, a rejected edit ends the run without a review. Only a verified proposal
 can create a private `kora/review/<run-id>` branch. The working tree and
 `main` stay unchanged. An idempotent replay returns the same receipt.
 
-5. A different teammate with Viewer, transcripts and approve opens **Commit
-   reviews** in the console or uses `kora bound-inbox --namespace default --json`.
-   Review the exact commit, diff, original failure and verification report.
-   Decide within one hour. A moved or missing branch blocks approval. A local
-   approval alone never changes GitHub. The [next exercise](learning/README.md)
-   uses a separate decision for a proposed change to the graph.
+### 5. Review the commit
+
+A different teammate with Viewer, transcripts and approve opens **Commit
+reviews** in the console or uses `kora bound-inbox --namespace default --json`.
+Review the exact commit, diff, original failure and verification report.
+Decide within one hour. A moved or missing branch blocks approval. A local
+approval alone never changes GitHub. The [next exercise](learning/README.md)
+uses a separate decision for a proposed change to the graph.
