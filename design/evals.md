@@ -24,6 +24,8 @@ flowchart LR
 
 ## Planned Git flaky-test workflow
 
+The [bounded checkout example](../examples/flaky-test/VERIFIER.md) already carries one verified local change into Inbox. The [learning exercise](../examples/flaky-test/learning/README.md) reviews a separate change to the graph after a person confirms the regression case. It checks the original failure, accepted wait, missed update and stale banner. These are deterministic controls on a single example. Neither a new skill nor a new default graph version is installed automatically.
+
 The planned Git workflow described in [`ir.schema.json`](../knowledge/specs/ir.schema.json) and the [authoring roadmap](#3-authoring-dx-and-fleet-ergonomics) extends this same static graph model to code changes. A CI webhook starts a coding agent with pinned local skills and a read-only CI MCP server (ignoring repository configs by default) while holding zero push or merge access. An independent check command with protected verifier and config paths stress-runs the test and rejects added sleeps, retries, or skips. Human approval binds to the exact candidate diff and check digests before a separate privileged publisher opens the PR, and saved failures keep their inputs, traces, artifacts, and recorded cost to feed the next graph version.
 
 ## 1. Skills and MCP capabilities

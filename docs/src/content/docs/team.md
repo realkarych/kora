@@ -85,6 +85,8 @@ When your server operator configured trusted local Git repositories, **Your sess
 
 Approving an **Inbox** or **Commit reviews** item finishes only that review step in Kora. It does not push code, open a pull request, or merge a branch.
 
+For a local repair, open **Local repair diff and reports (untrusted)**. Compare the original failure with the verification report. In the checkout example, the test should wait for an update and keep its banner assertion. Reject a fixed sleep. A teammate other than the person who started the run has one hour to decide. A local approval leaves the developer's branch untouched.
+
 ## Expected limits in team mode
 
 - Without **Transcripts**, `kora result`, `kora inputs`, `kora trace`, and artifact previews return `403 API005`. **Viewer** still reads run lists, events, costs, and artifact digests.

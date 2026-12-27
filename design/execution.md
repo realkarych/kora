@@ -105,17 +105,7 @@ graph on a local personal service with recorded replies. The service saves
 both schema-valid proposals. A separate process reads the saved output and
 rejects the fixed delay even when it covers every scheduled update.
 
-This offline result has no publication authority. The
-[planned Git workflow](evals.md#planned-git-flaky-test-workflow) still needs
-an admitted team execution path, a trusted checkout, isolated verification of
-the exact candidate commit and a producer of [commit-bound
-reviews](interfaces.md#review-a-commit-bound-approval). The producer must call
-[`open_bound_approval`](../src/kora/engine/bound_approval.py) on an active run
-with a review node, an artifact from that run, a trusted Git reference and
-digests of the diff and checks. The example graph ends when the proposal is saved.
-The [team server](../src/kora/standalone/team_server.py) can serve existing
-reviews with OIDC and read-only access to configured local repositories.
-It cannot turn this completed run into a commit review.
+This offline result has no publication authority. To review a commit, start the separate [Team graph](../examples/flaky-test/review.py) with [local repair enabled](architecture.md#preparing-a-verified-local-change). A completed offline proposal cannot be promoted into a review.
 
 ### Prepare one local review commit
 
@@ -125,8 +115,7 @@ separate writable bare copy, its logical repository name, an exact base commit,
 one literal file path and a trusted tool search path. Protect the copy, its
 parents, configuration and Git tools from agents and reviewers. Use a
 self-contained copy without linked worktrees or alternate object stores.
-The [Inbox reader](architecture.md#opting-in-to-commit-reviews) retains its
-own read-only permissions. Its settings never enable a writer.
+The [Inbox reader](architecture.md#opting-in-to-commit-reviews) uses only read operations. The server may write to the selected mirror only through the separate repair setting.
 
 1. Call `read_original()` to get the original bytes, blob ID, SHA-256 digest
    and repository binding. Git reads the pinned commit even if the default
@@ -159,6 +148,16 @@ moved or deleted ref. The writer has no history of deleted refs. The
 [Git tests](../tests/plugins/vcs/git/test_local_candidate.py) exercise this
 boundary with real repositories. The writer cannot open an Inbox wait,
 push a branch or contact a code host.
+
+### From a proposal to a review
+
+The [manual start](../src/kora/engine/start_acceptance.py) checks the operator, worker registration and graph account before asking the checker to reproduce the failure outside the transaction. It checks authority again at acceptance. Only the pinned version and [derived key](../src/kora/standalone/local_repair.py) can start. The same accepted inputs replay the receipt for as long as it is retained. Stop on a conflicting request. The configured version cannot start through a schedule or webhook.
+
+1. The tool-free agent returns one structured edit. A sealed request, verified grant history and Docker closure are required. The first completion transaction rolls back after extracting the exact proposal from the verified attempt.
+2. Outside the writer, the server reads the original, reproduces the failure again and submits the original and proposal to the trusted checker. Its new file must pass the same checks and fit the review. The server stages immutable Git objects without a ref. A refusal fails the review step. An unavailable checker or Git failure is an infrastructure failure. Neither starts another model turn.
+3. The second transaction revalidates the attempt, current authority, source and proposal digest. It saves the output and [opens the review](../src/kora/engine/repair_review.py) together. Only a committed review can make the staged commit reachable through its branch. Cancellation or revoked access during checking can leave unreachable Git objects. A crash before ref creation leaves no approvable branch. A missing ref invalidates the decision at response time. Do not recreate it automatically.
+
+The [integration tests](../tests/team_authorization/test_local_repair.py) use actual Git, a Unix checker process and both Team listeners with a recorded model reply and Docker closure. They test one change to a test and a separate change to the repair graph. They do not qualify a container runtime or prove the reliability of other tests.
 
 ### Personal step retries
 

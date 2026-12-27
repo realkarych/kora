@@ -69,6 +69,10 @@ executes submitted code, changes files, opens an Inbox review or publishes a PR.
 Compiling the graph does not run it. A live personal agent would retain the
 operator's local permissions. This exercise establishes no sandbox guarantee.
 
+## Review the fix and improve the graph
+
+On an opt-in Team installation, [verify one private commit](VERIFIER.md#prepare-a-commit-for-inbox). The proposed wait goes through an independent check and a teammate reviews the exact change in Inbox. Then [review the graph itself](learning/README.md). A change to its schema can prevent a future agent from proposing a sleep.
+
 ## Replay the saved answers on a local service
 
 Run the [system test](../../tests/cli/test_flaky_test_example.py) with a

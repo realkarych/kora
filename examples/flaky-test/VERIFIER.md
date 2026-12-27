@@ -7,6 +7,7 @@ the final LF. The verifier treats this file and the proposed edit as data.
 
 ```sh
 private=$(mktemp -d)
+private=$(cd "$private" && pwd -P)
 mkdir "$private/tests"
 .venv/bin/python -I -B examples/flaky-test/verifier.py --original > "$private/tests/test_checkout.py"
 .venv/bin/python -I -B examples/flaky-test/verifier.py --digest > "$private/digest"
@@ -81,12 +82,104 @@ uv run --offline --no-sync kora compile examples/flaky-test/review.py --format j
 The exporter compiles the same source and changes only `runtime.runtime`
 to `"docker"`. Both documents retain the same source digest. Pin the Docker
 deployment by its returned `graph_version_id` when launching it. The export
-does not deploy a version or check worker readiness. The standalone verifier
-and the Inbox graph require separate integration to attach evidence or
-prepare a local change. The review decision sends nothing to GitHub.
+does not deploy a version or check worker readiness. Without the separate setting below, the graph sends the proposal to the ordinary Inbox. Only the administrator can enable a verified local commit.
 
 Run the offline checks for both documents and the socket protocol.
 
 ```sh
 KORA_TEST_DATABASES=sqlite uv run --offline --no-sync pytest -q tests/cli/test_flaky_verifier.py tests/cli/test_flaky_test_example.py
 ```
+
+## Prepare a commit for Inbox
+
+For a local demonstration with a recorded answer, run the following from
+the Kora checkout. The tests start both Team listeners in process. They
+use a real private checker and bare Git repository and simulate the model
+and container lifecycle. There is no live provider or GitHub connection.
+
+```sh
+KORA_TEST_DATABASES=sqlite uv run --offline --no-sync pytest -q \
+  tests/team_authorization/test_local_repair.py
+```
+
+For an installed exercise, use a disposable [Team installation](../../design/architecture.md#preparing-a-verified-local-change)
+with OIDC, a separately configured Docker Codex worker, Git 2.43+ and
+`jq`. A live worker may use paid model access. The server operator runs the
+verifier above under the server account and keeps it running. Use the printed
+absolute directory as `private` in the next terminal. Do not use an existing
+developer repository. The bare copy must be private and writable by the server.
+
+1. Create a local baseline from the exact test printed by the verifier.
+   Use a new directory and a clean Git configuration. The example needs no remote.
+
+```sh
+mkdir -p "$private/source/tests"
+cp "$private/tests/test_checkout.py" "$private/source/tests/"
+git -C "$private/source" init -q --initial-branch=main
+git -C "$private/source" add tests/test_checkout.py
+git -C "$private/source" -c user.name=Example -c user.email=example@example.invalid \
+  -c commit.gpgSign=false commit -qm 'Reproduce the checkout race'
+git clone -q --bare --no-local "$private/source" "$private/checkout.git"
+git -C "$private/checkout.git" remote remove origin
+base=$(git -C "$private/checkout.git" rev-parse main)
+```
+
+2. An Editor publishes the Docker export on that installation. Ask the
+   namespace Admin to enable the graph account. Give the operator the
+   returned version ID. Keep every user's CLI token separate.
+
+```sh
+kora deploy "$private/review.docker.json" --json > "$private/release.json"
+version=$(jq -er .graph_version_id "$private/release.json")
+```
+
+3. On the server host, with the approved version in `version`, pin the local
+   repository, file and check. The binding admits one explicit manual request.
+   Use the same checkout, environment and Git search path as the server.
+
+```sh
+export KORA_TEAM_REVIEW_REPOSITORIES=$(jq -cn --arg dir "$private/checkout.git" '{checkout:$dir}')
+jq -cn --arg version "$version" --arg base "$base" --arg socket "$private/check.sock" \
+  --arg digest "$(cat "$private/digest")" \
+  '{graph_version:$version, repo:"checkout", path:"tests/test_checkout.py",
+    base_commit:$base, check_socket:$socket, check_sha256:$digest}' > "$private/repair.json"
+export KORA_TEAM_REPAIR=$(cat "$private/repair.json")
+key=$(.venv/bin/python -I -B - <<'PY'
+import json, os
+from kora.standalone.local_repair import read_repair
+
+print(read_repair(os.environ["KORA_TEAM_REPAIR"],
+                  json.loads(os.environ["KORA_TEAM_REVIEW_REPOSITORIES"]),
+                  os.get_exec_path()).key)
+PY
+)
+printf '%s\n' "$key"
+```
+
+Restart `kora serve-team` with both variables added to its existing settings.
+Wait for the bound worker to register. Give the Operator the version and key.
+No repository access or checker credentials need to go to the worker.
+
+4. The Operator checks the [confirmed issue](../ci-intake/README.md) and
+   starts that exact graph. Use the values from steps 2 and 3 for `version`
+   and `key`. Retain the original JSON inputs and key for an interrupted retry.
+
+```sh
+params=$(.venv/bin/python -I -B examples/flaky-test/check.py --params)
+kora trigger review_checkout_repair --namespace default --graph-version "$version" \
+  --idempotency-key "$key" --param "job=$(printf '%s' "$params" | jq -c .job)" \
+  --param "snippet=$(printf '%s' "$params" | jq -c .snippet)" \
+  --param "log=$(printf '%s' "$params" | jq -c .log)" --json
+```
+
+A mismatched original or absent verifier blocks the start. After one model
+turn, a rejected edit ends the run without a review. Only a verified proposal
+can create a private `kora/review/<run-id>` branch. The working tree and
+`main` stay unchanged. An idempotent replay returns the same receipt.
+
+5. A different teammate with Viewer, transcripts and approve opens **Commit
+   reviews** in the console or uses `kora bound-inbox --namespace default --json`.
+   Review the exact commit, diff, original failure and verification report.
+   Decide within one hour. A moved or missing branch blocks approval. A local
+   approval alone never changes GitHub. The [next exercise](learning/README.md)
+   uses a separate decision for a proposed change to the graph.

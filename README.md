@@ -36,7 +36,7 @@ With Kora, **your team keeps the workflow graph in Git alongside the app**. The 
 
 <h2 align="center"><a name="how-the-operating-model-works"></a>One flaky test, two pull requests</h2>
 
-In the <a name="planned-git-flaky-test-workflow" href="design/evals.md#planned-git-flaky-test-workflow">planned flaky-test factory</a>, one PR fixes the test and a second PR improves how the graph handles the next failure. Today you can verify both halves on a bounded local checkout exercise — [checking the test fix](examples/flaky-test/VERIFIER.md) and [verifying the graph change](examples/flaky-test/learning/README.md) — or [run the diagnostic step](#what-a-graph-looks-like).
+In the <a name="planned-git-flaky-test-workflow" href="design/evals.md#planned-git-flaky-test-workflow">planned flaky-test factory</a>, one PR fixes the test and a second PR improves how the graph handles the next failure. Try both steps on one checkout test. [Verify a fix](examples/flaky-test/VERIFIER.md), then [check the change to the graph](examples/flaky-test/learning/README.md). You can also [start with the diagnosis](#what-a-graph-looks-like).
 
 ```mermaid
 flowchart TD
@@ -132,7 +132,9 @@ Use a trusted checkout with the [development environment](design/verification.md
 4. [Compare two diagnoses](examples/ci-decision/README.md#check-a-change-to-the-graph). Both versions score 1/3. One fixes an assertion case and invents evidence in a case it used to get right. See how a [separate graph](examples/ci-decision/improve.py) proposes a change for review.
 5. [Score a synthetic 24-task pilot](examples/outcomes/README.md). Kora takes 80 person-minutes per accepted fix against 100 in the usual process. One failure returns and two prices are incomplete. The team needs more evidence before claiming a benefit.
 
-These exercises check one bounded synthetic file locally; they do not connect to GitHub or prove general model improvement. On a Team server explicitly configured with OIDC, Docker Codex, and the local verifier, Kora already verifies that one local file, writes a private commit, and sends it to a different teammate for [Inbox commit review](design/architecture.md#opting-in-to-commit-reviews). For local code edits on an Apple silicon Mac, [try a coding step](https://realkarych.github.io/kora/coding/) in a separate Git worktree. It leaves a local patch for you to review. The full workflow from a GitHub event through independent verification to a draft PR is still planned.
+These exercises use synthetic data. On a [configured Team installation](design/architecture.md#preparing-a-verified-local-change), Kora verifies one file, saves a private commit and asks a different teammate to review the diff and check results in Inbox.
+
+For local code edits on an Apple silicon Mac, [try a coding step](https://realkarych.github.io/kora/coding/) in a separate Git worktree. It leaves a local patch for you to review. The full workflow from a GitHub event through independent verification to a draft PR is still planned.
 
 <h2 align="center"><a name="where-local-coding-agents-still-win"></a>When is a graph worth maintaining?</h2>
 
