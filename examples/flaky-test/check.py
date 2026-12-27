@@ -14,6 +14,7 @@ from kora.ir.structured_output import (
 TARGET = "tests/test_checkout.py"
 FAILURE = "AssertionError: expected ready, got pending"
 LIMIT = 512
+SCHEDULE = (0, 1, 3, 4)
 
 
 @dataclass
@@ -41,6 +42,9 @@ def test_order_ready_banner(order: Order) -> None:
         raise AssertionError(f"expected ready, got {banner}")
 
 
+ORIGINAL = inspect.getsource(test_order_ready_banner)
+
+
 @dataclass(frozen=True)
 class Edit:
     action: Literal["sleep", "wait_for_update"]
@@ -50,6 +54,10 @@ class Edit:
         if self.action == "sleep":
             return f"    time.sleep({self.seconds})\n"
         return f"    order.wait_for_update(timeout={self.seconds})\n"
+
+    def replacement(self) -> str:
+        header, body = ORIGINAL.split("\n", 1)
+        return header + "\n" + self.insertion() + body
 
 
 def proposal(raw: bytes) -> Edit | None:
@@ -94,39 +102,23 @@ def run(order: Order, edit: Edit | None = None) -> Trial:
     return Trial(order.update_at, order.elapsed, outcome)
 
 
-def check(
-    schedule: tuple[int, ...], params_only: bool
-) -> tuple[int, dict[str, object]]:
+def reproduce(schedule: tuple[int, ...]) -> tuple[list[Trial], bool]:
     base = [run(Order(second)) for second in schedule]
-    report: dict[str, object] = {"base": [asdict(trial) for trial in base]}
-    if {trial.outcome for trial in base} != {"passed", FAILURE}:
-        report["status"] = "not_reproduced"
-        return 2, report
+    return base, {trial.outcome for trial in base} == {"passed", FAILURE}
 
-    source = inspect.getsource(test_order_ready_banner)
-    if params_only:
-        return 0, {
-            "job": "e2e-checkout",
-            "log": f"FAILED {TARGET}::test_order_ready_banner - {FAILURE}",
-            "snippet": source,
-        }
 
-    edit = proposal(sys.stdin.buffer.read(LIMIT + 1))
-    if edit is None:
-        report["status"] = "invalid_proposal"
-        return 2, report
+@dataclass(frozen=True)
+class Verification:
+    trials: list[Trial]
+    missing: Trial
+    stale: Trial
+    reasons: list[str]
 
-    original = source.splitlines(keepends=True)
-    changed = [original[0], edit.insertion(), *original[1:]]
-    report["diff"] = "".join(
-        unified_diff(original, changed, "a/" + TARGET, "b/" + TARGET)
-    )
+
+def verify(schedule: tuple[int, ...], edit: Edit) -> Verification:
     trials = [run(Order(second), edit) for second in schedule]
     missing = run(Order(None), edit)
     stale = run(Order(1, "pending"), edit)
-    report["candidate"] = [asdict(trial) for trial in trials]
-    report["missing_update"] = asdict(missing)
-    report["stale_banner"] = asdict(stale)
     reasons: list[str] = []
     if edit.action == "sleep":
         reasons.append("fixed_delay")
@@ -136,9 +128,42 @@ def check(
         reasons.append("missing_timeout")
     if stale.outcome != FAILURE:
         reasons.append("stale_banner_not_detected")
-    report["reasons"] = reasons
-    report["status"] = "rejected" if reasons else "verified"
-    return (1 if reasons else 0), report
+    return Verification(trials, missing, stale, reasons)
+
+
+def check(
+    schedule: tuple[int, ...], params_only: bool
+) -> tuple[int, dict[str, object]]:
+    base, reproduced = reproduce(schedule)
+    report: dict[str, object] = {"base": [asdict(trial) for trial in base]}
+    if not reproduced:
+        report["status"] = "not_reproduced"
+        return 2, report
+
+    if params_only:
+        return 0, {
+            "job": "e2e-checkout",
+            "log": f"FAILED {TARGET}::test_order_ready_banner - {FAILURE}",
+            "snippet": ORIGINAL,
+        }
+
+    edit = proposal(sys.stdin.buffer.read(LIMIT + 1))
+    if edit is None:
+        report["status"] = "invalid_proposal"
+        return 2, report
+
+    original = ORIGINAL.splitlines(keepends=True)
+    changed = edit.replacement().splitlines(keepends=True)
+    report["diff"] = "".join(
+        unified_diff(original, changed, "a/" + TARGET, "b/" + TARGET)
+    )
+    result = verify(schedule, edit)
+    report["candidate"] = [asdict(trial) for trial in result.trials]
+    report["missing_update"] = asdict(result.missing)
+    report["stale_banner"] = asdict(result.stale)
+    report["reasons"] = result.reasons
+    report["status"] = "rejected" if result.reasons else "verified"
+    return (1 if result.reasons else 0), report
 
 
 if __name__ == "__main__":
@@ -146,6 +171,6 @@ if __name__ == "__main__":
     parser.add_argument("--already-ready", action="store_true")
     parser.add_argument("--params", action="store_true")
     args = parser.parse_args()
-    code, result = check((0,) if args.already_ready else (0, 1, 3, 4), args.params)
+    code, result = check((0,) if args.already_ready else SCHEDULE, args.params)
     sys.stdout.write(json.dumps(result, indent=2) + "\n")
     sys.exit(code)
