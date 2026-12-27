@@ -223,8 +223,10 @@ def settings(sim: Simulation, path: Path) -> JsonObject:
 
 
 @asynccontextmanager
-async def running_app(root: Path) -> AsyncGenerator[tuple[AppHost, Publisher]]:
-    sim = await prepare(root)
+async def running_app(
+    root: Path, simulation: Simulation | None = None
+) -> AsyncGenerator[tuple[AppHost, Publisher]]:
+    sim = simulation or await prepare(root)
     pem = root / "private" / "app.pem"
     host = AppHost(sim, root, signing_key(pem))
     ca = create_authority(root)

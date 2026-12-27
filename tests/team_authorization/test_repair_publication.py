@@ -4,7 +4,8 @@ import subprocess
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -14,16 +15,31 @@ from sqlalchemy import update
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.db.tables import team_membership
+from kora.engine.repair_plan import (
+    DraftIntent,
+    DraftOperation,
+    DraftPublisher,
+    DraftReply,
+)
 from kora.models.action_status import ExternalActionPage
 from kora.models.inbox import BoundInboxReview
 from kora.plugins.authentication.oidc_identity import OidcClient
+from kora.protocols.inbox import BoundApprovalItem
 from kora.standalone.repair_publisher import Source
 from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture, storage_dir
 from tests.api.test_console_bound_inbox import PUBLIC
 from tests.cli.test_flaky_publisher import BRANCH, TARGET, Simulation, running
+from tests.cli.test_flaky_publisher_app import (
+    CREATE,
+    LIVE,
+    PUBLISH,
+    AppHost,
+    running_app,
+)
 from tests.cli.test_flaky_verifier import Server, verifier
 from tests.cli.test_rehearsal import EXAMPLES
+from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.test_oidc import client, signer
 from tests.support.github_host import NUMBER
 from tests.team_authorization.test_local_repair import Practice, pending, practice_flow
@@ -64,6 +80,11 @@ class Stand:
         return ExternalActionPage.model_validate_json(page.content)
 
 
+@pytest.fixture
+def app_target() -> bool:
+    return False
+
+
 @pytest_asyncio.fixture
 async def stand(
     case: TeamCase,
@@ -73,7 +94,9 @@ async def stand(
     storage_dir: Path,
     verifier: Server,
     tmp_path: Path,
+    app_target: bool,
 ) -> AsyncGenerator[Stand]:
+    target = LIVE if app_target else TARGET
     home = tmp_path / "home"
     home.mkdir()
     hosts: list[Simulation] = []
@@ -91,13 +114,16 @@ async def stand(
                 approval_id="0" * 26,
                 revision="0" * 64,
             )
+            fixture = Simulation(directory, source, home)
             host, publisher = await services.enter_async_context(
-                running(tmp_path, simulation=Simulation(directory, source, home))
+                running_app(tmp_path, fixture)
+                if app_target
+                else running(tmp_path, simulation=fixture)
             )
             hosts.append(host)
             return json.dumps(
                 {
-                    "target": TARGET.model_dump(mode="json"),
+                    "target": target.model_dump(mode="json"),
                     "socket": str(publisher.path),
                 }
             )
@@ -120,9 +146,10 @@ async def stand(
         ref = item.target_ref
         assert ref is not None
         assert item.form["destination"] == {
-            name: str(value) for name, value in TARGET.model_dump(mode="json").items()
+            name: str(value) for name, value in target.model_dump(mode="json").items()
         }
         assert "draft PR" in str(item.form["question"])
+        assert ("simulation" not in str(item.form["question"])) == app_target
         (sim,) = hosts
         sim.bind(
             Source(
@@ -138,6 +165,8 @@ async def stand(
             ),
             home,
         )
+        if isinstance(sim, AppHost):
+            assert not sim.grants
         assert not sim.reads
         assert not sim.writes
         yield Stand(p, sim, review)
@@ -250,3 +279,121 @@ async def test_two_schedulers_cannot_race_two_create_calls(stand: Stand) -> None
     assert sum(path == "/git/refs" for path, _ in sim.writes) == 1
     assert sum(path == "/pulls" for path, _ in sim.writes) == 1
     assert page.items[0].confirmed_draft
+
+
+def interrupt_after_effect(p: Practice, operation: DraftOperation) -> Practice:
+    publisher = p.plan.publisher
+    assert publisher is not None
+    prepare = publisher.prepare
+
+    def interrupt(item: BoundApprovalItem) -> DraftIntent:
+        intent = prepare(item)
+
+        async def send(actual: DraftOperation) -> DraftReply:
+            result = await intent.send(actual)
+            if actual == operation:
+                assert result.status in ("published", "created")
+                raise asyncio.CancelledError
+            return result
+
+        return replace(intent, send=send)
+
+    plan = replace(p.plan, publisher=DraftPublisher(publisher.destination, interrupt))
+    return replace(p, team=replace(p.team, repair=plan))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex"])
+@pytest.mark.parametrize("operation", ["publish", "create"])
+async def test_recovery_after_external_write_before_saving_response(
+    stand: Stand, operation: DraftOperation
+) -> None:
+    p, sim = stand.practice, stand.remote
+    service = p.run.case.service
+    assert isinstance(service.clock, AuthorityClock)
+    disturbed = interrupt_after_effect(p, operation)
+    await stand.decide("approve")
+    if operation == "create":
+        assert await p.settle() == "running"
+
+    with pytest.raises(asyncio.CancelledError):
+        await disturbed.settle()
+    before = await stand.actions()
+    progress = await p.settle()
+    service.clock.moment += timedelta(minutes=2)
+    await p.settle()
+    result = await p.settle()
+    after = await stand.actions()
+
+    assert progress == "running"
+    assert result == "succeeded"
+    assert before.items[0].status == "unknown"
+    assert before.items[0].number is None
+    assert sum(path == "/git/refs" for path, _ in sim.writes) == 1
+    assert sum(path == "/pulls" for path, _ in sim.writes) == int(operation == "create")
+    if operation == "publish":
+        assert after.items[0].status == "unknown"
+        assert after.items[0].number is None
+    else:
+        assert after.items[0].status == "reconciled"
+        assert after.items[0].number == NUMBER
+    assert after.items[0].url is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex"])
+async def test_publication_cannot_follow_a_switch_from_simulation_to_github(
+    stand: Stand,
+) -> None:
+    p, sim = stand.practice, stand.remote
+    publisher = p.plan.publisher
+    assert publisher is not None
+    changed = replace(
+        publisher, destination={**publisher.destination, "mode": "github"}
+    )
+    plan = replace(p.plan, publisher=changed)
+    live = replace(p, team=replace(p.team, repair=plan))
+    await stand.decide("approve")
+
+    result = await live.settle()
+    await p.settle()
+    page = await stand.actions()
+
+    assert result == "succeeded"
+    assert not sim.reads
+    assert not sim.writes
+    assert not page.items[0].confirmed_draft
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team_harness", ["codex"])
+@pytest.mark.parametrize("app_target", [True])
+async def test_app_approval_uses_scoped_grants_and_records_the_confirmed_link(
+    stand: Stand,
+) -> None:
+    p, host = stand.practice, stand.remote
+    assert isinstance(host, AppHost)
+    await stand.decide("approve")
+    assert not host.calls
+
+    await p.settle()
+    published = await stand.actions()
+    await p.settle()
+    result = await p.settle()
+    page = await stand.actions()
+
+    assert result == "succeeded"
+    assert host.grants == [
+        {"repository_ids": [LIVE.repository_id], "permissions": scope}
+        for scope in (PUBLISH, CREATE)
+    ]
+    assert published.items[0].confirmed_draft is None
+    assert published.items[0].url is None
+    (draft,) = page.items
+    assert draft.confirmed_draft
+    assert draft.bound_commit_sha == stand.review.item.bound_commit_sha == host.head
+    assert draft.number == NUMBER
+    assert (
+        draft.url == f"https://github.com/{LIVE.owner}/{LIVE.repository}/pull/{NUMBER}"
+    )
+    assert [path for path, _ in host.writes].count("/pulls") == 1
