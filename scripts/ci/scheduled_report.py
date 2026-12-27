@@ -2,11 +2,11 @@ import json
 import os
 import re
 import sys
-import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol, cast
+from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 
 SERVER = "https://github.com"
@@ -308,7 +308,7 @@ class GitHubTracker:
             )
         try:
             reply = urllib.request.build_opener(NoRedirect()).open(request, timeout=30)
-        except urllib.error.HTTPError as refusal:
+        except HTTPError as refusal:
             refusal.close()
             raise
         with reply:
