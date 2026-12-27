@@ -73,7 +73,44 @@ Try omitting `integration-tests` or setting its answer to `null`. Its pair becom
 
 Use 2–8 distinct synthetic jobs and up to 64 KiB of UTF-8 proposal JSON. Keep real logs, identities and secrets out. Unknown jobs, duplicate keys and malformed answers stop the comparison. The exercise withholds unmatched quotes from stdin.
 
-To transfer this to checkout, [append a synthetic case](graph.md#turn-a-miss-into-a-regression-case) in a private copy. For `e2e-checkout`, use `FAILED tests/test_checkout.py::test_order_ready_banner - AssertionError: expected ready, got pending`. A might blame the runner based on `FAILED`. Expect `inspect_test` with the assertion as evidence. Select `--proposal e2e-checkout` and add that answer to the three controls above. This diagnosis alone cannot establish a race. Reproduce it separately, reject `time.sleep(2)`, and verify a bounded wait for the order update with the original assertion intact. A separate graph to propose a change and request a human-reviewed PR remains planned.
+To transfer this to checkout, [append a synthetic case](graph.md#turn-a-miss-into-a-regression-case) in a private copy. For `e2e-checkout`, use `FAILED tests/test_checkout.py::test_order_ready_banner - AssertionError: expected ready, got pending`. A might blame the runner based on `FAILED`. Expect `inspect_test` with the assertion as evidence. Select `--proposal e2e-checkout` and add that answer to the three controls above. This diagnosis alone cannot establish a race. Reproduce it separately, reject `time.sleep(2)`, and verify a bounded wait for the order update with the original assertion intact.
+
+### Propose one CI prompt change for review
+
+A new checkout failure is a product signal. A reviewer finding that the agent blamed the runner on the strength of `FAILED` is a reason to investigate the diagnosis rule. Before sharing anything, have a curator convert the mistake into a synthetic case and another person confirm the expected action and evidence. Keep links to the original incident inside its access and retention boundary. Never turn review comments directly into instructions.
+
+The separate [improvement graph](../examples/ci-decision/improve.py) accepts only the first recorded job and log. Its manual entry point takes the exact `params` of `unit-tests`. A tool-free team Codex step suggests one hint and quotes the target. No controls, free-form feedback or repository access go to this step. The [Inbox](interfaces.md#review-a-team-result) asks a person to confirm the miss and whether the hint merits testing. Check the original log and the proposed instruction before answering. Reject unsupported suggestions and `abstain`. Approval completes only this run. The personal service cannot run this Inbox graph.
+
+From the checkout root, compile locally and exercise the team worker and Inbox with a recorded suggestion. The SQLite test runs in an isolated service and checks both decisions. It makes no provider calls.
+
+```sh
+uv run --offline --no-sync kora compile examples/ci-decision/improve.py --format json
+KORA_TEST_DATABASES=sqlite uv run --offline --no-sync pytest -q tests/cli/test_ci_decision_compare.py
+```
+
+#### Preview the exact change
+
+Try this **handwritten** suggestion. For an actual review use the agent's `result.output` from Inbox and the reviewed `graph.py` source SHA-256. The [preview](../examples/ci-decision/candidate.py) accepts up to 64 KiB of JSON. It checks the example, compiled schemas and literal quote. Only two predefined lines can enter the prompt. The quote never becomes code or instructions.
+
+```sh
+uv run --offline --no-sync python -I -B examples/ci-decision/candidate.py \
+  --preview 454bbc5853b74eabf60f77d1cea3408ea2ecdfe8c2b45e1715c21d806438a6aa <<'JSON'
+{"hint":"quote_mismatch","quote":"expected 12, got 10"}
+JSON
+```
+
+The preview adds “For inspect_test, quote both values if the log shows a mismatch.” The other choice, `prefer_assertion`, adds “Do not infer a runner fault from FAILED alone.” The script compiles a temporary copy and compares [Kora prompt profiles](../src/kora/api/graph_protection.py). Only the prompt and source digest may differ. Standard output is the patch. Standard error gives the new source digest. The checkout stays untouched.
+
+#### Decide whether to keep it
+
+The preview cannot authenticate an Inbox decision or measure a model. The recorded B answers above predate this patch. Never credit them to the candidate.
+
+1. Freeze the baseline commit, reviewed examples, verifier and control set before requesting a suggestion. After human agreement to test, apply the reviewed patch to a separate evaluation copy. Compile it and match its source digest to the preview. Keep the verifier and references outside the candidate's control.
+2. In a separately authorized test installation without production triggers, compare the two pinned versions on identical inputs. Run A then B, then B then A with fresh run IDs. Keep the same worker, model, environment and limits. Retain every attempt, cost and outcome. Publication can switch the default immediately.
+3. For each round, verify the saved inputs and outputs. In a private copy of the synthetic suite replace only the A and B recordings with the observed answers and rerun `compare.py`. Check each row. The target needs `inspect_test` with the mismatch. The disconnect needs `inspect_runner` with evidence of the lost connection. Reject any invented timing. The package failure needs `get_upstream_log` with upstream evidence. A human who sees the answers without version labels must judge the quotes. Reserve additional unseen controls for real decisions and replace any exposed during debugging.
+4. Stop on a regression, missing or cancelled run, damaged evidence, changed conditions or exceeded budget. Read both reports together. A must reproduce the target miss in at least one round. A round where A passed the target cannot demonstrate a fix by itself. B must pass every case in both rounds. An independent person outside the proposal, curation and comparison reviews the exact commit and evidence before any separate practice PR or release. A changed candidate or check needs another comparison. If quality falls, switch future starts back and inspect pinned schedules.
+
+The example opens no PR and changes no release. Triggering comparisons, enforcing reviewer separation across steps and handing an approved commit to a publisher remain separate work.
 
 ### Compare saved runs
 
