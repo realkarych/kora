@@ -6,6 +6,7 @@ import pytest
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
+from kora.ir.agent_workspace import PersonalHarness
 from kora.ir.json import JsonObject
 from kora.models.run_result import RunResult
 from kora.models.runs import AcceptedRun
@@ -27,7 +28,9 @@ __all__ = ["api_capture", "preparer", "storage_dir"]
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("harness", ["pi", "claude"])
 async def test_cli_and_mcp_deploy_and_start_an_agent_in_a_registered_repository(
+    harness: PersonalHarness,
     tmp_path: Path,
     storage_dir: Path,
     api_capture: Capture,
@@ -40,7 +43,7 @@ async def test_cli_and_mcp_deploy_and_start_an_agent_in_a_registered_repository(
     assert cli is not None
     projects, request = checkout(storage_dir.resolve())
     source = tmp_path / "graph.py"
-    source.write_text(graph_source("pi", {"repo": "site", "rev": request.rev}))
+    source.write_text(graph_source(harness, {"repo": "site", "rev": request.rev}))
     turns: list[str] = []
     edited: list[AgentWorkspace] = []
     delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
@@ -53,7 +56,7 @@ async def test_cli_and_mcp_deploy_and_start_an_agent_in_a_registered_repository(
         ['{"tested":true}'] * 3,
         turns,
         delivered,
-        harness="pi",
+        harness=harness,
         projects=projects,
         edit=edited.append,
     )
@@ -79,7 +82,7 @@ async def test_cli_and_mcp_deploy_and_start_an_agent_in_a_registered_repository(
                 result = await kora(["run", str(plan), "--json"], env)
                 assert result.code == 0, result.stderr
                 report = RunResult.model_validate_json(result.stdout)
-                await asyncio.wait_for(delivered.get(), 40)
+                claims = [await asyncio.wait_for(delivered.get(), 40)]
                 card = await tool(operator, "kora_launchable_graphs", target)
                 launched = AcceptedRun.model_validate(
                     await tool(
@@ -93,11 +96,11 @@ async def test_cli_and_mcp_deploy_and_start_an_agent_in_a_registered_repository(
                         },
                     )
                 )
-                await asyncio.wait_for(delivered.get(), 40)
+                claims.append(await asyncio.wait_for(delivered.get(), 40))
                 default = await kora(["trigger", "repair", "--json"], env)
                 assert default.code == 0, default.stderr
                 triggered = AcceptedRun.model_validate_json(default.stdout)
-                await asyncio.wait_for(delivered.get(), 40)
+                claims.append(await asyncio.wait_for(delivered.get(), 40))
             via_mcp = RunResult.model_validate(
                 await saved_result(operator, launched.run_id)
             )
@@ -110,6 +113,7 @@ async def test_cli_and_mcp_deploy_and_start_an_agent_in_a_registered_repository(
     finally:
         await database.close_sqlite_serving()
 
+    assert all(claim.resolved_config["harness"] == harness for claim in claims)
     assert len(turns) == len(edited) == 3
     assert len({item.root for item in edited}) == 3
     assert via_mcp.output == via_cli.output == report.output
