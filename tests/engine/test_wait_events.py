@@ -19,7 +19,7 @@ from kora.db.tables import (
     wait,
 )
 from kora.db.wait_events import ROUTE, WAIT_KIND_EXTERNAL_EVENT
-from kora.engine.expiry import finish_cancelled_run
+from kora.engine.expiry import finish_cancelled_run, record_run_expiry
 from kora.engine.expiry_reads import read_expiry_run
 from kora.engine.staging_maintenance import StagingMaintenance
 from kora.engine.wait_events import (
@@ -368,6 +368,41 @@ async def test_cancel_drops_route_and_buffer_in_run_transaction(
     assert parent["status"] == "cancelled"
     assert case.status(nodes) == "cancelled"
     assert [e["kind"] for e in events].count("wait.cancelled") == 1
+    assert "wait.resolved" not in [e["kind"] for e in events]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recorded", [False, True])
+async def test_tick_cancels_wait_once_at_run_deadline(
+    database: Database, recorded: bool
+) -> None:
+    case = await waiting(database, timeout="30s")
+    case.run.clock.advance(30)
+    expired_at = case.run.clock.now()
+    if recorded:
+        async with database.transaction() as writer:
+            context = await expiry_context(writer, case.run, False)
+            await record_run_expiry(context, expired_at)
+        case.run.clock.advance(1)
+
+    changed = await case.tick(database)
+    async with database.read_transaction() as reader:
+        timer = (await reader.execute(select(wait))).one()
+        route = await reader.scalar(
+            select(inbound_event.c.id).where(inbound_event.c.name.startswith(ROUTE))
+        )
+    again = await case.tick(database)
+    late = await case.send(database)
+    parent, _, events = await case.run.snapshot(database)
+
+    assert timer.status == "cancelled"
+    assert route is None
+    assert changed
+    assert not again
+    assert not late
+    assert parent["deadline_expired_at"] == expired_at
+    assert [e["kind"] for e in events].count("wait.cancelled") == 1
+    assert "wait.timed_out" not in [e["kind"] for e in events]
     assert "wait.resolved" not in [e["kind"] for e in events]
 
 

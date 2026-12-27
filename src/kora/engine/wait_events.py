@@ -33,7 +33,7 @@ from kora.db.wait_events import (
     release_route,
     reserve_key,
 )
-from kora.engine.expiry import observe_run_expiry
+from kora.engine.expiry import finish_run_expiry, observe_run_expiry
 from kora.engine.expiry_context import ExpiryContext, ExpiryState, bounded_json
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.locks import TransitionLocks
@@ -189,20 +189,22 @@ class WaitDelivery(BoundaryModel):
         ).encode()
 
 
-async def _active(context: ExpiryContext, now: datetime) -> bool:
+async def _run_state(context: ExpiryContext, now: datetime) -> ExpiryState:
     context.locks.require_connection(context.connection)
     context.locks.require(context.run_id)
-    return (
-        await context.connection.scalar(
-            select(run.c.id).where(
-                run.c.id == context.run_id,
-                run.c.finished_at.is_(None),
-                run.c.status == "running",
-            )
+    recorded = await context.connection.scalar(
+        select(run.c.deadline_expired_at.is_not(None)).where(
+            run.c.id == context.run_id,
+            run.c.finished_at.is_(None),
+            run.c.status == "running",
         )
-        is not None
-        and await observe_run_expiry(context, observed_at=now) is ExpiryState.ACTIVE
     )
+    if recorded is None:
+        return ExpiryState.REFUSED
+    state = await observe_run_expiry(context, observed_at=now)
+    if recorded and state is ExpiryState.EXPIRED:
+        await finish_run_expiry(context)
+    return state
 
 
 async def open_wait_event(
@@ -219,7 +221,7 @@ async def open_wait_event(
     binding = preflight_wait_event(channels, namespace, spec, now)
     node = node_instance.c
     if (
-        not await _active(context, now)
+        await _run_state(context, now) is not ExpiryState.ACTIVE
         or await connection.scalar(
             select(node.id).where(
                 node.id == node_id,
@@ -406,9 +408,12 @@ async def _finish(
 
 async def activate_wait_event(context: ExpiryContext, wait_id: str) -> bool:
     pending = await _pending(context, wait_id)
-    now = normalise_timestamp(context.clock())
-    if pending is None or not await _active(context, now):
+    if pending is None:
         return False
+    now = normalise_timestamp(context.clock())
+    state = await _run_state(context, now)
+    if state is not ExpiryState.ACTIVE:
+        return state is ExpiryState.EXPIRED
     if pending.observation.current is not None or now >= pending.subscription.deadline:
         await _finish(context, pending, now, pending.observation.current)
     elif pending.observation.buffering:
@@ -528,7 +533,7 @@ class WaitCorrelator:
         ):
             return False
         now = normalise_timestamp(self.clock())
-        if not await _active(context, now):
+        if await _run_state(context, now) is not ExpiryState.ACTIVE:
             return False
         if now >= spec.deadline:
             await _finish(context, pending, now, None)
