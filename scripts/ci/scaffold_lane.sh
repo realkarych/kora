@@ -13,7 +13,7 @@ admit_lane() {
     general-*) python3 -I -B "$(dirname "${BASH_SOURCE[0]}")/lane_limits.py" \
       "$KORA_SCAFFOLD_OS" "${KORA_SCAFFOLD_PYTHON:-}" "$KORA_SCAFFOLD_LANE" ;;
     storage|local-runtime|local-runtime-launch-[12]) ;;
-    local-runtime-2)
+    local-runtime-2|team-worker)
       case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" in
         ubuntu-24.04:3.11.18|ubuntu-24.04:3.15.3|macos-15:3.11.18) ;;
         *) exit 1 ;;
@@ -92,7 +92,7 @@ plan_lanes() {
 lane_selection() {
   KORA_SCAFFOLD_SELECTION=()
   case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_LANE" in
-    *:local-runtime|*:local-runtime-2|*:local-runtime-launch-[12345]) KORA_SCAFFOLD_SELECTION=(-m "not measurement") ;;
+    *:local-runtime|*:local-runtime-2|*:local-runtime-launch-[12345]|*:team-worker) KORA_SCAFFOLD_SELECTION=(-m "not measurement") ;;
     macos-15:storage-source)
       for path in "${KORA_SCHEDULED_MACOS_STORAGE_MODULES[@]}"; do
         KORA_SCAFFOLD_SELECTION+=("--ignore=$path")
@@ -201,7 +201,7 @@ run_lane() {
   read -r -a KORA_SCAFFOLD_ARGUMENTS <<< "$KORA_PYTEST_ARGUMENTS"
   lane_selection
   case "$KORA_SCAFFOLD_LANE" in
-    storage|storage-source|storage-installed-2|local-runtime|local-runtime-2|local-runtime-launch-[12345]) run_special_lane ;;
+    storage|storage-source|storage-installed-2|local-runtime|local-runtime-2|local-runtime-launch-[12345]|team-worker) run_special_lane ;;
     *) run_general_lane ;;
   esac
   printf '%s\n' "$KORA_EXIT" > "$KORA_SCAFFOLD_DIRECTORY/tests.exit"

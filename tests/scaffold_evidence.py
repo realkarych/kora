@@ -29,6 +29,7 @@ from scripts.ci.lane_plan import (
     STORAGE_SOURCE_LANE,
     TABLE,
     TARGET_MILLISECONDS,
+    TEAM_WORKER_LANE,
     UBUNTU_PYTHON_FLOOR,
     Child,
     Durations,
@@ -72,7 +73,11 @@ STORAGE_ARGUMENTS = (*STORAGE_SOURCE_ARGUMENTS, INSTALLED_CONFORMANCE)
 LOCAL_RUNTIME_PATH = "tests/plugins/runtime/local"
 STATIC_CHECK_LANE = "static-checks"
 MACOS_TYPE_CHECK_LANE = "type-checks"
-LOCAL_RUNTIME_SELECTION = ("-m", "not measurement")
+NON_MEASUREMENT = ("-m", "not measurement")
+TEAM_WORKER_TEST = (
+    "tests/team_authorization/test_team_local_worker.py"
+    "::test_local_worker_executes_branch_over_tls"
+)
 LAUNCHER_MODULE = f"{LOCAL_RUNTIME_PATH}/test_launcher.py"
 BOUND_NATIVE_LAUNCH_MODULE = f"{LOCAL_RUNTIME_PATH}/test_bound_native_launch.py"
 CLAUDE_LAUNCHER_MODULE = f"{LOCAL_RUNTIME_PATH}/test_claude_runtime_launcher.py"
@@ -162,6 +167,7 @@ EXTRA_INSTALLED_TESTS = frozenset(
 )
 SPECIAL_PATHS = (*STORAGE_ARGUMENTS, LOCAL_RUNTIME_PATH)
 SPECIAL_MATRIX_ARGUMENTS = {
+    TEAM_WORKER_LANE: (TEAM_WORKER_TEST,),
     "storage": STORAGE_ARGUMENTS,
     "local-runtime": (
         *(
@@ -175,6 +181,7 @@ SPECIAL_MATRIX_ARGUMENTS = {
 }
 SINGLE_REPORT_LANES = (
     *SPECIAL_LANES,
+    TEAM_WORKER_LANE,
     *MACOS_ONLY_LAUNCH_LANES,
     STORAGE_SOURCE_LANE,
     STORAGE_EXTRA_INSTALLED_LANE,
@@ -272,10 +279,12 @@ def evidenced_lanes(
     static_runs_storage = (
         environment_key(operating_system, python) == UBUNTU_PYTHON_FLOOR
     )
+    general = evidenced_general_lanes(operating_system, count, event)
     return (
         *special_lanes(operating_system, python),
         *((STORAGE_SOURCE_LANE,) if static_runs_storage else ()),
-        *evidenced_general_lanes(operating_system, count, event),
+        *((TEAM_WORKER_LANE,) if general else ()),
+        *general,
     )
 
 
@@ -302,11 +311,12 @@ def lane_arguments(operating_system: str, python: str, lane: str) -> tuple[str, 
         return (*ignored, *STORAGE_SOURCE_ARGUMENTS)
     arguments = matrix_arguments(operating_system, python, lane)
     if lane in (
+        TEAM_WORKER_LANE,
         "local-runtime",
         EXTRA_RUNTIME_LANE,
         *local_runtime_launch_lanes(operating_system),
     ):
-        return (*LOCAL_RUNTIME_SELECTION, *arguments)
+        return (*NON_MEASUREMENT, *arguments)
     return arguments
 
 
@@ -381,7 +391,7 @@ Lane = Annotated[
     Field(
         pattern=(
             r"^(?:general-[1-9][0-9]*|storage(?:-source|-installed-2)?"
-            r"|local-runtime(?:-2|-launch-[12345])?)$"
+            r"|local-runtime(?:-2|-launch-[12345])?|team-worker)$"
         )
     ),
 ]
@@ -648,6 +658,8 @@ def write_storage_selection(
 
 
 def is_general(node: str) -> bool:
+    if node.partition("[")[0] == TEAM_WORKER_TEST:
+        return False
     module = module_of(node)
     return not any(
         module == path or module.startswith(f"{path}/") for path in SPECIAL_PATHS
@@ -715,11 +727,19 @@ def validate_lane(directory: Path, receipt: LaneReceipt) -> dict[str, frozenset[
         nodes = junit_nodes(report, 16777216)
         if not nodes or any(nodes & other for other in reports.values()):
             raise EvidenceFailure("lane children overlap or are empty")
-        if receipt.lane not in SINGLE_REPORT_LANES:
+        if receipt.lane not in SINGLE_REPORT_LANES or receipt.lane == TEAM_WORKER_LANE:
             junit_milliseconds(report)
         reports[name] = nodes
     if receipt.lane == "local-runtime":
         validate_local_runtime(receipt.operating_system, reports["junit"])
+    if receipt.lane == TEAM_WORKER_LANE:
+        required = frozenset(
+            identity(f"{TEAM_WORKER_TEST}[{database}-branch-{harness}]")
+            for database in receipt.databases.split(",")
+            for harness in ("codex", "pi", "claude")
+        )
+        if reports["junit"] != required:
+            raise EvidenceFailure("Team worker results differ from the required cases")
     return reports
 
 
@@ -796,6 +816,7 @@ def matrix_rows(counts: Mapping[str, int]) -> dict[str, list[MatrixRow]]:
             *((MACOS_TYPE_CHECK_LANE,) if system == MACOS else ()),
             STATIC_CHECK_LANE,
             *special_lanes(system, python),
+            TEAM_WORKER_LANE,
             *general_lanes(count),
         ):
             rows[matrix_of(system, python, lane)].append(
