@@ -163,6 +163,8 @@ async function localRepairChecks(output: string) {
     for (const other of [
       { ...repair, form: { ...form, destination, request: { ...request, repository_id: '2' } } },
       { ...repair, form: { ...form, request: { ...request, issue_number: '17\u202e' } } },
+      { ...repair, form: { ...form, request: { ...request, run_id: '9223372036854775808' } } },
+      { ...repair, form: { ...form, destination: { ...destination, app_id: '9223372036854775808' } } },
       { ...repair, form: { ...form, destination: { ...destination, app_id: 456 } } },
       { ...repair, form: { ...form, destination: { ...destination, mode: 'other' } } },
       { ...repair, form: { ...form, destination: { ...destination, url: 'https://example.org' } } },

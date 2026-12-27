@@ -180,14 +180,16 @@ function cost(value: unknown): value is Cost {
     && value.models.length <= 1024 && value.models.every(model) && bytes(value) <= 1048576
 }
 
-const githubId = /^[1-9][0-9]{0,18}$/u
+function githubId(value: unknown): value is string {
+  return matches(value, /^[1-9][0-9]{0,18}$/u) && BigInt(value) <= 9223372036854775807n
+}
 
 function repairLabel(value: unknown) {
   if (!isRecord(value) || !hasExactKeys(value, ['binding_id', 'owner_id', 'repository_id', 'issue_id',
     'issue_number', 'sender_id', 'run_id', 'attempt'])) return
   const { binding_id, owner_id, repository_id, issue_id, issue_number, sender_id, run_id, attempt } = value
-  if (key(binding_id) && key(owner_id) && matches(repository_id, githubId) && matches(issue_id, githubId)
-    && matches(issue_number, githubId) && matches(sender_id, githubId) && matches(run_id, githubId) && matches(attempt, githubId)) {
+  if (key(binding_id) && key(owner_id) && githubId(repository_id) && githubId(issue_id)
+    && githubId(issue_number) && githubId(sender_id) && githubId(run_id) && githubId(attempt)) {
     return { binding_id, owner_id, repository_id, issue_id, issue_number, sender_id, run_id, attempt }
   }
 }
@@ -198,7 +200,7 @@ function publication(value: unknown) {
   const { mode, owner, repository, base_branch, repository_id, app_id, installation_id, bot_account_id } = value
   if ((mode === 'simulation' || mode === 'github') && matches(owner, /^[a-zA-Z0-9_-]{1,100}$/u)
     && matches(repository, /^[a-zA-Z0-9_.-]{1,100}$/u) && text(base_branch)
-    && matches(repository_id, githubId) && matches(app_id, githubId) && matches(installation_id, githubId) && matches(bot_account_id, githubId)) {
+    && githubId(repository_id) && githubId(app_id) && githubId(installation_id) && githubId(bot_account_id)) {
     return { mode, owner, repository, base_branch, repository_id, app_id, installation_id, bot_account_id }
   }
 }
