@@ -41,6 +41,18 @@ Use authorized records. These optional [Kora reads](../../design/interfaces.md#f
 | [`kora cost run_ID --namespace default --json`](../../design/interfaces.md#inspect-recorded-run-cost) | One `runs.csv` row per run. Copy `nodes[].attempts[].attempt_id` separated by spaces. Take only the top-level `cost.known_usd_estimate` once. |
 | [`kora actions run_ID --namespace default --json`](../../design/interfaces.md#inspect-external-actions) | Check `confirmed_draft`, repository `external_id` and PR `number`. Retain `approval_id` and `bound_commit_sha` separately. Reconcile uncertain actions. A draft cannot prove merge. |
 
+### Check the first PR offline
+
+Set `run` from the task record, `repo_id` to the approved repository’s numeric ID and `approved_sha` to the full commit hash from the independent review. Save a fresh read without `--cursor`. A last page alone can look complete.
+
+```sh
+actions=$(mktemp "$pilot/actions.XXXXXXXX") &&
+  kora actions "$run" --namespace default --json > "$actions" &&
+  .venv/bin/python -I -B examples/outcomes/first_pr.py "$run" "$repo_id" "$approved_sha" < "$actions"
+```
+
+The helper prints only the number of a single matching draft confirmed open at observation time. On exit 2, reconcile manually. Check all linked runs for an earlier PR before filling an empty `first_pr` in `tasks.csv`. The worksheet accepts up to nine digits. This snapshot cannot establish current state, merge, acceptance or savings.
+
 ### Prepare one cost row offline
 
 Use the checkout's Kora environment for this optional helper. Save the JSON privately. Replace `run_ID` with the linked run and `issue101` with your local alias.
