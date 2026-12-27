@@ -712,6 +712,7 @@ def failure_phase(step: Step | None) -> str:
         "Run browser checks": "browser checks",
         "Check browser sources": "browser sources",
         "Check Python and frontend sources": "static checks",
+        "Check Python types": "type checks",
         "Check lockfile and Python style": "lockfile and Ruff",
         "Build isolated distributions offline": "distribution build",
         VERIFY_STEP: "coverage verification",

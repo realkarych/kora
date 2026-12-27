@@ -86,7 +86,8 @@ PARAMS = [
     for arg in ("--param", f"{key}={json.dumps(message)}")
 ]
 LABELS = {"M1": "delivery", "M2": "billing", "M3": "billing", "M4": "delivery"}
-RUN = ["run", "graph.py", "--idempotency-key", "feedback-001", *PARAMS]
+RUN = ["run", "graph.py", *PARAMS]
+REPLAY_KEY = "feedback-001"
 INSPECT = ["runs", "--graph", "feedback"]
 
 
@@ -310,7 +311,7 @@ async def test_feedback_retries_after_losing_the_answer(
     started = asyncio.Event()
     barrier = storage_dir / "answer"
     barrier.mkdir()
-    args = ["run", str(FEEDBACK), *RUN[2:]]
+    args = ["run", str(FEEDBACK), "--idempotency-key", REPLAY_KEY, *PARAMS]
 
     def reply(prompt: str) -> tuple[str, tuple[str, int]]:
         started.set()
@@ -356,7 +357,7 @@ async def test_feedback_retry_counts_both_attempts_in_cost(
         "from kora.dsl import ", "from kora.dsl import Retry, ", 1
     )
     source.write_text(graph.replace(triage, f"{triage} {retry},", 1), encoding="utf-8")
-    args = [RUN[0], str(source), *RUN[2:]]
+    args = ["run", str(source), "--idempotency-key", REPLAY_KEY, *PARAMS]
     answers = [json.dumps({**LABELS, "M1": "invalid-topic"}), json.dumps(LABELS)]
 
     async with (
@@ -413,7 +414,7 @@ async def test_feedback_retry_counts_both_attempts_in_cost(
     assert cost.cost.usd_estimate is cost.cost.known_usd_estimate is None
     api_capture.finish()
     logs = api_capture.reader.data + caplog.text.encode()
-    private = (app.env["KORA_TOKEN"], RUN[3], *MESSAGES.values(), "invalid-topic")
+    private = (app.env["KORA_TOKEN"], REPLAY_KEY, *MESSAGES.values(), "invalid-topic")
     if any(app.env["KORA_TOKEN"] in turn for turn in app.turns):
         raise AssertionError("Personal credential in agent input")
     if any(value.encode() in logs for value in private):
@@ -430,7 +431,7 @@ async def test_feedback_with_pi(
     documented(FEEDBACK_README, command(RUN))
     source = tmp_path / "graph.py"
     source.write_text(FEEDBACK.read_text().replace("Harness.CODEX", "Harness.PI"))
-    args = ["run", str(source), "--idempotency-key", "feedback-pi-001", *PARAMS]
+    args = ["run", str(source), *PARAMS]
 
     async with (
         personal(
@@ -454,14 +455,7 @@ async def test_support_topics_from_compiled_json(
     source = support_graph(tmp_path)
     document = tmp_path / "graph.json"
     inspect = ["launchable-graphs", "support_topics"]
-    trigger = [
-        "trigger",
-        "support_topics",
-        "--wait",
-        "--idempotency-key",
-        "support-topics-001",
-        *PARAMS,
-    ]
+    trigger = ["trigger", "support_topics", "--wait", *PARAMS]
     documented(
         FEEDBACK_README,
         f"kora compile {source.name} --format json >{document.name}",
@@ -601,7 +595,7 @@ async def test_console_automation_opens_the_session(automation: Personal) -> Non
 @pytest.mark.asyncio
 async def test_console_automation_opens_the_saved_run(automation: Personal) -> None:
     async with running_worker(automation.service):
-        await automation.cli("run", str(FEEDBACK), *RUN[2:])
+        await automation.cli("run", str(FEEDBACK), *PARAMS)
         listing = await automation.cli(*INSPECT)
         saved = await automation.feedback_result(MESSAGES)
     destination = f"/console/runs/default/{saved.run_id}"

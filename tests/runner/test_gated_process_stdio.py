@@ -61,7 +61,12 @@ def launch(script: str, stdout: ProcessOutput | None = None) -> ProcessLaunch:
 
 @asynccontextmanager
 async def gated(
-    directory: Path | DirectoryAnchor, script: str, deadline: int, clock: SystemClock
+    directory: Path | DirectoryAnchor,
+    script: str,
+    deadline: int,
+    clock: SystemClock,
+    *,
+    separate_stdin: bool = False,
 ) -> AsyncGenerator[GatedProcess]:
     with ExitStack() as owned:
         if isinstance(directory, Path):
@@ -76,6 +81,7 @@ async def gated(
             deadline,
             clock,
             stdio_limit=131_072,
+            separate_stdin=separate_stdin,
         )
     try:
         yield owner
@@ -411,13 +417,102 @@ async def test_gated_stdio_stop_aborts_backpressured_output(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
-async def test_gated_stdio_partial_start_closes_descriptors() -> None:
+async def test_gated_stdin_closes_before_the_last_stdout_event(tmp_path: Path) -> None:
+    clock = SystemClock()
+    deadline = clock.monotonic_ns() + WINDOW_NS
+    child = """
+import os, signal, sys
+print("ready", flush=True)
+assert sys.stdin.buffer.read() == b"x" * 131072
+print("complete", flush=True)
+os.close(1)
+signal.pause()
+"""
+    async with gated(tmp_path, child, deadline, clock, separate_stdin=True) as owner:
+        await owner.prepare()
+        with pytest.raises(ChannelError) as early:
+            owner.borrow_separate_stdio()
+        await owner.acknowledge()
+        with pytest.raises(ChannelError) as shared:
+            owner.borrow_stdio()
+        reader, stdin = owner.borrow_separate_stdio()
+        stdin.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+
+        async with asyncio.timeout(5):
+            ready = await reader.readline()
+            with stdin:
+                await asyncio.get_running_loop().sock_sendall(stdin, b"x" * 131_072)
+            output = await reader.read()
+        with pytest.raises(ChannelError) as duplicate:
+            owner.borrow_separate_stdio()
+
+    assert early.value.reason is ChannelFailure.CLOSED
+    assert shared.value.reason is ChannelFailure.CLOSED
+    assert ready == b"ready\n"
+    assert output == b"complete\n"
+    assert duplicate.value.reason is ChannelFailure.BUSY
+    assert stdin.fileno() == -1
+    assert owner.closed
+
+
+@pytest.mark.asyncio
+async def test_gated_stop_closes_unsent_stdin(tmp_path: Path) -> None:
+    clock = SystemClock()
+    deadline = clock.monotonic_ns() + WINDOW_NS
+    async with gated(tmp_path, ECHO, deadline, clock, separate_stdin=True) as owner:
+        await owner.prepare()
+        await owner.acknowledge()
+        reader, stdin = owner.borrow_separate_stdio()
+
+        owner.close_gate()
+        await owner.settle(deadline)
+        await owner.drain(deadline)
+        owner.release(deadline)
+
+    assert stdin.fileno() == -1
+    assert reader.at_eof()
+    assert owner.closed
+
+
+def test_separate_stdin_requires_stdio_limit(tmp_path: Path) -> None:
+    clock = SystemClock()
+    deadline = clock.monotonic_ns() + WINDOW_NS
+    descriptor = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+
+    try:
+        with pytest.raises(ProcessError) as refused:
+            start_gated(
+                launch(MARK),
+                new_operation_id(),
+                descriptor,
+                deadline,
+                clock,
+                stdio_limit=None,
+                separate_stdin=True,
+            )
+    finally:
+        os.close(descriptor)
+
+    assert refused.value.condition is ProcessCondition.START_FAILED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("separate_stdin", [False, True])
+async def test_gated_stdio_partial_start_closes_descriptors(
+    *, separate_stdin: bool
+) -> None:
     clock = SystemClock()
     deadline = clock.monotonic_ns() + WINDOW_NS
     baseline = set(os.listdir("/dev/fd"))
 
     owner = start_gated(
-        launch(MARK), new_operation_id(), -1, deadline, clock, stdio_limit=131_072
+        launch(MARK),
+        new_operation_id(),
+        -1,
+        deadline,
+        clock,
+        stdio_limit=131_072,
+        separate_stdin=separate_stdin,
     )
     with pytest.raises(ProcessError) as unacquired:
         owner.require_acquired()

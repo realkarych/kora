@@ -184,7 +184,10 @@ leaves the draft outcome unknown.
 Use `kora.standalone.repair_publisher.Publisher.call` with the same approved
 source and target throughout. Each connection carries one strict v1 JSON
 object in UTF-8 followed by LF and EOF, at most 16 KiB including LF. Invalid
-frames and requests close without a reply. The shared models verify the
+frames and requests close without a reply. After the first excess byte the
+publisher discards at most another 16 KiB within the original five-second
+read deadline. It never processes that frame. A longer stream can be reset.
+The shared models verify the
 canonical intent digest and bind the reply to the request nonce.
 
 1. Reserve publication durably. `publish` verifies the pinned local branch,

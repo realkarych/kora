@@ -586,6 +586,12 @@ async def handle(client: socket.socket, publisher: Publisher) -> None:
         while chunk := await loop.sock_recv(client, LIMIT + 1 - len(data)):
             data.extend(chunk)
             if len(data) > LIMIT:
+                remaining = LIMIT
+                while remaining:
+                    discarded = await loop.sock_recv(client, remaining)
+                    if not discarded:
+                        break
+                    remaining -= len(discarded)
                 return
     reply = await publisher.process(data)
     async with asyncio.timeout(5):

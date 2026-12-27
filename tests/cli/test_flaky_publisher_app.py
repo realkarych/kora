@@ -234,7 +234,7 @@ async def running_app(
     config.write_bytes(canonical_bytes(settings(sim, pem)))
     with (
         github_host(host, root / "server.pem") as endpoint,
-        TemporaryDirectory(dir=Path.cwd()) as directory,
+        TemporaryDirectory(dir=Path("/", "tmp").resolve()) as directory,
     ):
         async with launch(
             root,
@@ -430,7 +430,7 @@ async def test_cli_pins_key_and_has_no_github_endpoint_overrides(
     ]
 
     results: list[int] = []
-    with TemporaryDirectory(dir=Path.cwd()) as directory_name:
+    with TemporaryDirectory(dir=Path("/", "tmp").resolve()) as directory_name:
         socket = Path(directory_name) / "p.sock"
         for overrides in invalid:
             config.write_bytes(canonical_bytes({**raw, **overrides}))

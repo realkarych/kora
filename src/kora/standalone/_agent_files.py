@@ -19,7 +19,7 @@ from kora.runner.installed_executable import (
     MAX_PATH_COMPONENTS,
 )
 
-MAX_MEMBERS: Final = 1024
+MAX_MEMBERS: Final = 2048
 MAX_MEMBER_SIZE: Final = 4 * 1024 * 1024
 MAX_PACKAGE_SIZE: Final = 16 * 1024 * 1024
 MAX_NATIVE_SIZE: Final = 32 * 1024 * 1024

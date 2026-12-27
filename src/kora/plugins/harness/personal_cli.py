@@ -41,16 +41,15 @@ async def run_gated_cli(
             raise PersonalTurnError("turn_stop_before_start")
         data = payload()
         await gate.acknowledge()
-        reader, writer = gate.borrow_stdio()
-        if stop.is_set():
-            raise PersonalTurnError("turn_stop_before_start")
-        if authorize is not None:
-            await authorize()
+        reader, stdin = gate.borrow_separate_stdio()
+        with stdin:
             if stop.is_set():
                 raise PersonalTurnError("turn_stop_before_start")
-        writer.write(data)
-        await writer.drain()
-        writer.write_eof()
+            if authorize is not None:
+                await authorize()
+                if stop.is_set():
+                    raise PersonalTurnError("turn_stop_before_start")
+            await asyncio.get_running_loop().sock_sendall(stdin, data)
         return await read(reader)
 
     registered = None

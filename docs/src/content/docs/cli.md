@@ -45,7 +45,7 @@ Most API and inspection commands print compact text by default and accept `--jso
 ## Common flags
 
 - `--param 'KEY=JSON'` passes one JSON literal (`run`, `trigger`, `schedule set`). Repeat per key and wrap strings in double quotes inside single shell quotes.
-- `--idempotency-key KEY` deduplicates starts on `run`, `trigger`, and `demo --run`. Reuse with identical inputs on retry.
+- `--idempotency-key KEY` is optional. `run` and `trigger` request a new run by default. Use a [key for scripted retries](./runs.md#retry-a-start-from-a-script). `demo --run` reuses a built-in key unless you supply a new one.
 - `--graph-version gv_ID` pins a version on `trigger`, `launchable-graphs`, `set-default`, and `schedule set`.
 - `--state-dir PATH` selects a personal state directory on `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open`, and `doctor --personal`. Other commands read `KORA_STATE_DIR`.
 - `--wait` and `--timeout SECONDS` wait `1` to `600` seconds (default `120`) on `trigger` and `result` (`run` and `demo --run` always wait and take `--timeout`).

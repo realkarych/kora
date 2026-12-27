@@ -48,22 +48,21 @@ kora doctor --personal
 
 | Code | Cause | Fix |
 | --- | --- | --- |
-| `API003` | Missing required parameter, unquoted or invalid JSON in `--param`, float precision loss on an integer, or canonical `params` over 65,536 bytes on agent runs (4 MiB general cap) | Inspect the schema with `kora launchable-graphs <graph>`, quote JSON strings inside shell quotes, and retry with the same `--idempotency-key` (it stays unused) |
-| `API004` | Same `--idempotency-key` reused with different parameters or a different graph version | Pick a new `--idempotency-key` for new work, or resend the exact original parameters and version to recover the receipt |
-| `API002` (`run_backlog_full`) | Namespace hit `max_pending_runs` (key stays unused) | Check `kora runs --status running` and `kora runs --status pending`, wait for slots to free up, and retry with the same key and inputs |
+| `API003` | Missing required parameter, unquoted or invalid JSON in `--param`, float precision loss on an integer, or canonical `params` over 65,536 bytes on agent runs (4 MiB general cap) | Inspect the schema with `kora launchable-graphs <graph>`, quote JSON strings inside shell quotes, and retry with corrected inputs |
+| `API004` | Same `--idempotency-key` reused with different parameters or a different graph version | For a new run, omit the flag or choose a new key. To [recover the original run](./runs.md#retry-a-start-from-a-script), repeat the original request with its key |
+| `API002` (`run_backlog_full`) | Namespace hit `max_pending_runs` | Check `kora runs --status running` and `kora runs --status pending`, wait for space, and retry |
+
+For [the first graph](./first-graph.md), `kora launchable-graphs classify_support` shows the published input schema. To run the local file, pass `message` as a JSON string.
 
 ```sh
-kora launchable-graphs classify_support
-kora run graph.py \
-  --idempotency-key support-001 \
-  --param 'message="My parcel is missing."'
+kora run graph.py --param 'message="My parcel is missing."'
 ```
 
 ## Output, schema, and branch errors
 
 | Error or symptom | Cause | Fix |
 | --- | --- | --- |
-| Run succeeded with wrong label or `false` | `succeeded` proves valid JSON against `output_schema`, even when model judgment is wrong or `approved` is `false` | Check `kora inputs run_ID` and `kora trace run_ID --view prompt`, tighten the prompt in `graph.py`, and rerun with a new key |
+| Run succeeded with wrong label or `false` | `succeeded` proves valid JSON against `output_schema`, even when model judgment is wrong or `approved` is `false` | Check `kora inputs run_ID` and `kora trace run_ID --view prompt`, tighten the prompt in `graph.py`, and start a new run |
 | `artifact_invalid` | Model output broke `output_schema`, `select(...)` hit a missing field, or `Coalesce` got zero or multiple active inputs | Run `kora trace run_ID` and match `attempt_id` to `standalone.personal_artifact_invalid` in `service.log` (`output_schema_*`, `missing_field`, `coalesce_requires_one_input`) |
 | `unknown_message_id`, `duplicate_message_id`, `missing_message_id`, `invalid_topic`, `unknown_candidate_id`, `duplicate_candidate_id` | Built-in report check caught invented, omitted, or repeated IDs or a bad topic | Compare `kora inputs run_ID` with `kora artifacts run_ID` and `kora artifact art_ID`, or use **Compare with run inputs** in [Use the web console](./console.md) |
 | `cel_bound_exceeded` | Projected branch input exceeded 256 values (including containers) or 4,096 UTF-8 bytes of compact JSON | Check `engine.branch.failed` in `service.log` (`values_limit_256` or `bytes_limit_4096`) and narrow the branch input with `select(...)` |
@@ -83,8 +82,8 @@ kora artifact art_ID
 | --- | --- | --- |
 | `CLT002` timeout or Ctrl-C | `kora run`, `trigger --wait`, and `result --wait` default to 120 seconds (`--timeout` allows `1` to `600`). Stopping the wait leaves the run active. | Resume with `kora result run_ID --wait --timeout 600`, inspect `kora events run_ID`, or cancel with `kora cancel run_ID --preview` |
 | Step did not retry | The default is one attempt. `provider_limited` stops immediately. A wrong label that fits the schema never triggers `artifact_invalid`. | Add `Retry` to the `kora.dsl` import and set `retry=Retry(max_attempts=2)` on an [eligible step](./retries.md). Inspect `kora events run_ID` and wait before trying again after `provider_limited`. |
-| `worker_shutdown` | Personal service stopped mid-step | Restart with `kora up`, check `kora cost run_ID` for recorded usage, and start a fresh run with a new `--idempotency-key` |
-| HTTP 503 `API011` on deploy or read | Graph preparation or read wait slots were temporarily busy | `kora deploy` and `kora run` auto-retry deploy up to 3 times. Retry reads directly, and retry starts with the same `--idempotency-key` and inputs. |
+| `worker_shutdown` | Personal service stopped mid-step | Restart with `kora up`, check `kora cost run_ID` for recorded usage, and start a new run |
+| HTTP 503 `API011` on deploy, start, or read | Graph preparation or read wait slots were temporarily busy | `kora deploy` and `kora run` auto-retry deploy up to 3 times. Retry reads directly. For a start, reuse the original key and inputs if supplied. Otherwise check `kora runs` before retrying. |
 
 ```sh
 kora events run_ID

@@ -103,6 +103,7 @@ async def test_tls_worker_stop_during_startup_closes_lifespan_before_bind(
 
     assert settled.is_set()
     assert not server.started
+    assert server.bound_port is None
 
 
 @pytest.mark.asyncio

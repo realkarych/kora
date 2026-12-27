@@ -21,6 +21,7 @@ TARGET_MILLISECONDS = 210_000
 CHILDREN = 3
 SPLIT_STORAGE_ENVIRONMENTS = (UBUNTU_PYTHON_FLOOR, "macos-15-3.11.18")
 EXTRA_RUNTIME_LANE = "local-runtime-2"
+WORKER_GRAPH_LANE = "worker-graphs"
 UNRECORDED_PERCENTILE = 90
 LOCAL_RUNTIME_LAUNCH_LANES = ("local-runtime-launch-1", "local-runtime-launch-2")
 MACOS_EXTRA_LAUNCH_LANE = "local-runtime-launch-3"
@@ -359,6 +360,7 @@ def recorded_table(
         macos = environment.startswith("macos-15-")
         special = lane in (
             *SPECIAL_LANES,
+            WORKER_GRAPH_LANE,
             *LEGACY_LAUNCH_LANES,
             *MACOS_ONLY_LAUNCH_LANES,
             STORAGE_SOURCE_LANE,
@@ -368,7 +370,7 @@ def recorded_table(
             (not special and lane not in general_lanes(general_lane_limit(environment)))
             or (lane == "local-runtime-pi" and not macos)
             or (
-                lane == EXTRA_RUNTIME_LANE
+                lane in (EXTRA_RUNTIME_LANE, WORKER_GRAPH_LANE)
                 and environment not in UBUNTU_LANE_LIMITS
                 and environment != "macos-15-3.11.18"
             )

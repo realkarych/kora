@@ -9,7 +9,7 @@
 
 <p align="center">
   <b>Self-hosted orchestration for coding agents.</b><br>
-  <i>Your team's second product is the graph that runs its recurring work.</i>
+  <i>Your team builds two products. The software you ship and the system that builds it.</i>
 </p>
 
 <p align="center">
@@ -18,47 +18,153 @@
 </p>
 
 <p align="center">
-  <a href="https://realkarych.github.io/kora/"><b>Documentation</b></a> ·
-  <a href="https://realkarych.github.io/kora/install/"><b>Install</b></a> ·
+  <a href="https://realkarych.github.io/kora/install/#install-a-published-package"><b>Install Kora</b></a> ·
+  <a href="https://realkarych.github.io/kora/">Documentation</a> ·
   <a href="https://realkarych.github.io/kora/examples/">Examples</a> ·
   <a href="design/README.md">Design</a>
 </p>
 
-<hr>
+Install Kora with **Homebrew** on macOS or Linux. [APT and standalone archives](https://realkarych.github.io/kora/install/#install-a-published-package) are also available.
 
-<h2 align="center"><a name="what-this-solves"></a>Why did the same test fail again?</h2>
+```sh
+brew install realkarych/tap/kora
+kora demo
+```
 
-Under load, `test_order_ready_banner` sometimes reads `pending` when it expects `ready`. An agent adds `time.sleep(2)`. CI turns green. The next time checkout takes three seconds, the test fails again.
+You should see `Feedback preview` and four sample messages. This works offline without an account. [Write your first graph](https://realkarych.github.io/kora/first-graph/) or [try the CI example with your coding agent](#try-it-yourself).
 
-A reviewer spots the race. “Wait for the order update, then check the banner.” How do you make sure the next agent gets that advice, even when someone else is on call?
+## Everyone has an agent. What's next?
 
-With Kora, **your team keeps the workflow graph in Git alongside the app**. The graph describes what the agent can try, which checks decide whether a fix works, and when to ask a person. Kora parses the Python graph without running it, validates agent outputs against schemas, and saves the run history on your own infrastructure.
+You and your teammates already use Claude Code, Codex or Pi. You've written skills, connected MCP servers and taught agents how to work in your codebase. A fix that used to take an afternoon might now take ten minutes.
 
-<h2 align="center"><a name="how-the-operating-model-works"></a>One flaky test, two pull requests</h2>
+**Who spends those ten minutes the next time it happens?**
 
-In the <a name="planned-git-flaky-test-workflow" href="design/evals.md#planned-git-flaky-test-workflow">planned flaky-test factory</a>, one PR fixes the test and a second PR improves how the graph handles the next failure. Try both steps on one checkout test. [Verify a fix](examples/flaky-test/VERIFIER.md), then [check the change to the graph](examples/flaky-test/learning/README.md). You can also [start with the diagnosis](#what-a-graph-looks-like).
+You can reach 100% AI adoption and still need an engineer to notice every failure, gather the context, start a session and stay with the job until it ships. That's the limit of making each engineer faster in isolation.
+
+With Kora, **your team owns the workflow** for recurring jobs like investigating CI failures, upgrading dependencies or retiring feature flags. You describe the steps in a Python graph, review it in Git and run it on your own infrastructure.
+
+That's what we mean by a **software factory**. When you find a better way to do the work, you can ship that improvement to everyone on the team, including the engineer who joins next month.
+
+> Every run gives your team two things — the work you get done and what you learn about doing it better next time.
+
+<a name="what-this-solves"></a>
+
+## What's still broken?
+
+- **People still run the workflow.** You move logs from CI to a chat, a patch from the chat to a branch, and review comments back to the agent.
+- **Skills go stale.** You leave the same review comment on five PRs. Each patch gets better. The skill your team uses stays exactly the same.
+- **The best setup lives on one laptop.** The engineer on call has a different set of tools, permissions and instructions from the person who solved this last week.
+- **Agent work is a black box.** The diff tells you what changed. Which instructions did the agent get? Where did it get stuck? What did the retries cost?
+- **Toil still breaks your focus.** Five minutes of work can interrupt an afternoon three times as CI and review results come in.
+- **Activity is easy to count.** PR volume goes up. Did the team spend fewer hours on fixes that held up after merge?
+
+**When you correct an agent today, what changes for your teammate tomorrow?**
+
+<a name="how-the-operating-model-works"></a>
+
+## How Kora works
+
+1. **Put the workflow in Git.** Define the inputs, the steps, the evidence each step must produce and the decisions that belong to a person. Review changes alongside your application.
+2. **Use agents where judgment helps.** An agent proposes a fix. Code checks whether it works. The graph picks the next step from the structured results.
+3. **Give the team a place to run it.** Develop locally, then publish a version to a shared server. A teammate can start it and inspect the result while your laptop is closed.
+4. **Earn autonomy with evidence.** Start by reviewing every proposed change. Use results from real cases to decide what you can safely delegate and when to bring a person back in.
+5. **Keep the lesson.** Save a confirmed mistake as a regression case. Change the skill, prompt or check, compare versions on the same inputs, then review and release the improvement.
+
+### What you can use today
+
+This overview follows `master`. Some features may be newer than the [latest release](https://github.com/realkarych/kora/releases/latest).
+
+| Task | Available in Kora |
+| --- | --- |
+| Run agents | [Claude Code, Codex or Pi](design/architecture.md#provider-choices) on an Apple silicon Mac or a configured local [Team worker](https://realkarych.github.io/kora/team-setup/). Trusted projects can include skills and native MCP tools. |
+| Compose graphs | [Typed inputs and outputs](https://realkarych.github.io/kora/dsl/), parallel steps, branches, retries and bounded subgraphs. Check compatibility before publishing with [`kora preflight`](design/interfaces.md#check-a-graph-before-publication). |
+| Start work | [HTTP, Python, CLI and MCP](https://realkarych.github.io/kora/integrations/), [signed local webhooks](https://realkarych.github.io/kora/webhooks/) and [weekly schedules](https://realkarych.github.io/kora/automation/). |
+| Review results | [Console](https://realkarych.github.io/kora/console/) for run history, attempts, artifacts and costs. Team Inbox for decisions. [Compare saved outputs](design/evals.md#compare-saved-runs) against expected results. |
+
+<a name="planned-git-flaky-test-workflow"></a>
+
+## The Flaky Tests Factory
+
+A checkout test sometimes reads `pending` when it expects `ready`. The engineer on call asks an agent to fix it. The agent adds `time.sleep(2)`. CI goes green. Next week an order takes three seconds to update, and someone else gets the same interruption.
+
+### A successful run can still produce a bad fix
+
+In the [intake exercise](examples/ci-intake/README.md), a failed build calls for a diagnosis. With the [GitHub label adapter](examples/ci-intake/github-label.md) enabled, an authorized engineer can start one repair attempt by adding `kora-fix` to the issue an administrator linked to the failed CI run.
+
+First, reproduce the race. If you can't, give the engineer the evidence and stop. Otherwise, the [proposal graph](examples/flaky-test/graph.py) asks an agent for one edit. Here's a recorded reply in Kora's console.
+
+<p align="center">
+  <a href="examples/flaky-test/README.md">
+    <picture>
+      <source media="(max-width: 650px) and (prefers-color-scheme: dark)" srcset="docs/public/screens/flaky-test-mobile-dark.png">
+      <source media="(max-width: 650px)" srcset="docs/public/screens/flaky-test-mobile-light.png">
+      <source media="(prefers-color-scheme: dark)" srcset="docs/public/screens/flaky-test-dark.png">
+      <img src="docs/public/screens/flaky-test-light.png" alt="Kora shows a successful flaky_test v1 run. The propose step returned a two-second sleep for tests/test_checkout.py.">
+    </picture>
+  </a>
+</p>
+
+The agent returned a valid proposal. An [independent checker](examples/flaky-test/check.py) replays the race with a virtual clock and the original assertion. It compares the two-second sleep with waiting up to four seconds for the order update.
+
+| Update | Sleep for 2 s | Wait for the event |
+| --- | --- | --- |
+| At 0 s | Wastes 2 s | Reads `ready` at once |
+| At 1 s | Wastes 1 s | Reads `ready` at 1 s |
+| At 3 or 4 s | Reads `pending` | Reads `ready` on time |
+| Never | Reads the banner anyway | Times out at 4 s |
+
+**What about `sleep(4)`?** It passes all four timing cases. It also makes fast orders slow. If the update never comes, the test reports the wrong problem — a bad banner. The checker rejects it.
+
+### One flaky test, two pull requests
 
 ```mermaid
 flowchart TD
-    CI["CI sees pending"] --> A["Agent proposes a fix"]
-    A --> V["Independent checks"]
-    V -->|"Checks pass"| H["Human reviews the fix"]
-    V -.->|"v2 blocks sleep"| X["Stop and report"]
-    H -->|"Approves the wait"| P["Publisher opens draft PR"]
-    H -->|"v1 rejects sleep"| C["Save the failing case"]
-    C --> R["Review graph PR and release v2"]
-    R -.->|"Next run uses v2"| A
+    A["Agent proposes an edit"] --> B["Replay the checkout test"]
+    B -->|Wait verified| C["Review the patch"]
+    C --> D(["PR 1 · Fix the test"])
+    B -->|Sleep rejected| E["Confirm and save the case"]
+    E --> F(["PR 2 · Update the graph"])
+    F -.->|"Next run after release"| A
 ```
 
-**The test PR fixes this race.** First reproduce the failure on the original commit. If it won't reproduce, hand the evidence to an engineer. Otherwise, the agent can propose a patch without push credentials. A good patch waits for the order update with a timeout and keeps the original assertion. An independent check stress-runs the test. Even if every run passes, a reviewer can reject a patch that hides the race. A person approves the exact commit and check digests. If the branch moves, the patch needs fresh approval. A separate publisher opens the draft PR.
+**PR 1 fixes the test.** The patch calls `order.wait_for_update(timeout=4)` before reading the banner. The test still checks the banner, so it fails if the update arrives with the wrong text. On a [configured Team server](design/architecture.md#preparing-a-verified-local-change), Kora verifies the one allowed file in a private checkout. Another engineer [reviews the commit, diff and checks in Inbox](examples/flaky-test/VERIFIER.md#prepare-a-commit-for-inbox).
 
-**The graph PR changes the next run.** In `v1`, a human caught the sleep. Save the failing test and base commit as a regression case. Update the testing skill with the reviewer's advice. Add an independent check for new sleeps, skips, or retry markers. Verify that it rejects the sleep and accepts the event-based fix. Compare `v2` with `v1` on that case and on tests that used to pass. Review the graph PR in Git, then publish `v2` in Kora. The next time an agent adds a sleep, the check catches it before human review.
+**PR 2 fixes the process.** The reviewer asks why a fixed delay was ever an acceptable answer. The team saves the confirmed failure as a regression case. A [separate graph](examples/flaky-test/learning/README.md) can propose an update to the prompt and a tighter output schema.
 
-Keep human decisions on both releasing `v2` and opening draft PRs until independent checks and regression results justify less manual review. If quality drops, restore approval or switch the default back. Existing runs and pinned schedules keep their versions.
+```diff
+-    action: Literal["sleep", "wait_for_update"]
++    action: Literal["wait_for_update"]
+```
 
-<h2 align="center"><a name="what-a-graph-looks-like"></a>Try the first step on a CI log</h2>
+Check that v2 blocks every sleep, accepts the good wait and still catches a stale banner. Review and release it separately. Now the schema enforces the lesson on every v2 run. Nobody has to remember that review comment.
 
-The [`ci_decision` graph](examples/ci-decision/graph.py) recommends where to look next and quotes the log. A failed assertion points to the test. A runner disconnect points to the infrastructure. A single log can't establish that a failure is intermittent.
+If the team enables the [GitHub publisher](examples/flaky-test/publisher/README.md), Kora automatically opens one draft PR after another authorized engineer approves the verified repair in Inbox. Kora never merges it. The offline exercises send nothing to GitHub.
+
+### Does the factory get better?
+
+**How much human time goes into one accepted fix? Does it last?** Count setup, maintenance, review and failed attempts. Track model costs and check whether the failure returns after merge.
+
+In the [synthetic 24-task pilot](examples/outcomes/README.md), nine of twelve tasks in each group ended in an accepted fix. Kora took 80 person-minutes per accepted fix versus 100 for the usual process. Then one failure came back in the Kora group. Two runs also lack full pricing. The team needs more evidence before rolling it out.
+
+Today you can [compare graph versions on recorded cases](examples/ci-decision/README.md#check-a-change-to-the-graph). We're working on comparing models, harnesses, skills and plain scripts on the same inputs. Code can check whether a timeout fired. An LLM judge could flag a diagnosis that quotes the log accurately but draws the wrong conclusion.
+
+**Do we still need an agent for this step?** The v1 graph allowed eight choices (sleep or wait, one to four seconds). Only one passes. A script could apply that fix. Save the agent for diagnosing the next unfamiliar failure.
+
+<a name="what-a-graph-looks-like"></a>
+
+## Try it yourself
+
+Try the first step of the checkout investigation with the [Kora CLI](https://realkarych.github.io/kora/install/#install-a-published-package). Copy the graph below into `graph.py` in an empty directory, or give your coding agent this prompt.
+
+```text
+Save just this file as graph.py in a new directory.
+https://raw.githubusercontent.com/realkarych/kora/master/examples/ci-decision/graph.py
+Run `kora compile graph.py --format json` with the installed CLI.
+Explain the three decisions the triage step can make. Stop before deployment.
+```
+
+<details>
+<summary><strong>Copy the Python graph</strong></summary>
 
 ```python
 from typing import Literal
@@ -95,16 +201,23 @@ Quote a short exact substring of the log that supports the choice.""",
     )
 ```
 
-From the root of a Kora checkout, [install Kora](https://realkarych.github.io/kora/install/) and compile the graph offline on macOS or Linux. Compilation uses no model quota.
+</details>
+
+Compile the graph offline on macOS or Linux. Kora reads the graph without executing the file or calling a model.
 
 ```sh
-kora compile examples/ci-decision/graph.py --format json
+kora compile graph.py --format json
 ```
 
-On an Apple silicon Mac, sign in to Codex and start your personal service with `kora setup`. The next command publishes the graph as the default version of `ci_decision` and uses your Codex subscription. Personal agents can run commands and access the web with your account's permissions. Use trusted graphs and inputs like this synthetic log.
+Look for `ci_decision` and its `triage` step in the JSON. The agent will recommend where to look next and quote the log. Reproducing the race takes a separate [check](examples/flaky-test/README.md).
+
+<details>
+<summary><strong>Run the graph with Codex on an Apple silicon Mac</strong></summary>
+
+[Set up Codex and your personal service](https://realkarych.github.io/kora/install/#set-up-personal-runs-on-apple-silicon). The next command publishes the graph as the default version of `ci_decision` and uses your Codex subscription. Personal agents can run commands and access the web with your account's permissions. Use trusted graphs and inputs like this synthetic log.
 
 ```sh
-kora run examples/ci-decision/graph.py \
+kora run graph.py \
   --idempotency-key flaky-checkout-001 \
   --param 'job="e2e-checkout"' \
   --param 'log="FAILED tests/test_checkout.py::test_order_ready_banner - AssertionError: expected ready, got pending"' \
@@ -122,32 +235,27 @@ For this log, look for a recommendation like this in `output`.
 
 Kora checks the shape of the answer. Verify that the quote appears in the log and supports the decision. Repeat the same command to get the saved run without another model call. Use `kora open run_ID` with the returned `run_id` to inspect it.
 
-### Try the checks without a model
+</details>
 
-Use a trusted checkout with the [development environment](design/verification.md#local-checks) installed. The exercises run offline and leave GitHub untouched.
+<a name="where-local-coding-agents-still-win"></a>
 
-1. Start in the [example catalog](examples/README.md) for the CI triage exercises.
-2. In [`examples/flaky-test`](examples/flaky-test/README.md), reproduce the race (`check.py --params`), see [`sleep.json`](examples/flaky-test/sleep.json) fail (`rejected`, exit 1), and verify [`wait.json`](examples/flaky-test/wait.json) (`verified`, exit 0) — or run the same check over a [private verifier socket](examples/flaky-test/VERIFIER.md).
-3. In [`examples/flaky-test/learning`](examples/flaky-test/learning/README.md), reproduce how the earlier repair schema allows `sleep`, then verify the schema and prompt fix across every allowed duration and control check.
-4. [Compare two diagnoses](examples/ci-decision/README.md#check-a-change-to-the-graph). Both versions score 1/3. One fixes an assertion case and invents evidence in a case it used to get right. See how a [separate graph](examples/ci-decision/improve.py) proposes a change for review.
-5. [Score a synthetic 24-task pilot](examples/outcomes/README.md). Kora takes 80 person-minutes per accepted fix against 100 in the usual process. One failure returns and two prices are incomplete. The team needs more evidence before claiming a benefit.
+## When not to use Kora
 
-These exercises use synthetic data. On a [configured Team installation](design/architecture.md#preparing-a-verified-local-change), Kora verifies one file, saves a private commit and asks a different teammate to review the diff and check results in Inbox.
+| Task | Start here |
+| --- | --- |
+| Researching a question once or debugging an unfamiliar failure | An interactive session with your usual coding agent |
+| Exploring a feature, deciding what users need or debating architecture | A conversation with your team |
+| Running a job with predictable inputs and a reliable algorithm | A script or your existing CI |
+| Repeating a task that needs judgment, has a clear way to check the result and should improve across the team | **A versioned Kora graph** |
 
-For local code edits on an Apple silicon Mac, [try a coding step](https://realkarych.github.io/kora/coding/) in a separate Git worktree. It leaves a local patch for you to review. The full workflow from a GitHub event through independent verification to a draft PR is still planned.
-
-<h2 align="center"><a name="where-local-coding-agents-still-win"></a>When is a graph worth maintaining?</h2>
-
-Investigate a new kind of race with a local coding agent. Let CI run deterministic checks. Move the recurring job into Kora when a teammate should be able to repeat the investigation, inspect the evidence, and improve the rules for everyone.
-
-**How much team time goes into one accepted fix?** Include writing and maintaining the graph, reviewing patches, and recovering from failed attempts. Track model usage across retries, how often fixes are accepted, and how often the same failure returns. A faster green build means little if the next on-call engineer has to solve the same race.
+**The first time, solve the problem. When it keeps coming back, build the factory.**
 
 <hr>
 
 <p align="center">
-  <a href="https://realkarych.github.io/kora/install/">Install</a> ·
+  <a href="https://realkarych.github.io/kora/install/#install-a-published-package">Install Kora</a> ·
+  <a href="https://realkarych.github.io/kora/first-graph/">Your first graph</a> ·
   <a href="https://realkarych.github.io/kora/coding/">Coding on a Mac</a> ·
   <a href="https://realkarych.github.io/kora/dsl/">Python DSL</a> ·
-  <a href="design/evals.md">Capabilities &amp; Evals</a> ·
   <a href="LICENSE">Apache License 2.0</a>
 </p>

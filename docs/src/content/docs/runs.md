@@ -104,9 +104,24 @@ kora cancel "$run_id" --revision "$rev" --reason "Superseded by updated input"
 
 Cancellation permanently stops unfinished nodes and open waits. Completed steps, published artifacts, and recorded usage stay intact. If the run changed before confirmation, Kora rejects the stale revision with `409 API006` so you run `--preview` again. Repeat `kora cancel "$run_id" --preview` after cancelling to confirm when `Outstanding attempts` drops to `0`.
 
-## Idempotency versus step retries
+## <span id="idempotency-versus-step-retries"></span>Retry a start from a script
 
-`--idempotency-key` deduplicates start requests. Replaying a key with the same inputs returns the original run even if it failed, and reusing that key with different inputs returns `API004`. Pick a new key when re-running after fixing inputs or prompts (pre-effect refusals such as `API003` validation errors and `API002` `run_backlog_full` leave the key free).
+By default, `kora run` and `kora trigger` request a new run each time, even with the same inputs. If you lost the response, check `kora runs --graph classify_support` before trying again. If you know the run ID, use `kora result run_ID --wait`.
+
+If a script retries after a connection drops, it can start the same work twice. To prevent this, pass `--idempotency-key` **on the first request**. Use a unique event ID from the source system. Here the [first graph](./first-graph.md) processes support message 8472.
+
+```sh
+kora run graph.py \
+  --param 'message="My parcel is missing."' \
+  --idempotency-key support-message-8472 \
+  --json
+```
+
+- If the response is lost, repeat the same command with the same graph version and inputs. Kora reuses the original run if it already accepted the request, even if that run failed.
+- For a new message, use its own ID. Reusing a key for a different input or version of the same graph in the same namespace returns `API004`.
+- If validation fails (`API003`) or the queue is full (`API002` with `run_backlog_full`), the key is still available. Fix the input or wait for space, then retry.
+
+## Retry a step within a run
 
 To retry an eligible step once in the same personal run, include `Retry` in your `kora.dsl` import and set `retry=Retry(max_attempts=2)` on the step. Each attempt gets a new `att_` ID. See [Retries](./retries.md) for the list of errors.
 

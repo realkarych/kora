@@ -18,8 +18,8 @@ from kora.db.run_input_reads import (
     RunInputField,
     acquire_run_input_on_connection,
 )
-from kora.engine.admission_preparation import checked_admission_graph
 from kora.engine.admission_processing import AdmissionProcessor
+from kora.engine.admission_snapshot import AdmissionDependencies
 from kora.engine.attempt_admission import AttemptAdmissionState
 from kora.engine.claim_context import claim_parent
 from kora.engine.expiry_context import ExpiryContext
@@ -27,7 +27,7 @@ from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_snapshot import GraphSnapshotLimits, acquire_graph_snapshot
 from kora.engine.locks import ScopeDeadlineExpired, TransitionLocks
 from kora.engine.readiness import ReadinessRejected
-from kora.engine.run_input_values import RunInputValueRejected, decode_run_input_value
+from kora.engine.run_input_values import RunInputValueRejected
 from kora.engine.run_settlement import RunSettlementFailed, held_target_scope
 from kora.engine.subgraphs import (
     SubgraphPlan,
@@ -45,7 +45,12 @@ class SubgraphScheduler:
     closure_limits: tuple[HistoryReadLimits, int] | None = None
 
     async def prepare(
-        self, run_id: str, deadline: float, *, terminal: bool = False
+        self,
+        run_id: str,
+        deadline: float,
+        *,
+        terminal: bool = False,
+        dependencies: AdmissionDependencies | None = None,
     ) -> SubgraphPlan | None:
         limits = self.admission.limits.preparation.snapshot
         limits.admit()
@@ -80,18 +85,18 @@ class SubgraphScheduler:
             )
         if raw is None:
             return None
-        checked = checked_admission_graph(snapshot, limits)
-        params = decode_run_input_value(raw, max_bytes=limits.inputs.params)
         plan = SubgraphPlan.prepare(
             run_id,
-            checked,
-            limits.graph.projection,
-            params,
+            snapshot,
+            limits,
+            raw,
             self.closure_limits,
             local_team=self.admission.installation.local_team,
         )
         if not installation_findings(plan.document, self.admission.installation).valid:
             return None
+        if dependencies is not None:
+            dependencies.record(binding, plan.root)
         return plan
 
     async def apply(
@@ -146,6 +151,7 @@ class SubgraphScheduler:
         stopped: Callable[[], bool],
         cancel: bool = False,
         terminal: bool = False,
+        dependencies: AdmissionDependencies | None = None,
     ) -> bool:
         if (
             stopped()
@@ -160,7 +166,9 @@ class SubgraphScheduler:
         timer = asyncio.timeout_at(deadline)
         try:
             async with timer:
-                plan = await self.prepare(run_id, deadline, terminal=terminal)
+                plan = await self.prepare(
+                    run_id, deadline, terminal=terminal, dependencies=dependencies
+                )
                 if plan is None or stopped():
                     return False
                 work = await self.apply(run_id, plan, deadline, stopped, cancel=cancel)

@@ -26,8 +26,13 @@ require_general_name() {
 require_macos_general() {
   require_each KORA_SCAFFOLD_OS=macos-15 KORA_SCAFFOLD_PYTHON=3.11.18 \
     DEPENDENCIES_OUTCOME=success FRONTEND_OUTCOME=success TESTS_OUTCOME=success \
-    PRESERVE_OUTCOME=success UPLOAD_OUTCOME=success FINAL_SYNC_OUTCOME=success WORKFLOW_CANCELLED=false
-  require_general_name
+    UPLOAD_OUTCOME=success FINAL_SYNC_OUTCOME=success WORKFLOW_CANCELLED=false
+  if [[ $KORA_SCAFFOLD_LANE == worker-graphs ]]; then
+    require_each PRESERVE_OUTCOME=skipped
+  else
+    require_general_name
+    require_each PRESERVE_OUTCOME=success
+  fi
 }
 
 require_scaffold_lane() {
@@ -47,12 +52,19 @@ require_scaffold_lane() {
         test "$PRESERVE_OUTCOME" = skipped
       fi
       ;;
-    macos-15) ;;
+    macos-15)
+      if [[ $KORA_SCAFFOLD_LANE == type-checks ]]; then
+        test "$KORA_SCAFFOLD_PYTHON" = 3.11.18
+        test "$TYPE_CHECKS_OUTCOME" = success
+      else
+        test "$TYPE_CHECKS_OUTCOME" = skipped
+      fi
+      ;;
     *) exit 1 ;;
   esac
   case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_LANE" in
-    macos-15:general-*) exit 1 ;;
-    macos-15:local-runtime|macos-15:local-runtime-2|macos-15:storage-source) test "$FRONTEND_OUTCOME" = skipped ;;
+    macos-15:general-*|macos-15:worker-graphs) exit 1 ;;
+    macos-15:local-runtime|macos-15:local-runtime-2|macos-15:storage-source|macos-15:type-checks) test "$FRONTEND_OUTCOME" = skipped ;;
     *) test "$FRONTEND_OUTCOME" = success ;;
   esac
   if [[ $KORA_SCAFFOLD_OS == macos-15 && ( $KORA_SCAFFOLD_LANE == storage || $KORA_SCAFFOLD_LANE == storage-installed-2 ) ]]; then
@@ -63,7 +75,7 @@ require_scaffold_lane() {
   if [[ $KORA_SCAFFOLD_LANE == local-runtime-launch-[345] ]]; then
     test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = macos-15:3.11.18
   fi
-  if [[ $KORA_SCAFFOLD_LANE == local-runtime-2 ]]; then
+  if [[ $KORA_SCAFFOLD_LANE == local-runtime-2 || $KORA_SCAFFOLD_LANE == worker-graphs ]]; then
     case "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" in
       ubuntu-24.04:3.11.18|ubuntu-24.04:3.15.3|macos-15:3.11.18) ;;
       *) exit 1 ;;
@@ -83,7 +95,7 @@ require_scaffold_lane() {
     general-*) require_general_name ;;
   esac
   case "$KORA_SCAFFOLD_LANE" in
-    general-*|storage|storage-source|storage-installed-2|local-runtime-launch-[12345])
+    general-*|storage|storage-source|storage-installed-2|local-runtime-launch-[12345]|worker-graphs)
       require_test_lane
       test "$PREPARATION_OUTCOME" = skipped
       test "$TEARDOWN_OUTCOME" = skipped
@@ -92,6 +104,10 @@ require_scaffold_lane() {
       require_test_lane
       test "$PREPARATION_OUTCOME" = success
       test "$TEARDOWN_OUTCOME" = success
+      ;;
+    type-checks)
+      require_each KORA_SCAFFOLD_OS=macos-15 STATIC_OUTCOME=skipped TESTS_OUTCOME=skipped \
+        UPLOAD_OUTCOME=skipped PREPARATION_OUTCOME=skipped TEARDOWN_OUTCOME=skipped
       ;;
     static-checks)
       test "$STATIC_OUTCOME" = success
@@ -153,6 +169,7 @@ require_scaffold_evidence() {
     test "$MACOS_STORAGE_PREPARATION_RESULT" = skipped
     test "$MACOS_LANES_RESULT" = skipped
     test -z "$MACOS_OFFLINE_BUILD"
+    test -z "$MACOS_TYPE_CHECKS"
     test "$MACOS_GENERAL_LANES_RESULT" = skipped
     test "$DEPENDENCIES_OUTCOME" = skipped
     test "$DOWNLOAD_OUTCOME" = skipped
@@ -166,8 +183,12 @@ require_scaffold_evidence() {
   test "$LANES_RESULT" = success
   test "$MACOS_STORAGE_PREPARATION_RESULT" = success
   test "$MACOS_LANES_RESULT" = success
-  if test "$MACOS_OFFLINE_BUILD" != \
-    "$KORA_SCAFFOLD_RUN:$KORA_SCAFFOLD_ATTEMPT:$KORA_WORKFLOW_REVISION:$KORA_REQUESTED_REVISION"; then
+  local proof="$KORA_SCAFFOLD_RUN:$KORA_SCAFFOLD_ATTEMPT:$KORA_WORKFLOW_REVISION:$KORA_REQUESTED_REVISION"
+  if test "$MACOS_TYPE_CHECKS" != "pyright:$proof"; then
+    printf '::error::macOS type checks lack evidence for this CI run, attempt and revision. Partial reruns cannot supply fresh evidence. See design/contributing.md for eligible recovery.\n'
+    exit 1
+  fi
+  if test "$MACOS_OFFLINE_BUILD" != "$proof"; then
     printf '::error::macOS offline build evidence does not match this CI run, attempt and revision. Partial reruns cannot supply fresh evidence. See design/contributing.md for eligible recovery.\n'
     exit 1
   fi

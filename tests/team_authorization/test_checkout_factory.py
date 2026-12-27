@@ -171,6 +171,7 @@ async def submitted(
 @pytest.mark.parametrize("team_harness", ["codex"])
 async def test_signed_label_to_approved_draft_uses_one_run_and_one_commit(
     submitted: Stand,
+    tmp_path: Path,
 ) -> None:
     p, host = submitted.practice, submitted.remote
     assert isinstance(host, AppHost)
@@ -188,10 +189,14 @@ async def test_signed_label_to_approved_draft_uses_one_run_and_one_commit(
     await p.settle()
     result = await p.settle()
     page = await submitted.actions()
+    receipt = await submitted.pilot_number(tmp_path, page)
 
     assert result == "succeeded"
     (draft,) = page.items
     assert draft.confirmed_draft
+    assert receipt.returncode == 0, receipt.stderr
+    assert receipt.stdout == f"{NUMBER}\n".encode()
+    assert not receipt.stderr
     assert draft.bound_commit_sha == item.bound_commit_sha == host.head
     assert (
         draft.url == f"https://github.com/{LIVE.owner}/{LIVE.repository}/pull/{NUMBER}"

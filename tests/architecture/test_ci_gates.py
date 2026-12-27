@@ -48,16 +48,24 @@ LANE_OUTCOMES = {
     "storage": TESTS_ONLY,
     "storage-source": TESTS_ONLY,
     "storage-installed-2": TESTS_ONLY,
+    "worker-graphs": TESTS_ONLY,
     "local-runtime": WITHOUT_STATIC_CHECKS,
     "local-runtime-2": WITHOUT_STATIC_CHECKS,
     **dict.fromkeys(local_runtime_launch_lanes(MACOS), TESTS_ONLY),
     "static-checks": {**WITHOUT_FIXTURES, **WITHOUT_TESTS},
+    "type-checks": {**WITHOUT_FIXTURES, **WITHOUT_TESTS, **WITHOUT_STATIC_CHECKS},
 }
 PLATFORM_LANES = tuple(
     (platform, lane)
     for platform in (LINUX, MACOS)
     for lane in LANE_OUTCOMES
-    if lane not in (*MACOS_ONLY_LAUNCH_LANES, "storage-installed-2", "storage-source")
+    if lane
+    not in (
+        *MACOS_ONLY_LAUNCH_LANES,
+        "storage-installed-2",
+        "storage-source",
+        "type-checks",
+    )
     or platform == MACOS
 )
 UNPLANNED_LANES = (
@@ -71,6 +79,7 @@ UNPLANNED_LANES = (
     "local-runtime-launch",
     "local-runtime-launch-6",
     "local-runtime-pi",
+    "worker-graphs-2",
 )
 SCAFFOLD_JOIN_FIELDS = (
     "PLAN_RESULT",
@@ -98,6 +107,7 @@ SCAFFOLD_SUCCESS = {
     **dict.fromkeys(SCAFFOLD_JOIN_FIELDS, "success"),
     "FOCUSED_OUTCOME": "skipped",
     "MACOS_OFFLINE_BUILD": MACOS_OFFLINE_BUILD,
+    "MACOS_TYPE_CHECKS": f"pyright:{MACOS_OFFLINE_BUILD}",
     "WORKFLOW_CANCELLED": "false",
     "FULL_SCOPE": "true",
     "EVENT_NAME": "schedule",
@@ -230,7 +240,11 @@ def test_outcome_gate_refuses_malformed_requirements(
 
 
 def lane_gate(platform: str | None, lane: str | None) -> str:
-    if platform == MACOS and lane and lane.startswith("general-"):
+    if (
+        platform == MACOS
+        and lane
+        and (lane.startswith("general-") or lane == "worker-graphs")
+    ):
         return "macos-general"
     return "scaffold-lane"
 
@@ -241,7 +255,7 @@ def expected_lane_outcomes(platform: str, lane: str) -> dict[str, str]:
             "DEPENDENCIES_OUTCOME": "success",
             "FRONTEND_OUTCOME": "success",
             "TESTS_OUTCOME": "success",
-            "PRESERVE_OUTCOME": "success",
+            "PRESERVE_OUTCOME": "skipped" if lane == "worker-graphs" else "success",
             "UPLOAD_OUTCOME": "success",
             "FINAL_SYNC_OUTCOME": "success",
             "WORKFLOW_CANCELLED": "false",
@@ -257,12 +271,15 @@ def expected_lane_outcomes(platform: str, lane: str) -> dict[str, str]:
                 else "skipped",
             }
             if platform == LINUX
-            else {}
+            else {
+                "TYPE_CHECKS_OUTCOME": "success" if lane == "type-checks" else "skipped"
+            }
         ),
         "FRONTEND_OUTCOME": (
             "skipped"
             if platform == MACOS
-            and lane in ("local-runtime", "local-runtime-2", "storage-source")
+            and lane
+            in ("local-runtime", "local-runtime-2", "storage-source", "type-checks")
             else "success"
         ),
         **(
@@ -335,6 +352,7 @@ def test_lane_completion_rejects_every_incomplete_outcome(
             in (
                 "local-runtime",
                 "local-runtime-2",
+                "worker-graphs",
                 "storage-source",
                 "storage-installed-2",
             )
@@ -344,7 +362,8 @@ def test_lane_completion_rejects_every_incomplete_outcome(
     }
     versions = (
         ("3.11.18", "3.15.3")
-        if platform == LINUX and lane in ("local-runtime", "local-runtime-2")
+        if platform == LINUX
+        and lane in ("local-runtime", "local-runtime-2", "worker-graphs")
         else (values["KORA_SCAFFOLD_PYTHON"],)
     )
 
@@ -372,17 +391,18 @@ def test_lane_completion_rejects_every_incomplete_outcome(
         (MACOS, None, False),
     ],
 )
-def test_second_local_runtime_requires_a_supported_environment(
-    tmp_path: Path, system: str, python: str | None, admitted: bool
+@pytest.mark.parametrize("lane", ["local-runtime-2", "worker-graphs"])
+def test_runtime_and_worker_lanes_require_a_supported_environment(
+    tmp_path: Path, system: str, python: str | None, admitted: bool, lane: str
 ) -> None:
     values = {
-        **expected_lane_outcomes(system, "local-runtime-2"),
+        **expected_lane_outcomes(system, lane),
         "KORA_SCAFFOLD_OS": system,
         "KORA_SCAFFOLD_PYTHON": python,
-        "KORA_SCAFFOLD_LANE": "local-runtime-2",
+        "KORA_SCAFFOLD_LANE": lane,
     }
 
-    result = run_gate(["scaffold-lane"], values, tmp_path / "output")
+    result = run_gate([lane_gate(system, lane)], values, tmp_path / "output")
 
     assert (result.returncode == 0) is admitted
 
@@ -434,14 +454,15 @@ def test_general_lane_requires_its_environment_limit_and_uploaded_evidence(
     ("system", "python"),
     [(LINUX, "3.11.18"), (LINUX, "3.15.3"), (MACOS, "3.15.3"), (MACOS, "")],
 )
-def test_only_macos_python_floor_has_a_separate_storage_source_job(
-    tmp_path: Path, system: str, python: str
+@pytest.mark.parametrize("lane", ["storage-source", "type-checks"])
+def test_only_macos_python_floor_has_the_separate_jobs(
+    tmp_path: Path, system: str, python: str, lane: str
 ) -> None:
     values: dict[str, str | None] = {
-        **expected_lane_outcomes(system, "storage-source"),
+        **expected_lane_outcomes(system, lane),
         "KORA_SCAFFOLD_OS": system,
         "KORA_SCAFFOLD_PYTHON": python,
-        "KORA_SCAFFOLD_LANE": "storage-source",
+        "KORA_SCAFFOLD_LANE": lane,
     }
 
     result = run_gate(["scaffold-lane"], values, tmp_path / "output")
@@ -540,7 +561,10 @@ def test_lane_completion_accepts_exact_platform_and_lane_outcomes(
     assert result.returncode == 0, result.stderr
 
 
-def test_specialized_macos_gate_rejects_general_lanes(tmp_path: Path) -> None:
+@pytest.mark.parametrize("lane", ["general-1", "worker-graphs"])
+def test_specialized_macos_gate_rejects_general_lanes(
+    tmp_path: Path, lane: str
+) -> None:
     values: dict[str, str | None] = {
         **dict.fromkeys(COMPLETION_FIELDS, "success"),
         **TESTS_ONLY,
@@ -549,7 +573,8 @@ def test_specialized_macos_gate_rejects_general_lanes(tmp_path: Path) -> None:
         "WORKFLOW_CANCELLED": "false",
         "KORA_SCAFFOLD_OS": MACOS,
         "KORA_SCAFFOLD_PYTHON": "3.11.18",
-        "KORA_SCAFFOLD_LANE": "general-1",
+        "KORA_SCAFFOLD_LANE": lane,
+        "TYPE_CHECKS_OUTCOME": "skipped",
     }
 
     result = run_gate(["scaffold-lane"], values, tmp_path / "output")
@@ -562,6 +587,9 @@ def test_specialized_macos_gate_rejects_general_lanes(tmp_path: Path) -> None:
     [
         (MACOS, "3.11.18", "general-26", True),
         (MACOS, "3.11.18", "general-27", False),
+        (MACOS, "3.11.18", "worker-graphs", True),
+        (MACOS, "3.15.3", "worker-graphs", False),
+        (LINUX, "3.11.18", "worker-graphs", False),
         (MACOS, "3.11.18", "storage", False),
         (MACOS, "3.11.18", "static-checks", False),
         (MACOS, "3.15.3", "general-1", False),
@@ -572,7 +600,9 @@ def test_macos_general_gate_only_admits_the_scheduled_matrix(
     tmp_path: Path, system: str, python: str, lane: str, admitted: bool
 ) -> None:
     values: dict[str, str | None] = {
-        **expected_lane_outcomes(MACOS, "general-1"),
+        **expected_lane_outcomes(
+            MACOS, "worker-graphs" if lane == "worker-graphs" else "general-1"
+        ),
         "KORA_SCAFFOLD_OS": system,
         "KORA_SCAFFOLD_PYTHON": python,
         "KORA_SCAFFOLD_LANE": lane,
@@ -689,11 +719,14 @@ def test_scaffold_join_requires_the_general_macos_lanes_by_event(
         "wrong-head",
     ],
 )
-def test_scaffold_join_requires_the_current_macos_offline_build(
-    tmp_path: Path, receipt: str | None
+@pytest.mark.parametrize("field", ["MACOS_OFFLINE_BUILD", "MACOS_TYPE_CHECKS"])
+def test_scaffold_join_requires_current_macos_checks(
+    tmp_path: Path, receipt: str | None, field: str
 ) -> None:
     output = tmp_path / "output"
-    values: dict[str, str | None] = {**SCAFFOLD_SUCCESS, "MACOS_OFFLINE_BUILD": receipt}
+    if receipt and field == "MACOS_TYPE_CHECKS":
+        receipt = f"pyright:{receipt}"
+    values: dict[str, str | None] = {**SCAFFOLD_SUCCESS, field: receipt}
 
     result = run_gate(["scaffold-evidence"], values, output)
 
@@ -701,11 +734,39 @@ def test_scaffold_join_requires_the_current_macos_offline_build(
     assert recorded(output) == ""
 
 
-def test_editorial_scaffold_refuses_an_unexpected_offline_build(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("target", "other"),
+    [
+        ("MACOS_TYPE_CHECKS", "MACOS_OFFLINE_BUILD"),
+        ("MACOS_OFFLINE_BUILD", "MACOS_TYPE_CHECKS"),
+    ],
+)
+def test_scaffold_join_refuses_evidence_from_the_other_macos_job(
+    tmp_path: Path, target: str, other: str
+) -> None:
+    output = tmp_path / "output"
+    values: dict[str, str | None] = {
+        **SCAFFOLD_SUCCESS,
+        target: SCAFFOLD_SUCCESS[other],
+    }
+
+    result = run_gate(["scaffold-evidence"], values, output)
+
+    assert result.returncode != 0
+    assert recorded(output) == ""
+
+
+@pytest.mark.parametrize("field", ["MACOS_OFFLINE_BUILD", "MACOS_TYPE_CHECKS"])
+def test_editorial_scaffold_refuses_unexpected_macos_evidence(
+    tmp_path: Path, field: str
+) -> None:
     output = tmp_path / "output"
     values: dict[str, str | None] = {
         **SCAFFOLD_SUCCESS,
         **dict.fromkeys(SCAFFOLD_JOIN_FIELDS, "skipped"),
+        "MACOS_OFFLINE_BUILD": "",
+        "MACOS_TYPE_CHECKS": "",
+        field: SCAFFOLD_SUCCESS[field],
         "FOCUSED_OUTCOME": "success",
         "EVENT_NAME": "pull_request",
         "FULL_SCOPE": "false",
@@ -742,6 +803,7 @@ def test_editorial_statuses_require_verified_classification(
         **SCOPE,
         "FULL_SCOPE": "false",
         "MACOS_OFFLINE_BUILD": "",
+        "MACOS_TYPE_CHECKS": "",
         "WORKFLOW_CANCELLED": "false",
         "CANCELLED": "false",
         "SCAFFOLD_RESULT": "success",
@@ -887,6 +949,7 @@ def test_focused_checks_require_success_on_a_pull_request(
         "FULL_SCOPE": "false",
         "FOCUSED_OUTCOME": outcome,
         "MACOS_OFFLINE_BUILD": "",
+        "MACOS_TYPE_CHECKS": "",
         "EVENT_NAME": event,
     }
 
