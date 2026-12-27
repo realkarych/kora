@@ -17,16 +17,68 @@ __all__ = ["api_capture", "preparer", "storage_dir"]
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDES = ROOT / "docs/src/content/docs"
+CI_DECISION = ROOT / "examples/ci-decision/graph.py"
 
 
-def test_readme_shows_the_first_tutorial_graph() -> None:
+def test_readme_shows_the_ci_decision_graph() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    tutorial = (GUIDES / "first-graph.md").read_text(encoding="utf-8")
+    canonical = CI_DECISION.read_text(encoding="utf-8")
 
     (example,) = [code for kind, code in FENCE.findall(readme) if kind == "python"]
-    (graph,) = [code for kind, code in FENCE.findall(tutorial) if kind == "python"]
 
-    assert example == graph
+    assert example == canonical
+
+
+def test_first_tutorial_examples_match_across_languages() -> None:
+    english = (GUIDES / "first-graph.md").read_text(encoding="utf-8")
+    russian = (GUIDES / "ru/first-graph.md").read_text(encoding="utf-8")
+
+    english_blocks = FENCE.findall(english)
+    russian_blocks = FENCE.findall(russian)
+
+    assert english_blocks == russian_blocks
+    assert len([code for kind, code in english_blocks if kind == "python"]) == 1
+
+
+def readme_run_command() -> list[str]:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    commands: list[list[str]] = []
+    for kind, code in FENCE.findall(readme):
+        if kind == "sh" and code.startswith("kora run "):
+            args = shlex.split(code.replace("\\\n", ""))
+            commands.append(["run", str(ROOT / args[2]), *args[3:]])
+    (command,) = commands
+    return command
+
+
+@pytest.mark.asyncio
+async def test_readme_ci_decision_command_runs_and_replays_with_recorded_reply(
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    command = readme_run_command()
+    expected = {
+        "next_action": "inspect_test",
+        "quote": "AssertionError: expected ready, got pending",
+    }
+    answers = [json.dumps(expected)]
+
+    async with (
+        personal(storage_dir, api_capture, preparer, answers) as app,
+        running_worker(app.service),
+    ):
+        saved = RunResult.model_validate_json(await app.cli(*command))
+        replay = RunResult.model_validate_json(await app.cli(*command))
+
+    assert Path(command[1]) == CI_DECISION
+    assert replay == saved
+    assert saved.node_path == "triage"
+    assert saved.output == expected
+    assert len(app.turns) == 1
+    payload = json.loads(app.turns[0].rsplit("\n", 1)[-1])
+    assert payload["job"] == "e2e-checkout"
+    assert expected["quote"] in payload["log"]
 
 
 def tutorial_commands(page: str, directory: Path) -> list[list[str]]:
