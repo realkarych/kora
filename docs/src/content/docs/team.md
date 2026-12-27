@@ -1,10 +1,10 @@
 ---
 title: "Use a team Kora instance"
-description: "Sign in to an OIDC-enabled team Kora server, request namespace roles, launch published graphs, and answer Inbox reviews."
+description: "Sign in, create a CLI or MCP token, run a published graph with the local Team worker, and review results in Inbox."
 sidebar: { label: "Team use" }
 ---
 
-This guide assumes your team already runs an HTTPS Kora server with OIDC sign-in, user identities, and configured graph accounts. If you are setting up the bundled Compose stack yourself, read [Self-hosted team setup](./team-setup.md) first because that stack starts without OIDC or a live agent worker.
+Use this guide if your team already runs Kora over HTTPS with OIDC sign-in. To start the bundled server and worker, follow [Self-hosted team setup](./team-setup.md).
 
 ## Sign in and request namespace roles
 
@@ -25,9 +25,13 @@ Roles apply per namespace and do not imply one another.
 
 To run published graphs and read their results, ask for **Viewer**, **Operator**, and **Transcripts** in that namespace.
 
-## Connect the CLI with a team token
+## Connect the CLI or MCP
 
-Direct OIDC browser sessions can mint 8-hour CLI or MCP tokens through `POST /api/v1/auth/tokens` (sending `{"purpose":"cli"}` or `{"purpose":"mcp"}`, your same-origin session cookies, and `X-CSRF-Token` matching `__Host-kora_csrf`). There is no token button in the console UI yet. Revoke a token with `DELETE /api/v1/auth/tokens/{token_id}`.
+1. Sign in directly with OIDC and open **Your session → Access tokens**. If you used a `kora open` link, sign in again with OIDC to manage tokens.
+2. Choose **Create CLI token** for `KORA_TOKEN` or **Create MCP token** for `KORA_MCP_TOKEN`. Each token lasts **8 hours** and uses your current permissions.
+3. Choose **Copy token** before **Done**. The console shows the value once. For MCP, pass it and `KORA_URL` in the client's private environment.
+
+The panel lists your active tokens by purpose, ID, creation time and expiry. To stop a client immediately, find its ID and choose **Revoke → Confirm revocation**. If you lost the value, revoke that token and create a replacement.
 
 In an interactive `zsh` or `bash` shell, set your team HTTPS origin (plus `KORA_CA_BUNDLE` for a private CA) and read `KORA_TOKEN` silently so the secret stays out of shell history.
 
@@ -42,6 +46,12 @@ kora session
 ```
 
 Expect your owner name and each namespace where you hold **Viewer** access with `transcripts=yes` or `transcripts=no`. Keep personal tokens out of logs and shared configs.
+
+## Run the same graph in Personal and Team
+
+With `kora worker --runtime local`, a Team server accepts the same [bounded DAGs](./graphs.md) as Personal. The **32-node limit** includes every possible subgraph iteration. Combine branches, joins, `node.transform` built-ins and the fixed `feedback_report` command. [Retries](./retries.md) allow up to three attempts for eligible agents, transforms and subgraphs. Branches and `feedback_report` do not accept `retry`.
+
+Use `node.agent` for both scratch work and [trusted Git projects](./coding.md). All agents must match the worker's Codex or Pi selection. A project can supply `repo`, `rev`, committed `images` and `skills`, and permission for `mcp`. An Operator can also configure [weekly schedules](./automation.md) and [signed webhooks](./webhooks.md). Team keeps the separate agent-and-Inbox review flow.
 
 ## Launch a published graph and check target history
 
@@ -78,5 +88,5 @@ Approving an **Inbox** or **Commit reviews** item finishes only that review step
 ## Expected limits in team mode
 
 - Without **Transcripts**, `kora result`, `kora inputs`, `kora trace`, and artifact previews return `403 API005`. **Viewer** still reads run lists, events, costs, and artifact digests.
-- Team graphs run under their Admin-enabled graph account and never receive your OIDC session. In the current team profile, graphs run without tools or Git push credentials.
+- Each run uses an Admin-enabled graph account. Your OIDC session stays in the browser. The local worker can execute tools with its operating system user's permissions. It saves patches for review without pushing changes.
 - On a protected team graph, direct `kora deploy` of a changed prompt and direct `kora set-default` return `403`. Use `kora stage-candidate` from [Releases and rollback](./releases.md).

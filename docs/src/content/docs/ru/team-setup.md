@@ -1,6 +1,6 @@
 ---
 title: "Настройка командного сервера"
-description: "Локальная проверка PostgreSQL и S3, запуск Compose-стека serve-team и безопасная настройка прав через kora admin."
+description: "Запустите командный HTTPS-сервер и локальный воркер через Compose, настройте OIDC, подключите Codex или Pi и включите аккаунты графов."
 sidebar: { label: "Настройка сервера" }
 ---
 
@@ -8,7 +8,7 @@ sidebar: { label: "Настройка сервера" }
 
 Скрипт `deploy/team/check.sh` выполняет одноразовую локальную проверку PostgreSQL и версионируемого S3 и сразу удаляет свои контейнеры и тома. Стек `deploy/team-server/` запускает постоянный HTTPS-сервер `kora serve-team` с PostgreSQL 16 и RustFS (или внешним S3) для проверки миграций, TLS-проб `/healthz`, входа через OIDC, ролей `kora admin` и публикации графов.
 
-Контейнер `worker` из этого Compose-файла не выполняет командные запуски. Команда `kora worker` стартует только с парой `--runtime docker` и `--docker-config /path/to/worker.json`. В `deploy/team-server/docker-compose.yml` передаётся `--runtime local` без `--docker-config` и без сокета Docker, поэтому контейнер проверяет настройки HTTPS и выходит с кодом `78` (`worker_runtime_unavailable`). Стандартный `kora serve-team` также принимает только локальные привязки воркера и не имеет флага CLI для запуска живых агентов Codex/Pi или создания PR в Git.
+[`deploy/team-server/docker-compose.yml`](https://github.com/realkarych/kora/blob/master/deploy/team-server/docker-compose.yml) запускает `kora worker --runtime local` в отдельном контейнере. Воркер проверяет TLS-сертификат сервера, регистрируется по HTTPS, запрашивает задания и выполняет встроенные преобразования и `feedback_report`. Для шагов с агентами подключите отдельную установку Codex или Pi. При необходимости можно настроить отдельный Docker-воркер.
 
 ## Локальная проверка PostgreSQL и S3
 
@@ -29,13 +29,24 @@ bash deploy/team/check.sh
 
 Скопируйте [`deploy/team-server/.env.example`](https://github.com/realkarych/kora/blob/master/deploy/team-server/.env.example) в приватный `.env` внутри `deploy/team-server/`. Замените все заглушки случайными значениями (`openssl rand -hex 24` для `POSTGRES_PASSWORD`, случайные ключи S3, 64 строчных hex-символа для `KORA_TEAM_S3_STORE_ID` и временный `KORA_WORKER_TOKEN` для валидации Compose). Не храните пользовательские CLI- и MCP-токены в `.env`.
 
-Без OIDC поменяйте `KORA_URL` на `https://serve-team:8443`. Укажите точную OIDC-учётку первого администратора в `KORA_TEAM_INSTANCE_ADMIN` в формате JSON (`[{"issuer":"https://oidc.example.invalid","subject":"admin-sub"}]`).
+Оставьте `KORA_WORKER_RUNTIME=local` и выберите `KORA_WORKER_HARNESS=codex` или `pi`. Сохраняйте `KORA_WORKER_EXECUTION_DOMAIN_ID` для этого тома воркера. При каждой замене процесса генерируйте новый `KORA_WORKER_INCARNATION_ID` командой `openssl rand -hex 16`. Compose передаёт те же настройки серверу, поэтому пересоздавайте оба сервиса вместе.
+
+Укажите в `.env` внутренний адрес воркера `KORA_URL`.
+
+| Режим | Адрес для воркера | Доступ пользователей |
+| --- | --- | --- |
+| По умолчанию, без OIDC | `https://serve-team:8443` | Доступны регистрация воркера и проверка состояния. Входа через браузер нет. |
+| С OIDC | `https://serve-team:8444` | Пользователи и вебхуки обращаются к `KORA_TEAM_HTTPS_ORIGIN` на основном порту. |
+
+Для входа через браузер создайте файл переопределения Compose. Передайте сервису `serve-team` переменные `KORA_TEAM_OIDC_ISSUER`, `KORA_TEAM_OIDC_CLIENT_ID`, `KORA_TEAM_OIDC_AUTH_ENDPOINT`, `KORA_TEAM_OIDC_TOKEN_ENDPOINT` и `KORA_TEAM_OIDC_PUBLIC_KEY_FILE`. Подключите публичный RSA-ключ провайдера по указанному пути в режиме чтения. При неполной настройке сервер не запустится. Чтобы администратор мог создавать учётные записи, укажите его точные данные в `KORA_TEAM_INSTANCE_ADMIN` в формате JSON, например `[{"issuer":"https://oidc.example.invalid","subject":"admin-sub"}]`.
 
 Поместите незашифрованный сертификат (`server.crt`), ключ (`server.key`) и корневой CA (`ca.crt`) в `deploy/team-server/tls/` с правами чтения для UID/GID `10001:10001`. Добавьте в SAN имя хоста из `KORA_TEAM_HTTPS_ORIGIN` и `DNS:serve-team`. Держите `.env` и `tls/server.key` вне Git и слоёв образов.
 
-### Шаг 2 Сборка, миграция, инициализация и старт
+По умолчанию воркер подключает `/etc/machine-id`. Если на хосте такого файла нет, один раз выполните `openssl rand -hex 16 > ./tls/machine-id` в каталоге развёртывания, дайте UID 10001 право чтения и задайте `KORA_WORKER_MACHINE_ID_HOST_PATH=./tls/machine-id`. Для состояния воркера и промежуточного хранилища используйте постоянные тома на ext4.
 
-Выполните команды из `$HOME/src/kora/deploy/team-server`, подставив OIDC `issuer` и `subject` первого администратора. Для проверки одного API выпускать токен воркера не требуется.
+### Шаг 2 Сборка, миграция и инициализация
+
+Для новой установки выполните команды из `$HOME/src/kora/deploy/team-server`. Подставьте точные значения OIDC `issuer` и `subject` первого администратора.
 
 ```sh
 cd "$HOME/src/kora/deploy/team-server"
@@ -47,33 +58,11 @@ docker compose --env-file .env run --rm bucket-init
 docker compose --env-file .env run --rm --no-deps serve-team db upgrade
 docker compose --env-file .env run --rm --no-deps serve-team db bootstrap-team \
   --namespace default --issuer "$admin_issuer" --subject "$admin_subject"
-docker compose --env-file .env up -d --wait serve-team
 ```
 
-Убедитесь, что `serve-team` прошёл HTTPS-проверку `GET /healthz` (`{"status":"ok"}`). Без OIDC маршруты `/` и `/console/session` возвращают `404`. Чтобы включить вход в браузере, добавьте Compose-override со всеми пятью переменными OIDC (`KORA_TEAM_OIDC_ISSUER`, `KORA_TEAM_OIDC_CLIENT_ID`, `KORA_TEAM_OIDC_AUTH_ENDPOINT`, `KORA_TEAM_OIDC_TOKEN_ENDPOINT`, `KORA_TEAM_OIDC_PUBLIC_KEY_FILE`) и смонтируйте публичный RSA-ключ в режиме read-only. Неполный набор OIDC заблокирует запуск.
+### Шаг 3 Выпуск сервисного токена и запуск воркера
 
-### Шаг 3 Добавление коллег и включение аккаунтов графов
-
-Войдите через OIDC под администратором инстанса, выпустите CLI-токен через `POST /api/v1/auth/tokens` и загрузите `KORA_TOKEN` в оболочку без сохранения в истории команд, как показано в [Работе в команде](./team.md).
-
-**Команда `kora admin members set` заменяет сразу все шесть прав в этом `namespace`.** Если не повторить уже выданный флаг, право сбросится. Всегда сначала смотрите `kora admin members list` и передавайте вместе все прежние и новые флаги.
-
-```sh
-kora admin identities create \
-  --issuer "https://oidc.example.invalid" \
-  --subject "replace-with-teammate-subject" --json
-owner_id="replace-with-returned-owner-id"
-kora admin members list --namespace default --json
-kora admin members set "$owner_id" --namespace default \
-  --viewer --operator --transcripts --json
-kora admin account set support_topic --namespace default --enabled --json
-```
-
-Коллега может проверить доступ командой `kora session --json`. Для отзыва используйте `kora admin identities set "$owner_id" --disabled --json` или `kora admin tokens revoke "$token_id" --json`.
-
-## Выпуск токена воркера вне Git
-
-Выполняйте `db issue-worker-token` только при подключении отдельного воркера. Сохраняйте токен в приватный каталог вне Git-репозитория с `umask 077` до перенаправления вывода. Не добавляйте `--rotate`, если не собираетесь менять действующий токен воркера, потому что команда печатает токен один раз.
+Выпустите сервисный токен для ID воркера, пространства имён и среды выполнения из `.env`. В примере используются `worker-1`, `default` и `local`. Команда выводит значение один раз. Сохраните его вне Git. Используйте `--rotate` только для замены действующего токена.
 
 ```sh
 (
@@ -90,11 +79,45 @@ kora admin account set support_topic --namespace default --enabled --json
 )
 ```
 
-Передайте сохранённое значение в переменную `KORA_WORKER_TOKEN` воркера и не добавляйте файл в Git.
+Замените временное значение `KORA_WORKER_TOKEN` в приватном `.env` сохранённым токеном. Не передавайте воркеру доступы к БД и S3.
 
-## Внешний S3, Docker-воркеры и бэкапы
+```sh
+docker compose --env-file .env up -d --wait serve-team worker
+docker compose --env-file .env logs --tail 30 serve-team worker
+```
+
+Проверьте, что `GET /healthz` прошёл успешно и в журнале сервера есть `engine.worker.registered`. Воркер должен продолжить опрос сервера. Если он завершился с кодом `78`, проверьте адрес и CA, совпадение идентификаторов, права на каталог состояния и отсутствие посторонних учётных данных. Локальному воркеру не нужны сокет Docker и флаг `--docker-config`.
+
+При запуске без Compose задайте серверу `KORA_TEAM_WORKER_ID`, `KORA_TEAM_WORKER_INCARNATION_ID` и `KORA_TEAM_WORKER_EXECUTION_DOMAIN_ID`. Передайте воркеру те же значения в соответствующих переменных `KORA_WORKER_*`. Укажите в `KORA_URL` доступный воркеру HTTPS-адрес с именем из сертификата, при необходимости задайте `KORA_CA_BUNDLE` и запустите `kora worker --runtime local` с сервисным токеном в `KORA_WORKER_TOKEN`. С OIDC выделите на сервере отдельный порт через `--worker-port`.
+
+### Шаг 4 Добавление коллег и включение аккаунтов графов
+
+Войдите напрямую через OIDC как администратор инстанса. В разделе **Your session → Access tokens** нажмите **Create CLI token**, затем **Copy token**. В отдельном терминале подключитесь к пользовательскому HTTPS-адресу, как описано в [руководстве для команды](./team.md). Вместо `support_topic` укажите имя опубликованного графа.
+
+**Команда `kora admin members set` заменяет сразу все шесть прав в этом `namespace`.** Если не повторить уже выданный флаг, право сбросится. Всегда сначала смотрите `kora admin members list` и передавайте вместе все прежние и новые флаги.
+
+```sh
+kora admin identities create \
+  --issuer "https://oidc.example.invalid" \
+  --subject "replace-with-teammate-subject" --json
+owner_id="replace-with-returned-owner-id"
+kora admin members list --namespace default --json
+kora admin members set "$owner_id" --namespace default \
+  --viewer --operator --transcripts --json
+kora admin account set support_topic --namespace default --enabled --json
+```
+
+Коллега может проверить доступ командой `kora session --json`. Для отзыва используйте `kora admin identities set "$owner_id" --disabled --json` или `kora admin tokens revoke "$token_id" --json`.
+
+## Запуск Codex или Pi на локальном воркере
+
+Для доверенных заданий выделите воркеру отдельную учётную запись. В файле переопределения Compose задайте воркеру `KORA_WORKER_AGENT_DIR` и подключите этот приватный каталог в режиме чтения. Владелец каталога — UID 10001, права — `0700`. Поместите отдельный ключ провайдера в `api-key` и добавьте исполняемые файлы для Linux amd64 нужной версии — Codex 0.179.0 (`codex` и `codex-code-mode-host`) или Pi 1.10.0 (`pi`). Рядом с каждым файлом создайте `<binary>.sha256` с проверенной контрольной суммой SHA-256 в нижнем регистре. Задайте файлам ключа и контрольных сумм права `0600`.
+
+По умолчанию сеть воркера изолирована. Настройте ограниченный доступ к провайдеру по [примеру Compose для воркера](https://github.com/realkarych/kora/blob/master/deploy/team-server/README.md#run-agents). Укажите [доверенные проекты](./coding.md) на обоих сервисах, а [ключи вебхуков](./webhooks.md) только на сервере. Запустите граф с агентом и преобразованием. В [консоли](./console.md) проверьте сохранённый ответ, трассировку попытки и расход токенов.
+
+## Внешний S3, Docker-воркеры и резервные копии
 
 - **Внешний S3 и staging.** Отключите `objects` и `bucket-init` через Compose-override (и уберите их из `serve-team.depends_on`), укажите `https://` в `KORA_TEAM_S3_ENDPOINT` и задайте `KORA_TEAM_S3_ALLOW_HTTP=0`. Монтируйте `/staging` на постоянный ext4-том (`staging_data`). Файловая система `tmpfs` не проходит проверки локального staging.
 - **Проверки коммитов.** На Linux-сервере с OIDC, Git `2.43+` и `prlimit` в `PATH` задайте `KORA_TEAM_REVIEW_REPOSITORIES` как JSON-карту имён репозиториев на локальные read-only bare Git-пути (см. [`design/architecture.md`](https://github.com/realkarych/kora/blob/master/design/architecture.md#opting-in-to-commit-reviews)).
-- **Настройка Docker-воркера.** Запуск `kora worker --runtime docker --docker-config /path/worker.json` требует Linux с Docker Engine API 1.45, cgroup v2 (`memory` и `pids`), предзагруженный образ по SHA-256 и согласованную привязку на сервере. `kora worker` откажется запускаться, если в окружении есть `KORA_DATABASE_URL`, `KORA_TEAM_S3_ACCESS_KEY_ID`, `KORA_TEAM_S3_SECRET_ACCESS_KEY`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` или `AWS_SESSION_TOKEN`. См. [`design/architecture.md`](https://github.com/realkarych/kora/blob/master/design/architecture.md#opting-in-to-a-docker-worker).
+- **Docker-воркер.** Для отдельного режима Docker с одним агентом задайте абсолютный путь в `KORA_TEAM_DOCKER_CONFIG` на сервере. На Linux-воркере выполните `kora worker --runtime docker --docker-config /path/worker.json` с такой же конфигурацией. Для сессий агента задайте `attach_stdio` равным `true`. Нужны Engine API 1.45, cgroup v2 с контроллерами памяти и PID, а также заранее загруженный образ с закреплённым дайджестом. Не подключайте сокет Engine к серверу и контейнерам из комплекта Compose. См. [требования к Docker-воркеру](https://github.com/realkarych/kora/blob/master/design/architecture.md#opting-in-to-a-docker-worker).
 - **Резервные копии.** Делайте бэкап PostgreSQL (`pg_dump` по сети `data`) вместе с версионируемыми объектами S3, их version ID и `KORA_TEAM_S3_STORE_ID`, чтобы ссылки `ContentRef` оставались валидными после восстановления.

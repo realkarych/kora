@@ -1,6 +1,6 @@
 ---
 title: "Self-hosted team setup"
-description: "Run the disposable PostgreSQL and S3 storage check, start the team HTTPS server Compose stack, and configure admin roles safely."
+description: "Start the Team HTTPS server and local worker with Compose, configure OIDC, connect Codex or Pi and enable graph accounts."
 sidebar: { label: "Team setup" }
 ---
 
@@ -8,7 +8,7 @@ These steps require a Git checkout of Kora under `$HOME/src/kora` for the check 
 
 `deploy/team/check.sh` runs a disposable local check of PostgreSQL and versioned S3 storage, then deletes its containers and volumes. `deploy/team-server/` runs the persistent HTTPS team API (`kora serve-team`) with PostgreSQL 16 and RustFS (or external S3) so you can test migrations, TLS health checks, OIDC sign-in, `kora admin` roles, and graph releases.
 
-The bundled Compose `worker` container does not run team jobs. `kora worker` starts only when given both `--runtime docker` and `--docker-config /path/to/worker.json`. Because `deploy/team-server/docker-compose.yml` passes `--runtime local` without `--docker-config` and mounts no Docker socket, that container checks its HTTPS settings and exits with code `78` (`worker_runtime_unavailable`). Stock `kora serve-team` admits local worker bindings only and has no CLI switch for live team Codex or Pi execution or Git PR creation.
+[`deploy/team-server/docker-compose.yml`](https://github.com/realkarych/kora/blob/master/deploy/team-server/docker-compose.yml) starts `kora worker --runtime local` in its own container. The worker registers over verified HTTPS, polls for work and runs built-in transforms and `feedback_report`. Add a dedicated Codex or Pi installation for agent steps. A separate Docker runtime is optional.
 
 ## Run the disposable storage check
 
@@ -29,13 +29,24 @@ The stack in [`deploy/team-server/`](https://github.com/realkarych/kora/blob/mas
 
 Copy [`deploy/team-server/.env.example`](https://github.com/realkarych/kora/blob/master/deploy/team-server/.env.example) to a private `.env` inside `deploy/team-server/`. Replace every placeholder with random values (`openssl rand -hex 24` for `POSTGRES_PASSWORD`, random S3 keys, 64 lowercase hex characters for `KORA_TEAM_S3_STORE_ID`, and a placeholder `KORA_WORKER_TOKEN` for Compose validation). Never put user CLI or MCP tokens in `.env`.
 
-When running without OIDC, change `KORA_URL` to `https://serve-team:8443`. Add your first admin's exact OIDC identity to `KORA_TEAM_INSTANCE_ADMIN` as JSON (`[{"issuer":"https://oidc.example.invalid","subject":"admin-sub"}]`).
+Keep `KORA_WORKER_RUNTIME=local` and choose `KORA_WORKER_HARNESS=codex` or `pi`. Use a stable `KORA_WORKER_EXECUTION_DOMAIN_ID` for this worker volume. Generate a fresh `KORA_WORKER_INCARNATION_ID` with `openssl rand -hex 16` whenever you replace the worker process. Compose passes the same binding to the server, so recreate both services together.
+
+Choose the worker's internal `KORA_URL` in `.env`.
+
+| Setup | Worker URL | User access |
+| --- | --- | --- |
+| Default, without OIDC | `https://serve-team:8443` | Worker registration and health checks. No browser sign-in. |
+| With OIDC | `https://serve-team:8444` | Users and webhooks connect to `KORA_TEAM_HTTPS_ORIGIN` on the primary listener. |
+
+For browser access, add a Compose override that passes `KORA_TEAM_OIDC_ISSUER`, `KORA_TEAM_OIDC_CLIENT_ID`, `KORA_TEAM_OIDC_AUTH_ENDPOINT`, `KORA_TEAM_OIDC_TOKEN_ENDPOINT` and `KORA_TEAM_OIDC_PUBLIC_KEY_FILE` to `serve-team`. Mount the provider's RSA public key read-only at that path. A partial configuration prevents startup. To create identities, add the admin's exact identity to `KORA_TEAM_INSTANCE_ADMIN` as JSON, for example `[{"issuer":"https://oidc.example.invalid","subject":"admin-sub"}]`.
 
 Put an unencrypted TLS certificate (`server.crt`), key (`server.key`), and issuing CA (`ca.crt`) in `deploy/team-server/tls/`, readable by UID/GID `10001:10001`. Include both the `KORA_TEAM_HTTPS_ORIGIN` hostname and `DNS:serve-team` in SANs. Keep `.env` and `tls/server.key` outside Git and container images.
 
-### Step 2 Build, migrate, bootstrap, and start
+The worker mounts `/etc/machine-id` by default. On a host without that file, run `openssl rand -hex 16 > ./tls/machine-id` once in the deployment directory, allow UID 10001 to read it and set `KORA_WORKER_MACHINE_ID_HOST_PATH=./tls/machine-id`. Use persistent ext4-backed storage for worker state and staging.
 
-Run these commands from `$HOME/src/kora/deploy/team-server`, substituting your bootstrap admin's OIDC issuer and subject. You do not need to issue a worker token for API-only testing.
+### Step 2 Build, migrate and bootstrap
+
+Run these commands from `$HOME/src/kora/deploy/team-server` on a new installation. Substitute the bootstrap admin's exact OIDC issuer and subject.
 
 ```sh
 cd "$HOME/src/kora/deploy/team-server"
@@ -47,33 +58,11 @@ docker compose --env-file .env run --rm bucket-init
 docker compose --env-file .env run --rm --no-deps serve-team db upgrade
 docker compose --env-file .env run --rm --no-deps serve-team db bootstrap-team \
   --namespace default --issuer "$admin_issuer" --subject "$admin_subject"
-docker compose --env-file .env up -d --wait serve-team
 ```
 
-Confirm `serve-team` passes its HTTPS `GET /healthz` probe (`{"status":"ok"}`). Without OIDC configured, `/` and `/console/session` return `404`. To enable browser sign-in, add a Compose override with all five OIDC variables (`KORA_TEAM_OIDC_ISSUER`, `KORA_TEAM_OIDC_CLIENT_ID`, `KORA_TEAM_OIDC_AUTH_ENDPOINT`, `KORA_TEAM_OIDC_TOKEN_ENDPOINT`, `KORA_TEAM_OIDC_PUBLIC_KEY_FILE`) and mount the RSA public key read-only. Partial OIDC settings refuse startup.
+### Step 3 Issue the service token and start the worker
 
-### Step 3 Add teammates and enable graph accounts
-
-Sign in through OIDC as the instance admin, mint a CLI token via `POST /api/v1/auth/tokens`, and load `KORA_TOKEN` into your terminal without shell history as shown in [Team use](./team.md).
-
-**`kora admin members set` replaces all six grants in that namespace at once.** Omitting an existing flag clears that grant. Always run `kora admin members list` first and pass every flag the user should keep alongside any new ones.
-
-```sh
-kora admin identities create \
-  --issuer "https://oidc.example.invalid" \
-  --subject "replace-with-teammate-subject" --json
-owner_id="replace-with-returned-owner-id"
-kora admin members list --namespace default --json
-kora admin members set "$owner_id" --namespace default \
-  --viewer --operator --transcripts --json
-kora admin account set support_topic --namespace default --enabled --json
-```
-
-Have the teammate verify access with `kora session --json`. Revoke access later with `kora admin identities set "$owner_id" --disabled --json` or `kora admin tokens revoke "$token_id" --json`.
-
-## Issue a worker token outside Git
-
-Only run `db issue-worker-token` when provisioning a separate worker. Store the token in a private directory outside your Git checkout with `umask 077` before redirection. Do not pass `--rotate` unless you intend to replace an existing worker token, because `db issue-worker-token` prints the value once.
+Issue a service token for the worker ID, namespace and runtime in `.env`. The example uses `worker-1`, `default` and `local`. The command prints the value once. Save it outside Git and use `--rotate` only when intentionally replacing an existing token.
 
 ```sh
 (
@@ -90,11 +79,45 @@ Only run `db issue-worker-token` when provisioning a separate worker. Store the 
 )
 ```
 
-Pass the saved value to the worker's `KORA_WORKER_TOKEN` environment variable and keep the file outside Git.
+Replace the temporary `KORA_WORKER_TOKEN` in your private `.env` with the saved value. Keep database and S3 credentials out of the worker environment.
+
+```sh
+docker compose --env-file .env up -d --wait serve-team worker
+docker compose --env-file .env logs --tail 30 serve-team worker
+```
+
+Check that `GET /healthz` succeeds and the server logs `engine.worker.registered`. The worker should stay up polling for work. If it exits with code `78`, check the worker URL and CA, matching IDs, private state directory and credential isolation. The local runtime requires no Docker socket or `--docker-config`.
+
+Outside Compose, set `KORA_TEAM_WORKER_ID`, `KORA_TEAM_WORKER_INCARNATION_ID` and `KORA_TEAM_WORKER_EXECUTION_DOMAIN_ID` on the server. Match them with the corresponding `KORA_WORKER_*` values on the worker. Set `KORA_URL` to the reachable worker HTTPS endpoint using a hostname on the certificate, supply `KORA_CA_BUNDLE` for a private CA and run `kora worker --runtime local` with the service token in `KORA_WORKER_TOKEN`. With OIDC, configure a dedicated `--worker-port` on the server.
+
+### Step 4 Add teammates and enable graph accounts
+
+Sign in directly with OIDC as the instance admin. Under **Your session → Access tokens** choose **Create CLI token**, then **Copy token**. Connect a separate terminal to the public HTTPS origin as shown in [Team use](./team.md). Use the published name of your graph in place of `support_topic`.
+
+**`kora admin members set` replaces all six grants in that namespace at once.** Omitting an existing flag clears that grant. Always run `kora admin members list` first and pass every flag the user should keep alongside any new ones.
+
+```sh
+kora admin identities create \
+  --issuer "https://oidc.example.invalid" \
+  --subject "replace-with-teammate-subject" --json
+owner_id="replace-with-returned-owner-id"
+kora admin members list --namespace default --json
+kora admin members set "$owner_id" --namespace default \
+  --viewer --operator --transcripts --json
+kora admin account set support_topic --namespace default --enabled --json
+```
+
+Have the teammate verify access with `kora session --json`. Revoke access later with `kora admin identities set "$owner_id" --disabled --json` or `kora admin tokens revoke "$token_id" --json`.
+
+## Run Codex or Pi on the local worker
+
+Use a dedicated worker account for trusted jobs. In a Compose override, set `KORA_WORKER_AGENT_DIR` on the worker and mount that private directory read-only. It must belong to UID 10001 with mode `0700`. Supply a dedicated provider key in `api-key` and the pinned Linux amd64 executables for Codex 0.179.0 (`codex` and `codex-code-mode-host`) or Pi 1.10.0 (`pi`). Give each binary a sibling `<binary>.sha256` containing its trusted lowercase SHA-256 digest. Protect the key and digest files with mode `0600`.
+
+The default worker network is internal. Follow the [worker-only Compose override](https://github.com/realkarych/kora/blob/master/deploy/team-server/README.md#run-agents) to allow restricted provider access. Configure [trusted projects](./coding.md) on both services and [webhook keys](./webhooks.md) only on the server. Start a graph with an agent and a transform, then verify the saved result, attempt trace and usage in the [console](./console.md).
 
 ## External S3, Docker workers, and backups
 
 - **External S3 and staging.** Override Compose to disable `objects` and `bucket-init` (and remove them from `serve-team.depends_on`), set `KORA_TEAM_S3_ENDPOINT` to your `https://` URL, and set `KORA_TEAM_S3_ALLOW_HTTP=0`. Mount `/staging` on a persistent ext4 volume (`staging_data`). `tmpfs` fails local staging checks.
 - **Commit reviews.** On a Linux OIDC server with Git `2.43+` and `prlimit` on `PATH`, set `KORA_TEAM_REVIEW_REPOSITORIES` to a JSON map of repo names to read-only local bare Git paths (see [`design/architecture.md`](https://github.com/realkarych/kora/blob/master/design/architecture.md#opting-in-to-commit-reviews)).
-- **Docker worker config.** Running `kora worker --runtime docker --docker-config /path/worker.json` requires Linux with Docker Engine API 1.45, cgroup v2 (`memory` and `pids`), a preloaded digest-pinned image, and matching server binding. `kora worker` refuses startup if `KORA_DATABASE_URL`, `KORA_TEAM_S3_ACCESS_KEY_ID`, `KORA_TEAM_S3_SECRET_ACCESS_KEY`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, or `AWS_SESSION_TOKEN` are set in its environment. See [`design/architecture.md`](https://github.com/realkarych/kora/blob/master/design/architecture.md#opting-in-to-a-docker-worker).
+- **Docker worker.** For the separate single-agent Docker profile set `KORA_TEAM_DOCKER_CONFIG` to an absolute path on the server. Run `kora worker --runtime docker --docker-config /path/worker.json` with a matching copy on the Linux worker. Set `attach_stdio` to `true` for native sessions. This requires Engine API 1.45, cgroup v2 with memory and PID controllers, and a preloaded digest-pinned image. Keep the Engine socket off the server and out of the bundled Compose containers. See [Docker worker requirements](https://github.com/realkarych/kora/blob/master/design/architecture.md#opting-in-to-a-docker-worker).
 - **Backups.** Back up PostgreSQL (`pg_dump` over the `data` network) together with versioned S3 objects, their version IDs, and `KORA_TEAM_S3_STORE_ID` so stored `ContentRef` pins stay valid after restore.

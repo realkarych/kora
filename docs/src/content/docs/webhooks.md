@@ -1,12 +1,18 @@
 ---
-title: "Receive signed local webhooks"
-description: "Run a local HTTPS Kora server with webhook signing keys, send a Standard Webhooks HMAC-SHA256 delivery, and pause or resume bindings."
-sidebar: { label: "Local webhooks" }
+title: "Receive signed webhooks"
+description: "Configure a signing key on a personal or Team HTTPS server, send a Standard Webhooks delivery and check replay."
+sidebar: { label: "Signed webhooks" }
 ---
 
-To let a local script trigger the active default version of `classify_support` over HTTPS without giving that script your bearer token, enable local webhooks on a manual foreground `kora api` instance. A webhook signing key authorizes run submission for one binding and cannot read outputs, events, or schema details.
+A signed delivery starts the current default version of `classify_support`. Give the sender a signing key for one binding. The key grants no access to results, events or schemas. Keep user tokens and cookies out of delivery requests. Choose one server setup below.
 
-## Start kora api with HTTPS and a keys directory
+## Configure the Team server
+
+1. Enable OIDC on [`kora serve-team`](./team-setup.md). Set `KORA_TEAM_WEBHOOK_SECRETS` to an absolute directory outside Git, owned by the server user with mode `0700`. In Compose, use an override to mount it read-only on `serve-team` and pass the in-container path to that service only. Restart the server.
+2. Publish the graph and have an Admin enable its graph account. Use a [Team CLI token](./team.md) with **Operator** to manage bindings and **Viewer** to see the binding ID. Set `KORA_URL` to the user-facing HTTPS origin and `KORA_NAMESPACE=default` for this example. Set `KORA_CA_BUNDLE` for a private CA.
+3. Skip the personal setup and continue with **Create a binding and its signing key**. Send deliveries to the primary HTTPS listener. Kora checks the binding owner's current permissions and graph account on each delivery, even after the setup token expires.
+
+## Configure the personal HTTPS server
 
 Local webhooks require HTTPS on `127.0.0.1` with a fixed nonzero `--port`, a TLS certificate and unencrypted private key for `127.0.0.1`, a private directory (`0700`) outside Git for `KORA_API_WEBHOOK_SECRETS`, and Python 3.9 or newer on `PATH` for the setup and sender snippets below. If `kora up` uses port `8000`, stop it first with `kora down`.
 
@@ -38,9 +44,7 @@ key_file="/path/to/key.pem"
 
 Wait for `api.serving_bound` on stderr. If the first start fails before writing tokens, `credentials` stays empty and the next run recreates it cleanly. Once `credentials` is nonempty, restarts write stdout to a new `startup.*` file and leave `credentials` untouched.
 
-## Create a binding and its signing key
-
-In Terminal 2, connect to the HTTPS server (set `KORA_CA_BUNDLE` if your certificate uses a private CA), deploy `$HOME/kora-tutorial/graph.py` into `$base/manual`, and create the `inbox_events` binding. Graph and trigger names accept 1 to 64 lowercase ASCII letters, digits, or underscores starting with a letter.
+In Terminal 2, connect to the personal server and deploy `$HOME/kora-tutorial/graph.py`. Set `KORA_CA_BUNDLE` if your certificate uses a private CA.
 
 ```sh
 base="$HOME/.local/share/kora"
@@ -48,10 +52,17 @@ export KORA_URL=https://127.0.0.1:8000 KORA_NAMESPACE=default
 export KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' "$base/manual/credentials")"
 export KORA_CA_BUNDLE=/path/to/ca.pem
 kora deploy "$HOME/kora-tutorial/graph.py" --json
+```
+
+## Create a binding and its signing key
+
+For either server, create `inbox_events` with the CLI. Graph and trigger names start with a lowercase ASCII letter and contain up to 64 lowercase ASCII letters, digits or underscores.
+
+```sh
 kora webhook set classify_support inbox_events --json
 ```
 
-`kora webhook set --json` returns the binding record.
+Use the `binding_id` from the response.
 
 ```json
 {
@@ -65,11 +76,11 @@ kora webhook set classify_support inbox_events --json
 }
 ```
 
-Copy `binding_id` into `binding`, then generate `WEBHOOK_<binding_id>` inside `$base/webhook-keys` (outside Git) with mode `0600`. Opening with `"xb"` refuses to overwrite an existing key. Keep this file out of Git and logs.
+Run the key generation step as the server user on the host. For Team, set `key_dir` to the host directory mounted at `KORA_TEAM_WEBHOOK_SECRETS`. For Personal, use `key_dir="$base/webhook-keys"`. Replace `binding` below. The script creates a private `WEBHOOK_<binding_id>` file (`0600`) and refuses to overwrite an existing key. Give the trusted sender a private copy through a secure channel.
 
 ```sh
 binding="01J00000000000000000000001"
-key="$base/webhook-keys/WEBHOOK_$binding"
+key="${key_dir:?Set key_dir to the private signing key directory}/WEBHOOK_$binding"
 (
   umask 077
   python3 - "$key" <<'PY'
@@ -83,12 +94,13 @@ PY
 
 ## Send a signed delivery and test replay
 
-From Terminal 2, sign and POST the JSON parameters to `/api/v1/hooks/default/classify_support/inbox_events` using Standard Webhooks headers (`webhook-id`, `webhook-timestamp` within five minutes, and `webhook-signature`). The first accepted delivery starts a run and uses your model subscription.
+On the sender, set `key` to the private key file and export `KORA_URL` with the server's HTTPS origin. Export `KORA_CA_BUNDLE` for a private CA. The example uses the `default` namespace. Standard Webhooks signs the delivery ID, timestamp and exact body using HMAC-SHA256. Keep the timestamp within five minutes of the server clock. An accepted run may incur model charges.
 
 ```sh
 python3 - "$key" <<'PY'
 import base64, hmac, http.client, os, ssl, sys, time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 key = base64.b64decode(Path(sys.argv[1]).read_bytes().removeprefix(b"whsec_"))
 body = b'{"message":"My parcel arrived three days late."}'
@@ -97,7 +109,10 @@ stamp = str(int(time.time()))
 signed = f"{delivery}.{stamp}.".encode() + body
 signature = base64.b64encode(hmac.digest(key, signed, "sha256")).decode()
 tls = ssl.create_default_context(cafile=os.getenv("KORA_CA_BUNDLE"))
-client = http.client.HTTPSConnection("127.0.0.1", 8000, context=tls, timeout=10)
+origin = urlsplit(os.environ["KORA_URL"])
+if origin.scheme != "https" or not origin.hostname:
+    raise ValueError("Set KORA_URL to the HTTPS origin")
+client = http.client.HTTPSConnection(origin.hostname, origin.port, context=tls, timeout=10)
 url = "/api/v1/hooks/default/classify_support/inbox_events"
 client.request("POST", url, body, {
     "Content-Type": "application/json",
@@ -119,7 +134,7 @@ Confirm three responses.
 
 ## Pause, resume, and stop
 
-Manage the binding from Terminal 2. Pausing rejects deliveries and retries with `403`, while already accepted runs finish.
+Manage the binding from the authenticated CLI. Pausing rejects deliveries and retries with `403`, while already accepted runs finish.
 
 ```sh
 kora webhook show classify_support inbox_events
@@ -127,4 +142,4 @@ kora webhook pause classify_support inbox_events
 kora webhook resume classify_support inbox_events
 ```
 
-Stop `kora api` in Terminal 1 with Ctrl-C when done.
+For the personal example, stop `kora api` in Terminal 1 with Ctrl-C when done.
