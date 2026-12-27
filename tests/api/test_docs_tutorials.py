@@ -40,24 +40,19 @@ def test_first_tutorial_examples_match_across_languages() -> None:
     assert len([code for kind, code in english_blocks if kind == "python"]) == 1
 
 
-def readme_run_command() -> list[str]:
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    commands: list[list[str]] = []
-    for kind, code in FENCE.findall(readme):
-        if kind == "sh" and code.startswith("kora run "):
-            args = shlex.split(code.replace("\\\n", ""))
-            commands.append(["run", str(ROOT / args[2]), *args[3:]])
-    (command,) = commands
-    return command
-
-
 @pytest.mark.asyncio
 async def test_readme_ci_decision_command_runs_and_replays_with_recorded_reply(
     storage_dir: Path,
     api_capture: Capture,
     preparer: DeploymentPreparer,
 ) -> None:
-    command = readme_run_command()
+    blocks = FENCE.findall((ROOT / "README.md").read_text(encoding="utf-8"))
+    (run,) = [
+        code for kind, code in blocks if kind == "sh" and code.startswith("kora run ")
+    ]
+    (output,) = [code for kind, code in blocks if kind == "json"]
+    args = shlex.split(run.replace("\\\n", ""))
+    command = ["run", str(CI_DECISION), *args[3:]]
     expected = {
         "next_action": "inspect_test",
         "quote": "AssertionError: expected ready, got pending",
@@ -70,13 +65,13 @@ async def test_readme_ci_decision_command_runs_and_replays_with_recorded_reply(
     ):
         saved = RunResult.model_validate_json(await app.cli(*command))
         replay = RunResult.model_validate_json(await app.cli(*command))
+        (prompt,) = app.turns
+        payload = json.loads(prompt.rsplit("\n", 1)[-1])
 
-    assert Path(command[1]) == CI_DECISION
+    assert args[:3] == ["kora", "run", CI_DECISION.relative_to(ROOT).as_posix()]
     assert replay == saved
     assert saved.node_path == "triage"
-    assert saved.output == expected
-    assert len(app.turns) == 1
-    payload = json.loads(app.turns[0].rsplit("\n", 1)[-1])
+    assert saved.output == expected == json.loads(output)
     assert payload["job"] == "e2e-checkout"
     assert expected["quote"] in payload["log"]
 

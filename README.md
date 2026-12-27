@@ -26,44 +26,38 @@
 
 <hr>
 
-<h2 align="center"><a name="what-this-solves"></a>What this solves</h2>
+<h2 align="center"><a name="what-this-solves"></a>Why did the same test fail again?</h2>
 
-Even when coding agents write most pull requests, a flaky test still blocks merges. `tests/test_checkout.py::test_order_ready_banner` fails under load with `AssertionError: expected ready, got pending`. Someone pastes the log into a local chat. The agent adds `time.sleep(2)`, CI turns green once, and the race comes back next week.
+Under load, `test_order_ready_banner` sometimes reads `pending` when it expects `ready`. An agent adds `time.sleep(2)`. CI turns green. The next time checkout takes three seconds, the test fails again.
 
-With Kora, your team keeps its **workflow graphs, skills, checks, and regression cases in Git** alongside the app. Those graphs are the team's second product, self-hosted on your own infrastructure. Kora parses each Python graph statically, checks agent outputs against a schema, and stores runs, artifacts, decisions, and recorded usage. When an agent makes a bad fix, you update the rule once in Git so every teammate and future run inherits it.
+A reviewer spots the race. “Wait for the order update, then check the banner.” How do you make sure the next agent gets that advice, even when someone else is on call?
 
-**How much team time goes into one accepted result?** Count writing the graph, reviewing outputs, maintaining rules, and handling failed runs, alongside recorded model spend across retries.
+With Kora, **your team keeps the workflow graph in Git alongside the app**. The graph describes what the agent can try, which checks decide whether a fix works, and when to ask a person. Kora parses the Python graph without running it, validates agent outputs against schemas, and saves the run history on your own infrastructure.
 
-<h2 align="center"><a name="how-the-operating-model-works"></a>How the flaky-test factory works</h2>
+<h2 align="center"><a name="how-the-operating-model-works"></a>One flaky test, two pull requests</h2>
 
-In the <a name="planned-git-flaky-test-workflow" href="design/evals.md#planned-git-flaky-test-workflow">planned flaky-test workflow</a>, fixing a failure and improving the graph stay distinct. A CI failure triggers a repair run; a rejected fix updates the team's rules and regression suite through a reviewed PR in Git.
-
-1. **Failure.** `e2e-checkout` fails on `tests/test_checkout.py::test_order_ready_banner` with `AssertionError: expected ready, got pending` because the test asserts before the async state settles.
-2. **False green.** On `v1`, a coding agent with no push credentials hides the race behind `time.sleep(2)` or `@pytest.mark.flaky(reruns=3)`. A quick rerun looks green, but an independent check — running outside the agent's control on protected verifier paths — or a human reviewer rejects the weak patch.
-3. **Rule update in Git.** The team saves the failing test and base commit SHA as a regression case, updates its testing skill (*wait on the readiness event; never add sleeps or retry markers*), tightens the diff check, compares `v2` against `v1`, and merges the PR.
-4. **Verified wait, approval, and PR.** On the next run, `v2` waits on the readiness event instead of sleeping. The independent check stress-runs the test and checks the diff, a human approves the exact verified commit and check digests (moving the branch invalidates approval), and a separate privileged publisher opens a draft PR. Switching the default release routes new runs back to an earlier version while already-accepted runs and pinned schedules keep their pinned version.
+In the <a name="planned-git-flaky-test-workflow" href="design/evals.md#planned-git-flaky-test-workflow">planned flaky-test factory</a>, one PR fixes the test. The other changes how the graph handles the next failure. You can [run the diagnostic step today](#what-a-graph-looks-like).
 
 ```mermaid
 flowchart TD
-    F["CI fails: test_order_ready_banner"] --> A["Agent writes fix on pinned release"]
-    A --> V["Independent check: stress-run, block sleep/reruns"]
-    V -->|"Waits on ready event"| G{"Human approves verified commit?"}
-    G -->|"Approved"| P["Separate publisher opens draft PR"]
-
-    V -.->|"False green: time.sleep(2)"| C["Save failure as regression case"]
-    G -.->|"Reviewer rejects fix"| C
-    C --> U["PR updates skill & check in Git (v2)"]
-    U -->|"Next run uses v2"| A
+    CI["CI sees pending"] --> A["Agent proposes a fix"]
+    A --> V["Independent checks"]
+    V -->|"Waits for the update"| H["Human reviews the fix"]
+    H -->|"Approved"| P["Draft PR for the test"]
+    V -->|"Adds a sleep"| C["Save the failing case"]
+    C --> R["PR to reject sleeps"]
+    R -.->|"Next run uses v2"| A
 ```
 
-### Today vs. planned
+**The test PR fixes this race.** First reproduce the failure on the original commit. If it won't reproduce, hand the evidence to an engineer. Otherwise, the agent can propose a patch without push credentials. A good patch waits for the order update with a timeout and keeps the original assertion. Independent checks stress-run the test and reject new sleeps, skips, and retry markers. A person approves the exact commit and check digests. If the branch moves, the patch needs fresh approval. A separate publisher opens the draft PR.
 
-- **Available today:** Offline static compilation (`kora compile`) on macOS and Linux, and offline quote-check rehearsal with recorded CI cases ([`examples/checked-review/rehearse.py`](examples/checked-review/rehearse.py)). On an Apple silicon Mac with Codex (or other personal harnesses), you can run CI triage graphs ([`ci_decision`](examples/ci-decision/graph.py), [`ci_triage`](examples/ci-triage/graph.py)), edit a trusted pinned Git commit with repo `SKILL.md` files into a local worktree and `.patch` ([coding guide](https://realkarych.github.io/kora/coding/)), inspect saved runs in the CLI or web console, and compare saved runs across versions with [`kora eval compare`](design/evals.md#compare-saved-runs). Team servers support OIDC sign-in, roles, Inbox reviews, and opt-in read-only commit reviews over local bare Git repositories.
-- **Planned:** The full unattended flaky-test workflow above — GitHub CI webhook to isolated team candidate patch, protected verifier checks, commit-bound approval to a separate draft-PR publisher, digest-pinned skill bundles, and failure-to-eval capture — is not yet wired end-to-end on the stock team server. Bound approval and draft-PR reconciliation currently exist only in an offline SQL/Git test fixture.
+**The graph PR changes the next run.** Take the rejected patch from `v1`. Save the failing test and base commit as a regression case. Update the testing skill with the reviewer's advice. Check that the new rule rejects the sleep and accepts the event-based fix. Compare `v2` with `v1` on that case and on tests that used to pass. Review the change in Git before releasing `v2`. Now a teammate can use the improved graph without finding the original chat.
 
-<h2 align="center"><a name="what-a-graph-looks-like"></a>Start with CI diagnosis today</h2>
+This is how a graph earns more autonomy. Keep human approval until independent checks and regression results justify letting that graph open draft PRs on its own. If quality drops, restore the approval step or switch the default back. Existing runs and pinned schedules keep their versions.
 
-[`examples/ci-decision/graph.py`](examples/ci-decision/graph.py) is a runnable slice of this story. Its scope is **diagnosis only**: given a failed CI `job` and `log`, it recommends `inspect_test`, `inspect_runner`, or `get_upstream_log` and returns a short exact quote from the log. It does not edit code, run tests, independently verify the quote, or open a PR.
+<h2 align="center"><a name="what-a-graph-looks-like"></a>Try the first step on a CI log</h2>
+
+The [`ci_decision` graph](examples/ci-decision/graph.py) recommends where to look next and quotes the log. A failed assertion points to the test. A runner disconnect points to the infrastructure. A single log can't establish that a failure is intermittent.
 
 ```python
 from typing import Literal
@@ -100,16 +94,13 @@ Quote a short exact substring of the log that supports the choice.""",
     )
 ```
 
-Compile it offline on macOS or Linux with no sign-in or model quota (see [Install](https://realkarych.github.io/kora/install/) for package and source commands):
+From the root of a Kora checkout, [install Kora](https://realkarych.github.io/kora/install/) and compile the graph offline on macOS or Linux. Compilation uses no model quota.
 
 ```sh
 kora compile examples/ci-decision/graph.py --format json
 ```
 
-To rehearse quote verification and `A` vs `B` decisions on recorded CI logs ([`examples/ci-decision/cases.json`](examples/ci-decision/cases.json)) without a running server, run [`examples/checked-review/rehearse.py`](examples/checked-review/rehearse.py) using your installed Kora Python runtime.
-
-> [!CAUTION]
-> **Trusted inputs only.** Live execution requires an Apple silicon Mac with a running personal service (`kora setup`) and uses your Codex subscription quota. Personal agents run with your Mac account's access, so pass only trusted graphs and logs.
+On an Apple silicon Mac, sign in to Codex and start your personal service with `kora setup`. The next command publishes the graph as the default version of `ci_decision` and uses your Codex subscription. Personal agents can run commands and access the web with your account's permissions. Use trusted graphs and inputs like this synthetic log.
 
 ```sh
 kora run examples/ci-decision/graph.py \
@@ -119,11 +110,26 @@ kora run examples/ci-decision/graph.py \
   --json
 ```
 
-Expect `"next_action": "inspect_test"` and an exact substring `"quote"` from the log. Re-running with the same `--idempotency-key` and parameters returns the saved run without another model call. While the local service is running, read saved runs, events, and recorded usage without new model calls via `kora runs --graph ci_decision`, `kora result run_ID --json`, `kora cost run_ID`, or `kora open run_ID`.
+For this log, look for a recommendation like this in `output`.
 
-<h2 align="center"><a name="where-local-coding-agents-still-win"></a>Where local agents and plain CI still win</h2>
+```json
+{
+  "next_action": "inspect_test",
+  "quote": "AssertionError: expected ready, got pending"
+}
+```
 
-When `test_order_ready_banner` breaks in a new way or you are redesigning how checkout signals readiness, an engineer with a local coding agent (Claude Code, Codex, Cursor, or [Pi](design/architecture.md#provider-choices)) is faster than building a graph. Keep deterministic work — like stress-running the test or rejecting added `time.sleep` calls in a diff — in plain CI or a script rather than paying an agent. Move the workflow into Kora once the failure recurs and the team wants its repair rules, checks, and regression cases versioned together in Git off personal laptops.
+Kora checks the shape of the answer. Verify that the quote appears in the log and supports the decision. Repeat the same command to get the saved run without another model call. Use `kora open run_ID` with the returned `run_id` to inspect it.
+
+You can also [rehearse a quote check](examples/checked-review/rehearse.py) on [recorded CI cases](examples/ci-decision/cases.json), [compare saved runs](design/evals.md#compare-saved-runs) across graph versions, or [try a coding step](https://realkarych.github.io/kora/coding/) in a separate Git worktree. That step leaves a local patch for you to review.
+
+On a configured team server, a teammate can [review a prepared commit](design/architecture.md#opting-in-to-commit-reviews). The full workflow from a GitHub event through independent verification to a draft PR is still planned.
+
+<h2 align="center"><a name="where-local-coding-agents-still-win"></a>When is a graph worth maintaining?</h2>
+
+Investigate a new kind of race with a local coding agent. Let CI run deterministic checks. Move the recurring job into Kora when a teammate should be able to repeat the investigation, inspect the evidence, and improve the rules for everyone.
+
+**How much team time goes into one accepted fix?** Include writing and maintaining the graph, reviewing patches, and recovering from failed attempts. Track model usage across retries, how often fixes are accepted, and how often the same failure returns. A faster green build means little if the next on-call engineer has to solve the same race.
 
 <hr>
 
