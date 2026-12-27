@@ -23,3 +23,5 @@ The [test](../../tests/cli/test_ci_intake.py) also deploys the actual graph in a
 ```sh
 KORA_TEST_DATABASES=sqlite uv run --offline --no-sync pytest -q tests/cli/test_ci_intake.py
 ```
+
+For a trusted local sender, [rehearse the Team webhook](team-webhook.md) through a diagnostic worker claim. The server selects the current default when it accepts the delivery.
