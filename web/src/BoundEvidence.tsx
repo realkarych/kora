@@ -146,6 +146,12 @@ export default function BoundEvidence({ namespace, review, children, disclosures
       <div>
         <h3>Request details</h3>
         <dl className="bound-facts">
+          {repair?.request && <>
+            <dt>GitHub issue</dt><dd>#{repair.request.issue_number} · kora-fix</dd>
+            <dt>Requested by</dt><dd>GitHub user ID {repair.request.sender_id}</dd>
+            <dt>CI failure</dt><dd>Run {repair.request.run_id} · attempt {repair.request.attempt}</dd>
+            <dt>Repository ID</dt><dd>{repair.request.repository_id}</dd>
+          </>}
           <dt>Run</dt><dd><code>{item.run_id}</code></dd>
           <dt>Graph version</dt><dd><code>{item.graph_version_id}</code></dd>
           <dt>Request</dt><dd><code>{item.id}</code></dd>

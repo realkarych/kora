@@ -135,18 +135,23 @@ async function localRepairChecks(output: string) {
 
     const destination = { mode: 'github', owner: 'shop', repository: 'checkout', base_branch: 'release/main',
       repository_id: '9223372036854775807', app_id: '456', installation_id: '789', bot_account_id: '1099' }
+    const request = { binding_id: entry.id, owner_id: entry.id, repository_id: destination.repository_id,
+      issue_id: '51', issue_number: '17', sender_id: '41', run_id: '61', attempt: '2' }
     const panel = page.getByRole('region', { name: 'Publication destination' })
     for (const [mode, label, message] of [
       ['simulation', 'Approve simulation', 'No code goes to GitHub.'],
       ['github', 'Approve draft PR', 'Kora will not merge it.'],
     ] as const) {
-      item = { ...repair, form: { ...form, destination: { ...destination, mode } } }
+      item = { ...repair, form: { ...form, request, destination: { ...destination, mode } } }
       version = (mode === 'github' ? '5' : '4').repeat(64)
 
       await refresh.press('Enter')
       await page.getByRole('button', { name: label, exact: true }).waitFor()
       await panel.getByText(message, { exact: false }).waitFor()
 
+      assert(await page.getByText('#17 · kora-fix', { exact: true }).isVisible())
+      assert(await page.getByText('GitHub user ID 41', { exact: true }).isVisible())
+      assert(await page.getByText('Run 61 · attempt 2', { exact: true }).isVisible())
       assert(await panel.getByText('shop/checkout').isVisible())
       assert(await panel.getByText('release/main').isVisible())
       assert(await panel.getByText(destination.repository_id, { exact: true }).isVisible())
@@ -156,6 +161,8 @@ async function localRepairChecks(output: string) {
     }
 
     for (const other of [
+      { ...repair, form: { ...form, destination, request: { ...request, repository_id: '2' } } },
+      { ...repair, form: { ...form, request: { ...request, issue_number: '17\u202e' } } },
       { ...repair, form: { ...form, destination: { ...destination, app_id: 456 } } },
       { ...repair, form: { ...form, destination: { ...destination, mode: 'other' } } },
       { ...repair, form: { ...form, destination: { ...destination, url: 'https://example.org' } } },
@@ -172,7 +179,8 @@ async function localRepairChecks(output: string) {
 
       assert.equal(await toggle.count(), 0)
       assert.equal(await panel.count(), 0)
-      assert.equal(await original.textContent(), JSON.stringify(other.form, null, 2))
+      if (other.form.kind === 'local_repair') assert.equal(await page.locator('.bound-approve').count(), 0)
+      assert.equal(await original.textContent(), JSON.stringify(other.form, null, 2).replace('\u202e', '\\u202e'))
     }
     diagnostics.check()
   })
