@@ -63,6 +63,7 @@ async def read_actions(
             timer.status == "resolved",
             request.status == "approved",
             request.bound_commit_sha.is_not(None),
+            request.form["kind"].as_string().is_distinct_from("publication"),
         )
         .order_by(request.id)
         .limit(limit + 1)
@@ -71,3 +72,45 @@ async def read_actions(
         statement = statement.where(request.id > after)
     rows = await connection.execute(statement)
     return tuple(ActionRecord(*row) for row in rows)
+
+
+@dataclass(frozen=True, slots=True)
+class PublicationRecord:
+    node_id: str
+    step: str
+    observation: str
+
+
+async def read_publications(
+    connection: AsyncConnection,
+    namespace_id: str,
+    run_id: str,
+    after: str | None,
+    limit: int,
+) -> tuple[PublicationRecord, ...]:
+    timer, node, parent = wait.c, node_instance.c, run.c
+    statement = (
+        select(
+            bounded_text(connection, node.id, 26),
+            bounded_text(connection, node.node_path, 2048),
+            bounded_text(connection, timer.observation, 8192),
+        )
+        .select_from(
+            wait.join(node_instance, timer.node_instance_id == node.id).join(
+                run, node.run_id == parent.id
+            )
+        )
+        .where(
+            parent.namespace_id == namespace_id,
+            parent.id == run_id,
+            timer.id == node.id,
+            timer.kind == "publication",
+            timer.status == "resolved",
+        )
+        .order_by(node.id)
+        .limit(limit + 1)
+    )
+    if after is not None:
+        statement = statement.where(node.id > after)
+    rows = await connection.execute(statement)
+    return tuple(PublicationRecord(*row) for row in rows)

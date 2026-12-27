@@ -66,6 +66,7 @@ from kora.ir.checked_review import KINDS
 from kora.ir.document import GraphDocument
 from kora.ir.personal_dag import MAX_ATTEMPTS, RETRYABLE
 from kora.protocols.policy import is_node_path
+from kora.protocols.publisher import PublisherRefused
 
 STAGING_PAIR_BYTES = 16 * 1024**2
 STAGING_IDENTITY = GraphVersionIdentityLimits(
@@ -720,6 +721,28 @@ class StagingMaintenance:
         self, run_id: str, *, deadline: float, stopped: Callable[[], bool]
     ) -> bool:
         team = self.team
+        if (
+            team is not None
+            and team.publication is not None
+            and team.namespace_id == team.publication.grant.namespace_id
+            and is_identifier(run_id)
+        ):
+            try:
+                result = await team.publication.advance(
+                    self.database, run_id, self.clock, deadline, stopped
+                )
+            except (
+                BoundApprovalError,
+                DatabaseSnapshotRejected,
+                DatabaseWriterRejected,
+                ScopeDeadlineExpired,
+                TimeoutError,
+            ):
+                return False
+            except (PublisherRefused, ValidationError):
+                result = None
+            if result is not None:
+                return result
         if (
             team is not None
             and team.repair is not None

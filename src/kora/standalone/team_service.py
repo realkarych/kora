@@ -55,6 +55,7 @@ from kora.db.standalone_worker import (
 )
 from kora.db.team_authorization_schema import team_authorization_available
 from kora.engine.admission_initialization import AdmissionInitialization
+from kora.engine.custom_publishers import PublicationPlan
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import WorkerClaimPoll
 from kora.engine.worker_registration import (
@@ -145,6 +146,7 @@ class TeamService:
             self.selection,
             self.capabilities,
         )
+        self.publication: PublicationPlan | None = None
         self.execution: TeamExecution | None = None
         self.scheduler: Scheduler | None = None
         self.evaluations: EvaluationRunner | None = None
@@ -388,6 +390,7 @@ class TeamService:
             confirmed,
             self.namespace_id,
             current,
+            publication=self.publication,
             recorded_supervisor=matches if recorded else None,
             recorded_profile=pinned if recorded else None,
             recorded_prompts=frozenset(key for key, _ in supervisor.replies)

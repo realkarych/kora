@@ -674,6 +674,7 @@ async def _read_action(
     assert CREDENTIAL_MARKER not in str(page.document)
     assert HOST_TEXT_MARKER not in str(page.document)
     (item,) = page.response.items
+    assert isinstance(item, ExternalActionItem)
     return item
 
 

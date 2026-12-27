@@ -50,3 +50,25 @@ def safe_draft_url(url: str, number: int | None) -> str | None:
     if match is None or match[1] in {".", ".."} or int(match[2]) != number:
         return None
     return url
+
+
+def valid_publication_url(kind: str, url: str | None, number: int) -> bool:
+    if kind == "telegram":
+        return url is None
+    if url is None:
+        return False
+    if kind == "github":
+        return safe_draft_url(url, number) is not None
+    if kind == "gitlab":
+        pattern = (
+            r"https://gitlab\.com/[a-zA-Z0-9_-]{1,100}/"
+            r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}/-/merge_requests/"
+        )
+    elif kind == "confluence":
+        pattern = (
+            r"https://[a-z][a-z0-9-]{0,61}[a-z0-9]\.atlassian\.net/"
+            r"wiki/spaces/[A-Z][A-Z0-9]{0,31}/pages/"
+        )
+    else:
+        return False
+    return re.fullmatch(pattern + str(number), url) is not None

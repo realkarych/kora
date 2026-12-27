@@ -82,6 +82,7 @@ LAYERS: dict[str, frozenset[str]] = {
     "plugins.authentication": ROW_READING_PROVIDER_IMPORTS,
     "plugins.approval": ROW_READING_PROVIDER_IMPORTS,
     "plugins.sensor": PLAIN_PROVIDER_IMPORTS,
+    "plugins.publisher": PLAIN_PROVIDER_IMPORTS,
     "plugins.storage": PLAIN_PROVIDER_IMPORTS | {"sqlite"},
     "plugins.artifact_type": PLAIN_PROVIDER_IMPORTS,
     "plugins.exporter": PLAIN_PROVIDER_IMPORTS,
@@ -105,6 +106,7 @@ SERVER_FREE: frozenset[str] = frozenset(
         "plugins.runtime",
         "plugins.harness",
         "plugins.vcs",
+        "plugins.publisher",
         "plugins.policy",
         "plugins.secrets",
     }

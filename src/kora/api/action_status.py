@@ -17,7 +17,12 @@ from kora.api.run_event_route import (
     bounded_run_read,
     refusal,
 )
-from kora.db.action_status import ActionRecord, read_actions
+from kora.db.action_status import (
+    ActionRecord,
+    PublicationRecord,
+    read_actions,
+    read_publications,
+)
 from kora.db.connection import (
     Database,
     DatabaseSnapshotFailure,
@@ -25,14 +30,18 @@ from kora.db.connection import (
 )
 from kora.engine.authorization import NamespaceOperation
 from kora.engine.bound_approval import DraftActionObservation
+from kora.engine.custom_publishers import PublicationState
 from kora.models.action_status import (
     ActionsQuery,
     ExternalActionItem,
     ExternalActionPage,
+    PublicationAction,
+    action_key,
 )
 from kora.models.errors import ApiErrorCode, ReadProjectionDetails, WireRecord
 from kora.models.run_events import DEFAULT_LIMIT, PAGE_BYTES, EventLimit
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
+from kora.protocols.publisher import RepositoryTarget
 from kora.protocols.time import Clock
 
 FINISHED = CATALOG.register(
@@ -135,6 +144,44 @@ def action_item(record: ActionRecord) -> ExternalActionItem:
     )
 
 
+def publication_item(
+    record: PublicationRecord, namespace_id: str, run_id: str
+) -> PublicationAction:
+    state = PublicationState.model_validate_json(record.observation)
+    intent, reply = state.intent, state.reply
+    if (
+        intent.grant.namespace_id != namespace_id
+        or intent.run_id != run_id
+        or intent.node_id != record.node_id
+        or intent.grant.step != record.step
+    ):
+        raise ValueError("foreign publication")
+    success = reply.status in ("created", "observed")
+    return PublicationAction(
+        action_kind=intent.target.kind,
+        destination=intent.target.name,
+        approval_id=intent.approval_id,
+        node_instance_id="node_" + record.node_id,
+        step=record.step,
+        bound_commit_sha=intent.commit,
+        observed_head_sha=reply.head_sha if success else None,
+        artifact_digest=intent.artifact_digest,
+        intent_digest=state.intent_digest,
+        status="reconciled"
+        if reply.status == "observed"
+        else "unknown"
+        if reply.status == "published"
+        else reply.status,
+        confirmed_draft=True if success and intent.commit is not None else None,
+        external_id=intent.target.repository_id
+        if success and isinstance(intent.target, RepositoryTarget)
+        else None,
+        number=reply.number,
+        url=reply.url,
+        observed_at=state.observed_at,
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class RunActionsRoute:
     database: Database
@@ -172,14 +219,23 @@ class RunActionsRoute:
                     return refusal(ApiErrorCode.VALIDATION), 0
                 at = self.clock.now()
                 records = await read_actions(connection, *target, after, limit)
-            items = tuple(action_item(row) for row in records[:limit])
+                publications = await read_publications(
+                    connection, *target, after, limit
+                )
+            combined: list[ExternalActionItem | PublicationAction] = [
+                action_item(row) for row in records[:limit]
+            ]
+            combined.extend(
+                publication_item(row, *target) for row in publications[:limit]
+            )
+            items = tuple(sorted(combined, key=action_key)[:limit])
             cursor = None
-            if len(records) > limit:
+            if len(records) + len(publications) > limit:
                 cursor = ActionPosition(
                     namespace=target[0],
                     run=target[1],
                     limit=limit,
-                    after=items[-1].approval_id,
+                    after=action_key(items[-1]),
                 ).encode()
             page = ExternalActionPage(
                 run_id=run, items=items, observed_at=at, next_cursor=cursor
