@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 from pydantic import MISSING
 
-from kora.ir.coding import AGENT_FIELDS, coding_request
+from kora.ir.agent_workspace import AGENT_FIELDS, repository_request
 from kora.ir.json import JsonObject
 from kora.ir.text import PLACEHOLDERS
 from kora.ir.topology import AgentNode, Graph
@@ -25,7 +25,7 @@ def literal_agent_config(node: AgentNode, *, named: bool = False) -> bool:
         and config.harness in ("codex", "pi")
         and (
             (raw.keys() == AGENT_FIELDS and raw["workspace"] == {"repo": "local"})
-            or coding_request(raw) is not None
+            or repository_request(raw) is not None
         )
         and config.output_schema is not MISSING
         and config.output_schema.get("type") == "object"

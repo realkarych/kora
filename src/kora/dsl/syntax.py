@@ -34,10 +34,10 @@ from kora.dsl.choices import (
 from kora.dsl.constructors import (
     CONFIG_NAMES,
     choice,
-    coding_options,
     config_fields,
     operation,
     schema_object,
+    workspace_options,
 )
 from kora.dsl.pydantic_schema import (
     SUPPORTED_PYDANTIC_IMPORTS,
@@ -47,8 +47,8 @@ from kora.dsl.pydantic_schema import (
     parse_model_classes,
 )
 from kora.dsl.source import SOURCE_LABEL, SourceRefusal, literal
+from kora.ir.agent_workspace import pinned_workspace
 from kora.ir.checked_review import ANSWER_SCHEMA, QUOTE, RULE, SOURCE, valid_params
-from kora.ir.coding import coding_workspace
 from kora.ir.contracts import SCHEMA_DIALECT, permits_parameter_object
 from kora.ir.feedback import (
     FEEDBACK_COMMAND,
@@ -692,24 +692,32 @@ def branch_statement(
     )
 
 
+_WORKSPACE_FIELDS = ("repo", "rev", "images", "skills", "mcp")
+
+
 def _workspace_config(config: dict[str, ast.expr]) -> JsonObject:
-    if "coding" not in config:
+    fields = {key: config[key] for key in _WORKSPACE_FIELDS if key in config}
+    options = workspace_options(fields) if fields else {}
+    if (
+        "repo" not in options
+        and "rev" not in options
+        and options.get("images", []) == []
+        and options.get("skills", []) == []
+        and options.get("mcp", False) is False
+    ):
         return {"workspace": {"repo": "local"}}
-    source = config["coding"]
-    options = coding_options(source)
-    result: JsonObject = {
-        "workspace": {"repo": options.pop("repo"), "rev": options.pop("rev")},
-        "coding": options,
+    options["workspace"] = {
+        "repo": options.pop("repo", None),
+        "rev": options.pop("rev", None),
     }
-    if "skills" in options:
-        result["skills"] = options.pop("skills")
-    if coding_workspace(result) is None:
+    if pinned_workspace(options) is None:
         raise SourceRefusal(
-            "Use a project name, a full lowercase Git commit ID, up to four relative "
-            "image paths, up to 16 relative SKILL.md paths and a boolean mcp flag.",
-            source.lineno,
+            "Use a project name, a full lowercase Git commit ID, up to four "
+            "relative image paths, up to 16 relative SKILL.md paths and a "
+            "boolean mcp flag.",
+            next(iter(fields.values())).lineno,
         )
-    return result
+    return options
 
 
 def local_harness(harness: ast.expr) -> str:
@@ -726,7 +734,7 @@ def parameter_agent(
     config = fields(
         call,
         {"harness", "prompt", "inputs", "output_schema"},
-        optional=("outputs", "coding"),
+        optional=("outputs", *_WORKSPACE_FIELDS),
     )
     local_harness(config["harness"])
     inputs = config["inputs"]
@@ -2327,7 +2335,7 @@ def _dag_nodes(
                 call,
                 required,
                 optional=("outputs", "trigger_rule", "retry", "attempt_invariant")
-                + (("coding",) if agent_step else ()),
+                + (_WORKSPACE_FIELDS if agent_step else ()),
             )
             if "retry" in config:
                 declaration["retry"] = _retry(config["retry"])

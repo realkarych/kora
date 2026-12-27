@@ -17,16 +17,16 @@ def session(harness: str, turns: JsonValue, digest: str | None) -> JsonObject:
 
 
 @pytest.mark.parametrize("turns", [1, 2, 128])
-def test_personal_pi_coding_session_accepts_bounded_turn_counts(turns: int) -> None:
+def test_personal_pi_session_accepts_bounded_turn_counts(turns: int) -> None:
     record = session("pi", turns, None)
 
-    approved = checked_session_metadata(record, harness="pi", coding=True)
+    approved = checked_session_metadata(record, harness="pi", personal=True)
 
     assert approved == record["metadata"]
 
 
 @pytest.mark.parametrize(
-    ("harness", "coding", "digest", "turns"),
+    ("harness", "personal", "digest", "turns"),
     [
         ("pi", False, None, 2),
         ("codex", False, None, 2),
@@ -40,13 +40,13 @@ def test_personal_pi_coding_session_accepts_bounded_turn_counts(turns: int) -> N
     ],
 )
 def test_rejects_out_of_contract_turns(
-    harness: str, coding: bool, digest: str | None, turns: JsonValue
+    harness: str, personal: bool, digest: str | None, turns: JsonValue
 ) -> None:
     record = session(harness, turns, digest)
 
     with pytest.raises(AgentRecordsRefused) as caught:
         checked_session_metadata(
-            record, harness=harness, image_digest=digest, coding=coding
+            record, harness=harness, image_digest=digest, personal=personal
         )
 
     assert str(caught.value) == ""

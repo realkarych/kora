@@ -94,7 +94,7 @@ kora install-agent codex
 "$HOME/.local/share/kora/codex/0.179.0/codex" login
 ```
 
-Команда `kora install-agent codex` устанавливает `codex` и `codex-code-mode-host` вместе в `$HOME/.local/share/kora/codex/0.179.0/` с правами `0500` и не перезаписывает существующие файлы. Она проверяет SHA-256 обоих скачанных архивов и обоих распакованных файлов. Если вы установили `codex` раньше, повторите `kora install-agent codex`, чтобы добавить недостающий `codex-code-mode-host` для [шагов работы с кодом](./coding.md).
+Команда `kora install-agent codex` устанавливает `codex` и `codex-code-mode-host` вместе в `$HOME/.local/share/kora/codex/0.179.0/` с правами `0500` и не перезаписывает существующие файлы. Она проверяет SHA-256 обоих скачанных архивов и обоих распакованных файлов. Если вы установили `codex` раньше, повторите `kora install-agent codex`, чтобы добавить недостающий `codex-code-mode-host` для всех [персональных агентов](./coding.md) Codex.
 
 `kora doctor --personal` проверяет платформу, среду, бинарник и сервис, не запуская агента и не проверяя вход в ChatGPT.
 

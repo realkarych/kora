@@ -993,7 +993,11 @@ def serve_api(
         except ServingFailure as error:
             return refuse(log, error.reason, EXIT_CONFIGURATION)
         from kora.cli.personal_service import managed_service
-        from kora.client.personal import CODING, MANAGED, MANAGED_BINDING
+        from kora.client.personal import (
+            MANAGED,
+            MANAGED_BINDING,
+            repository_settings,
+        )
 
         clock = SystemClock()
         managed = environment.get(MANAGED)
@@ -1014,7 +1018,7 @@ def serve_api(
                 harness="pi" if pi is not None else "codex",
                 webhook_secrets=Path(hook_directory) if hook_directory else None,
                 managed_binding=expected if managed is not None else None,
-                coding_projects=environment.get(CODING),
+                repository_settings=repository_settings(environment),
                 search_path=environment.get("PATH", os.defpath),
             )
 
@@ -1561,7 +1565,11 @@ def check_personal_binary(
     executable: Path, pi: bool
 ) -> "PersonalStartupRefusal | None":
     from kora.client.personal import PersonalStartupRefusal, classify_executable_error
-    from kora.plugins.harness.codex.personal import PersonalTurnError, verify_codex
+    from kora.plugins.harness.codex.personal import (
+        PersonalTurnError,
+        verify_codex,
+        verify_codex_host,
+    )
     from kora.plugins.harness.pi.personal import verify_pi
 
     verify = verify_pi if pi else verify_codex
@@ -1571,6 +1579,11 @@ def check_personal_binary(
         return PersonalStartupRefusal.BINARY_MISMATCH
     except OSError as error:
         return classify_executable_error(error)
+    if not pi:
+        try:
+            verify_codex_host(executable)
+        except (OSError, PersonalTurnError):
+            return PersonalStartupRefusal.CODEX_HOST
     return None
 
 
@@ -1674,8 +1687,8 @@ def compose_application(
         )
 
     @app.command(
-        help="Start or reuse a private local personal service. To enable manual "
-        "coding on your Mac, set KORA_PERSONAL_CODING to a JSON map of trusted "
+        help="Start or reuse a private local personal service. Agents can run shell "
+        "commands and access the web. Set KORA_REPOSITORIES to a JSON map of trusted "
         "project names to path, rev and optional mcp before startup. "
         "Run kora down before changing projects or permissions."
     )
@@ -1710,7 +1723,7 @@ def compose_application(
         help=(
             "Serve the local SQLite API. For personal runs, set KORA_PERSONAL_CODEX "
             "or KORA_PERSONAL_PI to the absolute native executable path. Set "
-            "KORA_PERSONAL_CODING only for trusted local Git projects. The personal "
+            "KORA_REPOSITORIES only for trusted local Git projects. The personal "
             "service must be the process group leader (PID = PGID). Start in a private "
             "working directory and reuse it for .kora-data. Protect stdout on first "
             "startup because it contains credentials. " + WEBHOOK_HTTPS_HELP

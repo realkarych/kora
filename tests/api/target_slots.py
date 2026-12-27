@@ -10,6 +10,7 @@ from kora.ir.json import JsonObject
 from kora.models.graphs import DeployRequest, OpaqueObject
 from kora.plugins.harness.codex.chatgpt import ChatGPTTurn
 from kora.plugins.harness.codex.personal import PersonalClosure, run_gated_chatgpt_turn
+from kora.plugins.harness.workspace import AgentWorkspace
 from kora.protocols.harness import EventSink
 from kora.runner.identity import IdentityObservation
 from kora.standalone.personal_service import PersonalService
@@ -82,7 +83,10 @@ class TargetReplies:
         deadline: float,
         stop: asyncio.Event,
         closure: PersonalClosure | None = None,
+        worktree: AgentWorkspace | None = None,
+        search_path: str = "/usr/bin:/bin",
     ) -> ChatGPTTurn:
+        assert worktree is None
         start = perf_counter()
         assert closure is not None
         params = ObjectReader(
@@ -112,7 +116,8 @@ class TargetReplies:
             result = await run_gated_chatgpt_turn(
                 gate,
                 home=home,
-                workspace=workspace,
+                workspace=AgentWorkspace(workspace, (), (), "/usr/bin:/bin", False),
+                scratch=root / "scratch",
                 prompt=prompt,
                 output_schema=output_schema,
                 sink=sink,

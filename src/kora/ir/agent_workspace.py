@@ -1,20 +1,23 @@
 import re
 from dataclasses import dataclass
 
+from pydantic import MISSING
+
+from kora.ir.config import AgentConfig
 from kora.ir.json import JsonObject, JsonValue, fits_utf8
 
 AGENT_FIELDS = frozenset({"harness", "workspace", "output_schema", "prompt"})
-MAX_CODING_TURNS = 128
+MAX_PERSONAL_TURNS = 128
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
 
 
 @dataclass(frozen=True, slots=True)
-class CodingProject:
+class RepositoryGrant:
     repo: str
     rev: str
     mcp: bool
 
-    def permits(self, request: "CodingRequest") -> bool:
+    def permits(self, request: "RepositoryRequest") -> bool:
         return (
             self.repo == request.repo
             and self.rev == request.rev
@@ -23,7 +26,7 @@ class CodingProject:
 
 
 @dataclass(frozen=True, slots=True)
-class CodingRequest:
+class RepositoryRequest:
     repo: str
     rev: str
     mcp: bool
@@ -60,28 +63,34 @@ def _files(value: JsonValue, maximum: int) -> tuple[str, ...] | None:
     return tuple(result)
 
 
-def coding_request(config: JsonObject) -> CodingRequest | None:
-    if frozenset(config) - {"skills", "coding"} != AGENT_FIELDS or config.get(
+def requires_repository(config: AgentConfig) -> bool:
+    return (
+        config.images is not MISSING
+        or config.mcp is not MISSING
+        or (
+            config.harness in ("codex", "pi")
+            and config.workspace.repo != "local"
+            and config.output_schema is not MISSING
+        )
+    )
+
+
+def repository_request(config: JsonObject) -> RepositoryRequest | None:
+    if frozenset(config) - {"skills", "images", "mcp"} != AGENT_FIELDS or config.get(
         "harness"
     ) not in ("codex", "pi"):
         return None
-    return coding_workspace(config)
+    return pinned_workspace(config)
 
 
-def coding_workspace(config: JsonObject) -> CodingRequest | None:
-    options = config.get("coding")
+def pinned_workspace(config: JsonObject) -> RepositoryRequest | None:
     workspace = config.get("workspace")
-    if (
-        not isinstance(options, dict)
-        or options.keys() - {"images", "mcp"}
-        or not isinstance(workspace, dict)
-        or workspace.keys() != {"repo", "rev"}
-    ):
+    if not isinstance(workspace, dict) or workspace.keys() != {"repo", "rev"}:
         return None
     repo = workspace["repo"]
     rev = workspace["rev"]
-    mcp = options.get("mcp", False)
-    images = _files(options.get("images", []), 4)
+    mcp = config.get("mcp", False)
+    images = _files(config.get("images", []), 4)
     skills = _files(config.get("skills", []), 16)
     if (
         not isinstance(repo, str)
@@ -95,4 +104,4 @@ def coding_workspace(config: JsonObject) -> CodingRequest | None:
         or any(name.rsplit("/", 1)[-1] != "SKILL.md" for name in skills)
     ):
         return None
-    return CodingRequest(repo, rev, mcp, images, skills)
+    return RepositoryRequest(repo, rev, mcp, images, skills)

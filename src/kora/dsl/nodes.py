@@ -4,7 +4,6 @@ from typing import Final, Literal, overload
 from pydantic import MISSING, BaseModel
 
 from kora.dsl.authoring import (
-    Coding,
     CompareSets,
     Input,
     Merge,
@@ -49,12 +48,16 @@ class Nodes:
         inputs: list[Input],
         output_schema: type[BaseModel] | Schema,
         outputs: list[StructuredOutput[Literal["summary"]]] | MISSING = MISSING,
-        coding: Coding | MISSING = MISSING,
+        repo: str | MISSING = MISSING,
+        rev: str | MISSING = MISSING,
+        images: list[str] | MISSING = MISSING,
+        skills: list[str] | MISSING = MISSING,
+        mcp: bool | MISSING = MISSING,
         retry: Retry | MISSING = MISSING,
         trigger_rule: TriggerRule | MISSING = MISSING,
         attempt_invariant: Literal[True] | MISSING = MISSING,
     ) -> AgentStep:
-        """Run a text turn or a trusted coding step and read the answer on .summary."""
+        """Run an agent in a private workspace and read its answer on .summary."""
 
     @overload
     @staticmethod
@@ -67,7 +70,11 @@ class Nodes:
         inputs: list[Input],
         output_schema: type[BaseModel] | Schema,
         outputs: list[StructuredOutput[str]],
-        coding: Coding | MISSING = MISSING,
+        repo: str | MISSING = MISSING,
+        rev: str | MISSING = MISSING,
+        images: list[str] | MISSING = MISSING,
+        skills: list[str] | MISSING = MISSING,
+        mcp: bool | MISSING = MISSING,
         retry: Retry | MISSING = MISSING,
         trigger_rule: TriggerRule | MISSING = MISSING,
         attempt_invariant: Literal[True] | MISSING = MISSING,
@@ -125,7 +132,11 @@ class Nodes:
         inputs: list[Input] | MISSING = MISSING,
         output_schema: type[BaseModel] | Schema | MISSING = MISSING,
         outputs: Sequence[StructuredOutput[str] | VcsRef] | MISSING = MISSING,
-        coding: Coding | MISSING = MISSING,
+        repo: str | MISSING = MISSING,
+        rev: str | MISSING = MISSING,
+        images: list[str] | MISSING = MISSING,
+        skills: list[str] | MISSING = MISSING,
+        mcp: bool | MISSING = MISSING,
         retry: Retry | MISSING = MISSING,
         trigger_rule: TriggerRule | MISSING = MISSING,
         attempt_invariant: Literal[True] | MISSING = MISSING,
@@ -133,8 +144,11 @@ class Nodes:
     ) -> StructuredStep | GitStep:
         """Ask an agent to produce a structured answer.
 
-        Supply Coding(repo=..., rev=...) only for a trusted project that the
-        operator registered for manual use. Omit coding for a text-only step.
+        Personal agents can run commands and access the network. By default
+        they work in an empty private directory. Supply a registered repo and
+        its full commit ID as rev for a new Git worktree and a local patch.
+        Images and SKILL.md paths are relative to that commit. Set mcp=True
+        only if the operator authorized native MCP for the repository.
 
         Bind run data with inputs=[Input("data", PARAMS)]. Pass a BaseModel
         class or Schema as output_schema. The default output is .summary.

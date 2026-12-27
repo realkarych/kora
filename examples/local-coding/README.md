@@ -34,7 +34,7 @@ Choose one client. The [example runner](../../tests/plugins/harness/codex/live_c
 
 ## Inspect the result
 
-A successful check prints `Verified coding result, local patch and saved usage.` It verifies that the answer includes `Start run` and `Example Domain`, the original checkout and test stayed intact, the skill wrote its marker and the patch applies. It restarts with coding disabled and verifies the saved answer and usage again.
+A successful check prints `Verified coding result, local patch and saved usage.` It verifies that the answer includes `Start run` and `Example Domain`, the original checkout and test stayed intact, the skill wrote its marker and the patch applies. It restarts without the project registration and verifies the saved answer and usage again.
 
 List the practice repository and the worktree created for each client you ran.
 

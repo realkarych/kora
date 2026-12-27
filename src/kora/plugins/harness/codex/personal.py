@@ -27,15 +27,16 @@ from kora.plugins.harness.codex.app_server_tools import ToolRefused
 from kora.plugins.harness.codex.app_server_turn import TurnError
 from kora.plugins.harness.codex.app_server_usage import UsageError
 from kora.plugins.harness.codex.chatgpt import (
-    DISABLED_FEATURES,
+    PERSONAL_DISABLED,
+    PERSONAL_ENABLED,
     ChatGPTRefused,
     ChatGPTTurn,
-    StartThread,
     run_chatgpt_turn,
-    start_text_thread,
+    shell_environment,
 )
 from kora.plugins.harness.codex.personal_closure import CodexClosure, PersonalClosure
 from kora.plugins.harness.codex.usage_events import UsageEventRefused, UsageStamp
+from kora.plugins.harness.workspace import AgentWorkspace
 from kora.protocols.harness import EventSink
 from kora.protocols.lifetime import (
     EnvironmentVariable,
@@ -49,6 +50,9 @@ from kora.runner.filesystem import FilesystemError
 from kora.runner.processes import GatedProcess, ProcessError, start_gated
 
 DARWIN_ARM64 = "dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf"
+CODEX_HOST_NAME = "codex-code-mode-host"
+CODEX_HOST_BYTES = 59678976
+CODEX_HOST_SHA256 = "688664cd7a94fd10e14f5620356fef2114141ddd419e0da50c7d6aacffd332cf"
 FRAME_BYTES = 2**21
 TURN_FAILURES = (
     ChatGPTRefused,
@@ -111,53 +115,77 @@ def verify_binary(
         target.chmod(0o500)
 
 
-def _command(executable: Path, root: Path) -> list[str]:
-    options = [
+def verify_codex_host(source: Path, root: Path | None = None) -> None:
+    verify_binary(
+        source.with_name(CODEX_HOST_NAME),
+        root / CODEX_HOST_NAME if root is not None else None,
+        CODEX_HOST_BYTES,
+        CODEX_HOST_SHA256,
+    )
+
+
+def _personal_copy(source: Path, root: Path) -> Path:
+    verify_codex_host(source, root)
+    return verified_copy(source, root)
+
+
+def personal_launch(
+    executable: Path, home: Path, root: Path, workspace: AgentWorkspace
+) -> ProcessLaunch:
+    scratch = root / "scratch"
+    scratch.mkdir(mode=0o700)
+    project = json.dumps(str(workspace.root), ensure_ascii=False)
+    shell = shell_environment(workspace.search_path, scratch)
+    options = (
+        "projects={" + project + '={trust_level="trusted"}}',
         'model_provider="openai"',
-        'web_search="disabled"',
-        'sandbox_mode="read-only"',
-        'approval_policy="on-request"',
-        "project_doc_max_bytes=0",
-        "include_environment_context=false",
+        'approval_policy="never"',
+        'approvals_reviewer="user"',
+        'sandbox_mode="workspace-write"',
+        "sandbox_workspace_write.network_access=true",
+        "sandbox_workspace_write.writable_roots=[]",
+        "sandbox_workspace_write.exclude_slash_tmp=true",
+        "sandbox_workspace_write.exclude_tmpdir_env_var=false",
+        'web_search="live"',
+        "project_doc_max_bytes=32768",
+        "include_environment_context=true",
         "include_apps_instructions=false",
-        "skills.include_instructions=false",
+        "skills.include_instructions=true",
         "skills.bundled.enabled=false",
-        "analytics.enabled=false",
-        'model_reasoning_effort="low"',
-        "notify=[]",
-        'history.persistence="none"',
+        "allow_login_shell=false",
         'shell_environment_policy.inherit="none"',
-        "log_dir=" + json.dumps(str(root)),
-    ]
-    return [
+        "shell_environment_policy.include_only=" + json.dumps(list(shell)),
+        "shell_environment_policy.experimental_use_profile=false",
+        *(
+            f"shell_environment_policy.set.{key}="
+            + json.dumps(value, ensure_ascii=False)
+            for key, value in shell.items()
+        ),
+        "notify=[]",
+        "analytics.enabled=false",
+        'history.persistence="none"',
+    )
+    argv = (
         str(executable),
+        "--no-daemon",
         "app-server",
         "--listen",
         "stdio://",
         "--strict-config",
+        "--log-dir",
+        str(root),
         *(arg for value in options for arg in ("-c", value)),
-        *(arg for feature in DISABLED_FEATURES for arg in ("--disable", feature)),
-    ]
-
-
-def personal_launch(executable: Path, home: Path, root: Path) -> ProcessLaunch:
+        *(arg for name in PERSONAL_DISABLED for arg in ("--disable", name)),
+        *(arg for name in PERSONAL_ENABLED for arg in ("--enable", name)),
+    )
     return app_server_launch(
         executable,
         home,
         root,
-        argv=tuple(_command(executable, root)),
-        search_path="/usr/bin:/bin",
-        scratch=root,
+        argv=argv,
+        search_path=workspace.search_path,
+        scratch=scratch,
     )
-
-
-def shell_environment(search_path: str, scratch: Path) -> dict[str, str]:
-    return {
-        "PATH": search_path,
-        "HOME": str(scratch),
-        "SHELL": "/bin/bash",
-        "TMPDIR": str(scratch),
-    }
 
 
 def app_server_launch(
@@ -249,15 +277,14 @@ async def run_gated_chatgpt_turn(
     gate: GatedProcess,
     *,
     home: Path,
-    workspace: Path,
+    workspace: AgentWorkspace,
+    scratch: Path,
     prompt: str,
     output_schema: JsonObject,
     sink: EventSink,
     deadline: float,
     stop: asyncio.Event,
     closure: PersonalClosure | None = None,
-    start_thread: StartThread = start_text_thread,
-    max_messages: int = 2048,
 ) -> ChatGPTTurn:
     loop = asyncio.get_running_loop()
     clock = SystemClock()
@@ -280,7 +307,7 @@ async def run_gated_chatgpt_turn(
             clock=loop.time,
             next_request_id=count(1).__next__,
             max_frame_bytes=FRAME_BYTES,
-            max_messages=max_messages,
+            max_messages=65_536,
         )
         stamps = count(1)
 
@@ -299,7 +326,7 @@ async def run_gated_chatgpt_turn(
             source_time=clock.now,
             next_usage_stamp=stamp,
             stop=stop,
-            start_thread=start_thread,
+            scratch=scratch,
         )
     finally:
         await joined(finish_gate(gate, clock, registered))
@@ -311,12 +338,13 @@ async def personal_process(
     executable: Path,
     profile: str,
     copy: Callable[[Path, Path], Path],
-    build_launch: Callable[[Path, Path, Path], ProcessLaunch],
+    build_launch: Callable[[Path, Path, Path, AgentWorkspace], ProcessLaunch],
     deadline: float,
     stop: asyncio.Event,
     closure: PersonalClosure | None,
-    worktree: Path | None = None,
-) -> AsyncGenerator[tuple[GatedProcess, Path, Path]]:
+    worktree: AgentWorkspace | None,
+    search_path: str,
+) -> AsyncGenerator[tuple[GatedProcess, Path, Path, AgentWorkspace]]:
     root = None
     try:
         if closure is not None:
@@ -339,10 +367,7 @@ async def personal_process(
             raise PersonalTurnError("chatgpt_login_required")
         root = Path(tempfile.mkdtemp(prefix="kora-personal-")).resolve()
         verified = await joined(asyncio.to_thread(copy, executable, root))
-        workspace = worktree
-        if workspace is None:
-            workspace = root / "workspace"
-            workspace.mkdir(mode=0o700)
+        workspace = worktree or AgentWorkspace.scratch(root / "workspace", search_path)
         if stop.is_set():
             raise PersonalTurnError("turn_stop_before_start")
         remaining = deadline - asyncio.get_running_loop().time()
@@ -350,9 +375,11 @@ async def personal_process(
             raise PersonalTurnError("rpc_deadline")
         clock = SystemClock()
         cutoff = clock.monotonic_ns() + int(min(remaining, 10) * 1_000_000_000)
-        descriptor = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        descriptor = os.open(
+            workspace.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        )
         try:
-            launch = build_launch(verified, home, root)
+            launch = build_launch(verified, home, root, workspace)
             operation = new_operation_id()
             if closure is not None:
                 closure.request_launch()
@@ -366,7 +393,7 @@ async def personal_process(
             )
         finally:
             os.close(descriptor)
-        yield gate, home, workspace
+        yield gate, home, root, workspace
     except _ShutdownUnconfirmed:
         root = None
         raise
@@ -401,21 +428,26 @@ async def run_personal_turn(
     deadline: float,
     stop: asyncio.Event,
     closure: PersonalClosure | None = None,
+    worktree: AgentWorkspace | None = None,
+    search_path: str = os.defpath,
 ) -> ChatGPTTurn:
     try:
         async with personal_process(
             executable=executable,
             profile=".codex",
-            copy=verified_copy,
+            copy=_personal_copy,
             build_launch=personal_launch,
             deadline=deadline,
             stop=stop,
             closure=closure,
-        ) as (gate, home, workspace):
+            worktree=worktree,
+            search_path=search_path,
+        ) as (gate, home, root, workspace):
             return await run_gated_chatgpt_turn(
                 gate,
                 home=home,
                 workspace=workspace,
+                scratch=root / "scratch",
                 prompt=prompt,
                 output_schema=output_schema,
                 sink=sink,

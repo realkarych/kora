@@ -18,6 +18,7 @@ from kora.plugins.harness.pi.personal import (
     run_pi_turn,
     verified_pi_copy,
 )
+from kora.plugins.harness.workspace import AgentWorkspace
 from kora.protocols.evidence import EvidenceScope, TerminationReceipt
 from kora.protocols.lifetime import ProcessRegistration, new_operation_id
 from kora.protocols.time import SystemClock
@@ -40,10 +41,16 @@ def test_pi_launch_exposes_only_pi_auth_in_a_disposable_profile(tmp_path: Path) 
     (home / "settings.json").write_text("untrusted", encoding="utf-8")
     binary = tmp_path / "pi"
 
-    launch = pi_launch(binary, home, tmp_path)
+    launch = pi_launch(
+        binary,
+        home,
+        tmp_path,
+        AgentWorkspace(tmp_path / "workspace", (), (), "/usr/bin:/bin", False),
+    )
 
     agent = tmp_path / "agent"
-    assert list(agent.iterdir()) == [agent / "auth.json"]
+    assert set(agent.iterdir()) == {agent / "auth.json", agent / "settings.json"}
+    assert "untrusted" not in (agent / "settings.json").read_text()
     assert (agent / "auth.json").readlink() == home / "auth.json"
     assert {entry.name: entry.value for entry in launch.environment} == {
         "HOME": str(tmp_path),
@@ -63,11 +70,9 @@ def test_pi_launch_exposes_only_pi_auth_in_a_disposable_profile(tmp_path: Path) 
     assert {arg for arg in launch.argv if arg.startswith("--no-")} == {
         "--no-session",
         "--no-approve",
-        "--no-tools",
         "--no-mcp",
         "--no-extensions",
         "--no-skills",
-        "--no-context-files",
         "--no-prompt-templates",
         "--no-themes",
     }
@@ -86,7 +91,12 @@ def test_refuse_unsafe_pi_credentials(tmp_path: Path, fault: str) -> None:
         (home / "alias").hardlink_to(auth)
 
     with pytest.raises(PersonalTurnError, match="chatgpt_login_required"):
-        pi_launch(tmp_path / "pi", home, tmp_path)
+        pi_launch(
+            tmp_path / "pi",
+            home,
+            tmp_path,
+            AgentWorkspace(tmp_path / "workspace", (), (), "/usr/bin:/bin", False),
+        )
 
     assert not (tmp_path / "agent").exists()
 
@@ -150,7 +160,12 @@ async def test_pi_interrupt_reaps_the_original_process(
     )
     clock = SystemClock()
     stop = asyncio.Event()
-    launch = pi_launch(Path(sys.executable), home, root)
+    launch = pi_launch(
+        Path(sys.executable),
+        home,
+        root,
+        AgentWorkspace(root / "workspace", (), (), "/usr/bin:/bin", False),
+    )
     program = "import signal,sys; sys.stdin.read(); signal.pause()"
     argv = (sys.executable, "-I", "-c", program)
     descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY)

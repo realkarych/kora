@@ -6,7 +6,7 @@ from kora.ir.vcs_ref_json import canonical_bytes
 from kora.plugins.harness.codex.personal import joined
 from kora.plugins.harness.codex.personal_result import CodexUsageSink
 from kora.plugins.harness.codex.team import TeamTurnRefused
-from kora.plugins.harness.pi.personal_stream import read_pi_turn
+from kora.plugins.harness.pi.personal_stream import read_team_turn
 from kora.protocols.harness import SessionResult
 
 
@@ -48,7 +48,7 @@ async def team_turn(
         writer.write(payload)
         await writer.drain()
         writer.write_eof()
-        return await read_pi_turn(reader, _TeamUsage(), team=True)
+        return await read_team_turn(reader, _TeamUsage())
 
     async with asyncio.timeout_at(deadline):
         work = asyncio.create_task(exchange())

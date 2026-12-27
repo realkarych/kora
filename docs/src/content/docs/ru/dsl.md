@@ -53,7 +53,6 @@ from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, n
 | --- | --- | --- |
 | `kora.dsl` | `graph`, `node`, `Runtime` | В каждом графе |
 | `kora.dsl` | `Harness`, `Input`, `PARAMS`, `StructuredOutput` | Для выбора агента, передачи данных и именования выходов. Если опустить `outputs`, агенты в персональных графах и в графах с Inbox используют выход `.summary`. |
-| `kora.dsl` | `Coding` | Для [работы с доверенным проектом](./coding.md) на выбранном коммите Git |
 | `kora.dsl` | `select`, `optional`, `branch`, `Case`, `TriggerRule` | Для выбора полей, ветвления и слияния веток |
 | `kora.dsl` | `Project`, `Copy`, `Constant`, `Coalesce`, `Merge`, `MergeMode`, `CompareSets`, `PickWinner` | Для подготовки, объединения и сравнения результатов |
 | `kora.dsl` | `Retry`, `RetryOn`, `subgraph`, `FAIL_ATTEMPT`, `Export` | Для повтора шагов и возврата результата подграфа |
@@ -81,8 +80,8 @@ from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, n
 
 | Форма | Личный | Командный | Пример |
 | --- | --- | --- | --- |
-| [Работа с кодом](./coding.md) | Вручную, с указанием версии | Нет | [`local-coding`](https://github.com/realkarych/kora/blob/master/examples/local-coding/graph.py) |
-| Один агент Codex или Pi без инструментов | Да | Да | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) |
+| [Агент с зарегистрированным проектом](./coding.md) | Да | Нет | [`local-coding`](https://github.com/realkarych/kora/blob/master/examples/local-coding/graph.py) |
+| Один агент Codex или Pi без проекта | Да | Без инструментов | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) |
 | Общий DAG (`agent`, `transform`, `branch`, `retry`, `@subgraph`) | Да | Нет | [Руководство по многошаговому графу](./graphs.md) |
 | Фиксированные формы `feedback_report` (рейтинг, ветвление, сравнение двух агентов) | Да | Нет | [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py) |
 | Последовательная цепочка из двух агентов | Да | Нет | [`ci-triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) |

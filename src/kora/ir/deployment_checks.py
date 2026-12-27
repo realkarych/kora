@@ -9,12 +9,16 @@ from kora.ir.agent_secrets import (
     RuntimeEnforcement,
     agent_secret_findings,
 )
+from kora.ir.agent_workspace import (
+    RepositoryGrant,
+    repository_request,
+    requires_repository,
+)
 from kora.ir.approval_defaults import validate_approval_defaults
 from kora.ir.approval_predicates import validate_approval_response_predicates
 from kora.ir.branch_expressions import validate_branch_expressions
 from kora.ir.checked_review import checked_review
 from kora.ir.cli_approval_installation import cli_approval_installation_findings
-from kora.ir.coding import CodingProject, coding_request
 from kora.ir.config import AgentConfig, CommandConfig
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
 from kora.ir.diagnostics import Diagnostic
@@ -83,7 +87,7 @@ class DeploymentSelection:
     reads_heads: bool = False
     runtime_name: str = LOCAL_RUNTIME
     recorded_codex: bool = False
-    coding_projects: tuple[CodingProject, ...] = ()
+    repository_grants: tuple[RepositoryGrant, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,22 +184,24 @@ class InstallationChecks:
 
     def node(self, node: Node, name: str, path: Path) -> None:
         config = node.config
-        if isinstance(config, AgentConfig) and config.coding is not MISSING:
-            coding = coding_request(config.model_dump(mode="json", by_alias=True))
+        if isinstance(config, AgentConfig) and requires_repository(config):
+            repository = repository_request(
+                config.model_dump(mode="json", by_alias=True)
+            )
             if (
                 not self.selection.personal
                 or self.selection.team_agent
-                or coding is None
+                or repository is None
                 or not any(
-                    project.permits(coding)
-                    for project in self.selection.coding_projects
+                    project.permits(repository)
+                    for project in self.selection.repository_grants
                 )
             ):
                 self.refuse(
                     "IR028",
-                    "Local coding needs a matching trusted project, commit and MCP "
-                    "permission. Start an explicit release manually as its operator.",
-                    path + ("config", "coding"),
+                    "The agent needs a registered repository, matching commit and "
+                    "permission for any requested MCP servers.",
+                    path + ("config", "workspace"),
                     node,
                     name,
                 )
@@ -211,10 +217,7 @@ class InstallationChecks:
                     self.collector.add(
                         Diagnostic(
                             code="IR028",
-                            message=(
-                                "Personal agents are tool-free and do not support "
-                                f"{field}."
-                            ),
+                            message=f"Personal agents do not support {field}.",
                             path=path + ("config", field),
                             location=safe_source(node.source),
                             node=name,
@@ -271,7 +274,7 @@ def _literal_agent_graph(
         for name, node in graph.nodes.items()
         if isinstance(node, AgentNode)
     ]
-    if team and any(node.config.coding is not MISSING for _, node in agents):
+    if team and any(node.config.workspace.repo != "local" for _, node in agents):
         return False
     if not team and general_graph(graph):
         return supported_dag(graph)

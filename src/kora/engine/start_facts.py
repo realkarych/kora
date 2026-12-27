@@ -164,13 +164,6 @@ def _nodes(document: GraphDocument) -> Iterator[Node]:
             yield from body.nodes.values()
 
 
-def declares_coding(document: GraphDocument) -> bool:
-    return any(
-        isinstance(node.config, AgentConfig) and node.config.coding is not MISSING
-        for node in _nodes(document)
-    )
-
-
 def declares_agent_secrets(document: GraphDocument) -> bool:
     for node in _nodes(document):
         config = node.config

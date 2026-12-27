@@ -15,7 +15,7 @@ Run `kora --version` to verify the binary, and pass `--help` to any command or s
 | `KORA_NAMESPACE` | Namespace used when `--namespace` is omitted (defaults to `default` in personal mode). |
 | `KORA_CA_BUNDLE` | Issuing CA bundle path for private HTTPS certificates (`SSL_CERT_FILE` is ignored). Leave unset in personal mode. |
 | `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | Absolute path to the regular pinned Codex `0.179.0` or Pi `1.10.0` executable for `setup`, `up`, `api`, and `doctor --personal`. |
-| `KORA_PERSONAL_CODING` | JSON mapping of [trusted Git projects](./coding.md) to `path`, `rev` and optional `mcp`. Read at service startup. |
+| `KORA_REPOSITORIES` | JSON mapping of [trusted Git projects](./coding.md) to `path`, `rev` and optional `mcp`. Read at service startup. |
 | `KORA_MCP_TOKEN` | Dedicated bearer token for `kora mcp`. Leave unset in personal mode. |
 
 See [Settings and state](./settings.md) for the full lookup order, manual `kora api` variables, and state directory permissions.

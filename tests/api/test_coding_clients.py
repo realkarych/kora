@@ -8,8 +8,9 @@ from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.ir.json import JsonObject
 from kora.models.run_result import RunResult
+from kora.models.runs import AcceptedRun
 from kora.models.worker_claims import WorkerClaim
-from kora.plugins.harness.coding import CodingWorkspace
+from kora.plugins.harness.workspace import AgentWorkspace
 from kora.protocols.time import SystemClock
 from kora.standalone._startup import prepare_database, prepare_directory
 from tests.api.deployment_cases import preparer, write_graph
@@ -26,7 +27,7 @@ __all__ = ["api_capture", "preparer", "storage_dir"]
 
 
 @pytest.mark.asyncio
-async def test_cli_runs_a_release_that_mcp_can_compile_and_read_but_not_launch(
+async def test_cli_and_mcp_deploy_and_start_an_agent_in_a_registered_repository(
     tmp_path: Path,
     storage_dir: Path,
     api_capture: Capture,
@@ -41,7 +42,7 @@ async def test_cli_runs_a_release_that_mcp_can_compile_and_read_but_not_launch(
     source = tmp_path / "graph.py"
     source.write_text(graph_source("pi", {"repo": "site", "rev": request.rev}))
     turns: list[str] = []
-    edited: list[CodingWorkspace] = []
+    edited: list[AgentWorkspace] = []
     delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
     database = Database(settings, observe_sqlite_serving=True)
     service = recorded_service(
@@ -49,7 +50,7 @@ async def test_cli_runs_a_release_that_mcp_can_compile_and_read_but_not_launch(
         database,
         clock,
         api_capture,
-        ['{"tested":true}'],
+        ['{"tested":true}'] * 3,
         turns,
         delivered,
         harness="pi",
@@ -72,24 +73,36 @@ async def test_cli_runs_a_release_that_mcp_can_compile_and_read_but_not_launch(
             compiled = await author.compile(source)
             document = child(compiled, "structuredContent")
             plan = write_graph(tmp_path, "graph.json", document)
-            await tool(author, "kora_deploy", {"path": str(plan)}, error="API003")
+            await tool(author, "kora_deploy", {"path": str(plan)})
             env = {"KORA_URL": origin, "KORA_TOKEN": cli, "KORA_NAMESPACE": "default"}
             async with running_worker(service):
                 result = await kora(["run", str(plan), "--json"], env)
                 assert result.code == 0, result.stderr
                 report = RunResult.model_validate_json(result.stdout)
                 await asyncio.wait_for(delivered.get(), 40)
-            card = await tool(operator, "kora_launchable_graphs", target)
-            await tool(
-                operator,
-                "kora_trigger",
-                {
-                    **target,
-                    "graph_version": report.graph_version_id,
-                    "idempotency_key": "mcp-start",
-                    "params": {},
-                },
-                error="API003",
+                card = await tool(operator, "kora_launchable_graphs", target)
+                launched = AcceptedRun.model_validate(
+                    await tool(
+                        operator,
+                        "kora_trigger",
+                        {
+                            **target,
+                            "graph_version": report.graph_version_id,
+                            "idempotency_key": "mcp-start",
+                            "params": {},
+                        },
+                    )
+                )
+                await asyncio.wait_for(delivered.get(), 40)
+                default = await kora(["trigger", "repair", "--json"], env)
+                assert default.code == 0, default.stderr
+                triggered = AcceptedRun.model_validate_json(default.stdout)
+                await asyncio.wait_for(delivered.get(), 40)
+            via_mcp = RunResult.model_validate(
+                await saved_result(operator, launched.run_id)
+            )
+            via_cli = RunResult.model_validate(
+                await saved_result(operator, triggered.run_id)
             )
             saved = RunResult.model_validate(
                 await saved_result(operator, report.run_id)
@@ -97,9 +110,13 @@ async def test_cli_runs_a_release_that_mcp_can_compile_and_read_but_not_launch(
     finally:
         await database.close_sqlite_serving()
 
-    assert len(turns) == 1
-    assert len(edited) == 1
+    assert len(turns) == len(edited) == 3
+    assert len({item.root for item in edited}) == 3
+    assert via_mcp.output == via_cli.output == report.output
+    assert (
+        via_mcp.graph_version_id == via_cli.graph_version_id == report.graph_version_id
+    )
     assert saved == report
     assert report.output == {"tested": True}
     assert card["graph_version_id"] == report.graph_version_id
-    assert edited[0].root.with_suffix(".patch").read_bytes() == b""
+    assert all(item.root.with_suffix(".patch").read_bytes() == b"" for item in edited)

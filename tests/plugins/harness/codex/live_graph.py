@@ -64,7 +64,7 @@ def serving(
     variable = "KORA_PERSONAL_PI" if pi else "KORA_PERSONAL_CODEX"
     service = {**environment(), variable: str(executable)}
     if coding is not None:
-        service["KORA_PERSONAL_CODING"] = coding
+        service["KORA_REPOSITORIES"] = coding
     credentials = directory / "credentials"
     path = directory / ("restart.log" if restart else "startup.log")
     with (

@@ -30,8 +30,8 @@ from kora.engine.run_promotion_read import (
     read_pending_promotion_scope,
 )
 from kora.ir.agent_secrets import UNENFORCED, execution_nodes
+from kora.ir.agent_workspace import RepositoryGrant
 from kora.ir.checked_review import KINDS
-from kora.ir.coding import CodingProject
 from kora.ir.deployment_checks import DeploymentSelection, installation_findings
 from kora.ir.document import GraphDocument
 from kora.ir.personal_dag import MAX_NODES
@@ -60,7 +60,7 @@ class StagingProfile:
     team_agent: bool = False
     harness: str | None = None
     runtime_name: str | None = None
-    coding_projects: tuple[CodingProject, ...] = ()
+    repository_grants: tuple[RepositoryGrant, ...] = ()
 
     @property
     def configured(self) -> bool:
@@ -96,7 +96,7 @@ class StagingProfile:
             team_agent=self.team_agent or self.checked_reviews,
             runtime_name=document.runtime.runtime if runtime is None else runtime,
             recorded_codex=self.checked_reviews,
-            coding_projects=self.coding_projects,
+            repository_grants=self.repository_grants,
         )
         return installation_findings(document, selection).valid
 
@@ -113,7 +113,7 @@ class PendingPromotion:
     team_agent: bool = False
     harness: str | None = None
     runtime_name: str | None = None
-    coding_projects: tuple[CodingProject, ...] = ()
+    repository_grants: tuple[RepositoryGrant, ...] = ()
 
     def _compatible(self, canonical_ir: str) -> bool:
         profile = StagingProfile(
@@ -122,7 +122,7 @@ class PendingPromotion:
             team_agent=self.team_agent,
             harness=self.harness,
             runtime_name=self.runtime_name,
-            coding_projects=self.coding_projects,
+            repository_grants=self.repository_grants,
         )
         if not profile.configured:
             return True

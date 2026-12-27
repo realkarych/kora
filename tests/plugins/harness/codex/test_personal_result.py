@@ -29,7 +29,7 @@ from tests.plugins.harness.codex.test_app_server_output import (
 )
 from tests.plugins.harness.codex.test_app_server_turn import TURN, frame
 from tests.plugins.harness.codex.test_app_server_usage import FIRST, notice
-from tests.plugins.harness.codex.test_chatgpt import HOME, WORK, begin
+from tests.plugins.harness.codex.test_chatgpt import HOME, SCRATCH, WORKSPACE, begin
 from tests.plugins.harness.codex.test_selected_startup import THREAD_ID
 from tests.plugins.harness.codex.wire_fixture import future_deadline, wire
 
@@ -72,7 +72,8 @@ async def test_personal_turn_binds_subscription_usage_and_result_once() -> None:
             run_chatgpt_turn(
                 connection.rpc,
                 home=HOME,
-                workspace=WORK,
+                workspace=WORKSPACE,
+                scratch=SCRATCH,
                 prompt="Classify",
                 output_schema={"type": "object"},
                 deadline=future_deadline(),

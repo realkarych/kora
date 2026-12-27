@@ -213,7 +213,9 @@ def test_personal_policy_refusal_names_only_the_field(
         )
     else:
         assert len(findings) == 1
-    (error,) = [item for item in findings if "tool-free" in item.message]
+    (error,) = [
+        item for item in findings if "Personal agents do not support" in item.message
+    ]
     assert error.node == "triage"
     assert error.path == ("graph", "nodes", "triage", "config", field)
     assert field in error.message

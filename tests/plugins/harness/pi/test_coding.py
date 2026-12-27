@@ -1,17 +1,19 @@
 import asyncio
 import os
 import sys
-from functools import partial
 from pathlib import Path
 
 import pytest
 
 from kora.ir.json import JsonObject
 from kora.plugins.harness.codex.personal import FRAME_BYTES, PersonalTurnError
-from kora.plugins.harness.coding import CodingWorkspace
-from kora.plugins.harness.pi.coding import coding_launch, run_coding_turn
-from kora.plugins.harness.pi.coding_stream import read_coding_turn
-from kora.plugins.harness.pi.personal import PiUsageSink, run_gated_pi_turn
+from kora.plugins.harness.pi.personal import (
+    PiUsageSink,
+    pi_launch,
+    run_gated_pi_turn,
+    run_pi_turn,
+)
+from kora.plugins.harness.workspace import AgentWorkspace
 from kora.protocols.evidence import EvidenceScope, TerminationReceipt
 from kora.protocols.lifetime import new_operation_id
 from kora.protocols.time import SystemClock
@@ -31,10 +33,10 @@ if sys.argv[3] != "done":
 """
 
 
-def _workspace(root: Path, *, mcp: bool = False) -> CodingWorkspace:
+def _workspace(root: Path, *, mcp: bool = False) -> AgentWorkspace:
     tree = root / "tree"
     tree.mkdir()
-    return CodingWorkspace(
+    return AgentWorkspace(
         root=tree,
         images=(root / "image 1.png",),
         skills=(tree / "one" / "SKILL.md", tree / "two" / "SKILL.md"),
@@ -54,7 +56,7 @@ def test_coding_launch_uses_private_profile_and_explicit_resources(
     coding = _workspace(tmp_path, mcp=mcp)
     agent = tmp_path / "agent"
 
-    launch = coding_launch(tmp_path / "pi", home, tmp_path, coding=coding)
+    launch = pi_launch(tmp_path / "pi", home, tmp_path, workspace=coding)
 
     assert {v.name: v.value for v in launch.environment} == {
         "PATH": coding.search_path,
@@ -103,7 +105,7 @@ def test_coding_rejects_unsafe_mcp_settings(tmp_path: Path, unsafe: str) -> None
         destination.chmod(0o644 if unsafe == "public" else 0o640)
 
     with pytest.raises(PersonalTurnError, match="pi_mcp_configuration"):
-        coding_launch(tmp_path / "pi", home, tmp_path, coding=coding)
+        pi_launch(tmp_path / "pi", home, tmp_path, workspace=coding)
 
     assert not (tmp_path / "agent" / "mcp.json").exists()
 
@@ -121,7 +123,7 @@ async def test_stopped_or_expired_coding_reservation_never_starts(
         stop.set()
 
     with pytest.raises(PersonalTurnError, match=reason):
-        await run_coding_turn(
+        await run_pi_turn(
             executable=root / "absent",
             prompt="private",
             output_schema={},
@@ -129,7 +131,7 @@ async def test_stopped_or_expired_coding_reservation_never_starts(
             deadline=0,
             stop=stop,
             closure=closure,
-            coding=coding,
+            worktree=coding,
         )
 
     assert closure.evidence is not None
@@ -138,16 +140,15 @@ async def test_stopped_or_expired_coding_reservation_never_starts(
     assert not list(coding.root.iterdir())
 
 
-def _gate(root: Path, mode: str) -> GatedProcess:
-    coding = _workspace(root)
-    launch = coding_launch(Path(sys.executable), profile(root), root, coding=coding)
-    wire = coding_wire()
+def _gate(root: Path, mode: str, workspace: AgentWorkspace) -> GatedProcess:
+    launch = pi_launch(Path(sys.executable), profile(root), root, workspace=workspace)
+    wire = coding_wire(image=bool(workspace.images))
     if mode != "done":
         wire = wire[: wire.index(b'{"type": "tool_execution_start"')]
     if mode == "bad":
         wire += b'{"type":"auto_retry_start"}\n'
-    argv = (sys.executable, "-I", "-c", _PEER, str(coding.root), wire.decode(), mode)
-    descriptor = os.open(coding.root, os.O_RDONLY | os.O_DIRECTORY)
+    argv = (sys.executable, "-I", "-c", _PEER, str(workspace.root), wire.decode(), mode)
+    descriptor = os.open(workspace.root, os.O_RDONLY | os.O_DIRECTORY)
     clock = SystemClock()
     try:
         return start_gated(
@@ -164,8 +165,9 @@ def _gate(root: Path, mode: str) -> GatedProcess:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["done", "bad", "stop", "cancel"])
-async def test_coding_gate_releases_peer_and_retains_usage(
-    tmp_path: Path, mode: str
+@pytest.mark.parametrize("scratch", [True, False])
+async def test_agent_gate_releases_peer_and_retains_tool_usage(
+    tmp_path: Path, mode: str, *, scratch: bool
 ) -> None:
     observed = asyncio.Event()
 
@@ -178,7 +180,11 @@ async def test_coding_gate_releases_peer_and_retains_usage(
     closure = local_closure(root)
     sink = Sink()
     stop = asyncio.Event()
-    gate = _gate(root, mode)
+    if scratch:
+        workspace = AgentWorkspace.scratch(root / "workspace", "/usr/bin:/bin")
+    else:
+        workspace = _workspace(root)
+    gate = _gate(root, mode, workspace)
     task = asyncio.create_task(
         run_gated_pi_turn(
             gate,
@@ -188,7 +194,8 @@ async def test_coding_gate_releases_peer_and_retains_usage(
             deadline=asyncio.get_running_loop().time() + 10,
             stop=stop,
             closure=closure,
-            read_turn=partial(read_coding_turn, mcp=False, images=1),
+            mcp=False,
+            images=len(workspace.images),
         )
     )
 

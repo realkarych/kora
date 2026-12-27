@@ -33,13 +33,13 @@ from kora.cli.output import safe_text
 from kora.cli.wait import state_option
 from kora.client import ApiError, ClientError, KoraClient
 from kora.client.personal import (
-    CODING,
-    CODING_HINTS,
+    AGENT_HINTS,
     CREDENTIALS,
     DATA,
     LOG,
     MANAGED,
     MANAGED_BINDING,
+    REPOSITORIES,
     RUNTIME,
     STATE_VARIABLE,
     PersonalRuntime,
@@ -48,6 +48,7 @@ from kora.client.personal import (
     personal_token,
     private_descriptor,
     read_runtime,
+    repository_settings,
     security,
     state_locked,
     state_root,
@@ -111,8 +112,8 @@ class PersonalError(Exception):
 
 
 def _startup_hint(reason: Refusal | None, *, pi: bool) -> str:
-    if reason is not None and reason in CODING_HINTS:
-        return CODING_HINTS[reason]
+    if reason is not None and reason in AGENT_HINTS:
+        return AGENT_HINTS[reason]
     if reason is Refusal.DATABASE_UPGRADE_REQUIRED:
         return (
             "The database schema is not current. Stop all writers and back up "
@@ -456,9 +457,12 @@ async def _start(
         raise PersonalError("The state directory is in use by another service.")
     variables = {
         key: environment[key]
-        for key in ("HOME", "PATH", "TMPDIR", "LANG", CODING)
+        for key in ("HOME", "PATH", "TMPDIR", "LANG")
         if key in environment
     }
+    settings = repository_settings(environment)
+    if settings is not None:
+        variables[REPOSITORIES] = settings
     variables[PI if harness.pi else CODEX] = _executable(environment, harness, check)
     variables[MANAGED] = str(directory)
     with ExitStack() as files:

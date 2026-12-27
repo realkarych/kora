@@ -1,6 +1,6 @@
 from pydantic import BaseModel
 
-from kora.dsl import PARAMS, Coding, Harness, Input, Runtime, graph, node
+from kora.dsl import PARAMS, Harness, Input, Runtime, graph, node
 
 
 class Result(BaseModel):
@@ -14,12 +14,10 @@ def repair() -> None:
     _change = node.agent(
         "change",
         harness=Harness.CODEX,
-        coding=Coding(
-            repo="demo",
-            rev="0123456789abcdef0123456789abcdef01234567",
-            images=["sample.png"],
-            skills=[".agents/skills/qa-check/SKILL.md"],
-        ),
+        repo="demo",
+        rev="0123456789abcdef0123456789abcdef01234567",
+        images=["sample.png"],
+        skills=[".agents/skills/qa-check/SKILL.md"],
         prompt="""Fix total in answer.py. Leave the tests intact.
 Follow the qa-check skill, including its file output.
 Read the label of the blue bottom-left button in the attached screenshot.

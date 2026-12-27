@@ -5,13 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from kora.ir.coding import CodingRequest
+from kora.ir.agent_workspace import RepositoryRequest
 from kora.plugins.harness.coding_media import MAX_IMAGE_BYTES
 from kora.plugins.vcs.git.personal import MAX_PATCH_BYTES, WorktreeError
-from kora.standalone.personal_coding import (
+from kora.standalone.personal_repositories import (
     SKILL_BYTES,
-    CodingConfigurationError,
-    PersonalCoding,
+    PersonalRepositories,
+    RepositoryConfigurationError,
 )
 from tests.plugins.vcs.git_support import git
 
@@ -20,7 +20,7 @@ SCREEN = Path(__file__).resolve().parents[3] / "docs/public/screens/launch-light
 SKILL = ".agents/skills/check/SKILL.md"
 
 
-def checkout(home: Path) -> tuple[PersonalCoding, CodingRequest]:
+def checkout(home: Path) -> tuple[PersonalRepositories, RepositoryRequest]:
     source = home / "demo"
     git(home, "init", str(source))
     skill = source / SKILL
@@ -36,12 +36,14 @@ def checkout(home: Path) -> tuple[PersonalCoding, CodingRequest]:
     revision = git(home, "rev-parse", "HEAD", cwd=source)
     (source / "data").write_text("personal change\n")
     (source / "private").write_text("left in the source checkout")
-    profile = PersonalCoding.configured(
+    profile = PersonalRepositories.configured(
         json.dumps({"site": {"path": str(source), "rev": revision}}),
         "/usr/bin:.:/bin",
         home,
     )
-    return profile, CodingRequest("site", revision, False, ("screen.png",), (SKILL,))
+    return profile, RepositoryRequest(
+        "site", revision, False, ("screen.png",), (SKILL,)
+    )
 
 
 @pytest.mark.asyncio
@@ -189,11 +191,11 @@ async def test_coding_preflight_failure_leaves_original_work_untouched(
 def test_invalid_registration_cannot_turn_on_coding(tmp_path: Path, value: str) -> None:
     path = "/bin:/usr/bin"
 
-    with pytest.raises(CodingConfigurationError) as caught:
-        PersonalCoding.configured(value, path, tmp_path)
+    with pytest.raises(RepositoryConfigurationError) as caught:
+        PersonalRepositories.configured(value, path, tmp_path)
 
     assert str(caught.value) == ""
-    assert PersonalCoding.configured(None, path, tmp_path).projects == ()
+    assert PersonalRepositories.configured(None, path, tmp_path).projects == ()
 
 
 def test_missing_checkout_in_registration_has_a_bounded_error(tmp_path: Path) -> None:
@@ -201,8 +203,8 @@ def test_missing_checkout_in_registration_has_a_bounded_error(tmp_path: Path) ->
         {"project": {"path": str(tmp_path / "missing"), "rev": "a" * 40}}
     )
 
-    with pytest.raises(CodingConfigurationError) as caught:
-        PersonalCoding.configured(value, "/bin", tmp_path)
+    with pytest.raises(RepositoryConfigurationError) as caught:
+        PersonalRepositories.configured(value, "/bin", tmp_path)
 
     assert str(caught.value) == ""
 
@@ -228,8 +230,8 @@ def test_registration_refuses_unusable_worktree_directories(
         parent.symlink_to(real)
     value = json.dumps({"site": {"path": str(source), "rev": request.rev}})
 
-    with pytest.raises(CodingConfigurationError) as caught:
-        PersonalCoding.configured(value, "/bin", home)
+    with pytest.raises(RepositoryConfigurationError) as caught:
+        PersonalRepositories.configured(value, "/bin", home)
 
     assert str(caught.value) == ""
     assert (source / "data").read_text() == "personal change\n"
@@ -280,7 +282,7 @@ async def test_shared_input_budgets_and_skill_text_are_checked_before_checkout(
     git(home, "add", name, cwd=source)
     git(home, "commit", "-m", "extra inputs", cwd=source)
     revision = git(home, "rev-parse", "HEAD", cwd=source)
-    profile = PersonalCoding.configured(
+    profile = PersonalRepositories.configured(
         json.dumps({"site": {"path": str(source), "rev": revision}}), "/bin", home
     )
     request = replace(request, rev=revision)

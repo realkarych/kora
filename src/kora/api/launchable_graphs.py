@@ -48,7 +48,7 @@ from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_snapshot import AcquiredGraphSnapshot, acquire_graph_snapshot
 from kora.engine.graph_types import read_document
 from kora.engine.graph_version_identity import GraphVersionDigests, GraphVersionPin
-from kora.engine.start_facts import declares_agent_secrets, declares_coding
+from kora.engine.start_facts import declares_agent_secrets
 from kora.ir.contracts import permits_parameter_object
 from kora.ir.deployment_checks import (
     DeploymentSelection,
@@ -177,7 +177,6 @@ class CheckedDetails:
     content: bytes
     digests: GraphVersionDigests
     canonical_ir: str
-    coding: bool
 
 
 async def describe(
@@ -236,9 +235,7 @@ async def describe(
             pin.execution_contract_digest,
             graph.digests[2].decode(graph.encoding),
         )
-        return CheckedDetails(
-            content, digests, checked.canonical_ir, declares_coding(document)
-        )
+        return CheckedDetails(content, digests, checked.canonical_ir)
     except GraphValueRejected as error:
         if error.reason is GraphValueFailure.BUDGET:
             return ApiErrorCode.CONFLICT
@@ -447,7 +444,7 @@ class LaunchableGraphsRoute:
         response = Response(details.content, media_type="application/json")
         if topology or current_exchange().authorize_run_read is None:
             return response
-        if entry.retired or details.coding:
+        if entry.retired:
             response.headers["X-Kora-Start"] = "unavailable"
             return response
         if self.experiments and self.experiments(entry.graph_id, details.canonical_ir):

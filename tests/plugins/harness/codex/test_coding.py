@@ -2,7 +2,6 @@ import asyncio
 import traceback
 from dataclasses import replace
 from datetime import UTC, datetime
-from functools import partial
 from itertools import count
 from pathlib import Path
 from typing import Literal
@@ -17,16 +16,15 @@ from kora.plugins.harness.codex.chatgpt import (
     ChatGPTTurn,
     run_chatgpt_turn,
 )
-from kora.plugins.harness.codex.coding import (
-    coding_launch,
-    run_coding_turn,
-    start_coding_thread,
-)
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
-from kora.plugins.harness.codex.personal import PersonalTurnError
+from kora.plugins.harness.codex.personal import (
+    PersonalTurnError,
+    personal_launch,
+    run_personal_turn,
+)
 from kora.plugins.harness.codex.personal_result import PersonalUsageSink
 from kora.plugins.harness.codex.usage_events import UsageStamp
-from kora.plugins.harness.coding import CodingWorkspace
+from kora.plugins.harness.workspace import AgentWorkspace
 from kora.protocols.evidence import EvidenceScope
 from tests.plugins.harness.codex.test_app_server_output import (
     SCHEMA,
@@ -56,7 +54,7 @@ from tests.plugins.harness.codex.wire_fixture import Wire, future_deadline, wire
 
 SCRATCH = Path("/private/scratch")
 PATH = "/opt/developer/bin:/usr/bin:/bin"
-CODING = CodingWorkspace(WORK, (), (), PATH, False)
+CODING = AgentWorkspace(WORK, (), (), PATH, False)
 ENABLED = {"shell_tool", "unified_exec", "view_image", "code_mode_host"}
 DISABLED = {
     "apps",
@@ -90,7 +88,7 @@ def test_launch_gives_codex_only_the_profile_and_shell_a_private_home(
     executable = root / "codex"
     coding = replace(CODING, root=WORK / 'dev "tree"')
 
-    launch = coding_launch(executable, HOME, root, coding=coding, scratch=scratch)
+    launch = personal_launch(executable, HOME, root, coding)
     pairs = tuple(zip(launch.argv, launch.argv[1:], strict=False))
     options = {value for flag, value in pairs if flag == "-c"}
 
@@ -133,7 +131,7 @@ def start(
     connection: Wire,
     sink: PersonalUsageSink,
     *,
-    coding: CodingWorkspace = CODING,
+    coding: AgentWorkspace = CODING,
     stop: asyncio.Event | None = None,
 ) -> asyncio.Task[ChatGPTTurn]:
     stamps = count(1)
@@ -146,7 +144,7 @@ def start(
         run_chatgpt_turn(
             connection.rpc,
             home=HOME,
-            workspace=coding.root,
+            workspace=coding,
             prompt=PROMPT,
             output_schema=SCHEMA,
             deadline=future_deadline(),
@@ -154,7 +152,7 @@ def start(
             source_time=lambda: datetime(2026, 12, 26, tzinfo=UTC),
             next_usage_stamp=stamp,
             stop=stop if stop is not None else asyncio.Event(),
-            start_thread=partial(start_coding_thread, coding=coding, scratch=SCRATCH),
+            scratch=SCRATCH,
         )
     )
 
@@ -307,7 +305,7 @@ def server_status(
 
 async def startup(
     connection: Wire,
-    coding: CodingWorkspace = CODING,
+    coding: AgentWorkspace = CODING,
     *,
     fault: str = "",
     optional_failed: bool = False,
@@ -460,17 +458,23 @@ def tokens(counts: dict[str, object]) -> bytes:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mcp", [True, False])
-async def test_native_coding_uses_local_inputs_and_only_the_terminal_answer(
+@pytest.mark.parametrize(
+    ("attachments", "mcp"), [(True, True), (True, False), (False, False)]
+)
+async def test_agent_uses_native_tools_and_only_the_terminal_answer(
+    *,
+    attachments: bool,
     mcp: bool,
 ) -> None:
     sink = PersonalUsageSink()
-    coding = replace(
-        CODING,
-        images=(Path("/uploads/one.png"), Path("/uploads/two.jpg")),
-        skills=(WORK / "skills" / "reviewer" / "SKILL.md",),
-        mcp=mcp,
-    )
+    coding = CODING
+    if attachments:
+        coding = replace(
+            coding,
+            images=(Path("/uploads/one.png"), Path("/uploads/two.jpg")),
+            skills=(WORK / "skills" / "reviewer" / "SKILL.md",),
+            mcp=mcp,
+        )
     frames = [tokens(FIRST)]
     for i in range(70):
         tool = {"id": f"cmd-{i}", "type": "commandExecution", "command": PRIVATE_CANARY}
@@ -837,14 +841,14 @@ async def test_coding_preflight_closes_without_launch(
     closure = local_closure(tmp_path.resolve())
 
     with pytest.raises(PersonalTurnError) as refused:
-        await run_coding_turn(
+        await run_personal_turn(
             executable=tmp_path / "absent",
             prompt=PRIVATE_CANARY,
             output_schema={"type": "object"},
             sink=sink,
             deadline=asyncio.get_running_loop().time(),
             stop=stop,
-            coding=CODING,
+            worktree=CODING,
             closure=closure,
         )
 
