@@ -82,7 +82,11 @@ cat <<'RUBY'
           [[ -d $1 && ! -L $1 && -O $1 && $(find "$1" -prune -perm 0700) == "$1" ]] || refuse
       }
 
-      [[ ${HOME:-} == /* && -O $HOME && ! -L $HOME ]] || refuse
+      if [[ -z ${HOME:-} ]]; then
+          echo "kora: set HOME to your home directory to run the Homebrew installation" >&2
+          exit 1
+      fi
+      [[ $HOME == /* && -O $HOME && ! -L $HOME ]] || refuse
       base=$HOME/.kora-homebrew
       name=#{File.basename(archive, ".tar.gz")}
       digest=#{stable.checksum}
