@@ -45,6 +45,7 @@ from kora.ir.network_policies import network_policy_findings
 from kora.ir.output_schemas import validate_output_schemas
 from kora.ir.parameter_issue import ParameterIssue
 from kora.ir.personal_dag import general_graph, supported_dag
+from kora.ir.personal_extensions import EXTENSIONS
 from kora.ir.retry_expressions import validate_retry_expressions
 from kora.ir.root_previous_attempts import validate_root_previous_attempt_refs
 from kora.ir.secret_aliases import validate_secret_aliases
@@ -208,6 +209,20 @@ class InstallationChecks:
 
     def node(self, node: Node, name: str, path: Path) -> None:
         config = node.config
+        if (
+            isinstance(config, CommandConfig)
+            and len(config.cmd) == 3
+            and config.cmd[0] == "kora-builtin"
+            and config.cmd[1] in EXTENSIONS
+            and not self.selection.personal
+        ):
+            self.refuse(
+                "IR028",
+                "Use a Personal service for this extension.",
+                path + ("config",),
+                node,
+                name,
+            )
         if isinstance(config, AgentConfig) and config.model_fields_set & HARNESS_FIELDS:
             if self.selection.personal:
                 try:

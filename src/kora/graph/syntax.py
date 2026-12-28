@@ -75,6 +75,7 @@ from kora.ir.personal_dag import (
     projected_schema,
     target_groups,
 )
+from kora.ir.personal_extensions import EXTENSIONS
 from kora.ir.scalars import Duration, Expression, HarnessName, NodeId
 from kora.ir.structured_output import same_descriptor
 from kora.ir.topology import BranchNode
@@ -370,6 +371,7 @@ def check_graph_statements(function: ast.FunctionDef, *, branching: bool) -> Non
                 "agent",
                 "command",
                 "transform",
+                *EXTENSIONS,
                 "human_input",
                 "check",
                 "subgraph",
@@ -2153,6 +2155,31 @@ def _dag(
     )
 
 
+def _extension_config(
+    call: ast.Call, op: str, config: dict[str, ast.expr], schema: JsonObject
+) -> JsonObject:
+    spec: JsonObject = {"kind": op, "output_schema": schema}
+    for key, value in config.items():
+        if key in ("inputs", "output_schema", "retry"):
+            continue
+        if (
+            key == "timeout_seconds"
+            and isinstance(value, ast.Constant)
+            and type(value.value) is int
+        ):
+            spec[key] = value.value
+        elif key == "secrets" and isinstance(value, ast.List):
+            spec[key] = [literal(item, item.lineno) for item in value.elts]
+        else:
+            spec[key] = literal(value, call.lineno)
+    if op == "step":
+        spec.setdefault("secrets", [])
+    try:
+        return builtin_config(op, list(_input_sources(config["inputs"])), spec)
+    except InvalidTransform as error:
+        raise SourceRefusal(str(error), call.lineno, "DSL003") from None
+
+
 def _transform_config(
     source: ast.expr,
     inputs: dict[str, JsonObject],
@@ -2424,6 +2451,40 @@ def _dag_nodes(
                     },
                 }
             )
+        elif (
+            isinstance(call.func, ast.Attribute)
+            and call.func.attr in EXTENSIONS
+            and is_node_call(call, call.func.attr)
+        ):
+            op = call.func.attr
+            required = {
+                "step": {"sha256", "effect"},
+                "wait": {"event", "timeout_seconds"},
+                "evaluate": {"sha256"},
+                "publish": {"destination"},
+            }[op]
+            config = fields(
+                call,
+                required | {"inputs", "output_schema"},
+                optional=("secrets", "retry") if op == "step" else (),
+            )
+            schema = schema_argument(
+                config["output_schema"], models, include_dialect=True
+            )
+            schemas[name] = schema
+            port = default_port = "output"
+            declaration.update(
+                {
+                    "kind": "command",
+                    "config": _extension_config(call, op, config, schema),
+                    "outputs": {
+                        "result": {"type": "CommandResult"},
+                        port: {"type": "StructuredOutput", "schema": schema},
+                    },
+                }
+            )
+            if "retry" in config:
+                declaration["retry"] = _retry(config["retry"])
         else:
             agent_step = is_node_call(call, "agent")
             if not agent_step and not (

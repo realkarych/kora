@@ -3,7 +3,7 @@ from collections.abc import Mapping
 from pydantic import TypeAdapter, ValidationError
 
 from kora.cli.app import CLI_COMPONENT
-from kora.cli.filters import check_page, check_path_id
+from kora.cli.filters import check_namespace, check_page, check_path_id
 from kora.cli.graphs import report
 from kora.cli.output import invalid_argument, namespace_option, safe_text
 from kora.client.settings import (
@@ -11,11 +11,12 @@ from kora.client.settings import (
     read_client_settings,
     read_namespace,
 )
-from kora.client.transport import CancelledRun, RunCancellationPreview
+from kora.client.transport import CancelledRun, ResolvedRun, RunCancellationPreview
 from kora.models.run_cancellation import (
     CancellationCursor,
     CancellationPreview,
     CancelRunRequest,
+    ResolveRunRequest,
 )
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 
@@ -124,4 +125,58 @@ def cancel_command(
             f"Preview the run again with {preview_command}."
         },
         unknown_hint=f"Check the run with {preview_command} before retrying.",
+    )
+
+
+def resolve_command(
+    environment: Mapping[str, str],
+    diagnostics: ProcessDiagnostics,
+    run_id: str,
+    namespace: str | None,
+    retry: bool,
+    fail: bool,
+    revision: str | None,
+    attempt: str | None,
+    as_json: bool,
+) -> None:
+    check_path_id("run_id", run_id, as_json)
+    check_namespace(namespace, as_json)
+    if retry == fail:
+        invalid_argument("Choose exactly one of --retry and --fail.", as_json)
+
+    async def call() -> ResolvedRun:
+        settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
+        ns = read_namespace(environment, namespace)
+        async with settings.client(diagnostics) as client:
+            expected = revision
+            if expected is None:
+                expected = (
+                    await client.preview_run_cancellation(ns, run_id)
+                ).response.revision
+            try:
+                request = ResolveRunRequest(
+                    revision=expected,
+                    decision="retry" if retry else "fail",
+                    attempt_id=attempt,
+                )
+            except ValidationError:
+                invalid_argument("Check --revision and --attempt.", as_json)
+            return await client.resolve_run(ns, run_id, request)
+
+    report(
+        diagnostics,
+        FINISHED,
+        call,
+        as_json,
+        lambda result: (
+            f"{result.response.attempt_id} failed"
+            + (
+                f", queued {result.response.next_attempt_id}"
+                if result.response.next_attempt_id
+                else ""
+            )
+        ),
+        lambda result: result.document,
+        api_hints={"API006": "Check revision, interrupted attempt and process exit."},
+        unknown_hint=f"Check kora events {safe_text(run_id)} before retrying.",
     )

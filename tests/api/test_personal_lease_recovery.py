@@ -18,7 +18,11 @@ from kora.db.connection import Database
 from kora.db.tables import attempt, attempt_dispatcher, worker
 from kora.graph import CompiledGraph, compile_graph
 from kora.models.graphs import DeployRequest, OpaqueObject
-from kora.models.run_cancellation import CancellationReceipt
+from kora.models.run_cancellation import (
+    CancellationReceipt,
+    ResolutionReceipt,
+    ResolveRunRequest,
+)
 from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.worker_claims import WorkerClaim
 from kora.observability import LoggingSettings
@@ -39,7 +43,7 @@ from kora.standalone.personal_exchange import PersonalClient, TurnDelivery
 from kora.standalone.personal_recovery import PersonalRecovery
 from kora.standalone.personal_service import PersonalService
 from kora.standalone.personal_worker import PersonalWorker
-from tests.api.personal_mcp import running_worker
+from tests.api.personal_mcp import running_worker, tool, tools
 from tests.api.support import storage_dir
 from tests.cel_eval.isolated import isolated_owner
 from tests.cli.process import kora
@@ -380,6 +384,98 @@ async def test_personal_survives_killed_dispatcher_without_repeating_step(
     assert kinds.count("attempt.cancelled") == 1
     assert "run.cancelled" in kinds
     assert grants == [(1, "execute", "cancelled", "stopped", False, False, True)]
+
+
+@pytest.mark.parametrize("decision", ["retry", "fail"])
+@pytest.mark.asyncio
+async def test_operator_resolves_killed_dispatcher(
+    storage_dir: Path, decision: str
+) -> None:
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, SystemClock())
+    token = issued.cli_credential
+    assert token is not None
+    async with (
+        asyncio.timeout(45),
+        api(storage_dir, token, "registered") as (client, old, _),
+    ):
+        run = await start(client, storage_dir, "recover", "active")
+        assert old.stdout is not None
+        attempt_id = "att_" + (await old.stdout.readline()).decode().strip()
+        old.kill()
+        await old.wait()
+    async with (
+        asyncio.timeout(45),
+        api(storage_dir, token, "resume") as (client, new, url),
+    ):
+        following = await start(client, storage_dir, "persist", "following")
+        await wait_event(client, following, "node.waiting")
+        new.send_signal(signal.SIGUSR1)
+        await wait_event(client, run, "attempt.recovery_required")
+        preview = (await client.preview_run_cancellation("default", run)).response
+        env = {"KORA_URL": url, "KORA_TOKEN": token, "KORA_NAMESPACE": "default"}
+        args = [
+            "runs",
+            "resolve",
+            run,
+            "--" + decision,
+            "--attempt",
+            attempt_id,
+            "--json",
+        ]
+
+        stale = await kora([*args, "--revision", "0" * 64], env)
+        result = await kora(args, env)
+        receipt = ResolutionReceipt.model_validate_json(result.stdout)
+        replay = await client.resolve_run(
+            "default",
+            run,
+            ResolveRunRequest(
+                revision=preview.revision,
+                decision=receipt.decision,
+                attempt_id=attempt_id,
+            ),
+        )
+        async with tools(url, issued, "operating") as session:
+            confirmed = await tool(
+                session,
+                "kora_resolve_run",
+                {
+                    "namespace": "default",
+                    "run_id": run,
+                    "decision": decision,
+                    "revision": preview.revision,
+                    "attempt_id": attempt_id,
+                },
+            )
+        await wait_event(
+            client, run, "run.succeeded" if decision == "retry" else "run.failed"
+        )
+        await wait_event(client, following, "run.succeeded")
+        history = (await client.list_run_events("default", run)).response.items
+        saved = (
+            (await client.get_run_result("default", run)).response
+            if decision == "retry"
+            else None
+        )
+
+    assert stale.code != 0
+    assert b"API006" in stale.stdout
+    assert result.code == 0
+    assert receipt.attempt_id == attempt_id
+    assert receipt == replay.response == ResolutionReceipt.model_validate(confirmed)
+    assert receipt.decision == decision
+    assert sum(item.kind == "attempt.failed" for item in history) == 1
+    if decision == "retry":
+        assert saved is not None
+        assert saved.output == {"marker": "active", "epoch": 54}
+        assert any(
+            item.attempt_id == receipt.next_attempt_id
+            and item.kind == "attempt.succeeded"
+            for item in history
+        )
+    else:
+        assert receipt.next_attempt_id is None
 
 
 @asynccontextmanager

@@ -40,9 +40,11 @@ from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, ExpiryState
 from kora.engine.expiry_reads import timeout_reached
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT
+from kora.engine.personal_signals import wait_for_signal
 from kora.engine.readiness import ReadinessNode
 from kora.engine.run_promotion_read import read_promotion_status
 from kora.engine.writer_mode import writable_postgres_transaction
+from kora.ir.personal_extensions import Signal
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import clear_exception_details
 
@@ -73,6 +75,7 @@ class PreparedAttemptAdmission:
     gate: BranchGate | None = None
     body_timeout: str | None = None
     draft: bool = False
+    signal: Signal | None = None
 
 
 class AttemptAdmissionState(StrEnum):
@@ -136,7 +139,7 @@ async def queue_personal_retry(
     number: int,
     runtime: str,
     now: datetime,
-) -> None:
+) -> str:
     context.require_capacity(runtime)
     previous = sources.binding
     price = await context.connection.scalar(
@@ -196,6 +199,7 @@ async def queue_personal_retry(
         binding.attempt_id,
     )
     await context.mark(now)
+    return binding.attempt_id
 
 
 async def _eligible(
@@ -323,6 +327,15 @@ async def _admit(
     if expiry is not ExpiryState.ACTIVE:
         return AttemptAdmissionState(expiry.value)
     binding, connection = prepared.binding, context.connection
+    if prepared.signal is not None and await wait_for_signal(
+        context,
+        binding.node_id,
+        binding.node_path,
+        prepared.signal,
+        expected_wait_id,
+        now,
+    ):
+        return AttemptAdmissionState.WAITING
     if binding.body is not None:
         started = await connection.scalar(
             select(node_instance.c.started_at).where(

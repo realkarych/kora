@@ -4,6 +4,7 @@
 
 | Task | Start here | What to check |
 | --- | --- | --- |
+| Exercise all five Personal extensions | [Personal extensions](personal-extensions/README.md) · offline | Resume a waiting run and inspect a simulated publication receipt. |
 | Decide what a failed job may trigger | [CI intake](ci-intake/README.md) · offline | Only the authorized `kora-fix` label requests a fix. A direct CI event can ask for a diagnosis. |
 | Choose the next step from one log | [ci_decision](ci-decision/README.md) · one Codex step on a personal Mac | Check the action and quote on [three cases](ci-decision/README.md#try-one-log-at-a-time). [Team handoff](ci-decision/README.md#hand-a-reviewed-version-to-a-teammate) uses a pinned release. |
 | Ask a second agent to check the diagnosis | [ci_triage](ci-triage/graph.py) · two Codex steps on a personal Mac or a Team server with a local worker | [Run the chain](#get-a-second-opinion-on-apple-silicon). Read `supported` even when the run succeeds. |

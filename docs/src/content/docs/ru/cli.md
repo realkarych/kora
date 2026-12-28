@@ -107,7 +107,12 @@ kora preflight graph.py --json > preflight.json &&
 | `kora artifacts RUN_ID` | Список метаданных опубликованных артефактов запуска |
 | `kora artifact ARTIFACT_ID` | Метаданные, хеши и ограниченный JSON-предпросмотр артефакта |
 | `kora lineage ARTIFACT_ID` | Связи артефакта в направлении `--direction upstream` или `downstream` |
-| `kora actions RUN_ID` | Записанные статусы внешних черновиков PR для запуска |
+| `kora actions RUN_ID` | Статус внешних действий и пробных публикаций. Для поиска квитанции укажите `--lookup DIGEST --receipt` |
+| `kora runs resolve RUN_ID` | [Закрыть прерванную попытку](./runs.md) через `--retry` или `--fail` с необязательными `--revision` и `--attempt` |
+| `kora runs signal RUN_ID NODE EVENT` | Возобновить ожидание с JSON из stdin |
+| `kora poll GRAPH VERSION SENDER` | Принять один `PollItem` из stdin |
+| `kora extensions install VERSION NODE FILE` | Установить [локальный модуль](./extensions.md). Для удаления используйте `remove VERSION NODE` |
+| `kora secrets set VERSION NODE ALIAS` | Прочитать один секрет из stdin. Для удаления используйте `remove VERSION NODE ALIAS` |
 | `kora cancel RUN_ID` | Предпросмотр (`--preview`) и подтверждение (`--revision`, `--reason`) отмены |
 
 ### Автоматизация и сравнение

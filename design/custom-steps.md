@@ -4,6 +4,12 @@ A team can install an extension to check a score or record it in a service. A gr
 
 This slice provides the [step contract](../src/kora/protocols/step.py) and the [worker registry and executor](../src/kora/engine/custom_steps.py). It leaves graph admission, worker registration over HTTP, scheduling, durable attempt storage and CLI and MCP exposure to the integration layer. The existing built-in command restrictions still apply. Evaluators can use the same executor. Privileged publication stays in the approval and publication flow.
 
+## Personal modules
+
+The [Personal integration](execution.md#personal-extensions) uses the same stdin envelope and effect names with the local process gate. A private installation binds the source digest to a graph version and top-level node. Owner-installed secret aliases are scoped to that same pair. The run and node determine a single node instance in this profile. The machine owner manages local file and network permissions. Modules execute with the service account's privileges.
+
+See the [graph and modules](../examples/personal-extensions/README.md) for a complete deployment. The registry contracts below describe separately installed workers.
+
 ## Installation and preflight
 
 1. Install a trusted extension on the worker. Its self-contained Python module uses the standard library. Record its provider name, SemVer including any prerelease and build identifiers, and the SHA-256 of the exact file bytes as a Kora digest. The worker operator supplies the local absolute path and trusted contract to `InstalledStep`. Discovery alone grants no permission.

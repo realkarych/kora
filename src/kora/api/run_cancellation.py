@@ -14,6 +14,7 @@ from kora.api.graph_deployment_route import BodyRejected, read_bytes, read_json_
 from kora.api.responses import error_response
 from kora.api.routes import RouteName
 from kora.api.run_event_route import refusal
+from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.connection import (
     Database,
     DatabaseSnapshotRejected,
@@ -34,6 +35,10 @@ from kora.models.run_cancellation import (
     CancellationPreview,
     CancellationReceipt,
     CancelRunRequest,
+    ResolutionReceipt,
+    ResolveRunRequest,
+    SignalReceipt,
+    SignalRequest,
 )
 from kora.models.run_events import ULID_PATTERN
 from kora.protocols.time import Clock
@@ -76,6 +81,12 @@ class RunCancellationRoutes:
                     message=(
                         "The run has finished and can no longer be cancelled."
                         if stale.terminal
+                        else "Check revision, interrupted attempt and process exit."
+                        if current_exchange().route
+                        in (RouteName.RESOLVE_RUN, RouteName.CONSOLE_RESOLVE_RUN)
+                        else "Check the waiting node, event, payload and deadline."
+                        if current_exchange().route
+                        in (RouteName.SIGNAL_RUN, RouteName.CONSOLE_SIGNAL_RUN)
                         else "Preview the run again before cancelling."
                     ),
                     retryable=False,
@@ -87,6 +98,7 @@ class RunCancellationRoutes:
                 )
             except (
                 ValidationError,
+                ClaimSourcesRejected,
                 DatabaseSnapshotRejected,
                 DatabaseWriterRejected,
                 SQLAlchemyError,
@@ -111,6 +123,40 @@ class RunCancellationRoutes:
                             "schema": CURSOR.json_schema(),
                         }
                     ]
+                },
+            ),
+            (
+                RouteName.SIGNAL_RUN,
+                RouteName.CONSOLE_SIGNAL_RUN,
+                "POST",
+                "signal_run",
+                SignalReceipt,
+                {
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": SignalRequest.model_json_schema()
+                            }
+                        },
+                    }
+                },
+            ),
+            (
+                RouteName.RESOLVE_RUN,
+                RouteName.CONSOLE_RESOLVE_RUN,
+                "POST",
+                "resolve_run",
+                ResolutionReceipt,
+                {
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": ResolveRunRequest.model_json_schema()
+                            }
+                        },
+                    }
                 },
             ),
             (
@@ -161,6 +207,8 @@ class RunCancellationRoutes:
         if current_exchange().route in (
             RouteName.CONSOLE_CANCEL_PREVIEW,
             RouteName.CONSOLE_CANCEL_RUN,
+            RouteName.CONSOLE_RESOLVE_RUN,
+            RouteName.CONSOLE_SIGNAL_RUN,
         ):
             if console is None:
                 return refusal(Code.FORBIDDEN)
@@ -189,22 +237,58 @@ class RunCancellationRoutes:
         if request.method == "POST":
             if raw or request.headers.getlist("content-type") != ["application/json"]:
                 return refusal(Code.VALIDATION)
-            body = await read_json_body(request, CancelRunRequest, 16384)
+            if current_exchange().route in (
+                RouteName.SIGNAL_RUN,
+                RouteName.CONSOLE_SIGNAL_RUN,
+            ):
+                signal = await read_json_body(request, SignalRequest, 18432)
+                async with self.database.transaction() as writer:
+                    identity = await action.signal(
+                        writer, signal.node, signal.event, dict(signal.payload)
+                    )
+                receipt = SignalReceipt(
+                    run_id=run, node=signal.node, event=signal.event, wait_id=identity
+                )
+                return Response(
+                    receipt.model_dump_json(), media_type="application/json"
+                )
+            body = (
+                await read_json_body(request, ResolveRunRequest, 16384)
+                if current_exchange().route
+                in (RouteName.RESOLVE_RUN, RouteName.CONSOLE_RESOLVE_RUN)
+                else await read_json_body(request, CancelRunRequest, 16384)
+            )
             proof = None
             if self.personal_exit is not None:
                 async with self.database.read_snapshot() as reader:
                     subject = await action.interruption(reader)
                 if subject is not None:
                     proof = await observe_interruption(subject, self.personal_exit)
-            async with self.database.transaction() as writer:
-                outstanding = await action.apply(
-                    writer, body.revision, body.reason, proof=proof
+            if isinstance(body, ResolveRunRequest):
+                async with self.database.transaction() as writer:
+                    original, replacement = await action.resolve(
+                        writer,
+                        body.revision,
+                        body.decision,
+                        body.attempt_id[4:] if body.attempt_id else None,
+                        proof,
+                    )
+                response = ResolutionReceipt(
+                    run_id=run,
+                    attempt_id="att_" + original,
+                    decision=body.decision,
+                    next_attempt_id="att_" + replacement if replacement else None,
                 )
-            response = CancellationReceipt(
-                run_id=run,
-                status="cancellation_requested" if outstanding else "cancelled",
-                outstanding_attempts=outstanding,
-            )
+            else:
+                async with self.database.transaction() as writer:
+                    outstanding = await action.apply(
+                        writer, body.revision, body.reason, proof=proof
+                    )
+                response = CancellationReceipt(
+                    run_id=run,
+                    status="cancellation_requested" if outstanding else "cancelled",
+                    outstanding_attempts=outstanding,
+                )
         else:
             await read_bytes(request, 0)
             cursor = None

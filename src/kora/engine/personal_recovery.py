@@ -114,7 +114,9 @@ async def close_interrupted_attempt(
     history: HistoryReadLimits,
     worker_bytes: int,
     proof: PersonalExit,
-) -> None:
+    *,
+    resolve: bool = False,
+) -> HeartbeatContext | None:
     connection = context.connection
     context.require_capacity("local")
     result = await interrupted_attempt(
@@ -126,12 +128,16 @@ async def close_interrupted_attempt(
     saved, node, grant = current.attempt, current.node, current.grant
     if (
         subject != proof.subject
-        or current.run.status != "cancelled"
+        or current.run.status != ("running" if resolve else "cancelled")
         or current.run.graph_id != context.scope.graph_id
         or current.run.graph_version_id != context.scope.version_id
-        or node.status != "cancelled"
-        or saved.desired_state != "cancel"
-        or saved.cancel_cause != "cancel"
+        or node.status not in (("running", "queued") if resolve else ("cancelled",))
+        or saved.desired_state != ("run" if resolve else "cancel")
+        or saved.cancel_cause != (None if resolve else "cancel")
+        or (
+            resolve
+            and (current.inherited_expiry or saved.deadline_expired_at is not None)
+        )
         or saved.recovery is None
         or saved.recovery_version + 2 >= 2**63
     ):
@@ -144,6 +150,10 @@ async def close_interrupted_attempt(
             history.attempt_row,
             (
                 "status",
+                "error_class",
+                "verified_history_epoch",
+                "verified_history_count",
+                "verified_history_digest",
                 "execution_state",
                 "recovery_required",
                 "recovery_version",
@@ -152,7 +162,7 @@ async def close_interrupted_attempt(
                 "finished_at",
                 "updated_at",
             ),
-            2 * HEARTBEAT_VALUE_BYTES + 7 * 128,
+            2 * HEARTBEAT_VALUE_BYTES + 11 * 128,
         )
         await reserve_heartbeat_row(
             connection,
@@ -203,7 +213,11 @@ async def close_interrupted_attempt(
         update(attempt)
         .where(attempt.c.id == saved.id)
         .values(
-            status="cancelled",
+            status="failed" if resolve else "cancelled",
+            error_class="infrastructure" if resolve else None,
+            verified_history_epoch=saved.grant_history_epoch if resolve else None,
+            verified_history_count=saved.grant_history_count if resolve else None,
+            verified_history_digest=saved.grant_history_digest if resolve else None,
             execution_state="stopped",
             recovery_required=False,
             recovery_version=saved.recovery_version + 2,
@@ -221,7 +235,7 @@ async def close_interrupted_attempt(
             {
                 "version": saved.recovery_version + index,
                 "domain": grant.execution_domain_id,
-                "reason": "cancel",
+                "reason": "lease_expired" if resolve else "cancel",
                 "actor": {"kind": "system", "component": "scheduler"},
                 "evidence": parse_json_object(item.model_dump(mode="json")),
             },
@@ -230,10 +244,15 @@ async def close_interrupted_attempt(
             saved.id,
         )
     await context.event(
-        "attempt.cancelled",
-        {"number": saved.number, "worker_id": grant.worker_id, "error_class": None},
+        "attempt.failed" if resolve else "attempt.cancelled",
+        {
+            "number": saved.number,
+            "worker_id": grant.worker_id,
+            "error_class": "infrastructure" if resolve else None,
+        },
         now,
         node.id,
         saved.id,
     )
     await context.mark(now)
+    return current

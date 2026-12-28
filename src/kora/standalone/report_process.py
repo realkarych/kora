@@ -73,7 +73,10 @@ def report_revision(*, builtin: bool = False) -> str:
 
 
 def report_launch(
-    *, builtin: bool = False, marker: EnvironmentVariable | None = None
+    *,
+    builtin: bool = False,
+    marker: EnvironmentVariable | None = None,
+    module_source: bytes | None = None,
 ) -> ProcessLaunch:
     module = Path(transforms.__file__) if builtin else _MODULE
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -84,9 +87,14 @@ def report_launch(
         script = stream.read(_MAX_SCRIPT_BYTES + 1)
     if sha256(script).hexdigest() != report_revision(builtin=builtin):
         raise ReportProcessError()
+    code = (
+        script.decode("ascii")
+        if module_source is None
+        else module_source.decode("utf-8")
+    )
     return ProcessLaunch(
         executable=sys.executable,
-        argv=(sys.executable, "-I", "-S", "-B", "-c", script.decode("ascii")),
+        argv=(sys.executable, "-I", "-S", "-B", "-c", code),
         environment=() if marker is None else (marker,),
         working_directory_resource_id=new_operation_id(),
         stdin=None,
@@ -96,7 +104,9 @@ def report_launch(
     )
 
 
-async def _exchange(gate: GatedProcess, payload: bytes, stop: asyncio.Event) -> None:
+async def _exchange(
+    gate: GatedProcess, payload: bytes, stop: asyncio.Event, module: bool
+) -> bytes:
     await gate.prepare()
     if stop.is_set():
         raise ReportProcessError()
@@ -105,8 +115,15 @@ async def _exchange(gate: GatedProcess, payload: bytes, stop: asyncio.Event) -> 
     writer.write(payload)
     await writer.drain()
     writer.write_eof()
+    if module:
+        try:
+            await reader.readexactly(_MAX_REPORT_BYTES + 1)
+        except asyncio.IncompleteReadError as end:
+            return end.partial
+        raise ReportInvalid()
     if await reader.read(1):
         raise ReportProcessError()
+    return b""
 
 
 async def _settle(
@@ -149,7 +166,8 @@ async def _drive(
     payload: bytes,
     deadline: float,
     stop: asyncio.Event,
-) -> None:
+    module: bool,
+) -> bytes:
     finished = False
     try:
         registration = gate.registration
@@ -158,7 +176,7 @@ async def _drive(
         await complete(asyncio.to_thread(closure.register, registration))
         if stop.is_set() or asyncio.get_running_loop().time() >= deadline:
             raise ReportProcessError()
-        work = asyncio.create_task(_exchange(gate, payload, stop))
+        work = asyncio.create_task(_exchange(gate, payload, stop, module))
         stopping = asyncio.create_task(stop.wait())
         try:
             async with asyncio.timeout_at(deadline):
@@ -167,8 +185,9 @@ async def _drive(
                 )
             if stop.is_set() or not work.done():
                 raise ReportProcessError()
-            work.result()
+            output = work.result()
             finished = True
+            return output
         finally:
             work.cancel()
             stopping.cancel()
@@ -185,6 +204,7 @@ async def run_report(
     closure: CodexClosure,
     builtin: bool = False,
     marker: EnvironmentVariable | None = None,
+    module_source: bytes | None = None,
 ) -> bytes:
     root = None
     gate = None
@@ -198,7 +218,9 @@ async def run_report(
                 raise ReportInvalid()
             if stop.is_set() or not math.isfinite(deadline) or deadline <= loop.time():
                 raise ReportProcessError()
-            launch = report_launch(builtin=builtin, marker=marker)
+            launch = report_launch(
+                builtin=builtin, marker=marker, module_source=module_source
+            )
             root = Path(tempfile.mkdtemp(prefix="kora-report-")).resolve()
             with closing(open_local_directory(root)) as workspace:
                 remaining = min(deadline - loop.time(), 10)
@@ -214,9 +236,19 @@ async def run_report(
                     clock,
                     stdio_limit=4096,
                 )
-                await _drive(gate, clock, closure, payload, deadline, stop)
+                output = await _drive(
+                    gate,
+                    clock,
+                    closure,
+                    payload,
+                    deadline,
+                    stop,
+                    module_source is not None,
+                )
                 if stop.is_set() or loop.time() >= deadline:
                     raise ReportProcessError()
+                if module_source is not None:
+                    return output
                 return read_private_file(workspace, "report.json", _MAX_REPORT_BYTES)
         finally:
             try:

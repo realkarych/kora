@@ -3,6 +3,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import cast
 
+from pydantic import MISSING
 from sqlalchemy import event, select
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -191,6 +192,8 @@ async def claim_inputs_current(
     body, run_id = binding.body, binding.run.run_id
     material = snapshot.material
     retry = snapshot.retry_policy
+    if retry is None and snapshot.team is None and number > 1:
+        retry = personal_retry_policy(MISSING)
     check_retry = (
         retry is not None and not cleanup and (number > 1 or retry.max_attempts > 1)
     )

@@ -79,6 +79,7 @@ class PublicationRecord:
     node_id: str
     step: str
     observation: str
+    simulated: bool = False
 
 
 async def read_publications(
@@ -87,6 +88,7 @@ async def read_publications(
     run_id: str,
     after: str | None,
     limit: int,
+    lookup: str | None = None,
 ) -> tuple[PublicationRecord, ...]:
     timer, node, parent = wait.c, node_instance.c, run.c
     statement = (
@@ -94,6 +96,7 @@ async def read_publications(
             bounded_text(connection, node.id, 26),
             bounded_text(connection, node.node_path, 2048),
             bounded_text(connection, timer.observation, 8192),
+            timer.kind == "simulation",
         )
         .select_from(
             wait.join(node_instance, timer.node_instance_id == node.id).join(
@@ -104,12 +107,16 @@ async def read_publications(
             parent.namespace_id == namespace_id,
             parent.id == run_id,
             timer.id == node.id,
-            timer.kind == "publication",
+            timer.kind.in_(("publication", "simulation")),
             timer.status == "resolved",
         )
         .order_by(node.id)
         .limit(limit + 1)
     )
+    if lookup is not None:
+        statement = statement.where(
+            timer.observation["intent_digest"].as_string() == lookup
+        )
     if after is not None:
         statement = statement.where(node.id > after)
     rows = await connection.execute(statement)
