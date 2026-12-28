@@ -1,11 +1,11 @@
 ---
 title: "Спецификация Python DSL"
-description: "Найдите нужные имена в kora.dsl, воспользуйтесь подсказками VS Code и проверьте импорты, лимиты, доступные виды графов и ошибки компиляции."
+description: "Найдите нужные имена в kora.graph, воспользуйтесь подсказками VS Code и проверьте импорты, лимиты, доступные виды графов и ошибки компиляции."
 sidebar:
   label: "Python DSL"
 ---
 
-Опишите граф в `graph.py` с помощью имён из `kora.dsl`. Kora понимает ограниченный набор инструкций Python и компилирует их в JSON без импорта и запуска файла. Сервер проверяет полученный JSON — промежуточное представление графа (IR). Присланный код Python на сервере не выполняется.
+Опишите граф в `graph.py` с помощью имён из `kora.graph`. Kora понимает ограниченный набор инструкций Python и компилирует их в JSON без импорта и запуска файла. Сервер проверяет полученный JSON — промежуточное представление графа (IR). Присланный код Python на сервере не выполняется.
 
 Начните с [первого графа](./first-graph.md) или выберите задачу.
 
@@ -31,19 +31,21 @@ sidebar:
 
 1. Импорты вида `from ... import ...` без псевдонимов.
 2. Необязательные классы `BaseModel`, а при импорте `subgraph` — необязательные функции `@subgraph`.
-3. Одна синхронная функция без параметров с декоратором `@graph(...)`, без аннотации возвращаемого типа или с `-> None`.
+3. Одна синхронная функция без параметров с декоратором `@Graph(...)`, без аннотации возвращаемого типа или с `-> None`.
 
 Парсер отклоняет управляющие конструкции Python (`if`, `for`, `while`, `try`), произвольные вызовы функций, строки с префиксами (`f"..."`, `r"..."`, `b"..."`) и обратные слеши экранирования в строковых литералах. Шаблонные маркеры вроде `{{` и `}}` в литералах запрещены. Используйте обычные строки в одинарных, двойных или тройных кавычках.
 
 ## <span id="разрешенные-импорты"></span>Разрешённые импорты
 
-Используйте одну инструкцию `from kora.dsl import ...`. Явно перечислите все нужные имена, включая `graph` и `node`. Например, для [первого графа](./first-graph.md) подходит такая строка.
+Импортируйте каждое имя из своего модуля. В [первом графе](./first-graph.md) нужны такие импорты Kora.
 
 ```python
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora import Graph
+from kora.graph import PARAMS, Input, Runtime, StructuredOutput, node
+from kora.harness import Harness
 ```
 
-Если вы используете офлайн-компилятор из исходников, [настройте Pylance](./install.md#офлайн-компилятор-на-macos-и-linux). В остальных случаях выполните в VS Code команду **Python: Select Interpreter** и выберите окружение с установленным пакетом `kora`. Наберите `from kora.dsl import`, поставьте пробел и откройте подсказки со списком доступных имён. Для выбора шага наберите `node.`. Наберите `Input(`, и редактор покажет аргументы `name` и `source`. Наведите курсор на `Input` или `node.agent`, чтобы прочитать встроенную документацию (docstring).
+Если вы используете офлайн-компилятор из исходников, [настройте Pylance](./install.md#офлайн-компилятор-на-macos-и-linux). В остальных случаях выполните в VS Code команду **Python: Select Interpreter** и выберите окружение с установленным пакетом `kora`. Наберите `from kora.graph import`, поставьте пробел и откройте подсказки со списком доступных имён. Для выбора шага наберите `node.`. Наберите `Input(`, и редактор покажет аргументы `name` и `source`. Наведите курсор на `Input` или `node.agent`, чтобы прочитать встроенную документацию (docstring).
 
 У некоторых настроек есть фиксированный набор значений — перечисление. Наберите `Harness.`, чтобы увидеть варианты. Для персонального сервиса укажите `harness=Harness.CLAUDE`, `harness=Harness.CODEX` или `harness=Harness.PI`. Для параметров запуска используйте константу `PARAMS`. Свои имена, пути, промпты и условия пишите в кавычках. Проверьте весь граф командой `kora compile graph.py --format json`.
 
@@ -51,20 +53,27 @@ from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, n
 
 | Модуль | Разрешённые имена | Когда требуются |
 | --- | --- | --- |
-| `kora.dsl` | `graph`, `node`, `Runtime` | В каждом графе |
-| `kora.dsl` | `Harness`, `Input`, `PARAMS`, `StructuredOutput` | Для выбора агента, передачи данных и именования выходов. Если опустить `outputs`, агенты в персональных графах и в графах с Inbox используют выход `.summary`. |
-| `kora.dsl` | `select`, `optional`, `branch`, `Case`, `TriggerRule` | Для выбора полей, ветвления и слияния веток |
-| `kora.dsl` | `Project`, `Copy`, `Constant`, `Coalesce`, `Merge`, `MergeMode`, `CompareSets`, `PickWinner` | Для подготовки, объединения и сравнения результатов |
-| `kora.dsl` | `Retry`, `RetryOn`, `subgraph`, `FAIL_ATTEMPT`, `Export` | Для повтора шагов и возврата результата подграфа |
-| `kora.dsl` | `Schema`, `Property`, `Dependency`, `JsonType` | Для явного описания схемы JSON |
-| `kora.dsl` | `CheckRule` | Для проверки цитаты перед отправкой в Inbox |
-| `kora.dsl` | `Vcs`, `VcsRef`, `approval`, `ApprovalChannel`, `OnExpiry`, `ApprovalTarget`, `ApprovalBindings` | Для подтверждения изменений в Git и отбора кандидатов |
+| `kora` | `Graph` | Для декоратора функции графа `@Graph(...)` |
+| `kora` | `harness` | Для вызовов с именем модуля, например `harness.Codex(...)` |
+| `kora.graph` | `Graph`, `graph` | Тот же декоратор. Используйте импортированное имя, например `@graph(...)` в [примере с CI](./index.md). |
+| `kora.graph` | `node`, `Runtime` | В каждом графе |
+| `kora.graph` | `Input`, `PARAMS`, `StructuredOutput` | Для передачи данных и именования выходов. Если опустить `outputs`, агенты в персональных графах и в графах с Inbox используют выход `.summary`. |
+| `kora.graph` | `select`, `optional`, `branch`, `Case` | Для выбора полей и ветвления |
+| `kora.graph` | `Project`, `Copy`, `Constant`, `Coalesce`, `Merge`, `MergeMode`, `CompareSets`, `PickWinner` | Для подготовки, объединения и сравнения результатов |
+| `kora.graph` | `subgraph`, `FAIL_ATTEMPT`, `Export` | Для повтора подграфа и возврата результата |
+| `kora.graph` | `Schema`, `Property`, `Dependency`, `JsonType` | Для явного описания схемы JSON |
+| `kora.graph` | `CheckRule` | Для проверки цитаты перед отправкой в Inbox |
+| `kora.graph` | `Vcs`, `VcsRef`, `approval`, `ApprovalChannel`, `OnExpiry`, `ApprovalTarget`, `ApprovalBindings` | Для подтверждения изменений в Git и отбора кандидатов |
+| `kora.graph` | `Harness` | Также доступно из `kora.harness` |
+| `kora.harness` | `Harness`, `Codex`, `Claude`, `Pi` | Для выбора и настройки агента |
+| `kora.harness` | `GPT_5_4`, `GPT_6_SOL`, `CLAUDE_SONNET_5_5`, `LOW`, `MEDIUM`, `HIGH`, `XHIGH` | Необязательные константы модели и уровня усилий |
+| `kora.policy` | `Retry`, `RetryOn`, `TriggerRule` | Для повтора шага или слияния веток |
 | `pydantic` | `BaseModel`, `Field`, `ConfigDict` | По необходимости, импортируйте только используемое |
 | `typing` | `Literal`, `Optional` | По необходимости, импортируйте только используемое |
 
 ## Декоратор графа и идентификаторы
 
-Декоратор `@graph(...)` принимает только явные именованные аргументы.
+Декоратор `@Graph(...)` принимает только явные именованные аргументы.
 
 | Профиль или форма | Обязательные аргументы | Необязательные аргументы |
 | --- | --- | --- |
@@ -95,7 +104,7 @@ from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, n
 В графах с проверкой в Inbox агент использует выход по умолчанию `.summary`. В графах с подтверждением изменений Git выходы нужно объявлять явно. Если агент возвращает только сводку, как в `walking-skeleton`, укажите `outputs=[StructuredOutput("summary")]`. Если он создаёт коммит, укажите в выходах `VcsRef("change")`.
 
 - `node.human_input("review", result=agent_var, question="...")` завершает двухшаговый командный граф с очередью Inbox. Задайте непустой вопрос длиной до 512 печатных символов. Если за час никто не ответит, шаг завершится ошибкой. В графе `support_topic` на тестовом стенде с записанными ответами Codex есть дополнительный шаг `node.check` с аргументами `rule=CheckRule.QUOTE_IN_INPUT`, `source="data.message"` и `quote="answer.quote"`. Результат проверки передаётся в Inbox через `evidence=proof.report`. См. [командные развёртывания](./team.md).
-- Для подтверждения изменений Git укажите `repo`, `rev` и `vcs=Vcs.GIT` в `@graph`. В примерах с CLI агенту задают `harness=Harness.CLAUDE`. Вызов `check.after(prepare)` запускает проверку после агента. В `approval(...)` указывают `channel=ApprovalChannel.CLI` и `on_expiry=OnExpiry.FAIL`. В `live-claude-local-git` агент объявляет `outputs=[VcsRef("change")]`. Подтверждение получает `inputs=[Input("change", prepare.change), Input("gate", check)]`. Аргумент `binds=ApprovalBindings(vcs_ref=ApprovalTarget.CHANGE, gate_digests=["inputs.gate"])` связывает решение с конкретным коммитом и результатом проверки.
+- Для подтверждения изменений Git укажите `repo`, `rev` и `vcs=Vcs.GIT` в `@Graph`. В примерах с CLI агенту задают `harness=Harness.CLAUDE`. Вызов `check.after(prepare)` запускает проверку после агента. В `approval(...)` указывают `channel=ApprovalChannel.CLI` и `on_expiry=OnExpiry.FAIL`. В `live-claude-local-git` агент объявляет `outputs=[VcsRef("change")]`. Подтверждение получает `inputs=[Input("change", prepare.change), Input("gate", check)]`. Аргумент `binds=ApprovalBindings(vcs_ref=ApprovalTarget.CHANGE, gate_digests=["inputs.gate"])` связывает решение с конкретным коммитом и результатом проверки.
 - В `examples/sql_orders/graph.py` агенты Claude работают параллельно. Каждый объявляет `outputs=[VcsRef("change"), StructuredOutput("summary")]`. Отдельная команда измеряет производительность каждого варианта, затем ещё одна выбирает победителя. Для подтверждения черновика укажите `channel=ApprovalChannel.VCS`, `draft=True` и `ApprovalBindings` с `vcs_ref=ApprovalTarget.WINNER_CHANGE` для выбранного изменения и ссылками на все три проверки. См. [примеры](./examples.md).
 
 ## Команда компиляции и структура IR
@@ -107,6 +116,8 @@ kora compile graph.py --format json
 ```
 
 Код возврата `0` выводит канонический JSON IR в stdout. Код `1` печатает структурированные ошибки валидации в stderr. Код `2` означает ошибку аргументов CLI. Команды `kora deploy graph.py` и `kora run graph.py` вызывают тот же локальный компилятор перед отправкой JSON IR на сервер.
+
+В отдельном скрипте Python импортируйте `compile_graph` из `kora` и передайте путь к графу в виде `Path`. Функция возвращает `CompiledGraph` при успехе или `CompileFindings` при ошибках в графе. Оба типа доступны из `kora.graph`. Если проверку не удалось завершить, функция вызывает исключение `CompileIncomplete` из `kora.errors`.
 
 Собранный документ IR имеет фиксированные пути верхнего уровня.
 

@@ -9,7 +9,7 @@ Save this graph as `common_ids.py`. It takes the lists directly as parameters an
 ```python
 from pydantic import BaseModel
 
-from kora.dsl import PARAMS, Input, Merge, MergeMode, Runtime, graph, node, select
+from kora.graph import PARAMS, Input, Merge, MergeMode, Runtime, graph, node, select
 
 
 class Signals(BaseModel):
@@ -50,6 +50,6 @@ If three agents produce the lists, bind each input to its agent’s IDs, for exa
 
 ## Compare keys in two lists
 
-For records, import `CompareSets` from `kora.dsl`. The operation `op=CompareSets()` compares membership by `id` alone. **Changes to other fields never appear in `conflicts`.** If `{"id":"amount","sql_type":"INT"}` becomes `{"id":"amount","sql_type":"TEXT"}`, `both` contains `"amount"` and `conflicts` is empty.
+For records, import `CompareSets` from `kora.graph`. The operation `op=CompareSets()` compares membership by `id` alone. **Changes to other fields never appear in `conflicts`.** If `{"id":"amount","sql_type":"INT"}` becomes `{"id":"amount","sql_type":"TEXT"}`, `both` contains `"amount"` and `conflicts` is empty.
 
 Use `op=CompareSets(id="sql_type")` only to compare type membership when each type is unique within each list. Duplicate keys fail validation during execution. If two columns swap types, both sets of types stay the same. To detect those edits, compare the fields for each column ID.

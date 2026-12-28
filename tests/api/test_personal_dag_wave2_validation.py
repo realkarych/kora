@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from kora.dsl import CompiledGraph, CompileFindings, compile_graph
 from kora.engine.retry import NEVER_RETRY_CLASSES
+from kora.graph import CompiledGraph, CompileFindings, compile_graph
 from kora.ir.agent_secrets import UNENFORCED
 from kora.ir.deployment_checks import DeploymentSelection, check_deployment_document
 from kora.ir.document import GraphDocument
@@ -227,32 +227,32 @@ def test_examples_compile_identically_to_wave_one() -> None:
     root = Path(__file__).resolve().parents[2] / "examples"
     expected = {
         "ci-triage": (
-            "ec4b9b4fc1ed0b8db233b7d9788bb45400d6d684f4573c072fd30eb158ffb1ea"
+            "a93fa153a45b93eb25c2b0d21754b782f9ea734cf71746cdac051cbff7e70b38"
         ),
         "compare-matches": (
-            "479b18108f368ecd4f6a229e268c7bbea123f7bdc5e05248213a6aa8c1a7d9f3"
+            "bc818041e5680bfe17bdd6c848f410dfb77c67350611dd29fe2e4c575fc2d091"
         ),
         "feedback": (
-            "8a2eb419b8a2c48e1f76d9eb8fa5358acab88962ce1d848e56cf7ce965c15df7"
+            "c303a4eae86fdb5c96f4b08aea23c7d20f9171ec1579f9a060311370e349cb41"
         ),
         "live-claude-local-git": (
-            "8f84d25d67a7eb6be79d12bd62438cac9b02886b6ddb4ed859a13236886288af"
+            "53d89d957dafdf8fe01f75b71e9de83e9b0390bb8a455bf2fa8e7db144ebe6c1"
         ),
         "match-request": (
-            "5a61e372505aac5b366201e6df00e7028bcff415f27ed8dc5149a0c61c57d030"
+            "e5a7a1cd285a6342dc6e92424ad426841979edcf634349a6551f7fbb1d723212"
         ),
-        "review": ("479c4721a278a2cee283bbb4dac3f8c57ff21920524c3052858b1ed25e5f2075"),
+        "review": ("2ab0be22b325edf75f8c49176cffa127e51965837f0b4fac6534fb94cd5ac193"),
         "sql_orders": (
-            "da079e4d1d18cf54bb2078662a85b72bf3bd24d4f966d02768f942f2131ed921"
+            "0196dc4e8a48a33f92c4f3ae4193011bfa41411f8336cc36edc5c36f92324157"
         ),
         "support-topic": (
-            "9e7d828a23c1cd378ef12689ed3db3de7be5b792005dc2644b008a8018d2d855"
+            "fbc1cb5b7095994573c7048ed83575f67969a791fb57da40863a830a65375b6d"
         ),
         "walking-skeleton": (
-            "0e82791df87a928d82dbf440945142fa661d4d4ea27b2f79f6a42bde3aa007ce"
+            "de2334ffbe175db6237b261a1cdb7d59fe573e9dfa5124c01a9aca801d77887f"
         ),
         "weekly-report": (
-            "35a3d84173999803164335c5ee1dfa705810f8d4de70ce628e90087780871f81"
+            "f5f1e1c8bf5d9a6b0b85235658df45bceb373229d4a48056bced126869b6bd01"
         ),
     }
 

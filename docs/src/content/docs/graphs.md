@@ -18,23 +18,24 @@ mkdir -p route-ticket && cd route-ticket
 ```
 
 ```python title="graph.py"
-from kora.dsl import (
+from pydantic import BaseModel
+
+from kora import Graph
+from kora.graph import (
     PARAMS,
     Coalesce,
     Constant,
-    Harness,
     Input,
     Project,
     Runtime,
     StructuredOutput,
-    TriggerRule,
     branch,
-    graph,
     node,
     optional,
     select,
 )
-from pydantic import BaseModel
+from kora.harness import Harness
+from kora.policy import TriggerRule
 
 
 class Matches(BaseModel):
@@ -45,7 +46,7 @@ class Decision(BaseModel):
     action: str
 
 
-@graph(namespace="default", runtime=Runtime.LOCAL)
+@Graph(namespace="default", runtime=Runtime.LOCAL)
 def route_ticket() -> None:
     search = node.agent(
         "search",

@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from kora.dsl import CompiledGraph, CompileFindings, compile_graph
+from kora.graph import CompiledGraph, CompileFindings, compile_graph
 from kora.ir.agent_secrets import UNENFORCED
 from kora.ir.deployment_checks import (
     DeploymentSelection,
@@ -179,7 +179,7 @@ def test_compile_single_topic_report_model(tmp_path: Path, topic: str) -> None:
 
 from pydantic import BaseModel
 
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 
 class Group(BaseModel):

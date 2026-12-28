@@ -1,11 +1,11 @@
 ---
 title: "Python DSL reference"
-description: "Find graph tools in kora.dsl, use VS Code hints, and check imports, limits, supported graph types, and compiler errors."
+description: "Find graph tools in kora.graph, use VS Code hints, and check imports, limits, supported graph types, and compiler errors."
 sidebar:
   label: "Python DSL"
 ---
 
-Write a graph in `graph.py` using the names from `kora.dsl`. Kora reads a limited set of Python statements and compiles them to JSON without importing or running the file. The server checks this JSON, called the intermediate representation (IR), and never executes submitted Python.
+Write a graph in `graph.py` using the names from `kora.graph`. Kora reads a limited set of Python statements and compiles them to JSON without importing or running the file. The server checks this JSON, called the intermediate representation (IR), and never executes submitted Python.
 
 Start with [your first graph](./first-graph.md) or look up a particular task.
 
@@ -31,19 +31,21 @@ Statements must appear in strict top-to-bottom order.
 
 1. Unaliased `from ... import ...` lines.
 2. Optional `BaseModel` class declarations, and optional `@subgraph` functions when `subgraph` is imported.
-3. One synchronous, parameterless function decorated with `@graph(...)`, with no return annotation or `-> None`.
+3. One synchronous, parameterless function decorated with `@Graph(...)`, with no return annotation or `-> None`.
 
 The parser rejects Python control flow (`if`, `for`, `while`, `try`), arbitrary function calls, prefixed strings (`f"..."`, `r"..."`, `b"..."`), and backslash escapes inside string literals. Template markers such as `{{` and `}}` are rejected in literals. Use plain single-quoted, double-quoted, or triple-quoted strings.
 
 ## Allowed imports
 
-Use one `from kora.dsl import ...` statement. List every name you use explicitly, including `graph` and `node`. For example, the [first graph](./first-graph.md) uses this line.
+Import each name from its module. The [first graph](./first-graph.md) uses these Kora imports.
 
 ```python
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora import Graph
+from kora.graph import PARAMS, Input, Runtime, StructuredOutput, node
+from kora.harness import Harness
 ```
 
-If you use the offline compiler from source, follow the [Pylance setup instructions](./install.md#offline-compiler-on-macos-or-linux). Otherwise, in VS Code use **Python: Select Interpreter** to choose an environment with `kora` installed. Type `from kora.dsl import` followed by a space and open suggestions to see the available names. Type `node.` to find steps. Type `Input(` to see the arguments `name` and `source`. Hover over `Input` or `node.agent` to read its public docstring.
+If you use the offline compiler from source, follow the [Pylance setup instructions](./install.md#offline-compiler-on-macos-or-linux). Otherwise, in VS Code use **Python: Select Interpreter** to choose an environment with `kora` installed. Type `from kora.graph import` followed by a space and open suggestions to see the available names. Type `node.` to find steps. Type `Input(` to see the arguments `name` and `source`. Hover over `Input` or `node.agent` to read its public docstring.
 
 For a fixed set of choices, use an enum. Type `Harness.` to see the choices, then use `harness=Harness.CLAUDE`, `harness=Harness.CODEX` or `harness=Harness.PI` on a personal service. Use the constant `PARAMS` for the run parameters. Keep your own names, paths, prompts, and conditions in quotes. Run `kora compile graph.py --format json` to check the whole graph.
 
@@ -51,20 +53,27 @@ The compiler accepts only the names below. Use one absolute `from` statement per
 
 | Module | Allowed symbols | When required |
 | --- | --- | --- |
-| `kora.dsl` | `graph`, `node`, `Runtime` | Every graph |
-| `kora.dsl` | `Harness`, `Input`, `PARAMS`, `StructuredOutput` | To choose an agent, pass inputs, and name outputs. If you omit `outputs`, personal and Inbox agents default to `.summary`. |
-| `kora.dsl` | `select`, `optional`, `branch`, `Case`, `TriggerRule` | To select fields, choose a path, or join paths |
-| `kora.dsl` | `Project`, `Copy`, `Constant`, `Coalesce`, `Merge`, `MergeMode`, `CompareSets`, `PickWinner` | To build, combine, or compare results |
-| `kora.dsl` | `Retry`, `RetryOn`, `subgraph`, `FAIL_ATTEMPT`, `Export` | To repeat steps and return a subgraph result |
-| `kora.dsl` | `Schema`, `Property`, `Dependency`, `JsonType` | To describe JSON directly |
-| `kora.dsl` | `CheckRule` | To verify a quote in a checked review |
-| `kora.dsl` | `Vcs`, `VcsRef`, `approval`, `ApprovalChannel`, `OnExpiry`, `ApprovalTarget`, `ApprovalBindings` | For Git approvals and candidate selection |
+| `kora` | `Graph` | Decorate the graph function with `@Graph(...)` |
+| `kora` | `harness` | Use qualified names such as `harness.Codex(...)` |
+| `kora.graph` | `Graph`, `graph` | Equivalent decorators. Use the spelling you import, such as `@graph(...)` in the [CI example](./index.md). |
+| `kora.graph` | `node`, `Runtime` | Every graph |
+| `kora.graph` | `Input`, `PARAMS`, `StructuredOutput` | To pass inputs and name outputs. If you omit `outputs`, personal and Inbox agents default to `.summary`. |
+| `kora.graph` | `select`, `optional`, `branch`, `Case` | To select fields and choose paths |
+| `kora.graph` | `Project`, `Copy`, `Constant`, `Coalesce`, `Merge`, `MergeMode`, `CompareSets`, `PickWinner` | To build, combine, or compare results |
+| `kora.graph` | `subgraph`, `FAIL_ATTEMPT`, `Export` | To repeat a subgraph and return its result |
+| `kora.graph` | `Schema`, `Property`, `Dependency`, `JsonType` | To describe JSON directly |
+| `kora.graph` | `CheckRule` | To verify a quote in a checked review |
+| `kora.graph` | `Vcs`, `VcsRef`, `approval`, `ApprovalChannel`, `OnExpiry`, `ApprovalTarget`, `ApprovalBindings` | For Git approvals and candidate selection |
+| `kora.graph` | `Harness` | Also available from `kora.harness` |
+| `kora.harness` | `Harness`, `Codex`, `Claude`, `Pi` | To select or configure an agent |
+| `kora.harness` | `GPT_5_4`, `GPT_6_SOL`, `CLAUDE_SONNET_5_5`, `LOW`, `MEDIUM`, `HIGH`, `XHIGH` | Optional model and effort constants |
+| `kora.policy` | `Retry`, `RetryOn`, `TriggerRule` | To retry a step or join paths |
 | `pydantic` | `BaseModel`, `Field`, `ConfigDict` | Optional, import only what models use |
 | `typing` | `Literal`, `Optional` | Optional, import only what models use |
 
 ## Graph decorator and identifiers
 
-The `@graph(...)` decorator requires explicit keyword arguments.
+The `@Graph(...)` decorator requires explicit keyword arguments.
 
 | Profile or form | Required keywords | Optional keywords |
 | --- | --- | --- |
@@ -95,7 +104,7 @@ Graph function names, `namespace`, node IDs, port names, and `@subgraph` names f
 Inbox agents use the default `.summary` output. Git approval graphs require explicit outputs. Use `outputs=[StructuredOutput("summary")]` for a summary alone, as in `walking-skeleton`, and include `VcsRef("change")` when the agent produces a commit.
 
 - `node.human_input("review", result=agent_var, question="...")` finishes a two-step team Inbox workflow. Use a nonblank question of up to 512 printable characters. The step fails if nobody answers within an hour. The `support_topic` graph on the recorded Codex staging service adds a `node.check` step with `rule=CheckRule.QUOTE_IN_INPUT`, `source="data.message"`, and `quote="answer.quote"`. The review receives `evidence=proof.report`. See [team deployments](./team.md).
-- For Git approval, declare `repo`, `rev`, and `vcs=Vcs.GIT` on `@graph`. The CLI examples set `harness=Harness.CLAUDE` on the agent and use `check.after(prepare)` to run the check after it. The `approval(...)` call sets `channel=ApprovalChannel.CLI` and `on_expiry=OnExpiry.FAIL`. In `live-claude-local-git`, the agent declares `outputs=[VcsRef("change")]`. The approval takes `inputs=[Input("change", prepare.change), Input("gate", check)]` and uses `binds=ApprovalBindings(vcs_ref=ApprovalTarget.CHANGE, gate_digests=["inputs.gate"])` to tie the decision to the commit and check result.
+- For Git approval, declare `repo`, `rev`, and `vcs=Vcs.GIT` on `@Graph`. The CLI examples set `harness=Harness.CLAUDE` on the agent and use `check.after(prepare)` to run the check after it. The `approval(...)` call sets `channel=ApprovalChannel.CLI` and `on_expiry=OnExpiry.FAIL`. In `live-claude-local-git`, the agent declares `outputs=[VcsRef("change")]`. The approval takes `inputs=[Input("change", prepare.change), Input("gate", check)]` and uses `binds=ApprovalBindings(vcs_ref=ApprovalTarget.CHANGE, gate_digests=["inputs.gate"])` to tie the decision to the commit and check result.
 - In `examples/sql_orders/graph.py`, parallel Claude agents each declare `outputs=[VcsRef("change"), StructuredOutput("summary")]`. A command benchmarks each candidate. One selector picks the winner. The draft approval uses `channel=ApprovalChannel.VCS`, `draft=True`, and `ApprovalBindings` with `vcs_ref=ApprovalTarget.WINNER_CHANGE` for the winning change and all three checks. See [examples](./examples.md).
 
 ## Compile command and IR output
@@ -107,6 +116,8 @@ kora compile graph.py --format json
 ```
 
 Exit status `0` writes canonical IR JSON to stdout. Exit status `1` writes structured validation diagnostics to stderr. Exit status `2` indicates invalid CLI arguments. Running `kora deploy graph.py` or `kora run graph.py` runs the same static compiler locally before uploading JSON IR.
+
+In a separate Python script, import `compile_graph` from `kora` and pass the graph file as a `Path`. It returns `CompiledGraph` on success or `CompileFindings` for graph errors. Both types come from `kora.graph`. If validation cannot finish, the function raises `CompileIncomplete` from `kora.errors`.
 
 The emitted IR document uses fixed top-level paths.
 

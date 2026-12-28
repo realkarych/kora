@@ -1,6 +1,6 @@
 from pydantic import BaseModel
 
-from kora.dsl import PARAMS, Harness, Input, Runtime, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, graph, node
 
 
 class Result(BaseModel):

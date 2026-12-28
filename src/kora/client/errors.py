@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
 from kora.ir.diagnostics import Diagnostic
+from kora.ir.errors import KoraError
 from kora.ir.json import JsonObject
 from kora.ir.json import JsonValue as JsonValue
 from kora.ir.node import EventReason
@@ -106,7 +107,7 @@ class Correlation:
 NO_CORRELATION = Correlation()
 
 
-class ClientError(Exception):
+class ClientError(KoraError):
     """A request could not be sent or its response could not be trusted.
 
     The `reason` determines the client code. Check `outcome` before retrying
@@ -227,7 +228,7 @@ class ApiErrorFields(BaseModel):
     request_id: str = Field(min_length=1, max_length=256)
 
 
-class ApiError(Exception):
+class ApiError(KoraError):
     """A structured API error or a local rejection of invalid arguments.
 
     Use `status` and `code` to handle the error. Inspect `body["error"]` for

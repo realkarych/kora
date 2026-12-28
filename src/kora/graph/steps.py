@@ -3,7 +3,7 @@ from typing import Literal, TypeAlias, overload
 
 from pydantic import MISSING, BaseModel
 
-from kora.dsl.authoring import (
+from kora.graph.authoring import (
     ApprovalBindings,
     BranchTargets,
     Case,
@@ -11,14 +11,8 @@ from kora.dsl.authoring import (
     Input,
     Schema,
 )
-from kora.dsl.choices import (
-    ApprovalChannel,
-    OnExpiry,
-    RunParameters,
-    Runtime,
-    Vcs,
-)
-from kora.dsl.references import (
+from kora.graph.choices import ApprovalChannel, OnExpiry, RunParameters, Runtime, Vcs
+from kora.graph.references import (
     OptionalInput,
     Port,
     PortSelection,

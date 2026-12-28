@@ -1,6 +1,6 @@
 from pydantic import BaseModel
 
-from kora.dsl import (
+from kora.graph import (
     PARAMS,
     Constant,
     Copy,
@@ -8,15 +8,13 @@ from kora.dsl import (
     Input,
     JsonType,
     Project,
-    Retry,
-    RetryOn,
     Runtime,
     Schema,
     StructuredOutput,
-    TriggerRule,
     graph,
     node,
 )
+from kora.policy import Retry, RetryOn, TriggerRule
 
 
 class Answer(BaseModel):

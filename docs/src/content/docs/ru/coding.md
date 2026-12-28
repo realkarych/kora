@@ -56,14 +56,16 @@ printf '%s\n' "$rev"
 ```python
 from pydantic import BaseModel
 
-from kora.dsl import PARAMS, Harness, Input, Runtime, graph, node
+from kora import Graph
+from kora.graph import PARAMS, Input, Runtime, node
+from kora.harness import Harness
 
 
 class Summary(BaseModel):
     report: str
 
 
-@graph(namespace="default", runtime=Runtime.LOCAL)
+@Graph(namespace="default", runtime=Runtime.LOCAL)
 def verify_change() -> None:
     _check = node.agent(
         "check",

@@ -11,9 +11,9 @@ from kora.conformance.capture import Capture
 from kora.db.standalone_worker import team_worker_authority_current
 from kora.db.tables import worker
 from kora.db.team_authentication import TeamDirectory
-from kora.dsl import CompiledGraph, compile_graph
 from kora.engine.custom_triggers import CustomTriggers, TriggerBinding
 from kora.engine.team_execution import TeamExecution
+from kora.graph import CompiledGraph, compile_graph
 from kora.models.graphs import GRAPH_VERSION_PREFIX
 from kora.models.runs import RUN_PREFIX
 from kora.plugins.authentication.team_credentials import TeamCredentials
@@ -34,7 +34,7 @@ from tests.team_authorization.trigger_adapters import ProjectHook, sensor
 
 __all__ = ["api_capture", "case", "client", "live", "preparer", "signer", "storage_dir"]
 
-WORKFLOW = """from kora.dsl import (
+WORKFLOW = """from kora.graph import (
     PARAMS, Constant, Copy, Input, Project, Runtime, branch, graph, node,
 )
 from pydantic import BaseModel

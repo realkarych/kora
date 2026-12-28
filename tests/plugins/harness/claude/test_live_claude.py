@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from kora.dsl import CompiledGraph, Harness, compile_graph
+from kora.graph import CompiledGraph, Harness, compile_graph
 from kora.plugins.harness.claude.personal import claude_launch, run_gated_claude_turn
 from kora.plugins.harness.claude.personal_stream import (
     CLAUDE_VERSION,

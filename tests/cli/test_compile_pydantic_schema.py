@@ -10,16 +10,16 @@ from uuid import UUID
 import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
-from kora.dsl import (
-    CompiledGraph,
-    CompileFindings,
-    PydanticSchemaError,
-    compile_graph,
-    lower_pydantic_schema,
-)
 from kora.engine.graph_version_identity import (
     GraphVersionIdentityLimits,
     prepare_graph_version_identity,
+)
+from kora.errors import PydanticSchemaError
+from kora.graph import (
+    CompiledGraph,
+    CompileFindings,
+    compile_graph,
+    lower_pydantic_schema,
 )
 from kora.ir.contracts import SCHEMA_DIALECT
 from kora.ir.document import GraphDocument
@@ -286,7 +286,7 @@ async def test_compile_pydantic_graph_matches_schema_ir_digest(tmp_path: Path) -
 
 from pydantic import BaseModel, Field
 
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 
 class QueryParams(BaseModel):
@@ -315,7 +315,7 @@ def feedback() -> None:
 """
     )
     schema_path.write_text(
-        f"""from kora.dsl import (
+        f"""from kora.graph import (
     PARAMS,
     Harness,
     Input,
@@ -438,7 +438,7 @@ def feedback() -> None:
     [
         """from typing import Optional
 from pydantic import BaseModel
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Node(BaseModel):
     child: Optional["Node"] = None
@@ -456,7 +456,7 @@ def bad() -> None:
 """,
         """from typing import Optional
 from pydantic import BaseModel
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class A(BaseModel):
     b: Optional["B"] = None
@@ -477,7 +477,7 @@ def bad() -> None:
 """,
         """from typing import Any
 from pydantic import BaseModel
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     value: Any
@@ -494,7 +494,7 @@ def bad() -> None:
     )
 """,
         """from pydantic import BaseModel
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     value: dict[str, str]
@@ -511,7 +511,7 @@ def bad() -> None:
     )
 """,
         """from pydantic import BaseModel, Field
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     value: str = Field(pattern="^[a-z]+$")
@@ -528,7 +528,7 @@ def bad() -> None:
     )
 """,
         """from pydantic import BaseModel, ConfigDict
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     model_config = ConfigDict(extra="allow")
@@ -546,7 +546,7 @@ def bad() -> None:
     )
 """,
         """from pydantic import BaseModel
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Out(BaseModel):
     value: str
@@ -563,7 +563,7 @@ def bad() -> None:
     )
 """,
         """from pydantic import BaseModel, Field
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     count: int = Field(min_length=1)
@@ -609,7 +609,7 @@ def test_compile_pydantic_model_class_is_never_executed(tmp_path: Path) -> None:
     path = tmp_path / "graph.py"
     path.write_text(
         f"""from pydantic import BaseModel
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class SideEffect(BaseModel):
     value: str = open("{marker}", "w")
@@ -638,7 +638,7 @@ def test_compile_pydantic_union_and_optional_field_constraints(tmp_path: Path) -
     path.write_text(
         """from typing import Literal, Optional
 from pydantic import BaseModel, Field
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Out(BaseModel):
     tag: Optional[Literal["a", "b"]] = Field(default=None, description="Tag")
@@ -704,7 +704,7 @@ def test_compile_refuses_depth_exceedance_in_ast_mode(tmp_path: Path) -> None:
     path = tmp_path / "graph.py"
     path.write_text(
         f"""from pydantic import BaseModel
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class TooDeep(BaseModel):
     value: {nested}
@@ -746,7 +746,7 @@ def test_compile_refuses_diamond_dag_expansion_in_ast_mode(tmp_path: Path) -> No
     path = tmp_path / "graph.py"
     path.write_text(
         """from pydantic import BaseModel
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class L0(BaseModel):
     v: str
@@ -894,7 +894,7 @@ def test_lower_pydantic_schema_refuses_nul_strings() -> None:
     "snippet",
     [
         """from pydantic import BaseModel
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     _secret: str
@@ -911,7 +911,7 @@ def bad() -> None:
     )
 """,
         """from pydantic import BaseModel, Field
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     value: str = Field(json_schema_extra={"x-custom": True})
@@ -928,7 +928,7 @@ def bad() -> None:
     )
 """,
         """from pydantic import BaseModel, Field
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     value: str = Field(examples=["a"])
@@ -945,7 +945,7 @@ def bad() -> None:
     )
 """,
         """from pydantic import BaseModel, Field
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     value: str = Field(exclude=True)
@@ -962,7 +962,7 @@ def bad() -> None:
     )
 """,
         """from pydantic import BaseModel
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     score: float = 1e309
@@ -980,7 +980,7 @@ def bad() -> None:
 """,
         """from typing import Any
 from pydantic import BaseModel
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class BadParams(BaseModel):
     value: Any
@@ -1000,7 +1000,7 @@ def bad() -> None:
     )
 """,
         """from pydantic import BaseModel
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class GoodParams(BaseModel):
     value: str
@@ -1020,7 +1020,7 @@ def bad() -> None:
     )
 """,
         """from pydantic import BaseModel, ConfigDict
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Inner(BaseModel):
     model_config = ConfigDict(extra="allow")
@@ -1041,7 +1041,7 @@ def bad() -> None:
     )
 """,
         """from pydantic import BaseModel, Field
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     value: str = Field(description="{{ data }}")
@@ -1059,7 +1059,7 @@ def bad() -> None:
 """,
         """from typing import Literal
 from pydantic import BaseModel
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 class Bad(BaseModel):
     tag: Literal["{{ data }}"]
@@ -1106,7 +1106,7 @@ def field_source(tmp_path: Path, *fields: str) -> Path:
     path = tmp_path / "graph.py"
     path.write_text(
         "from pydantic import BaseModel, Field\n"
-        "from kora.dsl import PARAMS, Harness, Input, Runtime, "
+        "from kora.graph import PARAMS, Harness, Input, Runtime, "
         "StructuredOutput, graph, node\n\n"
         "class Params(BaseModel):\n"
         + "".join(f"    {field}\n" for field in fields)
@@ -1241,7 +1241,7 @@ def test_compile_refuses_nul_string_in_ast_pydantic_field(tmp_path: Path) -> Non
     path = tmp_path / "graph.py"
     path.write_bytes(
         b"from pydantic import BaseModel, Field\n"
-        b"from kora.dsl import PARAMS, Harness, Input, Runtime, "
+        b"from kora.graph import PARAMS, Harness, Input, Runtime, "
         b"StructuredOutput, graph, node\n\n"
         b"class Bad(BaseModel):\n"
         b'    value: str = Field(description="a\x00b")\n'

@@ -24,9 +24,9 @@ cd "$HOME/kora-tutorial"
 <details>
 <summary>Подсказки редактора для окружения Python</summary>
 
-В VS Code выполните команду **Python: Select Interpreter** и выберите окружение с установленным пакетом `kora`. Если вы запускаете офлайн-компилятор из исходников, [настройте Pylance для локальной копии репозитория](./install.md#офлайн-компилятор-на-macos-и-linux). Наберите `from kora.dsl import`, поставьте пробел и откройте подсказки, чтобы найти `Input` и `StructuredOutput`. Наведите курсор на имя, чтобы прочитать документацию, или наберите `node.agent(`, чтобы увидеть аргументы и их типы.
+В VS Code выполните команду **Python: Select Interpreter** и выберите окружение с установленным пакетом `kora`. Если вы запускаете офлайн-компилятор из исходников, [настройте Pylance для локальной копии репозитория](./install.md#офлайн-компилятор-на-macos-и-linux). Наберите `from kora.graph import`, поставьте пробел и откройте подсказки, чтобы найти `Input` и `StructuredOutput`. Наведите курсор на имя, чтобы прочитать документацию, или наберите `node.agent(`, чтобы увидеть аргументы и их типы.
 
-Наберите `Harness.`, чтобы увидеть варианты для `harness`. В примере указано `harness=Harness.CODEX`. Для Pi задайте `harness=Harness.PI`. Эти значения и константу `PARAMS` пишите без кавычек. Если модель не указана, клиент использует свою настройку. Чтобы выбрать параметры для одного шага, импортируйте `harness` из `kora.dsl` и задайте `harness=harness.Codex(model=harness.GPT_5_4, effort=harness.HIGH, temperature=0.2)`. Те же параметры есть у `harness.Claude` и `harness.Pi`. Поддержка каждого параметра зависит от клиента и модели. Имена вроде `"data"` и метки вроде `"delivery"` оставляйте в кавычках.
+Наберите `Harness.`, чтобы увидеть варианты для `harness`. В примере указано `harness=Harness.CODEX`. Для Pi задайте `harness=Harness.PI`. Эти значения и константу `PARAMS` пишите без кавычек. Если модель не указана, клиент использует свою настройку. Чтобы выбрать параметры для одного шага, замените `from kora.harness import Harness` на `from kora.harness import GPT_5_4, HIGH, Codex` и задайте `harness=Codex(model=GPT_5_4, effort=HIGH, temperature=0.2)`. Те же параметры есть у `Claude` и `Pi`. Поддержка каждого параметра зависит от клиента и модели. Имена вроде `"data"` и метки вроде `"delivery"` оставляйте в кавычках.
 
 </details>
 
@@ -35,7 +35,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora import Graph
+from kora.graph import PARAMS, Input, Runtime, StructuredOutput, node
+from kora.harness import Harness
 
 
 class SupportMessage(BaseModel):
@@ -46,7 +48,7 @@ class TopicResult(BaseModel):
     topic: Literal["billing", "delivery", "other"]
 
 
-@graph(namespace="default", runtime=Runtime.LOCAL, params=SupportMessage)
+@Graph(namespace="default", runtime=Runtime.LOCAL, params=SupportMessage)
 def classify_support() -> None:
     _classify = node.agent(
         "classify",

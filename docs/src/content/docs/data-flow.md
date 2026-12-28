@@ -13,10 +13,10 @@ List 1 to 32 `Input` objects in `inputs` in the order the step should read them.
 
 | Form | Meaning | Rules |
 | --- | --- | --- |
-| `PARAMS` | All run parameters | Import `PARAMS` from `kora.dsl`. You cannot wrap it in `optional(...)` or pass it directly to a `branch`. |
+| `PARAMS` | All run parameters | Import `PARAMS` from `kora.graph`. You cannot wrap it in `optional(...)` or pass it directly to a `branch`. |
 | `producer.port` | Whole `StructuredOutput` from an upstream node | Use `agent.summary`, `transform.output`, `feedback_report.report`, or `search.port` for a custom name such as `outputs=[StructuredOutput("matches")]` |
-| `select(ref, "a.b")` | Nested field from `PARAMS` or `producer.port` | Import `select` from `kora.dsl`. Path segments match `[A-Za-z_][A-Za-z0-9_]*`, up to 4,096 characters. |
-| `optional(ref)` or `optional(select(ref, "a"))` | Branch alternative at a join | Import `optional` from `kora.dsl` and set a join `trigger_rule` on the consumer |
+| `select(ref, "a.b")` | Nested field from `PARAMS` or `producer.port` | Import `select` from `kora.graph`. Path segments match `[A-Za-z_][A-Za-z0-9_]*`, up to 4,096 characters. |
+| `optional(ref)` or `optional(select(ref, "a"))` | Branch alternative at a join | Import `optional` from `kora.graph` and set a join `trigger_rule` on the consumer |
 
 Native ports (`session` on an agent and `result` on a transform) cannot be bound as structured inputs in personal graphs.
 
@@ -33,7 +33,7 @@ For `Project`, Kora checks at compile and deploy time whether each source field 
 
 ## Branch signatures and targets
 
-Import `branch` from `kora.dsl`. Use `when` for two paths. To check several conditions in order, also import `Case` and pass a list of cases.
+Import `branch` from `kora.graph`. Use `when` for two paths. To check several conditions in order, also import `Case` and pass a list of cases.
 
 ```python
 branch(
@@ -92,7 +92,7 @@ Use `select(producer.port, "ids")` on a branch input when only a small field is 
 
 ## Joins, skip propagation, and run result
 
-The default is `trigger_rule=TriggerRule.ALL_SUCCESS`. To join paths where only one can run, include `TriggerRule` in the `kora.dsl` import. Set `trigger_rule` to `TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS` or `TriggerRule.ONE_SUCCESS` and wrap each branch-specific input in `optional(...)`.
+The default is `trigger_rule=TriggerRule.ALL_SUCCESS`. To join paths where only one can run, import `TriggerRule` from `kora.policy`. Set `trigger_rule` to `TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS` or `TriggerRule.ONE_SUCCESS` and wrap each branch-specific input in `optional(...)`.
 
 - Only unselected branch paths are omitted. Every predecessor of a join must reach a terminal state before the join runs.
 - A failed or cancelled producer blocks the join even with `trigger_rule=TriggerRule.ONE_SUCCESS`, marking the join `upstream_failed`.
@@ -106,23 +106,24 @@ When a run succeeds, `kora result run_ID` returns the `StructuredOutput` of the 
 This personal graph routes an agent's match count across three cases and joins the active branch into one final summary.
 
 ```python title="graph.py"
-from kora.dsl import (
+from pydantic import BaseModel
+
+from kora import Graph
+from kora.graph import (
     PARAMS,
     Case,
     Coalesce,
     Constant,
-    Harness,
     Input,
     Project,
     Runtime,
-    TriggerRule,
     branch,
-    graph,
     node,
     optional,
     select,
 )
-from pydantic import BaseModel
+from kora.harness import Harness
+from kora.policy import TriggerRule
 
 
 class Matches(BaseModel):
@@ -133,7 +134,7 @@ class Outcome(BaseModel):
     route: str
 
 
-@graph(namespace="default", runtime=Runtime.LOCAL)
+@Graph(namespace="default", runtime=Runtime.LOCAL)
 def triage_matches() -> None:
     search = node.agent(
         "search",

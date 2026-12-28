@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from kora.dsl import CompileFindings, compile_graph
+from kora.graph import CompileFindings, compile_graph
 from kora.ir.json import JsonObject
 from tests.api.personal_dag_support import (
     HEADER,

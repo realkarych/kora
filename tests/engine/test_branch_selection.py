@@ -7,7 +7,6 @@ from sqlalchemy import insert, select, update
 from kora.db.connection import Database
 from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.tables import artifact_version, attempt, node_instance
-from kora.dsl import CompiledGraph, compile_graph
 from kora.engine.attempt_publication import BranchGate, inputs_current, published_input
 from kora.engine.branch_selection import BranchFailure, BranchInputs, select_branch
 from kora.engine.dependency_settlement import DependencySettlementState
@@ -16,6 +15,7 @@ from kora.engine.graph_version_identity import read_graph_version_identity
 from kora.engine.readiness import prepare_readiness
 from kora.engine.run_materialization import prepare_run_materialization
 from kora.engine.run_promotion import PromotionOutcome
+from kora.graph import CompiledGraph, compile_graph
 from kora.ir.vcs_ref_json import canonical_bytes
 from tests.db.seed import FakeClock, Seeder
 from tests.engine.dependency_settlement_support import DependencyCase

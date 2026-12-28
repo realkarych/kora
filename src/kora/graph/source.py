@@ -6,6 +6,7 @@ from codecs import BOM_UTF8
 from pathlib import Path
 
 from kora.ir.diagnostics import Diagnostic, SourceLocation
+from kora.ir.errors import GraphError
 from kora.ir.text import PLACEHOLDERS, utf8_length
 
 CHANGE_OPERAND = "{input_root}/change.json"
@@ -17,7 +18,7 @@ ENCODING_COOKIE = re.compile(r"^[ \t\f]*#.*?coding[:=][ \t]*[-\w.]+", re.ASCII)
 BLANK_OR_COMMENT = re.compile(r"^[ \t\f]*(?:#|$)")
 
 
-class SourceRefusal(ValueError):
+class SourceRefusal(GraphError, ValueError):
     """Base for static source errors. Inspect diagnostic for the code and location."""
 
     def __init__(

@@ -22,7 +22,7 @@ from kora.db.connection import DatabaseSnapshotRejected
 from kora.db.tables import attempt, attempt_dispatcher, node_instance, run
 from kora.db.tables import worker as registration
 from kora.db.team_authentication import TeamDirectory
-from kora.dsl import CompiledGraph, compile_graph
+from kora.graph import CompiledGraph, compile_graph
 from kora.models.run_result import RunResult
 from kora.models.runs import RUN_PREFIX, AcceptedRun
 from kora.plugins.authentication.oidc_identity import OidcClient
@@ -58,10 +58,11 @@ __all__ = ["api_capture", "case", "client", "preparer", "signer", "storage_dir"]
 
 
 def _workflow(harness: str, workspace: str) -> str:
-    header = """from kora.dsl import (
+    header = """from kora.graph import (
     FAIL_ATTEMPT, PARAMS, Coalesce, Constant, Copy, Export, Harness, Input,
-    Project, Retry, Runtime, TriggerRule, branch, graph, node, optional, subgraph,
+    Project, Runtime, branch, graph, node, optional, subgraph,
 )
+from kora.policy import Retry, TriggerRule
 from pydantic import BaseModel
 
 class Note(BaseModel):
@@ -139,7 +140,7 @@ def feedback():
     )
 
 
-_SIMPLE = """from kora.dsl import (
+_SIMPLE = """from kora.graph import (
     PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node,
 )
 from pydantic import BaseModel

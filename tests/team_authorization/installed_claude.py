@@ -15,7 +15,7 @@ from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import artifact_version, attempt, usage_record
 from kora.db.team_authentication import TeamDirectory
-from kora.dsl import CompiledGraph, compile_graph
+from kora.graph import CompiledGraph, compile_graph
 from kora.models.run_result import RunResult
 from kora.models.runs import AcceptedRun
 from kora.plugins.authentication.oidc_identity import OidcClient

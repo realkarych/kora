@@ -48,7 +48,6 @@ from kora.db.tables import (
     run,
     wait,
 )
-from kora.dsl import CompiledGraph, compile_graph
 from kora.engine.bound_approval import (
     BoundApprovalSpec,
     HeadReader,
@@ -68,6 +67,7 @@ from kora.executor.authorization import TrustedBinding
 from kora.executor.entry import CheckoutResult, PublishPermit
 from kora.executor.launcher import ProcessLauncher
 from kora.executor.steps import Areas
+from kora.graph import CompiledGraph, compile_graph
 from kora.ir import PrincipalRef
 from kora.ir.agent_secrets import UNENFORCED
 from kora.ir.deployment_checks import DeploymentSelection, check_deployment_document

@@ -168,6 +168,7 @@ def test_site_rejects_broken_navigation_or_assets(tmp_path: Path, markup: str) -
         ("kora up", "kora run", "examples differ"),
         ("", "", "missing tutorial graph"),
         ("@graph()", "@graph()", "failed compilation"),
+        ("@Graph()", "@Graph()", "failed compilation"),
     ],
 )
 def test_site_refuses_invalid_tutorial_examples(

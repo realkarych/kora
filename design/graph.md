@@ -4,27 +4,29 @@
 
 Version the graph, test cases and checks together in Git. Supply task data at run time. A release identifies the exact compiled definition used by each run. Changing the default release affects subsequent starts. Already accepted runs retain their release.
 
-ADR-0006 separates graph authoring from execution. **The Python source contract is intentionally breaking.** Kora accepts one static grammar built from the typed declarations in [`kora.dsl`](../src/kora/dsl/__init__.py). The compiler rejects configuration dictionaries and quoted substitutes for enum members or references. A single grammar lets editors show valid choices and catch misspelled arguments before compilation. The JSON intermediate representation (IR), published versions, runtime behavior and validation rules remain unchanged. Source digests and line numbers still reflect the exact file supplied.
+ADR-0006 separates graph authoring from execution. **The Python source contract is intentionally breaking.** Kora accepts one static grammar built from the typed declarations in [`kora.graph`](../src/kora/graph/__init__.py), [`kora.harness`](../src/kora/harness/__init__.py) and [`kora.policy`](../src/kora/policy/__init__.py). The compiler rejects configuration dictionaries and quoted substitutes for enum members or references. A single grammar lets editors show valid choices and catch misspelled arguments before compilation. The JSON intermediate representation (IR), published versions, runtime behavior and validation rules remain unchanged. Source digests and line numbers still reflect the exact file supplied.
 
-In VS Code, use **Python: Select Interpreter** to choose an environment with `kora` installed. Type `from kora.dsl import` followed by a space and open suggestions. Type `node.` to find steps and `Harness.` to see choices. Type `Input(` for its signature or hover over a name to read its docstring. Use [the compiler](#try-the-compiler) to check the whole graph, including dependencies, schemas and paths. Deployment checks the target service separately. Compiling a graph never imports or executes it.
+In VS Code, use **Python: Select Interpreter** to choose an environment with `kora` installed. Type `from kora.graph import` followed by a space and open suggestions. Type `node.` to find steps and `Harness.` to see choices. Type `Input(` for its signature or hover over a name to read its docstring. Use [the compiler](#try-the-compiler) to check the whole graph, including dependencies, schemas and paths. Deployment checks the target service separately. Compiling a graph never imports or executes it.
 
 Write the file in this order.
 
-1. Use one absolute `from kora.dsl import ...` statement, optionally split across lines in parentheses. Include `graph`, `node` and every declaration, enum, constant and helper you use. For models you can also import `BaseModel`, `Field` and `ConfigDict` from `pydantic` and `Literal` and `Optional` from `typing`. Use at most one statement per module. Aliases, wildcard imports and duplicate names are invalid.
+1. Import `Graph` from `kora`. Use `kora.graph` for `node` and other graph declarations, `kora.harness` for agent settings and `kora.policy` for `Retry`, `RetryOn` and `TriggerRule`. For models you can also import `BaseModel`, `Field` and `ConfigDict` from `pydantic` and `Literal` and `Optional` from `typing`. Use at most one absolute `from` statement per module. Aliases, wildcard imports and duplicate names are invalid.
 2. Declare any [models](#keep-schemas-compact) and [subgraph bodies](#retry-a-step-or-repeat-a-check) at module level. Keep imported names distinct from models, functions and local bindings.
-3. End with one synchronous, parameterless function decorated with `@graph(namespace="default", runtime=Runtime.LOCAL)`, optionally with `params`. Its name identifies the graph. Use no return annotation or `-> None`. Git approval graphs also require `repo`, `rev` and `vcs=Vcs.GIT`. Git approvals cannot use `branch`, `select`, `optional` or `subgraph`.
+3. End with one synchronous, parameterless function decorated with `@Graph(namespace="default", runtime=Runtime.LOCAL)`, optionally with `params`. Its name identifies the graph. Use no return annotation or `-> None`. Git approval graphs also require `repo`, `rev` and `vcs=Vcs.GIT`. Git approvals cannot use `branch`, `select`, `optional` or `subgraph`.
 
-The [declaration classes](../src/kora/dsl/authoring.py) derive from `Config`. The base types `Output`, `Operation` and `Projection` group related declarations. Use concrete constructors directly where needed. A [`Step`](../src/kora/dsl/references.py) represents a node, and a `Port` refers to its output. These types let editors check references without exposing runtime data in Python.
+The root decorator `Graph` is the same function as `kora.graph.graph`. A graph file can also import `Graph` or `graph` from `kora.graph` and use the matching spelling. For qualified harness settings, import `harness` from `kora` and use names such as `harness.Codex`.
+
+The [declaration classes](../src/kora/graph/authoring.py) derive from `Config`. The base types `Output`, `Operation` and `Projection` group related declarations. Use concrete constructors directly where needed. A [`Step`](../src/kora/graph/references.py) represents a node, and a `Port` refers to its output. These types let editors check references without exposing runtime data in Python.
 
 | Source position | Accepted declarations |
 | --- | --- |
 | Step arguments | Pass the node ID first, then named options. Pass ordered `inputs` and `outputs` lists directly in the declaration. A branch, Git command or approval takes its bindings in the same `inputs=[Input(...)]` form. |
 | Positional or named fields | `Input(name, source)`, `Case(when, then)`, `StructuredOutput(name)`, `VcsRef(name)`, `Export(name, source)`, `Project(fields)`, `Copy(name, path)`, `Constant(name, value)`, `Coalesce(name, paths)`, `Property(name, schema)`, `Dependency(name, required)` |
 | Keyword-only options | `Schema`, `Retry`, `Merge`, `CompareSets`, `PickWinner`, `ApprovalBindings` |
-| Fixed choices and references | Import [enum types and constants](../src/kora/dsl/choices.py) and use them directly, as in `harness=Harness.CODEX` and `Input("data", PARAMS)`. |
+| Fixed choices and references | Import [enum types and constants](../src/kora/graph/choices.py) and use them directly, as in `harness=Harness.CODEX` and `Input("data", PARAMS)`. |
 | Literal data | Keep names, prompts, paths, CEL expressions, durations and command arguments as strings. JSON values in `Constant` and schema data fields can contain lists and objects. |
 
-The [static parser](../src/kora/dsl/constructors.py) checks constructor arguments against their declared fields. Supply each field at most once. The compiler rejects argument unpacking, computed options, chained calls, arbitrary functions and Python control flow. Use plain quoted strings without prefixes, backslash escapes or template markers. A graph file must be a regular UTF-8 `.py` file without a byte order mark, NUL bytes or encoding header.
+The [static parser](../src/kora/graph/constructors.py) checks constructor arguments against their declared fields. Supply each field at most once. The compiler rejects argument unpacking, computed options, chained calls, arbitrary functions and Python control flow. Use plain quoted strings without prefixes, backslash escapes or template markers. A graph file must be a regular UTF-8 `.py` file without a byte order mark, NUL bytes or encoding header.
 
 **Every Python graph has a 1,024-token preflight limit**, including [candidate-selection graphs](#check-candidate-measurements). Source files can contain at most 64 KiB and nest delimiters up to 16 levels deep. The compiler counts Python tokens across the whole file, including names, punctuation, literals, indentation changes and logical line endings. Comments and blank lines do not count. If you see `DSL016` for exceeding the limit, [shorten verbose schemas](#keep-schemas-compact) while keeping input validation.
 
@@ -65,9 +67,11 @@ PYTHONPATH=src uv run --no-sync python -m kora compile \
 
 Expect JSON with three nodes named `agent`, `gate` and `approve`. Compilation parses the file statically and does not run an agent.
 
+In Python tooling, call `compile_graph(path)` from `kora` with a `pathlib.Path`. A valid source produces a `CompiledGraph`. For a rejected source, read `CompileFindings.diagnostics`. Both result types come from `kora.graph`. If validation cannot finish, the compiler raises `CompileIncomplete`, a subclass of `GraphError`. Import both exceptions from [`kora.errors`](../src/kora/errors/__init__.py).
+
 Compiled graph and node locations use `<source>` for `source.file` and retain the original line numbers. Identical source bytes produce the same IR under different file names. Only local `kora compile` and `kora_compile` diagnostics show the input basename, such as `bad.py`, without directories. They fall back to `<source>` if the name exceeds 128 bytes, contains consecutive dots (`..`) or includes characters outside ASCII letters, digits, dots, underscores and hyphens.
 
-The [Python parser](../src/kora/dsl/syntax.py) reads the declarations and the [compiler](../src/kora/dsl/compiler.py) emits JSON. For example, `Harness.CODEX` becomes the string `"codex"` in the agent configuration, and `PARAMS` produces an input whose `from` field is `"$params"`. The [deployment clients](interfaces.md#publish-a-graph-from-git) also read compiled YAML locally. The control plane independently validates the JSON it receives and never imports submitted Python.
+The [Python parser](../src/kora/graph/syntax.py) reads the declarations and the [compiler](../src/kora/graph/compiler.py) emits JSON. For example, `Harness.CODEX` becomes the string `"codex"` in the agent configuration, and `PARAMS` produces an input whose `from` field is `"$params"`. The [deployment clients](interfaces.md#publish-a-graph-from-git) also read compiled YAML locally. The control plane independently validates the JSON it receives and never imports submitted Python.
 
 For Git approval, the declared outputs select the graph form. Use `StructuredOutput("summary")` for a summary, `VcsRef("change")` for a single change or both for [candidate selection](#check-candidate-measurements).
 
@@ -86,19 +90,19 @@ The [checked review example](../examples/checked-review/README.md) adds one fixe
 ```python
 from pydantic import BaseModel, Field
 
-from kora.dsl import (
+from kora import Graph
+from kora.graph import (
     PARAMS,
     CheckRule,
-    Harness,
     Input,
     JsonType,
     Property,
     Runtime,
     Schema,
     StructuredOutput,
-    graph,
     node,
 )
+from kora.harness import Harness
 
 
 class Params(BaseModel):
@@ -107,7 +111,7 @@ class Params(BaseModel):
     )
 
 
-@graph(namespace="default", runtime=Runtime.LOCAL, params=Params)
+@Graph(namespace="default", runtime=Runtime.LOCAL, params=Params)
 def support_topic() -> None:
     _classify = node.agent(
         "classify",
@@ -151,7 +155,7 @@ The compiler emits a built-in command with a system `CommandResult` and a `Struc
 
 ### Personal agent settings
 
-Use `from kora.dsl import harness` and pass, for example, `harness=harness.Codex(model=harness.GPT_5_4, effort=harness.HIGH, temperature=0.2)` to `node.agent`. The same keywords work with `harness.Claude` and `harness.Pi`. Use a literal model ID or a convenience constant such as `harness.CLAUDE_SONNET_5_5` or `harness.GPT_6_SOL`. Effort accepts `low`, `medium`, `high` and `xhigh` as strings or uppercase constants. Temperature is a finite number from 0 to 2. Constructors are parsed statically. All three settings are optional.
+Use `from kora.harness import GPT_5_4, HIGH, Codex` and pass, for example, `harness=Codex(model=GPT_5_4, effort=HIGH, temperature=0.2)` to `node.agent`. The same keywords work with `Claude` and `Pi`. Use a literal model ID or a convenience constant such as `CLAUDE_SONNET_5_5` or `GPT_6_SOL`. Effort accepts `low`, `medium`, `high` and `xhigh` as strings or uppercase constants. Temperature is a finite number from 0 to 2. Constructors are parsed statically. All three settings are optional.
 
 The plain `Harness` enum and empty constructors leave model and sampling choices to the local client. Explicit options enter the versioned IR and request digest. Codex receives config overrides, Claude Code receives model and effort flags plus JSON settings, and Pi receives model and thinking flags plus per-attempt settings. An installed CLI or model can ignore or reject unsupported settings, including temperature. Usage records identify the responding model. Team and Docker reject graph overrides and retain their deployment pins. A frozen `AgentNodeSpec` derives effort and temperature from its canonical agent JSON, retaining the explicit target required for worker matching.
 
@@ -168,7 +172,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora import Graph
+from kora.graph import PARAMS, Input, Runtime, StructuredOutput, node
+from kora.harness import Harness
 
 
 class Ticket(BaseModel):
@@ -179,7 +185,7 @@ class Classification(BaseModel):
     topic: Literal["delivery", "billing"]
 
 
-@graph(namespace="default", runtime=Runtime.LOCAL, params=Ticket)
+@Graph(namespace="default", runtime=Runtime.LOCAL, params=Ticket)
 def feedback() -> None:
     _classify = node.agent(
         "triage",
@@ -201,7 +207,7 @@ For models, pass the class itself. Kora reads field annotations on direct `BaseM
 
 The compiler inlines nested models with cycle detection, a depth limit of 16 and a budget of 2,048 expanded schema nodes. It sets `"additionalProperties": false` for the default `BaseModel`, `extra="forbid"` and `extra="ignore"`. It strips auto-generated titles and sorts object keys and `required` lists alphabetically. Explicit `Schema` declarations preserve the supplied property and `required` order. Use the same ordering and constraints when matching a model's schema.
 
-The compiler refuses recursive models, `Any`, untyped `dict`, non-JSON types, private `_`-prefixed fields, `pattern`, `extra="allow"`, other `model_config` keys and model instances. The `kora.dsl.lower_pydantic_schema` helper exposes the same lowering for live `BaseModel` subclasses.
+The compiler refuses recursive models, `Any`, untyped `dict`, non-JSON types, private `_`-prefixed fields, `pattern`, `extra="allow"`, other `model_config` keys and model instances. The `kora.graph.lower_pydantic_schema` helper exposes the same lowering for live `BaseModel` subclasses.
 
 Avoid naming models after built-in types such as `str`, `int`, `float`, `bool` or `list`. After `class str(BaseModel)`, Python resolves a later `item: str` to that model. The static compiler still emits a string field.
 
@@ -241,7 +247,7 @@ Declare the producing node and type of each input. Reject unknown references, cy
 
 Every personal `node.agent` can use tools, a shell and the web. By default it starts in an empty private directory. For a [Git worktree](../docs/src/content/docs/coding.md), pass `repo` and `rev` together on the same node. The [repair graph](../examples/local-coding/graph.py) also supplies `images` and `skills`. The compiler never reads the project.
 
-The [compiler](../src/kora/dsl/syntax.py) maps `repo` and `rev` to the existing `config.workspace`, with optional `config.images`, `config.skills` and `config.mcp` alongside it. The [same checks](../src/kora/ir/agent_workspace.py) apply to direct IR submissions. A scratch workspace uses `{"repo": "local"}`. Attached files and native MCP require a registered project and commit. Project names are 1–64 ASCII letters, digits, periods, underscores or hyphens, starting with a letter or digit. `local` is reserved. Use a lowercase commit object ID of 40 or 64 hex digits.
+The [compiler](../src/kora/graph/syntax.py) maps `repo` and `rev` to the existing `config.workspace`, with optional `config.images`, `config.skills` and `config.mcp` alongside it. The [same checks](../src/kora/ir/agent_workspace.py) apply to direct IR submissions. A scratch workspace uses `{"repo": "local"}`. Attached files and native MCP require a registered project and commit. Project names are 1–64 ASCII letters, digits, periods, underscores or hyphens, starting with a letter or digit. `local` is reserved. Use a lowercase commit object ID of 40 or 64 hex digits.
 
 Each path is a distinct, printable, repository-relative name of at most 512 UTF-8 bytes. No absolute paths, backslashes, empty components, dot components or `.git` components. Supply up to four PNG, JPEG or WebP images and up to 16 files named `SKILL.md`. The boolean `mcp` defaults to false. Its presence never selects a server or passes credentials. For a pinned workspace the service checks the [project registration](interfaces.md#trusted-project-registration) at deployment and launch. This applies to the whole release, including conditional nodes and subgraphs.
 
@@ -252,23 +258,24 @@ Personal and local Team installations with Claude Code, Codex or Pi accept up to
 This graph finds matching IDs and reports whether to link a ticket or send it for review. Only the selected command runs. The final command reads that command's output.
 
 ```python
-from kora.dsl import (
+from pydantic import BaseModel
+
+from kora import Graph
+from kora.graph import (
     PARAMS,
     Coalesce,
     Constant,
-    Harness,
     Input,
     Project,
     Runtime,
     StructuredOutput,
-    TriggerRule,
     branch,
-    graph,
     node,
     optional,
     select,
 )
-from pydantic import BaseModel
+from kora.harness import Harness
+from kora.policy import TriggerRule
 
 
 class Matches(BaseModel):
@@ -279,7 +286,7 @@ class Decision(BaseModel):
     action: str
 
 
-@graph(namespace="default", runtime=Runtime.LOCAL)
+@Graph(namespace="default", runtime=Runtime.LOCAL)
 def route_ticket():
     search = node.agent(
         "search",
@@ -341,7 +348,7 @@ For `cel_bound_exceeded`, find `engine.branch.failed` for the run. A `values_lim
 
 ### Retry a step or repeat a check
 
-A personal agent or a built-in `node.transform` or `node.command` with `op` gets one attempt by default. To allow one more, import `Retry` and set `retry=Retry(max_attempts=2)`. The required limit counts the first attempt and must be an integer from 1 through 3. A retry repeats that step with its original inputs. [This example](../tests/api/test_personal_dag_retry.py) shows a three-way join waiting for one retried producer.
+A personal agent or a built-in `node.transform` or `node.command` with `op` gets one attempt by default. To allow one more, import `Retry` from `kora.policy` and set `retry=Retry(max_attempts=2)`. The required limit counts the first attempt and must be an integer from 1 through 3. A retry repeats that step with its original inputs. [This example](../tests/api/test_personal_dag_retry.py) shows a three-way join waiting for one retried producer.
 
 The default errors are `RetryOn.ATTEMPT_FAILED`, `RetryOn.ARTIFACT_INVALID`, `RetryOn.TIMEOUT` and `RetryOn.HARNESS_ERROR`. To replace this list, include `RetryOn` in the same import and pass distinct members, for example `retry=Retry(max_attempts=3, retry_on=[RetryOn.COMMAND_FAILED])`. Only these five errors are selectable. A provider limit, cancellation or a wrong answer that passes schema validation never triggers a retry.
 
@@ -350,21 +357,22 @@ The fixed `cmd=["python", "-m", "kora.standalone.feedback_report"]` command runs
 To repeat several steps together, declare a parameterless `@subgraph` before the graph. Annotate the return as `-> Export` or let the editor infer it. The compiler accepts no other return annotation on a subgraph. The following graph runs the seed once. Each rejected draft starts a fresh draft and check from that seed, up to two iterations. Only the accepted draft reaches publication.
 
 ```python
-from kora.dsl import (
+from pydantic import BaseModel
+
+from kora import Graph
+from kora.graph import (
     FAIL_ATTEMPT,
     PARAMS,
     Copy,
     Export,
-    Harness,
     Input,
     Project,
     Runtime,
     branch,
-    graph,
     node,
     subgraph,
 )
-from pydantic import BaseModel
+from kora.harness import Harness
 
 
 class Note(BaseModel):
@@ -415,7 +423,7 @@ def refine_body() -> Export:
     return Export("result", accept.output)
 
 
-@graph(namespace="default", runtime=Runtime.LOCAL)
+@Graph(namespace="default", runtime=Runtime.LOCAL)
 def workflow():
     refined = node.subgraph("refine", body=refine_body, max_attempts=2)
     _publish = node.agent(

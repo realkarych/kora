@@ -3,12 +3,11 @@ import math
 from dataclasses import MISSING, fields
 from enum import Enum
 
-from kora.dsl.authoring import (
+from kora.graph.authoring import (
     ApprovalBindings,
     Case,
     Coalesce,
     CompareSets,
-    Config,
     Constant,
     Copy,
     Dependency,
@@ -18,15 +17,16 @@ from kora.dsl.authoring import (
     PickWinner,
     Project,
     Property,
-    Retry,
     Schema,
     StructuredOutput,
     VcsRef,
 )
-from kora.dsl.choices import JsonType, MergeMode
-from kora.dsl.source import SourceRefusal, literal
+from kora.graph.choices import JsonType, MergeMode
+from kora.graph.source import SourceRefusal, literal
 from kora.ir.json import JsonObject, JsonShapeError, JsonValue, parse_json_object
 from kora.ir.schema_locations import LISTED_SCHEMAS, NAMED_SCHEMAS, SINGLE_SCHEMAS
+from kora.policy import Retry
+from kora.policy.declarations import Config
 
 _OPERATIONS = (Project, Merge, CompareSets, PickWinner)
 _PROJECTIONS = (Copy, Constant, Coalesce)

@@ -3,7 +3,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from runpy import run_path
 
-from kora.dsl import CompileIncomplete
+from kora.errors import CompileIncomplete
 from kora.ir.json import JsonObject
 from kora.ir.structured_json import StructuredOutputValidationError, decode_json
 from kora.models.eval_compare import REQUEST_BYTES, Outcome, case_change

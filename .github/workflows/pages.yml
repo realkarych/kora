@@ -13,7 +13,10 @@ on:
       - web/public/IBM-Plex-OFL.txt
       - web/src/brand/**
       - web/src/fonts/**
-      - src/kora/dsl/**
+      - src/kora/__init__.py
+      - src/kora/graph/**
+      - src/kora/harness/**
+      - src/kora/policy/**
       - src/kora/ir/**
   push:
     branches: [master]

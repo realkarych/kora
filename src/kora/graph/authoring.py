@@ -1,19 +1,18 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Generic, Literal, TypeAlias, TypeVar
 
 from pydantic import MISSING
 
-from kora.dsl.choices import (
+from kora.graph.choices import (
     ApprovalTarget,
     FailedAttempt,
     JsonType,
     MergeMode,
-    RetryOn,
     RunParameters,
 )
-from kora.dsl.references import (
+from kora.graph.references import (
     Change,
     CommandStep,
     OptionalInput,
@@ -22,16 +21,7 @@ from kora.dsl.references import (
     Step,
 )
 from kora.ir.json import JsonValue
-from kora.ir.personal_dag import DEFAULT_RETRY
-
-
-@dataclass(frozen=True, slots=True)
-class Config:
-    """Base for Kora's built-in declarations. Use a concrete class in graph.py.
-
-    Pass the constructor directly at the point of use. Kora reads literal
-    arguments and references without importing the file or running Python.
-    """
+from kora.policy.declarations import Config
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,26 +98,6 @@ class ApprovalBindings(Config):
 
     vcs_ref: ApprovalTarget
     gate_digests: list[str]
-
-
-def _default_retry_on() -> list[RetryOn]:
-    return [RetryOn(error.value) for error in DEFAULT_RETRY]
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class Retry(Config):
-    """Repeat a failed personal agent or built-in operation with the same inputs.
-
-    max_attempts includes the first attempt and must be 1, 2 or 3. By default,
-    Retry(max_attempts=2) allows one retry for RetryOn.ATTEMPT_FAILED,
-    RetryOn.ARTIFACT_INVALID, RetryOn.TIMEOUT or RetryOn.HARNESS_ERROR.
-    Supply retry_on to replace that list, e.g. [RetryOn.ARTIFACT_INVALID].
-    Add RetryOn.COMMAND_FAILED explicitly for a failed command. A provider limit,
-    cancellation or a schema-valid wrong answer never triggers a retry.
-    """
-
-    max_attempts: Literal[1, 2, 3]
-    retry_on: list[RetryOn] = field(default_factory=_default_retry_on)
 
 
 @dataclass(frozen=True, slots=True)

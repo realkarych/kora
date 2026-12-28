@@ -15,10 +15,11 @@ from tests.api.support import client_for
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
 
-LENGTH_RETRY = """from kora.dsl import (
-    PARAMS, Constant, Copy, Input, JsonType, Project, Property, Retry, RetryOn,
+LENGTH_RETRY = """from kora.graph import (
+    PARAMS, Constant, Copy, Input, JsonType, Project, Property,
     Runtime, Schema, graph, node,
 )
+from kora.policy import Retry, RetryOn
 
 
 @graph(namespace="default", runtime=Runtime.LOCAL)

@@ -4,8 +4,9 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from kora import harness
 from kora.cli.demo import SOURCE
-from kora.dsl import CompiledGraph, CompileFindings, compile_graph, harness
+from kora.graph import CompiledGraph, CompileFindings, compile_graph
 from kora.ir.agent_secrets import UNENFORCED
 from kora.ir.agent_workspace import HarnessOptions
 from kora.ir.config import AgentConfig
@@ -24,7 +25,10 @@ from tests.plugins.harness.pi.test_personal import profile
 def source(value: str) -> str:
     return (
         SOURCE.read_text()
-        .replace("Harness,", "harness,")
+        .replace("Harness, ", "")
+        .replace(
+            "from kora.graph import", "from kora import harness\nfrom kora.graph import"
+        )
         .replace("Harness.CODEX", value)
     )
 

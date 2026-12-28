@@ -1,4 +1,4 @@
-from kora.dsl import (
+from kora.graph import (
     ApprovalBindings,
     ApprovalChannel,
     ApprovalTarget,

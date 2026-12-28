@@ -4,7 +4,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from kora.cli.parameters import run_parameter_issue
-from kora.dsl import CompileFindings, CompileIncomplete, compile_graph
+from kora.errors import CompileIncomplete
+from kora.graph import CompileFindings, compile_graph
 from kora.ir.json import JsonObject
 from kora.ir.structured_json import MAX_JSON_BYTES
 from kora.ir.structured_output import (

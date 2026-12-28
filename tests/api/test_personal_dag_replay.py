@@ -10,8 +10,8 @@ from kora.client import KoraClient
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import artifact_version, node_instance
-from kora.dsl import CompiledGraph, compile_graph
 from kora.engine.report_inputs import SummarySource
+from kora.graph import CompiledGraph, compile_graph
 from kora.ir.agent_secrets import UNENFORCED
 from kora.ir.deployment_checks import DeploymentSelection, check_deployment_document
 from kora.ir.document import GraphDocument

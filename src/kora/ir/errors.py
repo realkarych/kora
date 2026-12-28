@@ -2,6 +2,15 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
+
+class KoraError(Exception):
+    """Base exception for graph authoring and client errors."""
+
+
+class GraphError(KoraError):
+    """Base exception for graph declaration and compilation errors."""
+
+
 PLACEHOLDER_LOCATION: str = "<field>"
 
 

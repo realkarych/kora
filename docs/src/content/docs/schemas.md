@@ -1,15 +1,15 @@
 ---
 title: "Schemas and Pydantic models"
-description: "Define run parameters and step outputs with Pydantic models or Schema and Property from kora.dsl."
+description: "Define run parameters and step outputs with Pydantic models or Schema and Property from kora.graph."
 sidebar:
   label: "Schemas"
 ---
 
-Use a Pydantic `BaseModel` subclass or a `Schema` from `kora.dsl` for run parameters (`params`) and structured step results (`output_schema`). Kora reads these declarations without running your code and checks the data against a subset of JSON Schema Draft 2020-12.
+Use a Pydantic `BaseModel` subclass or a `Schema` from `kora.graph` for run parameters (`params`) and structured step results (`output_schema`). Kora reads these declarations without running your code and checks the data against a subset of JSON Schema Draft 2020-12.
 
 ## Where schemas apply
 
-- In a personal graph, omitting `params` from `@graph` allows any JSON object, just like `Schema(type=JsonType.OBJECT)`.
+- In a personal graph, omitting `params` from `@Graph` allows any JSON object, just like `Schema(type=JsonType.OBJECT)`.
 - In a Git graph, omitting `params` allows only the empty object `{}`. Candidate selection accepts an explicit `params` schema. CLI approval graphs reject the `params` argument.
 - An explicit parameter schema must allow an object at the root. Namespace readers can see the saved schema through `kora launchable-graphs`, so keep private data out of descriptions, titles, and defaults.
 - Personal agents and built-in transforms require `output_schema`. Use a model class or `Schema(type=JsonType.OBJECT)` at the root. Kora adds `"$schema": "https://json-schema.org/draft/2020-12/schema"` to the compiled output schema.
@@ -18,13 +18,16 @@ Start with `BaseModel` for ordinary records. It keeps nested schemas short and h
 
 ## Pydantic BaseModel subset
 
-Import only the symbols your models need using unaliased `from` imports (`from pydantic import BaseModel, ConfigDict, Field` and `from typing import Literal, Optional`). Declare plain top-level classes inheriting directly from `BaseModel` before `@graph`, containing only typed field annotations, an optional `model_config`, or `pass`.
+Import only the symbols your models need using unaliased `from` imports (`from pydantic import BaseModel, ConfigDict, Field` and `from typing import Literal, Optional`). Declare plain top-level classes inheriting directly from `BaseModel` before `@Graph`, containing only typed field annotations, an optional `model_config`, or `pass`.
 
 ```python title="graph.py"
 from typing import Literal, Optional
 
-from kora.dsl import PARAMS, Harness, Input, Runtime, graph, node
 from pydantic import BaseModel, ConfigDict, Field
+
+from kora import Graph
+from kora.graph import PARAMS, Input, Runtime, node
+from kora.harness import Harness
 
 
 class TicketItem(BaseModel):
@@ -44,7 +47,7 @@ class Verdict(BaseModel):
     reason: str | None = Field(default=None, description="Short explanation")
 
 
-@graph(namespace="default", runtime=Runtime.LOCAL, params=TicketBatch)
+@Graph(namespace="default", runtime=Runtime.LOCAL, params=TicketBatch)
 def classify_batch() -> None:
     _triage = node.agent(
         "triage",
@@ -101,7 +104,7 @@ When `Field(...)` constraints appear on an `Optional[T]` or `T | None` field, Ko
 
 ## <span id="literal-json-schema-dicts"></span>Schema and Property
 
-Add `Schema`, `Property`, and `JsonType` to your existing `kora.dsl` import. Write `Schema(...)` directly in `params` or `output_schema`. Each `Property(name, schema)` describes a field. The `required` list decides which fields must be present and keeps the order you give it.
+Add `Schema`, `Property`, and `JsonType` to your existing `kora.graph` import. Write `Schema(...)` directly in `params` or `output_schema`. Each `Property(name, schema)` describes a field. The `required` list decides which fields must be present and keeps the order you give it.
 
 Type `JsonType.` to see the available types, including `JsonType.NUMBER` for numbers and `JsonType.BOOLEAN` for true or false. For a field that accepts several types, use a list such as `type=[JsonType.INTEGER, JsonType.NULL]`. In `enum`, list the actual values your data may contain, such as the two topic labels below.
 

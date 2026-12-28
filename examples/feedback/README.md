@@ -29,7 +29,7 @@ To use **Pi with ChatGPT**, [set up Pi](https://realkarych.github.io/kora/instal
 
 ## Retries and cost
 
-Personal steps default to one attempt. To allow one automatic retry, import `Retry` from `kora.dsl` and add `retry=Retry(max_attempts=2)` to the `triage` agent in the feedback graph. The [step policy](../../design/graph.md#retry-a-step-or-repeat-a-check) allows 1–3 total attempts on eligible agents and built-in `op=` steps. Keep the fixed `cmd=` feedback report on one attempt.
+Personal steps default to one attempt. To allow one automatic retry, import `Retry` from `kora.policy` and add `retry=Retry(max_attempts=2)` to the `triage` agent in the feedback graph. The [step policy](../../design/graph.md#retry-a-step-or-repeat-a-check) allows 1–3 total attempts on eligible agents and built-in `op=` steps. Keep the fixed `cmd=` feedback report on one attempt.
 
 The default policy covers `RetryOn.ATTEMPT_FAILED`, `RetryOn.ARTIFACT_INVALID`, `RetryOn.TIMEOUT` and `RetryOn.HARNESS_ERROR`. A provider limit stops the step. To retry only invalid answers, also import `RetryOn` and use `retry=Retry(max_attempts=2, retry_on=[RetryOn.ARTIFACT_INVALID])`. An answer that passes the schema but gets a label wrong will not trigger this retry.
 

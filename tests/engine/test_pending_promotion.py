@@ -26,7 +26,6 @@ from kora.db.tables import (
     run_promotion_admission,
 )
 from kora.db.transactions import WRITER_LEASE
-from kora.dsl import CompiledGraph, compile_graph
 from kora.engine.admission_processing import AdmissionProcessor
 from kora.engine.graph_snapshot import GraphSnapshotLimits
 from kora.engine.pending_promotion import PendingPromotion
@@ -34,6 +33,7 @@ from kora.engine.run_promotion import PromotionOutcome
 from kora.engine.staging_maintenance import StagingMaintenance, admit_staging_inventory
 from kora.engine.start_capacity import Overlap
 from kora.engine.team_execution import TeamExecution
+from kora.graph import CompiledGraph, compile_graph
 from kora.ir.deployment_checks import DeploymentSelection
 from kora.ir.document import GraphDocument
 from kora.models.graphs import DeployResponse
@@ -491,7 +491,7 @@ async def test_personal_transforms_cannot_promote_on_recorded_team(
     )
     path = tmp_path / "graph.py"
     path.write_text(
-        "from kora.dsl import (PARAMS, Constant, Input, JsonType, Project, "
+        "from kora.graph import (PARAMS, Constant, Input, JsonType, Project, "
         "Runtime, Schema, graph, node)\n\n"
         f'@graph(namespace="{NAMESPACE}", runtime=Runtime.LOCAL)\n'
         f"def {GRAPH}():\n"

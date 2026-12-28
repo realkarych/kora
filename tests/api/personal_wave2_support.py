@@ -17,7 +17,7 @@ from kora.client.errors import ApiError
 from kora.conformance.capture import Capture, captured
 from kora.db.connection import Database
 from kora.db.tables import attempt, node_instance, run, worker
-from kora.dsl import CompiledGraph, compile_graph
+from kora.graph import CompiledGraph, compile_graph
 from kora.ir.json import JsonObject
 from kora.models.graphs import DeployRequest, OpaqueObject
 from kora.models.runs import AcceptedRun, TriggerRequest
@@ -31,10 +31,11 @@ from tests.api.test_report_scenario import RecordedPair, recorded_service
 from tests.support.ci_progress import progress
 from tests.support.observability import run_python
 
-LOOP = """from kora.dsl import (
-    FAIL_ATTEMPT, PARAMS, Copy, Export, Harness, Input, Project, Retry, Runtime,
+LOOP = """from kora.graph import (
+    FAIL_ATTEMPT, PARAMS, Copy, Export, Harness, Input, Project, Runtime,
     branch, graph, node, subgraph,
 )
+from kora.policy import Retry
 from pydantic import BaseModel
 
 
@@ -98,10 +99,11 @@ def workflow():
     )
 """
 
-RETRY = """from kora.dsl import (
-    FAIL_ATTEMPT, PARAMS, Copy, Harness, Input, Project, Retry, RetryOn, Runtime,
+RETRY = """from kora.graph import (
+    FAIL_ATTEMPT, PARAMS, Copy, Harness, Input, Project, Runtime,
     branch, graph, node,
 )
+from kora.policy import Retry, RetryOn
 from pydantic import BaseModel
 
 

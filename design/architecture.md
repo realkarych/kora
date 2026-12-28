@@ -176,9 +176,11 @@ For `kora plugins list`, the [discovery child](../src/kora/cli/plugin_child.py) 
 
 ADR-0026 keeps clients and execution packages independent of server internals. The [import test](../tests/architecture/test_import_layers.py) owns the direct import rules in `LAYERS` and checks the following invariants. Packages outside a declared layer or composition root are rejected. A new dependency must satisfy the direct edges and their transitive closure.
 
-- The **server-free set** is `observability`, `cel`, `ir`, `protocols`, `models`, `client`, `executor`, `runner`, `worker`, `dsl`, `cli`, `mcp`, `mcp.stdio`, `plugins.runtime`, `plugins.harness`, `plugins.vcs`, `plugins.publisher`, `plugins.policy` and `plugins.secrets`.
+- The **server-free set** is `kora`, `graph`, `harness`, `policy`, `eval`, `extensions`, `errors`, `observability`, `cel`, `ir`, `protocols`, `models`, `client`, `executor`, `runner`, `worker`, `cli`, `mcp`, `mcp.stdio`, `plugins.runtime`, `plugins.harness`, `plugins.vcs`, `plugins.publisher`, `plugins.policy` and `plugins.secrets`.
 - The **server set** is `db`, `engine`, `api`, `scheduler`, `cel_eval`, `plugins.authentication` and `plugins.approval`.
 
 **Composition roots.** `kora.__main__`, `kora.standalone`, `kora.testing` and `kora.conformance` may import anything. No package imports a root.
 
-Only the CLI and stdio MCP authoring paths may reach the DSL. Keep compiler imports out of control-plane code. Production modules cannot select testing fakes through incidental imports. Test composition and conformance roots opt into them explicitly.
+The [SDK root](../src/kora/__init__.py) loads `Graph` and `compile_graph` from `kora.graph` and the asynchronous `Client` (also named `KoraClient`) from `kora.client` on demand. The graph compiler uses `ir`, `harness` and `policy`. Both `harness` and `policy` depend only on `ir` within Kora. The `eval` and `extensions` packages expose contracts from `protocols`. The `errors` package collects exceptions from `ir`, `client` and `graph` under `KoraError`.
+
+Among the declared layers, only the SDK root, `errors`, `cli` and `mcp.stdio` may reach the graph compiler. Keep compiler imports out of control-plane code. Production modules cannot select testing fakes through incidental imports. Test composition and conformance roots opt into them explicitly.

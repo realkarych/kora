@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from kora.dsl.compiler import CompiledGraph, CompileFindings, compile_graph
+from kora.graph import CompiledGraph, CompileFindings, compile_graph
 from kora.ir.agent_secrets import UNENFORCED
 from kora.ir.deployment_checks import (
     DeploymentSelection,

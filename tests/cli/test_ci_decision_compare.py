@@ -13,7 +13,7 @@ from sqlalchemy import select, update
 
 from kora.db.tables import graph
 from kora.db.team_authentication import TeamDirectory
-from kora.dsl import CompiledGraph, compile_graph
+from kora.graph import CompiledGraph, compile_graph
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.structured_json import decode_json
 from kora.models.eval_compare import REQUEST_BYTES

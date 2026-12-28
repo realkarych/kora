@@ -29,7 +29,8 @@ from kora.client.errors import (
 from kora.client.graph_diagnostics import graph_diagnostics
 from kora.client.parameters import invalid_numeric_path, numeric_message
 from kora.client.settings import ClientSettings
-from kora.dsl import CompiledGraph, CompileFindings, CompileIncomplete, compile_graph
+from kora.errors import CompileIncomplete
+from kora.graph import CompiledGraph, CompileFindings, compile_graph
 from kora.ir.diagnostic_collection import DiagnosticCollectionError
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.parameter_issue import ParameterRule

@@ -15,7 +15,7 @@ from pydantic import (
 )
 from pydantic_core import PydanticUndefined
 
-from kora.dsl.source import SourceRefusal
+from kora.graph.source import SourceRefusal
 from kora.ir.contracts import SCHEMA_DIALECT
 from kora.ir.json import JsonObject, JsonShapeError, JsonValue, parse_json_object
 from kora.ir.text import PLACEHOLDERS, utf8_length

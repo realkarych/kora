@@ -1,7 +1,8 @@
 import sys
 from pathlib import Path
 
-from kora.dsl import CompileFindings, CompileIncomplete, compile_graph
+from kora.errors import CompileIncomplete
+from kora.graph import CompileFindings, compile_graph
 from kora.ir.document import GraphDocument
 from kora.ir.export import render_ir_json
 

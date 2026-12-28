@@ -5,7 +5,7 @@ sidebar:
   label: "Nodes"
 ---
 
-A personal graph can use `node.agent`, `node.transform`, `node.command`, `branch`, and `node.subgraph`. Assign each call except `branch(...)` to a distinct local variable. The examples below go inside your graph function. Include the names each example uses in your [single import from `kora.dsl`](./dsl.md#allowed-imports). See [data flow](./data-flow.md) for connecting steps and [retries and subgraphs](./retries.md) for repeating them.
+A personal graph can use `node.agent`, `node.transform`, `node.command`, `branch`, and `node.subgraph`. Assign each call except `branch(...)` to a distinct local variable. The examples below go inside your graph function. Check the [allowed imports](./dsl.md#allowed-imports) for the names each example uses. See [data flow](./data-flow.md) for connecting steps and [retries and subgraphs](./retries.md) for repeating them.
 
 ## Agent nodes
 

@@ -17,7 +17,7 @@ from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import attempt_dispatcher
 from kora.db.tables import run as runs
-from kora.dsl import CompiledGraph, compile_graph
+from kora.graph import CompiledGraph, compile_graph
 from kora.ir.json import JsonObject
 from kora.models.console import LOGIN_LINK_PATH
 from kora.models.graphs import DeployRequest, OpaqueObject

@@ -7,7 +7,7 @@ import pytest
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
-from kora.dsl import CompiledGraph, CompileFindings, compile_graph
+from kora.graph import CompiledGraph, CompileFindings, compile_graph
 from kora.ir.agent_secrets import UNENFORCED
 from kora.ir.deployment_checks import DeploymentSelection, check_deployment_document
 from kora.ir.diagnostics import Diagnostic, SourceLocation
@@ -33,7 +33,7 @@ from tests.mcp.session import start
 
 __all__ = ["api_capture", "preparer"]
 
-TRIAGE = """from kora.dsl import (
+TRIAGE = """from kora.graph import (
     PARAMS, Coalesce, Constant, Copy, Harness, Input, Project, Runtime,
     graph, node, select,
 )
@@ -64,10 +64,11 @@ def triage():
     )
 """
 
-AUDIT = """from kora.dsl import (
-    PARAMS, Coalesce, Constant, Copy, Input, Project, Runtime, TriggerRule,
+AUDIT = """from kora.graph import (
+    PARAMS, Coalesce, Constant, Copy, Input, Project, Runtime,
     branch, graph, node, optional,
 )
+from kora.policy import TriggerRule
 from pydantic import BaseModel
 
 class Decision(BaseModel):

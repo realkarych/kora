@@ -6,7 +6,7 @@ import pytest
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
-from kora.dsl import CompiledGraph, CompileFindings, compile_graph
+from kora.graph import CompiledGraph, CompileFindings, compile_graph
 from kora.ir.agent_secrets import UNENFORCED
 from kora.ir.deployment_checks import DeploymentSelection, check_deployment_document
 from kora.ir.document import GraphDocument
@@ -27,7 +27,7 @@ __all__ = ["api_capture", "preparer", "storage_dir"]
 
 PERSONAL = DeploymentSelection("codex", UNENFORCED, personal=True)
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
-NULLABLE = """from kora.dsl import (
+NULLABLE = """from kora.graph import (
     PARAMS, Copy, Input, Project, Runtime, graph, node, select,
 )
 from pydantic import BaseModel
@@ -128,7 +128,11 @@ def test_fixed_report_retry_points_to_keyword_and_ir_field(
     path = tmp_path / "graph.py"
     source = (
         example.read_text()
-        .replace("StructuredOutput,", "Retry, StructuredOutput,", 1)
+        .replace(
+            "from kora.graph import",
+            "from kora.policy import Retry\nfrom kora.graph import",
+            1,
+        )
         .replace("cmd=[", f"retry=Retry(max_attempts={attempts}),\n        cmd=[")
     )
     path.write_text(source)

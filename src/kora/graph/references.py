@@ -1,9 +1,15 @@
 from typing import Never
 
+from kora.ir.errors import GraphError
+
+
+class StaticDeclarationError(GraphError, RuntimeError):
+    """Raised when Python executes a static graph declaration."""
+
 
 def static_only() -> Never:
     """Reject execution of a graph declaration outside the static compiler."""
-    raise RuntimeError(
+    raise StaticDeclarationError(
         "Graph declarations are static. Use kora compile graph.py --format json."
     )
 

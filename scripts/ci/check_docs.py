@@ -7,7 +7,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 from pydantic import TypeAdapter
 
-from kora.dsl import CompileFindings, compile_graph
+from kora.graph import CompileFindings, compile_graph
 
 SITE = "https://realkarych.github.io/kora/"
 MESSAGES: TypeAdapter[dict[str, str]] = TypeAdapter(dict[str, str])
@@ -67,7 +67,11 @@ def check_examples(source: Path, translation: Path) -> list[str]:
     blocks = FENCE.findall(source.read_text(encoding="utf-8"))
     if blocks != FENCE.findall(translation.read_text(encoding="utf-8")):
         raise ValueError(f"{source.name}: examples differ between languages")
-    graphs = [code for kind, code in blocks if kind == "python" and "@graph(" in code]
+    graphs = [
+        code
+        for kind, code in blocks
+        if kind == "python" and re.search(r"@[Gg]raph\s*\(", code)
+    ]
     if source.stem in {"first-graph", "graphs"} and not graphs:
         raise ValueError(f"{source.name}: missing tutorial graph")
     for number, code in enumerate(graphs, start=1):

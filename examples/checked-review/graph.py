@@ -1,6 +1,6 @@
 from pydantic import BaseModel, Field
 
-from kora.dsl import (
+from kora.graph import (
     PARAMS,
     CheckRule,
     Harness,

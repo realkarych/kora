@@ -23,7 +23,6 @@ from kora.db.tables import (
     node_instance,
     run_account,
 )
-from kora.dsl import CompiledGraph, compile_graph
 from kora.engine.attempt_claims import ClaimOutcome, claim_attempt
 from kora.engine.claim_selection import prepare_selected_claim
 from kora.engine.claim_snapshot import prepare_claim_snapshot
@@ -32,6 +31,7 @@ from kora.engine.graph_command_manifests import GraphDeploymentSelectors
 from kora.engine.run_settlement import RunSettlementFailed
 from kora.engine.staging_maintenance import StagingMaintenance, admit_staging_inventory
 from kora.engine.worker_registration import recover_registration
+from kora.graph import CompiledGraph, compile_graph
 from kora.ir.checked_review import KINDS
 from kora.ir.inbox import InboxStep
 from tests.api.claim_support import LIMITS, admit_expiry_run

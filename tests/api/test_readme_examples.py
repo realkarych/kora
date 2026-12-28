@@ -28,7 +28,7 @@ from kora.client.transport import verified_context
 from kora.conformance.capture import Capture
 from kora.db.bootstrap import publish
 from kora.db.connection import Database
-from kora.dsl import CompiledGraph, compile_graph
+from kora.graph import CompiledGraph, compile_graph
 from kora.models.console import (
     CODE_PATTERN,
     LOGIN_LINK_PATH,
@@ -354,7 +354,9 @@ async def test_feedback_retry_counts_both_attempts_in_cost(
     source = tmp_path / "graph.py"
     triage = '"triage",'
     graph = FEEDBACK.read_text(encoding="utf-8").replace(
-        "from kora.dsl import ", "from kora.dsl import Retry, ", 1
+        "from kora.graph import ",
+        "from kora.policy import Retry\nfrom kora.graph import ",
+        1,
     )
     source.write_text(graph.replace(triage, f"{triage} {retry},", 1), encoding="utf-8")
     args = ["run", str(source), "--idempotency-key", REPLAY_KEY, *PARAMS]

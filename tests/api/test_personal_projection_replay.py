@@ -3,8 +3,8 @@ from sqlalchemy import select, update
 
 from kora.api.graph_deployment_limits import IDENTITY
 from kora.db.tables import graph_version, node_instance
-from kora.dsl import CompileFindings, compile_graph
 from kora.engine.graph_version_identity import prepare_graph_version_identity
+from kora.graph import CompileFindings, compile_graph
 from kora.ir.agent_secrets import UNENFORCED
 from kora.ir.deployment_checks import DeploymentSelection, check_deployment_document
 from kora.ir.document import GraphDocument

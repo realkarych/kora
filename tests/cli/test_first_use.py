@@ -388,7 +388,10 @@ async def test_demo_starts_personal_wrapper_and_records_its_model(
     graph = storage_dir / "configured.py"
     graph.write_text(
         SOURCE.read_text()
-        .replace("Harness,", "harness,")
+        .replace("Harness, ", "")
+        .replace(
+            "from kora.graph import", "from kora import harness\nfrom kora.graph import"
+        )
         .replace("Classify each", "Explicitly classify each")
         .replace(
             "Harness.CODEX",
