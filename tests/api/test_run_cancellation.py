@@ -106,7 +106,9 @@ async def test_pending_cancel_cli_mcp_preview_and_duplicate_apply(
         )
 
         try:
-            page = await remote.get(path + "-preview", headers=authorization())
+            page = await remote.get(
+                path + "-preview", headers=authorization() | {"Connection": "close"}
+            )
             preview = CancellationPreview.model_validate(page.json())
             cli = await kora(["cancel", run_id, "--preview", "--json"], env)
             mcp = await session.request(
@@ -142,6 +144,7 @@ async def test_pending_cancel_cli_mcp_preview_and_duplicate_apply(
     after, events, _ = await case.snapshot()
 
     assert page.status_code == repeated.status_code == 200
+    assert page.headers["connection"] == "close"
     assert (
         page.headers["cache-control"] == repeated.headers["cache-control"] == "no-store"
     )
