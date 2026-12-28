@@ -78,6 +78,7 @@ export async function runCostChecks(page: Page, directory: string, url: string, 
   assert.equal(await page.locator('.history-list, .run-summary').count(), 0)
   await page.unroute(url)
   await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+  if ((page.viewportSize()?.width ?? 1280) <= 640) await page.locator('#more-actions').press('Enter')
   await section.waitFor()
 }
 
@@ -92,6 +93,7 @@ export async function costFailureChecks(page: Page, diagnostics: Diagnostics, ur
     code: 'API001', message: 'private details', location: null, details: {}, request_id: 'req_missing', retryable: false,
   } } }))
 
+  if ((page.viewportSize()?.width ?? 1280) <= 640) await page.locator('#more-actions').press('Enter')
   await show.press('Enter')
   await section.getByText(/No cost report/u).waitFor()
 
@@ -119,6 +121,7 @@ export async function costFailureChecks(page: Page, diagnostics: Diagnostics, ur
   await page.reload()
   await page.getByRole('button', { name: 'Account and access, operator' }).waitFor()
 
+  if ((page.viewportSize()?.width ?? 1280) <= 640) await page.locator('#more-actions').press('Enter')
   await show.press('Enter')
   await page.getByText(/Sign in to view/u).waitFor()
 

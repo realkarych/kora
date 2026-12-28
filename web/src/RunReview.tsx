@@ -1,10 +1,13 @@
+import { createPortal } from 'react-dom'
+import { shortId } from './identifiers'
+import { restoreFocus } from './runNavigation'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { exchangeReview, parseReview, type Review, type ReviewScope } from './api/runReview'
 import { isRecord } from './api/runEvents'
 import { DualAssessment, ProcessTiming, RecurringCause, VariantComparison } from './ProcessReview'
 import TaskWait from './TaskWait'
 
-type Props = ReviewScope & { visit: (run: string, offset: number) => boolean }
+type Props = ReviewScope & { slot: HTMLElement | null; visit: (run: string, offset: number) => boolean }
 type Plan = { cases: unknown[]; plan_digest: string; summary: string; warning: boolean; soft_usd: string | null }
 
 export default function RunReview(scope: Props) {
@@ -88,24 +91,43 @@ export default function RunReview(scope: Props) {
 
   const benchmark = view?.finished.find(item => item.digest === plan?.plan_digest)
 
+  const title = useRef<HTMLHeadingElement>(null)
+  const [opened, open] = useState(false)
+  useLayoutEffect(() => {
+    if (opened) restoreFocus(title.current)
+  }, [opened])
+
+  if (!opened) return scope.slot && createPortal(<button type="button" onClick={() => {
+    open(true)
+    void load()
+  }}>Task waits and process review</button>, scope.slot)
   return <section className="process-review">
-    <button type="button" disabled={busy} aria-expanded={!!view} onClick={() => {
-      if (view) { show(null); setDraft(''); setPlan(null); inform('') } else void load()
-    }}>{view ? 'Close process review' : 'Task waits and process review'}</button>
-    {view && <button type="button" disabled={busy} onClick={() => { void load() }}>Refresh review</button>}
+    <h2 ref={title} tabIndex={-1}>Task waits and process review</h2>
+    <button type="button" disabled={busy} onClick={() => { void load() }}>Refresh review</button>
+    <button type="button" disabled={busy} onClick={() => {
+      open(false)
+      show(null)
+      setDraft('')
+      setPlan(null)
+      inform('')
+      restoreFocus(document.getElementById('more-actions'))
+    }}>Close process review</button>
     {(busy || message) && <p role="status">{busy ? 'Checking run evidence…' : message}</p>}
     {view && !busy && <>
+      <h3>{view.waits.length ? <>Task waits ({view.waits.length}) · {view.waits.filter(wait => wait.reason === 'review').length} for review</>
+        : 'No task waits.'}</h3>
       {view.waits.map(wait => <TaskWait key={wait.step} {...wait} />)}
       <ProcessTiming {...view.timing} />
       <details>
         <summary>Recent runs on this version · {view.sample.length}</summary>
         <p>{view.spend}</p>
         {view.steps.map(step => <p key={step}>{step}</p>)}
-        {view.sample.filter(id => id !== scope.run).map(id => <button key={id} type="button" disabled={busy}
-          onClick={() => scope.visit(id, window.scrollY)}>{id}</button>)}
+        {view.sample.filter(id => id !== scope.run).map(id => <button key={id} type="button" title={id} disabled={busy}
+          onClick={() => scope.visit(id, window.scrollY)}>{shortId(id, view.sample)}</button>)}
       </details>
       {view.operator && <details>
         <summary>Evaluate this run or prepare a case</summary>
+        <h3>Evaluate this run</h3>
         <form onSubmit={event => {
           event.preventDefault()
           const form = new FormData(event.currentTarget)
@@ -121,6 +143,7 @@ export default function RunReview(scope: Props) {
           {view.judge && <label><input type="checkbox" name="judge" /> Send sanitized evidence to the configured judge</label>}
           <button disabled={busy}>Evaluate</button>
         </form>
+        <h3>Prepare case draft</h3>
         <form onSubmit={event => {
           event.preventDefault()
           const form = new FormData(event.currentTarget)

@@ -374,6 +374,8 @@ async def test_mcp_trigger(
         "kora_session",
         "kora_runs",
         "kora_cancel",
+        "kora_signal_run",
+        "kora_resolve_run",
         "kora_cost",
         "kora_attempt_trace",
         "kora_inputs",

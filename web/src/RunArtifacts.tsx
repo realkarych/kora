@@ -6,6 +6,7 @@ import {
 } from './api/artifacts'
 import { csrfToken } from './api/currentSession'
 import { readInputs, type PinnedGraph } from './api/runInputs'
+import { shortId } from './identifiers'
 import { restoreFocus } from './runNavigation'
 import { HistoryTime } from './EventInspector'
 import ArtifactDetail, { ArtifactName } from './ArtifactDetail'
@@ -155,7 +156,8 @@ export function RunPanel<T>({ identity, shortcut, compareInputs, returnLabel, tr
     const active = document.activeElement
     if (active === document.body || active === trigger.current || dialog.current?.contains(active)) {
       const target = denied && deniedOnClose ? trigger.current?.closest('dialog')?.querySelector('h2') : trigger.current
-      restoreFocus(target ?? document.querySelector<HTMLElement>('.run-header h1'))
+      restoreFocus(target?.getClientRects().length ? target
+        : document.getElementById('more-actions') ?? document.querySelector<HTMLElement>('.run-header h1'))
     }
   }
   const locked = applying && view === 'loading'
@@ -173,7 +175,9 @@ export function RunPanel<T>({ identity, shortcut, compareInputs, returnLabel, tr
       <div className="inspection-head">
         <div>
           <h2 tabIndex={-1} id={titleId} ref={heading}>{title}</h2>
-          {identity && <code>{identity}</code>}
+          {identity && <details><summary><code title={identity}>{shortId(identity)}</code></summary>
+            <code>{identity}</code>
+          </details>}
         </div>
         <button type="button" className={returnLabel ? 'inspection-return' : 'inspection-close'} aria-disabled={locked}
           aria-label={returnLabel ?? 'Close inspection'} onClick={() => { if (!locked) dialog.current?.close() }}>{returnLabel ?? '×'}</button>
@@ -240,17 +244,19 @@ function producer({ id, run_id, node_instance_id, attempt_id }: Producer): Produ
   return { id, run_id, node_instance_id, attempt_id }
 }
 
-function ArtifactRow({ item, edge, open }: { item: Artifact; edge?: Edge; open: (id: string) => void }) {
+function ArtifactRow({ item, peers, edge, open }: { item: Artifact; peers: Artifact[]; edge?: Edge; open: (id: string) => void }) {
   const id = edge ? 'peer-' + encodeURIComponent(edge.input_name) + '-' + item.id : item.id
   return <li>
     <button type="button" id={id} className="artifact-row" onClick={() => { open(id) }}>
       {edge && <span><ArtifactName value={edge.relation} /> · Input <ArtifactName value={edge.input_name} /></span>}
       <strong><ArtifactName value={item.output_name} /> <span>· <ArtifactName value={item.type_name} /></span></strong>
-      <code>{item.id}</code>
+      <code title={item.id}>Artifact {shortId(item.id, peers.map(peer => peer.id))}</code>
       {edge && <code>{item.run_id}</code>}
       {item.node_path && <span>Step <bdi>{item.node_path}</bdi></span>}
-      <code>{item.node_instance_id}</code>
-      <code>{item.attempt_id ?? 'No attempt recorded'}</code>
+      <code title={item.node_instance_id}>Instance {shortId(item.node_instance_id, peers.map(peer => peer.node_instance_id))}</code>
+      {item.attempt_id ? <code title={item.attempt_id}>
+        Attempt {shortId(item.attempt_id, peers.map(peer => peer.attempt_id ?? ''))}
+      </code> : <span>No attempt recorded</span>}
       <span>Published · {item.size} bytes · <ArtifactName value={item.payload_state} /></span>
       <span aria-hidden="true">→</span>
     </button>
@@ -327,6 +333,7 @@ export default function RunArtifacts({ completion, compareInputs, comparison, de
       const rows = screen.kind === 'list' ? screen.page.items.filter(item => !scope.attempt
         || (item.attempt_id === scope.attempt && (!scope.node || item.node_instance_id === scope.node)))
         : screen.page.items
+      const peers = rows.map(row => 'artifact' in row ? row.artifact : row)
       return <>
         {origin}
         {comparison && <p>Choose an artifact from this attempt to compare with the original run inputs.</p>}
@@ -350,12 +357,12 @@ export default function RunArtifacts({ completion, compareInputs, comparison, de
         {rows.length ? <ul className="artifact-list" role="list">{rows.map(row => {
           const edge = 'artifact' in row ? row : undefined
           const item = 'artifact' in row ? row.artifact : row
-          return <ArtifactRow key={JSON.stringify([edge?.input_name, item.id])} item={item} edge={edge}
+          return <ArtifactRow key={JSON.stringify([edge?.input_name, item.id])} item={item} peers={peers} edge={edge}
             open={id => { go({ kind: 'detail', producer: producer(item) }, id) }} />
         })}</ul> : <p role="status">{selection.kind === 'lineage' ? <>
           No related artifacts on this page.
-          {local && denyInputs && !scope.attempt && !cursor && !position.cursors.length
-            && <> Run inputs are available with transcript access. For a failed step, check Inputs and look for earlier summaries in Artifacts.</>}
+          {selection.direction === 'upstream' && local && denyInputs && !scope.attempt && !cursor && !position.cursors.length
+            && <> Check Run inputs for the original parameters.</>}
         </>
           : scope.attempt ? 'No artifacts for this attempt on this page.' : 'No published artifacts on this page.'}</p>}
       </>

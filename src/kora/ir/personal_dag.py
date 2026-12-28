@@ -23,6 +23,7 @@ from kora.ir.feedback import (
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.link_cycles import cyclic_vertices
 from kora.ir.node import ErrorClass
+from kora.ir.personal_extensions import EXTENSIONS, PersonalExtension, extension_spec
 from kora.ir.schema_keywords import SIMPLE_TYPES
 from kora.ir.topology import (
     AgentNode,
@@ -96,7 +97,12 @@ def project_hint(field: str, schema: JsonObject) -> str:
 
 def builtin_config(op: str, ports: list[str], spec: JsonObject) -> JsonObject:
     try:
-        validate_spec(op, spec, ports)
+        if op in EXTENSIONS:
+            extension_spec(op, spec)
+            if not ports or len(ports) != len(set(ports)):
+                raise InvalidTransform("Declare distinct extension inputs.")
+        else:
+            validate_spec(op, spec, ports)
     except InvalidTransform as error:
         if (
             op == "project"
@@ -130,6 +136,19 @@ def builtin_operation(config: JsonObject) -> tuple[str, list[str], JsonObject]:
     if config != builtin_config(op, ports, spec):
         raise InvalidTransform("Use only the fixed built-in command configuration.")
     return op, ports, spec
+
+
+def personal_extension(config: JsonObject) -> PersonalExtension | None:
+    cmd = config.get("cmd")
+    if (
+        not isinstance(cmd, list)
+        or len(cmd) != 3
+        or cmd[0] != BUILTIN
+        or cmd[1] not in EXTENSIONS
+    ):
+        return None
+    op, _, spec = builtin_operation(config)
+    return extension_spec(op, spec)
 
 
 def legacy_parameter(graph: Graph) -> str | None:
@@ -368,6 +387,10 @@ def check_operation_types(
     skipped: bool = False,
     absent_ports: frozenset[str] = frozenset(),
 ) -> None:
+    if op in EXTENSIONS:
+        if extension_spec(op, spec).output_schema != schema:
+            raise InvalidTransform("The extension output must match its schema.")
+        return
     if op == "project":
         for field, expression in spec.items():
             try:
@@ -592,6 +615,14 @@ def _validate_node(
             op, ports, spec = builtin_operation(
                 node.config.model_dump(mode="json", by_alias=True)
             )
+            if op in EXTENSIONS and (
+                isinstance(graph, Subgraph)
+                or node.retry is not MISSING
+                and (op != "step" or spec.get("effect") == "non_idempotent_write")
+            ):
+                raise InvalidTransform(
+                    "Use a top-level extension and retry only safe steps."
+                )
             if set(ports) != schemas.keys():
                 raise InvalidTransform(
                     "The ordered ports must match the declared inputs."

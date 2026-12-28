@@ -144,6 +144,7 @@ async def test_personal_run_corrects_and_replays_one_pinned_start(
         events = await kora(
             ["events", saved.run_id, "--state-dir", str(directory), "--json"], {}
         )
+        actions = await kora(["actions", saved.run_id, "--receipt"], home)
     finally:
         stopped = await kora(["down", "--json"], home)
     idle = await kora(["down", "--json"], profile)
@@ -167,6 +168,10 @@ async def test_personal_run_corrects_and_replays_one_pinned_start(
     assert error["code"] == "API003"
     assert error["details"]["field_path"] == "params.issue"
     assert corrected.code == replayed.code == events.code == result.code == 0
+    assert actions.code == 0
+    page = json.loads(actions.stdout)
+    assert page["run_id"] == saved.run_id
+    assert page["items"] == []
     assert direct.code == pinned.code == human.code == schema.code == 0
     selection = f"--namespace default --state-dir {shlex.quote(str(directory))}"
     for command in ("events", "result"):
@@ -203,6 +208,7 @@ async def test_personal_run_corrects_and_replays_one_pinned_start(
         replayed,
         deployed,
         result,
+        actions,
         stopped,
         idle,
     ):

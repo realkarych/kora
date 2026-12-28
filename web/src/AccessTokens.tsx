@@ -114,7 +114,7 @@ export default function AccessTokens({ marker, expire, close, interrupted, chang
   function cancelRevoke() {
     if (!confirm) return
     setConfirm(undefined)
-    restoreFocus(confirm.button)
+    queueMicrotask(() => { restoreFocus(confirm.button) })
   }
 
   return <section className="access-tokens" aria-labelledby="tokens-heading" onKeyDown={event => {
@@ -125,7 +125,7 @@ export default function AccessTokens({ marker, expire, close, interrupted, chang
     }
   }}>
     <div className="token-actions">
-      <h2 ref={heading} id="tokens-heading" tabIndex={-1}>Access tokens</h2>
+      <h2 ref={heading} id="tokens-heading" tabIndex={-1} className="focus-heading">Access tokens</h2>
       {!receipt && !denied && <button type="button" onClick={dismiss} disabled={!!pending}>
         <Icon name="refresh" />Refresh tokens
       </button>}
@@ -150,7 +150,7 @@ export default function AccessTokens({ marker, expire, close, interrupted, chang
           <div>Created <HistoryTime timestamp={item.created_at} /></div>
           <div>Expires <HistoryTime timestamp={item.expires_at} /></div>
           <button type="button" className="token-revoke" aria-describedby={'token-' + item.token_id}
-            aria-expanded={confirm?.id === item.token_id}
+            hidden={confirm?.id === item.token_id}
             onClick={event => { setConfirm({ id: item.token_id, button: event.currentTarget }) }}>Revoke</button>
           {confirm?.id === item.token_id && <div className="token-actions">
             <p id="revoke-warning">This stops clients using this token immediately.</p>

@@ -30,6 +30,8 @@ from kora.engine.agent_records import (
 )
 from kora.engine.approval_cost_totals import weakest
 from kora.engine.attempt_inputs import AttemptInputsRejected
+from kora.engine.personal_publication import record_simulation, simulation_target
+from kora.engine.personal_signals import signal_output
 from kora.engine.quote_evidence import QuotePayloadMissing
 from kora.engine.report_inputs import BranchValue, MissingSelection, SummarySource
 from kora.engine.run_input_values import RunInputValueRejected
@@ -41,6 +43,8 @@ from kora.ir.cost import UsageCoverage, UsageRow
 from kora.ir.feedback import ReportTarget
 from kora.ir.graph_json import GraphValueRejected
 from kora.ir.json import JsonObject, JsonShapeError, JsonValue
+from kora.ir.personal_dag import personal_extension
+from kora.ir.personal_extensions import Signal, SimulationSpec
 from kora.ir.structured_output import same_descriptor
 from kora.ir.transforms import InvalidTransform
 from kora.ir.vcs_ref_json import canonical_bytes
@@ -66,6 +70,7 @@ from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.standalone.agent_artifacts import AgentArtifactError, AgentArtifacts
 from kora.standalone.feedback_report import FeedbackInvalid
 from kora.standalone.personal_diagnostics import ArtifactIssue, log_artifact_issue
+from kora.standalone.personal_publication import simulate, simulation_action
 from kora.standalone.report_result import ReportRequest, command_receipt
 
 
@@ -158,6 +163,22 @@ class AgentRecords:
                 self.clock,
                 self.identifiers,
             )
+            if self.team_namespace is None and isinstance(
+                personal_extension(dict(claim.resolved_config)), SimulationSpec
+            ):
+                if artifacts[0].payload is None:
+                    raise AgentRecordsRefused()
+                _, node_id = await simulation_target(
+                    connection,
+                    claim.namespace_id,
+                    claim.run_id,
+                    claim.node_path,
+                    claim.attempt_id,
+                )
+                action = simulation_action(
+                    claim.run_id, node_id, claim.node_path, artifacts[0].payload
+                )
+                await record_simulation(connection, node_id, action, self.clock.now())
         except (AgentRecordsRefused, PersonalResultError):
             raise_safe(RunResultUnavailable())
 
@@ -338,6 +359,31 @@ class AgentRecords:
             values,
         )
 
+    async def _resolve_extension(
+        self, namespace: str, attempt_id: str, request: ReportRequest
+    ) -> ReportRequest:
+        spec = request.extension
+        if isinstance(spec, Signal):
+            async with self.database.read_snapshot() as reader:
+                value = await signal_output(reader, attempt_id, spec)
+            return replace(request, resolved=value)
+        if isinstance(spec, SimulationSpec):
+            source = request.source
+            async with self.database.read_snapshot() as reader:
+                graph_id, node_id = await simulation_target(
+                    reader, namespace, source.run_id, source.node_path, attempt_id
+                )
+            result = await simulate(
+                namespace,
+                graph_id,
+                node_id,
+                source,
+                spec.destination,
+                source.resolve(request.summaries),
+            )
+            return replace(request, resolved=result)
+        return request
+
     async def _verified_outputs(
         self, namespace: str, snapshot: DagRecords
     ) -> tuple[dict[str, JsonObject], tuple[UsageRow, ...]]:
@@ -383,6 +429,9 @@ class AgentRecords:
                 request = ReportRequest(
                     source,
                     {item.name: results[item.node_path] for item in source.inputs},
+                )
+                request = await self._resolve_extension(
+                    namespace, summary.attempt_id, request
                 )
                 request.verify(output)
                 revision = required_text(
@@ -516,7 +565,9 @@ class AgentRecords:
                     if error.args == ("missing_field",):
                         log_artifact_issue(claim, ArtifactIssue.MISSING_FIELD)
                     raise
-                return request
+                return await self._resolve_extension(
+                    claim.namespace_id, claim.attempt_id, request
+                )
             async with self.database.read_snapshot() as connection:
                 saved = await read_agent_records(
                     connection,

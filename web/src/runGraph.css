@@ -1,14 +1,14 @@
 .run-workspace[data-mapped="true"] {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) 0;
-  grid-template-rows: auto auto [graph] auto auto 1fr;
+  grid-template-rows: auto auto auto [graph] auto [report] auto [events] 1fr;
   align-items: start;
   margin-top: 16px;
 }
 
 .run-workspace[data-mapped]:has(.step-overview) { grid-template-columns: auto minmax(0, 1fr) var(--inspector); }
-.run-workspace > .run-tools { grid-area: 1 / 2 / graph / -1; }
-.run-workspace .graph-tabs { grid-area: 1 / 1; padding: 2px 0 12px; }
+.run-workspace > .run-tools { grid-area: 1 / 1 / 2 / -1; }
+
 .run-tools, .graph-tabs, .graph-tabs > div, .graph-stage button, .step-overview button,
 .map-links, .canvas-tools, .wire-key, .node-heading, .node-status, .state-unknown {
   display: flex;
@@ -41,7 +41,7 @@
   color: var(--text);
 }
 
-.graph-tabs select, .map-links select {
+.graph-context select, .map-links select {
   font: inherit;
   color: inherit;
   background: var(--canvas);
@@ -51,7 +51,7 @@
   border-radius: 6px;
   padding: 5px 8px;
 }
-.graph-tabs select { max-width: min(100%, 16rem); }
+.graph-context select { max-width: min(100%, 16rem); }
 .graph-stage {
   grid-column: 1 / 3;
   grid-row: graph;
@@ -62,6 +62,8 @@
   border-radius: 12px 12px 0 0;
   background: var(--plane);
 }
+.run-report { grid-row: report; }
+.run-evidence { grid-row: events; }
 .run-evidence, .run-report {
   min-width: 0;
   grid-column: 1 / 3;
@@ -276,10 +278,21 @@
   .overview-title .graph-link span span { display: none; }
 }
 .overview-title button, .find-step > div button { flex: none; margin-left: auto; color: var(--muted); padding: 5px; }
-.step-outcome { margin-block: 16px; padding: 12px 14px; background: var(--surface); border-radius: 10px; }
+.step-outcome { margin-block: 8px; }
+.step-outcome:empty { display: none; }
+.graph-stage[data-single="true"] { height: clamp(218px, 28dvh, 288px); }
+.graph-stage[data-single="true"] .map-steps { padding-top: 12px; }
+.graph-stage[data-single="true"] .map-toolbar { padding-left: 8px; }
+.graph-context, .delivery-warning { grid-column: 1 / -1; }
+.graph-context { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--muted); margin-bottom: 8px; }
+.instance-events { margin-top: 12px; }
+.instance-events summary { padding-block: 8px; color: var(--accent); }
+.instance-events > code { display: inline; }
+.instance-events > button { margin-top: 8px; }
+.step-overview dl { margin-top: 8px; }
+.step-overview section:last-child { margin-bottom: 0; }
 .step-outcome:has([data-shape="failure"]) { background: var(--danger-bg); color: var(--danger); }
 .step-outcome:has([data-shape="person"]) { background: var(--attention-bg); color: var(--attention); }
-.step-outcome:has([data-shape="success"]) { background: var(--positive-bg); color: var(--positive); }
 .step-outcome .run-state { font-size: 14px; }
 .review-queues { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .step-overview .review-queues button { border-color: var(--field); padding: 5px 8px; font-size: 13px; color: var(--text); }
@@ -336,16 +349,10 @@
 .run-timeline .event-filter { padding: 12px 20px; background: var(--selected); }
 
 @media (min-width: 1001px) {
-  .run-workspace .graph-tabs { max-width: max(285px, 100vw - 710px); }
-  [data-mapped="true"] > .run-tools:has(> .run-cost[data-expanded="true"]):not(:has(> p)) { display: contents; }
-  .run-tools > .run-inspections { grid-area: 1 / 2 / 2 / -1; justify-self: end; }
-  .run-tools > .run-cost[data-expanded="true"] { grid-area: 2 / 1 / graph / -1; margin-bottom: 12px; }
   .run-workspace:has(.step-overview) > :is(.graph-stage, .run-evidence) { border-start-end-radius: 0; border-end-end-radius: 0; }
 }
 @media (max-width: 1000px) {
   .run-workspace[data-mapped="true"], .run-workspace[data-mapped]:has(.step-overview) { display: flex; flex-direction: column; align-items: stretch; }
-  .run-workspace > .graph-tabs { order: -2; }
-  .run-workspace > .run-tools { order: -1; }
   .step-overview {
     grid-column: 1 / 3;
     grid-row: 3;

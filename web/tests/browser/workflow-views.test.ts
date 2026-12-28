@@ -57,7 +57,7 @@ await test('literal evidence and an unsupported diagnosis require human review w
 
   const html = renderToStaticMarkup(createElement(DualAssessment, view))
 
-  assert.match(html, /needs_human_review/u)
+  assert.match(html, /Needs human review.*<details>.*<code>needs_human_review<\/code>/u)
   assert.match(html, /Passed.*Upload cancelled.*Does not support.*package.log/u)
   assert.match(html, /Model version unknown/u)
   assert.match(html, /Eligible<\/dt><dd>10.*Selected<\/dt><dd>4.*Scored<\/dt><dd>3.*Unknown<\/dt><dd>1.*Not selected<\/dt><dd>6/u)

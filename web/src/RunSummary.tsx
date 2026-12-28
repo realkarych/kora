@@ -1,4 +1,4 @@
-import { attemptUpdate, outstanding, reviewRequested, terminal } from './runStates'
+import { attemptUpdate, outstanding, reviewRequested, runEvent, terminal } from './runStates'
 import { restoreFocus } from './runNavigation'
 import Usage from './Usage'
 import { useLayoutEffect, useRef, useState } from 'react'
@@ -103,8 +103,8 @@ function Steps({ mapped, events, result, inspectStep, inspecting }: StepProps & 
     const node = event.node_instance_id
     if (node && !nodes.has(node) && event.kind.startsWith('node.')) nodes.set(node, event)
   }
-  if (!nodes.size && !result) return null
-  const records = nodes.size > 0 && <>
+  if (!nodes.size) return null
+  const records = <>
     <h2>Step events on this page</h2>
     <p>Latest visible updates, ordered by node event</p>
     <ul ref={list}>{Array.from(nodes, ([node, event]) => {
@@ -141,14 +141,7 @@ function Steps({ mapped, events, result, inspectStep, inspecting }: StepProps & 
     })}</ul>
   </>
   return <div className="run-steps">
-    {mapped && records ? <details className="recorded-steps"><summary>Recorded step instances</summary>{records}</details> : records}
-    {result && <details>
-      <summary>Run identifiers</summary>
-      <dl>
-        <dt>Graph version</dt><dd><code>{result.graph_version_id}</code></dd>
-        <dt>Final attempt</dt><dd><code>{result.attempt_id}</code></dd>
-      </dl>
-    </details>}
+    {mapped ? <details className="recorded-steps"><summary>Recorded step instances</summary>{records}</details> : records}
   </div>
 }
 
@@ -229,24 +222,16 @@ function Failure({ read }: { read: Exclude<ResultRead, Saved | { kind: 'cancelle
   return <p role={waiting ? 'status' : undefined}><code>{code}</code> {message}{request && <> Request <code>{request}</code></>}</p>
 }
 
-function runEvent(events: RunEvent[]) {
-  return events.find(item => item.node_instance_id === null && item.attempt_id === null && item.kind.startsWith('run.'))
-}
-
 function Summary({ mapped, events, inspectStep, inspecting, saved, usage, children }: StepProps & Pick<Props, 'usage'> & {
   saved?: Saved
   children?: React.ReactNode
 }) {
   const event = runEvent(events)
-  const state = saved?.result.status ?? event?.kind.slice('run.'.length)
   return <section className="run-summary" data-output={!!saved} aria-label="Run summary" tabIndex={-1}>
     <div className="run-output">
       <div className="result-status">
-        {state !== undefined
-          ? <RunState run state={state}>{event && <EventKind event={event} />}</RunState>
-          : <strong>No run state on this page</strong>}
         {event && <EventDetails event={event} />}
-        {state === 'cancelled' && outstanding(events) && <span>Cleanup may still be pending. Check attempts in Run cost.</span>}
+        {event?.kind === 'run.cancelled' && outstanding(events) && <span>Cleanup may still be pending. Check attempts in Run cost.</span>}
         {children}
       </div>
       <ReviewResponse events={events} />
@@ -345,10 +330,7 @@ function RunStatus(props: Props) {
   if (access === 'unavailable') return <Summary {...props}>Check your access in Account and access.</Summary>
   if (access === 'denied') return <Summary {...props}>{denied}</Summary>
   if (props.observedEnd === 'run.failed' || props.observedEnd === 'run.cancelled') {
-    const outcome = props.observedEnd === 'run.failed' ? 'Run failed. ' : 'Run cancelled. '
-    return <Summary {...props}>
-      <span>{!terminal(props.events) && outcome}No saved result. Inspect the events, inputs or available artifacts.</span>
-    </Summary>
+    return <Summary {...props}><span>No saved result.</span></Summary>
   }
   return <Result {...props} />
 }

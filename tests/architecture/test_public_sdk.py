@@ -16,11 +16,17 @@ from kora.errors import (
 )
 from kora.eval import EvaluatorStep
 from kora.extensions import EvaluatorStep as ExtensionStep
-from kora.extensions import PublisherTarget, StepContract, TriggerAdapter
-from kora.graph import CompiledGraph, CompileFindings, Runtime, graph
+from kora.extensions import (
+    EvaluatorTask,
+    PublisherGrant,
+    PublisherTarget,
+    StepContract,
+    TriggerAdapter,
+)
+from kora.graph import CompiledGraph, CompileFindings, Runtime, graph, node
 from kora.harness import GPT_5_4, MEDIUM, Claude, Codex, Pi
 from kora.policy import AgentConfig, Retry, RetryOn, ToolPolicy
-from kora.protocols import publisher, step, trigger
+from kora.protocols import evaluator, publisher, step, trigger
 from tests.engine.graph_output_cases import child
 from tests.support.observability import run_python
 
@@ -81,6 +87,11 @@ def test_public_root_and_extension_contracts() -> None:
     assert inspect.iscoroutinefunction(Client.deploy)
     assert Graph is graph
     assert EvaluatorStep is ExtensionStep
+    assert EvaluatorTask is evaluator.EvaluatorTask
+    assert PublisherGrant is publisher.Grant
+    assert all(
+        callable(op) for op in (node.step, node.wait, node.evaluate, node.publish)
+    )
     assert PublisherTarget is publisher.Target
     assert StepContract is step.StepContract
     assert TriggerAdapter is trigger.TriggerAdapter
@@ -151,3 +162,31 @@ def test_harness_and_policy_types() -> None:
     assert retry.retry_on == [RetryOn.TIMEOUT]
     assert "tool_policy" in AgentConfig.model_fields
     assert "allow" in ToolPolicy.model_fields
+
+
+@pytest.mark.parametrize(
+    "effect", ["read_only", "idempotent_write", "non_idempotent_write"]
+)
+def test_personal_step_retry_eligibility(tmp_path: Path, effect: str) -> None:
+    sample = (
+        Path(__file__).resolve().parents[2] / "examples/personal-extensions/graph.py"
+    )
+    graph_path = tmp_path / "graph.py"
+    graph_path.write_text(
+        sample.read_text()
+        .replace(
+            "from kora import Graph",
+            "from kora import Graph\nfrom kora.policy import Retry",
+        )
+        .replace(
+            f'effect="{effect}",', f'effect="{effect}", retry=Retry(max_attempts=2),'
+        )
+    )
+
+    compiled = compile_graph(graph_path)
+
+    if effect == "non_idempotent_write":
+        assert isinstance(compiled, CompileFindings)
+        assert compiled.diagnostics.errors[0].code == "IR028"
+    else:
+        assert isinstance(compiled, CompiledGraph)

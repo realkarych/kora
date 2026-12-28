@@ -50,7 +50,7 @@ const review = {
 
 async function inspectStates(page: Page, directory: string) {
   const summary = page.getByRole('region', { name: 'Run summary' })
-  const states = summary.locator('.run-state')
+  const states = page.locator('.run-version [data-state="unknown"], .run-summary .run-state')
   const request = page.getByRole('button', { name: 'Review in Inbox' })
   await request.waitFor()
   await page.evaluate(async () => { await document.fonts.ready })
@@ -61,7 +61,7 @@ async function inspectStates(page: Page, directory: string) {
   ])
   assert.equal(await states.locator('svg[aria-hidden="true"]').count(), 7)
   assert.equal(await summary.locator('[data-shape="person"]').count(), 1)
-  assert.match(await summary.innerText(), /Unknown state · run.future/u)
+  assert.match(await page.locator('.run-version').innerText(), /Unknown state · run.future/u)
   assert.match(await summary.innerText(), /Unknown state · node.future/u)
   for (const colorScheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme })
@@ -87,10 +87,11 @@ async function inspectStates(page: Page, directory: string) {
   assert(await request.evaluate(el => getComputedStyle(el).outlineStyle !== 'none'))
   await summary.evaluate(el => { el.style.zoom = '' })
   await page.emulateMedia({ forcedColors: 'none' })
-  await page.getByRole('button', { name: 'Cost and actions' }).press('Enter')
+  await page.getByRole('button', { name: 'Skip to run tools' }).press('Enter')
 
   assert(await page.getByRole('button', { name: 'Show cost by attempt' }).evaluate(el => el === document.activeElement))
 
+  await page.getByRole('button', { name: 'More', exact: true }).press('Enter')
   await page.getByRole('button', { name: 'Events', exact: true }).press('Enter')
 
   assert(await page.getByRole('heading', { name: 'Events', exact: true }).evaluate(el => el === document.activeElement))
@@ -305,8 +306,8 @@ async function claimedSteps(page: Page, show: (events: typeof latest) => void) {
 async function focusClearance(page: Page, account: Locator) {
   const steps = page.locator('.run-steps')
   const pairs = [
-    [account, page.getByRole('button', { name: 'Copy run ID' }), 'top'],
-    [page.getByRole('button', { name: 'Copy run ID' }), page.getByRole('button', { name: 'Reload latest' }), 'top'],
+    [account, page.getByRole('button', { name: 'Sign out' }), 'top'],
+    [page.locator('.run-ids summary'), page.getByRole('button', { name: 'Reload latest' }), 'top'],
     [steps.getByRole('button', { name: 'Inspect step ' + peer }), steps.getByRole('button', { name: 'Inspect step ' + node }), 'bottom'],
   ] as const
   await page.setViewportSize({ width: 320, height: 400 })
@@ -369,6 +370,7 @@ async function inspectCost(page: Page, directory: string, account: Locator) {
   respond = route => route.fulfill({ json: { ...tree, cost: empty, token_totals: totals,
     nodes: [{ ...step, cost: empty, attempts: [created, running] }] } })
 
+  if ((page.viewportSize()?.width ?? 1280) <= 640) await page.locator('#more-actions').press('Enter')
   await ledger.getByRole('button', { name: 'Show cost by attempt' }).press('Enter')
   await ledger.getByText('triage[1] #1 · running').waitFor()
 
@@ -529,7 +531,7 @@ async function inspectCost(page: Page, directory: string, account: Locator) {
 
   assert(await show.evaluate(button => button === document.activeElement))
   await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: 'Show cost by attempt' }).waitFor()
+  await page.locator('[data-inspect="Cost"]').waitFor({ state: 'attached' })
   await account.waitFor()
 
   assert(await opener.evaluate(button => button === document.activeElement))
@@ -738,7 +740,7 @@ export async function runStepChecks(directory: string) {
     assert.equal(await page.getByRole('button', { name: 'Review in Inbox' }).count(), 0)
     items = [row(9, 'run.cancelled', null, null), ...waiting]
     await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
-    await page.getByText('Run cancelled').waitFor()
+    await page.locator('.run-version [data-state="cancelled"]').waitFor()
 
     assert.equal(await page.getByText(/Cleanup may still be pending/u).count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Preview cancellation' }).count(), 0)

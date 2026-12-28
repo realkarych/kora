@@ -83,6 +83,8 @@ export async function candidateChecks() {
     await page.getByText(trial.candidate_id, { exact: true }).waitFor()
     await page.setViewportSize({ width: 320, height: 900 })
 
+    await page.locator('[data-disclosure="version"] summary').press('Enter')
+
     assert.equal(uploads.length, 1)
     assert(uploads[0]?.includes(ir))
     assert.deepEqual(JSON.parse(uploads[0] ?? ''), { graph, expected_revision: 4, ir: JSON.parse(ir) as unknown, resources: [] })

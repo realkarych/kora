@@ -14,6 +14,7 @@ from kora.ir import ErrorClass
 from kora.ir.agent_workspace import HarnessOptions, PersonalHarness
 from kora.ir.json import JsonObject
 from kora.ir.node import ExecutionFailureReason
+from kora.ir.personal_extensions import Module, Signal
 from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.models.first_agent import (
     FirstAgentInstallation,
@@ -59,6 +60,7 @@ from kora.standalone.personal_exchange import (
     PersonalClient,
     TurnDelivery,
 )
+from kora.standalone.personal_steps import run_module
 from kora.standalone.report_process import ReportInvalid, ReportProcessError, run_report
 from kora.standalone.report_result import ReportResult, UnavailableReport
 from kora.standalone.trace_capture import capture_for
@@ -280,20 +282,44 @@ class PersonalWorker:
                 async with self._attempt_stop(
                     client, attempt, heartbeat
                 ) as attempt_stop:
-                    raw = await run_report(
-                        payload=report.stdin(),
-                        builtin=report.builtin,
-                        deadline=asyncio.get_running_loop().time() + budget,
-                        stop=attempt_stop,
-                        closure=closure,
-                    )
+                    extension = report.extension
+                    cutoff = asyncio.get_running_loop().time() + budget
+                    if isinstance(extension, Module):
+                        raw = await run_module(
+                            self.registry.parent.parent,
+                            claim,
+                            extension,
+                            report.source.resolve(report.summaries),
+                            cutoff,
+                            attempt_stop,
+                            closure,
+                        )
+                    elif isinstance(extension, Signal) and report.resolved is None:
+                        raise ReportProcessError()
+                    else:
+                        raw = await run_report(
+                            payload=report.stdin(),
+                            module_source=(
+                                b"import sys\nsys.stdout.write(sys.stdin.read())"
+                                if report.resolved is not None
+                                else None
+                            ),
+                            builtin=report.builtin,
+                            deadline=cutoff,
+                            stop=attempt_stop,
+                            closure=closure,
+                        )
                 outcome = ReportResult(
                     raw, (self.clock.monotonic_ns() - started) // 1_000_000
                 )
             except (ApiError, ClientError):
                 outcome = ErrorClass.INFRASTRUCTURE
             except ReportInvalid as invalid:
-                if report.builtin and invalid.execution_reason is None:
+                if (
+                    report.builtin
+                    and report.extension is None
+                    and invalid.execution_reason is None
+                ):
                     issue = projection_issue(report.document())
                     if issue is not None:
                         log_artifact_issue(claim, issue)
@@ -306,6 +332,8 @@ class PersonalWorker:
                 outcome = ErrorClass.ARTIFACT_INVALID
                 reason = invalid.execution_reason
             except ReportProcessError as failure:
+                if closure.awaiting_launch:
+                    await complete(asyncio.to_thread(self._unstarted, closure))
                 outcome = ErrorClass.COMMAND_FAILED
                 reason = (
                     ExecutionFailureReason.WORKER_SHUTDOWN

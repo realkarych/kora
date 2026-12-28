@@ -1,3 +1,4 @@
+import { shortId } from './identifiers'
 import { QuoteEvidence } from './QuoteEvidence'
 import Icon from './Icon'
 import { useNavigationLock } from './navigationLock'
@@ -247,7 +248,7 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
       }
     }}>
     <div className="graph-toolbar">
-      <button type="button" disabled={sending} onClick={close}><Icon name="back" />{initial ? 'Close review' : 'Back to session'}</button>
+      {initial && <button type="button" disabled={sending} onClick={close}><Icon name="back" />Close review</button>}
       {(!initial || view?.kind !== 'finished') && <button type="button" disabled={!view || sending || checking} onClick={refresh}>
         {initial ? 'Refresh question' : view?.kind === 'page' ? 'Refresh Inbox' : 'All questions'}
       </button>}
@@ -274,7 +275,7 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
         }}>
           <strong><bdi>{entry.question}</bdi></strong>
           <Deadline deadline={entry.deadline} now={now} />
-          <code>{entry.graph} / {entry.step} · {entry.run_id}</code>
+          <code title={entry.run_id}>{entry.graph} / {entry.step} · {shortId(entry.run_id, view.items.map(row => row.run_id))}</code>
         </button>
       </li>)}</ul>
       {view.next && <button type="button" onClick={() => { if (view.next) send({ kind: 'list', cursor: view.next }) }}>

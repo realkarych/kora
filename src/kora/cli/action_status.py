@@ -9,7 +9,11 @@ from kora.client.settings import (
     read_namespace,
 )
 from kora.client.transport import ListedActions
-from kora.models.action_status import ExternalActionPage, PublicationAction
+from kora.models.action_status import (
+    DryRunAction,
+    ExternalActionPage,
+    PublicationAction,
+)
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 from kora.protocols.identity import instant_wire
 
@@ -27,6 +31,12 @@ ACTIONS_FINISHED = CATALOG.register(
 def format_actions(page: ExternalActionPage) -> str:
     lines: list[str] = []
     for item in page.items:
+        if isinstance(item, DryRunAction):
+            lines.append(
+                f"Dry run {item.step} {item.destination} {item.status} "
+                f"{item.intent_digest}"
+            )
+            continue
         if isinstance(item, PublicationAction):
             lines.append(
                 f"{instant_wire(item.observed_at)} {item.step} "
@@ -65,6 +75,7 @@ def actions_command(
     limit: str | None,
     cursor: str | None,
     as_json: bool,
+    lookup: str | None = None,
 ) -> None:
     """Run `kora actions` against the configured HTTP API."""
 
@@ -80,6 +91,7 @@ def actions_command(
                 run_id,
                 limit=limit,
                 cursor=cursor,
+                lookup=lookup,
             )
 
     report(

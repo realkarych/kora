@@ -121,6 +121,9 @@ from kora.standalone.worker_dispatch import MAX_SLOTS, WorkerDispatch
 class PersonalService:
     worker_type: type[PersonalWorker] = PersonalWorker
 
+    def data_directory(self, database: Database) -> Path:
+        return database.settings.sqlite_path.parent
+
     def process_identity(self) -> IdentityObservation:
         return NativeIdentityReader().read(os.getpid())
 
@@ -141,11 +144,11 @@ class PersonalService:
         self.database = database
         self.clock = clock
         self.diagnostics = diagnostics
-        self.root = database.settings.sqlite_path.parent
         self.executable = executable
         self.executables: dict[PersonalHarness, Path] = dict(additional_agents or {})
         self.executables[harness] = executable
         self.review_provider = review_provider
+        self.root = self.data_directory(database)
         location = self.root.stat()
         domain = sha256(f"{location.st_dev}:{location.st_ino}".encode()).hexdigest()
         self.recovery = PersonalRecovery(self.root, "domain-" + domain, clock)

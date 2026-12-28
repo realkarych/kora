@@ -29,6 +29,7 @@ from kora.db.tables import (
     FINISHED_NODE_STATUSES,
     approval_request,
     attempt,
+    event,
     node_instance,
     run,
     wait,
@@ -231,7 +232,22 @@ async def _admitted_nodes(
                 node.id.in_(ids),
                 attempt.c.number.between(1, node.attempt_count - 1),
                 attempt.c.status == "failed",
-                attempt.c.error_class.in_(RETRYABLE),
+                or_(
+                    attempt.c.error_class.in_(RETRYABLE),
+                    and_(
+                        attempt.c.error_class == "infrastructure",
+                        select(event.c.id)
+                        .where(
+                            event.c.run_id == run_id,
+                            event.c.attempt_id == attempt.c.id,
+                            event.c.kind == "run.retry_authorized",
+                            event.c.at == attempt.c.finished_at,
+                        )
+                        .exists()
+                        if profile.personal_codex
+                        else false(),
+                    ),
+                ),
                 attempt.c.recovery_required.is_(False),
                 attempt.c.execution_state == "stopped",
                 attempt.c.current_dispatcher_open.is_(False),

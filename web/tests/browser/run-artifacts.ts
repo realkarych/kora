@@ -47,7 +47,13 @@ const item = {
   error_class: null, observed_at: at,
 }
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
-const press = (page: Page, name: string) => button(page, name).press('Enter')
+async function press(page: Page, name: string) {
+  if (name === 'Preview cancellation' || (page.viewportSize()?.width ?? 1280) <= 640
+    && ['Show run artifacts', 'Show external actions'].includes(name) && !await page.locator('dialog[open]').count()) {
+    await button(page, 'More').press('Enter')
+  }
+  await button(page, name).press('Enter')
+}
 const escape = (page: Page) => page.keyboard.press('Escape')
 
 async function appearance(page: Page, directory: string, name: string) {
@@ -270,6 +276,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   })
 
   await page.goto(url)
+  await press(page, 'More')
   await button(page, 'Preview cancellation').waitFor()
   await page.evaluate(fontsReady)
 
@@ -289,7 +296,9 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(requests.length, 0)
 
   await page.locator('.inspect-event').press('Enter')
-  await page.getByText(/Open an earlier summary/u).waitFor()
+  await page.getByText('Check the events for this step.').waitFor()
+  assert.equal(await page.getByText(/Open an earlier summary/u).count(), 0)
+  assert.equal(requests.length, 0)
   await press(page, 'Run artifacts')
   await dialog.getByRole('button', { name: /summary · StructuredOutput/u }).waitFor()
 
@@ -477,7 +486,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await output.waitFor()
 
   assert.equal(await output.getByText(source.node_path, { exact: true }).count(), 1)
-  assert.equal(await output.getByText(source.node_instance_id, { exact: true }).count(), 1)
+  assert.equal(await output.getByTitle(source.node_instance_id).innerText(), 'Instance node_…' + source.node_instance_id.slice(-6))
 
   await appearance(page, directory, 'artifact-list')
   await output.press('Enter')
@@ -508,7 +517,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
 
     assert.equal(await producer.getAttribute('href'), '/console/runs/default/' + peer.run_id)
     assert.equal(await switches.count(), 0)
-    assert.equal(await dialog.getByText(/Run inputs are available/u).count(), 0)
+    assert.equal(await dialog.getByText(/Check Run inputs/u).count(), 0)
     if (direction === 'Upstream') await appearance(page, directory, 'lineage-producer')
 
     await press(page, '← Back')
@@ -535,15 +544,15 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await press(page, 'Next page')
   await dialog.getByText('No related artifacts on this page.').waitFor()
 
-  assert.equal(await dialog.getByText(/Run inputs are available/u).count(), 0)
+  assert.equal(await dialog.getByText(/Check Run inputs/u).count(), 0)
   assert(await button(page, 'First page').isVisible())
   await press(page, '← Back')
   await preview.waitFor()
 
   await press(page, 'Upstream')
-  await dialog.getByText(/Run inputs are available/u).waitFor()
+  await dialog.getByText(/Check Run inputs/u).waitFor()
 
-  assert.match(await dialog.getByRole('status').innerText(), /earlier summaries in Artifacts/u)
+  assert.doesNotMatch(await dialog.getByRole('status').innerText(), /earlier summaries/u)
 
   await press(page, '← Back')
   await preview.waitFor()
@@ -555,12 +564,13 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await producer.waitFor()
   await page.evaluate(fontsReady)
   await producer.press('Enter')
-  await page.getByText('messages v2').waitFor()
+  await page.getByRole('heading', { name: /Run history · messages/u }).waitFor()
+  await button(page, 'Inspect version v2').waitFor()
   await page.getByRole('button', { name: 'Account and access, operator' }).waitFor()
   await page.evaluate(fontsReady)
 
   assert.equal(page.url(), peerUrl)
-  assert.equal(await page.locator('.run-identity .run-id').textContent(), peer.run_id)
+  assert.equal(await page.locator('.run-identity .run-id').getAttribute('title'), peer.run_id)
   assert.equal(await dialog.count(), 0)
 
   await page.goBack()

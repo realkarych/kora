@@ -28,6 +28,8 @@ from kora.ir.graph_json import (
     scalar_text,
 )
 from kora.ir.json import JsonObject, JsonValue
+from kora.ir.personal_dag import personal_extension
+from kora.ir.personal_extensions import PersonalExtension
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import raise_safe
 from kora.protocols.worker_claim_policy import prepare_node_policy
@@ -78,6 +80,7 @@ class PreparedClaimMaterial:
     published_inputs: tuple[PublishedInput, ...]
     gate: BranchGate | None = None
     body_timeout: str | None = None
+    extension: PersonalExtension | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -489,6 +492,7 @@ def _prepare(
         node.published_inputs,
         node.gate,
         node.body_timeout,
+        personal_extension(node.config),
     )
 
 

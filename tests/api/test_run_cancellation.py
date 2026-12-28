@@ -7,7 +7,8 @@ from typing import cast
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import insert, select, text, update
+from sqlalchemy import Connection, Update, insert, select, text, update
+from sqlalchemy import event as sql_events
 
 from kora.api.application import create_application
 from kora.api.console_assets import ConsoleAssets
@@ -21,7 +22,7 @@ from kora.conformance.capture import Capture
 from kora.db.connection import Database, Dialect
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.reads import has_physical_attempt
-from kora.db.tables import event, run
+from kora.db.tables import event, run, wait
 from kora.db.team_authentication import TeamDirectory
 from kora.engine.claim_context import claim_worker
 from kora.engine.locks import Scope, ScopeKind, TransitionLocks
@@ -385,6 +386,93 @@ async def test_active_cancel_paging_and_verified_worker_release(
     assert final.run_status == "cancelled"
     assert not final.cancellable
     assert final.outstanding_attempts == 0
+
+
+@pytest.mark.asyncio
+async def test_console_signal_withholds_receipt_when_session_revoked_at_commit(
+    database: Database,
+    heartbeat_api: tuple[ClaimCase, AuthorityClock, ApiExchange],
+) -> None:
+    case, clock, worker_app = heartbeat_api
+    parent = case.binding.run
+    await admit_expiry_run(database, case, "1h")
+    await token(database, parent.namespace_id)
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        node = await seed.node(parent.run_id, "release", "waiting")
+        wait_id = seed.new_id()
+        await writer.execute(
+            insert(wait).values(
+                id=wait_id,
+                node_instance_id=node,
+                kind="admission",
+                status="open",
+                wake_at=clock.now() + timedelta(minutes=1),
+                subscription={
+                    "kind": "wait",
+                    "event": "confirmed",
+                    "timeout_seconds": 60,
+                    "output_schema": {"type": "object"},
+                },
+                **seed.stamps(),
+            )
+        )
+    authentication = StaticTokenAuthenticator({}, database)
+    console = InstalledConsole(ORIGIN, ConsoleAssets(b"document", {})).routes(
+        database, clock, authentication
+    )
+    app = create_application(
+        authentication,
+        worker_app.diagnostics,
+        clock,
+        RequestIds(),
+        run_events=RunEventRoute(database, clock),
+        run_cancellation=replace(routes(database, clock), personal_codex=True),
+        console=console,
+    )
+    run_id = "run_" + parent.run_id
+    path = f"/console/api/v1/namespaces/{NAMESPACE}/runs/{run_id}/signal"
+    async with (
+        lifespan(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=ORIGIN, trust_env=False
+        ) as browser,
+    ):
+        link = await browser.post(
+            LOGIN_LINK_PATH,
+            json={"namespace": NAMESPACE, "run_id": run_id},
+            headers=authorization(),
+        )
+        await browser.get(link.json()["url"], headers=REDEMPTION)
+        key = browser.cookies[SESSION]
+
+        def revoke(connection: Connection) -> None:
+            console.sessions.sessions.pop(key)
+
+        def on_write(connection: Connection, statement: object, *args: object) -> None:
+            if isinstance(statement, Update) and statement.table is wait:
+                sql_events.listen(connection, "commit", revoke)
+
+        engine = database.writer_engine.sync_engine
+        sql_events.listen(engine, "after_execute", on_write)
+
+        try:
+            response = await browser.post(
+                path,
+                json={"node": "release", "event": "confirmed", "payload": {}},
+                headers=mutation(browser),
+            )
+        finally:
+            sql_events.remove(engine, "after_execute", on_write)
+    async with database.read_transaction() as reader:
+        observed = await reader.scalar(
+            select(wait.c.observation).where(wait.c.id == wait_id)
+        )
+
+    assert observed == {"event": {}}
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "API009"
+    assert wait_id not in response.text
 
 
 @pytest.mark.asyncio

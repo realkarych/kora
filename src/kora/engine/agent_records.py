@@ -431,6 +431,21 @@ async def _contracts(
         ):
             raise AgentRecordsRefused()
     else:
+        if target["number"] != 1 and (
+            team
+            or local_team
+            or target["number"] != target["attempt_count"]
+            or not await retry_history_current(
+                connection,
+                namespace_id,
+                required_text(target["node_id"]),
+                target["number"],
+                payload(target, "input_bindings", _BINDING_BYTES),
+                personal_retry_policy(MISSING),
+                personal=True,
+            )
+        ):
+            raise AgentRecordsRefused()
         commands = [
             name
             for name, node in nodes.items()
@@ -461,7 +476,7 @@ async def _contracts(
         ):
             raise AgentRecordsRefused()
         if join is not None or chain is not None:
-            if target["subgraph_attempt"] != 1 or target["number"] != 1:
+            if target["subgraph_attempt"] != 1:
                 raise AgentRecordsRefused()
             successor = join or chain
         elif len(nodes) == 4:

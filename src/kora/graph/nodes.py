@@ -38,6 +38,58 @@ from kora.policy import Retry, TriggerRule
 class Nodes:
     """Step declarations available under node in a graph or a subgraph body."""
 
+    @staticmethod
+    def step(
+        node_id: str,
+        /,
+        *,
+        inputs: list[Input],
+        output_schema: type[BaseModel] | Schema,
+        sha256: str,
+        effect: Literal["read_only", "idempotent_write", "non_idempotent_write"],
+        secrets: list[str] | MISSING = MISSING,
+        retry: Retry | MISSING = MISSING,
+    ) -> TransformStep:
+        """Run a pinned Personal module with only its provisioned secret aliases."""
+        static_only()
+
+    @staticmethod
+    def wait(
+        node_id: str,
+        /,
+        *,
+        inputs: list[Input],
+        output_schema: type[BaseModel] | Schema,
+        event: str,
+        timeout_seconds: int,
+    ) -> TransformStep:
+        """Wait durably for a named operator event and expose its payload on .output."""
+        static_only()
+
+    @staticmethod
+    def evaluate(
+        node_id: str,
+        /,
+        *,
+        inputs: list[Input],
+        output_schema: type[BaseModel] | Schema,
+        sha256: str,
+    ) -> TransformStep:
+        """Run a pinned read-only evaluator over named inputs."""
+        static_only()
+
+    @staticmethod
+    def publish(
+        node_id: str,
+        /,
+        *,
+        inputs: list[Input],
+        output_schema: type[BaseModel] | Schema,
+        destination: str,
+    ) -> TransformStep:
+        """Simulate publication to a logical destination offline."""
+        static_only()
+
     @overload
     @staticmethod
     def agent(

@@ -211,7 +211,7 @@ export default defineConfig({
           label: 'Reference',
           translations: { ru: 'Справочник' },
           collapsed: true,
-          items: ['concepts', 'cli', 'dsl', 'schemas', 'nodes', 'data-flow', 'retries', 'integrations', 'settings', 'troubleshoot'],
+          items: ['concepts', 'cli', 'dsl', 'schemas', 'nodes', 'data-flow', 'retries', 'extensions', 'integrations', 'settings', 'troubleshoot'],
         },
       ],
     }),

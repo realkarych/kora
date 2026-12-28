@@ -57,7 +57,7 @@ kora preflight graph.py --json > preflight.json &&
 - `--param 'KEY=JSON'` passes one JSON literal (`run`, `trigger`, `schedule set`). Repeat per key and wrap strings in double quotes inside single shell quotes.
 - `--idempotency-key KEY` is optional. `run` and `trigger` request a new run by default. Use a [key for scripted retries](./runs.md#retry-a-start-from-a-script). `demo --run` reuses a built-in key unless you supply a new one.
 - `--graph-version gv_ID` pins a version on `trigger`, `launchable-graphs`, `set-default`, and `schedule set`.
-- `--state-dir PATH` selects a personal state directory on `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open`, and `doctor --personal`. Other commands read `KORA_STATE_DIR`. `eval review` also discovers the default Personal directory.
+- `--state-dir PATH` selects a personal state directory on `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `runs resolve`, `runs signal`, `actions`, `poll`, `extensions`, `secrets`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open`, and `doctor --personal`. Other commands read `KORA_STATE_DIR`. `eval review` also discovers the default Personal directory.
 - `--wait` and `--timeout SECONDS` wait `1` to `600` seconds (default `120`) on `trigger` and `result` (`run` and `demo --run` always wait and take `--timeout`).
 - `--limit N` and `--cursor TOKEN` paginate list endpoints (`1` to `100`) and `kora trace` (`--limit` accepts `1` to `50` on `--view turns` only). Keep the same filters, `--attempt`, `--view`, and `--limit` with `next_cursor`.
 
@@ -110,7 +110,12 @@ Guides in [Runs, costs, and traces](./runs.md).
 | `kora artifacts RUN_ID` | List published artifact metadata for a run |
 | `kora artifact ARTIFACT_ID` | Inspect artifact metadata, digests, and bounded JSON preview |
 | `kora lineage ARTIFACT_ID` | Follow `--direction upstream` or `downstream` artifact edges |
-| `kora actions RUN_ID` | List recorded external draft PR action statuses for a run |
+| `kora actions RUN_ID` | List external actions and dry runs. Use `--lookup DIGEST --receipt` to read a receipt |
+| `kora runs resolve RUN_ID` | [Resolve interrupted work](./runs.md) with `--retry` or `--fail` and optional `--revision` and `--attempt` |
+| `kora runs signal RUN_ID NODE EVENT` | Resume a wait with JSON on stdin |
+| `kora poll GRAPH VERSION SENDER` | Submit one `PollItem` on stdin |
+| `kora extensions install VERSION NODE FILE` | Install a [local module](./extensions.md). Use `remove VERSION NODE` to uninstall |
+| `kora secrets set VERSION NODE ALIAS` | Read one secret from stdin. Use `remove VERSION NODE ALIAS` to delete it |
 | `kora cancel RUN_ID` | Preview (`--preview`) or confirm (`--revision`, `--reason`) run cancellation |
 
 ### Automation and comparisons

@@ -1,7 +1,6 @@
 .run-list { margin-top: 16px; }
 .run-list .filters-toggle, .active-filters { display: none; }
 .runs-toolbar button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
-.runs-toolbar > button:first-child { border-color: transparent; color: var(--muted); padding-left: 0; }
 .runs-toolbar .refresh-runs { border-color: transparent; color: var(--muted); }
 .runs-toolbar, .runs-caption { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
 .run-list .runs-toolbar .open-run { margin: 0; text-decoration: none; border-color: var(--field); padding-inline: 12px; }

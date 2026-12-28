@@ -59,6 +59,8 @@ export async function accessTokenChecks(page: Page, origin: string) {
     const revoke = list.getByRole('button', { name: 'Revoke', exact: true })
     await revoke.press('Enter')
     await checkKeyboardFocus(list.getByRole('button', { name: 'Cancel' }))
+    assert.equal(await revoke.count(), 0)
+    assert.equal(await list.getByRole('button', { name: 'Confirm revocation' }).count(), 1)
     await page.keyboard.press('Escape')
     await checkKeyboardFocus(revoke)
 

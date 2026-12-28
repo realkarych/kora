@@ -5,7 +5,18 @@ sidebar:
   label: "Nodes"
 ---
 
-A personal graph can use `node.agent`, `node.transform`, `node.command`, `branch`, and `node.subgraph`. Assign each call except `branch(...)` to a distinct local variable. The examples below go inside your graph function. Check the [allowed imports](./dsl.md#allowed-imports) for the names each example uses. See [data flow](./data-flow.md) for connecting steps and [retries and subgraphs](./retries.md) for repeating them.
+A personal graph can use `node.agent`, `node.transform`, `node.command`, `node.step`, `node.wait`, `node.evaluate`, `node.publish`, `branch`, and `node.subgraph`. Assign each call except `branch(...)` to a distinct local variable. The examples below go inside your graph function. Check the [allowed imports](./dsl.md#allowed-imports) for the names each example uses. See [data flow](./data-flow.md) for connecting steps and [retries and subgraphs](./retries.md) for repeating them.
+
+## Personal extensions
+
+Use the [four extension node types](./extensions.md) at the top level of a graph. Each call takes a node ID, `inputs` and `output_schema`. Connect them via `.output`.
+
+| Node | Additional arguments |
+| --- | --- |
+| `node.step` | `sha256`, `effect`, optional `secrets` and `retry`. Retries are forbidden for `non_idempotent_write` |
+| `node.wait` | `event` and `timeout_seconds` from 1 to 31,536,000 |
+| `node.evaluate` | `sha256`. The output includes `outcome` |
+| `node.publish` | `destination` in `provider:alias` format. Publication is simulated locally |
 
 ## Agent nodes
 

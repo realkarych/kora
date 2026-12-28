@@ -5,6 +5,8 @@ import { restoreFocus, type Browse, type RunNavigation } from './runNavigation'
 import { NavigationLock } from './navigationLock'
 import ConsoleNav from './ConsoleNav'
 import { boundEnabled } from './api/boundInbox'
+import { CopyId } from './RunIdentity'
+import { shortId, personalId } from './identifiers'
 import Icon from './Icon'
 import RunTimeline from './RunTimeline'
 import SessionPanel, { SessionPreferences } from './SessionPanel'
@@ -172,6 +174,8 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
   }
   const enabled = phase === 'active' && marker !== undefined
   const owner = access?.kind === 'ready' ? access.page.owner : null
+  const avatar = owner && (authMode === 'oidc' || !personalId(owner)) ? initials(owner) : null
+  const command = scope ? `kora open ${scope.run} --namespace ${scope.namespace}` : 'kora open'
   const unlisted = access?.kind === 'ready' && !access.continued && access.page.next_cursor === null
     && !access.page.items.some(item => item.name === scope?.namespace)
   const resultAccess = !access ? 'checking' : access.kind !== 'ready' ? 'unavailable'
@@ -216,22 +220,22 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
           <ConsoleNav current={view ?? 'Runs'} active={!!view} locked={submitting} theme={theme} choose={setTheme}
             commits={commits} inbox={inbox} browse={(next, button) => { leave(button, () => { browse(next) }) }} />
         </> : <code>{namespace}</code>)}
-        {browser && <button className="graph-exit" type="button" onClick={() => { void signOut() }}>Sign out</button>}
         {scope && enabled && <button className="account" type="button" ref={account}
-          aria-haspopup="dialog" aria-label={owner ? `Account and access, ${owner}, ${initials(owner)}` : 'Account and access'}
+          aria-haspopup="dialog" aria-label={owner ? `Account and access, ${owner}${avatar ? ', ' + avatar : ''}` : 'Account and access'}
           aria-expanded={open}
           onClick={() => { if (marker !== csrfToken()) expire(); else setOpen(true) }}>
-          <bdi data-personal="" title={owner ?? 'Account'} className={owner ? 'avatar' : undefined}>
-            {owner ? initials(owner) : 'Account'}
+          <bdi data-personal="" title={owner ?? 'Account'} className="avatar">
+            {avatar || <Icon name="account" size={18} />}
           </bdi>
         </button>}
+        {namespace && enabled && !open && <button className="graph-exit" type="button" aria-label="Sign out" title="Sign out"
+          onClick={() => { void signOut() }}><Icon name="signOut" /><span>Sign out</span></button>}
       </div>
-      {scope && enabled && navigation.hasList(scope.namespace) && <button className="return-runs" type="button" disabled={submitting} onClick={() => {
-        if (marker !== csrfToken()) expire()
-        else navigate(() => navigation.backToList())
-      }}><Icon name="back" />Back to runs</button>}
-      <h1 tabIndex={-1} ref={heading}>{scope ? 'Run history' : view ?? 'Your session'}</h1>
-      {scope && !enabled && <code className="run-id">{scope.run}</code>}
+      {(!scope || !enabled) && <h1 tabIndex={-1} ref={heading}
+        className={view === 'Graphs' || view === 'Runs' ? 'focus-heading' : undefined}>
+        {scope ? 'Run history' : view ?? 'Your session'}
+      </h1>}
+      {scope && !enabled && <code className="run-id" title={scope.run}>{shortId(scope.run)}</code>}
     </header>
     {enabled ? <NavigationLock value={lock}>
       {scope && <RunTimeline key={generation} {...scope} access={resultAccess} unlisted={unlisted} marker={marker} suspended={open} expire={expire}
@@ -251,7 +255,10 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
         }}
         navigation={navigation} visit={(run, offset) => navigate(() => navigation.open(scope.namespace, run, offset))}
         refreshed={refresh} revokeReview={revokeReview} denyTranscripts={() => { denyTranscripts(true) }}
-        signOut={() => { void signOut() }} />}
+        runHeading={heading} back={navigation.hasList(scope.namespace) && <button className="return-runs" type="button" disabled={submitting} onClick={() => {
+          if (marker !== csrfToken()) expire()
+          else navigate(() => navigation.backToList())
+        }}><Icon name="back" />Back to runs</button>} />}
       {browser?.view === 'Inbox' && <Inbox namespace={browser.namespace} marker={marker} expire={expire} close={exitBrowser} />}
       {browser?.view === 'Commit reviews' && <BoundInbox namespace={browser.namespace} marker={marker} expire={expire} close={exitBrowser} />}
       {browser?.view === 'Runs' && <RunList key={generation} namespace={browser.namespace} marker={marker}
@@ -264,7 +271,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
         visit={position => navigate(() => navigation.fromList(position))} />}
       {browser?.view === 'Graphs' && <GraphCatalog ref={leaveGraph} initialGraph={browser.graph} namespace={browser.namespace} marker={marker} expire={expire}
         runs={graph => { navigate(() => navigation.openList(browser.namespace, graph)) }}
-        close={exitBrowser} visit={run => navigate(() => navigation.fromSession(browser.namespace, run))} />}
+        visit={run => navigate(() => navigation.fromSession(browser.namespace, run))} />}
       {!browser && (!scope || open) && <SessionPanel access={access} marker={marker} expire={expire} dialog={open} close={close} team={authMode === 'oidc'}
         browse={(namespace, view) => {
           if (marker !== csrfToken()) { expire(); return }
@@ -287,7 +294,9 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
           <a className="sign-in-link" href="/api/v1/auth/oidc/login">Sign in with OIDC</a>
         </> : <>
           <p className="sign-in-guide">Run this command in a terminal on the computer running Kora.</p>
-          <code className="sign-in-command">{scope ? `kora open ${scope.run} --namespace ${scope.namespace}` : 'kora open'}</code>
+          <code className="sign-in-command">{scope
+            ? <>kora open {scope.run} <span>--namespace</span> {scope.namespace}</> : command}</code>
+          <CopyId key={command} command label="Copy command" value={command} />
         </>}
       </>}
       {phase === 'signing-out' && 'Signing out…'}

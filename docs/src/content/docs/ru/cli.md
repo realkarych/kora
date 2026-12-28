@@ -57,7 +57,7 @@ kora preflight graph.py --json > preflight.json &&
 - `--param 'KEY=JSON'` передаёт один JSON-литерал (`run`, `trigger`, `schedule set`). Повторяйте для каждого ключа и берите строки в двойные кавычки внутри одинарных.
 - `--idempotency-key KEY` необязателен. По умолчанию `run` и `trigger` запрашивают новый запуск. Ключ полезен для [повтора запроса из скрипта](./runs.md#повтор-запроса-из-скрипта). У `demo --run` есть встроенный ключ. Укажите новый, чтобы повторить демо с новым вызовом модели.
 - `--graph-version gv_ID` закрепляет версию в `trigger`, `launchable-graphs`, `set-default` и `schedule set`.
-- `--state-dir PATH` выбирает локальный каталог состояния в `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open` и `doctor --personal`. Остальные команды читают `KORA_STATE_DIR`. Команда `eval review` также находит каталог Personal по умолчанию.
+- `--state-dir PATH` выбирает локальный каталог состояния в `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `runs resolve`, `runs signal`, `actions`, `poll`, `extensions`, `secrets`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open` и `doctor --personal`. Остальные команды читают `KORA_STATE_DIR`. Команда `eval review` также находит каталог Personal по умолчанию.
 - `--wait` и `--timeout SECONDS` задают ожидание от `1` до `600` секунд (по умолчанию `120`) в `trigger` и `result` (`run` и `demo --run` ждут всегда и принимают `--timeout`).
 - `--limit N` и `--cursor TOKEN` листают списки (`1`–`100`) и `kora trace` (`--limit` принимает `1`–`50` только для `--view turns`). Передавая `next_cursor`, сохраняйте те же фильтры, `--attempt`, `--view` и `--limit`.
 
@@ -110,7 +110,12 @@ kora preflight graph.py --json > preflight.json &&
 | `kora artifacts RUN_ID` | Список метаданных опубликованных артефактов запуска |
 | `kora artifact ARTIFACT_ID` | Метаданные, хеши и ограниченный JSON-предпросмотр артефакта |
 | `kora lineage ARTIFACT_ID` | Связи артефакта в направлении `--direction upstream` или `downstream` |
-| `kora actions RUN_ID` | Записанные статусы внешних черновиков PR для запуска |
+| `kora actions RUN_ID` | Статус внешних действий и пробных публикаций. Для поиска квитанции укажите `--lookup DIGEST --receipt` |
+| `kora runs resolve RUN_ID` | [Закрыть прерванную попытку](./runs.md) через `--retry` или `--fail` с необязательными `--revision` и `--attempt` |
+| `kora runs signal RUN_ID NODE EVENT` | Возобновить ожидание с JSON из stdin |
+| `kora poll GRAPH VERSION SENDER` | Принять один `PollItem` из stdin |
+| `kora extensions install VERSION NODE FILE` | Установить [локальный модуль](./extensions.md). Для удаления используйте `remove VERSION NODE` |
+| `kora secrets set VERSION NODE ALIAS` | Прочитать один секрет из stdin. Для удаления используйте `remove VERSION NODE ALIAS` |
 | `kora cancel RUN_ID` | Предпросмотр (`--preview`) и подтверждение (`--revision`, `--reason`) отмены |
 
 ### Автоматизация и сравнение

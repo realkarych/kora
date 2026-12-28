@@ -77,12 +77,15 @@ export async function runInspectionChecks(output: string) {
 
     assert.equal(reads, 0)
     assert.equal(schemaReads, 0)
-    assert(await page.getByText('feedback v7', { exact: true }).isVisible())
+    assert(await button('Inspect version v7').isVisible())
+    await page.locator('.run-ids summary').press('Enter')
     assert(await page.getByText(pin.graph_version_id, { exact: true }).isVisible())
-    assert(await summary.getByText('Run started').isVisible())
+    assert(await page.locator('.run-version [data-state="started"]').isVisible())
     assert(await summary.getByText('triage').isVisible())
     assert(await list.getByText('triage').isVisible())
 
+    await button('More').press('Enter')
+    assert.equal(schemaReads, 0)
     await button('Inspect version').click()
     await dialog.getByRole('region', { name: 'Published input schema JSON' }).waitFor()
 
@@ -94,7 +97,8 @@ export async function runInspectionChecks(output: string) {
     await preview.waitFor()
 
     assert.equal(await preview.innerText(), '{\n  "id": 9007199254740993,\n  "name": "<img>\\u202etext"\n}')
-    assert(await dialog.locator('.inspection-head').getByText(run).isVisible())
+    await dialog.locator('.inspection-head summary').press('Enter')
+    assert(await dialog.locator('.inspection-head').getByText(run, { exact: true }).isVisible())
     assert.equal(await dialog.locator('img').count(), 0)
     await page.keyboard.press('Escape')
     assert.equal(await preview.count(), 0)
@@ -140,7 +144,7 @@ export async function runInspectionChecks(output: string) {
 
     await button('Show cost by attempt').click()
     await ledger.getByText('triage #2 · running').waitFor()
-    await summary.getByText('Run started').waitFor()
+    await page.locator('.run-version [data-state="started"]').waitFor()
 
     assert(await ledger.getByText('Run subtotal · in progress (unsettled)').isVisible())
     assert.equal(await summary.getByText(/Elapsed|Branch target/u).count(), 0)
@@ -148,7 +152,7 @@ export async function runInspectionChecks(output: string) {
 
     await button('Refresh cost').click()
     await ledger.getByText('triage #2 · failed').waitFor()
-    await summary.getByText('Run failed').waitFor()
+    await page.locator('.run-version [data-state="failed"]').waitFor()
 
     assert.equal(await button('Check for result').count(), 0)
     assert(await summary.getByText(/No saved result/u).isVisible())
@@ -207,7 +211,8 @@ export async function runInspectionChecks(output: string) {
     assert(await button('Start run').isVisible())
 
     await page.goBack()
-    await button('Graph runs').press('Enter')
+    await button('More').press('Enter')
+    await button('Runs for this graph').press('Enter')
     await page.getByText(/No runs match/u).waitFor()
 
     assert.equal(page.url(), session)

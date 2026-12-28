@@ -2,7 +2,14 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, StrictBool, StrictStr, model_validator
 
-from kora.models.run_events import AttemptIdentity, NodeIdentity, RunIdentity
+from kora.ir.json import JsonObjectField, parse_json_object
+from kora.ir.personal_extensions import Alias
+from kora.models.run_events import (
+    ULID_PATTERN,
+    AttemptIdentity,
+    NodeIdentity,
+    RunIdentity,
+)
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.identity import Count, Sha256
 
@@ -64,3 +71,42 @@ class CancellationReceipt(BoundaryModel):
         if (self.status == "cancelled") != (self.outstanding_attempts == 0):
             raise ValueError("inconsistent cancellation outcome")
         return self
+
+
+class ResolveRunRequest(BoundaryModel):
+    revision: Sha256
+    decision: Literal["retry", "fail"]
+    attempt_id: AttemptIdentity | None = None
+
+
+class ResolutionReceipt(BoundaryModel):
+    run_id: RunIdentity
+    attempt_id: AttemptIdentity
+    decision: Literal["retry", "fail"]
+    next_attempt_id: AttemptIdentity | None
+
+    @model_validator(mode="after")
+    def consistent(self) -> Self:
+        if (self.decision == "retry") != (
+            self.next_attempt_id is not None
+        ) or self.attempt_id == self.next_attempt_id:
+            raise ValueError("inconsistent resolution")
+        return self
+
+
+class SignalRequest(BoundaryModel):
+    node: Alias
+    event: Alias
+    payload: JsonObjectField = Field(repr=False)
+
+    @model_validator(mode="after")
+    def bounded(self) -> Self:
+        parse_json_object(self.payload, max_bytes=16384)
+        return self
+
+
+class SignalReceipt(BoundaryModel):
+    run_id: RunIdentity
+    node: Alias
+    event: Alias
+    wait_id: Annotated[StrictStr, Field(pattern=f"^{ULID_PATTERN}$")]

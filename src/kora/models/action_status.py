@@ -78,6 +78,26 @@ class ExternalActionItem(BoundaryModel):
         return self
 
 
+class DryRunReceipt(BoundaryModel):
+    dry_run: Literal[True]
+    destination: LogicalName
+    status: Literal["created", "reconciled", "refused", "unknown"]
+    intent_digest: Sha256
+
+
+class DryRunAction(DryRunReceipt):
+    action_kind: Literal["dry_run"]
+    run_id: RunIdentity
+    approval_id: None = None
+    bound_commit_sha: None = None
+    confirmed_draft: None = None
+    external_id: None = None
+    number: None = None
+    url: None = None
+    node_instance_id: NodeIdentity
+    step: NodePath
+
+
 class PublicationAction(BoundaryModel):
     action_kind: Provider
     destination: LogicalName
@@ -117,15 +137,15 @@ class PublicationAction(BoundaryModel):
         return self
 
 
-def action_key(item: ExternalActionItem | PublicationAction) -> str:
-    if isinstance(item, PublicationAction):
+def action_key(item: ExternalActionItem | PublicationAction | DryRunAction) -> str:
+    if isinstance(item, PublicationAction | DryRunAction):
         return item.node_instance_id.removeprefix("node_")
     return item.approval_id
 
 
 class ExternalActionPage(BoundaryModel):
     run_id: RunIdentity
-    items: tuple[ExternalActionItem | PublicationAction, ...] = Field(
+    items: tuple[ExternalActionItem | PublicationAction | DryRunAction, ...] = Field(
         max_length=DEFAULT_LIMIT
     )
     observed_at: Instant
@@ -139,5 +159,6 @@ class ExternalActionPage(BoundaryModel):
 
 
 class ActionsQuery(BoundaryModel):
+    lookup: Sha256 | None = None
     limit: EventLimit = DEFAULT_LIMIT
     cursor: EventCursor | None = None

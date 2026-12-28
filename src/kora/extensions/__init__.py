@@ -1,4 +1,11 @@
-from kora.protocols.evaluator import EvaluatorStep, EvaluatorWorker
+from kora.protocols.evaluator import (
+    EvaluatorReceipt,
+    EvaluatorSample,
+    EvaluatorStep,
+    EvaluatorTask,
+    EvaluatorWorker,
+    EvidencePin,
+)
 from kora.protocols.publisher import (
     ConfluenceTarget,
     PublicationIntent,
@@ -9,6 +16,7 @@ from kora.protocols.publisher import (
     TelegramTarget,
     VcsPublisher,
 )
+from kora.protocols.publisher import Grant as PublisherGrant
 from kora.protocols.publisher import Target as PublisherTarget
 from kora.protocols.step import (
     StepAttempt,
@@ -29,13 +37,18 @@ from kora.protocols.trigger import (
 
 __all__ = [
     "ConfluenceTarget",
+    "EvaluatorReceipt",
+    "EvaluatorSample",
     "EvaluatorStep",
+    "EvaluatorTask",
     "EvaluatorWorker",
+    "EvidencePin",
     "PollBatch",
     "PollItem",
     "PollRequest",
     "PublicationIntent",
     "Publisher",
+    "PublisherGrant",
     "PublisherReply",
     "PublisherTarget",
     "RepositoryTarget",
