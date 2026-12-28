@@ -1,3 +1,4 @@
+import { shortId } from './identifiers'
 import Icon from './Icon'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
@@ -16,8 +17,8 @@ type Props = {
   position: RunListPosition | null; visit: (position: RunListPosition) => boolean
 }
 
-function Row({ personal, row, open, selected, history }: {
-  personal: boolean; row: RunRow; open: () => void; selected: boolean; history: (key: string) => void
+function Row({ rows, personal, row, open, selected, history }: {
+  rows: RunRow[]; personal: boolean; row: RunRow; open: () => void; selected: boolean; history: (key: string) => void
 }) {
   const actor = row.initiator
   const target = row.target_key
@@ -26,10 +27,9 @@ function Row({ personal, row, open, selected, history }: {
     <div className="run-release">
       <button type="button" data-run={row.run_id} aria-current={selected || undefined} onClick={open}>
         <strong>{row.graph}</strong><Icon name="right" size={14} />
-        <span aria-hidden="true">Version …{row.graph_version_id.slice(-6)}</span>
-        <code>{row.run_id}</code>
+        <span title={row.graph_version_id}>Version {shortId(row.graph_version_id, rows.map(item => item.graph_version_id))}</span>
+        <code title={row.run_id}>{shortId(row.run_id, rows.map(item => item.run_id))}</code>
       </button>
-      <span className="visually-hidden">Graph version </span><code>{row.graph_version_id}</code>
     </div>
     {!personal && <div className="run-target"><span>Target</span>{target
       ? <button type="button" data-focus={'target-' + row.run_id} aria-label={'Target history for ' + target} onClick={() => { history(target) }}><code>{target}</code></button>
@@ -57,7 +57,7 @@ export default function RunList({ namespace, marker, expire, close, position, vi
   const restore = useRef(position?.offset)
   const { filters, cursor } = query
   const applied = [
-    filters.graph && 'Graph ' + filters.graph,
+    filters.graph && 'Graph ' + filters.graph + ' · All versions',
     filters.target && 'Target ' + filters.target,
     filters.status && 'Status ' + filters.status,
     filters.since && 'From ' + filters.since.replace('T', ' ') + ' UTC',
@@ -178,7 +178,7 @@ export default function RunList({ namespace, marker, expire, close, position, vi
         <span className="initiator">Initiator</span>{!personal && <span>Graph service account</span>}
       </div>
       <ol aria-label="Runs by creation time, newest first">{view.items.map(row =>
-        <Row personal={personal} key={row.run_id} row={row} selected={selected === row.run_id}
+        <Row rows={view.items} personal={personal} key={row.run_id} row={row} selected={selected === row.run_id}
           history={target => { apply({ ...empty, target }) }} open={() => {
             if (marker !== csrfToken()) { expire(); return }
             if (!visit({ namespace, filters, cursor, selected: row.run_id, offset: window.scrollY })) warn({ message: 'Could not open this run.' })
@@ -189,7 +189,6 @@ export default function RunList({ namespace, marker, expire, close, position, vi
   return <section ref={section} className="run-list" data-local={personal} data-personal="" aria-label="Namespace runs"
     onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) close() }}>
     <div className="runs-toolbar">
-      <button type="button" onClick={close} aria-label="Back to session"><Icon name="back" />Back<span> to session</span></button>
       <button type="button" className="desktop-filters" aria-expanded={!collapsed} aria-controls="run-filters"
         onClick={() => { collapse(!collapsed) }}><Icon name="filter" />{collapsed ? 'Show filters' : 'Hide filters'}</button>
       <button type="button" className="filters-toggle" aria-expanded={expanded} aria-controls="run-filters"
@@ -203,8 +202,6 @@ export default function RunList({ namespace, marker, expire, close, position, vi
         if (marker !== csrfToken()) { expire(); return false }
         return visit({ namespace, filters, cursor, selected, offset })
       }} />
-      {view?.kind === 'page' && view.items.length > 0 &&
-        <button type="button" className="primary graphs-link" onClick={graphs}><Icon name="graphs" />Published graphs</button>}
     </div>
     <form className="run-filters" id="run-filters" data-collapsed={collapsed} data-expanded={expanded} aria-label="Filter runs" autoComplete="off"
       onSubmit={event => { event.preventDefault(); apply(draft) }}>
@@ -224,8 +221,8 @@ export default function RunList({ namespace, marker, expire, close, position, vi
     {error && !error.field && <p role="alert">{error.message}</p>}
     <div className="runs-caption">
       <h2 ref={heading} tabIndex={-1}>{targetOnly ? <>Target history across versions · <code>{filters.target}</code></>
-        : filtered ? 'Filtered runs' : 'All runs'}</h2>
-      {view?.kind === 'page' && <span>{view.items.length} on this page · Observed <HistoryTime timestamp={view.observed_at} /> · Choose Refresh for updates</span>}
+        : filtered ? 'Filtered runs' : 'Runs'}</h2>
+      {view?.kind === 'page' && <span>{view.items.length} on this page · Observed <HistoryTime timestamp={view.observed_at} /></span>}
     </div>
     {results()}
     <div className="graph-pages">

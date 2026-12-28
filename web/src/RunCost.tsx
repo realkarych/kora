@@ -169,7 +169,9 @@ export default function RunCost({ namespace, run, target, marker, expire, denied
         pending.current?.abort()
         pending.current = null
         show(null)
-        restoreFocus(opener.current)
+        queueMicrotask(() => {
+          if (opener.current) restoreFocus(opener.current.getClientRects().length ? opener.current : document.getElementById('more-actions'))
+        })
       }}>Hide cost</button>}
     </div>
     {view === 'loading' ? <p role="status">Reading recorded usage…</p>

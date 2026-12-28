@@ -345,6 +345,7 @@ export async function liveRunChecks() {
     await page.clock.pauseAt(5000)
     await page.goto(origin + '/console/runs/default/' + run)
     await page.clock.runFor(10)
+    await page.getByRole('button', { name: 'More', exact: true }).press('Enter')
     await page.getByRole('button', { name: 'Preview cancellation' }).press('Enter')
     await page.getByRole('button', { name: 'Confirm run cancellation' }).waitFor()
 
@@ -357,7 +358,8 @@ export async function liveRunChecks() {
     assert.equal(await page.getByRole('button', { name: 'Confirm run cancellation' }).count(), 0)
 
     await page.keyboard.press('Escape')
-    await page.locator('.run-header h1:focus').waitFor()
+    await page.locator('#more-actions:focus').waitFor()
+    await page.locator('#more-actions').press('Enter')
 
     assert.equal(await page.getByRole('button', { name: 'Preview cancellation' }).count(), 0)
     const cleanup = page.getByRole('button', { name: 'Check cleanup' })
@@ -380,7 +382,8 @@ export async function liveRunChecks() {
     await page.keyboard.press('Escape')
     await page.getByRole('dialog').waitFor({ state: 'detached' })
 
-    assert(await cleanup.evaluate(button => button === document.activeElement))
+    await page.locator('#more-actions:focus').waitFor()
+    await checkKeyboardFocus(page.locator('#more-actions'))
     assert.deepEqual(methods, ['GET', 'GET', 'GET', 'GET'])
     items = Array.from({ length: 20 }, (_, index) => {
       const suffix = String(99 - index)
@@ -391,14 +394,18 @@ export async function liveRunChecks() {
     await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
     await page.locator('.history-list').getByText('attempt.cancelled').first().waitFor()
 
+    await page.locator('#more-actions[aria-expanded="false"]').press('Enter')
     assert(await cleanup.isVisible())
     assert.equal(await page.getByRole('button', { name: 'Preview cancellation' }).count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Check for result' }).count(), 0)
-    assert(await page.getByText(/Run cancelled\. No saved result/u).isVisible())
+    assert(await page.locator('.run-version').getByText('Cancelled').isVisible())
+    assert(await page.getByText('Observed earlier').isVisible())
+    assert(await page.getByText('No saved result.').isVisible())
 
     await page.getByRole('button', { name: 'Earlier events' }).press('Enter')
     await page.locator('.history-list').getByText('run.started').waitFor()
 
+    await page.locator('#more-actions[aria-expanded="false"]').press('Enter')
     assert(await cleanup.isVisible())
     assert.equal(await page.getByRole('button', { name: 'Preview cancellation' }).count(), 0)
     assert.deepEqual(methods, ['GET', 'GET', 'GET', 'GET'])
@@ -413,13 +420,17 @@ export async function liveRunChecks() {
     })
     await page.reload()
     await page.clock.runFor(10)
+    await page.getByRole('button', { name: 'More', exact: true }).press('Enter')
     await page.getByRole('button', { name: 'Preview cancellation' }).press('Enter')
     await page.getByRole('button', { name: 'Confirm run cancellation' }).press('Enter')
 
     await page.getByRole('button', { name: 'Close and refresh' }).press('Enter')
-    await cleanup.waitFor()
+    await page.locator('#check-cleanup').waitFor({ state: 'attached' })
 
-    await checkKeyboardFocus(cleanup)
+    await page.locator('#more-actions:focus').waitFor()
+    await checkKeyboardFocus(page.locator('#more-actions'))
+    await page.locator('#more-actions').press('Enter')
+    assert(await cleanup.isVisible())
     assert.deepEqual(methods, ['GET', 'GET', 'GET', 'GET', 'GET', 'POST'])
 
     const preview = page.getByRole('button', { name: 'Preview cancellation' })
@@ -432,9 +443,9 @@ export async function liveRunChecks() {
       items = [...history, ...active.items.slice(1)]
       await page.reload()
       await page.clock.runFor(10)
+      await page.locator('#more-actions').press('Enter')
       await preview.waitFor()
-      await page.getByRole('button', { name: 'Events', exact: true }).press('Enter')
-      await page.keyboard.press('Shift+Tab')
+      await preview.focus()
       await checkKeyboardFocus(preview)
       if (kind === 'run.cancelled') {
         await reading.evaluate(element => { element.scrollIntoView({ block: 'center' }) })
@@ -540,7 +551,8 @@ export async function liveRunChecks() {
     await summary.locator('.run-usage summary').press('Enter')
     await page.clock.runFor(10)
     await summary.locator('.run-usage[open]').waitFor()
-    await button('Graph runs').press('Enter')
+    await button('More').press('Enter')
+    await button('Runs for this graph').press('Enter')
     await page.clock.runFor(10)
     await page.getByText(/No runs match/u).waitFor()
 

@@ -174,7 +174,7 @@ async function browserOrigins(browser: Browser, diagnostics: Diagnostics, html: 
   }
 }
 
-export async function authModeChecks(): Promise<void> {
+export async function authModeChecks(screens?: string): Promise<void> {
   const owner = new Ownership()
   owner.origin = origin
   const diagnostics = new Diagnostics()
@@ -240,13 +240,55 @@ export async function authModeChecks(): Promise<void> {
     }
 
     activeMode = 'local'
-    await page.setViewportSize({ width: 320, height: 640 })
-    const namespace = 'a'.repeat(64)
-    await page.goto(origin + '/console/runs/' + namespace + '/run_00000000000000000000000001')
-    const command = page.getByText('kora open run_00000000000000000000000001 --namespace ' + namespace, { exact: true })
-    await command.waitFor()
-    assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
-    assert.equal(await page.getByRole('link', { name: 'Sign in with OIDC' }).count(), 0)
+    for (const namespace of ['default', 'a'.repeat(64)]) {
+      const id = 'run_00000000000000000000000001'
+      const expected = 'kora open ' + id + ' --namespace ' + namespace
+      const command = page.locator('code.sign-in-command')
+      const copy = page.getByRole('button', { name: 'Copy command' })
+      await page.goto(origin + '/console/runs/' + namespace + '/' + id)
+      await command.waitFor()
+      await page.evaluate(async () => { await document.fonts.ready })
+
+      assert.equal(await command.textContent(), expected)
+      assert.equal(await page.getByRole('link', { name: 'Sign in with OIDC' }).count(), 0)
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+        for (const width of [320, 375, 390, 768, 1280, 1440]) {
+          await page.setViewportSize({ width, height: 844 })
+          for (const zoom of ['1', '2']) {
+            await command.evaluate((el, scale) => { el.style.zoom = scale }, zoom)
+
+            assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+            assert(await command.locator('span').evaluate(el => {
+              const range = document.createRange()
+              range.selectNodeContents(el)
+              const rects = range.getClientRects()
+              const rect = rects[0]
+              return el.textContent === '--namespace' && rects.length === 1 && rect && rect.width > 0
+                && rect.left >= 0 && rect.right <= innerWidth
+            }))
+            if (screens && width === 390 && zoom === '1' && namespace === 'default' && colorScheme === 'light') {
+              await page.screenshot({ path: join(screens, 'guest-390.png') })
+            }
+          }
+        }
+      }
+      await command.evaluate(el => { el.style.zoom = '' })
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+          writeText: (value: string) => { document.body.dataset.copy = value; return Promise.resolve() },
+        } })
+      })
+
+      await copy.press('Enter')
+
+      assert.equal(await page.locator('body').getAttribute('data-copy'), expected)
+      await page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { value: null }) })
+      await copy.press('Enter')
+      await page.getByText('Select the command to copy it manually.').waitFor()
+      await command.selectText()
+      assert.equal(await page.evaluate(() => getSelection()?.toString()), expected)
+    }
 
     await context.close()
     await browserOrigins(browser, diagnostics, baseHtml)

@@ -81,7 +81,8 @@ async function openVersion(page: Page, number: 1 | 2, version: string) {
   stage = 'catalog'
   await page.getByRole('button', { name: 'default', exact: true }).press('Enter')
   await page.getByRole('button', { name: 'feedback Version ' + String(number), exact: true }).press('Enter')
-  assert.equal(await page.locator('.graph-version').textContent(), version)
+  await page.locator('[data-disclosure="version"] summary').press('Enter')
+  assert.equal(await page.locator('.graph-version').innerText(), version)
 }
 
 async function launch(page: Page, origin: string, version: string, params: Record<string, unknown>) {
@@ -97,7 +98,7 @@ async function launch(page: Page, origin: string, version: string, params: Recor
   send('selected')
   assert.equal((await receive()).type, 'rolled-back')
 
-  assert.equal(await page.locator('.graph-version').textContent(), version)
+  assert.equal(await page.locator('.graph-version').innerText(), version)
   for (const { editor, value } of fields) assert.deepEqual(JSON.parse(await editor.inputValue()), value)
   stage = 'start'
   const [start, topology] = await Promise.all([
@@ -123,7 +124,7 @@ async function launch(page: Page, origin: string, version: string, params: Recor
   stage = 'accepted'
   await page.getByRole('heading', { name: 'Run history' }).waitFor()
   await page.getByRole('button', { name: 'Check for result' }).waitFor()
-  const run = text(await page.locator('.run-id').textContent())
+  const run = text(await page.locator('.run-id').getAttribute('title'))
   assert.match(run, /^run_[0-9A-HJKMNP-TV-Z]{26}$/u)
   assert.equal(page.url(), origin + '/console/runs/default/' + run)
   send('started')
@@ -143,7 +144,7 @@ async function inspectArtifact(page: Page, origin: string, run: string, expected
   ])
   const session = expected.kind === 'session'
   const row = dialog.getByRole('button', { name: session ? /session · AgentSession/u : /summary · StructuredOutput/u })
-  const id = text(await row.getByText(/^art_/u).textContent())
+  const id = text(await row.getByText(/^Artifact art_/u).getAttribute('title'))
 
   assert.equal(list.status(), 200)
   assert.equal(await list.request().headerValue('authorization'), null)
@@ -214,19 +215,18 @@ async function inspect(page: Page, origin: string, data: Record<string, unknown>
   assert.deepEqual(JSON.parse(await page.locator('pre[aria-label="Output JSON"]').innerText()), data.answer)
   stage = 'topology-outcome'
   await page.locator('#map-triage').getByText('Succeeded', { exact: true }).waitFor()
-  assert.equal(await page.locator('.run-version code').innerText(), version)
   assert.equal(await page.locator('.step-overview h2').innerText(), 'triage')
   stage = 'identifiers'
-  const summary = page.getByText('Run identifiers', { exact: true })
+  const summary = page.locator('.run-ids summary')
   await summary.press('Enter')
-  const identifiers = page.locator('details[open]').filter({ has: summary })
+  const identifiers = page.locator('.run-ids[open]')
   assert.deepEqual(await identifiers.locator('dt:visible, dd:visible').allInnerTexts(),
-    ['Graph version', version, 'Final attempt', text(result.attempt_id)])
+    ['Run', run, 'Graph version', version, 'Final attempt', text(result.attempt_id)])
   const artifact = await inspectArtifact(page, origin, run, { kind: 'inline', answer: record(data.answer) })
   await inspectArtifact(page, origin, run, { kind: 'session' })
   stage = 'external-actions'
   await page.getByRole('button', { name: 'Show external actions' }).press('Enter')
-  await page.getByText('No draft PR actions recorded on this page.').waitFor()
+  await page.getByText('No external actions recorded on this page.').waitFor()
   await page.keyboard.press('Escape')
   if (data.run !== null) {
     stage = 'reopened-draft'

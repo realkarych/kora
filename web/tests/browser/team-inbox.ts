@@ -88,7 +88,8 @@ async function launch(page: Page, data: Record<string, unknown>) {
   stage = 'catalog'
   await page.getByRole('button', { name: 'default', exact: true }).click()
   await page.getByRole('button', { name: 'feedback Version 1', exact: true }).click()
-  assert.equal(await page.locator('.graph-version').textContent(), data.version)
+  await page.locator('[data-disclosure="version"] summary').press('Enter')
+  assert.equal(await page.locator('.graph-version').innerText(), data.version)
   await page.getByRole('textbox', { name: 'Parameters as a JSON object' }).fill(JSON.stringify(data.input))
 
   stage = 'start'
@@ -102,7 +103,7 @@ async function launch(page: Page, data: Record<string, unknown>) {
   stage = 'history-start'
   await page.getByRole('heading', { name: 'Run history' }).waitFor()
   await page.getByRole('list', { name: 'Run events' }).getByText('run.created', { exact: true }).waitFor()
-  const run = text(await page.locator('.run-id').textContent())
+  const run = text(await page.locator('.run-id').getAttribute('title'))
   assert.equal(page.url(), text(data.origin) + '/console/runs/default/' + run)
   return { run }
 }

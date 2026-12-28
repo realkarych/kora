@@ -49,3 +49,13 @@ export function attemptUpdate(events: RunEvent[], queued: RunEvent) {
   }
   return { event: latest, observation: latest.kind }
 }
+
+export function runEvent(events: RunEvent[]) {
+  return events.find(item => item.node_instance_id === null && item.attempt_id === null && item.kind.startsWith('run.'))
+}
+
+export function failureReason(event: RunEvent, events: RunEvent[]) {
+  return eventReason(event) ?? (event.kind === 'node.failed' && event.attempt_id
+    ? events.find(item => item.node_instance_id === event.node_instance_id
+      && item.attempt_id === event.attempt_id && item.kind === 'attempt.failed')?.reason : null)
+}

@@ -4,6 +4,7 @@ import { readInputs, readPinnedSchema, type PinnedGraph } from './api/runInputs'
 import { exactMatch, isRecord } from './api/runEvents'
 import { JsonEvidence } from './Inbox'
 import { QuoteComparison } from './QuoteComparison'
+import { CopyId } from './RunIdentity'
 import { RunPanel } from './RunArtifacts'
 
 type Props = { scope: RunScope; page: PinnedGraph }
@@ -89,7 +90,7 @@ export function RunVersion({ scope, page }: Props) {
   return <RunPanel scope={scope} shortcut="Version" label="Inspect version" title={page.graph + ' v' + String(page.graph_version_number)}
     initial={readPinnedSchema(scope, page)} retryLabel="Retry version">
     {json => <>
-      <code>{page.graph_version_id}</code>
+      <code>{page.graph_version_id}</code> <CopyId label="Copy version ID" value={page.graph_version_id} />
       <h3>Published input schema</h3>
       <JsonEvidence title="Published input schema JSON" json={json} />
     </>}

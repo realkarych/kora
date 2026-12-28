@@ -65,10 +65,11 @@ export function DualAssessment(view: AssessmentView) {
     <div className="workflow-heading">
       <h2>Code check and LLM judge</h2>
       {view.needs_human_review && <strong className="run-state" data-shape="person">
-        <Icon name="wait" /> Needs human review <code>needs_human_review</code>
+        <Icon name="wait" /> Needs human review
       </strong>}
     </div>
     <p className="workflow-context">Run <code><bdi>{view.run}</bdi></code></p>
+    {view.needs_human_review && <details><summary>Review flag</summary><code>needs_human_review</code></details>}
     <div className="workflow-checks">
       <div>
         <h3>Required code check</h3>
