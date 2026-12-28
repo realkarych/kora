@@ -132,7 +132,7 @@ class Peer:
             ),
         )
 
-    async def post(self, payload: dict[str, object]) -> bytes:
+    async def post(self, payload: dict[str, object], timeout: float = 3) -> bytes:
         if payload["operation"] == "inventory":
             assert set(payload) == {"operation", "namespace_id", "target"}
             return self.inventory().model_dump_json().encode()

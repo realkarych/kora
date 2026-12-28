@@ -194,6 +194,7 @@ async def post_https(
     payload: dict[str, object],
     resolve: Callable[[str, int], Awaitable[tuple[str, ...]]] = resolve_judge,
     transport: httpx.AsyncBaseTransport | None = None,
+    timeout: float = 3,
 ) -> bytes:
     target = judge_endpoint(url)
     host = target.raw_host.decode("ascii")
@@ -211,6 +212,7 @@ async def post_https(
         host=host,
         authority=target.netloc.decode("ascii"),
         token=token,
+        timeout=timeout,
     )
 
 
@@ -222,6 +224,7 @@ async def post_json(
     host: str | None = None,
     authority: str | None = None,
     token: str | None = None,
+    timeout: float = 3,
 ) -> bytes:
     headers = {"Accept-Encoding": "identity"}
     if authority and token:
@@ -229,7 +232,7 @@ async def post_json(
     async with (
         httpx.AsyncClient(
             trust_env=False,
-            timeout=3,
+            timeout=timeout,
             follow_redirects=False,
             transport=transport,
         ) as client,

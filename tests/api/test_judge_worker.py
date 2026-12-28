@@ -1,6 +1,6 @@
 import asyncio
 import json
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -16,7 +16,7 @@ from kora.engine.agent_node_config import JudgePolicy
 from kora.engine.judge import Live
 from kora.protocols.agent_node import AgentNodeSpec
 from tests.api.test_judge_actions import Peer
-from tests.engine.test_agent_node_config import POLICY, REVIEWER, review_spec
+from tests.engine.test_agent_node_config import POLICY, REVIEWER, SPEC, review_spec
 from tests.engine.test_judge import CONSEQUENCE, RUBRIC, request
 
 PEER_VALUE = "peer-test-credential"
@@ -25,8 +25,10 @@ PEER_VALUE = "peer-test-credential"
 @dataclass
 class TeamTransport(httpx.AsyncBaseTransport):
     peer: Peer
+    requests: list[httpx.Request] = field(default_factory=list[httpx.Request])
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
         assert request.url.host == "8.8.8.8"
         assert request.headers["host"] == "judge.example"
         assert request.extensions["sni_hostname"] == "judge.example"
@@ -81,6 +83,22 @@ async def test_team_selects_exact_registered_harness(harness: str) -> None:
     assert peer.calls[0].spec == spec
     assert configured.policy("foreign") == JudgePolicy()
     assert PEER_VALUE not in repr(configured)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("seconds", "expected"), [(60, 10), (6, 6)])
+async def test_judge_transport_timeouts(seconds: int, expected: int) -> None:
+    limits = SPEC.limits.model_copy(update={"seconds": seconds})
+    spec = SPEC.model_copy(update={"limits": limits})
+    transport = TeamTransport(Peer())
+    peer = TeamJudgePeer("https://judge.example/v1", PEER_VALUE, resolve, transport)
+    installation = JudgeInstallation({"ns": POLICY}, peer)
+
+    await execute(installation, spec)
+
+    inventory, submission = transport.requests
+    assert inventory.extensions["timeout"] == httpx.Timeout(2).as_dict()
+    assert submission.extensions["timeout"] == httpx.Timeout(expected).as_dict()
 
 
 @pytest.mark.asyncio

@@ -26,7 +26,7 @@ from kora.protocols.identity import Identifier
 
 
 class JudgePeer(Protocol):
-    async def post(self, payload: dict[str, object]) -> bytes: ...
+    async def post(self, payload: dict[str, object], timeout: float = 3) -> bytes: ...
 
 
 @dataclass(frozen=True)
@@ -36,9 +36,9 @@ class TeamJudgePeer:
     resolve: Callable[[str, int], Awaitable[tuple[str, ...]]] = resolve_judge
     transport: httpx.AsyncBaseTransport | None = field(default=None, repr=False)
 
-    async def post(self, payload: dict[str, object]) -> bytes:
+    async def post(self, payload: dict[str, object], timeout: float = 3) -> bytes:
         return await post_https(
-            self.url, self.token, payload, self.resolve, self.transport
+            self.url, self.token, payload, self.resolve, self.transport, timeout=timeout
         )
 
 
@@ -46,11 +46,12 @@ class TeamJudgePeer:
 class PersonalJudgePeer:
     socket: str
 
-    async def post(self, payload: dict[str, object]) -> bytes:
+    async def post(self, payload: dict[str, object], timeout: float = 3) -> bytes:
         return await post_json(
             httpx.URL("http://localhost/judge"),
             payload,
             httpx.AsyncHTTPTransport(uds=self.socket, trust_env=False),
+            timeout=timeout,
         )
 
 
@@ -68,13 +69,15 @@ class JudgeInstallation:
         policy = self.policy(namespace)
         sources = rubric.criterion.required_sources
         authorize_judge(spec, policy, sources)
-        async with asyncio.timeout(2):
+        timeout = 2
+        async with asyncio.timeout(timeout):
             data = await self.peer.post(
                 {
                     "operation": "inventory",
                     "namespace_id": namespace,
                     "target": spec.target.model_dump(mode="json"),
-                }
+                },
+                timeout=timeout,
             )
         try:
             inventory = Inventory.model_validate_json(data)
@@ -87,7 +90,8 @@ class JudgeInstallation:
     ) -> Judgment:
         if job.origin != "judge":
             raise ValueError("judge job required")
-        async with asyncio.timeout(min(job.spec.limits.seconds, 10)):
+        timeout = min(job.spec.limits.seconds, 10)
+        async with asyncio.timeout(timeout):
             task = Submission(
                 operation="submit",
                 namespace_id=namespace,
@@ -97,7 +101,7 @@ class JudgeInstallation:
                 request_digest=request.digest,
                 delivery_id=delivery_id,
             )
-            data = await self.peer.post(task.model_dump(mode="json"))
+            data = await self.peer.post(task.model_dump(mode="json"), timeout=timeout)
         result = WorkerReply.model_validate_json(data)
         if (
             result.delivery_id != delivery_id
