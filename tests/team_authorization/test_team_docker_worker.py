@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 
 from kora.__main__ import compose_application
 from kora.api.errors import definitive_error, lock_timeout_error
+from kora.client import KoraClient
 from kora.client.errors import ApiError, ClientError
 from kora.conformance.capture import Capture
 from kora.models.errors import ApiErrorCode
@@ -63,6 +64,7 @@ from kora.standalone.team_http_worker_loop import (
     run_http_worker,
     run_worker_command,
 )
+from kora.standalone.worker_cancellation import check_grant
 from tests.api.claim_support import BEARER
 from tests.api.support import api_capture
 from tests.engine.test_container_evidence import make_team_worker
@@ -1432,3 +1434,70 @@ def test_claude_selector_cannot_override_another_docker_binding(
     assert refused.value.reason == "invalid_harness"
     assert not engine.state.requests
     assert not Path(config.runtime.state_root).exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "expected_calls"),
+    [("one_lock_timeout", 2), ("two_lock_timeouts", 2), ("definitive_conflict", 1)],
+)
+async def test_check_grant_retries_one_lock_timeout_and_refuses_definitive_conflict(
+    tmp_path: Path, mode: str, expected_calls: int
+) -> None:
+    clock = AuthorityClock()
+    seen: list[WorkerHeartbeat] = []
+    with run_fake_engine() as engine:
+        _, _, claim = docker_profile(tmp_path, engine.socket_path, "codex")
+    expected_lease = clock.now() + timedelta(seconds=120)
+
+    async def reply(request: Request) -> Response:
+        seen.append(WorkerHeartbeat.model_validate(await request.json()))
+        if (
+            mode == "definitive_conflict"
+            or (mode == "one_lock_timeout" and len(seen) == 1)
+            or mode == "two_lock_timeouts"
+        ):
+            error = (
+                definitive_error(ApiErrorCode.CONFLICT, request_id="req_conflict")
+                if mode == "definitive_conflict"
+                else lock_timeout_error(request_id=f"req_busy_{len(seen)}")
+            )
+            return JSONResponse(error.model_dump(mode="json"), status_code=409)
+        return JSONResponse(
+            {
+                "desired_state": "run",
+                "lease_until": expected_lease.isoformat(),
+                "mode": "execute",
+                "permitted_actions": ["seal_request"],
+                "grant_history": claim.grant_history.model_dump(mode="json"),
+                "grant_history_verified": None,
+            }
+        )
+
+    app = Starlette(routes=[Route("/{path:path}", reply, methods=["POST"])])
+    async with KoraClient("http://127.0.0.1", BEARER, asgi_app=app) as client:
+        if mode == "one_lock_timeout":
+            lease = await check_grant(client, claim)
+            failed = None
+        else:
+            lease = None
+            with pytest.raises(ApiError) as caught:
+                await check_grant(client, claim)
+            failed = caught.value
+
+    assert len(seen) == expected_calls
+    assert all(
+        item
+        == WorkerHeartbeat(
+            lease_epoch=claim.lease_epoch, dispatcher_id=claim.dispatcher_id
+        )
+        for item in seen
+    )
+    if mode == "one_lock_timeout":
+        assert lease is not None
+        assert lease.desired_state == "run"
+        assert lease.lease_until == expected_lease
+    else:
+        assert failed is not None
+        assert failed.status == 409
+        assert failed.code == ApiErrorCode.CONFLICT
