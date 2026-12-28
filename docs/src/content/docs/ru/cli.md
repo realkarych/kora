@@ -81,7 +81,7 @@ kora preflight graph.py --json > preflight.json &&
 
 ### Разработка графов и релизы
 
-Подробности в [Первом графе](./first-graph.md) и [Релизах](./releases.md).
+Подробности в [разметке обращений](./first-graph.md) и [Релизах](./releases.md).
 
 | Команда | Назначение |
 | --- | --- |

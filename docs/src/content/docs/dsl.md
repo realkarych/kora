@@ -7,7 +7,7 @@ sidebar:
 
 Write a graph in `graph.py` using the names from `kora.graph`. Kora reads a limited set of Python statements and compiles them to JSON without importing or running the file. The server checks this JSON, called the intermediate representation (IR), and never executes submitted Python.
 
-Start with [your first graph](./first-graph.md) or look up a particular task.
+Start with [the support classifier](./first-graph.md) or look up a particular task.
 
 - [Schemas and Pydantic models](./schemas.md) for declaring `params` and `output_schema` with `BaseModel` or `Schema`
 - [Nodes and built-in operations](./nodes.md) for `node.agent`, `node.transform`, `node.command`, and `feedback_report`
@@ -37,7 +37,7 @@ The parser rejects Python control flow (`if`, `for`, `while`, `try`), arbitrary 
 
 ## Allowed imports
 
-Import each name from its module. The [first graph](./first-graph.md) uses these Kora imports.
+Import each name from its module. The [support classifier](./first-graph.md) uses these Kora imports.
 
 ```python
 from kora import Graph
@@ -55,7 +55,7 @@ The compiler accepts only the names below. Use one absolute `from` statement per
 | --- | --- | --- |
 | `kora` | `Graph` | Decorate the graph function with `@Graph(...)` |
 | `kora` | `harness` | Use qualified names such as `harness.Codex(...)` |
-| `kora.graph` | `Graph`, `graph` | Equivalent decorators. Use the spelling you import, such as `@graph(...)` in the [CI example](./index.md). |
+| `kora.graph` | `Graph`, `graph` | Equivalent decorators. Use the spelling you import, such as `@graph(...)` in the [CI example](./ci-tutorial.md). |
 | `kora.graph` | `node`, `Runtime` | Every graph |
 | `kora.graph` | `Input`, `PARAMS`, `StructuredOutput` | To pass inputs and name outputs. If you omit `outputs`, personal and Inbox agents default to `.summary`. |
 | `kora.graph` | `select`, `optional`, `branch`, `Case` | To select fields and choose paths |

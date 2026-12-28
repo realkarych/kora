@@ -4,7 +4,17 @@ description: "Quick reference mapping Kora setup, compilation, input, output, br
 sidebar: { label: "Troubleshooting" }
 ---
 
-Search by error code or symptom below. Every entry lists the cause and the concrete fix.
+[No response](./runs.md#lost) · [Wrong answer](./runs.md#wrong) · [Missing patch](./coding.md#patch) · [Cost](./runs.md#cost) · [Stop a run](./runs.md#stop)
+
+## <span id="access"></span>I see the run but get 403 API005
+
+Run `kora runs` in the original Team namespace. If the ID appears, check **Your session** for Viewer and Transcripts in that namespace. Viewer lists runs. Reading content also requires Transcripts. Ask an administrator for [the missing access](./team.md#sign-in-and-request-namespace-roles), refresh and check that `kora result run_ID` returns the saved output for a successful run.
+
+An HTTP 403 opening a one-time link is a separate browser sign-in problem. See [setup](#setup-and-startup) for HTTPS handoffs.
+
+## <span id="client"></span>Agent client error
+
+Run `kora doctor --personal` with the [selected client](./install.md#client) in Personal. Check that the executable and service pass. Verify login separately in that same client and account. For Team, ask the [worker administrator](./team-setup.md) to check the pinned executable and credentials.
 
 ## Setup and startup
 
@@ -69,7 +79,7 @@ In raw IR, `secrets.aliases` maps names to references such as `{"API_TOKEN":"sec
 | `API004` | Same `--idempotency-key` reused with different parameters or a different graph version | For a new run, omit the flag or choose a new key. To [recover the original run](./runs.md#retry-a-start-from-a-script), repeat the original request with its key |
 | `API002` (`run_backlog_full`) | Namespace hit `max_pending_runs` | Check `kora runs --status running` and `kora runs --status pending`, wait for space, and retry |
 
-For [the first graph](./first-graph.md), `kora launchable-graphs classify_support` shows the published input schema. To run the local file, pass `message` as a JSON string.
+For [the support classifier](./first-graph.md), `kora launchable-graphs classify_support` shows the published input schema. To run the local file, pass `message` as a JSON string.
 
 ```sh
 kora run graph.py --param 'message="My parcel is missing."'

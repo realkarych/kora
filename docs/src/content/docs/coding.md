@@ -5,6 +5,8 @@ sidebar:
   label: "Trusted Git projects"
 ---
 
+[Where is my patch?](#patch) For a diagnosis from a log alone, [skip Git registration](./ci-tutorial.md).
+
 The same `node.agent` can edit files, run commands and use the web on macOS or Linux or a [local Team worker](./team-setup.md). Each attempt starts in a private empty directory by default. Supply `repo` and `rev` to start from a Git commit and save a patch.
 
 :::caution
@@ -24,7 +26,7 @@ Replace the example revision with the full commit ID on both hosts and in the gr
 
 To enable native MCP, set `"mcp":true` on both sides and `mcp=True` on the agent. Review the worker's private `mcp.toml` (Codex) or `mcp.json` (Claude Code or Pi) in `KORA_WORKER_AGENT_DIR`. A Claude Code attempt with MCP enabled requires this file. The worker copies it to a fresh profile and accepts only servers from that configuration. The token used to operate Kora through MCP stays with the external client.
 
-## Register a personal project
+## <span id="register-a-personal-project"></span>How to connect a project in Personal
 
 [Install and sign in](./install.md) with a compatible Claude Code, Codex or Pi CLI. Put build and test tools on `PATH` before starting Kora.
 
@@ -119,7 +121,11 @@ mcp=True,
   - Codex uses its enabled user servers. Configure them in Codex. Kora requires no separate `mcp.json` for Codex.
   - Pi uses your `~/.pi/agent/mcp.json` if present. Both `0600` and `0644` work. Check that it is a regular file you own and run `chmod 600 ~/.pi/agent/mcp.json` if needed.
 
+In Personal, `mcp=True` permits native MCP for a registered project. It takes a boolean, not a server list. Configure servers in the selected client. The `personal_unverified` preflight status means Kora did not check the worker. It does not confirm that a server or tool is available. Check the tool in that client before relying on it. Separately, [`kora mcp`](./integrations.md) lets external clients operate Kora.
+
 ## Run and review
+
+Before starting, check `kora preflight graph.py --json` and the pinned commit. The agent can send project data to the model, run commands and use the worker’s network access and model quota. In Personal, publishing a new version makes it the default even if the run fails.
 
 On Team, have an Editor publish the graph and an Admin enable its account. An Operator can run `kora trigger verify_change --graph-version gv_ID --json` with the published ID. The [Console](./console.md), MCP, schedules and signed webhooks can also start runs. The worktree and patch stay on the worker. Run the Git checks below on that worker from the root of the registered checkout. For Team, replace the `root` assignment below with `root="$HOME/src/worktrees"`.
 
@@ -131,9 +137,11 @@ kora run graph.py --timeout 600 --json
 
 Save the run and attempt IDs. A CLI wait timeout leaves the run active. Follow it with `kora events run_ID --json` and `kora result run_ID --wait --json`. Each coding attempt has up to 15 minutes, subject to shorter workflow and lease deadlines.
 
-### Find the patch
+### <span id="find-the-patch"></span><span id="patch"></span>Where is my patch?
 
-The agent's JSON appears in `kora result`. The private Git patch stays beside the worktree on the worker, outside the list from `kora artifacts`. For the single step above, take `attempt_id` from `kora result run_ID --json`. For a graph with several steps or retries, use `kora events run_ID` to find the successful attempt for the coding step.
+In the [original profile](./settings.md), run `kora events run_ID` and match the coding step to its successful `att_` ID. A free-text report can say `BLOCKED` and still satisfy its schema. Check the tool response and test the patch on the pinned revision.
+
+The agent's JSON appears in `kora result`. The private Git patch stays beside the worktree on the worker, outside the list from `kora artifacts`. For the single step above, take `attempt_id` from `kora result run_ID --json`. With retries or several steps, use the coding attempt from events. For Team, ask the worker operator to check the file there using the Team root above.
 
 Replace `att_ID` below. Run these checks from the original project root with the same environment as setup. The directory name comes from the checkout even if you registered an alias. The checks leave the checkout unchanged.
 

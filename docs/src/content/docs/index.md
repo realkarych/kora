@@ -1,39 +1,22 @@
 ---
-title: "Investigate your first CI failure"
-description: "Download one Python file and check a Kora graph that chooses what to inspect next when a checkout test fails."
-sidebar: { label: "Your first CI graph", attrs: { data-lesson: "1" } }
+title: "Kora overview"
+description: "See how Kora runs coding agents on your infrastructure. Try a recorded fix, install the CLI or find a saved result."
+sidebar: { label: "Overview" }
 hero:
-  tagline: "A checkout test failed. Teach an agent to choose what to inspect next and back up its answer with a line from the log."
+  tagline: "Everyone has an agent. Today you spent ten minutes explaining a fix. Who spends the same ten minutes tomorrow?"
 ---
 
-```sh frame="none"
-kora compile graph.py --format json
-```
+## Where to start
 
-## <span id="what-this-solves"></span>Check the result
+Use chat for a one-off investigation and a script for a predictable fix. Use Kora when the task recurs, needs judgment and has a result you can check. Your team reviews the steps in Git as a [Python graph](./concepts.md) and runs it on your own infrastructure.
 
-Look for the graph `ci_decision` and its one agent step, `triage`. Here’s a small part of the JSON.
+- **Diagnose a log.** [Start the four CI lessons](./ci-tutorial.md) with a recorded answer or compile `ci_decision` offline. You don’t need access to a project.
+- **Try the CLI.** [Check the installation](./install.md) with `kora demo`, a built-in preview of four messages. To write a separate classifier from scratch, [tag support messages](./first-graph.md).
+- **Work on code.** Use [Personal](./install.md#set-up-personal-runs-on-macos-and-linux) for local runs. [Pin a trusted Git commit](./coding.md) if you need a patch.
+- **Work together.** [Join an existing Team server](./team.md) to use shared versions and history. Administrators [set up the server](./team-setup.md). See [how to decide on a release](./improve.md).
 
-```json
-{
-  "graph": {
-    "id": "ci_decision",
-    "nodes": { "triage": { "kind": "agent" } }
-  }
-}
-```
+## <span id="what-this-solves"></span><span id="check-the-result"></span>Already compiled the CI graph?
 
-Kora read the file and checked its structure without running the Python code. The agent hasn’t seen the log yet. Keep `graph.py` for the next lesson.
+[Check the result in lesson 1](./ci-tutorial.md#check-the-result). Look for `ci_decision` and `triage`.
 
-<details>
-<summary>Can’t find the file?</summary>
-
-Check that the terminal is in the folder where you saved `graph.py`. Some browsers add a `.txt` extension. If your shell can’t find `kora`, [check your installation](./install.md).
-
-</details>
-
-## <span id="explore-kora"></span>What can the agent decide?
-
-The graph is a Python file your team can review in Git. Its `Decision` schema limits the next action to inspecting the test, checking the runner or requesting an earlier log. It also requires a quote. You’ll check the evidence yourself in lesson 3.
-
-[Get a decision for this log](./ci-run.md) or [connect to a team server](./team.md).
+<span id="explore-kora"></span><span id="what-can-the-agent-decide"></span>[What can the agent decide?](./ci-tutorial.md#what-can-the-agent-decide) Then [read the recorded answer](./ci-run.md).

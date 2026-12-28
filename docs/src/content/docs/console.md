@@ -4,6 +4,8 @@ description: "Filter runs, inspect branch decisions and attempt prompts, check s
 sidebar: { label: "Web console" }
 ---
 
+[Find a saved run](#find-runs-with-filters) · [Recover an answer](./runs.md#lost) · [Find a patch](./coding.md#patch) · [Check cost](./runs.md#cost) · [Wrong answer](./runs.md#wrong) · [403 API005](./troubleshoot.md#access) · [Stop a run](./runs.md#stop)
+
 ## Manage Team access tokens
 
 Open the Team HTTPS address and choose **Sign in with OIDC**. On **Your session**, open **Access tokens** beside your account. Personal consoles omit this panel. If you used a CLI link, sign in directly with OIDC first.

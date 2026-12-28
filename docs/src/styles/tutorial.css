@@ -1,11 +1,9 @@
 :root[data-has-hero] {
   --sl-content-width: 49rem;
-  --failure: #ff9ea7;
   --success: #6be5b3;
 }
 
 :root[data-has-hero][data-theme='light'] {
-  --failure: #aa2339;
   --success: #09724d;
 }
 
@@ -65,32 +63,33 @@
   font: 0.875rem/1.6 var(--sl-font-mono), monospace;
 }
 
-.intro .failure {
+.intro .sample-log {
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 0.5rem;
   margin: 1.375rem 0;
   padding: 0.875rem 1.125rem;
-  background: color-mix(in srgb, var(--failure) 5%, var(--sl-color-black));
-  border: 1px solid color-mix(in srgb, var(--failure) 24%, transparent);
+  background: var(--sl-color-gray-6);
+  border: 1px solid var(--sl-color-gray-5);
   border-radius: 0.5rem;
-  color: var(--failure);
+  color: var(--sl-color-gray-2);
   font-size: 1rem;
 }
 
-.failure strong, .file a {
+.sample-log strong, .file a {
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
 }
 
-.failure pre {
+.sample-log pre {
   grid-column: 1 / -1;
   min-width: 0;
   padding: 0;
   background: none;
-  color: color-mix(in srgb, var(--failure) 45%, var(--sl-color-white));
+  color: var(--sl-color-white);
 }
 
 [data-choices]:not(:has(> .choices)) > [data-option]::before {
@@ -196,6 +195,7 @@
 
 .intro :is(summary, p) + pre,
 .intro summary + p,
+.intro p + p,
 .copy-text + p {
   margin-top: 0.875rem;
 }
@@ -257,16 +257,12 @@
     gap: 0.25rem;
   }
 
-  .trail > :first-child, .trail > :nth-child(2) {
-    display: none;
-  }
-
-  .intro .failure, .intro pre, pre[data-copy] {
+  .intro .sample-log, .intro pre, pre[data-copy] {
     font-size: 0.8125rem;
     padding: 0.75rem;
   }
 
-  .intro .failure pre {
+  .intro .sample-log pre {
     padding: 0;
   }
 

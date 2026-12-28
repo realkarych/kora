@@ -34,6 +34,11 @@ def test_readme_shows_the_ci_decision_graph() -> None:
     ]
 
     assert example == canonical
+    assert 'href="https://realkarych.github.io/kora/">Documentation</a>' in readme
+    assert (
+        "[Start the CI tutorial](https://realkarych.github.io/kora/ci-tutorial/)"
+        in readme
+    )
     assert shlex.split(compile_command) == [
         "kora",
         "compile",
@@ -43,9 +48,40 @@ def test_readme_shows_the_ci_decision_graph() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("directory", "title", "fragment"),
+    [
+        (GUIDES, "Kora overview", "check-the-result"),
+        (GUIDES / "ru", "Обзор Kora", "как-понять-что-всё-получилось"),
+    ],
+)
+def test_overview_preserves_tutorial_bookmarks_and_return_path(
+    directory: Path, title: str, fragment: str
+) -> None:
+    lessons = ("ci-tutorial", "ci-run", "ci-check", "ci-improve")
+
+    overview = (directory / "index.md").read_text(encoding="utf-8")
+    pages = [(directory / f"{name}.md").read_text(encoding="utf-8") for name in lessons]
+
+    assert f'title: "{title}"' in overview
+    assert "data-lesson" not in overview
+    assert f'id="{fragment}"' in overview
+    assert f"](./ci-tutorial.md#{fragment})" in overview
+    for target in ("ci-tutorial", "install", "coding", "team", "improve"):
+        assert f"](./{target}.md" in overview
+    assert "](./index.md)" in pages[0]
+    for number, page in enumerate(pages, start=1):
+        assert f'data-lesson: "{number}"' in page
+    for page, successor in zip(pages[:-1], lessons[1:], strict=True):
+        assert f"](./{successor}.md)" in page
+    assert "](./examples.md#" in pages[-1]
+
+
 @pytest.mark.asyncio
 async def test_ci_tutorial_compiles_one_file_offline(tmp_path: Path) -> None:
-    command, sample = check_examples(GUIDES / "index.md", GUIDES / "ru/index.md")
+    command, sample = check_examples(
+        GUIDES / "ci-tutorial.md", GUIDES / "ru/ci-tutorial.md"
+    )
     graph = tmp_path / "graph.py"
     graph.write_bytes(CI_DECISION.read_bytes())
     args = shlex.split(command)

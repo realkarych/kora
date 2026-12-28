@@ -1,6 +1,6 @@
 ---
 title: "Where should you look next?"
-description: "Read a recorded answer, run the graph with Codex on an Apple silicon Mac or open an existing team deployment."
+description: "Read a recorded CI diagnosis, run it on macOS or Linux, or check a published Team version."
 sidebar: { label: "Run and read the result", attrs: { data-lesson: "2" } }
 hero:
   tagline: "Give the graph a job name and a short log. Look for a recommendation and the words that support it."
@@ -12,11 +12,13 @@ hero:
 Use the sample below to finish the tutorial on any device. You can skip setup and keep your model quota.
 
 </div>
-<div data-option="Mac with Codex">
+<div data-option="Personal · macOS / Linux">
 
-On an Apple silicon Mac, [set up Codex and the personal service](./install.md#set-up-personal-runs-on-apple-silicon). Open the folder with [graph.py](./index.md). Use a separate personal installation with no Team connection variables set.
+Open [graph.py from lesson 1](./ci-tutorial.md) in a separate Personal profile without Team connection variables. [Set up your client](./install.md#client), sign in and match the file to it. The download uses `Harness.CODEX`. For Claude Code or Pi change a copy to `Harness.CLAUDE` or `Harness.PI`.
 
-**A live run uses subscription quota.** Kora publishes a new version as the default even if the run fails to start. The personal agent receives the sample log and can run commands and access the web with your permissions. Use only trusted files and synthetic data.
+Run `kora compile graph.py --format json` again. Then check `kora preflight graph.py --json` against that service. Look for `installation.valid=true` and inspect permissions and worker evidence. [Preflight](./releases.md#check-before-publishing) neither publishes the graph nor checks your model login.
+
+**A live run uses subscription quota.** Kora publishes a new version as the default even if the run fails to start. The agent receives the job and log and can run commands and access the web with your permissions. Use only trusted files and synthetic data.
 
 <div class="modes" data-choices="How to follow along">
 <div data-option="On your own">
@@ -26,7 +28,7 @@ Check the file and run the command once when ready.
 </div>
 <div data-option="With an agent">
 
-<pre data-copy data-task>Read graph.py and check that it defines ci_decision with one Codex step. Review the command I paste next. Show what goes to the model and which default changes. Wait for my explicit confirmation before running it. Return the run ID and output.</pre>
+<pre data-copy data-task>Read graph.py and check that it defines ci_decision with one triage step using my chosen client. Review the command I paste next. Show what goes to the model and which default changes. Wait for my explicit confirmation before running it. Return the run ID and output.</pre>
 
 Copy the command into the same chat for review.
 
@@ -41,7 +43,7 @@ kora run graph.py \
   --json
 ```
 
-Keep `run_id` and `graph_version_id`. Replace `run_ID` in `kora open run_ID` to open the saved run in the [console](./console.md). Lost the response? Repeat the command with the same file, inputs and key to recover an accepted run. Use a fresh key only for new work.
+Keep `run_id` and `graph_version_id`. Use `kora open run_ID` with your ID to inspect the [console](./console.md#find-runs-with-filters). [Lost the response?](./runs.md#lost) Check `kora runs` first. Replay only with the same key, version and inputs. An accepted request returns the saved run. Use a new key for new work.
 
 </div>
 <div data-option="Team server">
@@ -74,3 +76,5 @@ In **Runs**, check the version ID and open the result.
 ```
 
 In a real run, look for `node_path` equal to `triage` and read `output`. Here `inspect_test` tells us to check the test first. Your agent may quote a different part of the log. [Does it support the choice?](./ci-check.md)
+
+[Wrong answer](./runs.md#wrong) · [No response](./runs.md#lost) · [403 API005](./troubleshoot.md#access)

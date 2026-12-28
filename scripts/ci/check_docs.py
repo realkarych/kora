@@ -20,6 +20,9 @@ class Page(HTMLParser):
         self._file = file
         self.ids: set[str] = set()
         self.links: set[str] = set()
+        self.article_links: set[str] = set()
+        self.logo = ""
+        self._in_article = False
         self.translations: set[tuple[str, str]] = set()
         self.examples: list[str] = []
         self.language = ""
@@ -29,6 +32,13 @@ class Page(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attributes = dict(attrs)
+        if tag == "main":
+            self._in_article = True
+        if tag == "a" and (href := attributes.get("href")):
+            if self._in_article:
+                self.article_links.add(href)
+            if "site-title" in (attributes.get("class") or "").split():
+                self.logo = href
         if tag == "a" and (target := attributes.get("hreflang")):
             self.translations.add((target, attributes.get("href") or ""))
         if tag == "button" and (source := attributes.get("data-code")) is not None:
@@ -46,6 +56,40 @@ class Page(HTMLParser):
                 self.language = value
             if tag == "site-search" and name == "data-translations":
                 self.search = MESSAGES.validate_json(value, strict=True)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "main":
+            self._in_article = False
+
+
+def check_overview(prefix: str, pages: dict[str, Page]) -> None:
+    home = pages[prefix]
+    root = f"/kora/{prefix}"
+    destinations = {
+        "#example",
+        "install/",
+        "ci-tutorial/",
+        "runs/#lost",
+        "runs/#wrong",
+        "runs/#cost",
+        "runs/#stop",
+        "coding/#patch",
+        "troubleshoot/#access",
+        "improve/",
+        "compare/",
+        "troubleshoot/#client",
+        "cli/",
+        "troubleshoot/",
+    }
+    links = {urljoin(root, href) for href in home.article_links}
+    if missing := {root + path for path in destinations} - links:
+        raise ValueError(f"{root}: missing overview links: {sorted(missing)}")
+    for lesson in ("ci-tutorial", "ci-run", "ci-check", "ci-improve"):
+        page = pages[f"{prefix}{lesson}/"]
+        if root not in page.article_links:
+            raise ValueError(f"{prefix}{lesson}: missing overview breadcrumb")
+    if "/kora/graph.py" not in pages[f"{prefix}ci-tutorial/"].article_links:
+        raise ValueError(f"{prefix}ci-tutorial: missing graph download")
 
 
 def check_search(catalog: Path, pages: dict[str, Page]) -> None:
@@ -126,7 +170,17 @@ def check_docs(directory: Path) -> None:
         raise ValueError("The /apt/ path is reserved for signed packages")
     names = {path.name for path in content.glob("*.md")}
     translated = {path.name for path in (content / "ru").glob("*.md")}
-    if not {"index.md", "first-graph.md", "graphs.md"} <= names:
+    required = {
+        "index.md",
+        "ci-tutorial.md",
+        "ci-run.md",
+        "ci-check.md",
+        "ci-improve.md",
+        "improve.md",
+        "first-graph.md",
+        "graphs.md",
+    }
+    if not required <= names:
         raise ValueError("Missing overview or tutorial")
     if names != translated:
         raise ValueError(f"Unpaired pages: {sorted(names ^ translated)}")
@@ -140,14 +194,20 @@ def check_docs(directory: Path) -> None:
             page = Page(output / route / "index.html")
             if page.language != language:
                 raise ValueError(f"{route}: expected {language} page")
+            if page.logo != f"/kora/{prefix}":
+                raise ValueError(f"{route}: logo must link to the localized overview")
             check_article(route, page, examples)
             pages[route] = page
 
     for prefix in ("", "ru/"):
+        check_overview(prefix, pages)
         for name in names - {"index.md"}:
             path = f"/kora/{prefix}{Path(name).stem}/"
             if path not in pages[prefix].links:
                 raise ValueError(f"Missing from navigation: {path}")
+    graph = directory.parent / "examples/ci-decision/graph.py"
+    if (output / "graph.py").read_bytes() != graph.read_bytes():
+        raise ValueError("Tutorial download differs from ci-decision/graph.py")
     check_links(output, pages)
     check_search(directory / "src/content/i18n/ru.json", pages)
     index = (output / "pagefind/pagefind-entry.json").read_text(encoding="utf-8")

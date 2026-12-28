@@ -4,6 +4,8 @@ description: "Check whether a new graph version fixed failures or regressed on s
 sidebar: { label: "Compare versions" }
 ---
 
+[Can we release with the same score?](./improve.md) Review three recorded CI diagnoses and a rollback before comparing your own saved runs.
+
 After changing the prompt in `classify_support` and running the new version on your test messages, compare its saved results against the previous version with `kora eval compare`. The command reads existing runs only, makes no model calls, and never changes the default version.
 
 ## Collect two versions and paired run IDs
@@ -82,7 +84,7 @@ If you see `API002 read_budget_exceeded`, the service returned no report. It has
 
 ## Assess a saved run
 
-Set `run_id` to a completed `ci_decision` run from the checkout lesson. `can_review` requires Operator and Transcripts access, a production run with retained evidence and a supported graph (`ci_decision` or the recorded `flaky_test` example). For the same action, retry with the same key and payload. Keep the JSON within 64 KiB.
+Set `run_id` to a completed `ci_decision` run from the checkout lesson. In v0.1.3, `can_review` requires Operator and Transcripts access, a production run with retained evidence and a supported graph (`ci_decision` or the recorded `flaky_test` example); on `master`, custom graphs use versioned review rules summarized in [Improve a workflow](./improve.md). For the same action, retry with the same key and payload. Keep the JSON within 64 KiB.
 
 ```sh
 kora eval review "$run_id" --json > review.json &&
@@ -92,7 +94,7 @@ kora eval review "$run_id" --json > review.json &&
 JSON
 ```
 
-Check `entry.assessment.check`, `judge` and `needs_human_review` even after exit 0. `judge_enabled` requires Operator and Transcripts access, `ci_decision` and a judge configured on the service. With `judge=true` an unavailable judge can still leave a recorded assessment. Use `judge=false` for the deterministic check.
+Check `entry.assessment.check`, `judge` and `needs_human_review` even after exit 0. In v0.1.3, `judge_enabled` requires Operator and Transcripts access, `ci_decision` and a judge configured on the service (see [Improve a workflow](./improve.md) for configurable judges on `master`). With `judge=true` an unavailable judge can still leave a recorded assessment. Use `judge=false` for the deterministic check.
 
 Personal leaves the local judge off by default. Run `kora down`, then `KORA_PERSONAL_JUDGE=1 kora setup --claude` to use Claude Code, or choose Codex or Pi as the primary client. Only an assessment with `judge=true` requests a verdict. Use a fresh key for a new assessment. The client receives filtered evidence, uses your subscription quota and can use its local permissions. Treat the verdict as advice.
 

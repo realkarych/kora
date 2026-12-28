@@ -10,7 +10,7 @@ The examples show the results of a [check with a virtual clock](https://github.c
 
 ## First change · Fix the test
 
-The first graph only chose where to look. A [separate repair graph](https://github.com/realkarych/kora/blob/master/examples/flaky-test/review.py) proposes an edit. A two-second sleep fits its schema but fails when the update takes three seconds.
+The diagnosis graph `ci_decision` only chose where to look. A [separate repair graph](https://github.com/realkarych/kora/blob/master/examples/flaky-test/graph.py) proposes an edit. A two-second sleep fits its schema but fails when the update takes three seconds.
 
 Wait for the event before reading the banner. Keep the original assertion so a stale banner still fails the test.
 
@@ -42,11 +42,31 @@ In a [synthetic pilot](https://github.com/realkarych/kora/tree/master/examples/o
 
 ## Take it to your project
 
-Pick a recurring failure and save a short, sanitized log. Write down the next action and what would prove it’s right. [Write a graph from scratch](./first-graph.md), [compare saved results](./compare.md) or [arrange a team review](./team.md).
+Add a fourth case to the three diagnoses. Try this sanitized input, then replace it with a short log from a recurring failure. Strip secrets, personal data and private URLs.
+
+```json
+{
+  "job": "checkout-smoke",
+  "log": "Setup stopped. Runner timed out before tests started."
+}
+```
+
+**Before seeing an answer**, write down the expected action and the words that would justify it. For this control require `inspect_runner` and a literal quote showing a runner timeout before testing. Reject a claim that the checkout test failed.
+
+- **Diagnosis only.** No Git access is needed. In a separate Personal installation [choose the client and check compatibility](./ci-run.md). Use the same `ci_decision` graph. Replace both parameters and use a fresh key for the new case. This sends the log to the agent, uses quota and can change the default. Compare both versions on the same inputs and [stop on regression](./improve.md).
+- **Need a patch?** First reproduce a code failure. [Register a trusted project](./coding.md#register-a-personal-project), pin its commit and use a separate coding step. [Locate the patch](./coding.md#patch), check that it applies to that revision, inspect the diff and rerun the test independently. A runner timeout alone is no reason to change the test.
+
+### Hand off an approved version
+
+1. Personal history stays local. Send the reviewed commit and file path, `default/ci_decision`, the control input above and its acceptance criteria.
+2. On Team, have the administrator check the worker and account. Pause automatic starts. An Editor records the previous default and publishes the approved unprotected graph. Add the **Team version ID** from the receipt to the handoff.
+3. A colleague [signs in independently](./team.md), checks the namespace, version ID and input schema, then verifies the control. Viewer and Transcripts allow reading a saved answer. Starting a new run also requires Operator and uses team quota. Return the run ID, version and supporting quote. Stop on any mismatch.
+
+[Follow the handoff commands](./examples.md#hand-off-the-decision-graph) with the additional runner control.
 
 ## Repeat the check offline
 
-[Download the v0.1.3 lesson files](https://github.com/realkarych/kora/archive/refs/tags/v0.1.3.zip). From the extracted root with the [development environment](https://github.com/realkarych/kora/blob/v0.1.3/design/verification.md#local-checks) prepared, use the recorded inputs. Run the commands separately. The sleep proposal fails with exit 1. The bounded wait passes with exit 0.
+Example verified with Kora v0.1.3. [Download the v0.1.3 lesson files](https://github.com/realkarych/kora/archive/refs/tags/v0.1.3.zip). From the extracted root with the [development environment](https://github.com/realkarych/kora/blob/v0.1.3/design/verification.md#local-checks) prepared, use the recorded inputs. Run the commands separately. The sleep proposal fails with exit 1. The bounded wait passes with exit 0.
 
 ```sh
 uv run --offline --no-sync python -I -B examples/flaky-test/check.py --params

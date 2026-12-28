@@ -1,0 +1,85 @@
+---
+import { getRelativeLocaleUrl } from 'astro:i18n'
+import ReturnLinks from './ReturnLinks.astro'
+import Timing from './Timing.astro'
+
+const { lang } = Astro.locals.starlightRoute
+const ru = lang === 'ru'
+---
+
+<p>{ru
+  ? 'Kora запускает агентов на вашей инфраструктуре по правилам из Git. Команда выпускает исправление и проверенное правило для следующего инженера. Агент предлагает, код проверяет, человек решает, что выпускать.'
+  : 'Kora runs coding agents on your infrastructure using workflows you review in Git. Your team ships a fix and a verified rule for the next engineer. An agent proposes, code checks and a human decides what to release.'}</p>
+<div class="actions">
+  <a href="#example">{ru ? 'Пример без установки' : 'Example without installation'}</a>
+  <a href={getRelativeLocaleUrl(lang, 'install')}>{ru ? 'Установить' : 'Install'}</a>
+</div>
+<a href={getRelativeLocaleUrl(lang, 'ci-tutorial')}>{ru ? 'Разобрать сбой CI за четыре урока' : 'Investigate a CI failure in four lessons'}</a>
+<div class="compact"><ReturnLinks /></div>
+
+<h2 id="example">{ru ? 'Успеет ли заказ за две секунды?' : 'Will the order be ready in two seconds?'}</h2>
+<p>{ru
+  ? 'Агент предлагает подождать две секунды и проверить статус заказа. Сравните паузу с ожиданием обновления. В браузере только записанные примеры. Сайт не вызывает модель и не меняет файлы.'
+  : 'An agent suggests pausing for two seconds before checking the order status. Compare that with waiting for the update. This page uses recorded examples. It makes no model calls or file changes.'}</p>
+<Timing overview />
+<p><strong>{ru ? 'Исправление теста.' : 'Test fix.'}</strong> {ru
+  ? 'Дождитесь обновления и проверьте статус. Если он всё ещё pending, тест должен упасть. Теперь посмотрите, что произойдёт, если завтра агент снова предложит паузу.'
+  : 'Wait for the update and check the status. If it still says pending, the test must fail. Now see what happens when the agent proposes the same pause tomorrow.'}</p>
+<div data-choices={ru ? 'Правило графа' : 'Graph rule'}>
+  <div data-option={ru ? 'Исходное правило' : 'Original rule'}>
+    <strong>{ru ? 'Схема принимает sleep(2).' : 'The schema accepts sleep(2).'}</strong>
+    {ru ? ' На медленном заказе тест выявляет ошибку.' : ' The slow order exposes the mistake during testing.'}
+  </div>
+  <div data-option={ru ? 'После ревью' : 'After review'}>
+    <strong>{ru ? 'Схема отклоняет sleep(2) до запуска кода правки.' : 'The schema rejects sleep(2) before the proposed code runs.'}</strong>
+    {ru ? ' Разрешено только ожидание события. Отдельно проверьте слишком короткий таймаут и неверный статус.' : ' Only waiting for the event is allowed. Still test for a short timeout and a stale status.'}
+  </div>
+</div>
+<p><strong>{ru ? 'Выпуск правила.' : 'Rule release.'}</strong> {ru
+  ? 'Сохраните неудачный пример, проверьте и выпустите изменение графа отдельно. В новой версии коллеге уже не придётся повторять замечание на ревью.'
+  : 'Save the failed case, test the graph change and release it separately. On the new version your teammate can skip that review comment.'}
+  <a href={getRelativeLocaleUrl(lang, 'ci-improve')}>{ru ? 'Проверить обе правки' : 'Verify both changes'}</a>
+</p>
+
+<style>
+  p {
+    margin-top: 1rem;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-block: 1.25rem;
+  }
+
+  .actions a {
+    padding: 0.6rem 1rem;
+    border: 1px solid var(--sl-color-text-accent);
+    border-radius: 0.5rem;
+    font-size: 1rem;
+    font-weight: 700;
+    text-decoration: none;
+  }
+
+  .actions a:first-child {
+    background: var(--sl-color-text-accent);
+    color: var(--sl-color-black);
+  }
+
+  .actions a:hover {
+    box-shadow: 0 0 0 4px var(--sl-color-accent-low);
+  }
+
+  h2 {
+    margin-top: 2rem;
+    font-size: var(--sl-text-h2);
+    color: var(--sl-color-white);
+  }
+
+  @media (min-width: 72rem) {
+    .compact {
+      display: none;
+    }
+  }
+</style>

@@ -41,6 +41,8 @@ kora result "$run_id" --wait --json
 kora actions "$run_id" --receipt
 ```
 
+For `command_failed`, check the same step in `kora events`. A `wait.timed_out` event records expiry. A late signal returns `API006` and cannot reopen the wait.
+
 Operators can also call `POST /api/v1/namespaces/default/runs/{run}/signal` with `{"node":"release","event":"confirmed","payload":{"value":42}}` or use `kora_signal_run` on the operating MCP server with the same fields plus `namespace` and `run_id`.
 
 ## Inspect the evaluation and dry run

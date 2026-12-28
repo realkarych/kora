@@ -1,8 +1,10 @@
 ---
-title: "Your first graph"
+title: "Tag support messages"
 description: "Write a Python graph with typed inputs and outputs, compile it offline, and check how it classifies a sample message."
-sidebar: { label: "Write a graph" }
+sidebar: { label: "Tag support messages" }
 ---
+
+Write `classify_support` from scratch for one message at a time. This is separate from the four-message `feedback` preview in `kora demo`.
 
 A customer sends `"My parcel arrived three days late."` and an agent needs to label it `billing`, `delivery`, or `other`. You can write and compile this graph offline on macOS or Linux. To run it locally, [install Kora](./install.md) on macOS or Linux.
 
@@ -12,7 +14,7 @@ Even for text classification, a personal agent can run commands on your computer
 
 ## Write the graph
 
-Use a new folder for this example. If you already have a `graph.py` from the [CI tutorial](./index.md), keep it in a separate folder.
+Use a new folder for this example. If you already have a `graph.py` from the [CI tutorial](./ci-tutorial.md), keep it in a separate folder.
 
 ```sh
 mkdir -p "$HOME/kora-tutorial"
@@ -96,7 +98,7 @@ If you are only checking the compiler, you can stop here and continue with [Pyth
 
 ## Run on synthetic input
 
-Running the graph requires the local service on macOS or Linux. Each time you run the example below, Kora calls the model and uses your Codex or Pi subscription quota. Start the service if stopped (`kora setup` or `kora up`, adding `--pi` for Pi), then start a run with `kora run`.
+[Set up the matching client](./install.md#client) on macOS or Linux. Check `kora preflight graph.py --json` before continuing. Each run sends a message to the model and uses your subscription. The agent has your local permissions. Publishing a new `classify_support` version makes it the default even if the run then fails.
 
 ```sh
 kora run graph.py \
@@ -137,9 +139,11 @@ kora cost run_ID
 kora open run_ID
 ```
 
-![Run succeeded in the web console showing Output JSON delivery from Final step classify and Run usage with partial coverage.](../../../public/screens/classify-light.png)
+Open **IDs** below the graph name to see the full run ID. Select **Steps** to view the steps as a list.
 
-*Synthetic run in the console showing **Run succeeded**, **Output JSON** `{"topic":"delivery"}` from **Final step** `classify`, and **Run usage** with partial coverage.*
+![The console shows Succeeded next to classify_support. The classify step returned the topic delivery.](../../../public/screens/classify-light.png)
+
+*In this synthetic run, the status is **Succeeded**. **Output JSON** shows `{"topic":"delivery"}` from the final step `classify`. **Run usage** shows partial coverage.*
 
 See [Use the web console](./console.md) for filtering runs, inspecting branches, and launching graphs from the browser.
 
