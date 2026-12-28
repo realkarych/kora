@@ -1,10 +1,10 @@
 import json
+import platform
 import sys
 import threading
 from pathlib import Path
 
 from kora.cli.demo import SOURCE
-from kora.client.personal import supported_platform
 from kora.ir.json import parse_json_object
 from kora.protocols.time import SystemClock
 from kora.sqlite import _native
@@ -31,7 +31,7 @@ def main(bundle: Path, example: Path) -> None:
     ):
         raise RuntimeError("Missing or outdated bundled demo.")
     InstalledConsole.load(None)
-    if supported_platform():
+    if sys.platform == "darwin" and platform.machine() == "arm64":
         files = prepare_personal_files(runtime, *selected_runtime())
         clock = SystemClock()
         check = FileComparison(
