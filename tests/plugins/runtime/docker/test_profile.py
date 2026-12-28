@@ -102,6 +102,8 @@ def test_claude_uses_a_fresh_loopback_key_and_only_structured_output() -> None:
     assert key not in repr(first) + repr(first.argv)
     argv = first.argv
     assert argv[0] == path
+    assert argv[argv.index("--model") + 1] == "claude-sonnet-5-5"
+    assert argv[argv.index("--setting-sources") + 1] == ""
     assert argv[argv.index("--json-schema") + 1] == '{"type":"object"}'
     assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
     assert argv[argv.index("--tools") + 1] == ""

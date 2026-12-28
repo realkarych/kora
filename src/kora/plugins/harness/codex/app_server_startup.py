@@ -33,6 +33,7 @@ class StartupIdentity:
     codex_home: Path
     client_name: str
     client_version: str
+    personal: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -48,7 +49,7 @@ class StartupIdentity:
             raise StartupError(StartupFailure.INVALID_EXPECTATION)
 
 
-def verify_startup(response: object, expected: StartupIdentity) -> None:
+def verify_startup(response: object, expected: StartupIdentity) -> str:
     if not isinstance(response, dict):
         raise StartupError(StartupFailure.INVALID_RESPONSE)
     fields = cast("dict[str, object]", response)
@@ -64,12 +65,19 @@ def verify_startup(response: object, expected: StartupIdentity) -> None:
     ):
         raise StartupError(StartupFailure.INVALID_RESPONSE)
     product, separator, _ = user_agent.partition(" ")
-    if not separator or product != f"{expected.client_name}/{expected.version}":
+    name, _, version = product.partition("/")
+    if (
+        not separator
+        or name != expected.client_name
+        or not version
+        or (not expected.personal and version != expected.version)
+    ):
         raise StartupError(StartupFailure.VERSION_MISMATCH)
     if family != "unix" or platform_os != expected.platform_os:
         raise StartupError(StartupFailure.PLATFORM_MISMATCH)
     if home != str(expected.codex_home):
         raise StartupError(StartupFailure.HOME_MISMATCH)
+    return version
 
 
 async def initialize_app_server(
@@ -96,6 +104,6 @@ async def initialize_app_server(
         observe=observe if observe is not None else lambda _notice: None,
         before_write=before_write,
     )
-    verify_startup(response, expected)
+    version = verify_startup(response, expected)
     await rpc.notify("initialized", deadline=deadline, before_write=before_write)
-    return expected.version
+    return version

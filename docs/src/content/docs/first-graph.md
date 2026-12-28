@@ -4,10 +4,10 @@ description: "Write a Python graph with typed inputs and outputs, compile it off
 sidebar: { label: "Write a graph" }
 ---
 
-A customer sends `"My parcel arrived three days late."` and an agent needs to label it `billing`, `delivery`, or `other`. You can write and compile this graph offline on macOS or Linux. To run it locally, [install Kora](./install.md) on an Apple silicon Mac.
+A customer sends `"My parcel arrived three days late."` and an agent needs to label it `billing`, `delivery`, or `other`. You can write and compile this graph offline on macOS or Linux. To run it locally, [install Kora](./install.md) on macOS or Linux.
 
 :::caution
-Even for text classification, a personal agent can run commands on your Mac and access the web. Use trusted graphs and inputs. Without a [registered project](./coding.md) the agent starts in an empty private directory.
+Even for text classification, a personal agent can run commands on your computer and access the web. Use trusted graphs and inputs. Without a [registered project](./coding.md) the agent starts in an empty private directory.
 :::
 
 ## Write the graph
@@ -26,7 +26,7 @@ Save the example below as `graph.py`.
 
 In VS Code, choose the environment with `kora` installed using **Python: Select Interpreter**. If you run the offline compiler from source, [configure Pylance for the checkout](./install.md#offline-compiler-on-macos-or-linux). Type `from kora.dsl import` followed by a space and open suggestions to find `Input` and `StructuredOutput`. Hover over either name to read its docstring. Type `node.agent(` to see the arguments and their types.
 
-Type `Harness.` to see the choices for `harness`. The example uses `harness=Harness.CODEX`. For Pi, set `harness=Harness.PI`. Write these choices and `PARAMS` without quotes. Keep names such as `"data"` and labels like `"delivery"` in quotes.
+Type `Harness.` to see the choices for `harness`. The example uses `harness=Harness.CODEX`. For Pi, set `harness=Harness.PI`. Write these choices and `PARAMS` without quotes. To use your own defaults, leave the model unspecified. To choose settings for one step, import `harness` from `kora.dsl` and use `harness=harness.Codex(model=harness.GPT_5_4, effort=harness.HIGH, temperature=0.2)`. The same options work with `harness.Claude` and `harness.Pi`. Support for each option depends on the client and model. Keep names such as `"data"` and labels like `"delivery"` in quotes.
 
 </details>
 
@@ -90,11 +90,11 @@ Check four fields in the JSON output.
 - `graph.nodes.classify.config.output_schema` limits `"topic"` to the three choices.
 - `graph.nodes.classify.outputs` declares `summary` (`StructuredOutput`) and `session` (`AgentSession`).
 
-If you are on Linux or only checking the compiler, you can stop here and continue with [Python DSL](./dsl.md) or [Schemas](./schemas.md).
+If you are only checking the compiler, you can stop here and continue with [Python DSL](./dsl.md) or [Schemas](./schemas.md).
 
 ## Run on synthetic input
 
-Running the graph requires the local service on an Apple silicon Mac. Each time you run the example below, Kora calls the model and uses your Codex or Pi subscription quota. Start the service if stopped (`kora setup` or `kora up`, adding `--pi` for Pi), then start a run with `kora run`.
+Running the graph requires the local service on macOS or Linux. Each time you run the example below, Kora calls the model and uses your Codex or Pi subscription quota. Start the service if stopped (`kora setup` or `kora up`, adding `--pi` for Pi), then start a run with `kora run`.
 
 ```sh
 kora run graph.py \

@@ -32,7 +32,7 @@ from tests.db.test_ordinary_sqlite_upgrade import prepare_revision, sqlite_files
 
 
 @pytest.mark.parametrize("harness", ["PI", "CODEX", "CLAUDE"])
-def test_up_distinguishes_symlink_from_missing_executable(
+def test_up_accepts_symlink_and_refuses_missing_executable(
     tmp_path: Path, capfd: pytest.CaptureFixture[str], harness: str
 ) -> None:
     directory = tmp_path / "private-state"
@@ -44,24 +44,27 @@ def test_up_distinguishes_symlink_from_missing_executable(
     if harness != "CODEX":
         args.append(f"--{harness.lower()}")
 
-    linked = main(args, env)
-    symlink = capfd.readouterr()
+    try:
+        linked = main(args, env)
+        symlink = capfd.readouterr()
+    finally:
+        stopped = main(["down"], env)
+        capfd.readouterr()
     link.unlink()
     absent = main([*args, "--json"], env)
     missing = capfd.readouterr()
 
-    assert linked == absent == 78
-    assert symlink.out == missing.out == ""
-    assert "symlink" in symlink.err
-    assert "realpath" in symlink.err
+    assert linked == stopped == 0
+    assert absent == 78
+    assert symlink.err == missing.out == ""
     assert "missing" in missing.err
     assert "symlink" not in missing.err
-    for result in (symlink, missing):
-        assert variable in result.err
-        assert str(tmp_path) not in result.err
-        assert "private-" not in result.err
+    assert variable in missing.err
+    assert str(tmp_path) not in missing.err
+    assert "private-" not in missing.err
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    assert stat.S_IMODE((directory / "credentials").stat().st_mode) == 0o600
     assert not (directory / "runtime.json").exists()
-    assert not (directory / "credentials").exists()
 
 
 def refusal(reason: str) -> bytes:
@@ -139,7 +142,7 @@ def failed_start(directory: Path, payload: bytes, *, pi: bool, code: int = 78) -
 
 
 @pytest.mark.parametrize("pi", [True, False])
-def test_failed_up_reports_the_selected_pin_and_private_log(
+def test_failed_up_reports_the_selected_harness_and_private_log(
     tmp_path: Path, capfd: pytest.CaptureFixture[str], pi: bool
 ) -> None:
     directory = tmp_path / "private-state"
@@ -154,7 +157,7 @@ def test_failed_up_reports_the_selected_pin_and_private_log(
     assert code == 78
     assert output.out == ""
     assert "mismatch" in output.err
-    assert version in output.err
+    assert version not in output.err
     assert variable in output.err
     assert "private service.log" in output.err
     assert "before retry" in output.err

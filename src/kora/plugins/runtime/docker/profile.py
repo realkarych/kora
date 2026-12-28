@@ -93,6 +93,7 @@ def team_launch(
             CLAUDE_WORKSPACE,
             output_schema=schema,
             read_only=True,
+            team=True,
             max_turns=1,
         )
         return DockerTeamLaunch(

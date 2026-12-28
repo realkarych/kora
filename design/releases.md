@@ -4,9 +4,9 @@ The Kora application has its own `X.Y.Z` version. Graph releases, database migra
 
 | Operating system | Architecture | Package channels | Personal agents |
 | --- | --- | --- | --- |
-| macOS | Apple silicon (arm64) | Homebrew, archive | Claude Code 2.1.302, Codex 0.179.0 or Pi 1.10.0 |
-| macOS | Intel (amd64) | Homebrew, archive | Unavailable |
-| Linux with glibc 2.36 or newer | arm64 or amd64 | Homebrew, APT, archive, direct `.deb` | Unavailable |
+| macOS | Apple silicon (arm64) | Homebrew, archive | Claude Code, Codex or Pi |
+| macOS | Intel (amd64) | Homebrew, archive | Claude Code, Codex or Pi |
+| Linux with glibc 2.36 or newer | arm64 or amd64 | Homebrew, APT, archive, direct `.deb` | Claude Code, Codex or Pi |
 
 All bundles include the CLI, compiler, CPython, native SQLite and console assets. Use the CLI against a remote service on any target. The builds include `serve`, PostgreSQL and S3 support. MCP, team authentication and GitHub App integration require the locked cryptography wheel, which is unavailable on Intel macOS. They ship on the other three targets. Server and worker prerequisites still apply. Packaging does not qualify a new execution environment.
 
@@ -90,7 +90,7 @@ The checksum detects corruption. The archive and its checksum share the GitHub r
 
 ## Personal setup and upgrades
 
-On Apple silicon, run `kora setup` for Codex, `kora setup --pi` for Pi or `kora setup --claude` for Claude Code. Kora looks for the pinned native executable under `$HOME/.local/share/kora/<agent>/<version>/` before searching `PATH`. An explicit `--codex`, `KORA_PERSONAL_CLAUDE`, `KORA_PERSONAL_CODEX` or `KORA_PERSONAL_PI` selects an absolute native path. Kora refuses wrappers. Install native [Claude Code](verification.md#personal-claude-code) separately. For Codex or Pi, run `kora install-agent codex` or `kora install-agent pi` and follow the printed sign-in instructions. Repeat setup and check `kora doctor --personal`. See the [personal example](../docs/src/content/docs/install.md#set-up-personal-runs-on-apple-silicon) for the difference between preview and execution.
+On macOS and Linux, `kora setup` discovers an executable on `PATH`. See [selection and overrides](interfaces.md) and the [personal example](../docs/src/content/docs/install.md#set-up-personal-runs-on-macos-and-linux). Use your existing agent or, on Apple silicon, the optional `kora install-agent` downloads. Sign in separately and check `kora doctor --personal`. Personal startup supports editable and tool installations with the `serve` extra and a working native SQLite extension. Release verification remains part of distribution and Team qualification.
 
 `kora update` checks GitHub on demand and shows upgrade advice. It changes no files. Before upgrading, stop the personal service with `kora down` and [back up the data](data.md#personal-sqlite-backups-and-upgrades). Use `brew upgrade realkarych/tap/kora`, `sudo apt update && sudo apt install --only-upgrade kora` or a new archive directory. Follow the database upgrade procedure when required, then check `kora --version`, `kora setup` and `kora doctor --personal`. A software downgrade cannot reverse a schema change. Removing a package preserves personal data, agent installations and private Homebrew copies. Remove unused version directories only after their processes have stopped.
 

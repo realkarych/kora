@@ -23,6 +23,7 @@ from kora.db.tables import (
     run_inputs,
     usage_record,
 )
+from kora.ir.agent_workspace import DEFAULT_OPTIONS, HarnessOptions
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import canonical_bytes
@@ -135,6 +136,7 @@ def recorded_service(
         stop: asyncio.Event,
         closure: PersonalClosure | None = None,
         worktree: AgentWorkspace | None = None,
+        options: HarnessOptions = DEFAULT_OPTIONS,
         search_path: str = "/usr/bin:/bin",
     ) -> ChatGPTTurn:
         assert harness == "codex"
@@ -178,6 +180,7 @@ def recorded_service(
         stop: asyncio.Event,
         closure: PersonalClosure | None = None,
         worktree: AgentWorkspace | None = None,
+        options: HarnessOptions = DEFAULT_OPTIONS,
         search_path: str = "/usr/bin:/bin",
     ) -> SessionResult:
         assert harness == "pi"
@@ -209,6 +212,7 @@ def recorded_service(
         stop: asyncio.Event,
         closure: PersonalClosure | None = None,
         worktree: AgentWorkspace | None = None,
+        options: HarnessOptions = DEFAULT_OPTIONS,
         search_path: str = "/usr/bin:/bin",
     ) -> SessionResult:
         assert harness == "claude"

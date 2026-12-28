@@ -90,6 +90,7 @@ class CodexUsageSink:
 
 
 class PersonalUsageSink(CodexUsageSink):
+    model: str | None = None
     billing = "subscription"
     message = "codex-chatgpt-turn"
 

@@ -59,6 +59,11 @@ class CodexUsageEvents:
         self._check_deadline = check_deadline
         self._last_stamp: UsageStamp | None = None
 
+    def reroute(self, model: str) -> None:
+        if self._billing_class != "subscription":
+            raise UsageEventRefused(UsageEventFailure.INVALID_OBSERVATION)
+        self._model = model
+
     def observe(self, observation: ConfirmedUsage) -> None:
         counts = observation.counts
         inputs = counts.input_tokens

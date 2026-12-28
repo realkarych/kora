@@ -15,12 +15,12 @@ from kora.protocols.time import SystemClock
 from kora.runner.processes import GatedProcess
 
 
-def check_profile_file(source: Path, reason: str) -> None:
+def check_profile_file(source: Path, reason: str, *, private: bool = True) -> None:
     info = source.lstat()
     if (
         not stat.S_ISREG(info.st_mode)
         or info.st_uid != os.getuid()
-        or info.st_mode & 0o077
+        or info.st_mode & (0o077 if private else 0o033)
         or info.st_nlink != 1
     ):
         raise PersonalTurnError(reason)

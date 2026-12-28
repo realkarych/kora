@@ -168,7 +168,7 @@ def _observe_identity(notice: Notification, *, team: bool) -> None:
         team or params.get("authMode") != "chatgpt"
     ):
         raise ChatGPTRefused(ChatGPTFailure.AUTH)
-    if notice.method == "model/rerouted":
+    if team and notice.method == "model/rerouted":
         raise ChatGPTRefused(ChatGPTFailure.THREAD)
 
 
@@ -221,7 +221,7 @@ def server_names(config: dict[str, object], provider: str = "openai") -> frozens
 
 
 def ephemeral_thread(
-    response: dict[str, object], cwd: str, provider: str
+    response: dict[str, object], cwd: str, provider: str, *, personal: bool = False
 ) -> tuple[str, str]:
     thread = fields(response.get("thread"))
     thread_id = thread.get("id")
@@ -232,7 +232,7 @@ def ephemeral_thread(
         or not isinstance(model, str)
         or MODEL_NAME.fullmatch(model) is None
         or response.get("approvalsReviewer") != "user"
-        or thread.get("cliVersion") != CODEX_VERSION
+        or (not personal and thread.get("cliVersion") != CODEX_VERSION)
         or thread.get("model") != model
         or thread.get("ephemeral") is not True
         or thread.get("turns") != []
@@ -547,7 +547,9 @@ async def _start_thread(
             "useSearchMcp": False,
         },
     )
-    thread_id, model = ephemeral_thread(started, cwd, provider)
+    thread_id, model = ephemeral_thread(
+        started, cwd, provider, personal=profile is None
+    )
     if profile is not None and profile.model != model:
         raise ChatGPTRefused(ChatGPTFailure.THREAD)
     thread = fields(started.get("thread"))
@@ -619,10 +621,11 @@ async def run_chatgpt_turn(
         rpc,
         StartupIdentity(
             CODEX_VERSION,
-            "linux" if profile is not None and sys.platform == "linux" else "macos",
+            "linux" if sys.platform == "linux" else "macos",
             home,
             "kora",
             "1",
+            personal=profile is None,
         ),
         deadline=deadline,
         experimental_api=True,
@@ -648,7 +651,19 @@ async def run_chatgpt_turn(
     thread_id, model = thread.thread_id, thread.model
 
     def observe(notice: Notification) -> None:
+        nonlocal model
         _observe_identity(notice, team=call.team)
+        if notice.method == "model/rerouted":
+            params = fields(notice.params)
+            destination = params.get("toModel")
+            if (
+                params.get("threadId") != thread_id
+                or not isinstance(destination, str)
+                or MODEL_NAME.fullmatch(destination) is None
+            ):
+                raise ChatGPTRefused(ChatGPTFailure.THREAD)
+            model = destination
+            usage.reroute(model)
         if call.observe is not None:
             call.observe(notice)
         if notice.method in ("item/started", "item/completed"):

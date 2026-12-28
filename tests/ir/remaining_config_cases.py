@@ -37,6 +37,8 @@ POPULATED: dict[type[IrRecord], dict[str, object]] = {
         "images": ["a.png", "b.jpeg"],
         "mcp": True,
         "model": "",
+        "effort": "medium",
+        "temperature": 0.5,
         "system_prompt_append": "{{raw}}",
         "skills": ["second", "first"],
         "subagents": [

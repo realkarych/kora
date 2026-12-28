@@ -1,4 +1,5 @@
 import asyncio
+import sys
 import traceback
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -321,7 +322,7 @@ async def startup(
         {
             "userAgent": f"kora/{CODEX_VERSION} (test)",
             "platformFamily": "unix",
-            "platformOs": "macos",
+            "platformOs": "linux" if sys.platform == "linux" else "macos",
             "codexHome": str(HOME),
         }
     )

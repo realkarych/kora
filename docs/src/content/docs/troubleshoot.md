@@ -10,13 +10,13 @@ Search by error code or symptom below. Every entry lists the cause and the concr
 
 | Error or symptom | Cause | Fix |
 | --- | --- | --- |
-| `executable_symlink` | An explicit `--codex`, `KORA_PERSONAL_CLAUDE`, `KORA_PERSONAL_CODEX` or `KORA_PERSONAL_PI` path points to a symlink | Pass the resolved file path, for example `kora up --codex "$(realpath /opt/homebrew/bin/codex)"`. For Claude Code on `PATH`, unset `KORA_PERSONAL_CLAUDE` and use `kora up --claude` for automatic resolution. |
-| `binary_mismatch` or `executable_missing` | Missing binary, wrapper script or SHA-256 mismatch against the pinned Apple silicon release | Install native Claude Code `2.1.302` separately, put `claude` on `PATH` and run `kora setup --claude`. For Codex `0.179.0` or Pi `1.10.0`, run `kora install-agent codex` or `kora install-agent pi` and follow the sign-in instructions. |
-| `coding_configuration` | Invalid `KORA_REPOSITORIES` value or paths | Follow the [coding setup example](./coding.md) with an absolute Git project path and a full commit ID. Avoid symlinks in repository and worktree paths. |
-| `codex_host` | Missing or unverified `codex-code-mode-host` next to the selected `codex` file | Rerun `kora install-agent codex` and select that installed `codex` file |
+| `executable_symlink` | Symlink loop | Fix the loop or select a working executable |
+| `executable_missing` | Missing executable or broken link | Check `PATH` or supply an explicit path to `kora setup` |
+| `coding_configuration` | Invalid project registration | Supply a [trusted checkout](./coding.md) with an existing HEAD or a JSON map with full revisions |
+| `executable_permission_denied` | The account cannot execute the file | Select an executable your account can run |
 | `claude_mcp` | A registered project allows MCP and Kora cannot verify `~/.claude/mcp.json` | Use a regular file you own with no symlinks or additional hard links. Run `chmod 600 ~/.claude/mcp.json` and restart the service. If the project does not need MCP, remove the permission from [its registration](./coding.md). |
 | `pi_mcp` | Pi could not verify the type or permissions of `~/.pi/agent/mcp.json` | Check that `~/.pi/agent/mcp.json` is a regular file you own and set mode `0600` |
-| `unsupported_platform` | Personal `kora setup`, `kora up`, `kora api`, and `kora install-agent` support Apple silicon macOS (`Darwin arm64`) only | Run personal execution on an Apple silicon Mac, or use the CLI against a remote service or the offline compiler from [Install Kora](./install.md) on Intel macOS or Linux |
+| `unsupported_platform` | Unsupported local OS | Use [macOS or Linux](./install.md) for personal execution. The optional `install-agent` downloads require Apple silicon. |
 | Harness conflict | The state directory is running a different harness, or flags and environment variables select different clients | Choose one of Claude Code, Codex or Pi. Unset conflicting `KORA_PERSONAL_*` selectors. Run `kora down` before switching, or use a separate `--state-dir` and `--port`. |
 | Unavailable personal profile or missing `KORA_URL` | The service stopped, the command needs a state directory, or permissions changed from `0700`/`0600` | Check the directory and set `KORA_STATE_DIR` for commands such as `events` and `cost` |
 | `setup` or `demo --run` exits `78` and `doctor --personal` fails the service check with exit code `1` | Remote connection variables are still set or the namespace differs from `default` | Run the `unset` command below, then repeat `kora setup` and `kora doctor --personal` |

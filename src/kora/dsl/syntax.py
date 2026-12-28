@@ -10,6 +10,7 @@ from typing import Literal, TypeGuard, cast
 
 from pydantic import TypeAdapter, ValidationError
 
+from kora.dsl import harness
 from kora.dsl.authoring import (
     ApprovalBindings,
     Case,
@@ -47,7 +48,7 @@ from kora.dsl.pydantic_schema import (
     parse_model_classes,
 )
 from kora.dsl.source import SOURCE_LABEL, SourceRefusal, literal
-from kora.ir.agent_workspace import pinned_workspace
+from kora.ir.agent_workspace import HarnessOptions, pinned_workspace
 from kora.ir.checked_review import ANSWER_SCHEMA, QUOTE, RULE, SOURCE, valid_params
 from kora.ir.contracts import SCHEMA_DIALECT, permits_parameter_object
 from kora.ir.feedback import (
@@ -495,7 +496,11 @@ def _change_outputs(outputs: ast.expr, *, allow_summary: bool) -> set[str]:
 
 
 def agent(
-    call: ast.Call, config: dict[str, ast.expr], *, commit_reference: bool
+    call: ast.Call,
+    config: dict[str, ast.expr],
+    *,
+    commit_reference: bool,
+    selected: str | None = None,
 ) -> Agent:
     if commit_reference:
         _change_outputs(config["outputs"], allow_summary=False)
@@ -513,7 +518,9 @@ def agent(
     return Agent(
         ir_literal(call.args[0], NODE_ID),
         ir_value(
-            choice(config["harness"], Harness), HARNESS_NAME, config["harness"].lineno
+            selected or choice(config["harness"], Harness),
+            HARNESS_NAME,
+            config["harness"].lineno,
         ),
         literal(config["prompt"], call.lineno),
         call.lineno,
@@ -720,8 +727,58 @@ def _workspace_config(config: dict[str, ast.expr]) -> JsonObject:
     return options
 
 
-def local_harness(harness: ast.expr) -> str:
-    return choice(harness, Harness)
+_HARNESS_CONSTANTS = {
+    "LOW": harness.LOW,
+    "MEDIUM": harness.MEDIUM,
+    "HIGH": harness.HIGH,
+    "XHIGH": harness.XHIGH,
+    "GPT_6_SOL": harness.GPT_6_SOL,
+    "GPT_5_4": harness.GPT_5_4,
+    "CLAUDE_SONNET_5_5": harness.CLAUDE_SONNET_5_5,
+}
+
+
+def local_harness(value: ast.expr) -> tuple[str, JsonObject]:
+    if not isinstance(value, ast.Call):
+        return choice(value, Harness), {}
+    if (
+        value.args
+        or not isinstance(value.func, ast.Attribute)
+        or not is_name(value.func.value, "harness")
+        or value.func.attr not in {"Codex", "Claude", "Pi"}
+    ):
+        raise SourceRefusal(
+            "Use harness.Codex(), harness.Claude() or harness.Pi() with keywords.",
+            value.lineno,
+        )
+    options: JsonObject = {}
+    for key, item in fields(
+        value, set(), optional=("model", "effort", "temperature")
+    ).items():
+        if (
+            isinstance(item, ast.Attribute)
+            and is_name(item.value, "harness")
+            and item.attr in _HARNESS_CONSTANTS
+        ):
+            options[key] = _HARNESS_CONSTANTS[item.attr]
+        elif (
+            isinstance(item, ast.Constant)
+            and isinstance(item.value, str | int | float)
+            and not isinstance(item.value, bool)
+        ):
+            options[key] = item.value
+        else:
+            raise SourceRefusal(
+                "Use literal harness settings or harness constants.", item.lineno
+            )
+    try:
+        parsed = HarnessOptions.model_validate(options)
+    except ValidationError:
+        raise SourceRefusal(
+            "Use a model ID, low/medium/high/xhigh effort and temperature 0 to 2.",
+            value.lineno,
+        ) from None
+    return value.func.attr.lower(), parsed.model_dump(mode="json")
 
 
 def parameter_agent(
@@ -736,7 +793,7 @@ def parameter_agent(
         {"harness", "prompt", "inputs", "output_schema"},
         optional=("outputs", *_WORKSPACE_FIELDS),
     )
-    local_harness(config["harness"])
+    name, options = local_harness(config["harness"])
     inputs = config["inputs"]
     refs = _input_sources(inputs)
     if not (refs.keys() == {"data"} and is_name(refs["data"], "PARAMS")):
@@ -751,9 +808,9 @@ def parameter_agent(
     )
     return ParameterAgent(
         binding,
-        agent(call, config, commit_reference=False),
+        agent(call, config, commit_reference=False, selected=name),
         output_schema,
-        _workspace_config(config),
+        {**_workspace_config(config), **options},
     )
 
 
@@ -1474,7 +1531,7 @@ def graph_function(
         | CHOICE_NAMES
         | REFERENCE_NAMES
         | PERSONAL_HELPERS
-        | {"approval", "graph", "node"},
+        | {"approval", "graph", "node", "harness"},
         "pydantic": SUPPORTED_PYDANTIC_IMPORTS,
         "typing": SUPPORTED_TYPING_IMPORTS,
     }
@@ -1532,7 +1589,11 @@ def graph_function(
         elif (
             isinstance(part, ast.Name)
             and isinstance(part.ctx, ast.Load)
-            and (part.id in CHOICE_NAMES or part.id in REFERENCE_NAMES)
+            and (
+                part.id in CHOICE_NAMES
+                or part.id in REFERENCE_NAMES
+                or part.id == "harness"
+            )
             and not (part.id in model_names and part in type_uses)
         ):
             symbol = part
@@ -2373,8 +2434,10 @@ def _dag_nodes(
             schemas[name] = schema
             output: JsonObject = {"type": "StructuredOutput"}
             if agent_step:
+                selected, settings = local_harness(config["harness"])
                 declaration["config"] = {
-                    "harness": local_harness(config["harness"]),
+                    "harness": selected,
+                    **settings,
                     "prompt": literal(config["prompt"], call.lineno),
                     **_workspace_config(config),
                     "output_schema": schema,

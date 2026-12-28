@@ -34,13 +34,13 @@ export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
 
 `kora setup` и `kora up` запускают фоновый локальный сервис на `127.0.0.1` или подключаются к уже работающему. По умолчанию `kora setup` выбирает свободный порт (`--port 0`), а `kora up` использует порт `8000`. Выберите один клиент для каждого сервиса. Если указать разные клиенты одновременно, команда завершится с кодом `78`.
 
-| Клиент | Команда запуска | Явный путь к файлу | Где Kora ищет до проверки `PATH` |
+| Клиент | Команда запуска | Явный путь к файлу | Где Kora ищет после проверки `PATH` |
 | --- | --- | --- | --- |
-| Codex (по умолчанию) | `kora up` | `--codex` или `KORA_PERSONAL_CODEX` | `$HOME/.local/share/kora/codex/0.179.0/` |
-| Claude Code | `kora up --claude` | `KORA_PERSONAL_CLAUDE` | `$HOME/.local/share/kora/claude/2.1.302/claude` |
-| Pi | `kora up --pi` | `KORA_PERSONAL_PI` | `$HOME/.local/share/kora/pi/1.10.0/pi` |
+| Codex (первый в PATH) | `kora up` | `--codex` или `KORA_PERSONAL_CODEX` | `$HOME/.local/share/kora/codex/0.179.0/` |
+| Claude Code | `kora up --claude` | `--claude PATH` или `KORA_PERSONAL_CLAUDE` | `$HOME/.local/share/kora/claude/2.1.302/claude` |
+| Pi | `kora up --pi` | `--pi PATH` или `KORA_PERSONAL_PI` | `$HOME/.local/share/kora/pi/1.10.0/pi` |
 
-Явный путь имеет приоритет над автоматическим поиском. Укажите абсолютный путь к обычному исполняемому файлу. Если `claude` уже есть в `PATH`, команда `export KORA_PERSONAL_CLAUDE="$(realpath "$(command -v claude)")"` выберет эту версию. Перед выбором другого клиента сбросьте переменную.
+Явный путь имеет приоритет над автоматическим поиском. Подходят симлинки и обёртки. Порядок поиска — Codex, Claude Code, Pi. Если `claude` уже есть в `PATH`, команда `export KORA_PERSONAL_CLAUDE="$(command -v claude)"` выберет эту версию. Перед выбором другого клиента сбросьте переменную.
 
 Чтобы запускать разные клиенты параллельно или отделить тестовые прогоны от основной истории, задайте отдельные `--state-dir` и `--port`.
 
@@ -60,7 +60,7 @@ Kora требует, чтобы каталог состояния принадл
 
 Запускайте `kora api` напрямую, когда нужен процесс на переднем плане, отключение консоли через `KORA_API_CONSOLE=0`, HTTPS на `127.0.0.1` или [локальные вебхуки](./webhooks.md).
 
-Выполните этот блок в скобках в интерактивном терминале с управлением заданиями, чтобы `exec` сделал `kora api` лидером группы процессов (`PID = PGID`). Храните `$base/manual` вне Git. При первом старте Kora один раз пишет `KORA_TOKEN` и `KORA_MCP_TOKEN` в stdout и отказывается запускаться при закрытом stdout или `/dev/null`. В блоке указаны путь к бинарнику из сборки из исходников (`"$base/app/bin/kora"`) и расположение Codex после `kora install-agent codex` (`"$base/codex/0.179.0/codex"`). Для Claude Code замените в примере переменную `KORA_PERSONAL_CODEX` на `KORA_PERSONAL_CLAUDE` и укажите путь к `claude` без симлинков. При установке из пакета замените `"$base/app/bin/kora"` на `kora` или абсолютный путь к установленной `kora`.
+Выполните этот блок в скобках в интерактивном терминале с управлением заданиями, чтобы `exec` сделал `kora api` лидером группы процессов (`PID = PGID`). Храните `$base/manual` вне Git. При первом старте Kora один раз пишет `KORA_TOKEN` и `KORA_MCP_TOKEN` в stdout и отказывается запускаться при закрытом stdout или `/dev/null`. В блоке указаны путь к бинарнику из сборки из исходников (`"$base/app/bin/kora"`) и расположение Codex после `kora install-agent codex` (`"$base/codex/0.179.0/codex"`). Для Claude Code замените в примере переменную `KORA_PERSONAL_CODEX` на `KORA_PERSONAL_CLAUDE` и укажите путь к исполняемому файлу `claude`. При установке из пакета замените `"$base/app/bin/kora"` на `kora` или абсолютный путь к установленной `kora`.
 
 ```sh
 (

@@ -11,7 +11,7 @@ from kora.api.agent_execution import AgentExecutionRefused
 from kora.client.errors import ApiError, ClientError
 from kora.db.completion import complete
 from kora.ir import ErrorClass
-from kora.ir.agent_workspace import PersonalHarness
+from kora.ir.agent_workspace import HarnessOptions, PersonalHarness
 from kora.ir.json import JsonObject
 from kora.ir.node import ExecutionFailureReason
 from kora.ir.validation_diagnosis import ValidationDiagnosis
@@ -25,7 +25,6 @@ from kora.models.worker_claims import WorkerClaim
 from kora.models.worker_usage import UsageReport
 from kora.models.workers import WorkerRegistration
 from kora.plugins.harness.claude.personal import run_claude_turn
-from kora.plugins.harness.claude.personal_stream import MODEL as CLAUDE_MODEL
 from kora.plugins.harness.claude.personal_stream import ClaudeUsageSink
 from kora.plugins.harness.codex.chatgpt import ChatGPTTurn
 from kora.plugins.harness.codex.personal import (
@@ -41,7 +40,6 @@ from kora.plugins.harness.codex.personal_result import (
     prepare_personal_result,
 )
 from kora.plugins.harness.pi.personal import PiUsageSink, run_pi_turn
-from kora.plugins.harness.pi.personal_stream import MODEL as PI_MODEL
 from kora.plugins.harness.trace_capture import observing
 from kora.plugins.harness.workspace import AgentWorkspace
 from kora.plugins.vcs.git.personal import WorktreeError
@@ -79,6 +77,7 @@ class _Turn(Protocol):
         self,
         *,
         executable: Path,
+        options: HarnessOptions,
         prompt: str,
         output_schema: JsonObject,
         sink: PersonalUsageSink,
@@ -142,6 +141,7 @@ class PersonalWorker:
         turn = await operation(
             executable=self.executable,
             prompt=request.prompt,
+            options=request.options,
             output_schema=request.schema,
             sink=sink,
             deadline=deadline,
@@ -336,7 +336,9 @@ class PersonalWorker:
                             attempt, request, sink, cutoff, attempt_stop, closure
                         )
                 if isinstance(turn, SessionResult):
-                    model = CLAUDE_MODEL if harness == "claude" else PI_MODEL
+                    model = turn.usage[0].model if turn.usage else sink.model
+                    if model is None:
+                        raise PersonalResultError()
                     if (
                         harness == "codex"
                         or turn.harness != harness

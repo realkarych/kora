@@ -68,6 +68,7 @@ def _emit(
     sequence: int,
     *,
     team: bool,
+    model: str,
     cost: str | None = None,
     final: bool = False,
 ) -> None:
@@ -89,7 +90,7 @@ def _emit(
         observation_sequence=sequence,
         observed_at=clock,
         message_id="claude-team-turn" if team else ClaudeUsageSink.message,
-        model=MODEL,
+        model=model,
         input_tokens=counts["input_tokens"],
         cached_input_tokens=counts["cached_input_tokens"],
         cache_creation_tokens=counts["cache_creation_tokens"],
@@ -162,19 +163,24 @@ class _Stream:
 
     def start(self, event: JsonObject) -> None:
         tools = event.get("tools")
-        plugins = builtin_plugins(event.get("plugins"))
+        if self.team:
+            plugins = builtin_plugins(event.get("plugins"))
+            _require(
+                event.get("claude_code_version") == CLAUDE_VERSION
+                and event.get("model") == MODEL
+                and plugins is not None
+                and set(plugins) <= REVIEWED_PLUGINS
+            )
+        else:
+            require_identifier(event.get("model"))
         servers = event.get("mcp_servers")
         _require(
             self.session is None
-            and event.get("claude_code_version") == CLAUDE_VERSION
-            and event.get("model") == MODEL
             and event.get("apiKeySource")
             == ("ANTHROPIC_API_KEY" if self.team else "none")
             and event.get("permissionMode")
             == ("dontAsk" if self.read_only else "bypassPermissions")
             and event.get("cwd") == str(self.workspace.root)
-            and plugins is not None
-            and set(plugins) <= REVIEWED_PLUGINS
         )
         if not isinstance(tools, list) or not isinstance(servers, list):
             raise PersonalTurnError(_INVALID)
@@ -208,7 +214,8 @@ class _Stream:
         _require(message.get("role") == role)
         synthetic = role == "assistant" and message.get("model") == "<synthetic>"
         if role == "assistant" and not synthetic:
-            _require(message.get("model") == MODEL and event.get("error") is None)
+            model = require_identifier(message.get("model"))
+            _require((not self.team or model == MODEL) and event.get("error") is None)
             identity = require_identifier(message.get("id"))
             if identity not in self.messages:
                 self.messages.add(identity)
@@ -226,6 +233,7 @@ class _Stream:
                         self.known,
                         len(self.messages),
                         team=self.team,
+                        model=model,
                     )
         blocks = message.get("content")
         if not isinstance(blocks, list) or not blocks:
@@ -274,8 +282,12 @@ class _Stream:
             )
             raise PersonalTurnError("claude_api_error")
         rows = _object(event.get("modelUsage"))
-        _require(rows.keys() == {MODEL})
-        entry = _object(rows[MODEL])
+        _require(len(rows) == 1)
+        model = require_identifier(next(iter(rows)))
+        _require(not self.team or model == MODEL)
+        if isinstance(self.sink, PersonalUsageSink):
+            self.sink.model = model
+        entry = _object(rows[model])
         _require(entry.get("provider", "firstParty") == "firstParty")
         counts, known = usage_counts(entry, _COUNT_FIELDS)
         _require(
@@ -293,6 +305,7 @@ class _Stream:
                 known,
                 len(self.messages) + 1,
                 team=self.team,
+                model=model,
                 cost=cost,
                 final=True,
             )

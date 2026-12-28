@@ -22,10 +22,9 @@ from kora.cli.first_use import (
     CLAUDE_VERSION,
     CODEX_VERSION,
     PI_VERSION,
-    PLATFORM_HINT,
     Harness,
 )
-from kora.client.personal import state_root, supported_platform
+from kora.client.personal import state_root
 
 RELEASES = "https://github.com/realkarych/kora/releases"
 CHUNK = 1024 * 1024
@@ -198,8 +197,11 @@ def install_agent_command(
 ) -> None:
     if agent not in ("claude", "codex", "pi"):
         _fail("Choose claude, codex or pi.", as_json)
-    if not supported_platform():
-        _fail(PLATFORM_HINT, as_json)
+    if sys.platform != "darwin" or os.uname().machine != "arm64":
+        _fail(
+            "kora install-agent requires macOS on Apple silicon. Otherwise use PATH.",
+            as_json,
+        )
     harness = Harness(agent)
     directory = (Path(environment.get("HOME", "")) / harness.location).parent
     try:

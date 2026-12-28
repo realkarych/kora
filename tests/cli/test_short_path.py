@@ -219,7 +219,7 @@ async def test_up_identifies_the_active_pi_service_before_codex_discovery(
 
     first = await start_personal(storage_dir, mode="pi")
     try:
-        refused = await kora(["up", "--port", "0"], home)
+        refused = await kora(["up", "--codex", "/missing", "--port", "0"], home)
         reused = await kora(["up", "--pi", "--json"], home)
     finally:
         stopped = await kora(["down"], home)
@@ -263,7 +263,6 @@ def test_private_state_and_explicit_credentials_fail_closed(
         (["up", "--state-dir", str(unsafe)], {}, "0700"),
         (["up", "--state-dir", str(symlink)], {}, "0700"),
         (["down"], env, "0600"),
-        (["up", "--state-dir", str(symlink / "nested")], {}, "0700"),
         (["run", "graph.py"], env, "kora up"),
         (["run", "graph.py"], {**env, "KORA_URL": "http://127.0.0.1:1"}, "KORA_TOKEN"),
         (["deploy", "graph.py"], {**env, "KORA_TOKEN": secret}, "KORA_URL"),
@@ -350,7 +349,7 @@ async def test_failed_start_releases_private_state(tmp_path: Path) -> None:
         os.path.realpath(sys.executable),
     ]
 
-    failure = await kora(args, {})
+    failure = await kora(args, {"KORA_REPOSITORIES": str(tmp_path / "missing")})
     ignored = await start_personal(home, mode="fail-ignored")
     left_credentials = credentials.exists()
     retry = await start_personal(home, mode="retry-ignored")

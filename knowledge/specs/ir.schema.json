@@ -29,6 +29,22 @@
           "title": "Model",
           "type": "string"
         },
+        "effort": {
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "title": "Effort",
+          "type": "string"
+        },
+        "temperature": {
+          "maximum": 2,
+          "minimum": 0,
+          "title": "Temperature",
+          "type": "number"
+        },
         "prompt": {
           "title": "Prompt",
           "type": "string"

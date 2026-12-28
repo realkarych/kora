@@ -9,6 +9,7 @@ from kora.cli.compile import validated_graph
 from kora.cli.first_use import REMOTE_HINT, local_only, select_harness
 from kora.cli.graphs import EXIT_CONFIGURATION, TriggerOptions, trigger_command
 from kora.cli.output import human_json, invalid_argument
+from kora.cli.personal import personal_command
 from kora.cli.wait import state_option
 from kora.client.documents import GraphDeployment, graph_deployment
 from kora.client.personal import STATE_VARIABLE, PersonalRuntime
@@ -58,7 +59,7 @@ def _preview(environment: Mapping[str, str], as_json: bool) -> None:
     typer.echo(
         "Feedback preview. No deployment or agent run.\n"
         f"{inputs}\n{EXPECTED}\n\n{NOTICE}\n"
-        f"After kora setup, opt in with {command}\n"
+        f"Start or reuse the personal service with {command}\n"
         f"The default key is {DEFAULT_KEY}. {RETRY}"
     )
 
@@ -80,11 +81,14 @@ def demo_command(
     key: str | None,
     timeout: str | None,
     as_json: bool,
-    claude: bool = False,
+    *,
+    codex: str | None,
+    pi: bool,
+    claude: bool,
 ) -> None:
     if not run:
-        if claude:
-            invalid_argument("--claude requires --run.", as_json)
+        if codex is not None or pi or claude:
+            invalid_argument("--codex, --pi and --claude require --run.", as_json)
         if key is not None or timeout is not None:
             invalid_argument("--idempotency-key and --timeout require --run.", as_json)
         _preview(environment, as_json)
@@ -95,8 +99,8 @@ def demo_command(
     def deployment(service: PersonalRuntime | None) -> GraphDeployment:
         harness = select_harness(
             environment,
-            None,
-            False,
+            codex,
+            pi,
             claude,
             default=service.harness if service else "codex",
         )
@@ -140,8 +144,18 @@ def demo_command(
         ),
         as_json,
         saved_summary=_summary,
+        before_connect=lambda: personal_command(
+            environment,
+            as_json,
+            port=0,
+            codex=codex,
+            pi=pi,
+            claude=claude,
+            setup=True,
+            quiet=True,
+        ),
         configuration_hint=(
-            "unavailable or unsafe personal profile. Run kora setup first "
+            "unavailable or unsafe personal profile. Check your state directory "
             "or check kora doctor --personal."
         ),
     )

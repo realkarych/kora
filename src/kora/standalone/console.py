@@ -16,16 +16,22 @@ from kora.plugins.authentication.static_token import (
 )
 from kora.protocols.time import Clock
 
+STATIC = Path(__file__).parents[1] / "api" / "static"
+
 
 @dataclass(frozen=True, slots=True)
 class InstalledConsole:
     origin: str | None
     assets: ConsoleAssets
 
+    @staticmethod
+    def available() -> bool:
+        return STATIC.exists()
+
     @classmethod
     def load(cls, origin: str | None) -> "InstalledConsole":
         try:
-            assets = load_console_assets(Path(__file__).parents[1] / "api" / "static")
+            assets = load_console_assets(STATIC)
         except ConsoleAssetError:
             raise ServingFailure(ServingRefusal.CONSOLE_CONFIGURATION) from None
         if origin is not None and origin.startswith("https://"):

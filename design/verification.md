@@ -121,7 +121,7 @@ This exercises one native session outside CI. Use the installed check below for 
 
 ### Pi with a ChatGPT subscription
 
-On an Apple silicon Mac, download `pi-darwin-arm64.tar.gz` from the [Pi 1.10.0 release](https://github.com/earendil-works/pi/releases/tag/v1.10.0). Verify and extract it in a new directory. Kora checks the native executable on startup and again before each launch. It refuses wrappers, symlinks and different builds.
+On an Apple silicon Mac, download `pi-darwin-arm64.tar.gz` from the [Pi 1.10.0 release](https://github.com/earendil-works/pi/releases/tag/v1.10.0). Verify and extract it in a new directory. The personal service also accepts other compatible builds, wrappers and symlinks.
 
 ```sh
 set -eu
@@ -135,7 +135,7 @@ install -m 500 pi/pi "$target/pi"
 "$target/pi" auth check --provider openai-codex --no-refresh --json
 ```
 
-Expect `ready` and `authType` equal to `oauth`. Pi owns the sign-in and refresh. The [personal worker](trust.md#installed-execution) uses the default Pi sign-in with `openai-codex/gpt-6-sol`. Use `kora up --pi` with the path above or set `KORA_PERSONAL_PI` to the absolute native executable. Use `harness=Harness.PI` for every agent. Keep personal subscription runs separate from the [SDK bridge](#pi-in-the-installed-local-runner) and team API keys.
+Expect `ready` and `authType` equal to `oauth`. Pi owns the sign-in and refresh. For this subscription exercise, select `openai-codex` in Pi. The [personal worker](trust.md#installed-execution) accepts other providers and uses Pi’s default model unless the node selects one. Use `kora up --pi` with the path above or set `KORA_PERSONAL_PI` to the absolute native executable. Use `harness=Harness.PI` for every agent. Keep personal subscription runs separate from the [SDK bridge](#pi-in-the-installed-local-runner) and team API keys.
 
 From the checkout, run the same installed checks as for Codex with a fresh state directory for each. They consume subscription usage. The feedback check classifies two batches. The weekly check runs the installed report twice. Both compare saved results and usage across a service restart.
 
@@ -153,7 +153,7 @@ From a trusted checkout use the versions above, the [pinned Codex executable](#c
 
 Building the wheel inside `scripts/install_personal.sh` requires Node 24 and `pnpm` on `PATH` matching the pinned [Node version](../web/.node-version) and [web manifest](../web/package.json). When building without network access from a populated local `pnpm` store, set `KORA_BUILD_OFFLINE=1` so the build hook runs `pnpm --dir web install --frozen-lockfile --offline`.
 
-The personal service opens the Codex executable with `O_NOFOLLOW` and refuses symlinks. When Codex is installed through a Homebrew cask, `/opt/homebrew/bin/codex` is typically a symlink; pass the real resolved regular binary path instead (for example `codex="$(realpath /opt/homebrew/bin/codex)"`). Passing a symlink logs `standalone.personal_startup_refused` with `reason: "executable_symlink"` before `api.serving_refused` (`reason: "worker_configuration"`).
+Exercise discovery with the [offline first-use tests](../tests/cli/test_first_use.py). A symlinked wrapper answers the demo with a different Claude version, a user plugin and a custom model. Check that setup and doctor never run the selected executable. The release versions in live qualification instructions identify the tested fixtures. They do not restrict personal runtime discovery.
 
 `kora doctor --state-root` is strictly for local-runner state roots containing `runner.json` (used with `KORA_DATABASE_URL`). Personal `kora api` `.kora-data` directories intentionally omit `runner.json` and reject `KORA_DATABASE_URL`, so `kora doctor --state-root` does not apply to them.
 
@@ -233,7 +233,7 @@ For deterministic checks, use `uv run --no-sync pytest tests/cli/test_compile_co
 
 For an offline rehearsal, run `uv run --offline --no-sync python -I -m pytest -q tests/api/test_personal_authoring.py` in the development environment. The [test](../tests/api/test_personal_authoring.py) writes a new Python graph, uses two stdio processes against the personal service on loopback, corrects a rejected input with the same idempotency key and checks the prompt sent to a local Codex peer. It reopens SQLite and checks the saved answer and usage. The source and model reply are fixtures. Live authoring and execution on a clean Mac remain separate checks.
 
-For the live exercise on Apple silicon, use the [installation above](#run-the-feedback-graph-on-a-mac) and a ChatGPT sign-in. On a fresh checkout run only the installation command with the same `base`. Set `codex` to the absolute path of the pinned executable itself. A symlink or launcher will fail verification. The authoring client may incur its own charges. Starting a graph uses your subscription.
+For the live exercise on Apple silicon, use the [installation above](#run-the-feedback-graph-on-a-mac) and a ChatGPT sign-in. On a fresh checkout run only the installation command with the same `base`. Set `codex` to the path of your trusted executable. The authoring client may incur its own charges. Starting a graph uses your subscription.
 
 In an interactive operator terminal with job control enabled, start a new instance once. Keep its state, credentials and logs outside the author's workspace. Run the entire parenthesized block in the foreground. The worker must lead its process group. Wait for `api.serving_bound` in the private log before connecting.
 

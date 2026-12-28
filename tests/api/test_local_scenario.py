@@ -23,6 +23,7 @@ from kora.client.errors import ApiError
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import artifact_version, attempt, usage_record
+from kora.ir.agent_workspace import DEFAULT_OPTIONS, HarnessOptions
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
 from kora.models.console import LOGIN_LINK_PATH, LoginSelection, SessionSelection
@@ -325,18 +326,18 @@ def test_personal_startup_distinguishes_executable_refusal_categories(
     real_binary = private_root / "codex-real"
     real_binary.write_bytes(b"binary")
     real_binary.chmod(0o755)
-    expected: PersonalStartupRefusal
+    expected: PersonalStartupRefusal | None
     if case == "relative":
         target = Path("relative/codex")
         expected = PersonalStartupRefusal.EXECUTABLE_RELATIVE
     elif case == "symlink":
         target = private_root / "codex-link"
         target.symlink_to(real_binary)
-        expected = PersonalStartupRefusal.EXECUTABLE_SYMLINK
+        expected = None
     elif case == "dangling_symlink":
         target = private_root / "codex-dangling"
         target.symlink_to(private_root / "absent-target")
-        expected = PersonalStartupRefusal.EXECUTABLE_SYMLINK
+        expected = PersonalStartupRefusal.EXECUTABLE_MISSING
     elif case == "symlink_loop":
         first = private_root / "loop-a"
         second = private_root / "loop-b"
@@ -368,7 +369,7 @@ def test_personal_startup_distinguishes_executable_refusal_categories(
 @pytest.mark.parametrize(
     ("case", "expected"),
     [
-        ("symlink", PersonalStartupRefusal.EXECUTABLE_SYMLINK),
+        ("dangling_symlink", PersonalStartupRefusal.EXECUTABLE_MISSING),
         ("symlink_loop", PersonalStartupRefusal.EXECUTABLE_SYMLINK),
         ("missing", PersonalStartupRefusal.EXECUTABLE_MISSING),
         ("directory", PersonalStartupRefusal.EXECUTABLE_NOT_FILE),
@@ -389,9 +390,9 @@ def test_serve_personal_emits_bounded_refusal_without_leaking_paths(
     real_binary = private_root / "codex-real"
     real_binary.write_bytes(b"binary")
     real_binary.chmod(0o755)
-    if case == "symlink":
+    if case == "dangling_symlink":
         executable = private_root / "codex-link"
-        executable.symlink_to(real_binary)
+        executable.symlink_to(private_root / "missing")
     elif case == "symlink_loop":
         first = private_root / "loop-a"
         second = private_root / "loop-b"
@@ -411,15 +412,15 @@ def test_serve_personal_emits_bounded_refusal_without_leaking_paths(
         executable = Path("relative/codex")
     expected_reason = (
         expected
-        if sys.platform == "darwin"
+        if sys.platform in ("darwin", "linux")
         else PersonalStartupRefusal.UNSUPPORTED_PLATFORM
     )
     expected_stderr = (
         (
-            "kora: KORA_PERSONAL_CODEX points to a symlink. "
+            "kora: KORA_PERSONAL_CODEX contains a symlink loop. "
             "Use realpath and pass the resolved path to the executable.\n"
         )
-        if sys.platform == "darwin"
+        if sys.platform in ("darwin", "linux")
         and expected is PersonalStartupRefusal.EXECUTABLE_SYMLINK
         else ""
     )
@@ -627,6 +628,7 @@ async def test_personal_worker_publishes_only_complete_schema_valid_turns(
         stop: asyncio.Event,
         closure: PersonalClosure | None = None,
         worktree: AgentWorkspace | None = None,
+        options: HarnessOptions = DEFAULT_OPTIONS,
         search_path: str = "/usr/bin:/bin",
     ) -> ChatGPTTurn:
         assert worktree is None
@@ -712,7 +714,7 @@ async def test_personal_worker_publishes_only_complete_schema_valid_turns(
             invalid_configs: tuple[JsonObject, ...] = (
                 {"output_schema": {"type": "number"}},
                 {"prompt": "{{ data }}"},
-                {"model": "unsupported"},
+                {"model": "--invalid-option"},
             )
             for invalid_config in invalid_configs:
                 triage["config"] = {**config, **invalid_config}

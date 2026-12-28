@@ -1,10 +1,14 @@
 import asyncio
 import os
 from collections.abc import Awaitable, Callable
+from functools import partial
 from pathlib import Path
 
+from pydantic import MISSING
+
+from kora.ir.agent_workspace import DEFAULT_OPTIONS, HarnessOptions
 from kora.ir.json import JsonObject
-from kora.ir.vcs_ref_json import canonical_bytes
+from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
 from kora.observability.errors import raise_safe
 from kora.plugins.harness.codex.personal import (
     PersonalClosure,
@@ -15,7 +19,7 @@ from kora.plugins.harness.codex.personal import (
 from kora.plugins.harness.codex.personal_closure import CodexClosure
 from kora.plugins.harness.codex.personal_result import CodexUsageSink, PersonalUsageSink
 from kora.plugins.harness.personal_cli import check_profile_file, run_gated_cli
-from kora.plugins.harness.pi.personal_stream import MODEL, read_pi_turn
+from kora.plugins.harness.pi.personal_stream import read_pi_turn
 from kora.plugins.harness.workspace import AgentWorkspace
 from kora.protocols.harness import SessionResult
 from kora.protocols.lifetime import (
@@ -51,7 +55,12 @@ def profile_launch(
     options: tuple[str, ...],
     search_path: str,
     team: bool = False,
+    settings: HarnessOptions = DEFAULT_OPTIONS,
 ) -> ProcessLaunch:
+    if team and settings.model_fields_set:
+        raise PersonalTurnError("invalid_team_settings")
+    model = "kora-team/gpt-5.4" if team else settings.model
+    effort = "low" if team else settings.effort
     auth = home / "auth.json"
     if not team:
         check_profile_file(auth, "chatgpt_login_required")
@@ -67,10 +76,8 @@ def profile_launch(
             "--print",
             "--mode",
             "json",
-            "--model",
-            "kora-team/gpt-5.4" if team else f"openai-codex/{MODEL}",
-            "--thinking",
-            "low",
+            *(("--model", model) if model is not MISSING else ()),
+            *(("--thinking", effort) if effort is not MISSING else ()),
             "--no-session",
             *options,
         ),
@@ -88,10 +95,10 @@ def profile_launch(
     )
 
 
-def mcp_config(home: Path) -> Path | None:
+def mcp_config(home: Path, *, team: bool = False) -> Path | None:
     config = home / "mcp.json"
     try:
-        check_profile_file(config, "pi_mcp_configuration")
+        check_profile_file(config, "pi_mcp_configuration", private=team)
     except FileNotFoundError:
         return None
     return config
@@ -104,8 +111,9 @@ def pi_launch(
     workspace: AgentWorkspace,
     *,
     team: bool = False,
+    settings: HarnessOptions = DEFAULT_OPTIONS,
 ) -> ProcessLaunch:
-    mcp = mcp_config(home) if workspace.mcp else None
+    mcp = mcp_config(home, team=team) if workspace.mcp else None
     options = [
         "--no-approve",
         "--no-extensions",
@@ -132,17 +140,27 @@ def pi_launch(
         options=tuple(options),
         search_path=workspace.search_path,
         team=team,
+        settings=settings,
     )
     agent = root / "agent"
-    (agent / "settings.json").write_bytes(
-        canonical_bytes(
-            {
-                "images": {"autoResize": False},
-                "retry": {"enabled": False},
-                "compaction": {"enabled": False},
-            }
-        )
-    )
+    config: JsonObject = {
+        "images": {"autoResize": False},
+        "retry": {"enabled": False},
+        "compaction": {"enabled": False},
+    }
+    if not team:
+        source = home / "settings.json"
+        if source.is_file():
+            with source.open("rb") as stream:
+                defaults = decode_strict_json(stream.read(65537), 65536, 16)
+            if isinstance(defaults, dict):
+                for key in ("defaultProvider", "defaultModel", "defaultThinkingLevel"):
+                    value = defaults.get(key)
+                    if isinstance(value, str):
+                        config[key] = value
+        if settings.temperature is not MISSING:
+            config["temperature"] = settings.temperature
+    (agent / "settings.json").write_bytes(canonical_bytes(config))
     if mcp is not None:
         (agent / "mcp.json").symlink_to(mcp)
     return launch
@@ -190,13 +208,13 @@ async def run_pi_turn(
     closure: PersonalClosure | None = None,
     worktree: AgentWorkspace | None = None,
     search_path: str = os.defpath,
+    options: HarnessOptions = DEFAULT_OPTIONS,
 ) -> SessionResult:
     async with personal_process(
         separate_stdin=True,
         executable=executable,
         profile=".pi/agent",
-        copy=verified_pi_copy,
-        build_launch=pi_launch,
+        build_launch=partial(pi_launch, settings=options),
         deadline=deadline,
         stop=stop,
         closure=closure,

@@ -58,14 +58,14 @@ def test_pi_launch_exposes_only_pi_auth_in_a_disposable_profile(tmp_path: Path) 
         "PATH": "/usr/bin:/bin",
         "PI_CODING_AGENT_DIR": str(agent),
     }
-    assert launch.argv[:7] == (
+    assert "--model" not in launch.argv
+    assert "--thinking" not in launch.argv
+    assert launch.argv[:5] == (
         str(binary),
         "--offline",
         "--print",
         "--mode",
         "json",
-        "--model",
-        "openai-codex/gpt-6-sol",
     )
     assert {arg for arg in launch.argv if arg.startswith("--no-")} == {
         "--no-session",
@@ -101,7 +101,7 @@ def test_refuse_unsafe_pi_credentials(tmp_path: Path, fault: str) -> None:
     assert not (tmp_path / "agent").exists()
 
 
-def test_refuse_unpinned_pi_wrapper(tmp_path: Path) -> None:
+def test_verified_team_copy_refuses_unpinned_pi_wrapper(tmp_path: Path) -> None:
     wrapper = tmp_path / "wrapper"
     wrapper.write_text("exit 0", encoding="utf-8")
     wrapper.chmod(0o700)

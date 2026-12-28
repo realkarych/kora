@@ -93,7 +93,6 @@ from kora.standalone._startup import (
 )
 from kora.standalone._worker_credential import COMPONENT, WorkerCredential, activate
 from kora.standalone.agent_artifacts import AgentArtifacts
-from kora.standalone.agent_installation import InstallationRefused
 from kora.standalone.agent_records import AgentRecords
 from kora.standalone.console import InstalledConsole
 from kora.standalone.personal_exchange import (
@@ -101,8 +100,7 @@ from kora.standalone.personal_exchange import (
     PersonalClaims,
     PersonalClient,
 )
-from kora.standalone.personal_harness import VERSIONS, check_binary
-from kora.standalone.personal_installation import verify_personal_installation
+from kora.standalone.personal_harness import VERSIONS
 from kora.standalone.personal_repositories import (
     PersonalRepositories,
     RepositoryConfigurationError,
@@ -395,6 +393,7 @@ class PersonalService:
 class PersonalConsole:
     origin: str | None
     tls_context: SSLContext | None
+    optional: bool = False
 
 
 def personal_console(
@@ -415,7 +414,7 @@ def personal_console(
             return None
         if setting in (None, "1"):
             origin = f"http://{LOOPBACK}:{port}" if port else None
-            return PersonalConsole(origin, None)
+            return PersonalConsole(origin, None, optional=setting is None)
     if setting != "1":
         raise ServingFailure(ServingRefusal.CONSOLE_CONFIGURATION)
     if "KORA_API_WEBHOOK_SECRETS" in environment:
@@ -448,7 +447,7 @@ def _refuse_personal(
         hint = "Use realpath and pass the resolved path to the executable."
         fields["hint"] = hint
         write_stderr(
-            f"kora: KORA_PERSONAL_{harness.upper()} points to a symlink. {hint}\n"
+            f"kora: KORA_PERSONAL_{harness.upper()} contains a symlink loop. {hint}\n"
         )
     elif reason is PersonalStartupRefusal.CREDENTIAL_OUTPUT_REQUIRED:
         fields["hint"] = "Redirect stdout to a new private file for the initial tokens."
@@ -501,7 +500,6 @@ def serve_personal(
         refusal = executable_refusal(executable)
         if refusal is not None:
             return _refuse_personal(diagnostics, log, refusal, harness)
-        verify_personal_installation()
         try:
             repositories = PersonalRepositories.configured(
                 repository_settings, search_path, Path.home()
@@ -510,11 +508,10 @@ def serve_personal(
             return _refuse_personal(
                 diagnostics, log, PersonalStartupRefusal.CODING_CONFIGURATION
             )
-        if console_settings is not None:
+        if console_settings is not None and (
+            not console_settings.optional or InstalledConsole.available()
+        ):
             console = InstalledConsole.load(console_settings.origin)
-        refusal = check_binary(executable, harness)
-        if refusal is not None:
-            return _refuse_personal(diagnostics, log, refusal, harness)
         if harness == "claude" and any(
             project.mcp for project in repositories.projects
         ):
@@ -544,14 +541,6 @@ def serve_personal(
             )
     except ServingFailure as error:
         return refuse(log, error.reason, 78)
-    except InstallationRefused:
-        return _refuse_personal(
-            diagnostics, log, PersonalStartupRefusal.INSTALLATION_REFUSED
-        )
-    except PersonalTurnError:
-        return _refuse_personal(
-            diagnostics, log, PersonalStartupRefusal.BINARY_MISMATCH
-        )
     except CredentialOutputRequired:
         return _refuse_personal(
             diagnostics, log, PersonalStartupRefusal.CREDENTIAL_OUTPUT_REQUIRED

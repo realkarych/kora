@@ -33,6 +33,8 @@ kora demo
 
 You should see `Feedback preview` and four sample messages. This works offline without an account. [Start the CI tutorial](https://realkarych.github.io/kora/) or [try the first step with your coding agent](#try-it-yourself).
 
+After signing in to a trusted agent, use `kora demo --run` to start or reuse a personal service and send the samples. This uses your subscription. Kora checks `PATH` for Codex, Claude Code and Pi in that order.
+
 ## Everyone has an agent. What's next?
 
 You and your teammates already use Claude Code, Codex or Pi. You've written skills, connected MCP servers and taught agents how to work in your codebase. A fix that used to take an afternoon might now take ten minutes.
@@ -76,7 +78,7 @@ This overview follows `master`. Some features may be newer than the [latest rele
 
 | Task | Available in Kora |
 | --- | --- |
-| Run agents | [Claude Code, Codex or Pi](design/architecture.md#provider-choices) on an Apple silicon Mac or a configured local [Team worker](https://realkarych.github.io/kora/team-setup/). Trusted projects can include skills and native MCP tools. |
+| Run agents | [Claude Code, Codex or Pi](design/architecture.md#provider-choices) on macOS or Linux, or on a configured local [Team worker](https://realkarych.github.io/kora/team-setup/). Trusted projects can include skills and native MCP tools. |
 | Compose graphs | [Typed inputs and outputs](https://realkarych.github.io/kora/dsl/), parallel steps, branches, retries and bounded subgraphs. Check compatibility before publishing with [`kora preflight`](design/interfaces.md#check-a-graph-before-publication). |
 | Start work | [HTTP, Python, CLI and MCP](https://realkarych.github.io/kora/integrations/), [signed local webhooks](https://realkarych.github.io/kora/webhooks/) and [weekly schedules](https://realkarych.github.io/kora/automation/). |
 | Review results | [Console](https://realkarych.github.io/kora/console/) for run history, attempts, artifacts and costs. Team Inbox for decisions. [Compare saved outputs](design/evals.md#compare-saved-runs) against expected results. |
@@ -212,9 +214,9 @@ kora compile graph.py --format json
 Look for `ci_decision` and its `triage` step in the JSON. The agent will recommend where to look next and quote the log. Reproducing the race takes a separate [check](examples/flaky-test/README.md).
 
 <details>
-<summary><strong>Run the graph with Codex on an Apple silicon Mac</strong></summary>
+<summary><strong>Run the graph with Codex on macOS or Linux</strong></summary>
 
-[Set up Codex and your personal service](https://realkarych.github.io/kora/install/#set-up-personal-runs-on-apple-silicon). The next command publishes the graph as the default version of `ci_decision` and uses your Codex subscription. Personal agents can run commands and access the web with your account's permissions. Use trusted graphs and inputs like this synthetic log.
+[Set up Codex and your personal service](https://realkarych.github.io/kora/install/#set-up-personal-runs-on-macos-and-linux). The next command publishes the graph as the default version of `ci_decision` and uses your Codex subscription. Personal agents can run commands and access the web with your account's permissions. Use trusted graphs and inputs like this synthetic log.
 
 ```sh
 kora run graph.py \

@@ -58,7 +58,10 @@ def test_team_claude_request_preserves_policy_and_literal_input(runtime: str) ->
     assert request.repository is None
 
 
-@pytest.mark.parametrize("change", ["policy", "repository", "harness", "version"])
+@pytest.mark.parametrize(
+    "change",
+    ["policy", "repository", "harness", "version", "model", "effort", "temperature"],
+)
 @pytest.mark.parametrize("runtime", ["local", "docker"])
 def test_team_claude_rejects_mismatched_claim(change: str, runtime: str) -> None:
     claim, installation = claude_claim(runtime)
@@ -72,6 +75,12 @@ def test_team_claude_rejects_mismatched_claim(change: str, runtime: str) -> None
         config["workspace"] = {"repo": "site", "rev": "a" * 40}
     elif change == "harness":
         config["harness"] = "pi"
+    elif change == "model":
+        config["model"] = "custom"
+    elif change == "effort":
+        config["effort"] = "low"
+    elif change == "temperature":
+        config["temperature"] = 0.5
     claim = claim.model_copy(update={"resolved_config": config})
     version = "2.1.301" if change == "version" else CLAUDE_VERSION
 

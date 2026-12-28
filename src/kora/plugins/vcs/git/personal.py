@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from kora.executor.launcher import LaunchSpec, ProcessLauncher
-from kora.ir.agent_workspace import RepositoryGrant
+from kora.ir.agent_workspace import RepositoryGrant, commit_id
 from kora.plugins.vcs.git.environment import git_environment, trusted_options
 
 GIT = "/usr/bin/git"
@@ -93,6 +93,23 @@ class PersonalRepository:
     project: RepositoryGrant
     source: Path
     parent: Path
+
+    @classmethod
+    async def from_head(
+        cls, source: Path, parent: Path, deadline: float
+    ) -> "PersonalRepository":
+        head = await _git(
+            source,
+            "rev-parse",
+            "--verify",
+            "HEAD^{commit}",
+            deadline=deadline,
+            stop=asyncio.Event(),
+        )
+        rev = head.decode("ascii").strip()
+        if not commit_id(rev):
+            raise WorktreeError()
+        return cls(RepositoryGrant(source.name, rev, False), source, parent)
 
     async def checkout(
         self, attempt: str, *, deadline: float, stop: asyncio.Event
