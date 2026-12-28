@@ -72,7 +72,7 @@ require_scaffold_lane() {
   else
     test "${FRONTEND_PREPARATION_OUTCOME-skipped}" = skipped
   fi
-  if [[ $KORA_SCAFFOLD_LANE == local-runtime-launch-[345] ]]; then
+  if [[ $KORA_SCAFFOLD_LANE == local-runtime-launch-[34567] ]]; then
     test "$KORA_SCAFFOLD_OS:$KORA_SCAFFOLD_PYTHON" = macos-15:3.11.18
   fi
   if [[ $KORA_SCAFFOLD_LANE == local-runtime-2 || $KORA_SCAFFOLD_LANE == worker-graphs ]]; then
@@ -82,7 +82,7 @@ require_scaffold_lane() {
     esac
   fi
   case "$KORA_SCAFFOLD_LANE" in
-    local-runtime-launch-[12345]) test "$PI_SDK_STAGE_OUTCOME" = success ;;
+    local-runtime-launch-[1234567]) test "$PI_SDK_STAGE_OUTCOME" = success ;;
     *) test "$PI_SDK_STAGE_OUTCOME" = skipped ;;
   esac
   case "$KORA_SCAFFOLD_LANE" in
@@ -95,7 +95,7 @@ require_scaffold_lane() {
     general-*) require_general_name ;;
   esac
   case "$KORA_SCAFFOLD_LANE" in
-    general-*|storage|storage-source|storage-installed-2|local-runtime-launch-[12345]|worker-graphs)
+    general-*|storage|storage-source|storage-installed-2|local-runtime-launch-[1234567]|worker-graphs)
       require_test_lane
       test "$PREPARATION_OUTCOME" = skipped
       test "$TEARDOWN_OUTCOME" = skipped

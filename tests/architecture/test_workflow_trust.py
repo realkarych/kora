@@ -2189,6 +2189,8 @@ def test_pi_sdk_stage_precedes_tests_in_both_launcher_matrices() -> None:
                     " || matrix.lane == 'local-runtime-launch-3'"
                     " || matrix.lane == 'local-runtime-launch-4'"
                     " || matrix.lane == 'local-runtime-launch-5'"
+                    " || matrix.lane == 'local-runtime-launch-6'"
+                    " || matrix.lane == 'local-runtime-launch-7'"
                     if location == "ci.yml:scaffold-tests-macos"
                     else ""
                 )
@@ -2454,7 +2456,9 @@ def test_macos_selects_xcode_for_static_checks_source_storage_and_local_runtime(
         "|| matrix.lane == 'local-runtime-launch-2' "
         "|| matrix.lane == 'local-runtime-launch-3' "
         "|| matrix.lane == 'local-runtime-launch-4' "
-        "|| matrix.lane == 'local-runtime-launch-5' }}"
+        "|| matrix.lane == 'local-runtime-launch-5' "
+        "|| matrix.lane == 'local-runtime-launch-6' "
+        "|| matrix.lane == 'local-runtime-launch-7' }}"
     )
     assert str(xcode["run"]).splitlines() == [
         "sudo xcode-select --switch /Applications/Xcode_26.3.app",
@@ -2857,6 +2861,7 @@ def test_browser_checks_build_and_verify_one_set_of_production_assets() -> None:
     exercised = runner.index("await checkPhase('production-smoke'")
     after = runner.index("assert.deepEqual(await assetHashes(webRoot), headAssets")
 
+    assert job_of(workflows, "ci.yml", "browser")["timeout-minutes"] == 20
     assert steps.index(checks) < steps.index(verify)
     assert checks["if"] == verify["if"]
     assert str(checks["run"]).splitlines() == [
@@ -3253,7 +3258,9 @@ def test_macos_test_rows_alone_publish_evidence_under_their_own_lane() -> None:
     upload = lane_job_step(workflows, "scaffold-tests-macos", "evidence_upload")
     completion = lane_job_step(workflows, "scaffold-tests-macos", "completion")
 
-    assert all(job["timeout-minutes"] == 10 for job in (linux, macos, general))
+    assert all(
+        job["timeout-minutes"] == 20 for job in (linux, macos, general, evidence)
+    )
     assert table(macos["strategy"])["max-parallel"] == MACOS_PARALLEL_LIMIT
     assert table(general["strategy"])["max-parallel"] == MACOS_PARALLEL_LIMIT
     assert table(macos["env"])["KORA_SCAFFOLD_LANE"] == "${{ matrix.lane }}"

@@ -14,7 +14,9 @@ from kora.ir.json import JsonObject, parse_json_object
 from scripts.ci.lane_plan import (
     LOCAL_RUNTIME_LAUNCH_LANES,
     MACOS_EXTRA_LAUNCH_LANE,
+    MACOS_LAUNCH_CHECKS_LANE,
     MACOS_ONLY_LAUNCH_LANES,
+    MACOS_PI_INSTALLATION_LANE,
     MACOS_PI_SEQUENCE_LANE,
     MACOS_PI_TOOLS_LANE,
     MAXIMUM_LANES,
@@ -84,6 +86,7 @@ UBUNTU_LANE_COUNTS = (
     ("3.11.18", 38),
     ("3.11.18", 39),
     ("3.11.18", 44),
+    ("3.11.18", 88),
     ("3.15.3", 24),
     ("3.15.3", 27),
     ("3.15.3", 28),
@@ -92,6 +95,7 @@ UBUNTU_LANE_COUNTS = (
     ("3.15.3", 38),
     ("3.15.3", 39),
     ("3.15.3", 44),
+    ("3.15.3", 88),
 )
 GENERAL_NODES = (
     "tests/test_general.py::TestCase::test_value[sqlite-a::b/c]",
@@ -244,6 +248,10 @@ MACOS_SEQUENCE_CASES = tuple(
         "ordinary",
     )
 )
+MACOS_INSTALLED_CASES = (
+    f"{LAUNCH_MODULES[3]}::test_ordinary_installed_doctor_verifies_pi_without_a_key",
+    f"{LAUNCH_MODULES[3]}::test_ordinary_installed_pi_stop_owns_original_key_read",
+)
 MACOS_LAUNCH_NODES = (
     *LAUNCH_NODES[:6],
     *MACOS_NATIVE_CASES,
@@ -251,6 +259,7 @@ MACOS_LAUNCH_NODES = (
     *MACOS_SEQUENCE_CASES,
     *LAUNCH_NODES[8:],
     *MACOS_TOOL_CASES,
+    *MACOS_INSTALLED_CASES,
 )
 MACOS_LAUNCH_ASSIGNMENTS = {
     FIRST_LAUNCH: (
@@ -258,14 +267,19 @@ MACOS_LAUNCH_ASSIGNMENTS = {
         *MACOS_NATIVE_CASES,
         *NATIVE_NEIGHBOURS,
     ),
-    SECOND_LAUNCH: (LAUNCH_NODES[3], INSTALLED_PI_SUITE, CLAUDE_NEIGHBOUR),
+    SECOND_LAUNCH: (INSTALLED_PI_SUITE,),
     MACOS_EXTRA_LAUNCH_LANE: (
         *LAUNCH_NODES[:3],
         LAUNCH_NODES[5],
         INSTALLED_PI_READ,
+    ),
+    MACOS_LAUNCH_CHECKS_LANE: (
+        LAUNCH_NODES[3],
         *INSTALLATION_CASES,
         *ADMISSION_CASES,
+        CLAUDE_NEIGHBOUR,
     ),
+    MACOS_PI_INSTALLATION_LANE: MACOS_INSTALLED_CASES,
     MACOS_PI_TOOLS_LANE: (LAUNCH_NODES[8], *MACOS_TOOL_CASES),
     MACOS_PI_SEQUENCE_LANE: MACOS_SEQUENCE_CASES,
 }
@@ -499,7 +513,7 @@ def test_scaffold_download_selects_the_current_attempt_when_artifacts_coexist(
 
     assert current in selected
     assert previous not in selected
-    assert result.lanes == 31
+    assert result.lanes == 33
 
 
 @pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
@@ -512,7 +526,7 @@ def test_scaffold_receipts_prove_complete_planned_execution(
 
     assert (result.environments, result.lanes, result.tests) == (
         3,
-        31,
+        33,
         complete_total(),
     )
 
@@ -528,7 +542,7 @@ def test_platform_event_receipts_prove_the_platform_lanes_of_macos(
 
     assert (result.environments, result.lanes, result.tests) == (
         3,
-        28,
+        30,
         complete_total() - len(GENERAL_NODES) - len(worker_nodes("macos-15")),
     )
 
@@ -954,17 +968,11 @@ def test_linux_launcher_artifact_cannot_supply_a_macos_only_lane(
         pytest.param(
             {
                 SECOND_LAUNCH: (
-                    LAUNCH_NODES[3],
                     INSTALLED_PI_SUITE,
                     *INSTALLATION_CASES,
                     *ADMISSION_CASES,
-                    CLAUDE_NEIGHBOUR,
                 ),
-                MACOS_EXTRA_LAUNCH_LANE: (
-                    *LAUNCH_NODES[:3],
-                    LAUNCH_NODES[5],
-                    INSTALLED_PI_READ,
-                ),
+                MACOS_LAUNCH_CHECKS_LANE: (LAUNCH_NODES[3], CLAUDE_NEIGHBOUR),
             },
             id="unshared-native-launches-in-second",
         ),
@@ -997,23 +1005,32 @@ def test_scaffold_refuses_stale_macos_launcher_assignments(
         verify(tmp_path, event="pull_request")
 
 
-def test_scaffold_refuses_the_complete_previous_four_launcher_reports(
-    tmp_path: Path,
+@pytest.mark.parametrize("previous_count", [4, 5])
+def test_scaffold_refuses_complete_previous_launcher_reports(
+    tmp_path: Path, previous_count: int
 ) -> None:
     pull_request_evidence(tmp_path)
-    previous = {
-        FIRST_LAUNCH: (0, 1, 4, 6),
-        SECOND_LAUNCH: (3, 5),
-        MACOS_EXTRA_LAUNCH_LANE: (2,),
+    previous: dict[str, tuple[str, ...]] = {
+        FIRST_LAUNCH: (*MACOS_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH], *MACOS_INSTALLED_CASES),
+        SECOND_LAUNCH: (LAUNCH_NODES[3], INSTALLED_PI_SUITE, CLAUDE_NEIGHBOUR),
+        MACOS_EXTRA_LAUNCH_LANE: (
+            *MACOS_LAUNCH_ASSIGNMENTS[MACOS_EXTRA_LAUNCH_LANE],
+            *INSTALLATION_CASES,
+            *ADMISSION_CASES,
+        ),
     }
+    if previous_count == 4:
+        for lane, positions in (
+            (FIRST_LAUNCH, (0, 1, 4, 6)),
+            (SECOND_LAUNCH, (3, 5)),
+            (MACOS_EXTRA_LAUNCH_LANE, (2,)),
+        ):
+            previous[lane] += tuple(MACOS_SEQUENCE_CASES[index] for index in positions)
 
-    shutil.rmtree(
-        lane_directory(tmp_path, "macos-15", "3.11.18", MACOS_PI_SEQUENCE_LANE)
-    )
-    for lane, positions in previous.items():
+    for lane in local_runtime_launch_lanes("macos-15")[previous_count:]:
+        shutil.rmtree(lane_directory(tmp_path, "macos-15", "3.11.18", lane))
+    for lane, assigned in previous.items():
         directory = lane_directory(tmp_path, "macos-15", "3.11.18", lane)
-        assigned = set(MACOS_LAUNCH_ASSIGNMENTS[lane])
-        assigned.update(MACOS_SEQUENCE_CASES[index] for index in positions)
         nodes = tuple(node for node in MACOS_LAUNCH_NODES if node in assigned)
         (directory / "selection.txt").write_text(selection_text(nodes))
         write_junit(directory / "junit.xml", identities(nodes))
@@ -1039,7 +1056,7 @@ def test_launch_selection_preserves_each_native_collection_order(
 
     result = verify(tmp_path)
 
-    assert result == Verification(3, 31, complete_total())
+    assert result == Verification(3, 33, complete_total())
 
 
 def test_sequence_failure_record_cannot_accompany_passing_evidence(
@@ -1075,12 +1092,11 @@ def test_scaffold_requires_exact_launcher_selection_and_full_inventories(
     if corruption == "missing":
         selection.unlink()
     elif corruption == "inconsistent collection":
-        alternate = LAUNCH_NODES[3].replace("test_value", "test_alternate")
+        original = LAUNCH_NODES[4]
+        alternate = f"{original}_alternate"
         nodes = (
             *local_nodes("macos-15"),
-            *MACOS_LAUNCH_NODES[:3],
-            alternate,
-            *MACOS_LAUNCH_NODES[4:],
+            *(alternate if node == original else node for node in MACOS_LAUNCH_NODES),
         )
         collection_files(directory, nodes)
         rehash(directory, ["complete.txt"])
@@ -1152,18 +1168,23 @@ def test_installed_pi_cases_share_launch_lanes_only_on_macos(platform: str) -> N
         assert partition[FIRST_LAUNCH] == (
             *MACOS_LAUNCH_ASSIGNMENTS[FIRST_LAUNCH],
             *failures,
-            *package_checks,
-            *witnesses,
             *neighbours,
         )
-        assert partition[SECOND_LAUNCH] == (
-            *MACOS_LAUNCH_ASSIGNMENTS[SECOND_LAUNCH],
+        assert partition[SECOND_LAUNCH] == (INSTALLED_PI_SUITE,)
+        assert partition[MACOS_PI_INSTALLATION_LANE] == (
+            *MACOS_INSTALLED_CASES,
             *substitutions,
+            *package_checks,
+        )
+        assert partition[MACOS_LAUNCH_CHECKS_LANE] == (
+            *MACOS_LAUNCH_ASSIGNMENTS[MACOS_LAUNCH_CHECKS_LANE],
+            *witnesses,
+            *rechecks,
             *other_module,
         )
-        assert partition[MACOS_EXTRA_LAUNCH_LANE] == (
-            *MACOS_LAUNCH_ASSIGNMENTS[MACOS_EXTRA_LAUNCH_LANE],
-            *rechecks,
+        assert (
+            partition[MACOS_EXTRA_LAUNCH_LANE]
+            == MACOS_LAUNCH_ASSIGNMENTS[MACOS_EXTRA_LAUNCH_LANE]
         )
         assert partition[MACOS_PI_SEQUENCE_LANE] == (*MACOS_SEQUENCE_CASES, *sessions)
     else:
@@ -1279,10 +1300,12 @@ def test_native_launch_requires_both_top_level_native_pi_tests(
             "macos-15",
             (
                 (1, 2, 4, 10, 11, 22, 25, 28, 29, 30),
-                (0, 3, 6, 7, 21),
-                (5, 8, 9, 12, 23, 24, 26, 27),
+                (0, 6, 7, 21),
+                (5, 8, 9, 12, 23, 24),
                 (20, *range(31, 39)),
                 tuple(range(13, 20)),
+                (39, 40),
+                (3, 26, 27),
             ),
         ),
     ],
@@ -1891,10 +1914,10 @@ def test_record_refuses_an_unplanned_lane_before_reading_evidence(
 @pytest.mark.parametrize(
     ("system", "python", "databases", "lane"),
     [
-        ("ubuntu-24.04", "3.15.3", "sqlite,postgresql", "general-45"),
+        ("ubuntu-24.04", "3.15.3", "sqlite,postgresql", "general-89"),
         ("macos-15", "3.15.3", "sqlite", "local-runtime-2"),
         ("macos-15", "3.11.18", "sqlite,postgresql", "local-runtime-2"),
-        ("ubuntu-24.04", "3.11.18", "sqlite,postgresql", "general-45"),
+        ("ubuntu-24.04", "3.11.18", "sqlite,postgresql", "general-89"),
     ],
 )
 def test_record_refuses_extra_lanes_outside_the_supported_environment(
@@ -2311,8 +2334,8 @@ def test_lane_assignment_writes_planned_nodes_and_records_evidence(
     [
         ("macos-15", "3.11.18", "general-3", "2"),
         ("macos-15", "3.11.18", "general-1", str(MAXIMUM_LANES + 1)),
-        ("ubuntu-24.04", "3.11.18", "general-1", "45"),
-        ("ubuntu-24.04", "3.15.3", "general-1", "45"),
+        ("ubuntu-24.04", "3.11.18", "general-1", "89"),
+        ("ubuntu-24.04", "3.15.3", "general-1", "89"),
     ],
 )
 def test_lane_assignment_refuses_a_lane_outside_its_plan(
@@ -2379,10 +2402,10 @@ def test_capacity_reports_bounded_module_names_without_parameters() -> None:
 @pytest.mark.parametrize(
     ("cases", "second_rate", "required"),
     [
-        (135, TARGET_MILLISECONDS // 2, (45, 23)),
-        (133, TARGET_MILLISECONDS, (None, None)),
-        (135, TARGET_MILLISECONDS, (45, 45)),
-        (138, TARGET_MILLISECONDS, (46, 46)),
+        (267, TARGET_MILLISECONDS // 2, (89, 45)),
+        (265, TARGET_MILLISECONDS, (None, None)),
+        (267, TARGET_MILLISECONDS, (89, 89)),
+        (270, TARGET_MILLISECONDS, (90, 90)),
     ],
 )
 def test_plan_reports_all_environments_when_a_linux_profile_overflows(
@@ -2416,14 +2439,14 @@ def test_plan_reports_all_environments_when_a_linux_profile_overflows(
     ):
         key = f"ubuntu-24.04-{python}"
         expected = "no fit" if count is None else str(count)
-        refused = count is None or count > 44
+        refused = count is None or count > 88
         assert key in line
-        assert f"{expected}/44 lanes" in line
+        assert f"{expected}/88 lanes" in line
         assert f"{cases} tests in {cases} new modules" in line
         assert ("no admitted plan" in line) is refused
         assert (key in str(error.value)) is refused
     assert "macos-15" in lines[2]
-    assert "1/30 lanes" in lines[2]
+    assert "1/64 lanes" in lines[2]
     assert "private" not in summary.getvalue()
 
 
@@ -2489,6 +2512,8 @@ def test_plan_outputs_split_lane_rows_by_platform(tmp_path: Path) -> None:
         "local-runtime-2",
         MACOS_PI_TOOLS_LANE,
         MACOS_PI_SEQUENCE_LANE,
+        MACOS_PI_INSTALLATION_LANE,
+        MACOS_LAUNCH_CHECKS_LANE,
         "storage",
         STORAGE_EXTRA_INSTALLED_LANE,
         STORAGE_SOURCE_LANE,
@@ -2798,15 +2823,15 @@ def test_scaffold_joins_exact_evidence_from_the_last_ubuntu_lane(
         assert (tmp_path / f"{name}.args").read_text().splitlines() == sorted(
             child.nodes
         )
-    assert result.lanes == lanes + 8 + 1 + 6 + 10
+    assert result.lanes == lanes + 8 + 1 + 6 + 12
 
 
 @pytest.mark.parametrize(
     ("key", "count"),
     [
         ("macos-15-3.11.18", MAXIMUM_LANES + 1),
-        ("ubuntu-24.04-3.11.18", 45),
-        ("ubuntu-24.04-3.15.3", 45),
+        ("ubuntu-24.04-3.11.18", 89),
+        ("ubuntu-24.04-3.15.3", 89),
     ],
 )
 def test_planned_counts_refuse_the_first_lane_above_each_limit(

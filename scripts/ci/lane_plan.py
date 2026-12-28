@@ -27,10 +27,14 @@ LOCAL_RUNTIME_LAUNCH_LANES = ("local-runtime-launch-1", "local-runtime-launch-2"
 MACOS_EXTRA_LAUNCH_LANE = "local-runtime-launch-3"
 MACOS_PI_TOOLS_LANE = "local-runtime-launch-4"
 MACOS_PI_SEQUENCE_LANE = "local-runtime-launch-5"
+MACOS_PI_INSTALLATION_LANE = "local-runtime-launch-6"
+MACOS_LAUNCH_CHECKS_LANE = "local-runtime-launch-7"
 MACOS_ONLY_LAUNCH_LANES = (
     MACOS_EXTRA_LAUNCH_LANE,
     MACOS_PI_TOOLS_LANE,
     MACOS_PI_SEQUENCE_LANE,
+    MACOS_PI_INSTALLATION_LANE,
+    MACOS_LAUNCH_CHECKS_LANE,
 )
 SPECIAL_LANES = (
     "storage",

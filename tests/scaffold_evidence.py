@@ -20,7 +20,9 @@ from scripts.ci.lane_plan import (
     EXTRA_RUNTIME_LANE,
     LOCAL_RUNTIME_LAUNCH_LANES,
     MACOS_EXTRA_LAUNCH_LANE,
+    MACOS_LAUNCH_CHECKS_LANE,
     MACOS_ONLY_LAUNCH_LANES,
+    MACOS_PI_INSTALLATION_LANE,
     MACOS_PI_SEQUENCE_LANE,
     MACOS_PI_TOOLS_LANE,
     SPECIAL_LANES,
@@ -146,12 +148,18 @@ PI_LAUNCH_EXCEPTIONS = frozenset(
         "test_staged_pi_intent_needs_current_registration_and_live_admission",
     }
 )
+PI_INSTALLATION_TESTS = (
+    "test_ordinary_installed_doctor_verifies_pi_without_a_key",
+    "test_ordinary_installed_production_pi_rejects_wrong_pin_before_key",
+    "test_ordinary_installed_pi_stop_owns_original_key_read",
+    "test_ordinary_installed_doctor_refuses_substituted_members",
+    "test_ordinary_installed_pi_retries_only_unresolved_closure",
+)
 PI_SUPERVISOR_TEST = "test_pi_ordinary_installed_supervisor_uses_qualified_kit"
 PI_SUPERVISOR_HTTP_AND_POLICY = frozenset(
     f"{PI_NATIVE_LAUNCH_MODULE}::{PI_SUPERVISOR_TEST}[{case}]"
     for case in ("http-401", "http-429", "http-500", "error", "timeout", "invalid")
 )
-PI_SUBSTITUTION_TEST = "test_ordinary_installed_doctor_refuses_substituted_members"
 SELECTION_FILE = "selection.txt"
 SELECTION_ARGUMENT = f"@{SELECTION_FILE}"
 INSTALLED_STORAGE_LANES = ("storage", STORAGE_EXTRA_INSTALLED_LANE)
@@ -396,7 +404,7 @@ Lane = Annotated[
     Field(
         pattern=(
             r"^(?:general-[1-9][0-9]*|storage(?:-source|-installed-2)?"
-            r"|local-runtime(?:-2|-launch-[12345])?|worker-graphs)$"
+            r"|local-runtime(?:-2|-launch-[1234567])?|worker-graphs)$"
         )
     ),
 ]
@@ -536,24 +544,25 @@ def local_runtime_partition(
         )
     first, second = LOCAL_RUNTIME_LAUNCH_LANES
     extra_lane = MACOS_EXTRA_LAUNCH_LANE if macos else second
+    checks_lane = MACOS_LAUNCH_CHECKS_LANE if macos else second
     module_lanes = {
         LAUNCHER_MODULE: extra_lane,
         BOUND_NATIVE_LAUNCH_MODULE: extra_lane,
-        CLAUDE_LAUNCHER_MODULE: second,
+        CLAUDE_LAUNCHER_MODULE: checks_lane,
         PI_NATIVE_LAUNCH_MODULE: first,
-        INSTALLED_PI_READ_MODULE: MACOS_EXTRA_LAUNCH_LANE if macos else second,
+        INSTALLED_PI_READ_MODULE: extra_lane,
         INSTALLED_PI_SEQUENCE_MODULE: MACOS_PI_SEQUENCE_LANE if macos else second,
         PI_SUITE_MODULE: second,
         PI_NATIVE_TOOLS_MODULE: MACOS_PI_TOOLS_LANE if macos else first,
     }
-    pi_launch_lanes = dict.fromkeys(PI_LAUNCH_EXCEPTIONS, extra_lane)
+    pi_launch_lanes = dict.fromkeys(PI_LAUNCH_EXCEPTIONS, checks_lane)
     if macos:
         pi_launch_lanes.update(
             {
-                "test_pi_sdk_rechecks_installation_before_activation": extra_lane,
-                "test_pi_sdk_rechecks_staged_authority_before_key": extra_lane,
+                "test_pi_sdk_rechecks_installation_before_activation": checks_lane,
+                "test_pi_sdk_rechecks_staged_authority_before_key": checks_lane,
                 PI_SUPERVISOR_TEST: MACOS_PI_SEQUENCE_LANE,
-                PI_SUBSTITUTION_TEST: second,
+                **dict.fromkeys(PI_INSTALLATION_TESTS, MACOS_PI_INSTALLATION_LANE),
             }
         )
     missing = set(PI_LAUNCH_EXCEPTIONS)
@@ -564,16 +573,14 @@ def local_runtime_partition(
         module = module_of(node)
         name = selection_test_name(node, LOCAL_RUNTIME_LAUNCH_MODULES)
         lane = module_lanes[module]
-        if macos and (
-            node in PI_SUPERVISOR_HTTP_AND_POLICY
-            or (module == PI_NATIVE_TOOLS_MODULE and name.startswith("test_pi_mcp_"))
-            or (
-                module == PI_NATIVE_LAUNCH_MODULE
-                and name == PI_SUBSTITUTION_TEST
-                and node.endswith("/package.json]")
-            )
-        ):
+        if macos and node in PI_SUPERVISOR_HTTP_AND_POLICY:
             lane = first
+        elif (
+            macos
+            and module == PI_NATIVE_TOOLS_MODULE
+            and name.startswith("test_pi_mcp_")
+        ):
+            lane = checks_lane
         elif module == PI_NATIVE_LAUNCH_MODULE and name in pi_launch_lanes:
             lane = pi_launch_lanes[name]
             missing.discard(name)
@@ -841,7 +848,13 @@ def matrix_rows(counts: Mapping[str, int]) -> dict[str, list[MatrixRow]]:
         key=lambda row: (
             row["lane"] == STORAGE_SOURCE_LANE,
             row["lane"] in INSTALLED_STORAGE_LANES,
-            row["lane"] in (MACOS_PI_TOOLS_LANE, MACOS_PI_SEQUENCE_LANE),
+            row["lane"]
+            in (
+                MACOS_PI_TOOLS_LANE,
+                MACOS_PI_SEQUENCE_LANE,
+                MACOS_PI_INSTALLATION_LANE,
+                MACOS_LAUNCH_CHECKS_LANE,
+            ),
             row["lane"] in ("local-runtime", EXTRA_RUNTIME_LANE),
         )
     )
