@@ -6,6 +6,7 @@ from kora.ir.cost import Money
 from kora.ir.diagnostics import Diagnostic
 from kora.ir.vcs_ref_json import JsonRefusal, decode_strict_json
 from kora.models.errors import WireRecord
+from kora.models.live_benchmark import MatrixProfile, MatrixReport, MatrixRequest
 from kora.models.run_events import RunIdentity
 from kora.models.runs import GraphVersionReference
 from kora.protocols.eval_cases import (
@@ -128,7 +129,7 @@ def _command_error(error: ValidationError) -> ReviewInputError:
             return ReviewInputError(
                 ("operation", "action"),
                 "Set operation.action to assess, draft, preview, benchmark, "
-                "stop, confirm, reject or handoff.",
+                "matrix_preview, matrix_run, stop, confirm, reject or handoff.",
             )
     if not path:
         return ReviewInputError(
@@ -159,7 +160,8 @@ def _command_error(error: ValidationError) -> ReviewInputError:
 class ReviewCommand(WireRecord):
     key: Reference
     operation: Annotated[
-        Assess | Draft | Matrix | Stop | Decide | Handoff, Field(discriminator="action")
+        Assess | Draft | Matrix | MatrixRequest | Stop | Decide | Handoff,
+        Field(discriminator="action"),
     ]
 
     @classmethod
@@ -268,6 +270,8 @@ class ReviewEntry(WireRecord):
         "draft",
         "preview",
         "benchmark",
+        "matrix_preview",
+        "matrix_run",
         "stop",
         "confirm",
         "reject",
@@ -278,6 +282,7 @@ class ReviewEntry(WireRecord):
     expires_at: Instant | None
     assessment: Assessment | None = None
     comparison: BenchmarkReport | None = None
+    matrix: MatrixReport | None = None
     cause_id: Sha256 | None = None
     reason: Reference | None = None
     benchmark_key: Reference | None = None
@@ -336,6 +341,7 @@ class RunReview(WireRecord):
     evidence_expires_at: Instant | None
     can_review: bool
     judge_enabled: bool
+    matrix_profiles: tuple[MatrixProfile, ...] = ()
 
 
 class ReviewReceipt(WireRecord):

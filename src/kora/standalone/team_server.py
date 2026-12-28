@@ -25,6 +25,7 @@ from kora.api.artifact_routes import (
     RunArtifactsRoute,
 )
 from kora.api.attempt_trace import AttemptTraceRoute
+from kora.api.benchmark_provider import RemoteBenchmark, configured_benchmark
 from kora.api.bound_inbox import BoundInboxRoutes
 from kora.api.console_assets import ConsoleAssetError, load_console_assets
 from kora.api.exchange import COMPONENT, ApiExchange
@@ -299,6 +300,7 @@ class TeamServerSettings:
     webhook_secrets: Path | None = None
     repository_grants: tuple[RepositoryGrant, ...] = ()
     review_provider: RemoteJudge | None = None
+    benchmark_provider: RemoteBenchmark | None = None
 
 
 def _projects(environment: Mapping[str, str]) -> tuple[RepositoryGrant, ...]:
@@ -660,6 +662,10 @@ def read_team_server_settings(
         review_provider = configured_judge(environment)
     except ValueError:
         raise TeamServerConfigError("invalid_review_judge") from None
+    try:
+        benchmark_provider = configured_benchmark(environment)
+    except ValueError:
+        raise TeamServerConfigError("invalid_benchmark_provider") from None
     heads, repair = _review_heads(environment, oidc, worker_binding)
     return TeamServerSettings(
         database=database,
@@ -679,6 +685,7 @@ def read_team_server_settings(
         repository_grants=_projects(environment),
         review_heads=heads,
         review_provider=review_provider,
+        benchmark_provider=benchmark_provider,
         repair=repair,
         protection=protection,
     )
@@ -1110,6 +1117,7 @@ def build_team_server_apps(
         run_actions=RunActionsRoute(database, clock),
         run_events=RunEventRoute(database, clock),
         review_provider=settings.review_provider,
+        benchmark_provider=settings.benchmark_provider,
         run_result=RunResultRoute(database, records.read),
         run_artifacts=RunArtifactsRoute(database, clock),
         artifact_detail=ArtifactDetailRoute(database, clock),

@@ -3,16 +3,21 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
 from hashlib import sha256
+from secrets import token_bytes
 
+import httpx
 from fastapi import FastAPI
 from sqlalchemy.exc import IntegrityError
 from starlette.requests import Request
 from starlette.responses import Response
 
 from kora.api.authentication import authenticate_route
+from kora.api.benchmark_provider import BenchmarkProvider
+from kora.api.benchmark_report import matrix_report
 from kora.api.console_routes import ConsoleRoutes
 from kora.api.errors import deployment_validation_error
 from kora.api.exchange import COMPONENT, current_exchange
+from kora.api.live_benchmark import Observation, PreparedMatrix, observe, prepare_matrix
 from kora.api.responses import error_response
 from kora.api.review_checks import check, evidence_digest, fixture
 from kora.api.review_history import events, history, unpack
@@ -42,6 +47,7 @@ from kora.ir.diagnostic_collection import DiagnosticCollection
 from kora.models.errors import ApiErrorCode as Code
 from kora.models.errors import ApiErrorEnvelope
 from kora.models.launchable_graphs import GraphName
+from kora.models.live_benchmark import MatrixRequest, State
 from kora.models.run_result import RunResult
 from kora.models.run_review import (
     HISTORY_BYTES,
@@ -407,6 +413,93 @@ class Action:
         await self.store_entry(entry)
         return entry
 
+    async def matrix(
+        self, request: MatrixRequest, prepared: PreparedMatrix
+    ) -> ReviewEntry:
+        preview = prepared.preview
+        access = self.access
+        routes = access.routes
+        if request.action == "matrix_preview":
+            return self.entry.model_copy(update={"matrix": preview})
+        if (
+            request.plan_digest != preview.plan_digest
+            or any(c.issue for c in preview.preflight)
+            or preview.mode == "live"
+            and not request.authorize_spend
+            or preview.budget in ("unknown", "over")
+            and not request.accept_unknown_or_over
+            or routes.matrix_slot.locked()
+        ):
+            raise Refused()
+        observations: list[Observation] = []
+
+        def checkpoint(state: State) -> ReviewEntry:
+            return self.entry.model_copy(
+                update={"matrix": matrix_report(prepared, observations, state)}
+            )
+
+        async with routes.matrix_slot:
+            current = checkpoint("running")
+            await self.store_entry(current)
+            width = request.limits.max_parallel
+            deadline = min(
+                access.deadline - 0.5,
+                asyncio.get_running_loop().time() + request.limits.timeout_seconds,
+            )
+            try:
+                async with asyncio.timeout_at(deadline):
+                    for offset in range(0, len(prepared.cells), width):
+                        await access.current()
+                        if current.expires_at and current.expires_at <= access.now:
+                            raise Refused(Code.NOT_FOUND)
+                        async with routes.results.database.read_snapshot(
+                            deadline=deadline
+                        ) as reader:
+                            saved = await store.entries(
+                                reader, access.selected.id, access.now, key=current.key
+                            )
+                            if not saved or saved[0].document != _encode(current):
+                                raise Refused()
+                        tasks = [
+                            asyncio.create_task(
+                                observe(
+                                    prepared,
+                                    cell,
+                                    routes.benchmark_provider,
+                                    access.read_result,
+                                )
+                            )
+                            for cell in prepared.cells[offset : offset + width]
+                        ]
+                        identity = (access.selected.id, current.key)
+                        routes.inflight[identity] = tasks
+                        try:
+                            for done in asyncio.as_completed(tasks):
+                                observations.append(await done)
+                                updated = checkpoint(
+                                    "finished"
+                                    if len(observations) == len(prepared.cells)
+                                    else "running"
+                                )
+                                await self.store_entry(updated, previous=current)
+                                current = updated
+                        except asyncio.CancelledError:
+                            if identity not in routes.inflight:
+                                raise Refused() from None
+                            raise
+                        finally:
+                            routes.inflight.pop(identity, None)
+                            for task in tasks:
+                                task.cancel()
+                            await asyncio.gather(*tasks, return_exceptions=True)
+                return current
+            except TimeoutError:
+                final = checkpoint("timeout")
+            except (ValueError, OSError, httpx.HTTPError):
+                final = checkpoint("failed")
+            await self.store_entry(final, previous=current)
+            return final
+
     async def stop(self, operation: Stop) -> ReviewEntry:
         access = self.access
         await access.current()
@@ -420,30 +513,32 @@ class Action:
                 raise Refused(Code.NOT_FOUND)
             previous = unpack(saved[0], access.selected)
             comparison = previous.comparison
-            if (
-                previous.action != "benchmark"
-                or not comparison
-                or comparison.state != "running"
+            matrix = previous.matrix
+            if previous.action == "matrix_run" and matrix and matrix.state == "running":
+                matrix = matrix.model_copy(update={"state": "cancelled"})
+            elif (
+                previous.action == "benchmark"
+                and comparison
+                and comparison.state == "running"
             ):
+                comparison = comparison.model_copy(
+                    update={
+                        "state": "cancelled",
+                        "recommendation": None,
+                        "reason": "stopped",
+                    }
+                )
+            else:
                 raise Refused()
-            cancelled = BenchmarkReport.model_validate(
-                {
-                    **comparison.model_dump(),
-                    "state": "cancelled",
-                    "recommendation": None,
-                    "reason": "stopped",
-                }
+            cancelled = previous.model_copy(
+                update={"matrix": matrix, "comparison": comparison}
             )
             if not await store.replace_entry(
                 writer,
                 access.selected.id,
                 previous.key,
                 saved[0].document,
-                _encode(
-                    ReviewEntry.model_validate(
-                        {**previous.model_dump(), "comparison": cancelled}
-                    )
-                ),
+                _encode(cancelled),
                 access.now,
             ):
                 raise Refused()
@@ -453,7 +548,8 @@ class Action:
                     "benchmark_key": previous.key,
                     "sources": previous.sources,
                     "expires_at": previous.expires_at,
-                    "comparison": cancelled,
+                    "comparison": comparison,
+                    "matrix": matrix,
                 }
             )
             await store.reserve(
@@ -465,6 +561,8 @@ class Action:
                 entry.expires_at,
                 _encode(entry),
             )
+        for task in access.routes.inflight.pop((access.selected.id, previous.key), []):
+            task.cancel()
         return entry
 
     async def execute(self) -> ReviewReceipt:
@@ -472,6 +570,7 @@ class Action:
         selected = access.selected
         operation = self.command.operation
         prepared = None
+        matrix = None
         async with access.routes.results.database.read_snapshot(
             deadline=access.deadline
         ) as reader:
@@ -505,6 +604,17 @@ class Action:
                 return ReviewReceipt(
                     run_id=self.entry.run_id, key=self.entry.key, draft=draft
                 )
+            if isinstance(operation, MatrixRequest):
+                matrix = await prepare_matrix(
+                    reader,
+                    access.namespace,
+                    selected,
+                    operation,
+                    access.now,
+                    access.routes.benchmark_provider,
+                    access.routes.preview_key,
+                    self.entry.actor_digest,
+                )
             if isinstance(operation, Matrix):
                 prepared = await prepare(
                     reader,
@@ -516,6 +626,10 @@ class Action:
                 )
         if isinstance(operation, Assess):
             result = await self.assess(operation)
+        elif isinstance(operation, MatrixRequest):
+            if matrix is None:
+                raise Refused()
+            result = await self.include(matrix.sources).matrix(operation, matrix)
         elif isinstance(operation, Stop):
             result = await self.stop(operation)
         elif isinstance(operation, Matrix):
@@ -536,6 +650,12 @@ class ReviewRoutes:
     clock: Clock
     console: ConsoleRoutes | None
     provider: Provider | None
+    benchmark_provider: BenchmarkProvider | None = None
+    inflight: dict[tuple[str, str], list[asyncio.Task[Observation]]] = field(
+        default_factory=dict[tuple[str, str], list[asyncio.Task[Observation]]]
+    )
+    preview_key: bytes = field(default_factory=lambda: token_bytes(32), repr=False)
+    matrix_slot: asyncio.Lock = field(default_factory=asyncio.Lock)
     judge_slot: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def register(self, app: FastAPI) -> None:
@@ -591,7 +711,9 @@ class ReviewRoutes:
             request,
             FINISHED,
             partial(self.handle, ns, run, request, data),
-            timeout_seconds=judge_timeout(self.provider) + 2
+            timeout_seconds=max(
+                judge_timeout(self.provider) + 2, 12 if self.benchmark_provider else 5
+            )
             if request.method == "POST"
             else 5,
             max_body=REVIEW_BYTES if request.method == "POST" else 0,
@@ -645,6 +767,12 @@ class ReviewRoutes:
                             operator=access.operator,
                             judge_enabled=self.provider is not None,
                         )
+                        if view.can_review and self.benchmark_provider:
+                            view = view.model_copy(
+                                update={
+                                    "matrix_profiles": self.benchmark_provider.profiles
+                                }
+                            )
                         deadline_at = view.evidence_expires_at
                         content = view.model_dump_json().encode()
                     elif not access.operator or not access.transcripts:

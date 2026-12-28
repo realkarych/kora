@@ -405,7 +405,10 @@ class OperatingTools:
                     description=(
                         "Read timing and reviews. Supply command only for an explicit "
                         "operator action. A selected judge can send sanitized evidence "
-                        "to the configured provider. Reuse the key on retry."
+                        "to the configured provider. Preview with matrix_preview. "
+                        "Live matrix_run sends reviewed inputs to a configured "
+                        "provider and requires explicit spend authorization. "
+                        "Reuse the key on retry."
                     ),
                     input_schema=ReviewArguments.model_json_schema(),
                 ),

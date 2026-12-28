@@ -17,6 +17,7 @@ from kora.api.artifact_routes import (
     RunArtifactsRoute,
 )
 from kora.api.attempt_trace import AttemptTraceRoute
+from kora.api.benchmark_provider import RemoteBenchmark, configured_benchmark
 from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_limits import READ
 from kora.api.graph_deployment_worker import DeploymentPreparer
@@ -138,6 +139,7 @@ class PersonalService:
         repositories: PersonalRepositories | None = None,
         additional_agents: Mapping[PersonalHarness, Path] | None = None,
         review_provider: Provider | None = None,
+        benchmark_provider: RemoteBenchmark | None = None,
     ) -> None:
         self.repositories = repositories or PersonalRepositories()
         self.harness: PersonalHarness = harness
@@ -148,6 +150,7 @@ class PersonalService:
         self.executables: dict[PersonalHarness, Path] = dict(additional_agents or {})
         self.executables[harness] = executable
         self.review_provider = review_provider
+        self.benchmark_provider = benchmark_provider
         self.root = self.data_directory(database)
         location = self.root.stat()
         domain = sha256(f"{location.st_dev}:{location.st_ino}".encode()).hexdigest()
@@ -231,6 +234,7 @@ class PersonalService:
             run_actions=RunActionsRoute(database, self.clock),
             run_events=RunEventRoute(database, self.clock),
             review_provider=self.review_provider,
+            benchmark_provider=self.benchmark_provider,
             run_result=RunResultRoute(database, self.records.read),
             run_artifacts=RunArtifactsRoute(database, self.clock),
             artifact_detail=ArtifactDetailRoute(database, self.clock),
@@ -530,6 +534,7 @@ def serve_personal(
             repositories=repositories,
             additional_agents=agents,
             review_provider=provider,
+            benchmark_provider=benchmark_provider,
         )
         return service
 
@@ -578,6 +583,7 @@ def serve_personal(
             if not isinstance(candidate, PersonalStartupRefusal):
                 agents[name] = Path(candidate)
         try:
+            benchmark_provider = configured_benchmark(environment)
             provider = personal_judge(
                 environment, harness, executable, repositories.search_path
             )

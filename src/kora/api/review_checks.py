@@ -19,6 +19,7 @@ from kora.engine.ci_eval import CI_DECISION, Answer, CiObservation, CiSample
 from kora.engine.run_input_values import decode_run_input_value
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import canonical_bytes
+from kora.models.graphs import OpaqueObject
 from kora.models.run_result import RunResult
 from kora.models.run_review import Check, Reason, ReviewInputError
 from kora.protocols.eval_cases import Behavior
@@ -109,7 +110,7 @@ def _plain_ci(source: CiObservation) -> Answer:
 def check(
     sample: Fixture,
     expected: Behavior,
-    result: RunResult | None,
+    result: RunResult | OpaqueObject | None,
     *,
     plain: bool = False,
     failed: bool = False,
@@ -128,12 +129,13 @@ def check(
             "run_failed" if failed else "missing_evidence",
             None,
         )
+    output = result.output if isinstance(result, RunResult) else result
     try:
         if sample.ci:
             answer = (
                 _plain_ci(sample.ci)
                 if result is None
-                else Answer.model_validate(result.output)
+                else Answer.model_validate(output)
             )
             verdict = CI_DECISION.evaluate(CiSample(sample.ci, answer, expected))
             action: Behavior = "abstain"
@@ -150,10 +152,9 @@ def check(
                     else "missing_evidence"
                 )
             return Checked(verdict, reason, action, answer)
-        if result is None:
+        if output is None:
             patch = simple_checkout_fix("late_update")
         else:
-            output = dict(result.output)
             if (
                 set(output) != {"file", "action", "seconds"}
                 or output["file"] != "tests/test_checkout.py"

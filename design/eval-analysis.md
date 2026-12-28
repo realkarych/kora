@@ -1,6 +1,6 @@
-# Offline case comparison and recurring causes
+# Benchmarking reviewed cases and recurring causes
 
-The [run review API](run-review.md) applies these functions to saved recordings. These internal engine functions analyze supplied observations for the [planned evaluation workflow](evals.md#planned-execution). They have no storage, provider, scheduler, publication or release access. The existing saved-run comparison and recorded support classifier keep their own admission and verification rules.
+The [run review API](run-review.md) applies these functions to saved recordings and isolated live trials. These internal engine functions analyze supplied observations for the [planned evaluation workflow](evals.md#planned-execution). They have no storage, provider, scheduler, publication or release access. The existing saved-run comparison and recorded support classifier keep their own admission and verification rules.
 
 ## Reviewed examples
 
@@ -17,6 +17,32 @@ Trial inputs omit labels, the source outcome, reviewer and other examples. A tru
 A pass needs the expected action, a passing mandatory check and evidence that the real defect remains visible. Each variant reports the fraction of all planned trials passed, the fraction of cases passing on the first round and the fraction passing every round. Missing evidence stays in the denominators. Pairwise changes exclude incomplete pairs. [Costs](../src/kora/engine/eval_costs.py) use disjoint per-observation amounts for execution, verification, judging, improvement and experiment overhead. Attribute each expense once. Unknown amounts retain known subtotals and leave the total unavailable. Active human minutes are separate from elapsed time.
 
 The advisory comparison withholds a choice on incomplete evidence. A variant that masks a defect or solves only refusals cannot win. A unique recommendation must cover every slot passed by any variant and use no more human time or money than each other eligible option. Tradeoffs and ties remain visible. This describes the submitted sample and never changes a release.
+
+## Compare models on one pinned version
+
+Use the existing run review POST, `kora eval review RUN --namespace NS --action --json` with JSON on stdin, or `kora_run_review(namespace, run_id, command)`. Each accepts the same [matrix command](../src/kora/models/live_benchmark.py) inside the review envelope with a stable key. The operator needs transcript access. The older recorded pair workflow remains available for cause handoff.
+
+1. Send `matrix_preview` with `mode`, a list of reviewed `cases` and one to six `variants`. Each case must match a retained production run on the selected version. Put the selected run first. Use one partition, distinct tasks and no more than eight cases. The first graph variant is the baseline. Each variant has a unique `variant_id` and explicit `version_id`. Keep the version identical to measure a model change alone. Another active version of this graph can also be tested. Set `plain=true` to include the built-in rule. At least two columns are required.
+2. In `recorded` mode supply `recordings` for every graph column in case order, then repeat order within each case. Every slot needs a distinct retained production recording with the same inputs and the declared version. Model identity is unverified. In `live` mode supply a configured `profile` name for every graph column. The collector reads the reviewed inputs and never consults saved answers. Both modes accept optional per-slot `human_minutes` in the same order.
+3. Review every preflight issue, the checker, estimated total, known subtotal and trial counts. Set `repeats` from one to six. The `limits` object can lower the ceilings of 36 trials, four attempts and 400 events per recording, ten seconds of execution and four concurrent trials. The default is sequential. Live inference uses one attempt and one response event per model slot. An optional `soft_usd` is a canonical decimal string. Subscription and missing prices leave the total null. A soft threshold signals a warning and cannot cap a provider invoice.
+4. Send the unchanged operation with action `matrix_run` and the returned `plan_digest`. The digest binds the actor, server instance, profiles, deployments, case pins, checker, limits and preview. After a restart, preview again before requesting new work. Any incompatible cell blocks the whole run. Unknown or over-budget estimates require `accept_unknown_or_over=true`. Live execution additionally requires `authorize_spend=true`, even with a subscription. No inference occurs during preview.
+5. Read the report through the same review GET or replay the original command and key. One matrix executes per API instance. Each completed trial checkpoints the scores and paired rows under the earliest source expiry. A separate `stop` action with `benchmark_key` freezes partial results and cancels local in-flight calls. A call already dispatched can still incur charges. An interrupted request may leave a running checkpoint. Stop it explicitly. Restart and replay never dispatch pending slots.
+
+The [collector](../src/kora/api/live_benchmark.py) uses the existing CI decision and synthetic checkout checkers. Live preflight verifies the stored execution contract, reads the pinned prompt, and admits a single structured agent with the complete parameter object as its data input. It rejects unsupported shapes, secrets, tools, repository access, waits and other steps. It validates the input and output against the compiled schemas. The inference path has no scheduler, workspace, publication, production trigger, external write or Inbox operation. Only the configured inference call and internal review checkpoints occur. Unknown or absent observations stay in the quality denominator and produce unpaired rows. The USD Pareto frontier contains complete, priced, unmasked variants for which no other eligible point is at least as good on both measures and strictly better on one. It conveys no release authority.
+
+### Configure isolated inference
+
+The provider is disabled by default. Personal and Team servers accept `KORA_BENCHMARK_URL`, `KORA_BENCHMARK_TOKEN` and `KORA_BENCHMARK_PROFILES` together. Use a trusted public HTTPS inference gateway that enforces one tool-free turn, performs no writes and resolves immutable profile settings. The operator explicitly authorizes sending the graph prompt, output schema and reviewed fixture to that gateway. Review their contents before authorizing. The gateway must treat skills and instructions as versioned text references and must never execute them as code. The server exposes the profile catalog to eligible operators. For example,
+
+```json
+[
+  {"name":"baseline","harness":"codex","model":"large","estimated_usd":"0.03"},
+  {"name":"lean","harness":"pi","model":"small","effort":"low","instructions":"quote.v2","skills":["triage.v1"],"estimated_usd":"0.01"},
+  {"name":"local-plan","harness":"claude","model":"standard","subscription":true}
+]
+```
+
+The [adapter](../src/kora/api/benchmark_provider.py) uses the same checked HTTPS transport as the quote judge with a separate URL and bearer token. It posts `request_digest`, `request`, `tools=[]` and `max_output_tokens=512`. The request includes a fresh nonce, profile, version ID, deployment digest, prompt, data and output schema. It excludes the curator, expected action, source outcome and other cases. The gateway returns an uncompressed JSON object of at most 16 KiB containing the matching `request_digest`, `model`, `harness`, structured `output`, `input_tokens`, `output_tokens` and nullable `usd_estimate`. Each profile estimate is per trial. The report uses returned costs, total tokens including cached inputs, mean trial latency and separate active human minutes. Recorded latency uses the saved start and terminal events. Missing coverage leaves the corresponding value unknown.
 
 ## From a hypothesis to review
 

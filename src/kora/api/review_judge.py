@@ -112,7 +112,7 @@ def _public_ip(value: str) -> str:
     return str(address)
 
 
-def _endpoint(value: str) -> httpx.URL:
+def inference_endpoint(value: str) -> httpx.URL:
     if (
         len(value) > 2048
         or not value.startswith("https://")
@@ -164,6 +164,61 @@ async def _resolve(host: str, port: int) -> tuple[str, ...]:
     return tuple(str(record[4][0]) for record in records)
 
 
+async def inference_post(
+    url: str,
+    token: str,
+    payload: object,
+    resolve: Callable[[str, int], Awaitable[tuple[str, ...]]] = _resolve,
+    transport: httpx.AsyncBaseTransport | None = None,
+    timeout: int = 3,
+) -> bytes:
+    target = inference_endpoint(url)
+    host = target.raw_host.decode("ascii")
+    addresses = await resolve(host, target.port or 443)
+    if not addresses:
+        raise OSError("judge host unavailable")
+    try:
+        approved = tuple(_public_ip(address) for address in addresses)
+    except ValueError:
+        raise OSError("judge host unavailable") from None
+    async with (
+        httpx.AsyncClient(
+            trust_env=False,
+            timeout=timeout,
+            follow_redirects=False,
+            transport=transport,
+        ) as client,
+        client.stream(
+            "POST",
+            target.copy_with(host=approved[0]),
+            extensions={"sni_hostname": host},
+            json=payload,
+            headers={
+                "Host": target.netloc.decode("ascii"),
+                "Authorization": "Bearer " + token,
+                "Accept-Encoding": "identity",
+            },
+        ) as response,
+    ):
+        response.raise_for_status()
+        media = response.headers.get_list("content-type")
+        if (
+            len(media) != 1
+            or media[0].partition(";")[0].strip().lower() != "application/json"
+            or response.headers.get("content-encoding", "identity").strip().lower()
+            != "identity"
+        ):
+            raise ValueError("invalid judge response headers")
+        data = bytearray()
+        async for chunk in response.aiter_raw():
+            if len(data) + len(chunk) > 16384:
+                raise ValueError("oversize reply")
+            data.extend(chunk)
+        if not isinstance(decode_strict_json(data, 16384, 10), dict):
+            raise ValueError("invalid reply")
+        return bytes(data)
+
+
 @dataclass(frozen=True)
 class RemoteJudge:
     url: str
@@ -173,60 +228,19 @@ class RemoteJudge:
     transport: httpx.AsyncBaseTransport | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
-        _endpoint(self.url)
+        inference_endpoint(self.url)
 
     async def evaluate(self, request: JudgeRequest) -> JudgeReply:
-        target = _endpoint(self.url)
-        host = target.raw_host.decode("ascii")
-        addresses = await self.resolve(host, target.port or 443)
-        if not addresses:
-            raise OSError("judge host unavailable")
-        try:
-            approved = tuple(_public_ip(address) for address in addresses)
-        except ValueError:
-            raise OSError("judge host unavailable") from None
         payload = {
             "model": self.profile.model,
             "request_digest": request.digest,
             "request": request.model_dump(mode="json"),
             "max_output_tokens": 512,
         }
-        async with (
-            httpx.AsyncClient(
-                trust_env=False,
-                timeout=3,
-                follow_redirects=False,
-                transport=self.transport,
-            ) as client,
-            client.stream(
-                "POST",
-                target.copy_with(host=approved[0]),
-                extensions={"sni_hostname": host},
-                json=payload,
-                headers={
-                    "Host": target.netloc.decode("ascii"),
-                    "Authorization": "Bearer " + self.token,
-                    "Accept-Encoding": "identity",
-                },
-            ) as response,
-        ):
-            response.raise_for_status()
-            media = response.headers.get_list("content-type")
-            if (
-                len(media) != 1
-                or media[0].partition(";")[0].strip().lower() != "application/json"
-                or response.headers.get("content-encoding", "identity").strip().lower()
-                != "identity"
-            ):
-                raise ValueError("invalid judge response headers")
-            data = bytearray()
-            async for chunk in response.aiter_raw():
-                if len(data) + len(chunk) > 16384:
-                    raise ValueError("oversize reply")
-                data.extend(chunk)
-            if not isinstance(decode_strict_json(data, 16384, 10), dict):
-                raise ValueError("invalid reply")
-            return JudgeReply.model_validate_json(data)
+        data = await inference_post(
+            self.url, self.token, payload, self.resolve, self.transport
+        )
+        return JudgeReply.model_validate_json(data)
 
 
 def configured_judge(environment: Mapping[str, str]) -> RemoteJudge | None:

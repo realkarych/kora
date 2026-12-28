@@ -1,0 +1,84 @@
+import { isRecord, prefixedId } from './runEvents'
+
+function text(value: unknown) {
+  if (typeof value !== 'string' || !value.length || value.length > 128) throw new Error()
+  return value
+}
+
+function number(value: unknown) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new Error()
+  return value
+}
+
+function flag(value: unknown) {
+  if (typeof value !== 'boolean') throw new Error()
+  return value
+}
+
+function list(value: unknown): unknown[] {
+  if (!Array.isArray(value) || value.length > 36) throw new Error()
+  return value
+}
+
+function money(value: unknown) {
+  if (value === null) return null
+  const amount = text(value)
+  if (!/^(?:0|[1-9]\d{0,13})(?:\.\d{1,10})?$/u.test(amount)) throw new Error()
+  return amount
+}
+
+export function profile(value: unknown) {
+  if (!isRecord(value)) throw new Error()
+  const name = text(value.name)
+  const label = [name, text(value.harness), text(value.model), value.effort && text(value.effort),
+    value.instructions && text(value.instructions), ...list(value.skills).map(text), value.subscription === true && 'Subscription'].filter(Boolean).join(' · ')
+  return { name, label }
+}
+
+export type Profile = ReturnType<typeof profile>
+
+export function previewMatrix(value: unknown) {
+  if (!isRecord(value) || value.state !== 'preview' || !['within', 'unset', 'unknown', 'over'].includes(text(value.budget))
+    || value.external_writes !== false || value.production_triggers !== false || value.publication !== false || value.inbox_waits !== 0
+    || !isRecord(value.limits) || !/^[a-f0-9]{64}$/u.test(text(value.plan_digest))) throw new Error()
+  const cells = list(value.preflight)
+  if (cells.length !== number(value.trials) || cells.length === 0) throw new Error()
+  return {
+    digest: text(value.plan_digest), mode: text(value.mode), trials: number(value.trials),
+    models: number(value.with_model), plain: number(value.without_model),
+    cost: money(value.usd_estimate), known: money(value.known_usd), budget: text(value.budget),
+    issues: cells.flatMap(cell => {
+      if (!isRecord(cell)) throw new Error()
+      return cell.issue === null ? [] : [text(cell.case_id) + ' · Round ' + String(number(cell.repeat)) + ' · '
+        + text(cell.variant_id) + ' · ' + text(cell.issue).replaceAll('_', ' ')]
+    }),
+  }
+}
+
+function score(value: unknown) {
+  if (!isRecord(value) || (value.version_id !== null && !prefixedId(value.version_id, 'gv_'))) throw new Error()
+  return {
+    id: text(value.variant_id), version: value.version_id, profile: value.profile ? profile(value.profile).label : null,
+    quality: number(value.pass_rate), first: number(value.first_round_pass), stable: number(value.all_round_stability),
+    incomplete: number(value.incomplete), masked: flag(value.defect_masked), pareto: flag(value.pareto),
+    cost: money(value.usd_estimate), known: money(value.known_usd), minutes: value.human_minutes === null ? null : text(value.human_minutes),
+    tokens: value.tokens === null ? null : number(value.tokens), latency: value.latency_ms === null ? null : number(value.latency_ms),
+  }
+}
+
+export function matrix(value: unknown, key: unknown) {
+  if (!isRecord(value) || (value.mode !== 'recorded' && value.mode !== 'live')) throw new Error()
+  const scores = list(value.scores).map(score)
+  const baseline = text(value.baseline)
+  if (!scores.some(item => item.id === baseline) || scores.some(item => item.quality > 1)) throw new Error()
+  const rows = list(value.rows).map(row => {
+    if (!isRecord(row) || !['pass', 'fail', 'incomplete'].includes(text(row.outcome))
+      || !['fixed', 'regressed', 'still_passing', 'still_failing', 'unpaired'].includes(text(row.change))) throw new Error()
+    return { id: text(row.variant_id), name: text(row.case_id), repeat: number(row.repeat),
+      outcome: text(row.outcome), change: text(row.change), masked: flag(row.defect_masked) }
+  })
+  return { key: text(key), baseline, scores, rows, state: text(value.state), mode: value.mode,
+    completed: number(value.completed), trials: number(value.trials) }
+}
+
+export type Matrix = ReturnType<typeof matrix>

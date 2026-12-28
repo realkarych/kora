@@ -1,0 +1,534 @@
+import asyncio
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import httpx
+import pytest
+from sqlalchemy import func, insert, select
+
+from kora.api.application import create_application
+from kora.api.benchmark_provider import Inference, InferenceReply, configured_benchmark
+from kora.api.exchange import ApiExchange
+from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.run_result_route import RunResultRoute
+from kora.client import KoraClient
+from kora.conformance.capture import Capture
+from kora.db.connection import Database
+from kora.db.run_input_parent import INPUT_SENTINEL
+from kora.db.tables import (
+    approval_request,
+    artifact_version,
+    attempt,
+    graph,
+    notification_delivery,
+    run,
+    run_inputs,
+    trigger_binding,
+    wait,
+)
+from kora.graph import CompiledGraph, compile_graph
+from kora.ir.json import JsonObject
+from kora.ir.vcs_ref_json import canonical_bytes
+from kora.models.graphs import DeployRequest, OpaqueObject
+from kora.models.live_benchmark import MatrixProfile, MatrixRequest, MatrixVariant
+from kora.models.run_result import RunResult
+from kora.models.run_review import ReviewReceipt
+from kora.plugins.authentication.static_token import StaticTokenAuthenticator
+from kora.protocols.eval_cases import ReviewedCase
+from tests.api.deployment_cases import HARNESS, preparer
+from tests.api.run_read_support import VIEWER_CREDENTIAL, token
+from tests.api.support import (
+    RequestIds,
+    api_capture,
+    application,
+    client_for,
+    deployment_services,
+)
+from tests.api.test_run_review import DRAFT, HEADERS, PATH, recorded
+from tests.cli.process import kora
+from tests.client.support import running_app
+from tests.db.seed import START, Seeder
+from tests.engine.graph_output_cases import child
+from tests.mcp.session import start
+from tests.plugins.authentication.support import AuthorityClock
+
+__all__ = ["api_capture", "preparer"]
+
+
+@dataclass
+class Harness:
+    profiles: tuple[MatrixProfile, ...] = (
+        MatrixProfile(
+            name="first", harness="codex", model="alpha", estimated_usd="0.03"
+        ),
+        MatrixProfile(
+            name="second",
+            harness="pi",
+            model="beta",
+            effort="low",
+            estimated_usd="0.01",
+        ),
+        MatrixProfile(
+            name="third",
+            harness="claude",
+            model="gamma",
+            subscription=True,
+            skills=("quotes.v1",),
+            instructions="short.v1",
+        ),
+    )
+    identity: str = "offline"
+    calls: list[Inference] = field(default_factory=list[Inference])
+    blocked: asyncio.Event | None = None
+    started: asyncio.Event = field(default_factory=asyncio.Event)
+    fail: bool = False
+
+    async def infer(self, request: Inference) -> InferenceReply:
+        self.calls.append(request)
+        if request.profile.name == "second":
+            self.started.set()
+            if self.blocked:
+                await self.blocked.wait()
+            if self.fail:
+                raise OSError()
+        correct = (request.profile.name == "first") == (request.data["job"] == "one")
+        return InferenceReply(
+            request_digest=request.digest,
+            model=request.profile.model,
+            harness=request.profile.harness,
+            output=OpaqueObject(
+                {
+                    "next_action": "inspect_test" if correct else "inspect_runner",
+                    "quote": "AssertionError",
+                }
+            ),
+            input_tokens=25,
+            output_tokens=8,
+            usd_estimate=request.profile.estimated_usd,
+        )
+
+
+async def no_recording(namespace: str, identity: str) -> RunResult | None:
+    raise AssertionError("live trials must never read recorded outputs")
+
+
+def live_app(db: Database, capture: Capture, provider: Harness) -> ApiExchange:
+    return create_application(
+        StaticTokenAuthenticator({}, db),
+        capture.diagnostics,
+        AuthorityClock(),
+        RequestIds(),
+        run_result=RunResultRoute(db, no_recording),
+        benchmark_provider=provider,
+    )
+
+
+async def deploy(
+    database: Database, capture: Capture, worker: DeploymentPreparer
+) -> tuple[str, ...]:
+    async with database.transaction() as writer:
+        ns = await Seeder(writer).namespace()
+    await token(database, ns, transcripts=True)
+    app = application(database, capture, deployment_services(database, worker, HARNESS))
+    compiled = compile_graph(Path("examples/ci-decision/graph.py"))
+    assert isinstance(compiled, CompiledGraph)
+    ir = OpaqueObject(compiled.document)
+    child(ir, "graph", "nodes", "triage", "config")["harness"] = HARNESS
+    async with KoraClient(
+        "http://127.0.0.1", VIEWER_CREDENTIAL, asgi_app=app
+    ) as client:
+        result = await client.deploy(
+            "default", DeployRequest(graph="ci_decision", ir=ir, resources=())
+        )
+    ids: list[str] = []
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        graph_id = (await writer.execute(select(graph.c.id))).scalar_one()
+        for job in ("one", "two"):
+            values = seed.run_values(
+                ns, graph_id, result.response.graph_version_id[3:], "succeeded"
+            )
+            values.update(
+                input_encoding_version=1,
+                params=INPUT_SENTINEL,
+                cel_params_projection=INPUT_SENTINEL,
+                retention_version=1,
+                retention={"transcripts": "1d", "artifact_payloads": "30d"},
+                finished_at=START,
+            )
+            await writer.execute(insert(run).values(**values))
+            identity = str(values["id"])
+            await writer.execute(
+                insert(run_inputs).values(
+                    run_id=identity,
+                    params=canonical_bytes({"job": job, "log": "AssertionError"}),
+                    cel_projection=b"{}",
+                )
+            )
+            ids.append("run_" + identity)
+    return tuple(ids)
+
+
+async def examples(
+    client: httpx.AsyncClient, ids: tuple[str, ...]
+) -> tuple[ReviewedCase, ...]:
+    cases: list[ReviewedCase] = []
+    for index, identity in enumerate(ids):
+        response = await client.post(
+            PATH.format(run=identity), json=DRAFT, headers=HEADERS
+        )
+        draft = ReviewReceipt.model_validate_json(response.content).draft
+        assert draft
+        cases.append(
+            ReviewedCase.model_validate(
+                draft.model_dump()
+                | {
+                    "task_id": f"task-{index}",
+                    "case_id": f"case-{index}",
+                    "partition": "training",
+                    "label_revision": 1,
+                    "expected": "inspect_test",
+                    "reviewer_id": "curator",
+                    "reproducible": True,
+                    "sanitization": "reviewed_clean",
+                }
+            )
+        )
+    return tuple(cases)
+
+
+def live(cases: tuple[ReviewedCase, ...], provider: Harness) -> JsonObject:
+    return MatrixRequest(
+        action="matrix_preview",
+        mode="live",
+        cases=cases,
+        plain=True,
+        repeats=2,
+        variants=tuple(
+            MatrixVariant(
+                variant_id=p.name, version_id=cases[0].version_id, profile=p.name
+            )
+            for p in provider.profiles
+        ),
+    ).model_dump(mode="json")
+
+
+async def send(
+    client: httpx.AsyncClient, path: str, key: str, operation: JsonObject
+) -> httpx.Response:
+    return await client.post(
+        path, json={"key": key, "operation": operation}, headers=HEADERS
+    )
+
+
+@pytest.mark.asyncio
+async def test_same_pinned_version_live_matrix(
+    database: Database, api_capture: Capture, preparer: DeploymentPreparer
+) -> None:
+    ids = await deploy(database, api_capture, preparer)
+    provider = Harness()
+    path = PATH.format(run=ids[0])
+    async with client_for(live_app(database, api_capture, provider)) as client:
+        cases = await examples(client, ids)
+        preview = live(cases, provider)
+        preview["limits"] = {"max_parallel": 3}
+        plan = await send(client, path, "preview", preview)
+        assert plan.status_code == 200, plan.text
+        info = plan.json()["entry"]["matrix"]
+        assert not any(row["issue"] for row in info["preflight"]), info["preflight"]
+        operation: JsonObject = {
+            **preview,
+            "action": "matrix_run",
+            "plan_digest": info["plan_digest"],
+            "authorize_spend": True,
+            "accept_unknown_or_over": True,
+        }
+
+        denied = await send(
+            client, path, "deny", operation | {"authorize_spend": False}
+        )
+        budget = await send(
+            client, path, "budget", operation | {"accept_unknown_or_over": False}
+        )
+        stale = await send(client, path, "stale", operation | {"repeats": 1})
+        result = await send(client, path, "execute", operation)
+        replay = await send(client, path, "execute", operation)
+
+    assert denied.status_code == budget.status_code == stale.status_code == 409
+    assert result.status_code == 200, result.text
+    assert replay.content == result.content
+    assert info["usd_estimate"] is None
+    assert info["known_usd"] == "0.16"
+    assert (info["trials"], info["with_model"], info["without_model"]) == (16, 12, 4)
+    assert len(provider.calls) == 12
+    assert {call.version_id for call in provider.calls} == {cases[0].version_id}
+    assert len({call.digest for call in provider.calls}) == 12
+    assert len({call.prompt for call in provider.calls}) == 1
+    assert all(set(call.data) == {"job", "log"} for call in provider.calls)
+    assert [call.data["job"] for call in provider.calls].count("one") == 6
+    assert "AssertionError" not in result.text
+    report = result.json()["entry"]["matrix"]
+    assert report["state"] == "finished"
+    assert [score["pass_rate"] for score in report["scores"]] == [1, 0.5, 0.5, 0.5]
+    assert report["scores"][0]["pareto"]
+    assert report["scores"][1]["tokens"] == 132
+    assert report["scores"][3]["usd_estimate"] is None
+    assert [
+        row["change"] for row in report["rows"] if row["variant_id"] == "second"
+    ] == ["regressed", "regressed", "fixed", "fixed"]
+
+
+@pytest.mark.asyncio
+async def test_preflight_and_mode_refusals(
+    database: Database, api_capture: Capture
+) -> None:
+    saved = await recorded(database)
+    identity = saved.request.cases[0].baseline_run_id
+    path = PATH.format(run=identity)
+    provider = Harness()
+    async with client_for(live_app(database, api_capture, provider)) as client:
+        cases = await examples(client, (identity,))
+        request = live(cases, provider)
+        provider.profiles = provider.profiles[:1]
+
+        preview = await send(client, path, "preview", request)
+        report = preview.json()["entry"]["matrix"]
+        denied = await send(
+            client,
+            path,
+            "run",
+            request
+            | {
+                "action": "matrix_run",
+                "authorize_spend": True,
+                "accept_unknown_or_over": True,
+                "plan_digest": report["plan_digest"],
+            },
+        )
+        mixed = await send(client, path, "mix", request | {"mode": "recorded"})
+        oversized = await send(
+            client, path, "limits", {**request, "limits": {"max_trials": 1}}
+        )
+
+    assert {cell["issue"] for cell in report["preflight"]} == {
+        None,
+        "unsupported_graph",
+        "profile_unavailable",
+    }
+    assert denied.status_code == 409
+    assert mixed.status_code == oversized.status_code == 422
+    assert provider.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", [True, False])
+async def test_partial_results_do_not_restart_or_publish(
+    database: Database, api_capture: Capture, preparer: DeploymentPreparer, stop: bool
+) -> None:
+    ids = await deploy(database, api_capture, preparer)
+    provider = Harness(blocked=asyncio.Event() if stop else None, fail=not stop)
+    path = PATH.format(run=ids[0])
+    async with client_for(live_app(database, api_capture, provider)) as client:
+        request = live(await examples(client, ids), provider)
+        preview = await send(client, path, "plan", request)
+        digest = preview.json()["entry"]["matrix"]["plan_digest"]
+        operation: JsonObject = request | {
+            "action": "matrix_run",
+            "authorize_spend": True,
+            "accept_unknown_or_over": True,
+            "plan_digest": digest,
+        }
+
+        pending = asyncio.create_task(send(client, path, "job", operation))
+        await asyncio.wait_for(provider.started.wait(), 5)
+        if provider.blocked:
+            try:
+                cancelled = await send(
+                    client, path, "stop", {"action": "stop", "benchmark_key": "job"}
+                )
+                assert cancelled.status_code == 200, cancelled.text
+                await asyncio.wait_for(asyncio.shield(pending), 3)
+            finally:
+                provider.blocked.set()
+        initial = await pending
+    async with client_for(live_app(database, api_capture, provider)) as restarted:
+        replay = await send(restarted, path, "job", operation)
+        report = replay.json()["entry"]["matrix"]
+    async with database.read_snapshot() as reader:
+        runs = tuple(await reader.scalars(select(run.c.id)))
+        effects = [
+            await reader.scalar(select(func.count()).select_from(table))
+            for table in (
+                approval_request,
+                artifact_version,
+                attempt,
+                notification_delivery,
+                trigger_binding,
+                wait,
+            )
+        ]
+
+    assert effects == [0] * 6
+    assert initial.status_code == (409 if stop else 200)
+    assert report["state"] == ("cancelled" if stop else "failed")
+    assert report["completed"] == 2
+    assert all(
+        row["change"] == "unpaired"
+        for row in report["rows"]
+        if row["variant_id"] == "second"
+    )
+    assert len(provider.calls) == 2
+    assert {identity[4:] for identity in ids} == set(runs)
+    assert not any(
+        report[key]
+        for key in (
+            "publication",
+            "production_triggers",
+            "external_writes",
+            "inbox_waits",
+        )
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fresh", [False, True])
+async def test_matrix_http_cli_mcp(
+    database: Database, api_capture: Capture, preparer: DeploymentPreparer, fresh: bool
+) -> None:
+    provider = Harness()
+    if fresh:
+        identity = (await deploy(database, api_capture, preparer))[0]
+        app = live_app(database, api_capture, provider)
+        saved = None
+    else:
+        saved = await recorded(database)
+        identity = saved.request.cases[0].baseline_run_id
+        app = create_application(
+            StaticTokenAuthenticator({}, database),
+            api_capture.diagnostics,
+            AuthorityClock(),
+            RequestIds(),
+            run_result=RunResultRoute(database, saved.read),
+            benchmark_provider=provider,
+        )
+    path = PATH.format(run=identity)
+    async with (
+        running_app(app) as origin,
+        httpx.AsyncClient(base_url=origin, trust_env=False) as client,
+    ):
+        cases = await examples(client, (identity,))
+        if saved is None:
+            operation = live(cases, provider)
+        else:
+            operation = MatrixRequest(
+                action="matrix_preview",
+                mode="recorded",
+                cases=cases,
+                variants=(
+                    MatrixVariant(
+                        variant_id="current",
+                        version_id=cases[0].version_id,
+                        recordings=(identity,),
+                        human_minutes=(3,),
+                    ),
+                    MatrixVariant(
+                        variant_id="candidate",
+                        version_id=saved.request.candidate_version_id,
+                        recordings=(saved.request.cases[0].candidate_run_id,),
+                    ),
+                ),
+            ).model_dump(mode="json")
+        preview = await send(client, path, "preview", operation)
+        assert preview.status_code == 200, preview.text
+        digest = preview.json()["entry"]["matrix"]["plan_digest"]
+        command: JsonObject = {
+            "key": "run",
+            "operation": operation
+            | {
+                "action": "matrix_run",
+                "plan_digest": digest,
+                "accept_unknown_or_over": True,
+                "authorize_spend": fresh,
+            },
+        }
+
+        session = await start(
+            {"KORA_URL": origin, "KORA_MCP_TOKEN": VIEWER_CREDENTIAL}, "operating"
+        )
+        try:
+            response = await client.post(path, json=command, headers=HEADERS)
+            cli = await kora(
+                [
+                    "eval",
+                    "review",
+                    identity,
+                    "--namespace",
+                    "default",
+                    "--action",
+                    "--json",
+                ],
+                {"KORA_URL": origin, "KORA_TOKEN": VIEWER_CREDENTIAL},
+                stdin=canonical_bytes(command),
+            )
+            mcp = await session.request(
+                "tools/call",
+                {
+                    "name": "kora_run_review",
+                    "arguments": {
+                        "namespace": "default",
+                        "run_id": identity,
+                        "command": command,
+                    },
+                },
+            )
+        finally:
+            code, stderr = await session.close()
+
+    assert response.status_code == 200, response.text
+    assert code == cli.code == 0, stderr
+    assert (
+        response.json()
+        == json.loads(cli.stdout)
+        == child(mcp, "result", "structuredContent")
+    )
+    report = response.json()["entry"]["matrix"]
+    assert report["state"] == "finished"
+    if fresh:
+        assert report["mode"] == "live"
+        assert len(provider.calls) == 6
+    else:
+        assert report["mode"] == "recorded"
+        assert report["without_model"] == 0
+        assert report["scores"][0]["human_minutes"] == "3"
+        assert not provider.calls
+
+
+def test_provider_requires_an_explicit_profile_catalog_and_public_endpoint() -> None:
+    settings = {
+        "KORA_BENCHMARK_URL": "https://inference.example/benchmark",
+        "KORA_BENCHMARK_TOKEN": "private-canary",
+        "KORA_BENCHMARK_PROFILES": (
+            '[{"name":"lean","model":"small","harness":"pi",'
+            '"effort":"low","subscription":true}]'
+        ),
+    }
+
+    configured = configured_benchmark(settings)
+
+    assert configured
+    assert configured.profiles[0].estimated_usd is None
+    assert "private-canary" not in repr(configured)
+    assert configured_benchmark({}) is None
+    for invalid in (
+        {"KORA_BENCHMARK_TOKEN": ""},
+        {"KORA_BENCHMARK_URL": "https://127.0.0.1/"},
+        {"KORA_BENCHMARK_PROFILES": "[]"},
+        {
+            "KORA_BENCHMARK_PROFILES": settings["KORA_BENCHMARK_PROFILES"].replace(
+                "true", 'true,"estimated_usd":"0"'
+            )
+        },
+    ):
+        with pytest.raises(ValueError, match="invalid benchmark configuration"):
+            configured_benchmark(settings | invalid)

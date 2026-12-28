@@ -1,4 +1,5 @@
 import Icon from './Icon'
+export { default as BenchmarkScatter } from './BenchmarkScatter'
 import { visible } from './traceEvidence'
 import { minutes, waits, type AssessmentView, type ComparisonView, type Price, type ProcessScope, type ProcessTimingView,
   type RecurringCauseView } from './workflowViews'

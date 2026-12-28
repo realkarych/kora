@@ -19,6 +19,7 @@ from kora.api.artifact_routes import (
     RunArtifactsRoute,
 )
 from kora.api.attempt_trace import AttemptTraceRoute
+from kora.api.benchmark_provider import configured_benchmark
 from kora.api.candidates import CandidateRoutes
 from kora.api.evaluation_plan import Environment
 from kora.api.evaluation_runner import EvaluationRunner
@@ -238,6 +239,7 @@ class TeamService:
             run_actions=RunActionsRoute(self.database, self.clock),
             run_events=RunEventRoute(self.database, self.clock),
             review_provider=configured_judge(os.environ),
+            benchmark_provider=configured_benchmark(os.environ),
             run_result=RunResultRoute(self.database, self.records.read),
             run_artifacts=RunArtifactsRoute(self.database, self.clock),
             artifact_detail=ArtifactDetailRoute(self.database, self.clock),

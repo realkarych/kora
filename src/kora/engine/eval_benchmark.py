@@ -93,7 +93,7 @@ class Benchmark(EvalRecord):
     repeats: Round
     isolation: Isolation
     checker_sha256: Sha256
-    plain: PlainCode
+    plain: PlainCode | None
     current: GraphVariant
     without_step: WithoutAgentStep | None
     candidates: Annotated[tuple[GraphVariant, ...], Field(max_length=64)]
@@ -105,13 +105,14 @@ class Benchmark(EvalRecord):
     @property
     def variants(self) -> tuple[Variant, ...]:
         reduced = () if self.without_step is None else (self.without_step,)
-        return (self.plain, *reduced, self.current, *self.candidates)
+        plain = () if self.plain is None else (self.plain,)
+        return (*plain, *reduced, self.current, *self.candidates)
 
     @property
     def workload(self) -> Workload:
         per_variant = len(self.cases) * self.repeats
         total = per_variant * len(self.variants)
-        no_model = per_variant
+        no_model = per_variant if self.plain else 0
         if self.without_step is not None and not self.without_step.uses_model:
             no_model += per_variant
         return Workload(total, no_model, total - no_model)
@@ -364,4 +365,20 @@ def compare(
     pending = tuple(slot for slot in slots if slot in planned)
     return Comparison(
         plan, results, _recommend(results), None, pending[: plan.limits.max_parallel]
+    )
+
+
+def pareto_frontier(results: tuple[VariantResult, ...]) -> frozenset[str]:
+    points = {
+        row.variant.variant_id: (row.solved_fraction, row.costs.usd.known)
+        for row in results
+        if not row.missing and not row.masked and not row.costs.usd.missing
+    }
+    return frozenset(
+        name
+        for name, (quality, price) in points.items()
+        if not any(
+            q >= quality and p <= price and (q > quality or p < price)
+            for q, p in points.values()
+        )
     )
