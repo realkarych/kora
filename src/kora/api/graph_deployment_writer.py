@@ -172,7 +172,12 @@ async def _publish(
         )
         if equal is not None:
             await guard_default(connection, graph_id, reuse=equal.version_id)
-            return PublishedGraphVersion(equal.version_id, equal.number, digests, True)
+            original = GraphVersionDigests(
+                digests.ir_digest,
+                equal.execution_contract_digest,
+                digests.deployment_digest,
+            )
+            return PublishedGraphVersion(equal.version_id, equal.number, original, True)
         await clear_graph_default(connection, graph_id)
     return await store_graph_version(
         connection,

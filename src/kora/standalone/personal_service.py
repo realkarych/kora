@@ -23,7 +23,7 @@ from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.graph_services import GraphServices, deployment_selection
 from kora.api.installed_scheduler import installed_root_admission
 from kora.api.installed_worker import installed_worker_profile
-from kora.api.review_judge import configured_judge
+from kora.api.review_judge import Provider
 from kora.api.run_cancellation import RunCancellationRoutes
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
@@ -46,6 +46,7 @@ from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
 from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.api.worker_usage_route import WorkerUsageRoute
 from kora.cli.app import kora_version, write_stderr
+from kora.cli.first_use import VARIABLES, Harness
 from kora.client.personal import (
     AGENT_HINTS,
     PersonalStartupRefusal,
@@ -59,6 +60,7 @@ from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.worker_claim_poll import WorkerClaimPoll
 from kora.ir.agent_workspace import PersonalHarness
 from kora.models.first_agent import FirstAgentInstallation, FirstAgentProvider
+from kora.models.worker_claims import WorkerClaim
 from kora.models.workers import WorkerRegistration
 from kora.observability import (
     CATALOG,
@@ -101,6 +103,7 @@ from kora.standalone.personal_exchange import (
     PersonalClient,
 )
 from kora.standalone.personal_harness import VERSIONS
+from kora.standalone.personal_judge import personal_judge
 from kora.standalone.personal_recovery import PersonalRecovery
 from kora.standalone.personal_repositories import (
     PersonalRepositories,
@@ -133,6 +136,8 @@ class PersonalService:
         *,
         harness: PersonalHarness = "codex",
         repositories: PersonalRepositories | None = None,
+        additional_agents: Mapping[PersonalHarness, Path] | None = None,
+        review_provider: Provider | None = None,
     ) -> None:
         self.repositories = repositories or PersonalRepositories()
         self.harness: PersonalHarness = harness
@@ -140,6 +145,9 @@ class PersonalService:
         self.clock = clock
         self.diagnostics = diagnostics
         self.executable = executable
+        self.executables: dict[PersonalHarness, Path] = dict(additional_agents or {})
+        self.executables[harness] = executable
+        self.review_provider = review_provider
         self.root = self.data_directory(database)
         location = self.root.stat()
         domain = sha256(f"{location.st_dev}:{location.st_ino}".encode()).hexdigest()
@@ -157,6 +165,7 @@ class PersonalService:
         self.selection = replace(
             deployment_selection(harness, self.capabilities),
             personal=True,
+            personal_harnesses=frozenset(self.executables),
             repository_grants=self.repositories.projects,
             report_parameter_issue=report_parameter_issue,
             selection_parameter_issue=selection_parameter_issue,
@@ -170,8 +179,9 @@ class PersonalService:
             self.capabilities,
         )
         capacity = self.worker_type.capacity
-        native_turn = self.worker_type.operation(harness) is PersonalWorker.operation(
-            harness
+        native_turn = any(
+            self.worker_type.operation(name) is PersonalWorker.operation(name)
+            for name in self.executables
         )
         if (
             type(capacity) is not int
@@ -220,7 +230,7 @@ class PersonalService:
             ),
             run_actions=RunActionsRoute(database, self.clock),
             run_events=RunEventRoute(database, self.clock),
-            review_provider=configured_judge(os.environ),
+            review_provider=self.review_provider,
             run_result=RunResultRoute(database, self.records.read),
             run_artifacts=RunArtifactsRoute(database, self.clock),
             artifact_detail=ArtifactDetailRoute(database, self.clock),
@@ -248,7 +258,9 @@ class PersonalService:
             finally:
                 self.stop()
 
-    def _installation(self) -> FirstAgentInstallation:
+    def _installation(
+        self, harness: PersonalHarness | None = None
+    ) -> FirstAgentInstallation:
         def selected(version: str) -> FirstAgentProvider:
             return FirstAgentProvider(
                 selection_id=self.identifiers.new(),
@@ -260,7 +272,7 @@ class PersonalService:
             execution_domain_id=self.recovery.domain,
             runtime=selected(kora_version()),
             vcs=selected(kora_version()),
-            harness=selected(VERSIONS[self.harness]),
+            harness=selected(VERSIONS[harness or self.harness]),
         )
 
     async def _work(self) -> None:
@@ -279,7 +291,10 @@ class PersonalService:
             or not process.identity.leads_group
         ):
             raise ServingFailure(ServingRefusal.WORKER_CONFIGURATION)
-        installation = self._installation()
+        installations: dict[PersonalHarness, FirstAgentInstallation] = {
+            name: self._installation(name) for name in self.executables
+        }
+        installation = installations[self.harness]
         async with AsyncExitStack() as resources:
             credential = await activate(database, clock, resources, diagnostics, log)
             registration = WorkerRegistration(
@@ -303,12 +318,12 @@ class PersonalService:
             await poll.recover_expiry(diagnostics)
             dispatch = WorkerDispatch(registration, ids, self.stop_requested)
             await dispatch.run(
-                lambda: self._slot(installation, credential, poll, dispatch)
+                lambda: self._slot(installations, credential, poll, dispatch)
             )
 
     async def _slot(
         self,
-        installation: FirstAgentInstallation,
+        installations: Mapping[PersonalHarness, FirstAgentInstallation],
         credential: WorkerCredential,
         poll: WorkerClaimPoll,
         dispatch: WorkerDispatch,
@@ -328,7 +343,7 @@ class PersonalService:
                 poll,
                 AgentExecution(database, clock, ids, limits, self.records),
                 self.records,
-                installation,
+                installations[self.harness],
                 channel,
                 credential.principal,
                 clock,
@@ -351,7 +366,7 @@ class PersonalService:
                     clock,
                     ids,
                     lock_timeout_ms=1000,
-                    personal_pi=self.harness == "pi",
+                    personal_pi="pi" in installations,
                     personal_subgraphs=True,
                 ),
                 worker_heartbeat=WorkerHeartbeatRoute(
@@ -382,20 +397,38 @@ class PersonalService:
                 ) as client,
                 AsyncExitStack() as recovery,
             ):
-                worker = self.worker_type(
-                    self.executable,
-                    self.root / f"{self.harness}-registry",
-                    installation,
-                    registration,
-                    channel,
-                    clock,
-                    self.stop_requested,
-                    recovery,
-                )
+                workers = {
+                    name: self.worker_type(
+                        executable,
+                        self.root / f"{name}-registry",
+                        installations[name],
+                        registration,
+                        channel,
+                        clock,
+                        self.stop_requested,
+                        recovery,
+                    )
+                    for name, executable in self.executables.items()
+                }
+
+                async def execute(claim: WorkerClaim) -> None:
+                    name = self.harness
+                    if claim.execution_context.kind == "agent":
+                        required = claim.resolved_config.get("harness")
+                        if (
+                            required not in ("codex", "pi", "claude")
+                            or required not in workers
+                        ):
+                            raise ServingFailure(ServingRefusal.WORKER_CONFIGURATION)
+                        name = required
+                    channel.harness = name
+                    claims.installation = installations[name]
+                    await workers[name].execute(client, claim)
+
                 await dispatch.serve(
                     client,
                     binding.client(private, credential.token, diagnostics=diagnostics),
-                    lambda claim: worker.execute(client, claim),
+                    execute,
                 )
 
 
@@ -481,6 +514,7 @@ def serve_personal(
     managed_binding: str | None = None,
     repository_settings: str | None = None,
     search_path: str = os.defpath,
+    environment: Mapping[str, str] = os.environ,
 ) -> int:
     service: PersonalService | None = None
     console: InstalledConsole | None = None
@@ -494,6 +528,8 @@ def serve_personal(
             diagnostics,
             harness=harness,
             repositories=repositories,
+            additional_agents=agents,
+            review_provider=provider,
         )
         return service
 
@@ -511,13 +547,42 @@ def serve_personal(
         if refusal is not None:
             return _refuse_personal(diagnostics, log, refusal, harness)
         try:
+            worktrees = environment.get("KORA_WORKTREES_DIR")
+            root = Path.cwd() / "worktrees" if worktrees is None else Path(worktrees)
+            if (
+                not root.is_absolute()
+                or ".." in root.parts
+                or not str(root).isprintable()
+            ):
+                raise RepositoryConfigurationError()
             repositories = PersonalRepositories.configured(
-                repository_settings, search_path, Path.home()
+                repository_settings, search_path, Path.home(), worktrees=root
             )
         except (RepositoryConfigurationError, OSError, UnicodeError):
             return _refuse_personal(
                 diagnostics, log, PersonalStartupRefusal.CODING_CONFIGURATION
             )
+        agents: dict[PersonalHarness, Path] = {harness: executable}
+        for name, variable in VARIABLES.items():
+            if name == harness:
+                continue
+            if variable in environment:
+                refusal = executable_refusal(environment[variable])
+                if refusal is not None:
+                    return _refuse_personal(diagnostics, log, refusal, name)
+                agents[name] = Path(environment[variable])
+                continue
+            candidate = Harness(name).discover(
+                {**environment, "PATH": repositories.search_path}
+            )
+            if not isinstance(candidate, PersonalStartupRefusal):
+                agents[name] = Path(candidate)
+        try:
+            provider = personal_judge(
+                environment, harness, executable, repositories.search_path
+            )
+        except ValueError:
+            return refuse(log, ServingRefusal.WORKER_CONFIGURATION, 78)
         if console_settings is not None and (
             not console_settings.optional or InstalledConsole.available()
         ):

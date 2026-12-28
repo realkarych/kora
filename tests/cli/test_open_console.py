@@ -8,7 +8,12 @@ from pathlib import Path
 import pytest
 
 from kora.cli.app import CLI_COMPONENT
-from kora.cli.open_console import OPENERS, launch_browser, open_console_command
+from kora.cli.open_console import (
+    OPENERS,
+    browser_command,
+    launch_browser,
+    open_console_command,
+)
 from kora.client import KoraClient
 from kora.client.errors import ClientError, Failure
 from kora.conformance.capture import captured
@@ -39,14 +44,16 @@ async def test_kora_open_hands_the_exact_link_to_the_desktop(
 ) -> None:
     context, bundle = tls_pair(tmp_path) if tls else (None, None)
     requests: list[bytes] = []
-    handoffs: list[tuple[str, str]] = []
+    handoffs: list[tuple[str, tuple[str, ...]]] = []
 
     async def handle(reader: Reader, writer: Writer) -> None:
         requests.append(await read_request(reader))
         reply(writer, json.dumps({"url": link}).encode(), b"HTTP/1.1 201 Created")
         await writer.drain()
 
-    def launch(url: str, opener: str, environment: Mapping[str, str]) -> bool:
+    def launch(
+        url: str, opener: tuple[str, ...], environment: Mapping[str, str]
+    ) -> bool:
         handoffs.append((url, opener))
         return True
 
@@ -76,7 +83,7 @@ async def test_kora_open_hands_the_exact_link_to_the_desktop(
             )
             capture.finish()
 
-    assert handoffs == [(link, OPENERS[sys.platform])]
+    assert handoffs == [(link, (OPENERS[sys.platform],))]
     [request] = requests
     header, body = request.split(b"\r\n\r\n")
     assert header.startswith(f"POST {LOGIN_LINK_PATH} HTTP/1.1\r\n".encode())
@@ -248,8 +255,114 @@ def test_native_opener_does_not_inherit_private_descriptors(tmp_path: Path) -> N
         )
         opener.chmod(0o700)
 
-        outcome = launch_browser("https://127.0.0.1/", str(opener), {})
+        outcome = launch_browser("https://127.0.0.1/", (str(opener),), {})
 
         assert outcome is True
         assert os.get_inheritable(descriptor)
         assert marker.read() == b"private native file"
+
+
+@pytest.mark.parametrize(
+    ("browser", "name"),
+    [
+        ("chrome", "Google Chrome"),
+        ("arc", "Arc"),
+        ("safari", "Safari"),
+        ("Firefox", "Firefox"),
+        ("/Applications/Google Chrome.app", "/Applications/Google Chrome.app"),
+    ],
+)
+def test_macos_application_is_a_single_argument(browser: str, name: str) -> None:
+    environment = {"PATH": "/unused"}
+
+    command = browser_command(browser, "darwin", environment)
+
+    assert command == ("/usr/bin/open", "-a", name)
+
+
+@pytest.mark.parametrize(
+    "browser",
+    [
+        "--args",
+        "firefox --private",
+        "a;b",
+        "a\nb",
+        "$(id)",
+        "./chrome",
+        "../chrome",
+        "",
+        "x|y",
+        "x\x00",
+    ],
+)
+def test_invalid_browser_is_never_a_command(browser: str) -> None:
+    environment = {"PATH": "/usr/bin"}
+
+    with pytest.raises(ValueError, match="browser") as refused:
+        browser_command(browser, "darwin", environment)
+
+    assert browser not in str(refused.value) or not browser
+
+
+def test_linux_browser_uses_absolute_search_directories(tmp_path: Path) -> None:
+    browser = tmp_path / ".local" / "google-chrome"
+    browser.parent.mkdir()
+    browser.symlink_to(sys.executable)
+    environment = {"PATH": f".:{browser.parent}"}
+
+    command = browser_command("chrome", "linux", environment)
+    absolute = browser_command(str(browser), "linux", environment)
+
+    assert command == absolute == (str(browser),)
+
+
+@pytest.mark.asyncio
+async def test_open_prints_only_the_link_or_uses_the_selected_executable(
+    tmp_path: Path,
+) -> None:
+    browser = tmp_path / "my browser"
+    destination = tmp_path / "handoff"
+    browser.write_text(
+        f"#!{sys.executable}\nimport os, sys\n"
+        "assert 'KORA_TOKEN' not in os.environ and len(sys.argv) == 2\n"
+        f"with open({str(destination)!r}, 'a') as out:\n"
+        "    print(sys.argv[1], file=out)\n"
+    )
+    browser.chmod(0o700)
+    requests: list[bytes] = []
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        requests.append(await read_request(reader))
+        reply(writer, json.dumps({"url": link}).encode(), b"HTTP/1.1 201 Created")
+        await writer.drain()
+
+    async with peer(handle) as api:
+        link = api.url + EXCHANGE_PATH
+        env = {
+            "KORA_URL": api.url,
+            "KORA_TOKEN": CREDENTIAL,
+            "KORA_BROWSER": str(browser),
+            "KORA_NAMESPACE": "default",
+        }
+
+        printed = await kora(["open", SELECTED.run_id, "--no-open"], env)
+        selected = await kora(["open"], env)
+        override = await kora(
+            ["open", "--browser", str(browser)], env | {"KORA_BROWSER": "--bad"}
+        )
+        refused = await kora(["open", "--browser", "chrome --args"], env)
+
+    assert printed.code == selected.code == override.code == 0
+    assert printed.stdout == (link + "\n").encode()
+    assert (
+        printed.stderr
+        == selected.stdout
+        == selected.stderr
+        == override.stdout
+        == override.stderr
+        == b""
+    )
+    assert refused.code == 2
+    assert not refused.stdout
+    assert len(requests) == 3
+    assert destination.read_text().splitlines() == [link, link]

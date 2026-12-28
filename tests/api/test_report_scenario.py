@@ -23,7 +23,7 @@ from kora.db.tables import (
     run_inputs,
     usage_record,
 )
-from kora.ir.agent_workspace import DEFAULT_OPTIONS, HarnessOptions
+from kora.ir.agent_workspace import DEFAULT_OPTIONS, HarnessOptions, PersonalHarness
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import canonical_bytes
@@ -111,6 +111,7 @@ def recorded_service(
     pair: RecordedPair | None = None,
     codex_frames: bytes | None = None,
     projects: PersonalRepositories | None = None,
+    additional_agents: dict[PersonalHarness, Path] | None = None,
     edit: Callable[[AgentWorkspace], None] | None = None,
 ) -> PersonalService:
     agents = RecordedPair() if pair is None else pair
@@ -139,7 +140,11 @@ def recorded_service(
         options: HarnessOptions = DEFAULT_OPTIONS,
         search_path: str = "/usr/bin:/bin",
     ) -> ChatGPTTurn:
-        assert harness == "codex"
+        assert executable == (
+            storage_dir / "unused"
+            if harness == "codex"
+            else (additional_agents or {})["codex"]
+        )
         if worktree is not None:
             assert edit is not None
             edit(worktree)
@@ -183,7 +188,11 @@ def recorded_service(
         options: HarnessOptions = DEFAULT_OPTIONS,
         search_path: str = "/usr/bin:/bin",
     ) -> SessionResult:
-        assert harness == "pi"
+        assert executable == (
+            storage_dir / "unused"
+            if harness == "pi"
+            else (additional_agents or {})["pi"]
+        )
         if worktree is not None:
             assert edit is not None
             edit(worktree)
@@ -215,7 +224,11 @@ def recorded_service(
         options: HarnessOptions = DEFAULT_OPTIONS,
         search_path: str = "/usr/bin:/bin",
     ) -> SessionResult:
-        assert harness == "claude"
+        assert executable == (
+            storage_dir / "unused"
+            if harness == "claude"
+            else (additional_agents or {})["claude"]
+        )
         assert isinstance(sink, ClaudeUsageSink)
         root, answer, barrier = next_turn(prompt)
         assert (barrier is None and not interrupt) or (
@@ -279,6 +292,7 @@ def recorded_service(
         api_capture.diagnostics,
         harness=harness,
         repositories=projects,
+        additional_agents=additional_agents,
     )
 
 

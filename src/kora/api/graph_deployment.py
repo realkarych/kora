@@ -32,6 +32,7 @@ from kora.ir.deployment_checks import (
 from kora.ir.diagnostic_collection import DiagnosticCollection
 from kora.ir.diagnostics import Diagnostic
 from kora.ir.document import GraphDocument
+from kora.ir.graph_json import render_deployment_ir
 from kora.ir.json import JsonObject
 from kora.ir.topology import AgentNode, Graph
 
@@ -195,7 +196,9 @@ async def prepare_graph_deployment(
     if not checks.diagnostics.valid:
         if checks.authored_valid:
             return UnsupportedDeployment(
-                checks.diagnostics, sha256(text.encode("ascii")).hexdigest(), policy
+                checks.diagnostics,
+                sha256(render_deployment_ir(ir, IR_BYTES).encode("ascii")).hexdigest(),
+                policy,
             )
         return DeploymentFindings(checks.diagnostics)
     try:

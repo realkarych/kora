@@ -100,16 +100,31 @@ async def test_deploy_route_publishes_and_reuses(
     app = application(
         database, api_capture, deployment_services(database, preparer, HARNESS)
     )
+    ir = skeleton_ir()
+    cast(JsonObject, ir["graph"])["params"] = {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": False,
+    }
 
     async with client_for(app) as client:
-        first = await client.post(PATH, json=body(), headers=headers)
-        again = await client.post(PATH, json=body(), headers=headers)
+        first = await client.post(PATH, json=body(ir), headers=headers)
+        again = await client.post(
+            PATH,
+            content=json.dumps(body(ir), sort_keys=True),
+            headers={**headers, "Content-Type": "application/json"},
+        )
+    async with database.read_transaction() as reader:
+        stored = await reader.scalar(select(graph_version.c.ir))
 
     published = DeployResponse.model_validate(first.json())
     reused = DeployResponse.model_validate(again.json())
+    assert stored == json.dumps(ir, separators=(",", ":"))
     assert (first.status_code, again.status_code) == (201, 200)
     assert (published.number, published.reused, published.warnings) == (1, False, ())
-    assert reused == published.model_copy(update={"reused": True})
+    assert reused == DeployResponse.model_validate(
+        {**published.model_dump(), "reused": True}
+    )
     assert await rows(database) == (1, 1)
     records = [
         record

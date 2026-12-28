@@ -74,7 +74,9 @@ async def test_coding_patch_applies_without_changing_the_source_or_agent_index(
     git(home, "clone", "--local", str(source), str(clean))
     git(home, "apply", str(patch), cwd=clean)
 
-    assert root == home / "src" / "worktrees" / "demo" / f"kora-{ATTEMPT}"
+    assert (
+        root == home / ".local/share/kora/personal/worktrees/demo" / f"kora-{ATTEMPT}"
+    )
     assert git(home, "branch", "--show-current", cwd=root) == f"kora/{ATTEMPT}"
     assert initial == "original\n"
     assert workspace.search_path == "/usr/bin:/bin"
@@ -173,7 +175,7 @@ async def test_coding_preflight_failure_leaves_original_work_untouched(
     with pytest.raises(WorktreeError):
         await profile.prepare(request, ATTEMPT, stop=stop, deadline=deadline)
 
-    assert not (home / "src").exists()
+    assert not profile.repositories[0].parent.exists()
     assert (home / "demo" / "data").read_text() == "personal change\n"
 
 
@@ -215,9 +217,9 @@ def test_registration_refuses_unusable_worktree_directories(
 ) -> None:
     home = tmp_path.resolve()
     _, request = checkout(home)
-    source, parent = home / "demo", home / "src"
+    source, parent = home / "demo", home / ".local"
     if invalid == "overlap":
-        target = parent / "worktrees" / source.name
+        target = parent / "share/kora/personal/worktrees" / source.name
         target.parent.mkdir(parents=True)
         source = source.rename(target)
     elif invalid == "file":
@@ -243,7 +245,7 @@ async def test_checkout_rechecks_the_parent_after_registration(tmp_path: Path) -
     profile, request = checkout(home)
     destination = home / "external"
     destination.mkdir()
-    (home / "src").symlink_to(destination)
+    (home / ".local").symlink_to(destination)
     deadline = asyncio.get_running_loop().time() + 30
 
     with pytest.raises(WorktreeError):
@@ -291,7 +293,7 @@ async def test_shared_input_budgets_and_skill_text_are_checked_before_checkout(
     with pytest.raises(WorktreeError):
         await profile.prepare(request, ATTEMPT, stop=asyncio.Event(), deadline=deadline)
 
-    assert not (home / "src").exists()
+    assert not profile.repositories[0].parent.exists()
     assert (source / "data").read_text() == "personal change\n"
 
 
@@ -344,5 +346,36 @@ def test_personal_paths_pin_head_without_granting_team_or_mcp(
     assert configured.projects[0].rev == request.rev
     assert all(not item.mcp for item in configured.projects)
     assert (
-        configured.repositories[0].parent == home / ".local/share/kora/worktrees/demo"
+        configured.repositories[0].parent
+        == home / ".local/share/kora/personal/worktrees/demo"
     )
+
+
+def test_both_personal_registrations_honor_private_worktree_root_only(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path.resolve()
+    _, request = checkout(home)
+    path = str(home / "demo")
+    mapping = json.dumps({"alias": {"path": path, "rev": request.rev}})
+    root = home / "custom"
+    root.mkdir(mode=0o700)
+    unsafe = home / "shared"
+    unsafe.mkdir()
+    unsafe.chmod(0o777)
+
+    simple = PersonalRepositories.configured(path, "/bin", home, worktrees=root)
+    mapped = PersonalRepositories.configured(mapping, "/bin", home, worktrees=root)
+    team = PersonalRepositories.configured(
+        mapping, "/bin", home, team=True, worktrees=root
+    )
+    with pytest.raises(RepositoryConfigurationError):
+        PersonalRepositories.configured(mapping, "/bin", home, worktrees=unsafe)
+    with pytest.raises(RepositoryConfigurationError):
+        PersonalRepositories.configured(path, "/bin", home, worktrees=home / "demo")
+
+    assert (
+        simple.repositories[0].parent == mapped.repositories[0].parent == root / "demo"
+    )
+    assert team.repositories[0].parent == home / "src/worktrees/demo"
+    assert not list(root.iterdir())

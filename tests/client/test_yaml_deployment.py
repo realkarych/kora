@@ -262,7 +262,9 @@ async def test_cli_and_mcp_alternate_valid_and_invalid_yaml_with_json_parity(
         _, _, body = raw.partition(b"\r\n\r\n")
         bodies.append(body)
         payload = json.loads(body)
-        canonical = json.dumps(payload["ir"], separators=(",", ":")).encode("ascii")
+        canonical = json.dumps(
+            payload["ir"], sort_keys=True, separators=(",", ":")
+        ).encode("ascii")
         digest = hashlib.sha256(canonical).hexdigest()
         receipt: dict[str, object] = {
             "graph_version_id": "gv_01J00000000000000000000000",

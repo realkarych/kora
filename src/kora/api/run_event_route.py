@@ -307,6 +307,7 @@ async def bounded_run_read(
         [float, asyncio.Event, asyncio.Future[bool]], Awaitable[tuple[Response, int]]
     ],
     *,
+    timeout_seconds: int = 5,
     max_body: int = MAX_REQUEST_BYTES,
     capture: bytearray | None = None,
     oversized: Callable[[], Response] | None = None,
@@ -314,7 +315,7 @@ async def bounded_run_read(
     exchange = current_exchange()
     loop = asyncio.get_running_loop()
     started = loop.time()
-    deadline = started + 5
+    deadline = started + timeout_seconds
     rows = size = 0
     scoped = asyncio.Event()
     body: asyncio.Future[bool] = loop.create_future()
@@ -324,7 +325,7 @@ async def bounded_run_read(
         if (authorize := exchange.authorize_run_read) is not None:
             if (rejected := await authorize()) is not None:
                 return rejected, 0
-            deadline = loop.time() + 5
+            deadline = loop.time() + timeout_seconds
         return await load(deadline, scoped, body)
 
     def ingress_refusal(code: ApiErrorCode) -> Response:

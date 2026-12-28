@@ -14,7 +14,7 @@ uv run --no-sync pytest tests/architecture/test_import_layers.py tests/architect
   tests/ir/test_ir_schema_generation.py
 ```
 
-The three CI jobs that run Pyright set the Node.js old space limit to 4,608 MiB for that command so Pyright can retain type information across the full project. To reproduce that check locally, run `NODE_OPTIONS=--max-old-space-size=4608 uv run --no-sync pyright`.
+The three CI jobs that run Pyright set the Node.js old space limit to 6,144 MiB for that command so Pyright can retain type information across the full project. To reproduce that check locally, run `NODE_OPTIONS=--max-old-space-size=6144 uv run --no-sync pyright`.
 
 Before pushing a large test change, check the projected lane counts and largest child against the checked-in timings. This collects both database selections using the CI planner in your development environment. Platform-specific execution and verification still run in CI.
 
@@ -135,7 +135,7 @@ install -m 500 pi/pi "$target/pi"
 "$target/pi" auth check --provider openai-codex --no-refresh --json
 ```
 
-Expect `ready` and `authType` equal to `oauth`. Pi owns the sign-in and refresh. For this subscription exercise, select `openai-codex` in Pi. The [personal worker](trust.md#installed-execution) accepts other providers and uses Pi’s default model unless the node selects one. Use `kora up --pi` with the path above or set `KORA_PERSONAL_PI` to the absolute native executable. Use `harness=Harness.PI` for every agent. Keep personal subscription runs separate from the [SDK bridge](#pi-in-the-installed-local-runner) and team API keys.
+Expect `ready` and `authType` equal to `oauth`. Pi owns the sign-in and refresh. For this subscription exercise, select `openai-codex` in Pi. The [personal worker](trust.md#installed-execution) accepts other providers and uses Pi’s default model unless the node selects one. Use `kora up --pi` with the path above or set `KORA_PERSONAL_PI` to the absolute native executable. Use `harness=Harness.PI` for each Pi agent. Keep personal subscription runs separate from the [SDK bridge](#pi-in-the-installed-local-runner) and team API keys.
 
 From the checkout, run the same installed checks as for Codex with a fresh state directory for each. They consume subscription usage. The feedback check classifies two batches. The weekly check runs the installed report twice. Both compare saved results and usage across a service restart.
 
@@ -252,7 +252,7 @@ Kora can issue its tokens before the port opens. If startup fails, keep the priv
 Configure a trusted local MCP client to launch the installed `kora` executable twice in a separate workspace, with arguments `mcp --server authoring` and `mcp --server operating`. In each server's protected environment set `KORA_URL=http://127.0.0.1:8000` and supply only the `KORA_MCP_TOKEN` value from the private credentials file. Keep `KORA_TOKEN` with the operator. Restrict the external agent's file access to the workspace. Keep credentials, the state path and logs out of its context and tool arguments. The two servers share the same personal grant. The Codex step inside the worker runs with MCP disabled.
 
 1. Ask the external agent to write a [single Codex step](graph.md#author-compile-release) named `assign` in a graph called `route_issue` in `default`. Require a nonempty string `issue`. Route guide errors to `docs` and software defects to `engineering` in the output field `owner`. Review the source.
-2. Use `kora_compile` with the local path and `format=json`. Save the successful `structuredContent` as JSON without reordering keys. Pass its file path to `kora_deploy`. Call `kora_launchable_graphs` with `namespace=default` and `graph=route_issue`. Check the input schema and match the graph version ID to the deployment receipt.
+2. Use `kora_compile` with the local path and `format=json`. Save the successful `structuredContent` as JSON. Pass its file path to `kora_deploy`. Call `kora_launchable_graphs` with `namespace=default` and `graph=route_issue`. Check the input schema and match the graph version ID to the deployment receipt.
 3. Use `kora_trigger` with that `graph_version`, namespace, graph, a fresh idempotency key and `params={"issue":"The setup guide links to a missing page."}`. Follow `kora_runs` with `mode=events`, namespace and run ID until `run.succeeded` or failure. Check that `kora_result` for that run reports the pinned version, step `assign` and output `{"owner":"docs"}`.
 4. Stop the service. In the operator terminal, restart it with the personal worker enabled again. Keep `credentials` and `.kora-data` intact.
 

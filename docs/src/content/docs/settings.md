@@ -12,7 +12,7 @@ For API commands, Kora resolves the target in this order.
 
 1. If `KORA_URL` or `KORA_TOKEN` is set in the environment, Kora requires both variables and ignores `KORA_STATE_DIR` and the default directory. Even one blank value disables personal fallback and exits with code `78`.
 2. With neither `KORA_URL` nor `KORA_TOKEN`, `--state-dir` or `KORA_STATE_DIR` selects an existing personal profile and defaults the namespace to `default`.
-3. With no URL, token, or explicit profile, `deploy`, `preflight`, `runs`, `result`, and `open` auto-discover `$HOME/.local/share/kora/personal` only when `KORA_CA_BUNDLE` and `KORA_MCP_TOKEN` are unset and the namespace is unset or `default`. `kora run PATH` still defaults to that personal directory even if only `KORA_CA_BUNDLE` or `KORA_MCP_TOKEN` is set.
+3. With no URL, token, or explicit profile, `deploy`, `preflight`, `runs`, `result`, `eval review`, and `open` auto-discover `$HOME/.local/share/kora/personal` only when `KORA_CA_BUNDLE` and `KORA_MCP_TOKEN` are unset and the namespace is unset or `default`. `kora run PATH` still defaults to that personal directory even if only `KORA_CA_BUNDLE` or `KORA_MCP_TOKEN` is set.
 
 Local lifecycle commands have separate rules. `kora up` and `kora down` manage a local directory only, and `kora demo` without `--run` runs offline. `kora setup` and `kora demo --run` refuse any of `KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE`, or `KORA_MCP_TOKEN` or a non-`default` namespace with exit code `78`. `kora doctor --personal` reports a failed service check and exits `1` in that case.
 
@@ -32,7 +32,7 @@ Commands that accept `--state-dir` directly are `setup`, `up`, `down`, `demo`, `
 
 ## Separate state directories and ports
 
-`kora setup` and `kora up` start or reuse a background personal service on `127.0.0.1`. By default, `kora setup` chooses a free port (`--port 0`) and `kora up` uses port `8000`. Select one harness per service. Combining selectors for different harnesses exits with code `78`.
+`kora setup` and `kora up` start or reuse a Personal service on `127.0.0.1`. By default, `kora setup` picks a free port (`--port 0`) and `kora up` uses port `8000`. A graph can mix all three clients. Combining primary client flags exits with code `78`.
 
 | Harness | Start command | Explicit binary path | Fallback after `PATH` |
 | --- | --- | --- | --- |
@@ -40,21 +40,21 @@ Commands that accept `--state-dir` directly are `setup`, `up`, `down`, `demo`, `
 | Claude Code | `kora up --claude` | `--claude PATH` or `KORA_PERSONAL_CLAUDE` | `$HOME/.local/share/kora/claude/2.1.302/claude` |
 | Pi | `kora up --pi` | `--pi PATH` or `KORA_PERSONAL_PI` | `$HOME/.local/share/kora/pi/1.10.0/pi` |
 
-An explicit path takes priority over discovery. Executable symlinks and wrappers work. Search order is Codex, Claude Code and Pi. For example, if `claude` is on `PATH`, `export KORA_PERSONAL_CLAUDE="$(command -v claude)"` selects that specific binary. Unset the variable before selecting another harness.
+Personal discovers each client on `PATH` at startup, then checks the fallback locations above. Set any combination of the three environment variables for trusted paths. Symlinks and wrappers work. One command-line selector chooses the primary client for the demo and optional judge. An explicit flag wins, followed by environment variables and then discovery, in Codex, Claude Code, Pi order.
 
 These discovery rules apply to Personal. A [Team local worker](./team-setup.md) verifies pinned binaries when preparing an agent attempt.
 
-To run different harnesses side by side, or to keep test runs out of your main history, give the second service its own `--state-dir` and `--port`.
+To keep test runs out of your main history, give a second service its own `--state-dir` and `--port`.
 
 ```sh
 kora up --pi --state-dir "$HOME/.local/share/kora/pi-personal" --port 8001
 ```
 
-Confirm that stdout prints port `8001` and the new state directory. To switch harnesses in one state directory, stop the service first with `kora down`.
+Confirm port `8001` and the new directory on stdout. Run `kora down` before changing the primary client, executable paths or service settings.
 
 For [trusted Git projects](./coding.md), the service reads `KORA_REPOSITORIES` when it starts. Commands from any personal agent run on your machine with your user account's access. After changing that variable, stop the service with `kora down` targeting the same state directory, then restart it with `kora up` using the same options.
 
-Kora checks that every managed state directory is owned by your user with mode `0700` on directories and `0600` on files. Inside the directory, `.kora-data` stores `kora.db` and `artifacts`, `credentials` stores the one-time `KORA_TOKEN` and `KORA_MCP_TOKEN`, `service.log` collects JSON logs (truncated when a new personal service starts, preserved when `kora setup` or `kora up` reuses a running one), and `runtime.json` tracks the running PID, port, and harness.
+Kora checks that every managed state directory is owned by your user with mode `0700` on directories and `0600` on files. Inside the directory, `.kora-data` stores `kora.db` and `artifacts`, `credentials` stores the one-time `KORA_TOKEN` and `KORA_MCP_TOKEN`, `service.log` collects JSON logs (truncated when a new personal service starts, preserved when `kora setup` or `kora up` reuses a running one), and `runtime.json` tracks the running PID, port, and primary harness.
 
 Keep state directories outside Git repositories and agent workspaces. Use `KORA_TOKEN` in your CLI shell and pass only `KORA_MCP_TOKEN` to local MCP clients. Keep personal Claude and ChatGPT profiles (`~/.claude`, `~/.codex`, `~/.pi/agent/auth.json`) separate from team API keys.
 

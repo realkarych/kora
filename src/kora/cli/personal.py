@@ -37,6 +37,7 @@ from kora.client.personal import (
     LOG,
     MANAGED,
     MANAGED_BINDING,
+    PRIMARY,
     REPOSITORIES,
     RUNTIME,
     STATE_VARIABLE,
@@ -474,7 +475,15 @@ async def _start(
         raise PersonalError("The state directory is in use by another service.")
     variables = {
         key: environment[key]
-        for key in ("HOME", "PATH", "TMPDIR", "LANG")
+        for key in (
+            "HOME",
+            "PATH",
+            "TMPDIR",
+            "LANG",
+            "KORA_WORKTREES_DIR",
+            "KORA_PERSONAL_JUDGE",
+            *VARIABLES.values(),
+        )
         if key in environment
     }
     settings = repository_settings(environment)
@@ -488,6 +497,7 @@ async def _start(
             )
         variables[REPOSITORIES] = settings
     variables[VARIABLES[harness.name]] = _executable(environment, harness)
+    variables[PRIMARY] = harness.name
     variables[MANAGED] = str(directory)
     with ExitStack() as files:
         data = files.enter_context(
@@ -637,6 +647,17 @@ def personal_command(
         )
         if harness is None:
             raise PersonalError(CONFLICT)
+        if port is not None:
+            environment = {
+                **environment,
+                **{
+                    variable: _executable(
+                        environment, Harness(name, environment[variable])
+                    )
+                    for name, variable in VARIABLES.items()
+                    if name != harness.name and variable in environment
+                },
+            }
         if setup:
             if not local_only(environment):
                 raise PersonalError(REMOTE_HINT)

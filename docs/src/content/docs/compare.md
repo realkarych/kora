@@ -92,6 +92,8 @@ JSON
 
 Check `entry.assessment.check`, `judge` and `needs_human_review` even after exit 0. `judge_enabled` requires Operator and Transcripts access, `ci_decision` and a judge configured on the service. With `judge=true` an unavailable judge can still leave a recorded assessment. Use `judge=false` for the deterministic check.
 
+Personal leaves the local judge off by default. Run `kora down`, then `KORA_PERSONAL_JUDGE=1 kora setup --claude` to use Claude Code, or choose Codex or Pi as the primary client. Only an assessment with `judge=true` requests a verdict. Use a fresh key for a new assessment. The client receives filtered evidence, uses your subscription quota and can use its local permissions. Treat the verdict as advice.
+
 `sample` includes the selected run and at most seven recent production peers of the same graph version. Nonproduction runs are reviewed individually. Check `partial` before interpreting `steps`, which aggregates this sample. Use `kora cost "$run_id"` for one run.
 
 ## Team paired evaluations and experiments

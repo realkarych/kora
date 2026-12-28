@@ -1,10 +1,13 @@
 from dataclasses import dataclass, field, replace
 from ipaddress import IPv4Address
+from pathlib import Path
 
 import httpx
 import pytest
 
 from kora.api.review_judge import JudgeReply, RemoteJudge, configured_judge
+from kora.ir.agent_workspace import PersonalHarness
+from kora.standalone.personal_judge import PersonalJudge, personal_judge
 from tests.engine.test_judge import judge
 from tests.engine.test_judge import request as judge_request
 
@@ -164,3 +167,34 @@ async def test_judge_rejects_non_json_or_encoded_replies(
         await provider.evaluate(judge_request())
 
     assert len(bridge.calls) == 1
+
+
+@pytest.mark.parametrize("name", ["codex", "pi", "claude"])
+def test_personal_judge_uses_only_the_selected_client_when_enabled(
+    name: PersonalHarness, tmp_path: Path
+) -> None:
+    executable = tmp_path / name
+    environment = {"KORA_PERSONAL_JUDGE": "1"}
+
+    disabled = personal_judge({}, name, executable, "/usr/bin")
+    enabled = personal_judge(environment, name, executable, "/usr/bin")
+
+    assert disabled is None
+    assert isinstance(enabled, PersonalJudge)
+    assert enabled == PersonalJudge(name, executable, "/usr/bin")
+    assert enabled.profile.harness == f"personal_{name}_v1"
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [{"KORA_PERSONAL_JUDGE": "true"}, CONFIG | {"KORA_PERSONAL_JUDGE": "1"}],
+)
+def test_personal_judge_refuses_ambiguous_settings(
+    settings: dict[str, str], tmp_path: Path
+) -> None:
+    executable = tmp_path / "pi"
+
+    with pytest.raises(ValueError, match="invalid personal judge") as error:
+        personal_judge(settings, "pi", executable, "/usr/bin")
+
+    assert "private-canary" not in str(error.value)

@@ -1,4 +1,5 @@
 import hashlib
+import json
 from dataclasses import asdict, dataclass, replace
 
 import pytest
@@ -14,9 +15,11 @@ from kora.engine.graph_version_identity import (
     GraphVersionIdentityLimits,
     GraphVersionPin,
     PreparedGraphVersionIdentity,
+    graph_version_read_hash_bytes,
     prepare_graph_version_identity,
     read_graph_version_identity,
 )
+from kora.ir.graph_json import render_deployment_ir
 from kora.ir.json import JsonObject
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import DIGEST, START, Seeder
@@ -64,10 +67,20 @@ def pin_for(row: GraphVersionRow) -> GraphVersionPin:
     return GraphVersionPin(row.graph_id, row.id, row.execution_contract_digest)
 
 
-def expected_digests(pair: EncodedGraphValues) -> GraphVersionDigests:
+def expected_digests(
+    pair: EncodedGraphValues, *, historical: bool = False
+) -> GraphVersionDigests:
     ir = pair.ir.encode("ascii")
     contract = pair.execution_contract.encode("ascii")
-    envelope = b'{"ir":' + ir + b',"execution_contract":' + contract + b"}"
+    envelope_contract = contract
+    if not historical:
+        ir = json.dumps(json.loads(ir), sort_keys=True, separators=(",", ":")).encode(
+            "ascii"
+        )
+        envelope_contract = json.dumps(
+            json.loads(contract), sort_keys=True, separators=(",", ":")
+        ).encode("ascii")
+    envelope = b'{"ir":' + ir + b',"execution_contract":' + envelope_contract + b"}"
     return GraphVersionDigests(
         hashlib.sha256(ir).hexdigest(),
         hashlib.sha256(contract).hexdigest(),
@@ -110,6 +123,23 @@ def test_graph_version_digests_match_the_approved_exact_inputs() -> None:
     assert short_read_pair.value.reason is GraphValueFailure.BUDGET
 
 
+def test_deployment_sorts_nested_ir_keys_and_preserves_arrays() -> None:
+    first = {"z": [{"b": 1, "a": 2}, 3], "a": 0}
+    equivalent = {"a": 0, "z": [{"a": 2, "b": 1}, 3]}
+    changed = {"a": 0, "z": [3, {"a": 2, "b": 1}]}
+    expected = '{"a":0,"z":[{"a":2,"b":1},3]}'
+
+    encoded = render_deployment_ir(first, len(expected))
+    reordered = render_deployment_ir(equivalent, len(expected))
+    other = render_deployment_ir(changed, len(expected))
+    with pytest.raises(GraphValueRejected) as short:
+        render_deployment_ir(first, len(expected) - 1)
+
+    assert encoded == reordered == expected
+    assert other != encoded
+    assert short.value.reason is GraphValueFailure.BUDGET
+
+
 def test_graph_version_digest_streams_exact_large_canonical_texts() -> None:
     ir: JsonObject = {"z": 1, "a": (chr(0) + "é😀") * 600}
     contract: JsonObject = {"payload": "private" * 2200, "number": 1.0}
@@ -125,20 +155,62 @@ def test_graph_version_digest_streams_exact_large_canonical_texts() -> None:
     assert len(prepared.values.ir) > 8192
     assert len(prepared.values.execution_contract) > 8192
     assert prepared.digests == expected_digests(prepared.values)
-    assert reordered.digests.ir_digest != prepared.digests.ir_digest
-    assert (
-        reordered.digests.execution_contract_digest
-        == prepared.digests.execution_contract_digest
-    )
+    assert reordered.values.ir != prepared.values.ir
+    assert reordered.digests == prepared.digests == expected_digests(reordered.values)
     assert integer.digests.ir_digest == prepared.digests.ir_digest
     assert (
         integer.digests.execution_contract_digest
         != prepared.digests.execution_contract_digest
     )
+    assert integer.digests.deployment_digest != prepared.digests.deployment_digest
+
+
+def test_identity_preserves_the_published_order_and_hashes_nested_objects() -> None:
+    first = {
+        "graph": {"nodes": {"symptom": {"inputs": [{"z": 1, "a": 2}, 3]}, "cause": {}}}
+    }
+    reordered = {
+        "graph": {"nodes": {"cause": {}, "symptom": {"inputs": [{"a": 2, "z": 1}, 3]}}}
+    }
+    changed = {
+        "graph": {"nodes": {"cause": {}, "symptom": {"inputs": [3, {"a": 2, "z": 1}]}}}
+    }
+
+    original = prepare_graph_version_identity(first, {}, limits=LIMITS)
+    equivalent = prepare_graph_version_identity(reordered, {}, limits=LIMITS)
+    different = prepare_graph_version_identity(changed, {}, limits=LIMITS)
+    row = detached_row(original)
+    checked = read_graph_version_identity(row, pin_for(row), limits=LIMITS)
+
     assert (
-        len({item.digests.deployment_digest for item in (prepared, reordered, integer)})
-        == 3
+        checked.canonical_ir
+        == original.values.ir
+        == json.dumps(first, separators=(",", ":"))
     )
+    assert original.digests == equivalent.digests == expected_digests(original.values)
+    assert different.digests.ir_digest != original.digests.ir_digest
+    assert different.digests.deployment_digest != original.digests.deployment_digest
+
+
+def test_identity_checks_all_historical_digests_within_the_read_budget() -> None:
+    prepared = sample()
+    historical = expected_digests(prepared.values, historical=True)
+    row = detached_row(PreparedGraphVersionIdentity(prepared.values, historical))
+    mixed = replace(row, deployment_digest=prepared.digests.deployment_digest)
+    size = len(prepared.values.ir) + len(prepared.values.execution_contract)
+    exact = GraphVersionIdentityLimits(size, graph_version_read_hash_bytes(size))
+    short = replace(exact, max_hash_bytes=exact.max_hash_bytes - 1)
+
+    checked = read_graph_version_identity(row, pin_for(row), limits=exact)
+    with pytest.raises(GraphValueRejected) as refusal:
+        read_graph_version_identity(mixed, pin_for(mixed), limits=exact)
+    with pytest.raises(GraphValueRejected) as exhausted:
+        read_graph_version_identity(row, pin_for(row), limits=short)
+
+    assert exhausted.value.reason is GraphValueFailure.BUDGET
+    assert checked.canonical_ir == prepared.values.ir
+    assert checked.ir_digest == historical.ir_digest != prepared.digests.ir_digest
+    assert refusal.value.reason is GraphValueFailure.INVALID
 
 
 async def insert_version(
@@ -167,7 +239,7 @@ async def test_graph_version_identity_checks_scoped_rows_after_database_release(
         prepared.values, ir='{"private":"' + MARKER + chr(92) + 'q"}'
     )
     malformed = PreparedGraphVersionIdentity(
-        malformed_pair, expected_digests(malformed_pair)
+        malformed_pair, expected_digests(malformed_pair, historical=True)
     )
     ledger = ConnectionLedger(database)
 

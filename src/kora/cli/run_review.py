@@ -4,6 +4,7 @@ from collections.abc import Mapping
 
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.filters import check_namespace, check_path_id
+from kora.cli.first_use import local_only
 from kora.cli.graphs import report
 from kora.cli.output import invalid_argument
 from kora.client.settings import (
@@ -12,7 +13,14 @@ from kora.client.settings import (
     read_namespace,
 )
 from kora.client.transport import ReviewResult
-from kora.models.run_review import REVIEW_BYTES, ReviewCommand, ReviewInputError
+from kora.models.run_review import (
+    REVIEW_BYTES,
+    Assess,
+    ReviewCommand,
+    ReviewInputError,
+    ReviewReceipt,
+    RunReview,
+)
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 
 FINISHED = CATALOG.register(
@@ -61,11 +69,42 @@ def review_command(
                 return await client.get_run_review(ns, run_id)
             return await client.review_run(ns, run_id, command)
 
+    def summary(result: ReviewResult) -> str:
+        text = json.dumps(result.document, indent=2)
+        view = result.response
+        if not local_only(environment):
+            return text
+        if (
+            isinstance(view, RunReview)
+            and view.graph == "ci_decision"
+            and view.can_review
+            and not view.judge_enabled
+        ):
+            text += "\nPersonal judge is off."
+        elif (
+            isinstance(view, ReviewReceipt)
+            and view.entry is not None
+            and (assessment := view.entry.assessment) is not None
+            and assessment.judge == "unavailable"
+            and assessment.model is None
+            and command is not None
+            and isinstance(command.operation, Assess)
+            and command.operation.expected != "change"
+        ):
+            text += "\nPersonal judge was unavailable. If disabled, enable it."
+        else:
+            return text
+        text += (
+            " Restart with kora down, then KORA_PERSONAL_JUDGE=1 kora setup. "
+            "Set judge=true in a new assess action."
+        )
+        return text
+
     report(
         diagnostics,
         FINISHED,
         call,
         as_json,
-        lambda result: json.dumps(result.document, indent=2),
+        summary,
         lambda result: result.document,
     )

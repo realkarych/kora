@@ -1,4 +1,5 @@
 import asyncio
+import json
 from hashlib import sha256
 from typing import cast
 
@@ -129,17 +130,14 @@ async def test_deployment_preparation_returns_preimage_digests(
     deployment = await prepared(evaluator, ir)
 
     logical = deployment.inputs.logical
-    pair = (
-        b'{"ir":'
-        + logical.canonical_ir.encode("ascii")
-        + b',"execution_contract":'
-        + logical.canonical_contract.encode("ascii")
-        + b"}"
-    )
+    ordered_ir = json.dumps(ir, sort_keys=True, separators=(",", ":")).encode("ascii")
+    ordered_contract = json.dumps(
+        json.loads(logical.canonical_contract), sort_keys=True, separators=(",", ":")
+    ).encode("ascii")
+    pair = b'{"ir":' + ordered_ir + b',"execution_contract":' + ordered_contract + b"}"
     assert deployment.graph_name == GRAPH
-    assert (
-        logical.digests.ir_digest == sha256(logical.canonical_ir.encode()).hexdigest()
-    )
+    assert logical.canonical_ir == json.dumps(ir, separators=(",", ":"))
+    assert logical.digests.ir_digest == sha256(ordered_ir).hexdigest()
     assert (
         logical.digests.execution_contract_digest
         == sha256(logical.canonical_contract.encode()).hexdigest()

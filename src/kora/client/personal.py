@@ -26,6 +26,7 @@ CREDENTIALS = "credentials"
 DATA = ".kora-data"
 PRIVATE_LIMIT = 4096
 MANAGED = "KORA_PERSONAL_MANAGED"
+PRIMARY = "KORA_PERSONAL_PRIMARY"
 MANAGED_BINDING = "KORA_PERSONAL_BINDING"
 REPOSITORIES = "KORA_REPOSITORIES"
 LEGACY_REPOSITORIES = "KORA_PERSONAL_CODING"
@@ -64,7 +65,8 @@ class PersonalStartupRefusal(StrEnum):
 
 AGENT_HINTS = {
     PersonalStartupRefusal.CODING_CONFIGURATION: (
-        "Check KORA_REPOSITORIES. Use trusted Git paths separated by commas or "
+        "Check KORA_REPOSITORIES and KORA_WORKTREES_DIR. Use trusted Git paths "
+        "separated by commas or "
         "colons, or a JSON map of project names to absolute Git paths, "
         "full revisions and optional mcp permissions."
     ),

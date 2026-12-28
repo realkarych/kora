@@ -30,7 +30,7 @@ from kora.engine.run_promotion_read import (
     read_pending_promotion_scope,
 )
 from kora.ir.agent_secrets import UNENFORCED, execution_nodes
-from kora.ir.agent_workspace import RepositoryGrant
+from kora.ir.agent_workspace import PersonalHarness, RepositoryGrant
 from kora.ir.checked_review import KINDS
 from kora.ir.deployment_checks import DeploymentSelection, installation_findings
 from kora.ir.document import GraphDocument
@@ -62,6 +62,7 @@ class StagingProfile:
     runtime_name: str | None = None
     repository_grants: tuple[RepositoryGrant, ...] = ()
     local_team: bool = False
+    personal_harnesses: frozenset[PersonalHarness] = frozenset()
 
     @property
     def configured(self) -> bool:
@@ -97,6 +98,7 @@ class StagingProfile:
             team_agent=self.team_agent or self.checked_reviews,
             runtime_name=document.runtime.runtime if runtime is None else runtime,
             recorded_codex=self.checked_reviews,
+            personal_harnesses=self.personal_harnesses,
             repository_grants=self.repository_grants,
             local_team=self.local_team,
         )
@@ -117,6 +119,7 @@ class PendingPromotion:
     runtime_name: str | None = None
     repository_grants: tuple[RepositoryGrant, ...] = ()
     local_team: bool = False
+    personal_harnesses: frozenset[PersonalHarness] = frozenset()
 
     def _compatible(self, canonical_ir: str) -> bool:
         profile = StagingProfile(
@@ -125,6 +128,7 @@ class PendingPromotion:
             team_agent=self.team_agent,
             harness=self.harness,
             runtime_name=self.runtime_name,
+            personal_harnesses=self.personal_harnesses,
             repository_grants=self.repository_grants,
             local_team=self.local_team,
         )

@@ -14,7 +14,10 @@ Run `kora --version` to verify the binary, and pass `--help` to any command or s
 | `KORA_STATE_DIR` | Managed personal service directory (default `$HOME/.local/share/kora/personal`) when `KORA_URL` and `KORA_TOKEN` are unset. |
 | `KORA_NAMESPACE` | Namespace used when `--namespace` is omitted (defaults to `default` in personal mode). |
 | `KORA_CA_BUNDLE` | Issuing CA bundle path for private HTTPS certificates (`SSL_CERT_FILE` is ignored). Leave unset in personal mode. |
-| `KORA_PERSONAL_CLAUDE`, `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | For Personal, select one trusted compatible executable for `setup`, `up`, `api` and `doctor --personal`. Symlinks and wrappers work. Team workers use separately pinned binaries and provider keys. |
+| `KORA_PERSONAL_CLAUDE`, `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | Set trusted executable paths for one or more Personal clients. Team workers use separately pinned binaries and provider keys. |
+| `KORA_WORKTREES_DIR` | Absolute root for Personal worktrees and patches. Defaults to `$KORA_STATE_DIR/worktrees`. |
+| `KORA_PERSONAL_JUDGE` | Set to `1` at startup to enable the primary client for [review](./compare.md). Default `0`. |
+| `KORA_BROWSER` | Trusted browser name or absolute path for [open](./console.md). |
 | `KORA_REPOSITORIES` | Personal accepts [trusted checkout paths](./coding.md) separated by `:` or `,` (directory name and HEAD at startup), or a JSON map with `path`, `rev` and optional `mcp`. |
 | `KORA_MCP_TOKEN` | Dedicated bearer token for `kora mcp`. Leave unset in managed personal mode. |
 | `KORA_TEAM_REPOSITORIES` | Team project pins and MCP grants on the server. Include the absolute checkout `path` on the local worker. Both fall back to `KORA_REPOSITORIES`. |
@@ -54,7 +57,7 @@ kora preflight graph.py --json > preflight.json &&
 - `--param 'KEY=JSON'` passes one JSON literal (`run`, `trigger`, `schedule set`). Repeat per key and wrap strings in double quotes inside single shell quotes.
 - `--idempotency-key KEY` is optional. `run` and `trigger` request a new run by default. Use a [key for scripted retries](./runs.md#retry-a-start-from-a-script). `demo --run` reuses a built-in key unless you supply a new one.
 - `--graph-version gv_ID` pins a version on `trigger`, `launchable-graphs`, `set-default`, and `schedule set`.
-- `--state-dir PATH` selects a personal state directory on `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open`, and `doctor --personal`. Other commands read `KORA_STATE_DIR`.
+- `--state-dir PATH` selects a personal state directory on `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `runs resolve`, `runs signal`, `actions`, `poll`, `extensions`, `secrets`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open`, and `doctor --personal`. Other commands read `KORA_STATE_DIR`. `eval review` also discovers the default Personal directory.
 - `--wait` and `--timeout SECONDS` wait `1` to `600` seconds (default `120`) on `trigger` and `result` (`run` and `demo --run` always wait and take `--timeout`).
 - `--limit N` and `--cursor TOKEN` paginate list endpoints (`1` to `100`) and `kora trace` (`--limit` accepts `1` to `50` on `--view turns` only). Keep the same filters, `--attempt`, `--view`, and `--limit` with `next_cursor`.
 
@@ -72,7 +75,7 @@ Guides in [Install](./install.md), [Web console](./console.md), [Team use](./tea
 | `kora update` | Check GitHub Releases on demand and print upgrade advice without changing files (`--json`) |
 | `kora up` | Start or reuse the local service (`--claude`, `--codex`, `--pi`, `--port`, `--state-dir`, `--json`) |
 | `kora down` | Stop the local service and keep its database and credentials (`--state-dir`, `--json`) |
-| `kora open [RUN_ID]` | Open the web console or a specific run in the browser (`--namespace`, `--state-dir`) |
+| `kora open [RUN_ID] [--browser NAME] [--no-open]` | Open the console or a run, or print just the private sign-in URL (`--namespace`, `--state-dir`) |
 | `kora session` | Show signed-in owner and accessible namespaces (`--cursor`, `--json`) |
 | `kora api` | Run the local SQLite API in the foreground (`--port`) |
 

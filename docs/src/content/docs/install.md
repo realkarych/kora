@@ -145,7 +145,7 @@ kora doctor --personal --claude
 
 For a specific executable, use `--claude /absolute/path/to/claude` or set `KORA_PERSONAL_CLAUDE`. Use `kora up --claude` for the default port of 8000. See [Settings](./settings.md) for additional options.
 
-Set `harness=Harness.CLAUDE` on every agent in your graph. To run the bundled example with your subscription, use `kora demo --run --claude`. This starts the service when needed. The [coding guide](./coding.md) explains local tool access and optional MCP servers.
+Set `harness=Harness.CLAUDE` on the nodes you want Claude Code to run. To run the bundled example with your subscription, use `kora demo --run --claude`. This starts the service when needed. The [coding guide](./coding.md) explains local tool access and optional MCP servers.
 
 ## Optional Pi setup
 
@@ -159,7 +159,7 @@ kora install-agent pi
 kora setup --pi
 ```
 
-Expect `ready` and `authType` equal to `oauth` from `auth check`. Verify the service with `kora doctor --personal --pi`, and set `harness=Harness.PI` on every agent in your own graphs. `kora demo --run` adapts to whichever personal harness is running.
+Expect `ready` and `authType` equal to `oauth` from `auth check`. Verify the service with `kora doctor --personal --pi`. Set `harness=Harness.PI` on the nodes you want Pi to run. `kora demo --run` uses the primary client.
 
 ## Install from source
 

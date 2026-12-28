@@ -16,7 +16,7 @@ from kora.api.exchange import COMPONENT, current_exchange
 from kora.api.responses import error_response
 from kora.api.review_checks import check, evidence_digest, fixture
 from kora.api.review_history import events, history, unpack
-from kora.api.review_judge import RUBRIC, Provider, judge
+from kora.api.review_judge import RUBRIC, Provider, judge, judge_timeout
 from kora.api.review_matrix import Prepared, prepare, recordings, report, trials
 from kora.api.routes import RouteName
 from kora.api.run_event_route import (
@@ -591,6 +591,9 @@ class ReviewRoutes:
             request,
             FINISHED,
             partial(self.handle, ns, run, request, data),
+            timeout_seconds=judge_timeout(self.provider) + 2
+            if request.method == "POST"
+            else 5,
             max_body=REVIEW_BYTES if request.method == "POST" else 0,
             capture=data,
             oversized=(lambda: _invalid_review(review_size_error()))

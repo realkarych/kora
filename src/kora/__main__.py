@@ -975,7 +975,7 @@ def serve_api(
         read_tls_context,
         refuse,
     )
-    from kora.cli.first_use import select_harness
+    from kora.cli.first_use import service_harness
     from kora.db.connection import (
         DATABASE_URL_VARIABLE,
         DatabaseConfigurationError,
@@ -984,7 +984,7 @@ def serve_api(
     )
 
     log = diagnostics.logger(COMPONENT)
-    selected = select_harness(environment, None, False, default="codex")
+    selected = service_harness(environment)
     if selected is None:
         return refuse(log, ServingRefusal.WORKER_CONFIGURATION, EXIT_CONFIGURATION)
     personal = selected.explicit
@@ -1025,6 +1025,7 @@ def serve_api(
                 webhook_secrets=Path(hook_directory) if hook_directory else None,
                 managed_binding=expected if managed is not None else None,
                 repository_settings=repository_settings(environment),
+                environment=environment,
                 search_path=environment.get("PATH", os.defpath),
             )
 
@@ -2427,7 +2428,9 @@ def compose_application(
     ) -> None:
         from kora.cli.run_review import review_command
 
-        review_command(environment, diagnostics, run_id, namespace, action, as_json)
+        review_command(
+            operator_profile(None), diagnostics, run_id, namespace, action, as_json
+        )
 
     @evaluations.command(
         name="compare",
@@ -2786,10 +2789,25 @@ def compose_application(
         ] = None,
         namespace: str | None = typer.Option(None, "--namespace"),
         state_dir: StateDir = None,
+        browser: str | None = typer.Option(
+            None,
+            "--browser",
+            help="Trusted browser name or absolute path (KORA_BROWSER).",
+        ),
+        no_open: bool = typer.Option(
+            False, "--no-open", help="Print only the private one-time sign-in URL."
+        ),
     ) -> None:
         from kora.cli.open_console import open_console_command
 
-        open_console_command(operator_profile(state_dir), diagnostics, run, namespace)
+        open_console_command(
+            operator_profile(state_dir),
+            diagnostics,
+            run,
+            namespace,
+            browser=browser,
+            no_open=no_open,
+        )
 
     @app.command(
         name="mcp",
@@ -3040,6 +3058,7 @@ def main(
         with ThreadFailureHook(log), ExitStack() as scope:
             if (
                 "KORA_STATE_DIR" in environment
+                or commands[:2] == ["eval", "review"]
                 or "KORA_PERSONAL_MANAGED" in environment
                 or (
                     commands

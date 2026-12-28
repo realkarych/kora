@@ -20,6 +20,7 @@ from kora.db.graph_version_reads import (
 )
 from kora.db.reads import GraphVersionRow
 from kora.db.types import DIGEST_LENGTH
+from kora.ir.graph_json import TextBudget, render_deployment_ir, render_object
 from kora.observability.errors import raise_safe
 
 DEPLOYMENT_START = b'{"ir":'
@@ -91,7 +92,13 @@ class PreparedGraphVersionIdentity:
 
 
 class CheckedGraphVersionIdentity:
-    __slots__ = ("_canonical_ir", "_canonical_contract", "_values", "_pin")
+    __slots__ = (
+        "_canonical_ir",
+        "_canonical_contract",
+        "_values",
+        "_pin",
+        "_ir_digest",
+    )
 
     def __init__(
         self,
@@ -99,11 +106,17 @@ class CheckedGraphVersionIdentity:
         canonical_contract: str,
         values: DecodedGraphValues,
         pin: GraphVersionPin,
+        ir_digest: str,
     ) -> None:
         self._canonical_ir: str = canonical_ir
         self._canonical_contract: str = canonical_contract
         self._values: DecodedGraphValues = values
         self._pin: GraphVersionPin = pin
+        self._ir_digest: str = ir_digest
+
+    @property
+    def ir_digest(self) -> str:
+        return self._ir_digest
 
     @property
     def canonical_ir(self) -> str:
@@ -134,25 +147,43 @@ def graph_version_hash_bytes(ir_bytes: int, contract_bytes: int) -> int:
     )
 
 
+def graph_version_read_hash_bytes(max_encoded_bytes: int) -> int:
+    return 2 * graph_version_hash_bytes(max_encoded_bytes, 0)
+
+
 def _canonical_digests(
-    ir: str, contract: str, max_hash_bytes: int
+    pair: EncodedGraphValues,
+    max_hash_bytes: int,
+    *,
+    identity: tuple[object, object] | None,
 ) -> GraphVersionDigests:
-    if graph_version_hash_bytes(len(ir), len(contract)) > max_hash_bytes:
+    if (
+        graph_version_hash_bytes(len(pair.ir), len(pair.execution_contract))
+        > max_hash_bytes
+    ):
         raise GraphValueRejected(GraphValueFailure.BUDGET)
 
+    ir = pair.ir
+    contract = pair.execution_contract
+    if identity is not None:
+        ir = render_deployment_ir(identity[0], len(ir))
+        contract = render_object(identity[1], TextBudget(len(contract)), sort_keys=True)
     deployment = hashlib.sha256(DEPLOYMENT_START)
 
-    def leaf_digest(text: str) -> str:
+    def leaf_digest(text: str, envelope: str) -> str:
         leaf = hashlib.sha256()
         for start in range(0, len(text), HASH_CHUNK_BYTES):
-            chunk = text[start : start + HASH_CHUNK_BYTES].encode("ascii")
+            end = start + HASH_CHUNK_BYTES
+            chunk = text[start:end].encode("ascii")
             leaf.update(chunk)
-            deployment.update(chunk)
+            deployment.update(
+                chunk if text is envelope else envelope[start:end].encode("ascii")
+            )
         return leaf.hexdigest()
 
-    ir_digest = leaf_digest(ir)
+    ir_digest = leaf_digest(ir, ir)
     deployment.update(DEPLOYMENT_CONTRACT)
-    contract_digest = leaf_digest(contract)
+    contract_digest = leaf_digest(pair.execution_contract, contract)
     deployment.update(DEPLOYMENT_END)
     return GraphVersionDigests(ir_digest, contract_digest, deployment.hexdigest())
 
@@ -166,7 +197,7 @@ def prepare_graph_version_identity(
             ir, execution_contract, max_encoded_bytes=limits.max_encoded_bytes
         )
         digests = _canonical_digests(
-            pair.ir, pair.execution_contract, limits.max_hash_bytes
+            pair, limits.max_hash_bytes, identity=(ir, execution_contract)
         )
         return PreparedGraphVersionIdentity(pair, digests)
     except GraphValueRejected as rejection:
@@ -250,12 +281,20 @@ def _checked_graph_version_identity(
     )
     if not isinstance(values, DecodedGraphValues):
         raise GraphValueRejected(GraphValueFailure.VERSION)
-    if (
-        _canonical_digests(pair.ir, pair.execution_contract, limits.max_hash_bytes)
-        != stored
-    ):
-        raise GraphValueRejected(GraphValueFailure.INVALID)
-    return CheckedGraphVersionIdentity(pair.ir, pair.execution_contract, values, pin)
+    digests = _canonical_digests(
+        pair, limits.max_hash_bytes, identity=(values.ir, values.execution_contract)
+    )
+    if digests != stored:
+        if digests.execution_contract_digest != stored.execution_contract_digest:
+            raise GraphValueRejected(GraphValueFailure.INVALID)
+        remaining = limits.max_hash_bytes - graph_version_hash_bytes(
+            len(pair.ir), len(pair.execution_contract)
+        )
+        if _canonical_digests(pair, remaining, identity=None) != stored:
+            raise GraphValueRejected(GraphValueFailure.INVALID)
+    return CheckedGraphVersionIdentity(
+        pair.ir, pair.execution_contract, values, pin, stored.ir_digest
+    )
 
 
 def read_acquired_graph_version_texts(

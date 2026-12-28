@@ -1,6 +1,7 @@
 import asyncio
 import re
 import socket
+from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
@@ -67,10 +68,30 @@ class JudgeReply(ReviewModel):
     cost_microusd: Count | None
 
 
+class PersonalReply(JudgeReply):
+    profile: JudgeProfile
+
+
+PERSONAL_TIMEOUT = 10
+
+
 class Provider(Protocol):
     @property
     def profile(self) -> JudgeProfile: ...
     async def evaluate(self, request: JudgeRequest) -> JudgeReply: ...
+
+
+class PersonalProvider(ABC):
+    @property
+    @abstractmethod
+    def profile(self) -> JudgeProfile: ...
+
+    @abstractmethod
+    async def evaluate(self, request: JudgeRequest) -> PersonalReply: ...
+
+
+def judge_timeout(provider: Provider | None) -> int:
+    return PERSONAL_TIMEOUT if isinstance(provider, PersonalProvider) else 3
 
 
 def _public_ip(value: str) -> str:
@@ -322,10 +343,13 @@ async def judge(
         }
     )
     try:
-        async with asyncio.timeout(3):
+        async with asyncio.timeout(judge_timeout(provider)):
             reply = await provider.evaluate(request)
+        profile = (
+            reply.profile if isinstance(reply, PersonalReply) else provider.profile
+        )
         execution = Live(
-            adapter=provider.profile.harness,
+            adapter=profile.harness,
             input_tokens=reply.input_tokens,
             output_tokens=reply.output_tokens,
             token_limit=4096,
@@ -335,6 +359,8 @@ async def judge(
         base = Assessment.model_validate(
             {
                 **base.model_dump(),
+                "model": profile.model,
+                "profile_digest": profile.settings_digest,
                 "input_tokens": reply.input_tokens,
                 "output_tokens": reply.output_tokens,
                 "judge_microusd": reply.cost_microusd,
@@ -348,7 +374,7 @@ async def judge(
         judgment = Judgment(
             request=request,
             request_digest=reply.request_digest,
-            profile=provider.profile,
+            profile=profile,
             execution=execution,
             verdict=reply.verdict,
         )

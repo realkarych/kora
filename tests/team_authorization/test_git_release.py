@@ -135,7 +135,9 @@ class Team:
 
 
 async def redeploy_yaml(team: Team, path: Path, ir: JsonObject) -> JsonObject:
-    expected_digest = sha256(json.dumps(ir, separators=(",", ":")).encode()).hexdigest()
+    expected_digest = sha256(
+        json.dumps(ir, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
     path.write_text(
         "".join(
             f"{key}: {json.dumps(value, ensure_ascii=False)}\n"
@@ -392,7 +394,10 @@ async def test_publish_reviewed_commits_and_keep_the_selected_version(
         assert (
             child(ir, "meta")["source_digest"] == "sha256:" + sha256(source).hexdigest()
         )
-    assert release.ir_digest == sha256(compiled.stdout.rstrip(b"\n")).hexdigest()
+    canonical = json.dumps(
+        json.loads(compiled.stdout), sort_keys=True, separators=(",", ":")
+    ).encode("ascii")
+    assert release.ir_digest == sha256(canonical).hexdigest()
     assert release.number == 1
     assert not release.reused
     assert (

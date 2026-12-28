@@ -278,13 +278,16 @@ async def test_run_pins_deployed_documents_and_honors_explicit_credentials(
     document = json.dumps({"graph": graph}, separators=(",", ":")).encode()
     compiled = tmp_path / "graph.json"
     compiled.write_bytes(document)
+    canonical = json.dumps(
+        {"graph": graph}, sort_keys=True, separators=(",", ":")
+    ).encode()
     yaml = tmp_path / "graph.yaml"
     yaml.write_text("graph: {namespace: team, id: report, params: {type: object}}\n")
     deployed = json.dumps(
         {
             "graph_version_id": VERSION,
             "number": 1,
-            "ir_digest": hashlib.sha256(document).hexdigest(),
+            "ir_digest": hashlib.sha256(canonical).hexdigest(),
             "execution_contract_digest": "e" * 64,
             "deployment_digest": "d" * 64,
             "reused": True,
@@ -388,11 +391,12 @@ async def test_accepted_wait_errors_retain_read_targets_and_direct_results() -> 
 def published_report(graph: Path) -> bytes:
     document = b'{"graph":{"namespace":"team","id":"report"}}'
     graph.write_bytes(document)
+    canonical = b'{"graph":{"id":"report","namespace":"team"}}'
     return json.dumps(
         {
             "graph_version_id": VERSION,
             "number": 2,
-            "ir_digest": hashlib.sha256(document).hexdigest(),
+            "ir_digest": hashlib.sha256(canonical).hexdigest(),
             "execution_contract_digest": "e" * 64,
             "deployment_digest": "d" * 64,
             "reused": False,

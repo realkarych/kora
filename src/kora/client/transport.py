@@ -55,7 +55,7 @@ from kora.client.request_uploads import (
 )
 from kora.client.validation import ArgumentIssue, PathField, invalid_path_id
 from kora.ir.cost import UsageCoverage
-from kora.ir.graph_json import ObjectReader, TextBudget, render_object
+from kora.ir.graph_json import ObjectReader, render_deployment_ir
 from kora.ir.json import (
     DEFAULT_MAX_DEPTH,
     JsonObject,
@@ -329,7 +329,7 @@ def openapi_document(value: JsonObject) -> JsonObject:
 
 
 def _check_graph_digest(body: JsonObject, digest: str) -> None:
-    ir = render_object(body["ir"], TextBudget(MAX_DOCUMENT_BYTES))
+    ir = render_deployment_ir(body["ir"], MAX_DOCUMENT_BYTES)
     if digest != sha256(ir.encode("ascii")).hexdigest():
         raise ValueError("the response identifies a different graph document")
 
@@ -995,7 +995,7 @@ class KoraClient:
 
         def decode(value: JsonObject) -> StagedCandidate:
             response = Candidate.model_validate(value)
-            ir = render_object(body["ir"], TextBudget(MAX_DOCUMENT_BYTES))
+            ir = render_deployment_ir(body["ir"], MAX_DOCUMENT_BYTES)
             if (
                 response.graph != request.graph
                 or response.registered_revision > expected_revision

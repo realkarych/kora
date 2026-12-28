@@ -1,8 +1,11 @@
 import asyncio
 import os
+import re
+import shutil
 import sys
 import time
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Literal
 
 import typer
@@ -41,8 +44,45 @@ FINISHED = CATALOG.register(
 )
 
 
+def browser_command(
+    browser: str | None, platform: str, environment: Mapping[str, str]
+) -> tuple[str, ...]:
+    if browser is None:
+        return (OPENERS[platform],)
+    if len(browser) > 4096 or not re.fullmatch(
+        r"(?:/\.?)?\w[\w.+-]*(?:(?:/\.?| )\w[\w.+-]*)*", browser
+    ):
+        raise ValueError("invalid browser")
+    path = Path(browser)
+    if not path.is_absolute() and "/" in browser:
+        raise ValueError("relative browser path")
+    if platform == "darwin" and (not path.is_absolute() or path.suffix == ".app"):
+        names = {
+            "chrome": "Google Chrome",
+            "arc": "Arc",
+            "safari": "Safari",
+            "firefox": "Firefox",
+        }
+        return (OPENERS[platform], "-a", names.get(browser.lower(), browser))
+    if not path.is_absolute() and " " in browser:
+        raise ValueError("invalid executable")
+    search = os.pathsep.join(
+        entry
+        for entry in environment.get("PATH", os.defpath).split(os.pathsep)
+        if entry.startswith("/")
+    )
+    executable = shutil.which(
+        "google-chrome" if browser == "chrome" else browser, path=search
+    )
+    if not executable and browser == "chrome":
+        executable = shutil.which(browser, path=search)
+    if executable is None or not Path(executable).is_file():
+        raise ValueError("missing browser")
+    return (executable,)
+
+
 def launch_browser(
-    url: str, opener: str, environment: Mapping[str, str]
+    url: str, command: tuple[str, ...], environment: Mapping[str, str]
 ) -> bool | None:
     variables = {name: environment[name] for name in DESKTOP_ENV & environment.keys()}
     actions: list[tuple[Literal[0], int, str, int, int] | tuple[Literal[1], int]] = [
@@ -59,7 +99,7 @@ def launch_browser(
                 if descriptor > 2 and os.get_inheritable(descriptor):
                     actions.append((os.POSIX_SPAWN_CLOSE, descriptor))
         pid = os.posix_spawn(
-            opener, (opener, url), variables, file_actions=actions, setpgroup=0
+            command[0], (*command, url), variables, file_actions=actions, setpgroup=0
         )
     except OSError:
         return False
@@ -79,7 +119,11 @@ def open_console_command(
     run: str | None,
     namespace: str | None,
     *,
-    launch: Callable[[str, str, Mapping[str, str]], bool | None] = launch_browser,
+    browser: str | None = None,
+    no_open: bool = False,
+    launch: Callable[
+        [str, tuple[str, ...], Mapping[str, str]], bool | None
+    ] = launch_browser,
 ) -> None:
     logger = diagnostics.logger(CLI_COMPONENT)
 
@@ -92,6 +136,23 @@ def open_console_command(
         check_path_id("run_id", run, False)
     if run is None and namespace is not None:
         raise fail("selection", "--namespace requires a run.", EXIT_USAGE)
+
+    try:
+        command = (
+            ()
+            if no_open
+            else browser_command(
+                browser if browser is not None else environment.get("KORA_BROWSER"),
+                sys.platform,
+                environment,
+            )
+        )
+    except (ValueError, OSError):
+        raise fail(
+            "selection",
+            "Use a browser name or absolute path without arguments.",
+            EXIT_USAGE,
+        ) from None
 
     async def request_link() -> str:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
@@ -121,7 +182,11 @@ def open_console_command(
         raise fail(
             "link_refused", "could not obtain a browser sign-in link.", EXIT_FAILURE
         ) from None
-    opened = launch(link, OPENERS[sys.platform], environment)
+    if no_open:
+        typer.echo(link)
+        logger.emit(FINISHED, outcome="printed")
+        return
+    opened = launch(link, command, environment)
     if opened is None:
         raise fail(
             "opener_unconfirmed",

@@ -53,13 +53,16 @@ def cancellation_requested(claim: WorkerClaim, response: HeartbeatResponse) -> b
 
 
 async def check_grant(client: KoraClient, claim: WorkerClaim) -> HeartbeatResponse:
-    return await client.heartbeat_attempt(
-        claim.attempt_id,
-        WorkerHeartbeat(
-            lease_epoch=claim.lease_epoch,
-            dispatcher_id=claim.dispatcher_id,
-        ),
+    body = WorkerHeartbeat(
+        lease_epoch=claim.lease_epoch,
+        dispatcher_id=claim.dispatcher_id,
     )
+    try:
+        return await client.heartbeat_attempt(claim.attempt_id, body)
+    except ApiError as error:
+        if not worker_lock_timeout(error):
+            raise
+    return await client.heartbeat_attempt(claim.attempt_id, body)
 
 
 async def retire_refused_seal(
