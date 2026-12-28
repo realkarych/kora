@@ -122,22 +122,33 @@ class WriteFrame:
     first: bool = True
 
 
-def write_frame(value: object, budget: TextBudget) -> WriteFrame:
+def write_frame(value: object, budget: TextBudget, sort_keys: bool) -> WriteFrame:
     budget.reserve(2)
     if type(value) is dict:
         mapping = cast(dict[object, object], value)
+        if sort_keys:
+            if len(mapping) > (budget.remaining + 1) // 5:
+                raise GraphValueRejected(GraphValueFailure.BUDGET)
+            if any(type(key) is not str for key in mapping):
+                raise GraphValueRejected(GraphValueFailure.INVALID)
+            keys = sorted(cast(dict[str, object], value))
+            return WriteFrame(id(mapping), ((key, mapping[key]) for key in keys), "}")
         return WriteFrame(id(mapping), iter(mapping.items()), "}")
     sequence = cast(list[object], value)
     return WriteFrame(id(value), iter(enumerate(sequence)), "]")
 
 
 def render_object(
-    value: object, budget: TextBudget, *, reject_aliases: bool = False
+    value: object,
+    budget: TextBudget,
+    *,
+    reject_aliases: bool = False,
+    sort_keys: bool = False,
 ) -> str:
     if type(value) is not dict:
         raise GraphValueRejected(GraphValueFailure.INVALID)
     root = cast(dict[object, object], value)
-    frames = [write_frame(root, budget)]
+    frames = [write_frame(root, budget, sort_keys)]
     active = {id(root)}
     fragments = ["{"]
     while frames:
@@ -167,13 +178,17 @@ def render_object(
         if type(member) in (dict, list):
             if id(member) in active:
                 raise GraphValueRejected(GraphValueFailure.INVALID)
-            child = write_frame(member, budget)
+            child = write_frame(member, budget, sort_keys)
             frames.append(child)
             active.add(child.identity)
             fragments.append("{" if child.ending == "}" else "[")
         else:
             fragments.append(scalar_text(member, budget))
     return "".join(fragments)
+
+
+def render_deployment_ir(value: object, max_bytes: int) -> str:
+    return render_object(value, TextBudget(max_bytes), sort_keys=True)
 
 
 def integer_value(token: str) -> int:

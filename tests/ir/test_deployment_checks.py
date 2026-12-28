@@ -1,3 +1,4 @@
+from dataclasses import replace
 from hashlib import sha256
 from typing import cast
 
@@ -109,6 +110,31 @@ def test_deployment_checks_refuse_unselected_providers() -> None:
         ("IR028", ("graph", "nodes", "gate", "config", "runtime")),
         ("IR028", ("runtime", "runtime")),
     }
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        DeploymentSelection("codex", UNENFORCED, team_agent=True, local_team=True),
+        DeploymentSelection(
+            "codex", UNENFORCED, team_agent=True, runtime_name="docker"
+        ),
+    ],
+)
+def test_discovery_never_expands_team_or_docker_pins(
+    selection: DeploymentSelection,
+) -> None:
+    nodes = installable_chain_nodes()
+    config(nodes, "agent")["harness"] = "pi"
+    document = chain_document(nodes)
+    installation = replace(selection, personal_harnesses=frozenset({"pi"}))
+
+    result = check_deployment_document(document, installation, DEFAULT_POLICY)
+
+    assert not result.deployable
+    assert ("IR018", ("graph", "nodes", "agent", "config", "harness")) in findings(
+        result.diagnostics.errors
+    )
 
 
 def test_deployment_checks_refuse_declared_command_files() -> None:

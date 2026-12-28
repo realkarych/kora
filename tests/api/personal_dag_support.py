@@ -19,6 +19,7 @@ from kora.db.connection import Database
 from kora.db.tables import node_instance, run
 from kora.graph import CompiledGraph, compile_graph
 from kora.ir.agent_secrets import UNENFORCED
+from kora.ir.agent_workspace import PersonalHarness
 from kora.ir.deployment_checks import DeploymentSelection, check_deployment_document
 from kora.ir.document import GraphDocument
 from kora.ir.json import JsonObject
@@ -235,6 +236,7 @@ async def running_scenario(
     codex_frames: bytes | None = None,
     storage: type[AgentArtifacts] = AgentArtifacts,
     slots: int = 1,
+    additional_agents: dict[PersonalHarness, Path] | None = None,
     harness: Literal["codex", "pi"] = "codex",
     before_execute: Callable[[WorkerClaim], Awaitable[None]] | None = None,
 ) -> AsyncGenerator[Scenario, None]:
@@ -262,6 +264,7 @@ async def running_scenario(
         delivered,
         codex_frames=codex_frames,
         slots=slots,
+        additional_agents=additional_agents,
         harness=harness,
     )
     service.records = records(

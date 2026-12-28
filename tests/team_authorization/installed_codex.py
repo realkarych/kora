@@ -889,7 +889,10 @@ async def test_personal_ci_decision_handoff(
         )
         assert deployment.status_code == 201
         release = DeployResponse.model_validate_json(deployment.content)
-        assert release.ir_digest == sha256(compiled.stdout.rstrip(b"\n")).hexdigest()
+        canonical = json.dumps(
+            json.loads(compiled.stdout), sort_keys=True, separators=(",", ":")
+        ).encode("ascii")
+        assert release.ir_digest == sha256(canonical).hexdigest()
         assert await saved_documents(db) == [personal_ir]
         admin = await case.login(browser, "admin")
         viewer = await case.login(browser, "colleague")

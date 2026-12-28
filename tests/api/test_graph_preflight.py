@@ -7,14 +7,13 @@ from pathlib import Path
 import pytest
 from httpx import Response
 
-from kora.api.graph_deployment_limits import IR_BYTES, MAX_REQUEST_BYTES
+from kora.api.graph_deployment_limits import MAX_REQUEST_BYTES
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.routes import RouteName
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tokens import revoke_token
 from kora.graph import CompiledGraph, compile_graph
-from kora.ir.graph_json import TextBudget, render_object
 from kora.ir.json import JsonObject
 from kora.models.errors import ApiErrorCode
 from kora.models.graphs import DeployResponse
@@ -112,7 +111,7 @@ async def test_unpublished_ir_has_the_deploy_digest_even_when_incompatible(
         "Wait for the order update with a timeout instead of sleep(2)."
     )
     digest = sha256(
-        render_object(payload["ir"], TextBudget(IR_BYTES)).encode("ascii")
+        json.dumps(payload["ir"], sort_keys=True, separators=(",", ":")).encode("ascii")
     ).hexdigest()
     before = await start_rows(database)
 
@@ -128,6 +127,7 @@ async def test_unpublished_ir_has_the_deploy_digest_even_when_incompatible(
 
     assert not unsupported.installation.valid
     assert {error.code for error in unsupported.installation.errors} == {"IR018"}
+    assert "KORA_PERSONAL_CODEX" in unsupported.installation.errors[0].message
     assert refused.status_code == 422
     findings = unsupported.installation.model_dump(exclude={"valid"})
     assert error_of(refused).error.details.model_dump() == findings

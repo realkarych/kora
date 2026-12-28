@@ -15,7 +15,7 @@ cd "$HOME/kora-tutorial"
 kora preflight graph.py --json
 ```
 
-Check `installation.valid`. A compatible graph gives exit 0. For an incompatible graph, both text and JSON modes return 1 and include the findings. For example, `installation.errors` may report that the graph requests Codex on a Pi service.
+Check `installation.valid`. A compatible graph gives exit 0. For an incompatible graph, both text and JSON modes return 1 and include the findings. For example, `installation.errors` may report that the graph requests an unavailable Codex executable.
 
 Next check `operator` (your permission to start runs), `account` (the graph account) and `executor` (the available evidence about the worker). For a new team graph, `requires_publication` means you can check the account after publication. A `registration_only` result confirms only registration. On a personal installation, `personal_unverified` means the check did not exercise the agent. The service checks access again at start.
 
@@ -30,9 +30,9 @@ kora deploy graph.py --json
 kora launchable-graphs classify_support --json
 ```
 
-`kora deploy` also accepts compiled `.json`, `.yaml`, or `.yml` files. Check `graph_version_id`, `number`, and `reused` in the JSON receipt. Publishing changed bytes creates the next version number and makes it the default. Publishing identical bytes returns `"reused": true` and leaves the current default unchanged.
+`kora deploy` also accepts compiled `.json`, `.yaml`, or `.yml` files. Check `graph_version_id`, `number`, and `reused` in the receipt. A new definition or execution contract creates the next version and makes it the default. An existing pair returns `"reused": true` and leaves the default unchanged.
 
-Keep the same compiled file when retrying a publication. Reordering JSON fields can change `ir_digest` and create a new version even if `execution_contract_digest` stays the same.
+Kora sorts object keys recursively before computing `ir_digest`. Reordering JSON fields reuses the same version. Array order, values and the supplied `meta.source_digest` still matter. Editing Python source can change that digest. Older versions remain available. Republishing a previously unsorted definition can create one new version after upgrade.
 
 In `kora launchable-graphs classify_support --json`, confirm `graph_version_id`, `number`, and `params_schema` before starting work.
 

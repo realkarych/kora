@@ -367,3 +367,44 @@ async def test_reopen_original_feedback_and_weekly_report_trigger_rules(
             assert results == [weekly, weekly, tickets, tickets]
     finally:
         await database.close_sqlite_serving()
+
+
+@pytest.mark.asyncio
+async def test_personal_dag_routes_each_step_to_its_own_agent(
+    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
+) -> None:
+    body = """
+    first = node.agent(
+        "first", harness=Harness.CODEX, prompt="first",
+        inputs=[Input("ticket", PARAMS)], output_schema=Note,
+    )
+    second = node.agent(
+        "second", harness=Harness.PI, prompt="second",
+        inputs=[Input("draft", first.summary)], output_schema=Note,
+    )
+    third = node.agent(
+        "third", harness=Harness.CLAUDE, prompt="third",
+        inputs=[Input("draft", second.summary)], output_schema=Note,
+    )
+    """
+    answers: dict[str, JsonObject] = {
+        "first": {"text": "draft"},
+        "second": {"text": "checked"},
+        "third": {"text": "done"},
+    }
+    params: JsonObject = {"text": "ticket"}
+
+    async with running_scenario(
+        storage_dir,
+        api_capture,
+        preparer,
+        additional_agents={"pi": storage_dir / "pi", "claude": storage_dir / "claude"},
+    ) as active:
+        result = await active.execute(body, params, answers)
+
+    assert result == answers["third"]
+    assert active.prompts == {
+        "first": {"ticket": params},
+        "second": {"draft": answers["first"]},
+        "third": {"draft": answers["second"]},
+    }

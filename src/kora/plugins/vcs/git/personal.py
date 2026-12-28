@@ -35,12 +35,16 @@ def valid_worktree_parent(parent: Path, source: Path) -> bool:
         return False
     for directory in (parent, *parent.parents):
         try:
-            mode = directory.lstat().st_mode
+            info = directory.lstat()
         except FileNotFoundError:
             continue
         except OSError:
             return False
-        if not stat.S_ISDIR(mode):
+        if not stat.S_ISDIR(info.st_mode):
+            return False
+        if directory in (parent, parent.parent) and (
+            info.st_uid != os.getuid() or info.st_mode & 0o022
+        ):
             return False
     return True
 
@@ -135,7 +139,10 @@ class PersonalRepository:
             raise WorktreeError()
         if not valid_worktree_parent(self.parent, self.source):
             raise WorktreeError()
-        self.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        self.parent.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        self.parent.mkdir(mode=0o700, exist_ok=True)
+        if not valid_worktree_parent(self.parent, self.source):
+            raise WorktreeError()
         worktree = self.parent / ("kora-" + attempt)
         worktree.mkdir(mode=0o700)
         await _git(
@@ -176,6 +183,7 @@ class PersonalRepository:
         if (
             ATTEMPT.fullmatch(attempt) is None
             or worktree != self.parent / ("kora-" + attempt)
+            or not valid_worktree_parent(self.parent, self.source)
             or not canonical_path(worktree)
             or (worktree / ".git").is_symlink()
             or not (worktree / ".git").is_file()

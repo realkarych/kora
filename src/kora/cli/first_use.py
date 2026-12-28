@@ -6,6 +6,8 @@ from pathlib import Path
 
 from kora.client.personal import (
     AGENT_HINTS,
+    MANAGED,
+    PRIMARY,
     STATE_VARIABLE,
     executable_refusal,
     personal_directory,
@@ -139,6 +141,15 @@ class Harness:
         return problem
 
 
+def service_harness(environment: Mapping[str, str]) -> Harness | None:
+    if MANAGED in environment and PRIMARY in environment:
+        for name, variable in VARIABLES.items():
+            if environment[PRIMARY] == name and variable in environment:
+                return Harness(name, environment[variable])
+        return None
+    return select_harness(environment, None, False, default="codex")
+
+
 def select_harness(
     environment: Mapping[str, str],
     codex: str | None,
@@ -147,9 +158,7 @@ def select_harness(
     *,
     default: PersonalHarness | None = None,
 ) -> Harness | None:
-    selected: set[PersonalHarness] = {
-        name for name, key in VARIABLES.items() if key in environment
-    }
+    selected: set[PersonalHarness] = set()
     if codex is not None:
         selected.add("codex")
     if pi:
@@ -158,10 +167,15 @@ def select_harness(
         selected.add("claude")
     if len(selected) > 1:
         return None
+    if not selected:
+        for name in ORDER:
+            if VARIABLES[name] in environment:
+                return Harness(name, environment[VARIABLES[name]])
     if not selected and default is None:
         path = environment.get("PATH", os.defpath)
         for candidate in ORDER:
-            if shutil.which(candidate, path=path):
+            found = shutil.which(candidate, path=path)
+            if found and executable_refusal(str(Path(found).absolute())) is None:
                 return Harness(candidate, automatic=True)
         for candidate in ORDER:
             if not isinstance(Harness(candidate).discover(environment), Refusal):

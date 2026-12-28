@@ -257,5 +257,5 @@ Keep the control-plane boundary unchanged: Python graphs still compile locally i
 ## 4. Explicit non-goals for this phase
 
 - **Live-traffic shadow mode:** Deferred until isolated Docker candidate execution (enforcing read-only or sandboxed side effects) and spend/execution caps are verified in production.
-- Generic prompt playgrounds and judge suites remain outside scope. The [optional CI quote judge](run-review.md#optional-ci-quote-judge) answers one advisory question after a saved run.
+- Generic prompt playgrounds and judge suites remain outside scope. The [optional CI quote judge](run-review.md#optional-ci-quote-judge) answers one advisory question after a saved run. Personal can opt in with `KORA_PERSONAL_JUDGE=1` at startup and `judge=true` for each requested assessment.
 - **Automatic PII redaction into Git:** Failure capture produces a local draft for explicit review rather than relying on best-effort automated redaction.

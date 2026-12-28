@@ -185,6 +185,22 @@ def prepare_personal_result(
     request_digest: str,
     billing: Literal["subscription", "api_key"] = "subscription",
 ) -> PersonalResult:
+    result = personal_session(turn, ledger, billing)
+    return prepare_agent_artifacts(
+        result,
+        model=turn.model,
+        price=price,
+        worker_id=worker_id,
+        attempt_id=attempt_id,
+        node_path=node_path,
+        duration_ms=duration_ms,
+        request_digest=request_digest,
+    )
+
+
+def personal_session(
+    turn: ChatGPTTurn, ledger: UsageLedger, billing: Literal["subscription", "api_key"]
+) -> SessionResult:
     terminal = turn.result
     if terminal.data.subtype == "codex_failed" and terminal.data.is_error:
         raise _turn_failure(terminal.failure_class)
@@ -200,7 +216,7 @@ def prepare_personal_result(
         ledger.note_observation_gap()
     try:
         implementation = FinalizationImplementation(name="codex", version=CODEX_VERSION)
-        result = SessionResult(
+        return SessionResult(
             harness=implementation.name,
             installed_version=implementation.version,
             session_id=None,
@@ -219,16 +235,6 @@ def prepare_personal_result(
             denials_complete=True,
             unconfirmed_calls=UnconfirmedSample(items=(), total=0),
             policy_bypass=False,
-        )
-        return prepare_agent_artifacts(
-            result,
-            model=turn.model,
-            price=price,
-            worker_id=worker_id,
-            attempt_id=attempt_id,
-            node_path=node_path,
-            duration_ms=duration_ms,
-            request_digest=request_digest,
         )
     except ValidationError:
         raise_safe(PersonalResultError())

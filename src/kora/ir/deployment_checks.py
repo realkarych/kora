@@ -13,6 +13,7 @@ from kora.ir.agent_workspace import (
     HARNESS_FIELDS,
     PERSONAL_HARNESSES,
     HarnessOptions,
+    PersonalHarness,
     RepositoryGrant,
     repository_request,
     requires_repository,
@@ -93,6 +94,16 @@ class DeploymentSelection:
     recorded_codex: bool = False
     repository_grants: tuple[RepositoryGrant, ...] = ()
     local_team: bool = False
+    personal_harnesses: frozenset[PersonalHarness] = frozenset()
+
+    def supports_harness(self, name: str) -> bool:
+        return name == self.harness or (
+            self.personal
+            and not self.team_agent
+            and not self.local_team
+            and self.runtime_name == LOCAL_RUNTIME
+            and name in self.personal_harnesses
+        )
 
     @property
     def supports_team_harness(self) -> bool:
@@ -275,10 +286,15 @@ class InstallationChecks:
                             hint=f"Remove {field} from this agent.",
                         )
                     )
-        if isinstance(config, AgentConfig) and config.harness != self.selection.harness:
+        if isinstance(config, AgentConfig) and not self.selection.supports_harness(
+            config.harness
+        ):
             self.refuse(
                 "IR018",
-                "The harness is not configured in this installation.",
+                f"Personal agent {config.harness} is unavailable. Check PATH or "
+                f"KORA_PERSONAL_{config.harness.upper()} and restart the service."
+                if self.selection.personal and config.harness in PERSONAL_HARNESSES
+                else "The harness is not configured in this installation.",
                 path + ("config", "harness"),
                 node,
                 name,

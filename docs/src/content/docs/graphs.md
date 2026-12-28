@@ -84,7 +84,7 @@ def route_ticket() -> None:
     )
 ```
 
-If your personal service runs Pi (`kora setup --pi`), change `harness=Harness.CODEX` to `harness=Harness.PI`. Every agent in the graph must match the harness configured on the service.
+For a Pi step, change `harness=Harness.CODEX` to `harness=Harness.PI` on that node. Use `kora preflight graph.py` to check that the Personal service has every client the graph needs.
 
 ### How the five steps fit together
 
@@ -107,7 +107,7 @@ Exit status `0` confirms valid imports, schemas, ports, CEL syntax, branch targe
 
 ## Run with synthetic tickets
 
-Each new `kora run` calls Codex or Pi and uses your subscription quota. Run `kora setup` (or `kora setup --pi` for Pi) first. If the service is already running on the same harness, `kora setup` reuses it without restarting. To switch between Codex and Pi, stop it with `kora down` first or use a separate `--state-dir` and port.
+Each new `kora run` calls Codex or Pi and uses your subscription quota. Run `kora setup` first. A single Personal service can run both clients if it found them at startup.
 
 ```sh
 kora run graph.py --json \

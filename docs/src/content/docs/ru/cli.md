@@ -14,7 +14,10 @@ sidebar: { label: "Справочник CLI" }
 | `KORA_STATE_DIR` | Каталог локального сервиса (по умолчанию `$HOME/.local/share/kora/personal`), когда `KORA_URL` и `KORA_TOKEN` не заданы. |
 | `KORA_NAMESPACE` | Пространство имён без флага `--namespace` (в локальном режиме по умолчанию `default`). |
 | `KORA_CA_BUNDLE` | Путь к файлу сертификатов вашего удостоверяющего центра для HTTPS (`SSL_CERT_FILE` игнорируется). В локальном режиме не задавайте. |
-| `KORA_PERSONAL_CLAUDE`, `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | В Personal выберите одну доверенную совместимую программу для `setup`, `up`, `api` и `doctor --personal`. Подходят симлинки и обёртки. Воркеры Team используют закреплённые сборки и отдельные ключи провайдеров. |
+| `KORA_PERSONAL_CLAUDE`, `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | Пути к доверенным программам для одного или нескольких клиентов Personal. Воркеры Team используют отдельно закреплённые программы и ключи провайдеров. |
+| `KORA_WORKTREES_DIR` | Абсолютный путь к рабочим деревьям и патчам Personal. По умолчанию `$KORA_STATE_DIR/worktrees`. |
+| `KORA_PERSONAL_JUDGE` | Задайте `1` при запуске, чтобы использовать основной клиент для [оценки](./compare.md). По умолчанию `0`. |
+| `KORA_BROWSER` | Имя доверенного браузера или абсолютный путь к нему для [open](./console.md). |
 | `KORA_REPOSITORIES` | В Personal укажите [пути к доверенным проектам](./coding.md) через `:` или `,` (имя каталога и HEAD при запуске) или JSON с `path`, `rev` и необязательным `mcp`. |
 | `KORA_MCP_TOKEN` | Отдельный токен для `kora mcp`. В управляемом персональном режиме оставьте переменную незаданной. |
 | `KORA_TEAM_REPOSITORIES` | Коммиты доверенных проектов и разрешения MCP на сервере. На локальном воркере добавьте абсолютный `path` к репозиторию. Если переменная не задана, оба процесса читают `KORA_REPOSITORIES`. |
@@ -54,7 +57,7 @@ kora preflight graph.py --json > preflight.json &&
 - `--param 'KEY=JSON'` передаёт один JSON-литерал (`run`, `trigger`, `schedule set`). Повторяйте для каждого ключа и берите строки в двойные кавычки внутри одинарных.
 - `--idempotency-key KEY` необязателен. По умолчанию `run` и `trigger` запрашивают новый запуск. Ключ полезен для [повтора запроса из скрипта](./runs.md#повтор-запроса-из-скрипта). У `demo --run` есть встроенный ключ. Укажите новый, чтобы повторить демо с новым вызовом модели.
 - `--graph-version gv_ID` закрепляет версию в `trigger`, `launchable-graphs`, `set-default` и `schedule set`.
-- `--state-dir PATH` выбирает локальный каталог состояния в `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open` и `doctor --personal`. Остальные команды читают `KORA_STATE_DIR`.
+- `--state-dir PATH` выбирает локальный каталог состояния в `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open` и `doctor --personal`. Остальные команды читают `KORA_STATE_DIR`. Команда `eval review` также находит каталог Personal по умолчанию.
 - `--wait` и `--timeout SECONDS` задают ожидание от `1` до `600` секунд (по умолчанию `120`) в `trigger` и `result` (`run` и `demo --run` ждут всегда и принимают `--timeout`).
 - `--limit N` и `--cursor TOKEN` листают списки (`1`–`100`) и `kora trace` (`--limit` принимает `1`–`50` только для `--view turns`). Передавая `next_cursor`, сохраняйте те же фильтры, `--attempt`, `--view` и `--limit`.
 
@@ -72,7 +75,7 @@ kora preflight graph.py --json > preflight.json &&
 | `kora update` | Проверка GitHub Releases по запросу и подсказка по обновлению без изменения файлов (`--json`) |
 | `kora up` | Запуск локального сервиса или подключение к уже работающему (`--claude`, `--codex`, `--pi`, `--port`, `--state-dir`, `--json`) |
 | `kora down` | Остановка локального сервиса с сохранением БД и токенов (`--state-dir`, `--json`) |
-| `kora open [RUN_ID]` | Открытие веб-консоли или конкретного запуска в браузере (`--namespace`, `--state-dir`) |
+| `kora open [RUN_ID] [--browser NAME] [--no-open]` | Открыть консоль или запуск либо вывести только приватную ссылку входа (`--namespace`, `--state-dir`) |
 | `kora session` | Текущий владелец и доступные пространства имён (`--cursor`, `--json`) |
 | `kora api` | Запуск локального SQLite API в терминале (`--port`) |
 

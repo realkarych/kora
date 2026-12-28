@@ -20,7 +20,7 @@ If a change was interrupted, refresh the list before retrying. Revoke any token 
 
 Use a single-use link to open the local console (`http://127.0.0.1:<port>`).
 
-`kora open` delegates to the system browser through `/usr/bin/open` on macOS or `/usr/bin/xdg-open` on Linux. It has no browser or profile selector.
+By default `kora open` uses the system browser. Use `kora open --browser chrome` to override `KORA_BROWSER` for one invocation. On macOS choose `chrome`, `arc`, `safari`, `firefox` or an application name. On Linux use an executable name on `PATH`. Both support absolute paths. Supply only a trusted browser without arguments. `kora open --no-open` prints only the one-time sign-in URL, including when you specify a run. Keep it out of logs and chat.
 
 Open the console home screen from the terminal.
 

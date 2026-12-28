@@ -142,6 +142,6 @@ Both `kora compile` and `kora deploy` return structured codes with line numbers 
 | `DSL003` | Invalid input, port, path, retry policy, subgraph connection, or cycle | Check `inputs=[Input("data", PARAMS)]` or `Input("draft", first.summary)` and remove cycles |
 | `DSL011` | Unsupported keyword argument on a node | Compare spelling with the diagnostic hint and remove `retry` from fixed `feedback_report` |
 | `DSL016` | Unknown graph decorator keyword.  Source size, 1,024-token cap, nesting limit, syntax, import, or Pydantic error | Check imports, use `BaseModel` for compact schemas, remove escapes, or fix unsupported model types |
-| `IR018` | Agent `harness` does not match the target service | Set every agent's `harness` to `Harness.CLAUDE`, `Harness.CODEX` or `Harness.PI` to match the running service |
+| `IR018` | The service cannot run this agent’s `harness` | In Personal, install the named client on `PATH` or configure its executable and restart. In Team, check the pinned client. |
 | `IR022` | Invalid inline JSON Schema or unresolved `$ref` | Fix schema keywords and keep references local |
 | `IR028` | Deployment profile mismatch, type incompatibility, or policy refusal | Remove tool policies on personal agents, restrict `feedback_report` topics, or match the service profile |

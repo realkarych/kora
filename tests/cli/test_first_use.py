@@ -15,6 +15,7 @@ from tests.cli.process import kora
 from tests.cli.test_short_path import start_personal
 from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
 from tests.plugins.harness.claude.personal_peer import STREAM, STREAM_INIT
+from tests.plugins.vcs.test_personal_worktree import checkout
 
 __all__ = ["storage_dir"]
 
@@ -479,3 +480,206 @@ sys.exit(1)
     assert b"private-provider-detail" not in log
     for result in (demo, trace, human, events):
         assert b"private-provider-detail" not in result.stdout + result.stderr
+
+
+@pytest.mark.asyncio
+async def test_personal_judge_requires_opt_in_and_uses_only_checked_ci_evidence(
+    storage_dir: Path,
+) -> None:
+    (storage_dir / ".claude").mkdir()
+    executable = storage_dir / "private-claude"
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "prompt = json.load(sys.stdin)['message']['content'][0]['text']\n"
+        "key_source = 'none'\n"
+        "if '--tools' in sys.argv:\n"
+        "    assert 'private-canary' not in prompt and 'Upload cancelled' in prompt\n"
+        "    assert not os.listdir()\n"
+        "    mode = 'read_only'\n"
+        "    answer = json.dumps(dict(label='does_not_support', rationale='Effect', "
+        "quote='Upload cancelled'))\n"
+        "else:\n"
+        "    mode = 'complete'\n"
+        "    answer = json.dumps(dict(next_action='get_upstream_log', "
+        "quote='Upload cancelled'))\n" + STREAM
+    )
+    executable.chmod(0o700)
+    graph = storage_dir / "graph.py"
+    graph.write_text(
+        Path("examples/ci-decision/graph.py")
+        .read_text()
+        .replace("Harness.CODEX", "Harness.CLAUDE")
+    )
+    env = {
+        "HOME": str(storage_dir),
+        "PATH": str(storage_dir),
+        "KORA_PERSONAL_CLAUDE": str(executable),
+        "KORA_PERSONAL_PI": sys.executable,
+    }
+    args = [
+        "run",
+        str(graph),
+        "--json",
+        "--param",
+        'job="package"',
+        "--param",
+        'log="Upload cancelled. Upstream build failed. private-canary"',
+    ]
+    action = json.dumps(
+        {
+            "key": "judge-1",
+            "operation": {
+                "action": "assess",
+                "task_id": "ci_decision",
+                "expected": "get_upstream_log",
+                "judge": True,
+            },
+        }
+    ).encode()
+
+    try:
+        started = await kora(["setup", "--claude"], env)
+        result = await kora(args, env)
+        identity = RunResult.model_validate_json(result.stdout).run_id
+        review = ["eval", "review", identity]
+        disabled = await kora(review, env)
+        machine = await kora([*review, "--json"], env)
+        unavailable = await kora(
+            [*review, "--action"], env, stdin=action.replace(b"judge-1", b"judge-0")
+        )
+        await kora(["down"], env)
+        enabled = await kora(["setup", "--claude"], env | {"KORA_PERSONAL_JUDGE": "1"})
+        receipt = await kora([*review, "--action", "--json"], env, stdin=action)
+        view = await kora([*review, "--json"], env)
+    finally:
+        stopped = await kora(["down"], env)
+
+    assert started.code == enabled.code == stopped.code == 0
+    assert disabled.code == machine.code == receipt.code == view.code == 0
+    assert b"KORA_PERSONAL_JUDGE=1" in disabled.stdout
+    assert unavailable.code == 0
+    assert b"KORA_PERSONAL_JUDGE=1" in unavailable.stdout
+    assert not json.loads(machine.stdout)["judge_enabled"]
+    assert json.loads(view.stdout)["judge_enabled"]
+    assessment = json.loads(receipt.stdout)["entry"]["assessment"]
+    assert assessment["judge"] == "does_not_support"
+    assert assessment["model"] == "claude-sonnet-5-5"
+    assert (assessment["input_tokens"], assessment["output_tokens"]) == (100, 10)
+    assert assessment["needs_human_review"]
+    assert b"private-canary" not in receipt.stdout
+
+
+@pytest.mark.asyncio
+async def test_personal_discovery_checks_each_graph_agent_at_startup(
+    storage_dir: Path,
+) -> None:
+    directory = storage_dir / "state"
+    (storage_dir / "pi").symlink_to(sys.executable)
+    env = {
+        "HOME": str(storage_dir),
+        "PATH": str(storage_dir),
+        "KORA_STATE_DIR": str(directory),
+    }
+    graph = storage_dir / "mixed.py"
+    graph.write_text("""from pydantic import BaseModel
+
+from kora.graph import PARAMS, Harness, Input, Runtime, graph, node
+
+class Note(BaseModel):
+    text: str
+
+@graph(namespace="default", runtime=Runtime.LOCAL)
+def mixed():
+    first = node.agent("first", harness=Harness.CODEX, prompt="first",
+        inputs=[Input("ticket", PARAMS)], output_schema=Note)
+    second = node.agent("second", harness=Harness.PI, prompt="second",
+        inputs=[Input("draft", first.summary)], output_schema=Note)
+    third = node.agent("third", harness=Harness.CLAUDE, prompt="third",
+        inputs=[Input("draft", second.summary)], output_schema=Note)
+""")
+    up = ["setup", "--codex", sys.executable, "--json"]
+    check = ["preflight", str(graph), "--json"]
+    deploy = ["deploy", str(graph), "--json"]
+
+    try:
+        initial = await kora(up, env)
+        missing = await kora(check, env)
+        refused = await kora(deploy, env)
+        await kora(["down"], env)
+        restarted = await kora(up, env | {"KORA_PERSONAL_CLAUDE": sys.executable})
+        available = await kora(check, env)
+        published = await kora(deploy, env)
+    finally:
+        stopped = await kora(["down"], env)
+
+    assert initial.code == restarted.code == stopped.code == 0
+    assert json.loads(restarted.stdout)["harness"] == "codex"
+    errors = json.loads(missing.stdout)["installation"]["errors"]
+    assert [error["code"] for error in errors] == ["IR018"]
+    assert "KORA_PERSONAL_CLAUDE" in errors[0]["message"]
+    assert refused.code == 1
+    assert b"KORA_PERSONAL_CLAUDE" in refused.stdout
+    assert available.code == published.code == 0
+    assert json.loads(available.stdout)["installation"]["valid"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("override", [False, True])
+async def test_managed_coding_paths_follow_personal_state(
+    storage_dir: Path, override: bool
+) -> None:
+    home = storage_dir.resolve()
+    _, request = checkout(home)
+    (home / ".claude").mkdir()
+    executable = home / "local-claude"
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "json.load(sys.stdin)\n"
+        "assert Path('data').read_text() == 'original\\n'\n"
+        "Path('data').write_text('edited\\n')\n"
+        "mode = 'complete'\n"
+        "key_source = 'none'\n"
+        "answer = json.dumps(dict(report='edited'))\n" + STREAM
+    )
+    executable.chmod(0o700)
+    graph = home / "edit.py"
+    graph.write_text(f"""from pydantic import BaseModel
+from kora.graph import PARAMS, Harness, Input, Runtime, graph, node
+
+class Summary(BaseModel):
+    report: str
+
+@graph(namespace="default", runtime=Runtime.LOCAL)
+def edit():
+    step = node.agent("edit", harness=Harness.CLAUDE, prompt="edit",
+        repo="demo", rev="{request.rev}", inputs=[Input("data", PARAMS)],
+        output_schema=Summary)
+""")
+    state = home / "custom-state"
+    root = home / "work" if override else state / "worktrees"
+    environment = {
+        "HOME": str(home),
+        "KORA_STATE_DIR": str(state),
+        "KORA_REPOSITORIES": str(home / "demo"),
+        "KORA_PERSONAL_CLAUDE": str(executable),
+    }
+    if override:
+        environment["KORA_WORKTREES_DIR"] = str(root)
+
+    try:
+        started = await kora(["setup", "--claude"], environment)
+        result = await kora(["run", str(graph), "--json"], environment)
+    finally:
+        stopped = await kora(["down"], environment)
+
+    assert started.code == stopped.code == 0
+    assert result.code == 0, result.stdout
+    attempt = RunResult.model_validate_json(result.stdout).attempt_id
+    worktree = root / "demo" / f"kora-{attempt.removeprefix('att_')}"
+    assert (worktree / "data").read_text() == "edited\n"
+    assert "+edited" in worktree.with_suffix(".patch").read_text()
+    assert (home / "demo/data").read_text() == "personal change\n"
+    assert (state / "worktrees").exists() is not override

@@ -120,7 +120,7 @@ def main() -> None:
             cli(directory, env, "result", result.run_id, "--json")
         )
     worktree = (
-        Path.home() / "src/worktrees" / project.name / ("kora-" + result.attempt_id[4:])
+        directory / "worktrees" / project.name / ("kora-" + result.attempt_id[4:])
     )
     if (
         saved != result

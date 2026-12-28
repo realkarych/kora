@@ -62,7 +62,7 @@ from kora.engine.run_promotion_read import PromotionReadLimits
 from kora.engine.run_settlement import QueuedTeamAttempt, RunSettlementState, settle_run
 from kora.engine.team_execution import TeamExecution
 from kora.engine.wait_events import activate_wait_event, due_wait_event
-from kora.ir.agent_workspace import RepositoryGrant
+from kora.ir.agent_workspace import PersonalHarness, RepositoryGrant
 from kora.ir.checked_review import KINDS
 from kora.ir.document import GraphDocument
 from kora.ir.personal_dag import MAX_ATTEMPTS, RETRYABLE
@@ -110,6 +110,7 @@ async def admit_staging_inventory(
     local_team: bool = False,
     harness: str | None = None,
     runtime_name: str | None = None,
+    personal_harnesses: frozenset[PersonalHarness] = frozenset(),
     repository_grants: tuple[RepositoryGrant, ...] = (),
     expected_nodes: dict[str, str] | None = None,
 ) -> bool:
@@ -120,6 +121,7 @@ async def admit_staging_inventory(
         local_team=local_team,
         harness=harness,
         runtime_name=runtime_name,
+        personal_harnesses=personal_harnesses,
         repository_grants=repository_grants,
     )
     if not await _admitted_nodes(connection, run_id, profile, expected_nodes):
@@ -362,6 +364,7 @@ class StagingMaintenance:
     harness: str | None = None
     runtime_name: str | None = None
     repository_grants: tuple[RepositoryGrant, ...] = ()
+    personal_harnesses: frozenset[PersonalHarness] = frozenset()
 
     def _profile(self) -> StagingProfile:
         team = self.team
@@ -377,6 +380,7 @@ class StagingMaintenance:
             runtime_name=team.runtime
             if team is not None and self.runtime_name is None
             else self.runtime_name,
+            personal_harnesses=self.personal_harnesses,
             repository_grants=self.repository_grants,
         )
 

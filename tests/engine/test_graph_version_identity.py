@@ -17,6 +17,7 @@ from kora.engine.graph_version_identity import (
     prepare_graph_version_identity,
     read_graph_version_identity,
 )
+from kora.ir.graph_json import render_deployment_ir
 from kora.ir.json import JsonObject
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import DIGEST, START, Seeder
@@ -108,6 +109,23 @@ def test_graph_version_digests_match_the_approved_exact_inputs() -> None:
     assert short_pair.value.reason is GraphValueFailure.BUDGET
     assert short_read.value.reason is GraphValueFailure.BUDGET
     assert short_read_pair.value.reason is GraphValueFailure.BUDGET
+
+
+def test_deployment_sorts_nested_ir_keys_and_preserves_arrays() -> None:
+    first = {"z": [{"b": 1, "a": 2}, 3], "a": 0}
+    equivalent = {"a": 0, "z": [{"a": 2, "b": 1}, 3]}
+    changed = {"a": 0, "z": [3, {"a": 2, "b": 1}]}
+    expected = '{"a":0,"z":[{"a":2,"b":1},3]}'
+
+    encoded = render_deployment_ir(first, len(expected))
+    reordered = render_deployment_ir(equivalent, len(expected))
+    other = render_deployment_ir(changed, len(expected))
+    with pytest.raises(GraphValueRejected) as short:
+        render_deployment_ir(first, len(expected) - 1)
+
+    assert encoded == reordered == expected
+    assert other != encoded
+    assert short.value.reason is GraphValueFailure.BUDGET
 
 
 def test_graph_version_digest_streams_exact_large_canonical_texts() -> None:
