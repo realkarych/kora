@@ -569,10 +569,15 @@ export default function RunTimeline({
     }
     if (event.kind !== 'node.failed') return null
     const reason = failureReason(event, page?.items ?? [])
+    let guidance: ReactNode = 'Check the events for this step.'
+    if (reason === 'artifact_invalid') {
+      guidance = <>The step output failed validation. Check {canReadInputs && 'the run inputs and '}the step’s output schema.</>
+    } else if (reason === 'missing_message_id') {
+      guidance = 'A required ID is missing. For Merge, compare the IDs in the input named by coverage '
+        + 'with the combined IDs from the other inputs.'
+    }
     return <div className="step-actions">
-      <p>{reason === 'artifact_invalid'
-        ? <>The step output failed validation. Check {canReadInputs && 'the run inputs and '}the step’s output schema.</>
-        : 'Check the events for this step.'}</p>
+      <p>{guidance}</p>
       {canReadInputs && <button type="button" aria-haspopup="dialog" onClick={() => { jump('Inputs') }}>Run inputs</button>}
       {inspector && artifacts && <button type="button" aria-haspopup="dialog" onClick={() => { jump('Artifacts') }}>Run artifacts</button>}
     </div>

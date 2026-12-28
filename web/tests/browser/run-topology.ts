@@ -767,6 +767,22 @@ async function checkLongJoin(output: string) {
 }
 
 export async function runTopologyChecks(output: string) {
+  for (const personal of [true, false]) {
+    await journey('disabled', async (page, diagnostics) => {
+      const items = [{ ...row(3, 'node.waiting', 'assemble', 1), reason: null },
+        row(2, 'node.ready', 'assemble', 1), row(1, 'run.started')]
+      const details = page.locator('.step-overview')
+      await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
+      await page.route(version, route => route.fulfill({ json: { ...topology, root: chain(['assemble']) } }))
+
+      await page.goto(url)
+      await details.waitFor()
+
+      assert.match(await page.locator('#map-assemble').innerText(), /Waiting · reason unknown/u)
+      assert.equal((await details.innerText()).includes('Another step may be using the worker.'), personal)
+      diagnostics.check()
+    }, personal, true)
+  }
   await checkFirstScreen(output)
   await checkEventDenial()
   await checkMissingGraph()
@@ -1449,6 +1465,14 @@ export async function checkFirstScreen(output: string) {
         : 'Check the events for this step.')
       assert.equal(artifacts, 1)
     }
+
+    records = [row(4, 'run.failed'), { ...failure, reason: 'missing_message_id' }, start]
+    await page.reload()
+    await page.locator('#map-validate').waitFor()
+
+    assert.match(await page.locator('.step-overview').innerText(), /missing_message_id/u)
+    assert.match(await page.locator('.step-actions p').innerText(), /A required ID is missing.*coverage/u)
+    assert.equal(artifacts, 1)
 
     graph = 'release_checks'
     records = [row(4, 'run.failed'), failure, attempt, start]

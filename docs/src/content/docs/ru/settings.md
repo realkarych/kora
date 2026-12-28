@@ -28,7 +28,7 @@ unset KORA_URL KORA_TOKEN KORA_CA_BUNDLE KORA_MCP_TOKEN KORA_NAMESPACE
 export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
 ```
 
-Флаг `--state-dir` принимают `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open` и `doctor --personal`. Команды без `--state-dir` (например `cost`, `inputs`, `artifacts`, `artifact`, `lineage`, `actions`, `cancel`, `session`, `schedule`, `webhook` и `eval compare`) требуют `KORA_STATE_DIR` или пару `KORA_URL` и `KORA_TOKEN`.
+Флаг `--state-dir` принимают `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `runs resolve`, `runs signal`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `actions`, `poll`, `extensions`, `secrets`, `open` и `doctor --personal`. Команды без `--state-dir` (например `cost`, `inputs`, `artifacts`, `artifact`, `lineage`, `cancel`, `session`, `schedule`, `webhook` и `eval compare`) требуют `KORA_STATE_DIR` или пару `KORA_URL` и `KORA_TOKEN`.
 
 ## Несколько каталогов состояния и порты
 

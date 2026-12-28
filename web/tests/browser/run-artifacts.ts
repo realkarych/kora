@@ -296,7 +296,9 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(requests.length, 0)
 
   await page.locator('.inspect-event').press('Enter')
-  await page.getByText('Check the events for this step.').waitFor()
+  await page.locator('#event-inspector .step-actions p').waitFor()
+  assert.equal(await page.locator('#event-inspector .step-actions p').innerText(),
+    'A required ID is missing. For Merge, compare the IDs in the input named by coverage with the combined IDs from the other inputs.')
   assert.equal(await page.getByText(/Open an earlier summary/u).count(), 0)
   assert.equal(requests.length, 0)
   await press(page, 'Run artifacts')

@@ -138,6 +138,7 @@ def refine_workflow() -> None:
 - The outer graph must contain no `branch(...)` calls when using `@subgraph`.
 - Inside the body, declare exactly one binary `branch(...)` taking one complete `StructuredOutput` input (no `select(...)`). Route one side to `FAIL_ATTEMPT` and the other to a local step leading to the terminal output.
 - End the body with `return Export("result", accept.output)`. The first argument names the output on the outer node (`refined.result`). The second must be one complete structured output from the last step of the successful path, without `select(...)` or `optional(...)`.
+- For a custom name, use `return Export("approval_text", accept.output)` and read it with `Input("note", refined.port)`. The graph keeps the name `approval_text`. Writing `refined.approval_text` gives `DSL003`.
 - Set `attempt_invariant=True` only on agents or transforms inside a `@subgraph`. An invariant step may depend only on `PARAMS` and other invariant steps, and must finish before the branch. Kora executes it once on iteration 1 and reuses its artifact on later iterations.
 - Later iterations start fresh. Iteration 2 of `draft` receives no implicit copy of iteration 1's rejected draft or check result. You can also combine step-level `retry` on a body node with `max_attempts` on the enclosing wrapper.
 

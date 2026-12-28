@@ -35,6 +35,10 @@ Read two things from that output.
 
 Copy an `att_` ID from `kora events` into `att_id` and pass `--attempt` to pin a retry or subgraph round. `--view prompt` shows what Kora prepared (the harness may add instructions) and `kora inputs` shows the run parameters. Only `dispatched` confirms the request was sent.
 
+A `node.waiting` event with null `reason` and `attempt_id` leaves the cause unknown. All runs on one Personal service share one execution slot. Several runs can show `running` while one attempt is executing. Read the events again for the same run. A waiting step can return to `node.ready`. Look for `attempt.claimed` to see when the worker took the attempt. Starting a new run can repeat effects.
+
+For `missing_message_id`, open the failed step. For `Merge`, find the input named by `coverage`. Compare its IDs with the combined IDs from the other inputs. Check the run parameters and any preceding outputs you can access. A dependent step marked `upstream_failed` may have no attempt of its own.
+
 CEL can fail while evaluating a branch, before an attempt exists. A `node.failed` event with `cel_bound_exceeded` can therefore have no `attempt_id`. Check the run status and the node’s `reason` even when the last attempt succeeded. With `--json`, `trace` describes the selected attempt. Use `events` to inspect the run.
 
 ```sh
