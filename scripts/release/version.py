@@ -65,6 +65,10 @@ def assets(version: str) -> list[str]:
     ] + [f"kora_{version}_{arch}.deb" for arch in ("amd64", "arm64")]
 
 
+def sdk_files(version: str) -> tuple[str, str]:
+    return f"kora_ai-{version}-py3-none-any.whl", f"kora_ai-{version}.tar.gz"
+
+
 def checksum(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -81,6 +85,7 @@ def unpack(archive: Path, digest: str, directory: Path, sha: str, version: str) 
         "apt/dists/stable/Release",
         "assets/SHA256SUMS",
         *(f"assets/{name}" for name in assets(version)),
+        *(f"sdk/{name}" for name in sdk_files(version)),
         *(
             f"apt/dists/stable/main/binary-{arch}/Packages{suffix}"
             for arch in ("amd64", "arm64")
@@ -105,6 +110,11 @@ def unpack(archive: Path, digest: str, directory: Path, sha: str, version: str) 
         shutil.copyfile(package, pool / package.name)
 
 
+def check_asset(file: Path) -> None:
+    if not file.is_file() or not 0 < file.stat().st_size < 100 * 1024**2:
+        raise ValueError(f"Missing or oversized asset {file.name}")
+
+
 def verify(directory: Path, sha: str, version: str) -> None:
     if (
         any(path.is_symlink() for path in directory.rglob("*"))
@@ -112,6 +122,11 @@ def verify(directory: Path, sha: str, version: str) -> None:
         or (directory / "revision").read_text() != sha + "\n"
     ):
         raise ValueError("Unexpected candidate revision or symlink")
+    sdk = directory / "sdk"
+    if {path.name for path in sdk.iterdir()} != set(sdk_files(version)):
+        raise ValueError("Unexpected SDK inventory")
+    for name in sdk_files(version):
+        check_asset(sdk / name)
     files = directory / "assets"
     names = assets(version)
     if {file.name for file in files.iterdir()} != {*names, "SHA256SUMS"}:
@@ -119,8 +134,7 @@ def verify(directory: Path, sha: str, version: str) -> None:
     manifest = ""
     for name in names:
         file = files / name
-        if not file.is_file() or not 0 < file.stat().st_size < 100 * 1024**2:
-            raise ValueError(f"Missing or oversized asset {name}")
+        check_asset(file)
         manifest += f"{checksum(file)}  {name}\n"
     if (files / "SHA256SUMS").read_bytes() != manifest.encode("ascii"):
         raise ValueError("Incorrect release checksums")

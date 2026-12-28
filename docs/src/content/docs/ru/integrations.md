@@ -37,12 +37,14 @@ printf 'Authorization: Bearer %s\n' "$KORA_TOKEN" | \
 
 ## Асинхронный Python-клиент
 
-Асинхронный клиент `kora.Client` (он же `KoraClient`) входит в установленный Python Kora. В примере ниже указан путь сборки из исходников (`$HOME/.local/share/kora/app/bin/python`). Для пакетной установки замените его на `<bundle>/runtime/bin/python3.11` (например `/usr/lib/kora/runtime/bin/python3.11` для APT). Для приватного HTTPS CA передайте `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])`.
+Установите Python SDK в проект с Python 3.11 или новее командой `uv add kora-ai` или `pip install kora-ai` в активном виртуальном окружении. Выберите этот же интерпретатор в IDE. CLI из Homebrew или APT использует собственный Python.
+
+Имя `kora.Client` указывает на асинхронный класс `KoraClient`. Ниже используется `uv run python`. Если вы установили SDK через pip, замените эту команду на `python` в активном окружении. Для приватного HTTPS CA передайте `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])`.
 
 В том же терминале с заданными `KORA_URL`, `KORA_TOKEN` и `run_id` прочитайте сохранённый результат и обзор трассировки попытки.
 
 ```sh
-"$HOME/.local/share/kora/app/bin/python" - "$run_id" <<'PY'
+uv run python - "$run_id" <<'PY'
 import asyncio
 import os
 import sys

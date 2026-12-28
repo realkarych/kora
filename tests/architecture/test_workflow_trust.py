@@ -69,6 +69,7 @@ ALLOWED_WRITE_SCOPES = frozenset(
         "pages.yml:deploy:pages",
         "publish.yml:publish:actions",
         "publish.yml:publish:contents",
+        "publish.yml:pypi:id-token",
     }
 )
 ALLOWED_TRIGGERS = frozenset({"pull_request", "push", "schedule", "workflow_dispatch"})
@@ -123,6 +124,7 @@ ALLOWED_SECRET_SITES = frozenset(
         "ci.yml:jobs:report-master-lanes:steps:report:env:GITHUB_TOKEN",
         "publish.yml:jobs:review:steps:candidate:env:GH_TOKEN",
         "publish.yml:jobs:publish:steps:download:env:GH_TOKEN",
+        "publish.yml:jobs:pypi:steps:download:env:GH_TOKEN",
         "publish.yml:jobs:publish:steps:sign:env:KORA_APT_SIGNING_KEY",
         "publish.yml:jobs:publish:steps:sign:env:KORA_APT_PASSPHRASE",
         "publish.yml:jobs:publish:steps:distribute:env:GH_TOKEN",
@@ -1315,6 +1317,7 @@ def test_only_owner_release_builds_can_request_publication_from_master() -> None
     jobs = table(workflow["jobs"])
     review = table(jobs["review"])
     publish = table(jobs["publish"])
+    pypi = table(jobs["pypi"])
 
     assert table(packages["on"])["release"] == {"types": ["published"]}
     assert source["if"] == (
@@ -1324,7 +1327,7 @@ def test_only_owner_release_builds_can_request_publication_from_master() -> None
     )
     assert packages["name"] == "Release packages"
     assert workflow["on"] == PUBLISH_TRIGGER
-    assert set(jobs) == {"review", "publish"}
+    assert set(jobs) == {"review", "publish", "pypi"}
     assert review["if"] == (
         master + " && github.event.workflow_run.event == 'release'"
         " && github.event.workflow_run.conclusion == 'success'"
@@ -1350,7 +1353,16 @@ def test_only_owner_release_builds_can_request_publication_from_master() -> None
         "group": "kora-publication",
         "cancel-in-progress": False,
     }
-    for job in (review, publish):
+    assert pypi["needs"] == ["review", "publish"]
+    assert pypi["if"] == publish["if"]
+    assert pypi["environment"] == "kora-release"
+    assert pypi["concurrency"] == publish["concurrency"]
+    assert pypi["permissions"] == {
+        "actions": "read",
+        "contents": "read",
+        "id-token": "write",
+    }
+    for job in (review, publish, pypi):
         assert job["runs-on"] == "ubuntu-24.04"
         assert "continue-on-error" not in job
         assert "env" not in job
@@ -1372,6 +1384,29 @@ def test_only_owner_release_builds_can_request_publication_from_master() -> None
         "GH_TOKEN": "${{ github.token }}",
         "APPROVED": "${{ needs.review.outputs.review }}",
     }
+
+    assert step_list(pypi) == [
+        checkout,
+        {
+            "name": "Verify the approved candidate for the latest release",
+            "id": "download",
+            "env": step_list(publish)[1]["env"],
+            "run": "scripts/release/candidate.sh pypi",
+        },
+        {
+            "name": "Publish the approved SDK with OIDC",
+            "run": (
+                "archive=$(python3 -I scripts/ci/acquire.py fetch "
+                '"$RUNNER_TEMP/kora-acquisitions" '
+                "uv-0.13.15-x86_64-unknown-linux-gnu)\n"
+                'tar -xzf "$archive" -C "$RUNNER_TEMP" uv-x86_64-unknown-linux-gnu/uv\n'
+                '"$RUNNER_TEMP/uv-x86_64-unknown-linux-gnu/uv" publish --no-config '
+                "--trusted-publishing always \\\n"
+                "  --check-url https://pypi.org/simple "
+                '"$RUNNER_TEMP/kora-release/candidate/sdk/"*\n'
+            ),
+        },
+    ]
 
 
 def test_pages_publishes_only_the_checked_master_build() -> None:

@@ -54,6 +54,17 @@ These four messages and their expected categories are built into Kora. The previ
 
 **[Start the CI tutorial](./index.md)** with one Python file. If your team already has a server, [sign in to Team](./team.md).
 
+## Python SDK for your project and IDE
+
+Homebrew, APT and archive installs run the CLI in an isolated Python environment. For editor completions, graph compilation and the [async client](./integrations.md), install the SDK in your Python 3.11 or newer project. Run `uv add kora-ai` in the project directory or `pip install kora-ai` in an active virtual environment.
+
+Select that interpreter in your IDE (usually `.venv/bin/python` with uv). Check the `kora` imports in the IDE console. The CLI and server are separate installs.
+
+```python
+from kora import Client, Graph, compile_graph
+from kora.graph import graph, node
+```
+
 ## Other packages and updates
 
 ### APT on Debian or Ubuntu

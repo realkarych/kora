@@ -37,12 +37,14 @@ Health checks at `/healthz` and signed deliveries at `/api/v1/hooks/...` accept 
 
 ## Use the async Python client
 
-`kora.Client` is the asynchronous `KoraClient` that ships inside Kora's installed Python environment. The example below uses the source-install path (`$HOME/.local/share/kora/app/bin/python`). On a package install, use `<bundle>/runtime/bin/python3.11` instead (for example `/usr/lib/kora/runtime/bin/python3.11` on APT). Pass `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])` when connecting to a private HTTPS CA.
+Install the Python SDK in a Python 3.11 or newer project with `uv add kora-ai` or use `pip install kora-ai` in an active virtual environment. Select the same interpreter in your IDE. The Homebrew and APT CLI bundles use their own Python.
+
+`kora.Client` is an alias for the asynchronous `KoraClient`. The example uses `uv run python`. With pip, use `python` in the activated environment instead. Pass `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])` when connecting to a private HTTPS CA.
 
 From the same shell with `KORA_URL`, `KORA_TOKEN`, and `run_id` set, read both the saved result and its attempt trace outline.
 
 ```sh
-"$HOME/.local/share/kora/app/bin/python" - "$run_id" <<'PY'
+uv run python - "$run_id" <<'PY'
 import asyncio
 import os
 import sys
