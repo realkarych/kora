@@ -97,17 +97,22 @@ ln -s "$moved/bin/kora" "$work/kora"
 [[ "$("$work/kora" --version)" == "kora $version" ]]
 [[ "$("$moved/runtime/bin/kora" --version)" == "kora $version" ]]
 [[ "$("$moved/bin/kora-runner" --version)" == "kora-runner $version" ]]
-mkdir -m 700 "$work/home"
-clean=(env -i HOME="$work/home" PATH=/usr/bin:/bin "$work/kora")
-"${clean[@]}" demo --json > "$work/demo.json"
-if [[ "$system-$arch" != darwin-arm64 ]]; then
-  if "${clean[@]}" setup 2> "$work/refusal"; then
-    echo "Personal startup accepted an unsupported platform" >&2
+(
+  home=$(mktemp -d /tmp/kora-home.XXXXXXXX)
+  trap 'rm -r "$home"' EXIT
+  clean=(env -i HOME="$home" PATH=/usr/bin:/bin "$work/kora")
+  "${clean[@]}" demo --json > "$work/demo.json"
+  state="$home/.local/share/kora"
+  [[ ! -e "$state" ]]
+  setup_status=0
+  "${clean[@]}" setup 2> "$work/refusal" || setup_status=$?
+  if [[ $setup_status != 78 ]]; then
+    echo "Expected setup without an agent to exit 78, got $setup_status" >&2
     exit 1
   fi
-  grep -F 'requires macOS on Apple silicon' "$work/refusal"
-  [[ ! -e "$work/home/.local/share/kora" ]]
-fi
+  grep -F 'Codex executable is missing.' "$work/refusal"
+  rmdir "$state/personal/.kora-data" "$state/personal" "$state"
+)
 "$work/kora" compile examples/feedback/graph.py --format json > "$work/feedback.json"
 "$moved/runtime/bin/python3.11" -I -B scripts/release/check_bundle.py "$moved" "$work/feedback.json"
 if [[ "$system" == linux ]]; then

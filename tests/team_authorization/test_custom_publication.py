@@ -102,6 +102,7 @@ async def test_confluence_review_uses_the_inbox_result_and_exact_destination(
                 page = ExternalActionPage.model_validate_json(response.content)
                 if page.items and page.items[0].status == "created":
                     break
+                await asyncio.sleep(0.05)
 
     assert len(host.pages) == 1
     assert host.pages[0].content == content
