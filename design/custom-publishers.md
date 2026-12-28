@@ -29,6 +29,8 @@ For code the trusted checker opens a commit-bound request with `code_review_form
 
 For services the [authority check](../src/kora/engine/publication_authority.py) requires the exact approved Inbox revision, context artifact, result digest, schema and source checks. It verifies the stored artifact is present and valid, checks its size and hashes the supplied bytes again. The actor must be a user with current Viewer, transcript and approval rights. Both paths check the graph account revision for the run and the installation grant. Code requires an active run. A service may also consume the final scheduling mark of a successful run because ordinary Inbox approval settles the graph in the decision transaction. Cancellation, failure and expiry do not grant delivery.
 
+If the publisher sees a pending step and the run succeeds before maintenance acquires the run lock, maintenance leaves the scheduling mark in place. The next scheduler pass checks the approved result before retiring the mark.
+
 ## Durable dispatch and operator recovery
 
 The intent digest is SHA-256 of canonical UTF-8 JSON. It includes the run and node, grant, destination including action kind and constraints, approval ID and revision when required, artifact version and digest, check digests, and the base and head for code. Changing any binding invalidates the reservation.

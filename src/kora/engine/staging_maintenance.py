@@ -542,6 +542,7 @@ class StagingMaintenance:
         startup: bool = False,
         observed_at: datetime | None = None,
         event_wait: str | None = None,
+        publication_pending: bool = False,
     ) -> bool:
         if stopped() or not is_identifier(run_id):
             return False
@@ -559,6 +560,8 @@ class StagingMaintenance:
                 parent = await self._parent(writer, run_id)
                 if parent is None:
                     await self._require_recovered(writer, attempt_id, startup)
+                    return False
+                if publication_pending and parent.status == "succeeded":
                     return False
                 scope = GraphResourceScope(
                     parent.namespace_id, parent.graph_id, parent.graph_version_id
@@ -754,6 +757,7 @@ class StagingMaintenance:
         self, run_id: str, *, deadline: float, stopped: Callable[[], bool]
     ) -> bool:
         team = self.team
+        publication_pending = False
         if (
             team is not None
             and team.publication is not None
@@ -774,8 +778,9 @@ class StagingMaintenance:
                 return False
             except (PublisherRefused, ValidationError):
                 result = None
-            if result is not None:
+            if isinstance(result, bool):
                 return result
+            publication_pending = result == "pending"
         if (
             team is not None
             and team.repair is not None
@@ -803,4 +808,6 @@ class StagingMaintenance:
                 return False
             if progress is not None:
                 return progress
-        return await self._apply(run_id, deadline, stopped)
+        return await self._apply(
+            run_id, deadline, stopped, publication_pending=publication_pending
+        )

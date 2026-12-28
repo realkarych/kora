@@ -33,6 +33,7 @@ from kora.engine.bound_approval import (
 from kora.engine.custom_publishers import (
     Operation,
     PublicationPlan,
+    PublicationProgress,
     PublicationState,
     advance_publication,
     publication_state,
@@ -168,7 +169,7 @@ class Stand:
             lambda: False,
         )
 
-    async def advance_plan(self, payload: bytes = CONTENT) -> bool | None:
+    async def advance_plan(self, payload: bytes = CONTENT) -> PublicationProgress:
         async def checked(run_id: str, node_id: str) -> tuple[PublicationIntent, bytes]:
             assert (run_id, node_id) == (self.case.run_id, self.case.node_id)
             return self.intent, payload

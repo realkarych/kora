@@ -6,7 +6,7 @@ from hashlib import sha256
 from typing import Generic, Literal, Self, TypeVar
 
 from pydantic import model_validator
-from sqlalchemy import select, update
+from sqlalchemy import and_, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.connection import Database
@@ -38,6 +38,7 @@ from kora.protocols.publisher import (
 
 RESERVATION_LIFETIME = timedelta(minutes=1)
 Operation = Literal["publish", "create", "lookup"]
+PublicationProgress = bool | Literal["pending"] | None
 Result = TypeVar("Result")
 
 
@@ -354,27 +355,35 @@ class PublicationPlan:
         clock: Clock,
         deadline: float,
         stopped: Callable[[], bool],
-    ) -> bool | None:
+    ) -> PublicationProgress:
         grant, node = self.grant, node_instance.c
         async with database.read_snapshot(deadline=deadline) as reader:
             row = (
                 await reader.execute(
                     select(node.id, run.c.status, run.c.needs_scheduling)
-                    .join(run, run.c.id == node.run_id)
+                    .outerjoin_from(
+                        run,
+                        node_instance,
+                        and_(
+                            node.run_id == run.c.id,
+                            node.top_level.is_(True),
+                            node.node_path == grant.step,
+                            node.status == "succeeded",
+                        ),
+                    )
                     .where(
                         run.c.id == run_id,
                         run.c.namespace_id == grant.namespace_id,
                         run.c.graph_id == grant.graph_id,
                         run.c.graph_version_id == grant.graph_version_id,
-                        node.top_level.is_(True),
-                        node.node_path == grant.step,
-                        node.status == "succeeded",
                     )
                 )
             ).one_or_none()
             if row is None:
                 return None
             key, status, scheduled = row
+            if key is None:
+                return "pending" if status in ("pending", "running") else None
             previous = await publication_state(reader, key)
             if previous is not None and previous.stage == "closed":
                 return None
