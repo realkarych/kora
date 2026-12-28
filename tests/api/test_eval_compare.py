@@ -566,7 +566,11 @@ async def test_wrong_result_identity_and_read_budgets_discard_the_entire_report(
 
     assert response.status_code == status
     if status == 409:
-        assert response.json()["error"]["details"] == {"reason": "read_budget_exceeded"}
+        error = response.json()["error"]
+        assert error["details"] == {"reason": "read_budget_exceeded"}
+        assert error["retryable"] is False
+        assert "time or size limit" in error["message"]
+        assert "compare the same saved runs later" in error["message"]
     assert "ticket-" not in response.text
     assert EXPECTED_CANARY not in response.text
     assert RAW not in str(api_capture.finish())

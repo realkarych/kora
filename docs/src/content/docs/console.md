@@ -53,7 +53,7 @@ Click a run to open the exact version of the graph that ran. Active runs refresh
 
 *A completed `route_ticket` run with the `choose` panel open, `link` succeeded, and `review` skipped.*
 
-For **Waiting · reason unknown**, check **Events** for progress on the same run. A Personal service runs one attempt at a time. Even independent steps can wait for the worker. The event does not identify the cause. A confirmed review request shows **Waiting for review**. [Read the run events](./runs.md).
+For **Waiting · reason unknown**, check **Events** for the same step. After `wait.opened`, look for `wait.resolved` or `wait.timed_out`. A step can also wait for the worker because a Personal service runs one attempt at a time. A confirmed review request shows **Waiting for review**. [Read the run events](./runs.md).
 
 To inspect an attempt, open **Inspect step and attempts**, pick an attempt, and click **Show attempt trace** to open the trace outline. If **Show validation diagnosis** appears, click it to load **Validation diagnosis**. Separately, when **Show prompt & inputs** is available, click it to load **Rendered Kora prompt** and **Resolved inputs**.
 

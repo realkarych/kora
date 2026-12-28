@@ -783,6 +783,21 @@ export async function runTopologyChecks(output: string) {
       diagnostics.check()
     }, personal, true)
   }
+  await journey('disabled', async (page, diagnostics) => {
+    const items = [row(4, 'wait.opened', 'confirm_size', 2), row(3, 'node.waiting', 'confirm_size', 2),
+      row(2, 'node.ready', 'confirm_size', 2), row(1, 'run.started')]
+    const root = { nodes: [{ id: 'confirm_size', kind: 'command', body: null }], edges: [] }
+    const details = page.locator('.step-overview')
+    await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
+    await page.route(version, route => route.fulfill({ json: { ...topology, root } }))
+
+    await page.goto(url)
+    await details.waitFor()
+
+    assert.match(await details.innerText(), /This step opened an event wait/u)
+    assert.doesNotMatch(await details.innerText(), /Another step may be using the worker/u)
+    diagnostics.check()
+  }, true, true)
   await checkFirstScreen(output)
   await checkEventDenial()
   await checkMissingGraph()
