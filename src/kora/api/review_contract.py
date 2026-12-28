@@ -69,7 +69,7 @@ def _implicit(graph: Graph) -> Contract | None:
                     return Legacy.CI
                 if set(props) == {"file", "action", "seconds"}:
                     return Legacy.CHECKOUT
-    return _legacy(graph.id)
+    return None
 
 
 async def contract(

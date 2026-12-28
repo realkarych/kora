@@ -13,6 +13,7 @@ from kora.__main__ import personal_access
 from kora.api.application import create_application
 from kora.api.graph_deployment_limits import IDENTITY
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.review_contract import Legacy, contract
 from kora.api.run_result_route import RunResultRoute
 from kora.client import KoraClient
 from kora.client.extension_files import binding_file, provision
@@ -20,6 +21,7 @@ from kora.client.personal import personal_security
 from kora.conformance.capture import Capture
 from kora.db.bootstrap import initialize
 from kora.db.connection import Database
+from kora.db.run_reviews import source as review_source
 from kora.db.tables import graph, graph_version
 from kora.engine.graph_version_identity import prepare_graph_version_identity
 from kora.graph import CompiledGraph, CompileFindings, compile_graph
@@ -37,7 +39,13 @@ from kora.protocols.authentication import (
 from kora.protocols.eval_cases import ReviewedCase
 from kora.protocols.time import SystemClock
 from kora.standalone._startup import prepare_directory
-from tests.api.personal_dag_support import api_capture, preparer, storage_dir
+from tests.api.personal_dag_support import (
+    Scenario,
+    api_capture,
+    preparer,
+    scenario,
+    storage_dir,
+)
 from tests.api.personal_mcp import tool, tools
 from tests.api.support import RequestIds, client_for
 from tests.api.test_personal_extensions import LocalService, until, worker
@@ -47,7 +55,28 @@ from tests.client.support import running_app
 from tests.engine.graph_output_cases import child
 from tests.plugins.authentication.support import AuthorityClock
 
-__all__ = ["api_capture", "preparer", "storage_dir"]
+__all__ = ["api_capture", "preparer", "scenario", "storage_dir"]
+
+TRIAGE = """from pydantic import BaseModel
+from kora.graph import PARAMS, Constant, Harness, Input, Project, Runtime, graph, node
+
+class Decision(BaseModel):
+    next_action: str
+    quote: str
+
+@graph(namespace="default", runtime=Runtime.LOCAL)
+def checkout_notes():
+"""
+TRANSFORM = """
+    result = node.transform("triage", inputs=[Input("data", PARAMS)],
+        op=Project([Constant("next_action", "inspect_test"),
+                    Constant("quote", "AssertionError: expected ready, got pending")]),
+        output_schema=Decision)
+"""
+AGENT = """
+    result = node.agent("triage", inputs=[Input("data", PARAMS)],
+        prompt="triage", harness=Harness.CODEX, output_schema=Decision)
+"""
 
 LATENCY = """from pydantic import BaseModel
 from kora import Graph
@@ -126,11 +155,11 @@ async def record(
     params: tuple[JsonObject, ...],
 ) -> list[str]:
     path = directory / "graph.py"
-    path.write_text(
-        source.replace("PIN", sha256(next(iter(modules.values()))).hexdigest()).replace(
-            "REPORT", sha256(REPORT).hexdigest()
-        )
-    )
+    if modules:
+        source = source.replace(
+            "PIN", sha256(next(iter(modules.values()))).hexdigest()
+        ).replace("REPORT", sha256(REPORT).hexdigest())
+    path.write_text(source)
     compiled = compile_graph(path)
     assert isinstance(compiled, CompiledGraph), compiled
     request = DeployRequest(
@@ -173,6 +202,73 @@ def curate(receipt: httpx.Response, expected: str) -> ReviewedCase:
             }
         )
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["checkout_notes", "ci_decision", "flaky_test"])
+@pytest.mark.parametrize(
+    ("step", "can_review"),
+    [(TRANSFORM, False), (AGENT, True)],
+    ids=["transform", "agent"],
+)
+async def test_ci_review_depends_on_step_and_schema_after_rename(
+    scenario: Scenario, name: str, step: str, can_review: bool
+) -> None:
+    quote = "AssertionError: expected ready, got pending"
+    answer: JsonObject = {"next_action": "inspect_test", "quote": quote}
+    scenario.answers["triage"] = answer
+    [run] = await record(
+        scenario.client,
+        scenario.path.parent,
+        name,
+        TRIAGE.replace("checkout_notes", name) + step,
+        {},
+        ({"job": "checkout", "log": quote},),
+    )
+    result = (await scenario.client.get_run_result("default", run)).response
+    path = PATH.format(run=run)
+    headers = {"authorization": "Bearer " + scenario.credential}
+    assess = {
+        "key": "check",
+        "operation": {"action": "assess", "task_id": "T1", "expected": "inspect_test"},
+    }
+
+    async with client_for(scenario.application) as client:
+        view = await client.get(path, headers=headers)
+        checked = await client.post(path, json=assess, headers=headers)
+        draft = await client.post(path, json=DRAFT, headers=headers)
+
+    assert result.output == answer
+    assert view.status_code == 200, view.text
+    assert view.json()["can_review"] is can_review
+    if can_review:
+        assert checked.status_code == draft.status_code == 200
+        assert checked.json()["entry"]["assessment"]["check"] == "pass"
+        assert draft.json()["draft"]["task_class"] == "ci_decision"
+    else:
+        assert checked.status_code == draft.status_code == 422
+        errors = checked.json()["error"]["details"]["errors"]
+        assert errors == draft.json()["error"]["details"]["errors"]
+        assert errors[0]["path"] == ["graph"]
+        assert "can_review" in errors[0]["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("task", [Legacy.CI, Legacy.CHECKOUT])
+async def test_legacy_review_still_uses_graph_name(
+    database: Database, task: Legacy
+) -> None:
+    saved = await recorded(database)
+    identity = saved.request.cases[0].baseline_run_id[4:]
+    async with database.transaction() as writer:
+        await writer.execute(update(graph).values(name=task.value))
+    async with database.read_snapshot() as reader:
+        item = await review_source(reader, saved.namespace, identity)
+
+        rule = await contract(reader, saved.namespace, item)
+
+    assert item.legacy_encoding
+    assert rule is task
 
 
 @pytest.mark.asyncio
