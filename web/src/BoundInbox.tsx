@@ -1,3 +1,4 @@
+import { shortId } from './identifiers'
 import Icon from './Icon'
 import { useNavigationLock } from './navigationLock'
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
@@ -219,7 +220,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
       if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) back()
     }}>
     <div className="bound-toolbar">
-      <button type="button" disabled={sending} onClick={back}><Icon name="back" />{origin ? 'Back to queue' : 'Back to session'}</button>
+      {origin && <button type="button" disabled={sending} onClick={back}><Icon name="back" />Back to queue</button>}
       <button type="button" aria-disabled={!view} onClick={() => { if (view) void load(selected.current) }}>Refresh</button>
     </div>
     {notice && <div className="bound-notice" role="status" tabIndex={-1}>
@@ -251,7 +252,7 @@ export default function BoundInbox({ namespace, marker, expire, close }: Props) 
           <strong>{item.step}</strong>
           <span className="bound-deadline">{item.deadline ? <time dateTime={item.deadline}>Deadline {item.deadline}</time> : 'No deadline'}</span>
           <CommitTarget item={item} />
-          <code>{item.run_id}</code><code>Request {item.id}</code>
+          <code title={item.run_id}>{shortId(item.run_id, view.items.map(row => row.run_id))}</code>
         </button>
       </li>)}</ol>
       <div className="graph-pages">

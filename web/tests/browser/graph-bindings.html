@@ -7,6 +7,7 @@
   </head>
   <body>
     <main class="run-timeline">
+      <div id="tabs"></div>
       <div class="run-workspace" data-mapped="true" id="graph"></div>
     </main>
     <script type="module">
@@ -72,6 +73,7 @@
         layers: new Map([...sources.map(id => [id, 0]), ...targets.map(id => [id, 1])]),
       }
       createRoot(document.getElementById('graph')).render(createElement(RunGraph, {
+        tabs: document.getElementById('tabs'),
         definition: { root, subgraphs: new Map() }, events: [], version: 'test',
       }))
     </script>

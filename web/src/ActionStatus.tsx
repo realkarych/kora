@@ -24,7 +24,7 @@ function Draft({ item }: { item: Action }) {
       <dt>Approval</dt><dd>{item.approval_id ?? 'Informational message'}</dd>
       <dt>Artifact</dt><dd><code>{item.artifact_digest}</code></dd>
       {item.bound_commit_sha && <><dt>Approved commit</dt><dd><code>{item.bound_commit_sha}</code></dd></>}
-      {item.number && <><dt>External number</dt><dd>{item.number}</dd></>}
+      {item.number && !item.url && <><dt>External number</dt><dd>{item.number}</dd></>}
     </dl>
   </li>
   return <li>
@@ -41,7 +41,7 @@ function Draft({ item }: { item: Action }) {
       {item.reason && <><dt>Reason</dt><dd><code>{item.reason}</code></dd></>}
       {item.error_class && <><dt>Error</dt><dd><code>{item.error_class}</code></dd></>}
       {item.external_id && <><dt>Repository ID</dt><dd><code>{item.external_id}</code></dd></>}
-      {item.number && <><dt>PR number</dt><dd>{item.number}</dd></>}
+      {item.number && !item.url && <><dt>PR number</dt><dd>{item.number}</dd></>}
       <dt>Approved commit</dt><dd><code>{item.bound_commit_sha}</code></dd>
       <dt>Observed head</dt><dd><code>{item.observed_head_sha ?? 'Not recorded'}</code></dd>
       <dt>Approval</dt><dd><code>{item.approval_id}</code></dd>
@@ -71,7 +71,7 @@ export default function ActionStatus(scope: RunScope) {
       </div>
       {page.items.length ? <ul className="draft-list" role="list">
         {page.items.map(item => <Draft key={actionKey(item)} item={item} />)}
-      </ul> : <p role="status">No draft PR actions recorded on this page.</p>}
+      </ul> : <p role="status">No external actions recorded on this page.</p>}
     </>}
   </RunPanel>
 }

@@ -328,6 +328,7 @@ async function refreshDuringStart() {
       assert.equal(reads, 2)
       assert.equal(requests.length, 1)
       assert.equal(await field.inputValue(), '[123]')
+      await page.locator('[data-disclosure="version"] summary').press('Enter')
       assert.equal(await page.locator('.graph-version').innerText(), graph.graph_version_id)
       if (busy) {
         assert(await button('Retry same request').isVisible())
@@ -626,7 +627,7 @@ async function rejectionChecks(output: string) {
     assert.equal(await page.locator('[aria-invalid="true"]').count(), 0)
     assert.equal(await ticket.inputValue(), '"revised"')
     await page.emulateMedia({ colorScheme: 'dark' })
-    for (const exit of ['Runs', 'Switch namespace, default', 'Back to graphs', 'Your session']) {
+    for (const exit of ['Runs', 'Switch namespace, default', 'Back to graphs']) {
       await ticket.fill('"private"')
       await button(exit).press('Enter')
       const prompt = page.getByRole('group', { name: 'Discard unsaved parameter values?' })
@@ -838,7 +839,7 @@ export async function graphLaunchChecks(output: string) {
     await select.waitFor()
 
     assert.equal(await page.locator('.graph-catalog li').count(), 3)
-    assert(await page.getByText('Choose a graph to inspect its default version.').isVisible())
+    assert.equal(await page.getByText(/Choose a graph/u).count(), 0)
     assert.equal(submissions.length, 0)
     firstPage = []
     next = null
@@ -850,7 +851,7 @@ export async function graphLaunchChecks(output: string) {
     assert.equal(await page.getByText(/Choose a graph/u).count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Next page' }).count(), 0)
     next = 'more'
-    await page.getByRole('button', { name: 'Your session' }).click()
+    await page.getByRole('button', { name: 'Switch namespace,' }).click()
     await inspect(page)
     await appearance(page, output)
 
@@ -1126,6 +1127,7 @@ export async function graphLaunchChecks(output: string) {
     await reviewButton.click()
     await page.getByText(item.question).waitFor()
     await page.getByRole('textbox', { name: /Feedback/u }).fill('Private draft')
+    await page.locator('#more-actions').press('Enter')
     await page.getByRole('button', { name: 'Open run by ID' }).press('Enter')
     await page.getByLabel('Run ID in default').fill(empty)
     await page.keyboard.press('Enter')
@@ -1190,7 +1192,7 @@ export async function graphLaunchChecks(output: string) {
       { decision: 'reject', revision, comments: 'Please revise' },
       { decision: 'approve', revision, comments: '' },
     ])
-    await page.getByRole('button', { name: 'Back to session' }).click()
+    await page.getByRole('button', { name: 'Switch namespace,' }).click()
     const pending = page.waitForRequest(origin + details)
 
     await inspect(page)

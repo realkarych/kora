@@ -79,6 +79,7 @@ function reviewEvents(run: string) {
 }
 
 async function openRun(page: Page, run: string) {
+  await page.getByRole('button', { name: 'More', exact: true }).press('Enter')
   await page.getByRole('button', { name: 'Open run by ID' }).press('Enter')
   await page.getByLabel('Run ID in default').fill(run)
   await page.keyboard.press('Enter')
@@ -266,7 +267,7 @@ export async function runResultChecks(directory: string) {
     await explanation.waitFor()
 
     checkReads(2)
-    assert(await summary.getByText('Run succeeded', { exact: true }).isVisible())
+    assert(await page.locator('.run-version [data-state="succeeded"]').isVisible())
     assert.equal(await summary.locator('.output-heading code').innerText(), verdict.node_path)
     assert.deepEqual(await fields.allTextContents(), ['supported = false'])
     assert.match(await explanation.innerText(), /Execution can succeed when the graph returns false/u)
@@ -288,7 +289,7 @@ export async function runResultChecks(directory: string) {
     await openRun(page, rejected)
     await summary.getByText(/No saved result\./u).waitFor()
 
-    assert(await summary.getByText('Run failed', { exact: true }).isVisible())
+    assert(await page.locator('.run-version [data-state="failed"]').isVisible())
     assert.match(await responseNotice.innerText(), /approval\.responded.*review step reports rejection/u)
     assert(await summary.getByText('approval_rejected', { exact: true }).isVisible())
     assert.equal(await summary.locator('pre, .graph-output, .run-usage, .output-heading').count(), 0)
@@ -428,8 +429,8 @@ export async function runResultChecks(directory: string) {
 
     assert.equal(await output.count(), 0)
     checkReads(before)
-    assert(await summary.getByText(/Run started/u).isVisible())
-    assert.equal(await summary.getByText(/Run succeeded/u).count(), 0)
+    assert(await page.locator('.run-version [data-state="started"]').isVisible())
+    assert.equal(await page.locator('.run-version [data-state="succeeded"]').count(), 0)
     assert.equal(await summary.getByText('report', { exact: true }).count(), 0)
 
     finished = true

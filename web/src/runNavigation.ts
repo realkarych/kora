@@ -38,7 +38,8 @@ export function rememberRecheck(panel: HTMLElement) {
   const offset = window.scrollY
   const active = document.activeElement
   const key = active && panel.contains(active) ? focusKey(active) : null
-  const visible = key && active?.matches(':focus-visible') && inView(active)
+  const bounds = active?.getBoundingClientRect()
+  const visible = key && active?.matches(':focus-visible') && bounds && bounds.bottom > 0 && bounds.top < innerHeight
   const innerOffset = active?.scrollTop ?? 0
   const selection = active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && active.type === 'search')
     ? { start: active.selectionStart, end: active.selectionEnd, direction: active.selectionDirection } : null

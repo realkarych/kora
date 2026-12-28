@@ -1,3 +1,4 @@
+import { personalId } from './identifiers'
 import Icon from './Icon'
 import AccessTokens from './AccessTokens'
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
@@ -127,7 +128,9 @@ export default function SessionPanel({ access, dialog, team, marker, expire, clo
     </>}
     <div className="account-summary" ref={summary} aria-hidden={!page}>
       {page && <>
-        <div><p>Signed in as</p><bdi data-personal="">{page.owner}</bdi></div>
+        <div><p>Signed in as</p>{!team && personalId(page.owner)
+          ? <details data-personal=""><summary>Personal · ID</summary><bdi>{page.owner}</bdi></details>
+          : <bdi data-personal="">{page.owner}</bdi>}</div>
         <dl>
           <div><dt>Approve</dt><dd data-personal="">{page.approve ? 'Yes' : 'No'}</dd></div>
           <div><dt>Publish platform settings</dt><dd data-personal="">{page.platform ? 'Yes' : 'No'}</dd></div>
