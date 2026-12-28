@@ -8,14 +8,14 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text, update
 
 from kora.api.exchange import COMPONENT
 from kora.api.graph_deployment_worker import DeploymentPreparer
-from kora.client import KoraClient
+from kora.client import ApiError, KoraClient
 from kora.conformance.capture import captured
 from kora.db.connection import Database
-from kora.db.tables import attempt, attempt_dispatcher, worker
+from kora.db.tables import attempt, attempt_dispatcher, node_instance, worker
 from kora.graph import CompiledGraph, compile_graph
 from kora.models.graphs import DeployRequest, OpaqueObject
 from kora.models.run_cancellation import (
@@ -386,15 +386,7 @@ async def test_personal_survives_killed_dispatcher_without_repeating_step(
     assert grants == [(1, "execute", "cancelled", "stopped", False, False, True)]
 
 
-@pytest.mark.parametrize("decision", ["retry", "fail"])
-@pytest.mark.asyncio
-async def test_operator_resolves_killed_dispatcher(
-    storage_dir: Path, decision: str
-) -> None:
-    settings, exists = prepare_directory(storage_dir)
-    issued = await prepare_database(settings, exists, SystemClock())
-    token = issued.cli_credential
-    assert token is not None
+async def interrupt_registered_step(storage_dir: Path, token: str) -> tuple[str, str]:
     async with (
         asyncio.timeout(45),
         api(storage_dir, token, "registered") as (client, old, _),
@@ -404,6 +396,74 @@ async def test_operator_resolves_killed_dispatcher(
         attempt_id = "att_" + (await old.stdout.readline()).decode().strip()
         old.kill()
         await old.wait()
+    return run, attempt_id
+
+
+@pytest.mark.parametrize("failure", ["missing_node", "dependency_write"])
+@pytest.mark.asyncio
+async def test_failed_resolution_is_unavailable_and_rolls_back(
+    storage_dir: Path, failure: str
+) -> None:
+    settings, exists = prepare_directory(storage_dir)
+    token = (await prepare_database(settings, exists, SystemClock())).cli_credential
+    assert token is not None
+    run, attempt_id = await interrupt_registered_step(storage_dir, token)
+    database = Database(settings, observe_sqlite_serving=True)
+    try:
+        async with database.transaction() as writer:
+            if failure == "missing_node":
+                await writer.execute(
+                    update(node_instance)
+                    .where(
+                        node_instance.c.run_id == run[4:],
+                        node_instance.c.node_path == "step2",
+                    )
+                    .values(node_path="unexpected")
+                )
+            else:
+                await writer.execute(
+                    text(
+                        "CREATE TRIGGER refuse_dependency BEFORE UPDATE OF status "
+                        "ON node_instance WHEN NEW.status = 'upstream_failed' "
+                        "BEGIN SELECT RAISE(ABORT, 'dependency write refused'); END"
+                    )
+                )
+    finally:
+        await database.close_sqlite_serving()
+    async with (
+        asyncio.timeout(45),
+        api(storage_dir, token, "resume") as (client, new, _),
+    ):
+        new.send_signal(signal.SIGUSR1)
+        await wait_event(client, run, "attempt.recovery_required")
+        preview = (await client.preview_run_cancellation("default", run)).response
+        command = ResolveRunRequest(
+            revision=preview.revision, decision="fail", attempt_id=attempt_id
+        )
+
+        with pytest.raises(ApiError) as error:
+            await client.resolve_run("default", run, command)
+        after = (await client.preview_run_cancellation("default", run)).response
+        history = (await client.list_run_events("default", run)).response.items
+
+    assert error.value.status == 503
+    assert error.value.code == "API011"
+    assert after == preview
+    assert not any(
+        item.kind in ("attempt.failed", "run.failure_authorized") for item in history
+    )
+
+
+@pytest.mark.parametrize("decision", ["retry", "fail"])
+@pytest.mark.asyncio
+async def test_operator_resolves_killed_dispatcher(
+    storage_dir: Path, decision: str
+) -> None:
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, SystemClock())
+    token = issued.cli_credential
+    assert token is not None
+    run, attempt_id = await interrupt_registered_step(storage_dir, token)
     async with (
         asyncio.timeout(45),
         api(storage_dir, token, "resume") as (client, new, url),

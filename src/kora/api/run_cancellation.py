@@ -22,6 +22,8 @@ from kora.db.connection import (
 )
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.team_authentication import TeamAuthorityInvalid
+from kora.engine.agent_completion import AgentCompletionRefused
+from kora.engine.dependency_settlement import DependencySettlementFailed
 from kora.engine.expiry_context import ExpiryFailed
 from kora.engine.locks import LockError
 from kora.engine.personal_recovery import ObserveExit, observe_interruption
@@ -98,9 +100,11 @@ class RunCancellationRoutes:
                 )
             except (
                 ValidationError,
+                AgentCompletionRefused,
                 ClaimSourcesRejected,
                 DatabaseSnapshotRejected,
                 DatabaseWriterRejected,
+                DependencySettlementFailed,
                 SQLAlchemyError,
                 LockError,
                 ExpiryFailed,
@@ -234,24 +238,23 @@ class RunCancellationRoutes:
             self.local_team,
         )
         raw = request.scope.get("query_string", b"")
-        if request.method == "POST":
-            if raw or request.headers.getlist("content-type") != ["application/json"]:
-                return refusal(Code.VALIDATION)
-            if current_exchange().route in (
-                RouteName.SIGNAL_RUN,
-                RouteName.CONSOLE_SIGNAL_RUN,
-            ):
-                signal = await read_json_body(request, SignalRequest, 18432)
-                async with self.database.transaction() as writer:
-                    identity = await action.signal(
-                        writer, signal.node, signal.event, dict(signal.payload)
-                    )
-                receipt = SignalReceipt(
-                    run_id=run, node=signal.node, event=signal.event, wait_id=identity
+        if request.method == "POST" and (
+            raw or request.headers.getlist("content-type") != ["application/json"]
+        ):
+            return refusal(Code.VALIDATION)
+        if request.method == "POST" and current_exchange().route in (
+            RouteName.SIGNAL_RUN,
+            RouteName.CONSOLE_SIGNAL_RUN,
+        ):
+            signal = await read_json_body(request, SignalRequest, 18432)
+            async with self.database.transaction() as writer:
+                identity = await action.signal(
+                    writer, signal.node, signal.event, dict(signal.payload)
                 )
-                return Response(
-                    receipt.model_dump_json(), media_type="application/json"
-                )
+            response = SignalReceipt(
+                run_id=run, node=signal.node, event=signal.event, wait_id=identity
+            )
+        elif request.method == "POST":
             body = (
                 await read_json_body(request, ResolveRunRequest, 16384)
                 if current_exchange().route

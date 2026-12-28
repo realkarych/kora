@@ -1058,6 +1058,8 @@ async def _personal_retry(
     current: HeartbeatContext,
     graph: tuple[GraphVersionPin, ExecutionContractReadLimits],
     error: ErrorClass | None,
+    *,
+    personal_codex: bool,
 ) -> bool:
     pin, limits = graph
     stored = await acquire_graph_version(
@@ -1083,7 +1085,9 @@ async def _personal_retry(
     ):
         raise AgentCompletionRefused()
     if number > policy.max_attempts:
-        if number > MAX_ATTEMPTS or not await authority.connection.scalar(
+        if not personal_codex or number > MAX_ATTEMPTS:
+            raise AgentCompletionRefused()
+        if not await authority.connection.scalar(
             select(attempt.c.id).where(
                 attempt.c.node_instance_id == current.node.id,
                 attempt.c.number == number - 1,
@@ -1128,7 +1132,13 @@ async def finish_agent(
             and (error is not None or current.attempt.number > 1)
         ):
             retrying = (
-                await _personal_retry(authority, current, graph, error)
+                await _personal_retry(
+                    authority,
+                    current,
+                    graph,
+                    error,
+                    personal_codex=personal_codex and not local_team,
+                )
                 and reason is not ExecutionFailureReason.WORKER_SHUTDOWN
             )
         await record_attempt_completion(

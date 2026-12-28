@@ -3049,6 +3049,7 @@ def main(
                         "down",
                         "run",
                         "runs",
+                        "actions",
                         "poll",
                         "extensions",
                         "secrets",

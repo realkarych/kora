@@ -567,7 +567,7 @@ Signal reads a JSON object of up to 16 KiB from stdin. The response includes `ru
 
 `kora actions run_ID --lookup DIGEST --receipt` selects a stored dry-run receipt. The corresponding HTTP query and `kora_actions` argument are `lookup`. The CLI flag `--receipt` selects JSON output. No command contacts a provider for dry runs.
 
-## Cancel a run
+### Cancel a run
 
 Use a current personal namespace grant or both Viewer and Operator in team mode. Preview and apply require the same access. The operation covers the whole run. It preserves completed work, published artifacts and usage.
 
