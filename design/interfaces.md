@@ -569,6 +569,8 @@ Both run mutations require Operator access and recheck live grants under the run
 
 Use exactly one of `--retry` and `--fail`. The [resolution](execution.md#resolve-an-interrupted-personal-attempt) request needs the cancellation preview revision. The CLI fetches it once when omitted. The optional attempt ID must match the single interrupted attempt. The response contains `run_id`, `attempt_id`, `decision` and a nullable `next_attempt_id`. For safe replay submit the same decision and revision.
 
+On `API006`, a resolution request with a mismatched revision points to a fresh cancellation preview. Other refusals direct the operator to check for `attempt.recovery_required` in `kora events run_ID` and verify the interrupted attempt and process exit. The event alone cannot establish whether a write reached the receiver. Check external effects before deciding how to proceed.
+
 Signal reads a JSON object of up to 16 KiB from stdin. The response includes `run_id`, `node`, `event` and `wait_id`. Only an open matching subscription can accept delivery. A duplicate of the accepted observation while still open returns the same wait ID. A timeout, a conflicting observation or a completed wait rejects delivery.
 
 `kora actions run_ID --lookup DIGEST --receipt` selects a stored dry-run receipt. The corresponding HTTP query and `kora_actions` argument are `lookup`. The CLI flag `--receipt` selects JSON output. No command contacts a provider for dry runs.

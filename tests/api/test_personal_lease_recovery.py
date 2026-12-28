@@ -485,6 +485,22 @@ async def test_operator_resolves_killed_dispatcher(
     ):
         following = await start(client, storage_dir, "persist", "following")
         await wait_event(client, following, "node.waiting")
+        before = (await client.preview_run_cancellation("default", run)).response
+        early_request = ResolveRunRequest(
+            revision=before.revision,
+            decision="retry" if decision == "retry" else "fail",
+            attempt_id=attempt_id,
+        )
+
+        with pytest.raises(ApiError) as early:
+            await client.resolve_run("default", run, early_request)
+        unchanged = (await client.preview_run_cancellation("default", run)).response
+
+        assert early.value.status == 409
+        assert early.value.code == "API006"
+        assert b"attempt.recovery_required" in early.value.content
+        assert unchanged == before
+
         new.send_signal(signal.SIGUSR1)
         await wait_event(client, run, "attempt.recovery_required")
         preview = (await client.preview_run_cancellation("default", run)).response
@@ -499,7 +515,8 @@ async def test_operator_resolves_killed_dispatcher(
             "--json",
         ]
 
-        stale = await kora([*args, "--revision", "0" * 64], env)
+        stale = await kora([*args, "--revision", before.revision], env)
+        invalid = await kora([*args, "--revision", "0" * 64], env)
         result = await kora(args, env)
         receipt = ResolutionReceipt.model_validate_json(result.stdout)
         replay = await client.resolve_run(
@@ -550,6 +567,10 @@ async def test_operator_resolves_killed_dispatcher(
 
     assert stale.code != 0
     assert b"API006" in stale.stdout
+    assert b"revision does not match" in stale.stdout
+    assert invalid.code != 0
+    assert b"API006" in invalid.stdout
+    assert b"revision does not match" in invalid.stdout
     assert result.code == 0
     assert receipt.attempt_id == attempt_id
     assert receipt == replay.response == ResolutionReceipt.model_validate(confirmed)

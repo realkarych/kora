@@ -159,6 +159,27 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
             ).encode(),
         ),
         (
+            [
+                "runs",
+                "resolve",
+                RUN,
+                "--namespace",
+                "team",
+                "--fail",
+                "--revision",
+                "a" * 64,
+            ],
+            ApiErrorCode.APPROVAL_STALE,
+            b"HTTP/1.1 409 Conflict",
+            (
+                f"Review kora events {RUN} --namespace team "
+                "for attempt.recovery_required. Verify process exit and any "
+                "external effects. "
+                f"Check the revision with kora cancel {RUN} --preview "
+                "--namespace team.\n"
+            ).encode(),
+        ),
+        (
             ["inbox"],
             ApiErrorCode.NOT_FOUND,
             b"HTTP/1.1 404 Not Found",
