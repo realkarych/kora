@@ -8,6 +8,15 @@ from kora.models.worker_claims import WorkerClaim
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 
 COMPONENT = CATALOG.register_component("standalone")
+CLAUDE_LOGIN = CATALOG.register(
+    EventSpec(
+        "standalone.claude_login_required",
+        COMPONENT,
+        Level.WARNING,
+        "Check Claude Code sign-in with claude auth status.",
+        {},
+    )
+)
 ARTIFACT_INVALID = CATALOG.register(
     EventSpec(
         "standalone.personal_artifact_invalid",
@@ -80,3 +89,15 @@ def log_artifact_issue(claim: WorkerClaim, issue: ArtifactIssue) -> None:
     diagnostics.logger(COMPONENT).bind(
         run_id="run_" + claim.run_id, attempt_id="att_" + claim.attempt_id
     ).emit(ARTIFACT_INVALID, reason=issue.value)
+
+
+def log_claude_login_required(claim: WorkerClaim) -> None:
+    diagnostics = current_diagnostics()
+    if (
+        diagnostics is not None
+        and is_identifier(claim.run_id)
+        and is_identifier(claim.attempt_id)
+    ):
+        diagnostics.logger(COMPONENT).bind(
+            run_id="run_" + claim.run_id, attempt_id="att_" + claim.attempt_id
+        ).emit(CLAUDE_LOGIN)

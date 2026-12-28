@@ -392,7 +392,9 @@ async def personal_process(
 ) -> AsyncGenerator[tuple[GatedProcess, Path, Path, AgentWorkspace]]:
     root = None
     try:
-        if closure is not None:
+        if closure is not None and not (
+            isinstance(closure, PersonalClosure) and closure.awaiting_launch
+        ):
             try:
                 await joined(asyncio.to_thread(closure.reserve))
             except (OSError, FilesystemError, ValidationError):
@@ -426,7 +428,15 @@ async def personal_process(
                 raise PersonalTurnError("missing_team_verifier")
             verified = await joined(asyncio.to_thread(copy, executable, root))
         else:
-            if not executable.is_file() or not os.access(executable, os.X_OK):
+            try:
+                info = executable.stat()
+            except FileNotFoundError:
+                raise PersonalTurnError("executable_unavailable") from None
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or not info.st_size
+                or not os.access(executable, os.X_OK)
+            ):
                 raise PersonalTurnError("executable_unavailable")
             verified = executable
         workspace = worktree or AgentWorkspace.scratch(root / "workspace", search_path)

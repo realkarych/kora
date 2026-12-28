@@ -143,6 +143,8 @@ async def retire_unstarted(
     response: HeartbeatResponse,
     worker: object,
     clock: Clock,
+    *,
+    reserved: PersonalClosure | None = None,
 ) -> bool:
     if not cancellation_requested(claim, response):
         return False
@@ -159,13 +161,23 @@ async def retire_unstarted(
     registry = worker.registry
     if registry is None:
         return True
-    closure = PersonalClosure(
-        registry=registry,
-        grant=claim.current_grant,
-        history=claim.grant_history,
-        attempt_id=claim.attempt_id,
-    )
-    await complete(asyncio.to_thread(closure.reserve))
+    if reserved is None:
+        closure = PersonalClosure(
+            registry=registry,
+            grant=claim.current_grant,
+            history=claim.grant_history,
+            attempt_id=claim.attempt_id,
+        )
+        await complete(asyncio.to_thread(closure.reserve))
+    else:
+        if (
+            reserved.registry != registry
+            or reserved.grant != claim.current_grant
+            or reserved.history != claim.grant_history
+            or reserved.attempt_id != claim.attempt_id
+        ):
+            raise AgentExecutionRefused()
+        closure = reserved
     await complete(asyncio.to_thread(closure.not_started, clock.now()))
     if closure.evidence is None:
         raise AgentExecutionRefused()

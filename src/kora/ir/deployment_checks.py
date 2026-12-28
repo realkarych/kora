@@ -63,6 +63,7 @@ LOCAL_RUNTIME: str = "local"
 INSTALLATION_HINT: str = (
     "Remove the unsupported configuration or use an installation that implements it."
 )
+SECRETS_HINT = "Remove the root secrets field, including an empty object."
 HARNESS_HINT: str = "Select the harness this installation is configured with."
 COMPLETED: EventSpec = CATALOG.register(
     EventSpec(
@@ -386,6 +387,16 @@ def installation_findings(
                 hint=INSTALLATION_HINT,
             )
         )
+    secrets_refusal = (
+        Diagnostic(
+            code="IR028",
+            path=("secrets",),
+            message="This installation does not support the root secrets field.",
+            hint=SECRETS_HINT,
+        )
+        if document.secrets is not MISSING
+        else None
+    )
     checked = checked_review(document) is not None
     if checked and (
         not selection.team_agent
@@ -417,7 +428,8 @@ def installation_findings(
         )
     ):
         checks.collector.add(
-            Diagnostic(
+            secrets_refusal
+            or Diagnostic(
                 code="IR028",
                 message="The graph is incompatible with team agent execution.",
                 path=("graph", "nodes"),
@@ -453,7 +465,8 @@ def installation_findings(
         and not checks.personal_policy_refused
     ):
         checks.collector.add(
-            Diagnostic(
+            secrets_refusal
+            or Diagnostic(
                 code="IR028",
                 message="The graph is incompatible with personal agent execution.",
                 path=("graph", "nodes"),

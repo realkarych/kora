@@ -20,6 +20,8 @@ If a change was interrupted, refresh the list before retrying. Revoke any token 
 
 Use a single-use link to open the local console (`http://127.0.0.1:<port>`).
 
+`kora open` delegates to the system browser through `/usr/bin/open` on macOS or `/usr/bin/xdg-open` on Linux. It has no browser or profile selector.
+
 Open the console home screen from the terminal.
 
 ```sh
@@ -55,13 +57,13 @@ To inspect an attempt, open **Inspect step and attempts**, pick an attempt, and 
 
 ## Check saved output, cost, and cancellation
 
-Once a run finishes, **Run summary** shows **Output JSON**, or a **Feedback report** table for report graphs. Use **Inputs** and **Version** in the toolbar to check submitted parameters (the preview omits parameters over 16 KiB or 32 levels deep) and the version's input schema.
+On a successful run, find **Run succeeded** and **Output JSON** or the **Feedback report** table. **Inputs** shows parameters up to 16 KiB and 32 levels. **Version** shows the input schema.
 
 ![Saved Feedback report table for weekly_report with 2 unique customers for delivery across M1, M3, M4 and 1 for billing on M2.](../../../public/screens/result-light.png)
 
 *The saved **Feedback report** table from `weekly_report`, counting 2 unique customers for `delivery` across `M1`, `M3`, and `M4` and 1 for `billing` on `M2`.*
 
-Click **Cost** in the toolbar to view tokens across every attempt, including failed retries and cancelled steps (personal subscriptions show no USD estimate). To stop a running job, click **Preview cancellation** and then **Confirm run cancellation**.
+Follow **Cost and actions ↓** to the **Cost** section to view tokens across every attempt, including failed retries and cancelled steps (personal subscriptions show no USD estimate). To stop a running job, click **Preview cancellation** and then **Confirm run cancellation**.
 
 ## Launch a pinned version in Graphs
 

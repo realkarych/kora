@@ -93,7 +93,8 @@ async def test_preflight_http_cli_and_authoring_mcp_return_one_assessment(
             status, stderr = await session.close()
         listing = await client.list_launchable_graphs(NAMESPACE)
 
-    assert machine.code == human.code == status == 0
+    assert machine.code == human.code == (0 if supported else 1)
+    assert status == 0
     assert not machine.stderr
     assert not human.stderr
     assert token.encode() not in stderr + human.stdout + machine.stdout
@@ -135,3 +136,45 @@ async def test_client_refuses_a_preflight_report_for_different_ir() -> None:
             await client.preflight(NAMESPACE, request)
 
     assert refused.value.reason is Failure.SCHEMA
+
+
+@pytest.mark.asyncio
+async def test_invalid_ir_and_unsupported_secrets_identify_the_field(
+    tmp_path: Path,
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    async with personal(storage_dir, api_capture, preparer, []) as app:
+        ir = json.loads(await app.cli("compile", str(EXAMPLE), "--format", "json"))
+        secrets = tmp_path / "secrets.json"
+        secrets.write_text(json.dumps({**ir, "secrets": {}}))
+        ir["graph"]["nodes"]["triage"]["kind"] = "private-value"
+        malformed = tmp_path / "invalid.json"
+        malformed.write_text(json.dumps(ir))
+
+        checked = await kora(["preflight", str(secrets), "--json"], app.env)
+        denied = await kora(["deploy", str(secrets), "--json"], app.env)
+        failures = [
+            await kora([command, str(malformed), "--json", *params], app.env)
+            for command, params in (
+                ("preflight", ()),
+                ("deploy", ()),
+                ("run", ("--param", 'job="test"', "--param", 'log="hello"')),
+            )
+        ]
+
+    assert checked.code == denied.code == 1
+    finding = json.loads(checked.stdout)["installation"]["errors"][0]
+    assert finding == json.loads(denied.stdout)["error"]["details"]["errors"][0]
+    assert finding["path"] == ["secrets"]
+    assert finding["code"] == "IR028"
+    assert "secrets" in finding["hint"]
+    for failure in failures:
+        assert failure.code == 1
+        error = json.loads(failure.stdout)["error"]
+        assert error["code"] == "API003"
+        issue = error["details"]["errors"][0]
+        assert issue["path"] == ["graph", "nodes", "triage", "kind"]
+        assert "node kind" in issue["message"]
+        assert b"private-value" not in failure.stdout

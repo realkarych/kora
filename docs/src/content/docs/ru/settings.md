@@ -12,7 +12,7 @@ sidebar: { label: "Настройки и состояние" }
 
 1. Если в окружении задана переменная `KORA_URL` или `KORA_TOKEN`, Kora требует обе и игнорирует `KORA_STATE_DIR` и каталог по умолчанию. Даже одно пустое значение отключает автовыбор локального сервиса и завершает команду с кодом `78`.
 2. Если `KORA_URL` и `KORA_TOKEN` не заданы, флаг `--state-dir` или переменная `KORA_STATE_DIR` выбирает существующий локальный профиль и подставляет пространство имён `default`.
-3. Без URL, токена и явного профиля команды `deploy`, `runs`, `result` и `open` автоматически находят `$HOME/.local/share/kora/personal`, только если не заданы `KORA_CA_BUNDLE` и `KORA_MCP_TOKEN`, а пространство имён не указано или равно `default`. В отличие от них `kora run PATH` использует этот локальный каталог по умолчанию, даже если заданы только `KORA_CA_BUNDLE` или `KORA_MCP_TOKEN`.
+3. Без URL, токена и явного профиля команды `deploy`, `preflight`, `runs`, `result` и `open` автоматически находят `$HOME/.local/share/kora/personal`, только если не заданы `KORA_CA_BUNDLE` и `KORA_MCP_TOKEN`, а пространство имён не указано или равно `default`. В отличие от них `kora run PATH` использует этот локальный каталог по умолчанию, даже если заданы только `KORA_CA_BUNDLE` или `KORA_MCP_TOKEN`.
 
 У локальных служебных команд свои правила. `kora up` и `kora down` работают только с локальным каталогом, а `kora demo` без `--run` выполняется офлайн. Команды `kora setup` и `kora demo --run` отклоняют любую из переменных `KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE`, `KORA_MCP_TOKEN` и любое пространство имён, отличное от `default`, с кодом `78`. В той же ситуации `kora doctor --personal` сообщает о сбое проверки сервиса и выходит с кодом `1`.
 
@@ -28,7 +28,7 @@ unset KORA_URL KORA_TOKEN KORA_CA_BUNDLE KORA_MCP_TOKEN KORA_NAMESPACE
 export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
 ```
 
-Флаг `--state-dir` принимают `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open` и `doctor --personal`. Команды без `--state-dir` (например `cost`, `inputs`, `artifacts`, `artifact`, `lineage`, `actions`, `cancel`, `session`, `schedule`, `webhook` и `eval compare`) требуют `KORA_STATE_DIR` или пару `KORA_URL` и `KORA_TOKEN`.
+Флаг `--state-dir` принимают `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open` и `doctor --personal`. Команды без `--state-dir` (например `cost`, `inputs`, `artifacts`, `artifact`, `lineage`, `actions`, `cancel`, `session`, `schedule`, `webhook` и `eval compare`) требуют `KORA_STATE_DIR` или пару `KORA_URL` и `KORA_TOKEN`.
 
 ## Несколько каталогов состояния и порты
 
@@ -41,6 +41,8 @@ export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
 | Pi | `kora up --pi` | `--pi PATH` или `KORA_PERSONAL_PI` | `$HOME/.local/share/kora/pi/1.10.0/pi` |
 
 Явный путь имеет приоритет над автоматическим поиском. Подходят симлинки и обёртки. Порядок поиска — Codex, Claude Code, Pi. Если `claude` уже есть в `PATH`, команда `export KORA_PERSONAL_CLAUDE="$(command -v claude)"` выберет эту версию. Перед выбором другого клиента сбросьте переменную.
+
+Эти правила поиска относятся к Personal. [Локальный воркер Team](./team-setup.md) проверяет закреплённые программы при подготовке попытки агента.
 
 Чтобы запускать разные клиенты параллельно или отделить тестовые прогоны от основной истории, задайте отдельные `--state-dir` и `--port`.
 

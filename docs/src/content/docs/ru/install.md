@@ -38,10 +38,10 @@ kora demo
 </div>
 </div>
 
-Так начинаются ответы в [версии 0.1.0](https://github.com/realkarych/kora/releases/tag/v0.1.0).
+Так начинаются ответы в [версии 0.1.2](https://github.com/realkarych/kora/releases/tag/v0.1.2).
 
 ```text
-kora 0.1.0
+kora 0.1.2
 Feedback preview. No deployment or agent run.
   M1  My parcel is missing.
   M2  I was charged twice.
@@ -93,6 +93,8 @@ kora doctor --personal
 
 Выбирайте доверенные программы, включая симлинки и обёртки. Путь можно задать флагом `--codex PATH`, `--claude PATH`, `--pi PATH` или переменной `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_CLAUDE`, `KORA_PERSONAL_PI`. Подходят совместимые версии CLI. Если граф не указывает модель, используется выбор клиента.
 
+Версии `install-agent` относятся к проверяемым загрузкам. [Воркерам Team](./team-setup.md) нужны закреплённые исполняемые файлы и отдельные ключи провайдеров.
+
 На Apple silicon можно установить Codex командами ниже. После входа в аккаунт повторите `kora setup` и `kora doctor --personal`.
 
 ```sh frame="none"
@@ -113,7 +115,7 @@ kora open
 
 Для `M1` и `M4` должна вернуться метка `delivery`, а для `M2` и `M3` — `billing`. Оставьте сервис работать и переходите к [Первому графу](./first-graph.md) либо остановите его командой `kora down` (база данных и токены сохранятся).
 
-В локальном режиме оставляйте `KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE` и `KORA_MCP_TOKEN` незаданными. Каталог `$HOME/.local/share/kora/personal` подхватывается автоматически в `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `result`, `open` и `doctor --personal`. В более новых сборках, где `kora --help` показывает `preflight`, эта команда тоже находит каталог автоматически.
+В локальном режиме оставляйте `KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE` и `KORA_MCP_TOKEN` незаданными. Каталог `$HOME/.local/share/kora/personal` подхватывается автоматически в `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `result`, `open` и `doctor --personal`.
 
 Для остальных команд вроде `kora events`, `kora trace` или `kora cost` экспортируйте `KORA_STATE_DIR="$HOME/.local/share/kora/personal"`.
 

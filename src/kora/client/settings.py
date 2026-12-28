@@ -9,6 +9,7 @@ from kora.client.errors import ClientError, Failure
 from kora.client.personal import (
     STATE_VARIABLE,
     PersonalRuntime,
+    UnsafeState,
     check_connection,
     personal_directory,
     read_personal_profile,
@@ -28,6 +29,7 @@ NAMESPACE_OPTION = "--namespace"
 class ConfigurationProblem(StrEnum):
     MISSING = "missing"
     INVALID = "invalid"
+    PERMISSIONS = "permissions"
 
 
 class ClientConfigurationError(ValueError):
@@ -91,6 +93,10 @@ def read_client_settings(
         try:
             directory = personal_directory(environment)
             service, token = read_personal_profile(directory)
+        except (UnsafeState, PermissionError):
+            raise ClientConfigurationError(
+                STATE_VARIABLE, ConfigurationProblem.PERMISSIONS
+            ) from None
         except (ValueError, OSError):
             raise ClientConfigurationError(
                 STATE_VARIABLE, ConfigurationProblem.INVALID

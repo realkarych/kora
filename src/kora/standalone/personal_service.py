@@ -101,6 +101,7 @@ from kora.standalone.personal_exchange import (
     PersonalClient,
 )
 from kora.standalone.personal_harness import VERSIONS
+from kora.standalone.personal_recovery import PersonalRecovery
 from kora.standalone.personal_repositories import (
     PersonalRepositories,
     RepositoryConfigurationError,
@@ -137,6 +138,9 @@ class PersonalService:
         self.diagnostics = diagnostics
         self.root = database.settings.sqlite_path.parent
         self.executable = executable
+        location = self.root.stat()
+        domain = sha256(f"{location.st_dev}:{location.st_ino}".encode()).hexdigest()
+        self.recovery = PersonalRecovery(self.root, "domain-" + domain, clock)
         self.identifiers = IdentifierGenerator(clock.now)
         self.records = AgentRecords(
             database, AgentArtifacts(self.root / "artifacts"), clock, self.identifiers
@@ -200,7 +204,11 @@ class PersonalService:
             webhook_keys=webhook_keys(webhook_secrets),
             run_list=RunListRoute(database, self.clock),
             run_cancellation=RunCancellationRoutes(
-                database, self.identifiers, self.profile.limits, personal_codex=True
+                database,
+                self.identifiers,
+                self.profile.limits,
+                personal_codex=True,
+                personal_exit=self.recovery.observe,
             ),
             run_cost=RunCostRoute(database, self.clock),
             run_inputs=RunInputsRoute(database),
@@ -245,10 +253,8 @@ class PersonalService:
                 implementation_version=version,
             )
 
-        location = self.root.stat()
-        domain = sha256(f"{location.st_dev}:{location.st_ino}".encode()).hexdigest()
         return FirstAgentInstallation(
-            execution_domain_id="domain-" + domain,
+            execution_domain_id=self.recovery.domain,
             runtime=selected(kora_version()),
             vcs=selected(kora_version()),
             harness=selected(VERSIONS[self.harness]),
@@ -289,6 +295,7 @@ class PersonalService:
                 limits,
                 self.profile.uncertainty,
                 subgraphs=True,
+                personal_exit=self.recovery.observe,
             )
             await poll.recover_expiry(diagnostics)
             dispatch = WorkerDispatch(registration, ids, self.stop_requested)

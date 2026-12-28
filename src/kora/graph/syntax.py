@@ -1552,13 +1552,33 @@ def graph_function(
             break
         module_name = statement.module or ""
         names = frozenset(alias.name for alias in statement.names)
+        if statement.level == 0 and module_name not in allowed:
+            name = statement.names[0].name[:64]
+            raise SourceRefusal(
+                f"Unsupported import {name} from {module_name[:64]}.",
+                statement.lineno,
+                hint=f"Supported graph import modules: {', '.join(sorted(allowed))}.",
+            )
+        if statement.level == 0:
+            unsupported = names - allowed[module_name]
+            if unsupported:
+                name = min(unsupported)[:64]
+                supported = ", ".join(sorted(allowed[module_name]))
+                hint = f"Supported imports from {module_name}: {supported}."
+                if module_name == "kora" and names <= allowed["kora.graph"]:
+                    hint = import_hint
+                elif len(hint) > 512:
+                    hint = f"Remove {name} from the {module_name} import."
+                raise SourceRefusal(
+                    f"Unsupported import {name} from {module_name}.",
+                    statement.lineno,
+                    hint=hint,
+                )
         if (
             statement.level != 0
             or any(alias.asname is not None for alias in statement.names)
-            or module_name not in allowed
             or module_name in imported
             or len(names) != len(statement.names)
-            or not names <= allowed[module_name]
             or not names.isdisjoint(imports)
         ):
             raise SourceRefusal(

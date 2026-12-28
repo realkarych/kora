@@ -10,6 +10,56 @@ sidebar: { label: "Настройка сервера" }
 
 [`deploy/team-server/docker-compose.yml`](https://github.com/realkarych/kora/blob/master/deploy/team-server/docker-compose.yml) запускает `kora worker --runtime local` в отдельном контейнере. Воркер проверяет TLS-сертификат сервера, регистрируется по HTTPS, запрашивает задания и выполняет встроенные преобразования и `feedback_report`. Для шагов с агентами подключите отдельную установку Claude Code, Codex или Pi. При необходимости можно настроить отдельный Docker-воркер.
 
+## Локальная проверка Team с SQLite
+
+Для одноразовой проверки на loopback без OIDC сначала создайте [локальный сертификат для IP](./webhooks.md). Откройте два терминала без переменных Kora и облачных ключей. В первом создайте новый приватный каталог вне Git. Оставьте сервер работающим. Тестовый адрес издателя используется только для начальной записи пользователя.
+
+```sh
+(
+  set -eu
+  umask 077
+  mkdir "$HOME/kora-team-test"
+  cd "$HOME/kora-team-test"
+  mkdir objects
+  export KORA_DATABASE_URL=sqlite+aiosqlite:///team.db
+  export KORA_TEAM_STORAGE_DIR="$PWD/objects"
+  export KORA_TEAM_TLS_CERT_FILE="$HOME/kora-local-tls/cert.pem"
+  export KORA_TEAM_TLS_KEY_FILE="$HOME/kora-local-tls/key.pem"
+  export KORA_TEAM_HTTPS_ORIGIN=https://127.0.0.1:8443
+  export KORA_TEAM_WORKER_ID=worker-1
+  export KORA_TEAM_WORKER_EXECUTION_DOMAIN_ID=domain_example
+  openssl rand -hex 16 > incarnation
+  export KORA_TEAM_WORKER_INCARNATION_ID="$(cat incarnation)"
+  kora db upgrade
+  kora db bootstrap-team --namespace default \
+    --issuer https://oidc.example.invalid --subject local-test
+  kora db issue-worker-token --worker-id worker-1 --namespace default \
+    --runtime local > worker-token
+  exec kora serve-team --host 127.0.0.1 --port 8443 --namespace default
+)
+```
+
+Во втором терминале проверьте HTTPS и опросите очередь один раз. Воркеру нужен свой сервисный токен. Не передавайте ему доступ к базе и хранилищу.
+
+```sh
+(
+  set -eu
+  umask 077
+  cd "$HOME/kora-team-test"
+  export KORA_URL=https://127.0.0.1:8443
+  export KORA_CA_BUNDLE="$HOME/kora-local-tls/cert.pem"
+  export KORA_WORKER_ID=worker-1
+  export KORA_WORKER_EXECUTION_DOMAIN_ID=domain_example
+  export KORA_WORKER_INCARNATION_ID="$(cat incarnation)"
+  export KORA_WORKER_STATE_DIR="$PWD/worker"
+  export KORA_WORKER_TOKEN="$(cat worker-token)"
+  curl -fsS --cacert "$KORA_CA_BUNDLE" "$KORA_URL/healthz"
+  kora worker --runtime local --once
+)
+```
+
+При пустой очереди вы увидите `completed=0`. Остановите сервер через Ctrl-C. Для нового процесса воркера задайте на обеих сторонах новый идентификатор экземпляра. Здесь проверяется только регистрация. Для входа пользователей нужны OIDC и отдельный порт воркера. При подготовке попытки агента локальный воркер сверяет программу с файлом `.sha256`, в том числе при явном пути к ней. Опрос пустой очереди не проверяет контрольную сумму.
+
 ## Локальная проверка PostgreSQL и S3
 
 Запустите [`deploy/team/check.sh`](https://github.com/realkarych/kora/blob/master/deploy/team/check.sh) на Linux (или в Linux VM Docker Desktop) при наличии Bash, OpenSSL, Docker Compose, BuildKit, томов на ext4 и доступа в сеть для скачивания образов и пакетов.

@@ -10,6 +10,8 @@ Search by error code or symptom below. Every entry lists the cause and the concr
 
 | Error or symptom | Cause | Fix |
 | --- | --- | --- |
+| `Another setup` | Another process is starting or stopping this service | Wait for it to finish, then retry with the same state directory |
+| `Cannot bind 127.0.0.1` | The service could not open the requested port | Check whether the port is busy or let `kora setup --port 0` choose a free one |
 | `executable_symlink` | Symlink loop | Fix the loop or select a working executable |
 | `executable_missing` | Missing executable or broken link | Check `PATH` or supply an explicit path to `kora setup` |
 | `coding_configuration` | Invalid project registration | Supply a [trusted checkout](./coding.md) with an existing HEAD or a JSON map with full revisions |
@@ -34,15 +36,30 @@ kora setup
 kora doctor --personal
 ```
 
+### Check the service and Claude login separately
+
+`doctor --personal` checks the local executable and the Kora session. It can exit 1 after `kora down`. A passing check does not prove a valid agent login or a working subscription. Verify that the selected file is nonempty and actually starts the client. Older builds could accept an empty executable.
+
+For `harness_error`, `request_state=unknown` or empty `turns`, check the attempt in `kora events run_ID`. No turns means Kora has no recorded exchange. Check the same Claude executable, user and `HOME` as the service. Inspect only the login flag locally.
+
+```sh
+claude auth status --json | jq -e '.loggedIn == true'
+```
+
+If needed, run `claude auth login` as that user and restart Personal with `kora setup --claude` after stopping it. Keep raw output and credentials private. A successful shell check cannot establish which account the service used.
+
 ## Compilation and deployment
 
 | Code | Cause | Fix |
 | --- | --- | --- |
 | `DSL003` | Unassigned `node.agent(...)`, missing input name, invalid path, or cycle | Assign the agent to a local variable and name each input, for example `inputs=[Input("data", PARAMS)]` |
-| `DSL011` | Unknown keyword argument or `retry` set on fixed `feedback_report` | Match the keyword spelling from the hint, remove `retry` from `kora.standalone.feedback_report`, and place retries on the upstream agent |
-| `DSL016` | Invalid import, more than 1,024 tokens, 64 KiB or 16 nesting levels, or a positional argument with `default=` in `Field(...)` | Use one [allowed import](./dsl.md#allowed-imports) per module and list each name once. Use `BaseModel` for compact [schemas](./schemas.md) and trim unused fields. |
+| `DSL011` | Unknown node keyword or `retry` set on fixed `feedback_report` | Match the keyword spelling from the hint, remove `retry` from `kora.standalone.feedback_report`, and place retries on the upstream agent |
+| `DSL016` | Unknown graph decorator keyword, invalid import, more than 1,024 tokens, 64 KiB or 16 nesting levels, or a positional argument with `default=` in `Field(...)` | Use one [allowed import](./dsl.md#allowed-imports) per module and list each name once. Use `BaseModel` for compact [schemas](./schemas.md) and trim unused fields. |
+| `API003` in IR | Invalid document structure, such as an unknown node `kind` | Check `path` and `message` in `error.details.errors[]`. Compare the field with `kora compile graph.py --format json` output. |
 | `IR018` on `config.harness` | An agent uses a different harness from the running service | Set `harness=Harness.CLAUDE`, `harness=Harness.CODEX` or `harness=Harness.PI` on every agent to match the service and recompile |
 | `IR028` | Disallowed personal option (`runtime.limits.budget_usd`, `tool_policy`, `sandbox`, `network_policy`, secrets) or invalid `feedback_report` `topic` | Remove unsupported personal fields. For `feedback_report` grouping, restrict `topic` to `billing` and `delivery` via `Literal`, `enum`, or `const`, or use a standalone agent. |
+
+In raw IR, `secrets.aliases` maps names to references such as `{"API_TOKEN":"secret://env/API_TOKEN"}`. A node maps an environment name to an alias in `config.secret_env`. There is no `secrets.scope` field. Personal rejects even `"secrets":{}`. Omit it and never put secret values in a graph.
 
 ## Inputs and starts
 
@@ -90,6 +107,10 @@ kora events run_ID
 kora result run_ID --wait --timeout 600
 kora cancel run_ID --preview
 ```
+
+### After an interrupted attempt
+
+If events show `execution_unknown` or `recovery_required`, record the run and attempt IDs. Inspect `kora events run_ID --json`, `kora cost run_ID --json` and the external system for effects. Preview cancellation before confirming. Even after `cancelled`, `outstanding_attempts` above zero or `unsettled=true` means the attempt is still unresolved. Do not repeat the work until the operator verifies its outcome. If the API cannot restart, preserve the private log before the next start, stop writers and back up the database and artifacts together. Escalate with IDs and sanitized events.
 
 ## Service logs
 

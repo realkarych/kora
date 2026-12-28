@@ -27,7 +27,7 @@ from kora.cli.first_use import (
     local_only,
     select_harness,
 )
-from kora.cli.output import safe_text
+from kora.cli.output import invalid_argument, safe_text
 from kora.cli.wait import state_option
 from kora.client import ApiError, ClientError, KoraClient
 from kora.client.personal import (
@@ -224,7 +224,9 @@ async def _service_check(
             "unsafe_profile",
             detail="Check HOME, KORA_STATE_DIR, 0700 directories and 0600 files.",
         ), None
-    return CheckResult.passed(name, f"{service.harness} session verified"), service
+    return CheckResult.passed(
+        name, f"Local Kora API connection verified ({service.harness})."
+    ), service
 
 
 async def personal_checks(
@@ -375,11 +377,33 @@ def _startup_refusal(log: int) -> Refusal | None:
         return None
 
 
-async def _bound_port(log: int, child: ServiceProcess, *, harness: Harness) -> int:
+def _bind_failed(log: int) -> bool:
+    payload = os.pread(log, LOG_LIMIT + 1, 0)
+    if len(payload) > LOG_LIMIT or not payload.endswith(b"\n"):
+        return False
+    final = _log_record(payload[:-1].rsplit(b"\n", 1)[-1])
+    return (
+        final is not None
+        and final.get("schema_version") == SCHEMA_VERSION
+        and final.get("component") == "api"
+        and final.get("event") == "api.serving_refused"
+        and final.get("level") == "ERROR"
+        and final.get("reason") == "bind_failed"
+    )
+
+
+async def _bound_port(
+    log: int, child: ServiceProcess, *, harness: Harness, requested: int
+) -> int:
     deadline = asyncio.get_running_loop().time() + START_TIMEOUT
     offset = 0
     while asyncio.get_running_loop().time() < deadline:
         if child.exited():
+            if requested and child.returncode == 70 and _bind_failed(log):
+                raise PersonalError(
+                    f"Cannot bind 127.0.0.1:{requested}. The port may be in use. "
+                    f"Try --port 0. {LOG_HINT}"
+                )
             reason = (
                 _startup_refusal(log) if child.returncode == CONFIGURATION else None
             )
@@ -490,7 +514,7 @@ async def _start(
         child = None
         try:
             child = launch(variables, port, output, log)
-            bound = await _bound_port(log, child, harness=harness)
+            bound = await _bound_port(log, child, harness=harness, requested=port)
             identity = security().identify(child.pid)
             if identity is None or port not in (0, bound):
                 raise PersonalError("Cannot verify the personal API listener.")
@@ -531,7 +555,13 @@ async def _manage(
     if port is None and not directory.exists():
         return None, False
     with state_root(directory, create=port is not None) as root:
-        fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise PersonalError(
+                "Another setup, up or down operation is using this state directory. "
+                "Retry when it finishes."
+            ) from None
         if port is not None:
             try:
                 os.mkdir(DATA, mode=0o700, dir_fd=root)
@@ -617,18 +647,20 @@ def personal_command(
             _lifecycle(environment, directory, port, harness, launch)
         )
     except PersonalError as error:
-        typer.echo(f"kora: {error}", err=True)
-        raise typer.Exit(CONFIGURATION) from None
+        invalid_argument(str(error), as_json, exit_code=CONFIGURATION)
     except (ApiError, ClientError, httpx.HTTPError, TimeoutError):
-        typer.echo("kora: could not verify the personal API session.", err=True)
-        raise typer.Exit(CONFIGURATION) from None
-    except (OSError, ValueError):
-        typer.echo(
-            f"kora: check HOME or {STATE_VARIABLE}, private state permissions "
-            "(0700 directories, 0600 files) and service ownership.",
-            err=True,
+        invalid_argument(
+            "could not verify the personal API session.",
+            as_json,
+            exit_code=CONFIGURATION,
         )
-        raise typer.Exit(CONFIGURATION) from None
+    except (OSError, ValueError):
+        invalid_argument(
+            f"check HOME or {STATE_VARIABLE}, private state permissions "
+            "(0700 directories, 0600 files) and service ownership.",
+            as_json,
+            exit_code=CONFIGURATION,
+        )
     if quiet:
         return
     info: dict[str, object] = {"state_dir": str(directory)}

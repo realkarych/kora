@@ -152,11 +152,11 @@ async def test_personal_run_corrects_and_replays_one_pinned_start(
     assert refused.code == 78
     assert b"Cannot verify" in refused.stderr
     assert mismatch.code == 78
-    assert mismatch.stdout == b""
-    assert b"Requested Pi" in mismatch.stderr
-    assert b"Codex is already running" in mismatch.stderr
+    assert mismatch.stderr == conflict.stderr == b""
+    assert b"Requested Pi" in mismatch.stdout
+    assert b"Codex is already running" in mismatch.stdout
     assert conflict.code == 78
-    assert b"Select only one" in conflict.stderr
+    assert b"Select only one" in conflict.stdout
     assert first.code == reused.code == deployed.code == session.code == 0
     assert b"does not report start permission" in session.stdout
     assert json.loads(first.stdout)["started"] is True
@@ -362,8 +362,8 @@ async def test_failed_start_releases_private_state(tmp_path: Path) -> None:
     assert not (directory / "credentials").exists()
     assert stat.S_IMODE((directory / "service.log").stat().st_mode) == 0o600
     assert ignored.code == 78
-    assert b"startup failed" in ignored.stderr
-    assert ignored.stdout == b""
+    assert "startup failed" in json.loads(ignored.stdout)["error"]["message"]
+    assert ignored.stderr == b""
     assert not left_credentials
     assert retry.code == stopped.code == 0
     assert json.loads(retry.stdout)["started"] is True
@@ -405,8 +405,8 @@ async def test_personal_start_rejects_swapped_directories_before_bootstrap(
         stopped = await kora(["down", "--json"], profile)
 
     assert refused.code == 78
-    assert refused.stdout == b""
-    assert b"startup failed" in refused.stderr
+    assert refused.stderr == b""
+    assert "startup failed" in json.loads(refused.stdout)["error"]["message"]
     assert b"refused after schema read" in log
     assert not issued
     assert not published
@@ -423,8 +423,8 @@ async def test_personal_start_rejects_swapped_directories_before_bootstrap(
         assert moved.is_dir()
         assert (original / "service.log").exists()
         assert result.code == 78
-        assert b"startup failed" in result.stderr
-        assert result.stdout == b""
+        assert "startup failed" in json.loads(result.stdout)["error"]["message"]
+        assert result.stderr == b""
         assert not list((root / ".kora-data").iterdir())
         if mode == "swap-at-lock":
             assert not list(moved.iterdir())
@@ -628,8 +628,10 @@ async def test_interrupted_first_bootstrap_preserves_the_committed_credentials(
 
         if number is None:
             assert interrupted.code == 78
-            assert interrupted.stdout == b""
-            assert b"startup failed" in interrupted.stderr
+            assert interrupted.stderr == b""
+            assert (
+                "startup failed" in json.loads(interrupted.stdout)["error"]["message"]
+            )
             assert b"refused after credential flush" in log
         else:
             assert interrupted.code == 128 + number
@@ -642,7 +644,7 @@ async def test_interrupted_first_bootstrap_preserves_the_committed_credentials(
         assert issued == credentials.read_bytes()
         assert len(issued.splitlines()) == 2
         for line in issued.splitlines():
-            if line.partition(b"=")[2] in log + interrupted.stderr:
+            if line.partition(b"=")[2] in log + interrupted.stderr + interrupted.stdout:
                 raise AssertionError("personal credential present in diagnostics")
         assert stat.S_IMODE(credentials.stat().st_mode) == 0o600
 

@@ -51,6 +51,7 @@ from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
     NAMESPACE_VARIABLE,
     ClientConfigurationError,
+    ConfigurationProblem,
     read_client_settings,
     read_namespace,
 )
@@ -64,6 +65,7 @@ from kora.client.transport import (
     StagedCandidate,
     TriggeredRun,
 )
+from kora.ir.deployment_checks import SECRETS_HINT
 from kora.ir.json import JsonObject
 from kora.models.graphs import OpaqueObject
 from kora.models.launchable_graphs import SetDefaultCommand
@@ -81,7 +83,6 @@ from kora.observability.signals import own_signal_wakeup
 EXIT_FAILURE = 1
 EXIT_USAGE = 2
 EXIT_CONFIGURATION = 78
-CONFIGURATION_PREFIX = "kora: invalid client configuration"
 DOCUMENT_PREFIX = "kora: invalid graph document"
 DEPLOY_BUSY = "Request failed during deploy. Retry with the same graph."
 START_BUSY = (
@@ -185,23 +186,30 @@ def report(
     configuration_hint: str | None = None,
     api_hints: Mapping[str, ApiHint] | None = None,
     api_overrides: Mapping[str, str] | None = None,
-) -> None:
+) -> Result:
     logger = diagnostics.logger(CLI_COMPONENT)
     try:
         result = _run_with_signal_wakeup(call)
     except ClientConfigurationError as error:
-        if error.variable == STATE_VARIABLE and configuration_hint:
-            _stderr(f"{CONFIGURATION_PREFIX}: {configuration_hint}")
+        if error.problem is ConfigurationProblem.PERMISSIONS:
+            message = "Check state ownership (0700 directories, 0600 files)."
         elif error.variable == STATE_VARIABLE:
-            _stderr(
-                "kora: unavailable or unsafe personal profile. "
+            message = configuration_hint or (
+                "unavailable or unsafe personal profile. "
                 "Run 'kora up' first, or set KORA_URL and KORA_TOKEN."
             )
         else:
-            _stderr(f"{CONFIGURATION_PREFIX}: {error.variable}: {error.problem.value}")
+            message = (
+                f"invalid client configuration: {error.variable}: {error.problem.value}"
+            )
             if configuration_hint:
-                _stderr(configuration_hint)
-        raise typer.Exit(EXIT_CONFIGURATION) from None
+                message += f"\n{configuration_hint}"
+        invalid_argument(
+            message,
+            as_json,
+            exit_code=EXIT_CONFIGURATION,
+            details={"field_path": error.variable, "rule": error.problem.value},
+        )
     except GraphDocumentError as error:
         problem = error.problem.value
         details: dict[str, object] = {"problem": problem}
@@ -257,6 +265,7 @@ def report(
         raise typer.Exit(EXIT_FAILURE) from None
     logger.emit(finished, outcome="ok", code="none")
     typer.echo(json.dumps(document(result)) if as_json else summary(result))
+    return result
 
 
 async def deploy_with_retry(
@@ -355,6 +364,8 @@ def _preflight_summary(checked: GraphPreflight) -> str:
         for issue in issues[:MAX_DISPLAYED_FINDINGS]:
             node = f" ({safe_text(issue.node)})" if issue.node else ""
             lines.append(f"{label} {issue.code}{node}  {safe_text(issue.message)}")
+            if issue.path == ("secrets",) and issue.hint == SECRETS_HINT:
+                lines.append(f"  secrets: {SECRETS_HINT}")
         if omitted or len(issues) > MAX_DISPLAYED_FINDINGS:
             lines.append("Additional findings omitted.")
     lines.append(
@@ -376,7 +387,7 @@ def preflight_command(
             with graph_diagnostics(deployment):
                 return await client.preflight(deployment.namespace, deployment.request)
 
-    report(
+    checked = report(
         diagnostics,
         PREFLIGHT_FINISHED,
         call,
@@ -385,6 +396,8 @@ def preflight_command(
         lambda checked: checked.document,
         api_hints={"API011": "Retry preflight with the same graph."},
     )
+    if not checked.response.installation.valid:
+        raise typer.Exit(EXIT_FAILURE)
 
 
 def deploy_command(

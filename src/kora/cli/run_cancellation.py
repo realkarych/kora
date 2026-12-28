@@ -1,12 +1,11 @@
 from collections.abc import Mapping
 
-import typer
 from pydantic import TypeAdapter, ValidationError
 
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.filters import check_page, check_path_id
-from kora.cli.graphs import EXIT_USAGE, report
-from kora.cli.output import namespace_option, safe_text
+from kora.cli.graphs import report
+from kora.cli.output import invalid_argument, namespace_option, safe_text
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
     read_client_settings,
@@ -82,11 +81,9 @@ def cancel_command(
     if (preview and (reason is not None or revision is not None)) or (
         cursor is not None and not preview
     ):
-        typer.echo(
-            "kora: use --cursor with --preview, --revision or --reason with apply",
-            err=True,
+        invalid_argument(
+            "use --cursor with --preview, --revision or --reason with apply", as_json
         )
-        raise typer.Exit(EXIT_USAGE)
 
     check_page(namespace, cursor, as_json, cursor_type=TypeAdapter(CancellationCursor))
     preview_command = f"kora cancel {safe_text(run_id)} --preview"
@@ -109,10 +106,9 @@ def cancel_command(
             try:
                 request = CancelRunRequest(revision=expected, reason=reason)
             except ValidationError:
-                typer.echo(
-                    "kora: check revision and reason (2048 characters max)", err=True
+                invalid_argument(
+                    "check revision and reason (2048 characters max)", as_json
                 )
-                raise typer.Exit(EXIT_USAGE) from None
             return await client.cancel_run(ns, run_id, request)
 
     report(

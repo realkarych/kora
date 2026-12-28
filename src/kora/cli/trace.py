@@ -1,5 +1,6 @@
 import shlex
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -7,7 +8,7 @@ from pydantic import ValidationError
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.filters import check_namespace, check_path_id
 from kora.cli.graphs import report
-from kora.cli.output import human_json, invalid_argument, safe_text
+from kora.cli.output import failure_message, human_json, invalid_argument, safe_text
 from kora.cli.wait import RunTarget, state_option
 from kora.client import ClientError, KoraClient
 from kora.client.attempt_trace import TraceOptions, trace_issue
@@ -20,7 +21,7 @@ from kora.client.settings import (
 )
 from kora.client.transport import SavedAttemptTrace
 from kora.models.attempt_trace import TracePage, ValidationDiagnosis
-from kora.models.run_events import AttemptIdentity
+from kora.models.run_events import AttemptIdentity, RunEvent
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 
 FINISHED = CATALOG.register(
@@ -38,20 +39,48 @@ class TraceSelection(TraceOptions):
     attempt_id: AttemptIdentity | None = None
 
 
-async def _discover(client: KoraClient, target: RunTarget, as_json: bool) -> str:
+@dataclass
+class RunContext:
+    status: str | None = None
+    failure: RunEvent | None = None
+
+    def lines(self) -> list[str]:
+        lines = [f"Run status: {self.status}"] if self.status else []
+        if self.failure is not None:
+            lines.append(
+                f"Node {self.failure.node_path or '?'} failed without an attempt."
+            )
+            if self.failure.reason is not None:
+                lines.append(failure_message(self.failure.reason))
+        return lines
+
+
+async def _discover(
+    client: KoraClient, target: RunTarget, as_json: bool, context: RunContext
+) -> str:
     latest = None
-    succeeded = False
     cursor = None
     seen: set[str] = set()
     while True:
         page = (
             await client.list_run_events(target.namespace, target.run_id, cursor=cursor)
         ).response
-        succeeded |= any(event.kind == "run.succeeded" for event in page.items)
+        for event in page.items:
+            if event.kind in ("run.succeeded", "run.failed", "run.cancelled"):
+                context.status = event.kind.removeprefix("run.")
+            if (
+                event.kind == "node.failed"
+                and event.attempt_id is None
+                and context.failure is None
+            ):
+                context.failure = event
         for event in page.items:
             if event.attempt_id is None:
                 continue
-            if succeeded or event.kind in ("attempt.failed", "node.failed"):
+            if context.status == "succeeded" or event.kind in (
+                "attempt.failed",
+                "node.failed",
+            ):
                 return event.attempt_id
             if latest is None:
                 latest = event.attempt_id
@@ -63,6 +92,19 @@ async def _discover(client: KoraClient, target: RunTarget, as_json: bool) -> str
         seen.add(cursor)
     if latest is not None:
         return latest
+    if context.failure is not None:
+        invalid_argument(
+            "\n".join(context.lines()),
+            as_json,
+            exit_code=1,
+            code="API001",
+            details={
+                "reason": "no_attempt",
+                "run_id": target.run_id,
+                "node_path": context.failure.node_path,
+                "failure_reason": context.failure.reason,
+            },
+        )
     invalid_argument(
         f"No attempt recorded yet. Check kora events {target.arguments()} "
         "and retry with --attempt when an attempt ID appears.",
@@ -93,11 +135,16 @@ def _diagnosis(diagnosis: ValidationDiagnosis | None) -> list[str]:
 
 
 def _summary(
-    result: SavedAttemptTrace, options: TraceOptions, directory: Path | None
+    result: SavedAttemptTrace,
+    options: TraceOptions,
+    directory: Path | None,
+    context: RunContext,
 ) -> str:
     trace = result.response
     lines = [
-        f"{trace.namespace}  {trace.run_id}  {trace.attempt_id}  {trace.status}",
+        f"{trace.namespace}  {trace.run_id}",
+        *context.lines(),
+        f"{trace.attempt_id}  Attempt status: {trace.status}",
         f"{safe_text(trace.node_path)} ({safe_text(trace.node_kind)})  "
         f"attempt {trace.attempt_number}  subgraph round {trace.subgraph_attempt}",
     ]
@@ -108,6 +155,10 @@ def _summary(
         if trace.harness_wrapper_note:
             lines.append(safe_text(trace.harness_wrapper_note))
     if trace.view == "outline":
+        if trace.harness == "claude" and trace.error_class == "config_error":
+            lines.append(
+                "For Personal, check Claude Code sign-in with claude auth status."
+            )
         for name, status in trace.sections.items():
             lines.append(f"{name}: {status.availability}")
         if trace.validation_diagnosis is not None:
@@ -192,6 +243,7 @@ def trace_command(
         invalid_argument(issue.message, as_json, details=issue.details)
 
     directory = None
+    context = RunContext()
 
     async def call() -> SavedAttemptTrace:
         nonlocal directory
@@ -200,7 +252,7 @@ def trace_command(
         ns = read_namespace(environment, namespace)
         async with settings.client(diagnostics) as client:
             selected = options.attempt_id or await _discover(
-                client, RunTarget(run_id, ns, directory), as_json
+                client, RunTarget(run_id, ns, directory), as_json, context
             )
             return await client.attempt_trace(
                 ns,
@@ -217,7 +269,7 @@ def trace_command(
         FINISHED,
         call,
         as_json,
-        lambda result: _summary(result, options, directory),
+        lambda result: _summary(result, options, directory, context),
         lambda result: result.document,
         api_hints={
             "API005": "Reading an attempt trace requires transcript access.",

@@ -1,9 +1,10 @@
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, StrictBool, StrictInt, model_validator
+from pydantic import Field, StrictBool, StrictInt, ValidationError, model_validator
 
 from kora.ir.cost import Money
-from kora.ir.vcs_ref_json import decode_strict_json
+from kora.ir.diagnostics import Diagnostic
+from kora.ir.vcs_ref_json import JsonRefusal, decode_strict_json
 from kora.models.errors import WireRecord
 from kora.models.run_events import RunIdentity
 from kora.models.runs import GraphVersionReference
@@ -105,6 +106,56 @@ class Handoff(WireRecord):
     cases: Annotated[tuple[Pair, ...], Field(min_length=2, max_length=8)]
 
 
+class ReviewInputError(ValueError):
+    def __init__(self, path: tuple[str | int, ...], message: str) -> None:
+        super().__init__(message)
+        self.finding = Diagnostic(code="API003", message=message, path=path)
+
+
+def review_size_error() -> ReviewInputError:
+    return ReviewInputError(("command",), "Review commands cannot exceed 64 KiB.")
+
+
+def _command_error(error: ValidationError) -> ReviewInputError:
+    issues = error.errors(include_input=False, include_context=False, include_url=False)
+    issue = issues[0]
+    path = issue["loc"]
+    if issue["type"] == "extra_forbidden":
+        path = path[:-1]
+    if path[:1] == ("operation",):
+        path = ("operation", *path[2:])
+        if issue["type"] in ("union_tag_invalid", "union_tag_not_found"):
+            return ReviewInputError(
+                ("operation", "action"),
+                "Set operation.action to assess, draft, preview, benchmark, "
+                "stop, confirm, reject or handoff.",
+            )
+    if not path:
+        return ReviewInputError(
+            ("command",), "Supply a JSON object with only key and operation."
+        )
+    field = ".".join(map(str, path))
+    if issue["type"] == "missing":
+        if path == ("key",) and len(issues) == 2 and issues[1]["type"] == "missing":
+            return ReviewInputError(path, "Missing review fields key and operation.")
+        return ReviewInputError(path, f"Missing required review field {field}.")
+    if issue["type"] in ("extra_forbidden", "diagnostic_field_unknown"):
+        return ReviewInputError(path, f"Remove unsupported fields from {field}.")
+    if path == ("key",) or path == ("operation", "task_id"):
+        return ReviewInputError(
+            path,
+            f"Use a non-sensitive ID for {field}. Start with a letter or digit "
+            "and use 1-64 ASCII letters, digits, dots, underscores or hyphens.",
+        )
+    if path == ("operation", "judge"):
+        return ReviewInputError(path, "Use true or false for operation.judge.")
+    if path == ("operation",) and issue["type"] == "model_attributes_type":
+        return ReviewInputError(path, "Supply operation as an object with an action.")
+    return ReviewInputError(
+        path, f"Invalid review field {field}. Check the selected action's schema."
+    )
+
+
 class ReviewCommand(WireRecord):
     key: Reference
     operation: Annotated[
@@ -113,7 +164,18 @@ class ReviewCommand(WireRecord):
 
     @classmethod
     def decode(cls, data: bytes | bytearray) -> Self:
-        return cls.model_validate(decode_strict_json(data, REVIEW_BYTES, 10))
+        value = decode_strict_json(data, REVIEW_BYTES, 10)
+        if value is JsonRefusal.SIZE:
+            raise review_size_error()
+        if value is JsonRefusal.DECODE:
+            raise ReviewInputError(
+                ("command",),
+                "Expected valid JSON with unique keys and at most 10 levels.",
+            )
+        try:
+            return cls.model_validate(value)
+        except ValidationError as error:
+            raise _command_error(error) from None
 
 
 class Assessment(WireRecord):
