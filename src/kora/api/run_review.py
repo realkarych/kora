@@ -13,6 +13,8 @@ from kora.api.authentication import authenticate_route
 from kora.api.console_routes import ConsoleRoutes
 from kora.api.errors import deployment_validation_error
 from kora.api.exchange import COMPONENT, current_exchange
+from kora.api.judge_actions import JudgeReview
+from kora.api.judge_worker import JudgeInstallation
 from kora.api.responses import error_response
 from kora.api.review_checks import check, evidence_digest, fixture
 from kora.api.review_history import events, history, unpack
@@ -41,6 +43,7 @@ from kora.engine.eval_benchmark import Trial, compare
 from kora.ir.diagnostic_collection import DiagnosticCollection
 from kora.models.errors import ApiErrorCode as Code
 from kora.models.errors import ApiErrorEnvelope
+from kora.models.judge import JudgeCalibrate, JudgePreflight, JudgeReport, JudgeRun
 from kora.models.launchable_graphs import GraphName
 from kora.models.run_result import RunResult
 from kora.models.run_review import (
@@ -208,7 +211,9 @@ class Action:
             elif not await store.replace_entry(
                 writer,
                 access.selected.id,
-                entry.key,
+                store.judge_key(entry.judgment.delivery_id)
+                if entry.judgment
+                else entry.key,
                 _encode(previous),
                 _encode(entry),
                 access.now,
@@ -471,6 +476,8 @@ class Action:
         access = self.access
         selected = access.selected
         operation = self.command.operation
+        if isinstance(operation, (JudgePreflight, JudgeRun, JudgeCalibrate)):
+            return await JudgeReview(self, operation).execute()
         prepared = None
         async with access.routes.results.database.read_snapshot(
             deadline=access.deadline
@@ -536,6 +543,7 @@ class ReviewRoutes:
     clock: Clock
     console: ConsoleRoutes | None
     provider: Provider | None
+    installation: JudgeInstallation | None = None
     judge_slot: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def register(self, app: FastAPI) -> None:
@@ -591,7 +599,9 @@ class ReviewRoutes:
             request,
             FINISHED,
             partial(self.handle, ns, run, request, data),
-            timeout_seconds=judge_timeout(self.provider) + 2
+            timeout_seconds=(
+                15 if self.installation else judge_timeout(self.provider) + 2
+            )
             if request.method == "POST"
             else 5,
             max_body=REVIEW_BYTES if request.method == "POST" else 0,
@@ -612,6 +622,7 @@ class ReviewRoutes:
         body: asyncio.Future[bool],
     ) -> tuple[Response, int]:
         scoped.set()
+        unavailable: Response | None = None
         try:
             async with asyncio.timeout_at(deadline):
                 if not await body:
@@ -623,6 +634,22 @@ class ReviewRoutes:
                 principal = current_exchange().principal
                 if principal is None:
                     raise Refused(Code.UNAUTHENTICATED)
+                command = (
+                    ReviewCommand.decode(data) if request.method == "POST" else None
+                )
+                if command and isinstance(
+                    command.operation, (JudgePreflight, JudgeRun, JudgeCalibrate)
+                ):
+                    unavailable = Response(
+                        ReviewReceipt(
+                            run_id=run,
+                            key=command.key,
+                            judge=JudgeReport(
+                                action=command.operation.action, status="unavailable"
+                            ),
+                        ).model_dump_json(),
+                        media_type="application/json",
+                    )
                 async with self.results.database.read_snapshot(
                     deadline=deadline
                 ) as reader:
@@ -630,7 +657,7 @@ class ReviewRoutes:
                         reader, ns, run, NamespaceOperation.READ, denied=Code.NOT_FOUND
                     )
                     if isinstance(target, Response):
-                        return target, 0
+                        return unavailable or target, 0
                     selected = await store.source(reader, *target)
                     access = Access(
                         self, request, principal, target[0], selected, deadline
@@ -645,6 +672,20 @@ class ReviewRoutes:
                             operator=access.operator,
                             judge_enabled=self.provider is not None,
                         )
+                        if (
+                            self.installation
+                            and access.operator
+                            and access.transcripts
+                            and selected.eligible(access.now)
+                        ):
+                            policy = self.installation.policy(access.namespace)
+                            view = view.model_copy(
+                                update={
+                                    "configurable_judge": bool(
+                                        policy.targets and policy.sources
+                                    )
+                                }
+                            )
                         deadline_at = view.evidence_expires_at
                         content = view.model_dump_json().encode()
                     elif not access.operator or not access.transcripts:
@@ -652,8 +693,7 @@ class ReviewRoutes:
                     elif not selected.eligible(access.now):
                         raise Refused(Code.NOT_FOUND)
                 await access.current()
-                if request.method == "POST":
-                    command = ReviewCommand.decode(data)
+                if command is not None:
                     actor = sha256(principal.owner.encode()).hexdigest()
                     digest = sha256(
                         actor.encode() + command.model_dump_json().encode()
@@ -676,6 +716,8 @@ class ReviewRoutes:
                         and receipt.entry.expires_at <= access.now
                     ):
                         raise Refused(Code.NOT_FOUND)
+                    if receipt.judge:
+                        deadline_at = receipt.judge.evidence_expires_at
                     content = receipt.model_dump_json().encode()
                 if deadline_at is not None and deadline_at <= access.now:
                     raise Refused(Code.NOT_FOUND)
@@ -687,9 +729,11 @@ class ReviewRoutes:
         except SessionRefused as error:
             return error.response, 0
         except Refused as error:
+            if unavailable and error.code in (Code.NOT_FOUND, Code.FORBIDDEN):
+                return unavailable, 0
             return refusal(error.code), 0
         except (TimeoutError, ResultTooLarge, ApprovalCostOverflow):
-            return refusal(Code.CONFLICT, READ_BUDGET), 0
+            return unavailable or refusal(Code.CONFLICT, READ_BUDGET), 0
         except (
             DatabaseSnapshotRejected,
             DatabaseWriterRejected,
@@ -697,8 +741,8 @@ class ReviewRoutes:
             RunResultUnavailable,
             RetentionSnapshotError,
         ):
-            return refusal(Code.UNAVAILABLE), 0
+            return unavailable or refusal(Code.UNAVAILABLE), 0
         except (ResultIdentityMismatch, IntegrityError):
-            return refusal(Code.CONFLICT), 0
+            return unavailable or refusal(Code.CONFLICT), 0
         except ValueError:
             return refusal(Code.VALIDATION), 0

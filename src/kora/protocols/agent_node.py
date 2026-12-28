@@ -35,6 +35,9 @@ class AgentTarget(AgentRecord):
     model: Identifier
     provider: Name
 
+    def __hash__(self) -> int:
+        return hash((self.harness, self.model, self.provider))
+
     @field_validator("harness")
     @classmethod
     def registered_name(cls, value: str) -> str:

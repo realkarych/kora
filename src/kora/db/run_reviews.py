@@ -1,3 +1,4 @@
+from base64 import urlsafe_b64encode
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
@@ -170,6 +171,10 @@ def _document(value: object) -> str | None:
     return required_text(value) if value is not None else None
 
 
+def judge_key(delivery_id: str) -> str:
+    return ":" + urlsafe_b64encode(bytes.fromhex(delivery_id)).decode("ascii")
+
+
 async def entries(
     connection: AsyncConnection, identity: str, now: datetime, *, key: str | None = None
 ) -> tuple[SavedReview, ...]:
@@ -187,6 +192,8 @@ async def entries(
     )
     if key is not None:
         query = query.where(c.request_key == key)
+    else:
+        query = query.where(c.document.is_not(None))
     rows = await connection.execute(query)
     return tuple(
         SavedReview(

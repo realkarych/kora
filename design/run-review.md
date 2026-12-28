@@ -9,7 +9,7 @@ Open **Task waits and process review** on the current run in Console. An enginee
 | GET returns `RunReview` | `kora eval review RUN` | `kora_run_review(namespace, run_id)` |
 | POST accepts `ReviewCommand` and returns `ReviewReceipt` | `kora eval review RUN --action` reads JSON on stdin | `kora_run_review(namespace, run_id, command)` |
 
-The server publishes the [wire types](../src/kora/models/run_review.py) in OpenAPI when saved results are available. The same-origin Console route uses the session and requires CSRF protection on POST. Requests take at most five seconds with up to 64 KiB of JSON and a 512 KiB response. Reads neither call a provider nor write data.
+The server publishes the [wire types](../src/kora/models/run_review.py) in OpenAPI when saved results are available. The same-origin Console route uses the session and requires CSRF protection on POST. Reads take at most five seconds. Commands allow up to 64 KiB of JSON and a 512 KiB response. With a configurable judge installed, POST requests have a 15-second deadline. Reads neither call a provider nor write data.
 
 Read permission exposes [timings](run-analytics.md) and cost coverage for the selected run and up to seven recent production peers of the same version. Each journal covers at most 400 events. An open wait has no known end. The sum of work across branches can exceed elapsed time. Transcript access also exposes up to 16 recent retained entries for the selected run and groups derived from the sample. The API rechecks authority before delivery.
 
@@ -21,6 +21,44 @@ Only finished production recordings with a known, live retention snapshot qualif
 
 - `assess` takes a stable task reference, an expected behavior and optional `judge`. For `ci_decision`, check the action and a nonempty literal quote in the saved log. For the exact synthetic [checkout fixture](../examples/flaky-test/README.md), use `change` and check the saved edit on ordinary, missing and stale updates. A fixed sleep fails even if every ordinary run passes. No submitted code executes. A run's completion, its mandatory check and its advisory judgment remain separate.
 - `draft` takes `case_id`, `task_id`, `revision` and `source`. It returns identifiers and digests with `reproducible=false`. Inspect the fixture, verify the revision and remove sensitive content before adding a [reviewed example](../src/kora/protocols/eval_cases.py) to Git. Record the partition, reviewer, label revision, expected behavior and sanitization outcome. The curator attests to reproducibility. The API checks live recordings against the supplied pins. It cannot certify Git review or fetch an arbitrary repository.
+
+## Configurable judge
+
+Use the same review POST, `kora eval review RUN --namespace NS --action --json` on stdin or `kora_run_review` with a command. Check `configurable_judge` in the read response. An administrator must [install a peer and authorize the namespace](evaluators-and-judge.md#configuring-the-installation). The [definition](../src/kora/models/judge.py) accepts the ordinary [AgentConfig](../src/kora/ir/config.py) alongside its provider, limits, resource pins and rubric. Supply the whole definition on every command. For example, start with a preflight on a retained CI decision.
+
+```json
+{
+  "key": "quote-1",
+  "operation": {
+    "action": "judge_preflight",
+    "definition": {
+      "agent": {
+        "harness": "claude",
+        "model": "claude-sonnet-5-5",
+        "workspace": {"repo": "local"},
+        "prompt": "Evaluate only the cited evidence."
+      },
+      "provider": "anthropic",
+      "limits": {"tokens": 4096, "steps": 1, "seconds": 10, "parallelism": 1},
+      "rubric": {
+        "owner": "ci",
+        "version": "cause.v1",
+        "criterion": {
+          "id": "cause",
+          "question": "Does the quote explain the cause of the failure?",
+          "required_sources": ["log"],
+          "impact": "human_review"
+        }
+      }
+    }
+  }
+}
+```
+
+1. `judge_preflight` checks the policy and current worker inventory without sending run evidence, spending model tokens or writing a review. Inspect `judge.status`, `reason` and `settings_digest`. No option, model or resource is silently substituted. A missing or unauthorized recording returns `unavailable`.
+2. For a skill, put its name in `agent.skills` and its matching `{name, sha256}` pin in the ordered `definition.skills` array. Use only logical bindings in `agent.mcp_servers`, for example `{"ci_logs":{"type":"http","digest":"sha256:…"}}`. Supply `name`, `transport`, bare `digest`, `tools_list_sha256` and an explicit `tools` list in each `definition.mcp_servers` pin. A named `agent.subagents` entry needs a description, prompt and explicit subset of `agent.tool_policy.allow`. Reserve a step per helper plus one for the judge.
+3. Change the action to `judge` and add `expected` beside `definition`, for example `"expected":"get_upstream_log"`. Only a passing check can reach a worker. The API selects requested facts from the filtered CI log, successful attempt event, passing check and checked synthetic checkout edit. Missing required facts yield `insufficient_evidence`. No raw transcript is sent. The result in `entry.judgment` includes citations by event ID, a provisional label, an explicit `uncalibrated` flag and separate `usage.origin="judge"`. Unknown pricing blocks calibrated use. Retrying the same key, rubric version and settings on the same run reuses the reservation. A changed rubric version or settings digest can spend again even with the same key.
+4. For blind calibration include `blind_label` on each sample's first `judge` request. Choose `supports`, `does_not_support` or `insufficient_evidence` before seeing the model verdict. Then use `judge_calibrate` with the same definition and a `samples` array of up to 16 distinct `{run_id, key}` pairs. Use the first sample as the route run. The report requires all three labels, exact agreement and zero false passes or fails. It reports disagreements without running the model. To apply it to another saved judgment, use that held-out run as the route run and set `target_key` to its judge key. A negative verdict on a human-review criterion yields `needs_human_review`. The report expires with its earliest source.
 
 ## Optional CI quote judge
 

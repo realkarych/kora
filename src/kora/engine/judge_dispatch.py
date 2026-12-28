@@ -45,6 +45,10 @@ class ReviewKey(ReviewModel):
     profile_digest: Sha256
     key: Identifier
 
+    @property
+    def delivery_id(self) -> str:
+        return sha256(self.model_dump_json().encode()).hexdigest()
+
 
 @dataclass(frozen=True)
 class ReviewInput:
@@ -84,6 +88,26 @@ class ReviewLedger:
             ):
                 raise ValueError("missing judge reservation")
             self._reservations[identity] = reply
+
+
+def validate_reply(
+    job: AgentJob, profile: JudgeProfile, request: JudgeRequest, reply: JudgeReply
+) -> Judgment:
+    if reply.settings_digest != profile.settings_digest:
+        raise ValueError("judge settings mismatch")
+    usage = reply.execution
+    if isinstance(usage, Live) and (
+        usage.input_tokens + usage.output_tokens > job.spec.limits.tokens
+        or usage.token_limit > job.spec.limits.tokens
+    ):
+        raise ValueError("judge token limit exceeded")
+    return Judgment(
+        request=request,
+        request_digest=reply.request_digest,
+        profile=profile,
+        execution=usage,
+        verdict=reply.verdict,
+    )
 
 
 class JudgeDispatch:
@@ -137,25 +161,11 @@ class JudgeDispatch:
                 return "unavailable"
             reply = reservation
         else:
-            delivery_id = sha256(identity.model_dump_json().encode()).hexdigest()
+            delivery_id = identity.delivery_id
             reply = JudgeReply.model_validate_json(
                 submit(job, request.model_dump_json(), delivery_id)
             )
-        if reply.settings_digest != profile.settings_digest:
-            raise ValueError("judge settings mismatch")
-        usage = reply.execution
-        if isinstance(usage, Live) and (
-            usage.input_tokens + usage.output_tokens > job.spec.limits.tokens
-            or usage.token_limit > job.spec.limits.tokens
-        ):
-            raise ValueError("judge token limit exceeded")
-        result = Judgment(
-            request=request,
-            request_digest=reply.request_digest,
-            profile=profile,
-            execution=usage,
-            verdict=reply.verdict,
-        )
+        result = validate_reply(job, profile, request, reply)
         latest = read()
         if (
             latest.access.namespace_id != identity.namespace_id

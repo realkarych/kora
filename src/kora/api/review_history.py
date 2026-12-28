@@ -65,7 +65,8 @@ def unpack(row: store.SavedReview, item: store.ReviewSource) -> ReviewEntry:
         raise ValueError("unfinished assessment")
     entry = ReviewEntry.model_validate_json(row.document)
     if (
-        entry.key != row.key
+        (store.judge_key(entry.judgment.delivery_id) if entry.judgment else entry.key)
+        != row.key
         or entry.run_id != "run_" + item.id
         or entry.version_id != "gv_" + item.graph.version_id
         or entry.expires_at != row.expires_at

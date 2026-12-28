@@ -6,6 +6,13 @@ from kora.ir.cost import Money
 from kora.ir.diagnostics import Diagnostic
 from kora.ir.vcs_ref_json import JsonRefusal, decode_strict_json
 from kora.models.errors import WireRecord
+from kora.models.judge import (
+    JudgeCalibrate,
+    JudgeOutcome,
+    JudgePreflight,
+    JudgeReport,
+    JudgeRun,
+)
 from kora.models.run_events import RunIdentity
 from kora.models.runs import GraphVersionReference
 from kora.protocols.eval_cases import (
@@ -128,7 +135,8 @@ def _command_error(error: ValidationError) -> ReviewInputError:
             return ReviewInputError(
                 ("operation", "action"),
                 "Set operation.action to assess, draft, preview, benchmark, "
-                "stop, confirm, reject or handoff.",
+                "stop, confirm, reject, handoff, judge_preflight, "
+                "judge or judge_calibrate.",
             )
     if not path:
         return ReviewInputError(
@@ -159,7 +167,16 @@ def _command_error(error: ValidationError) -> ReviewInputError:
 class ReviewCommand(WireRecord):
     key: Reference
     operation: Annotated[
-        Assess | Draft | Matrix | Stop | Decide | Handoff, Field(discriminator="action")
+        Assess
+        | Draft
+        | Matrix
+        | Stop
+        | Decide
+        | Handoff
+        | JudgeCalibrate
+        | JudgePreflight
+        | JudgeRun,
+        Field(discriminator="action"),
     ]
 
     @classmethod
@@ -272,10 +289,16 @@ class ReviewEntry(WireRecord):
         "confirm",
         "reject",
         "handoff",
+        "judge",
+        "judge_preflight",
+        "judge_calibrate",
     ]
     at: Instant
     actor_digest: Sha256
     expires_at: Instant | None
+    judgment: JudgeOutcome | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     assessment: Assessment | None = None
     comparison: BenchmarkReport | None = None
     cause_id: Sha256 | None = None
@@ -336,6 +359,7 @@ class RunReview(WireRecord):
     evidence_expires_at: Instant | None
     can_review: bool
     judge_enabled: bool
+    configurable_judge: bool = False
 
 
 class ReviewReceipt(WireRecord):
@@ -343,11 +367,14 @@ class ReviewReceipt(WireRecord):
     key: Reference
     draft: CaseDraft | None = None
     entry: ReviewEntry | None = None
+    judge: JudgeReport | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def bound(self) -> Self:
         if (
-            (self.entry is None) == (self.draft is None)
+            sum(item is not None for item in (self.entry, self.draft, self.judge)) != 1
             or (
                 self.entry
                 and (self.entry.run_id != self.run_id or self.entry.key != self.key)

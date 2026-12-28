@@ -2,7 +2,7 @@
 
 A mandatory checker decides whether a candidate satisfies a measurable rule. A judge can review a separate question about a finished production run. Neither role can approve an Inbox item, publish a change or change the default release.
 
-This slice supplies engine and worker contracts and an offline rehearsal. The [existing graph compiler](../src/kora/ir/config.py), deployment selection, production harness adapters, persistence and HTTP, CLI and MCP operations retain their current behavior. The [capability roadmap](evals.md#1-skills-and-mcp-capabilities) covers deployment of skill bundles and MCP manifests.
+The [review commands](run-review.md#configurable-judge) select a judge independently of the graph executor. The API freezes the ordinary agent configuration, checks the namespace policy and worker inventory, and reserves the submission before sending evidence. The graph compiler and production harness selection are unchanged. Installation owners supply a trusted judge peer and register the harness turns it can isolate.
 
 ## One agent definition
 
@@ -24,6 +24,28 @@ The installation supplies `JudgePolicy` independently of the graph and the execu
 
 A helper uses its parent's target and a declared subset of the parent's read tools. The IR supports one level of delegation. Helpers receive no MCP grants or delegation rights. The worker uses one `AgentBudget` per job. Each step reserves tokens, a step and a parallel slot before work. Finish or cancellation releases the slot. The worker must enforce the granted token ceiling and time remaining to the shared deadline. A price estimate cannot extend those limits.
 
+## Configuring the installation
+
+Set `KORA_JUDGE_CONFIG` at server startup to a JSON object of at most 64 KiB. Use internal namespace IDs as keys in `policies`. An absent policy grants nothing. Each policy has the [JudgePolicy](../src/kora/engine/agent_node_config.py) fields. A minimal Personal configuration for a separately installed local peer looks like this.
+
+```json
+{
+  "socket": "/absolute/private/kora-judge.sock",
+  "policies": {
+    "NAMESPACE_ID": {
+      "targets": [{"harness": "claude", "model": "claude-sonnet-5-5", "provider": "anthropic"}],
+      "sources": ["log"]
+    }
+  }
+}
+```
+
+Personal sends HTTP POST requests to `/judge` over that private Unix socket. Secure the socket and its directory against other users. Team uses a public HTTPS `url` in place of `socket` and a separate `KORA_JUDGE_TOKEN` bearer credential. The [transport](../src/kora/api/review_judge.py) checks DNS addresses, pins the connection, preserves TLS host verification and rejects redirects, compressed responses and replies over 16 KiB. Both modes reject simultaneous configuration of the legacy quote judge. The judge peer gets no executor credential, run token, checkout or Inbox capability.
+
+The [adapter](../src/kora/api/judge_worker.py) first posts `operation=inventory`, `namespace_id` and the requested `target`. Return an [Inventory](../src/kora/engine/judge_runtime.py) with registered harness names, worker profiles and complete MCP manifests keyed by server name. An installation can register Codex, Pi, Claude Code or another harness. Register only exact targets with an isolated read-only driver. Include supported optional fields such as `system_prompt_append`, `effort`, `temperature` and `output_schema` explicitly. Derive skill pins from installed bytes. For each server advertise only independently authorized read-only tools and verify the implementation digest and full manifest again at use.
+
+After admission the adapter posts a `Submission` carrying the frozen job, evidence request, both digests and a stable delivery ID. Return a `WorkerReply` bound to that delivery, worker and actual target with aggregate usage. The [worker runtime](../src/kora/engine/judge_runtime.py) maps exact targets to installed turn drivers. It rechecks the inventory and skill bytes, runs each named helper once in order and supplies their cited observations to the final turn. Tokens are split evenly, with the remainder reserved for the final turn. Each driver must enforce its step grant, disable native delegation and stop on cancellation. Reject unsupported fields when registering the worker. The API never retries a submission at a different worker.
+
 ## Team checks
 
 [EvaluatorSpec](../src/kora/engine/team_evaluator.py) binds a logical step name, version, installation-approved package SHA-256, required evidence classes, input and time limits and distinct controls. [EvaluatorWorker](../src/kora/protocols/evaluator.py) is the adapter boundary for the deterministic step worker. The worker resolves authorized evidence by digest, isolates the installed checker from candidate changes, enforces limits and cancellation, and returns a receipt bound to the complete task digest. The control plane sends references only. It never imports checker code or sends expected control labels to the worker.
@@ -41,8 +63,10 @@ Registration runs the existing `audit_checker` through that same worker. Control
 
 [JudgeDispatch](../src/kora/engine/judge_dispatch.py) reads current access and evidence through the caller's authorized reader before dispatch and again before returning a verdict. The reader must check retention and permissions at the source. Only finished production runs are eligible. Foreign, expired, blind or inaccessible evidence returns `unavailable` before revealing even a failing check or checker error. The worker receives the rubric and confirmed required facts in a separate request. The existing judgment validator checks the request digest and literal citations. [Assessment](../src/kora/engine/judge_calibration.py) keeps uncalibrated results separate and preserves the mandatory check.
 
-Production, judge and evaluator jobs carry separate origins. The judge reserves a key over namespace, run, rubric version, settings digest and caller key before submission. A retry with the same request reuses a validated reply. Changed evidence, an in-flight attempt, lost response or exhausted ledger returns `unavailable` without resubmission. The bounded offline ledger stores replies and reservations in memory. Share it across dispatchers and limit its lifetime to the review batch. The worker receives a stable delivery digest. Production billing across restarts requires durable reservation and deduplication by this digest before provider submission.
+Production, judge and evaluator jobs carry separate origins. The judge reserves a key over namespace, run, rubric version, settings digest and caller key before submission. A retry with the same request reuses a validated reply. Changed evidence, an in-flight attempt, lost response or exhausted ledger returns `unavailable` without resubmission. The offline engine ledger is bounded and process-local. The [review API](../src/kora/api/judge_actions.py) commits an unavailable receipt in the existing run review table under a reserved key derived from the delivery digest. A second private key marks the first submission for that run, rubric version and settings. Both expire with the recording. The database primary key arbitrates concurrent submissions across API instances. The API conditionally replaces the pending receipt after validating usage, citations and current access. It never resubmits an uncertain delivery. The peer must preserve the delivery ID and prevent retries behind its own provider boundary.
+
+Blind calibration uses the first submitted human label and the validated model label. The peer never sees the human label. The API checks each source, full rubric digest, settings and adapter before computing agreement. A held-out assessment is a read-time projection. It never rewrites a saved verdict, changes a mandatory check or promotes a release.
 
 ## Offline evidence
 
-The [recorded run](../tests/engine/test_judge_dispatch.py) selects a Codex executor with a pinned writable checkout and a Claude judge with a pinned review skill, read-only CI log MCP and a quote-checking helper. The [worker audit](../tests/engine/test_team_evaluator.py) runs checkout controls in a separate process, including false repairs, missing trials and checker failure. [Preflight tests](../tests/engine/test_agent_node_config.py) cover denied options and resources, budget exhaustion and future registered harnesses. These tests use no live provider or real Claude CLI. Production worker isolation, external model behavior and durable billing remain unqualified.
+The [recorded run](../tests/engine/test_judge_dispatch.py) selects a Codex executor with a pinned writable checkout and a Claude judge with a pinned review skill, read-only CI log MCP and a quote-checking helper. The [worker audit](../tests/engine/test_team_evaluator.py) runs checkout controls in a separate process, including false repairs, missing trials and checker failure. [Preflight tests](../tests/engine/test_agent_node_config.py) cover denied options and resources, budget exhaustion and future registered harnesses. The [adapter tests](../tests/api/test_judge_worker.py) exercise all three harness targets through a Unix socket and a recorded HTTPS transport. The [review tests](../tests/api/test_judge_actions.py) check reservations across API restarts, cancellations, drift, calibration and client parity. No paid calls or real provider binaries are involved. The supported peer protocol requires a separately installed worker with native turn drivers. External isolation, provider behavior and provider-side billing remain unqualified.

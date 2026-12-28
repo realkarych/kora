@@ -405,7 +405,9 @@ class OperatingTools:
                     description=(
                         "Read timing and reviews. Supply command only for an explicit "
                         "operator action. A selected judge can send sanitized evidence "
-                        "to the configured provider. Reuse the key on retry."
+                        "to the configured provider. Reuse the key on retry. "
+                        "Use judge_preflight before judge. Include blind_label "
+                        "on first submission to enable judge_calibrate."
                     ),
                     input_schema=ReviewArguments.model_json_schema(),
                 ),

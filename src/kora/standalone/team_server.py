@@ -39,6 +39,7 @@ from kora.api.graph_services import GraphServices, deployment_selection
 from kora.api.inbox import InboxRoutes
 from kora.api.installed_scheduler import installed_root_admission
 from kora.api.installed_worker import installed_worker_profile
+from kora.api.judge_worker import JudgeInstallation, configured_installation
 from kora.api.review_judge import RemoteJudge, configured_judge
 from kora.api.routes import RouteName
 from kora.api.run_cancellation import RunCancellationRoutes
@@ -299,6 +300,7 @@ class TeamServerSettings:
     webhook_secrets: Path | None = None
     repository_grants: tuple[RepositoryGrant, ...] = ()
     review_provider: RemoteJudge | None = None
+    judge_installation: JudgeInstallation | None = None
 
 
 def _projects(environment: Mapping[str, str]) -> tuple[RepositoryGrant, ...]:
@@ -658,6 +660,7 @@ def read_team_server_settings(
 
     try:
         review_provider = configured_judge(environment)
+        judge_installation = configured_installation(environment)
     except ValueError:
         raise TeamServerConfigError("invalid_review_judge") from None
     heads, repair = _review_heads(environment, oidc, worker_binding)
@@ -679,6 +682,7 @@ def read_team_server_settings(
         repository_grants=_projects(environment),
         review_heads=heads,
         review_provider=review_provider,
+        judge_installation=judge_installation,
         repair=repair,
         protection=protection,
     )
@@ -1110,6 +1114,7 @@ def build_team_server_apps(
         run_actions=RunActionsRoute(database, clock),
         run_events=RunEventRoute(database, clock),
         review_provider=settings.review_provider,
+        judge_installation=settings.judge_installation,
         run_result=RunResultRoute(database, records.read),
         run_artifacts=RunArtifactsRoute(database, clock),
         artifact_detail=ArtifactDetailRoute(database, clock),

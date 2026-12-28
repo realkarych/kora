@@ -1,46 +1,25 @@
 from hashlib import sha256
 from typing import Annotated, Literal, Self, TypeAlias
 
-from pydantic import ConfigDict, Field, StringConstraints, model_validator
+from pydantic import Field, StringConstraints, model_validator
 
 from kora.engine.authorization import NamespaceOperation, permits
 from kora.engine.ci_eval import Answer
 from kora.engine.deterministic_eval import Check
 from kora.protocols.agent_node import AgentNodeSpec
 from kora.protocols.authentication import Principal
-from kora.protocols.boundary import BoundaryModel
 from kora.protocols.evaluator import Source as Source
 from kora.protocols.identity import Count, Identifier, Sha256
+from kora.protocols.judge import Criterion as Criterion
+from kora.protocols.judge import Label as Label
+from kora.protocols.judge import ReviewModel as ReviewModel
+from kora.protocols.judge import Rubric as Rubric
+from kora.protocols.judge import Text
 
-Label: TypeAlias = Literal["supports", "does_not_support", "insufficient_evidence"]
 Origin: TypeAlias = Literal["production", "evaluation", "judge", "improvement"]
 Blocked: TypeAlias = Literal[
     "unavailable", "insufficient_evidence", "deterministic_failure", "checker_error"
 ]
-Text = Annotated[str, StringConstraints(max_length=512, pattern=r"\S")]
-
-
-class ReviewModel(BoundaryModel):
-    model_config = ConfigDict(strict=True, revalidate_instances="always")
-
-
-class Criterion(ReviewModel):
-    id: Identifier
-    question: Text
-    required_sources: Annotated[tuple[Source, ...], Field(min_length=1, max_length=5)]
-    impact: Literal["advisory", "human_review"]
-
-    @model_validator(mode="after")
-    def unique_sources(self) -> Self:
-        if len(set(self.required_sources)) != len(self.required_sources):
-            raise ValueError("duplicate required source")
-        return self
-
-
-class Rubric(ReviewModel):
-    version: Identifier
-    owner: Identifier
-    criterion: Criterion
 
 
 class FactRef(ReviewModel):
@@ -194,6 +173,21 @@ class Verdict(ReviewModel):
     rationale: Text
     citations: Annotated[tuple[Citation, ...], Field(min_length=1, max_length=16)]
 
+    def check_citations(self, request: JudgeRequest) -> None:
+        facts = {fact.ref: fact for fact in request.facts}
+        cited: set[Source] = set()
+        for citation in self.citations:
+            fact = facts.get(citation.ref)
+            if fact is None or (
+                citation.quote is not None and citation.quote not in fact.excerpt
+            ):
+                raise ValueError("unverified judge citation")
+            cited.add(fact.source)
+        if self.label != "insufficient_evidence" and cited != set(
+            request.rubric.criterion.required_sources
+        ):
+            raise ValueError("missing required citation")
+
 
 class JudgeProfile(ReviewModel):
     model: Identifier
@@ -256,17 +250,5 @@ class Judgment(ReviewModel):
     def verify(self) -> Self:
         if self.request_digest != self.request.digest:
             raise ValueError("response does not match request")
-        facts = {fact.ref: fact for fact in self.request.facts}
-        cited: set[Source] = set()
-        for citation in self.verdict.citations:
-            fact = facts.get(citation.ref)
-            if fact is None or (
-                citation.quote is not None and citation.quote not in fact.excerpt
-            ):
-                raise ValueError("unverified judge citation")
-            cited.add(fact.source)
-        if self.verdict.label != "insufficient_evidence" and cited != set(
-            self.request.rubric.criterion.required_sources
-        ):
-            raise ValueError("missing required citation")
+        self.verdict.check_citations(self.request)
         return self

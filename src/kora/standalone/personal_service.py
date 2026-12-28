@@ -23,6 +23,7 @@ from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.graph_services import GraphServices, deployment_selection
 from kora.api.installed_scheduler import installed_root_admission
 from kora.api.installed_worker import installed_worker_profile
+from kora.api.judge_worker import JudgeInstallation, configured_installation
 from kora.api.review_judge import Provider
 from kora.api.run_cancellation import RunCancellationRoutes
 from kora.api.run_cost_route import RunCostRoute
@@ -138,6 +139,7 @@ class PersonalService:
         repositories: PersonalRepositories | None = None,
         additional_agents: Mapping[PersonalHarness, Path] | None = None,
         review_provider: Provider | None = None,
+        judge_installation: JudgeInstallation | None = None,
     ) -> None:
         self.repositories = repositories or PersonalRepositories()
         self.harness: PersonalHarness = harness
@@ -148,6 +150,7 @@ class PersonalService:
         self.executables: dict[PersonalHarness, Path] = dict(additional_agents or {})
         self.executables[harness] = executable
         self.review_provider = review_provider
+        self.judge_installation = judge_installation
         self.root = self.data_directory(database)
         location = self.root.stat()
         domain = sha256(f"{location.st_dev}:{location.st_ino}".encode()).hexdigest()
@@ -231,6 +234,7 @@ class PersonalService:
             run_actions=RunActionsRoute(database, self.clock),
             run_events=RunEventRoute(database, self.clock),
             review_provider=self.review_provider,
+            judge_installation=self.judge_installation,
             run_result=RunResultRoute(database, self.records.read),
             run_artifacts=RunArtifactsRoute(database, self.clock),
             artifact_detail=ArtifactDetailRoute(database, self.clock),
@@ -530,6 +534,7 @@ def serve_personal(
             repositories=repositories,
             additional_agents=agents,
             review_provider=provider,
+            judge_installation=judge_installation,
         )
         return service
 
@@ -578,6 +583,7 @@ def serve_personal(
             if not isinstance(candidate, PersonalStartupRefusal):
                 agents[name] = Path(candidate)
         try:
+            judge_installation = configured_installation(environment, personal=True)
             provider = personal_judge(
                 environment, harness, executable, repositories.search_path
             )

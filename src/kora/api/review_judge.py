@@ -112,7 +112,7 @@ def _public_ip(value: str) -> str:
     return str(address)
 
 
-def _endpoint(value: str) -> httpx.URL:
+def judge_endpoint(value: str) -> httpx.URL:
     if (
         len(value) > 2048
         or not value.startswith("https://")
@@ -157,7 +157,7 @@ def _endpoint(value: str) -> httpx.URL:
     return target
 
 
-async def _resolve(host: str, port: int) -> tuple[str, ...]:
+async def resolve_judge(host: str, port: int) -> tuple[str, ...]:
     records = await asyncio.get_running_loop().getaddrinfo(
         host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP
     )
@@ -169,64 +169,95 @@ class RemoteJudge:
     url: str
     profile: JudgeProfile
     token: str = field(repr=False)
-    resolve: Callable[[str, int], Awaitable[tuple[str, ...]]] = _resolve
+    resolve: Callable[[str, int], Awaitable[tuple[str, ...]]] = resolve_judge
     transport: httpx.AsyncBaseTransport | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
-        _endpoint(self.url)
+        judge_endpoint(self.url)
 
     async def evaluate(self, request: JudgeRequest) -> JudgeReply:
-        target = _endpoint(self.url)
-        host = target.raw_host.decode("ascii")
-        addresses = await self.resolve(host, target.port or 443)
-        if not addresses:
-            raise OSError("judge host unavailable")
-        try:
-            approved = tuple(_public_ip(address) for address in addresses)
-        except ValueError:
-            raise OSError("judge host unavailable") from None
-        payload = {
+        payload: dict[str, object] = {
             "model": self.profile.model,
             "request_digest": request.digest,
             "request": request.model_dump(mode="json"),
             "max_output_tokens": 512,
         }
-        async with (
-            httpx.AsyncClient(
-                trust_env=False,
-                timeout=3,
-                follow_redirects=False,
-                transport=self.transport,
-            ) as client,
-            client.stream(
-                "POST",
-                target.copy_with(host=approved[0]),
-                extensions={"sni_hostname": host},
-                json=payload,
-                headers={
-                    "Host": target.netloc.decode("ascii"),
-                    "Authorization": "Bearer " + self.token,
-                    "Accept-Encoding": "identity",
-                },
-            ) as response,
+        data = await post_https(
+            self.url, self.token, payload, self.resolve, self.transport
+        )
+        return JudgeReply.model_validate_json(data)
+
+
+async def post_https(
+    url: str,
+    token: str,
+    payload: dict[str, object],
+    resolve: Callable[[str, int], Awaitable[tuple[str, ...]]] = resolve_judge,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> bytes:
+    target = judge_endpoint(url)
+    host = target.raw_host.decode("ascii")
+    addresses = await resolve(host, target.port or 443)
+    if not addresses:
+        raise OSError("judge host unavailable")
+    try:
+        approved = tuple(_public_ip(address) for address in addresses)
+    except ValueError:
+        raise OSError("judge host unavailable") from None
+    return await post_json(
+        target.copy_with(host=approved[0]),
+        payload,
+        transport,
+        host=host,
+        authority=target.netloc.decode("ascii"),
+        token=token,
+    )
+
+
+async def post_json(
+    target: httpx.URL,
+    payload: dict[str, object],
+    transport: httpx.AsyncBaseTransport | None,
+    *,
+    host: str | None = None,
+    authority: str | None = None,
+    token: str | None = None,
+) -> bytes:
+    headers = {"Accept-Encoding": "identity"}
+    if authority and token:
+        headers.update({"Host": authority, "Authorization": "Bearer " + token})
+    async with (
+        httpx.AsyncClient(
+            trust_env=False,
+            timeout=3,
+            follow_redirects=False,
+            transport=transport,
+        ) as client,
+        client.stream(
+            "POST",
+            target,
+            extensions={"sni_hostname": host} if host else {},
+            json=payload,
+            headers=headers,
+        ) as response,
+    ):
+        response.raise_for_status()
+        media = response.headers.get_list("content-type")
+        if (
+            len(media) != 1
+            or media[0].partition(";")[0].strip().lower() != "application/json"
+            or response.headers.get("content-encoding", "identity").strip().lower()
+            != "identity"
         ):
-            response.raise_for_status()
-            media = response.headers.get_list("content-type")
-            if (
-                len(media) != 1
-                or media[0].partition(";")[0].strip().lower() != "application/json"
-                or response.headers.get("content-encoding", "identity").strip().lower()
-                != "identity"
-            ):
-                raise ValueError("invalid judge response headers")
-            data = bytearray()
-            async for chunk in response.aiter_raw():
-                if len(data) + len(chunk) > 16384:
-                    raise ValueError("oversize reply")
-                data.extend(chunk)
-            if not isinstance(decode_strict_json(data, 16384, 10), dict):
-                raise ValueError("invalid reply")
-            return JudgeReply.model_validate_json(data)
+            raise ValueError("invalid judge response headers")
+        data = bytearray()
+        async for chunk in response.aiter_raw():
+            if len(data) + len(chunk) > 16384:
+                raise ValueError("oversize reply")
+            data.extend(chunk)
+        if not isinstance(decode_strict_json(data, 16384, 10), dict):
+            raise ValueError("invalid reply")
+        return bytes(data)
 
 
 def configured_judge(environment: Mapping[str, str]) -> RemoteJudge | None:
@@ -255,7 +286,7 @@ def configured_judge(environment: Mapping[str, str]) -> RemoteJudge | None:
         raise ValueError("incomplete judge configuration") from None
 
 
-def _excerpt(log: str, quote: str) -> str | None:
+def approved_excerpt(log: str, quote: str) -> str | None:
     if quote not in PHRASES:
         return None
     fragments = sorted((log.index(text), text) for text in PHRASES if text in log)
@@ -288,7 +319,7 @@ async def judge(
         )
     run = "unavailable" if result is None else result.run_id
     answer = checked.answer
-    excerpt = _excerpt(sample.ci.log, answer.quote) if answer else None
+    excerpt = approved_excerpt(sample.ci.log, answer.quote) if answer else None
     facts: tuple[Fact, ...] = ()
     if result and event_id and excerpt and answer and checked.check == "pass":
         facts = (

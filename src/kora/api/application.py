@@ -38,6 +38,7 @@ from kora.api.graph_preflight import preflight_handler
 from kora.api.graph_protection import ProtectionSettings
 from kora.api.graph_services import GraphServices
 from kora.api.inbox import InboxRoutes
+from kora.api.judge_worker import JudgeInstallation, TeamJudgePeer
 from kora.api.launchable_graphs import LaunchableGraphsRoute
 from kora.api.private_registration import PRIVATE_EXCHANGE, PrivateRegistration
 from kora.api.responses import (
@@ -491,6 +492,7 @@ def create_application(
     run_actions: RunActionsRoute | None = None,
     run_result: RunResultRoute | None = None,
     review_provider: Provider | None = None,
+    judge_installation: JudgeInstallation | None = None,
     run_artifacts: RunArtifactsRoute | None = None,
     artifact_detail: ArtifactDetailRoute | None = None,
     artifact_lineage: ArtifactLineageRoute | None = None,
@@ -631,6 +633,11 @@ def create_application(
             if isinstance(review_provider, RemoteJudge)
             else None
         )
+        judge_mask = (
+            diagnostics.register_secret(judge_installation.peer.token)
+            if judge_installation and isinstance(judge_installation.peer, TeamJudgePeer)
+            else None
+        )
         try:
             if admission_initialization is not None:
                 await admission_initialization.initialize(diagnostics)
@@ -640,6 +647,8 @@ def create_application(
         finally:
             if mask is not None:
                 mask.release()
+            if judge_mask is not None:
+                judge_mask.release()
             if console is not None:
                 console.sessions.close()
             if team is not None:
@@ -959,7 +968,12 @@ def create_application(
     if run_result is not None:
         EvalCompareRoute(run_result, authenticator, clock).register(framework)
         ReviewRoutes(
-            run_result, authenticator, clock, console, review_provider
+            run_result,
+            authenticator,
+            clock,
+            console,
+            review_provider,
+            judge_installation,
         ).register(framework)
         framework.add_api_route(
             RouteName.RUN_RESULT.value,
