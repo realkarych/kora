@@ -188,8 +188,11 @@ async def close_interrupted_attempt(
         evidence_ref=reference,
         scope=proof.scope,
     )
-    recovery = saved.recovery.model_copy(
-        update={"worker": WorkerRecovery(termination=receipt)}
+    recovery = type(saved.recovery).model_validate(
+        {
+            **saved.recovery.model_dump(mode="python"),
+            "worker": WorkerRecovery(termination=receipt),
+        }
     )
     await connection.execute(
         update(attempt_dispatcher)
