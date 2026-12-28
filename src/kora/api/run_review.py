@@ -396,8 +396,9 @@ class Action:
                     proposal, _ = await propose(
                         reader, access.namespace, group, prepared, operation
                     )
-                    entry = base.model_copy(
-                        update={
+                    entry = ReviewEntry.model_validate(
+                        {
+                            **base.model_dump(),
                             "cause_id": operation.cause_id,
                             "reason": proposal.edit.rule,
                             "proposal": proposal,
@@ -438,8 +439,9 @@ class Action:
                         evidence = group.review.for_graph_change(
                             plan.cases[0], plan.cases[1:], plan.checker_sha256
                         )
-                    entry = base.model_copy(
-                        update={
+                    entry = ReviewEntry.model_validate(
+                        {
+                            **base.model_dump(),
                             "cause_id": operation.cause_id,
                             "reason": evidence.change,
                             "benchmark_key": benchmark.key,

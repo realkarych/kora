@@ -234,9 +234,8 @@ async def follow_up(
             recurred=len(effect.recurred),
             unknown=len(effect.unknown),
         )
-        groups[digest] = replace(
-            group, view=group.view.model_copy(update={"follow_up": summary})
-        )
+        view = Cause.model_validate({**group.view.model_dump(), "follow_up": summary})
+        groups[digest] = replace(group, view=view)
     return deadlines
 
 

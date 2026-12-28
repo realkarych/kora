@@ -47,7 +47,7 @@ def record_remark(
             (entry.actor_digest + matches[0].id + operation.model_dump_json()).encode()
         ).hexdigest(),
     )
-    return entry.model_copy(update={"remark": remark})
+    return ReviewEntry.model_validate({**entry.model_dump(), "remark": remark})
 
 
 def signals(
