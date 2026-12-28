@@ -37,18 +37,22 @@ Health checks at `/healthz` and signed deliveries at `/api/v1/hooks/...` accept 
 
 ## Use the async Python client
 
-`kora compile` parses graph declarations statically. Having the Homebrew CLI on `PATH` does not install the SDK into your system Python. For Python imports, use an environment containing the Kora package. Check all four public root exports with the interpreter from the [source installation](./install.md). A successful import prints nothing.
+`kora compile` parses graph declarations statically. The Homebrew and APT CLI bundles use their own Python. Adding the CLI to `PATH` does not install the SDK into your system Python.
+
+For `import kora`, install the official Python SDK in your Python 3.11 or newer project with `uv add kora-ai` or run `pip install kora-ai` in an active virtual environment. Select the same interpreter in your IDE.
+
+If you [installed Kora from source](./install.md), you can check all four public root exports with that installation’s interpreter. A successful import prints nothing.
 
 ```sh
 "$HOME/.local/share/kora/app/bin/python" -c 'from kora import Client, Graph, KoraClient, compile_graph'
 ```
 
-`Client` is the async `KoraClient`. For a private HTTPS CA pass `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])`.
+`kora.Client` is an alias for the asynchronous `KoraClient`. The example uses `uv run python`. With pip, use `python` in the activated environment instead. Pass `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])` when connecting to a private HTTPS CA.
 
 From the same shell with `KORA_URL`, `KORA_TOKEN`, and `run_id` set, read both the saved result and its attempt trace outline.
 
 ```sh
-"$HOME/.local/share/kora/app/bin/python" - "$run_id" <<'PY'
+uv run python - "$run_id" <<'PY'
 import asyncio
 import os
 import sys

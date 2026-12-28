@@ -4,10 +4,12 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from typing import Literal
 from zipfile import ZipFile
 
 import pytest
 
+from scripts.release.sdk import stage_sdk
 from scripts.release.version import (
     FIXTURE,
     WEB,
@@ -38,7 +40,8 @@ def test_native_jobs_cover_the_same_platforms_for_build_and_install() -> None:
 
     rows = table(table(build["strategy"])["matrix"])["include"]
     runners = table(table(install["strategy"])["matrix"])["runner"]
-    upload = table(step_list(table(jobs["candidate"]))[-1]["with"])
+    steps = step_list(table(jobs["candidate"]))
+    upload = table(steps[-1]["with"])
 
     assert rows == [{"target": key, "runner": value} for key, value in expected.items()]
     assert runners == list(expected.values())
@@ -51,6 +54,10 @@ def test_native_jobs_cover_the_same_platforms_for_build_and_install() -> None:
         "(needs.install.result == 'success' || (github.event_name == 'release' && "
         "needs.install.result == 'skipped')) }}"
     )
+    assert 'scripts/release/sdk.sh build/candidate/sdk "$TAG"' in [
+        step.get("run") for step in steps[:-1]
+    ]
+    assert "build/candidate/sdk/" in str(upload["path"]).splitlines()
     assert upload["name"] == "${{ needs.source.outputs.artifact }}"
     assert upload["if-no-files-found"] == "error"
     assert document["permissions"] == {"contents": "read"}
@@ -159,6 +166,8 @@ def test_stamping_the_tag_cannot_change_a_locked_dependency(tmp_path: Path) -> N
 def candidate(archive: Path, version: str) -> None:
     with ZipFile(archive, "x") as zipped:
         zipped.writestr("revision", SHA + "\n")
+        zipped.writestr(f"sdk/kora_ai-{version}-py3-none-any.whl", "wheel")
+        zipped.writestr(f"sdk/kora_ai-{version}.tar.gz", "sdist")
         zipped.writestr("kora.rb", "Kora")
         zipped.writestr("apt/dists/stable/Release", f"Version: {version}\n")
         for arch in ("amd64", "arm64"):
@@ -220,3 +229,63 @@ def test_modified_asset_fails_the_manifest_check(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="checksums"):
         verify(destination, SHA, version)
+
+
+@pytest.mark.parametrize("invalid", ["missing", "empty", "extra", "wrong-version"])
+def test_candidate_requires_exact_sdk_pair(
+    tmp_path: Path, invalid: Literal["missing", "empty", "extra", "wrong-version"]
+) -> None:
+    version = "1.2.3"
+    archive = tmp_path / "candidate.zip"
+    candidate(archive, version)
+    destination = tmp_path / "out"
+    unpack(archive, "sha256:" + checksum(archive), destination, SHA, version)
+    sdk = destination / "sdk"
+    wheel = sdk / "kora_ai-1.2.3-py3-none-any.whl"
+    match invalid:
+        case "missing":
+            wheel.unlink()
+        case "empty":
+            wheel.write_bytes(b"")
+        case "extra":
+            (sdk / "unexpected.whl").write_bytes(b"other")
+        case "wrong-version":
+            wheel.rename(sdk / "kora_ai-1.2.4-py3-none-any.whl")
+
+    with pytest.raises(ValueError, match="SDK inventory|oversized asset"):
+        verify(destination, SHA, version)
+
+
+def test_sdk_uses_tagged_sources_and_only_client_and_compiler_dependencies(
+    tmp_path: Path,
+) -> None:
+    sdk = tmp_path / "sdk"
+    root = tomllib.loads((ROOT / "pyproject.toml").read_text())
+
+    stage_sdk(sdk, "v9.8.7")
+
+    config = tomllib.loads((sdk / "pyproject.toml").read_text())
+    project = config["project"]
+    assert config["build-system"] == root["build-system"]
+    assert project["name"] == "kora-ai"
+    assert project["version"] == "9.8.7"
+    assert project["requires-python"] == ">=3.11"
+    assert project["license"] == "Apache-2.0"
+    assert project["license-files"] == ["LICENSE"]
+    assert (sdk / project["readme"]).read_text().startswith("# Kora Python SDK")
+    assert (sdk / "LICENSE").read_bytes() == (ROOT / "LICENSE").read_bytes()
+    assert "scripts" not in project
+    assert "entry-points" not in project
+    assert set(project["dependencies"]) < set(root["project"]["dependencies"])
+    assert not any(
+        dep.startswith(("fastapi", "sqlalchemy", "aiosqlite", "typer"))
+        for dep in project["dependencies"]
+    )
+    package = sdk / "src/kora"
+    assert (package / "py.typed").is_file()
+    assert not (package / "__main__.py").exists()
+    assert not (package / "sqlite").exists()
+    assert not (package / "api").exists()
+    for file in package.rglob("*"):
+        if file.is_file():
+            assert file.read_bytes() == (ROOT / file.relative_to(sdk)).read_bytes()
