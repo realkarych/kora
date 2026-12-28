@@ -14,7 +14,7 @@ uv run --no-sync pytest tests/architecture/test_import_layers.py tests/architect
   tests/ir/test_ir_schema_generation.py
 ```
 
-The three CI jobs that run Pyright set the Node.js old space limit to 4,608 MiB for that command so Pyright can retain type information across the full project. To reproduce that check locally, run `NODE_OPTIONS=--max-old-space-size=4608 uv run --no-sync pyright`.
+The three CI jobs that run Pyright set the Node.js old space limit to 6,144 MiB for that command so Pyright can retain type information across the full project. To reproduce that check locally, run `NODE_OPTIONS=--max-old-space-size=6144 uv run --no-sync pyright`.
 
 Before pushing a large test change, check the projected lane counts and largest child against the checked-in timings. This collects both database selections using the CI planner in your development environment. Platform-specific execution and verification still run in CI.
 

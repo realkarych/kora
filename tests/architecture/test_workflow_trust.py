@@ -245,7 +245,7 @@ SOURCE_CHECK_COMMANDS = (
     "uv run --no-sync ruff format --check .",
     "uv run --no-sync ruff check --ignore-noqa .",
 )
-PYRIGHT_COMMAND = "NODE_OPTIONS=--max-old-space-size=4608 uv run --no-sync pyright"
+PYRIGHT_COMMAND = "NODE_OPTIONS=--max-old-space-size=6144 uv run --no-sync pyright"
 STATIC_CHECK_COMMANDS = (
     PYRIGHT_COMMAND,
     "pnpm --dir web run lint",
