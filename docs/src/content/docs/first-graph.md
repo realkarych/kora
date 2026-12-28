@@ -139,9 +139,11 @@ kora cost run_ID
 kora open run_ID
 ```
 
-![Run succeeded in the web console showing Output JSON delivery from Final step classify and Run usage with partial coverage.](../../../public/screens/classify-light.png)
+Open **IDs** below the graph name to see the full run ID. Select **Steps** to view the steps as a list.
 
-*Synthetic run in the console showing **Run succeeded**, **Output JSON** `{"topic":"delivery"}` from **Final step** `classify`, and **Run usage** with partial coverage.*
+![The console shows Succeeded next to classify_support. The classify step returned the topic delivery.](../../../public/screens/classify-light.png)
+
+*In this synthetic run, the status is **Succeeded**. **Output JSON** shows `{"topic":"delivery"}` from the final step `classify`. **Run usage** shows partial coverage.*
 
 See [Use the web console](./console.md) for filtering runs, inspecting branches, and launching graphs from the browser.
 

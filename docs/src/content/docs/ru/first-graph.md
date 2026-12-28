@@ -139,9 +139,11 @@ kora cost run_ID
 kora open run_ID
 ```
 
-![Завершённый запуск в веб-консоли с Output JSON delivery от шага classify и частичным учётом расхода Run usage.](../../../../public/screens/classify-light.png)
+Раскройте **IDs** под названием графа, чтобы увидеть полный идентификатор запуска. Выберите **Steps**, чтобы посмотреть список шагов.
 
-*Синтетический запуск в консоли со статусом **Run succeeded**, блоком **Output JSON** `{"topic":"delivery"}` от **Final step** `classify` и частичным учётом в **Run usage**.*
+![В консоли рядом с classify_support виден статус Succeeded. Шаг classify определил тему delivery.](../../../../public/screens/classify-light.png)
+
+*В этом синтетическом примере запуск получил статус **Succeeded**. В **Output JSON** виден результат последнего шага `classify` — `{"topic":"delivery"}`. В **Run usage** расход учтён частично.*
 
 Как фильтровать запуски, разбирать ветвления и запускать графы из браузера, смотрите в [Веб-консоли](./console.md).
 
