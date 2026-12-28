@@ -51,7 +51,7 @@ def test_coding_launch_uses_private_profile_and_explicit_resources(
 ) -> None:
     home = profile(tmp_path)
     (home / "mcp.json").write_text("{}")
-    (home / "mcp.json").chmod(0o600)
+    (home / "mcp.json").chmod(0o644)
     (home / "settings.json").write_text("private")
     coding = _workspace(tmp_path, mcp=mcp)
     agent = tmp_path / "agent"
@@ -102,7 +102,7 @@ def test_coding_rejects_unsafe_mcp_settings(tmp_path: Path, unsafe: str) -> None
         (home / "copy").hardlink_to(destination)
     else:
         destination.write_text("{}")
-        destination.chmod(0o644 if unsafe == "public" else 0o640)
+        destination.chmod(0o646 if unsafe == "public" else 0o660)
 
     with pytest.raises(PersonalTurnError, match="pi_mcp_configuration"):
         pi_launch(tmp_path / "pi", home, tmp_path, workspace=coding)

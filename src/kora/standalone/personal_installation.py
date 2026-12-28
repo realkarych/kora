@@ -1,4 +1,3 @@
-import asyncio
 import json
 import os
 import stat
@@ -9,7 +8,6 @@ from hashlib import sha256
 from pathlib import Path
 
 from kora.ir.json import JsonObject, parse_json_object
-from kora.observability import current_diagnostics
 from kora.protocols.time import SystemClock
 from kora.runner.filesystem import (
     DirectoryAnchor,
@@ -25,7 +23,6 @@ from kora.standalone._agent_distribution import prepare_agent_files
 from kora.standalone._agent_files import MAX_MANIFEST_SIZE, MAX_PACKAGE_SIZE
 from kora.standalone.agent_installation import (
     AgentFiles,
-    AgentInstallation,
     InstallationRefused,
     Reason,
 )
@@ -120,28 +117,3 @@ def prepare_personal_files(
         )
     except (OSError, FilesystemError, ValueError, RecursionError):
         raise InstallationRefused(Reason.REFERENCE) from None
-
-
-def verify_personal_installation() -> None:
-    diagnostics = current_diagnostics()
-    if diagnostics is None:
-        raise InstallationRefused(Reason.UNCHECKED)
-    try:
-        interpreter, library = selected_runtime()
-    except (OSError, RuntimeError):
-        raise InstallationRefused(Reason.LOCATION) from None
-    files = prepare_personal_files(Path(sys.prefix), interpreter, library)
-    if (
-        Path(__file__)
-        != Path(files.site) / "kora" / "standalone" / "personal_installation.py"
-    ):
-        raise InstallationRefused(Reason.LOCATION)
-    owner = AgentInstallation(SystemClock(), diagnostics)
-
-    async def verify() -> None:
-        try:
-            await owner.verify(files)
-        finally:
-            await owner.close()
-
-    asyncio.run(verify())

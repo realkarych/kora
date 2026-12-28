@@ -2,7 +2,12 @@ from dataclasses import dataclass
 
 from pydantic import MISSING
 
-from kora.ir.agent_workspace import AGENT_FIELDS, PERSONAL_HARNESSES, repository_request
+from kora.ir.agent_workspace import (
+    AGENT_FIELDS,
+    HARNESS_FIELDS,
+    PERSONAL_HARNESSES,
+    repository_request,
+)
 from kora.ir.json import JsonObject
 from kora.ir.text import PLACEHOLDERS
 from kora.ir.topology import AgentNode, Graph
@@ -24,7 +29,10 @@ def literal_agent_config(node: AgentNode, *, named: bool = False) -> bool:
         and node.preset is MISSING
         and config.harness in PERSONAL_HARNESSES
         and (
-            (raw.keys() == AGENT_FIELDS and raw["workspace"] == {"repo": "local"})
+            (
+                frozenset(raw) - HARNESS_FIELDS == AGENT_FIELDS
+                and raw["workspace"] == {"repo": "local"}
+            )
             or repository_request(raw) is not None
         )
         and config.output_schema is not MISSING

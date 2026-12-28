@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from kora.conformance.harness import ConformanceSink, Trace
-from kora.plugins.harness.codex.app_server_rpc import RpcError, RpcFailure
+from kora.plugins.harness.codex.app_server_rpc import Notification, RpcError, RpcFailure
 from kora.plugins.harness.codex.app_server_turn import TurnError, TurnFailure
 from kora.plugins.harness.codex.chatgpt import (
     PERSONAL_DISABLED,
@@ -19,6 +19,8 @@ from kora.plugins.harness.codex.chatgpt import (
     ChatGPTFailure,
     ChatGPTRefused,
     ChatGPTTurn,
+    StartupCall,
+    ephemeral_thread,
     run_chatgpt_turn,
 )
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
@@ -169,9 +171,9 @@ async def prepare(connection: Wire, fault: str = "") -> None:
         reply(
             1,
             {
-                "userAgent": f"kora/{CODEX_VERSION} (test)",
+                "userAgent": "kora/9.8.7 (test)",
                 "platformFamily": "unix",
-                "platformOs": "macos",
+                "platformOs": "linux" if sys.platform == "linux" else "macos",
                 "codexHome": str(HOME),
             },
         )
@@ -197,7 +199,9 @@ async def prepare(connection: Wire, fault: str = "") -> None:
     assert "baseInstructions" not in params
     assert params["ephemeral"] is True
     assert PRIVATE_CANARY not in str(params)
-    await connection.send(reply(4, thread(WORK, network=fault != "network")))
+    response = thread(WORK, network=fault != "network")
+    response["thread"] = {**fields(response["thread"]), "cliVersion": "9.8.7"}
+    await connection.send(reply(4, response))
     if fault == "network":
         return
     listing = await request(connection, "mcpServerStatus/list")
@@ -366,21 +370,11 @@ async def test_disconnect_releases_turn_reader_and_stop_waiter() -> None:
     ("method", "params", "reason"),
     [
         ("account/updated", {"authMode": "apikey"}, ChatGPTFailure.AUTH),
-        (
-            "model/rerouted",
-            {
-                "threadId": THREAD_ID,
-                "turnId": TURN,
-                "fromModel": "fixture",
-                "toModel": "other",
-            },
-            ChatGPTFailure.THREAD,
-        ),
         ("item/started", {"item": {"type": "mcpToolCall"}}, ChatGPTFailure.TOOLS),
     ],
 )
 @pytest.mark.asyncio
-async def test_turn_refuses_changed_account_model_or_tool(
+async def test_turn_refuses_changed_account_or_tool(
     method: str, params: dict[str, object], reason: ChatGPTFailure
 ) -> None:
     sink = ConformanceSink(32, Trace())
@@ -423,7 +417,7 @@ def test_preflight_and_launch_check_the_same_bytes(tmp_path: Path, copy: bool) -
         assert target.stat().st_mode & 0o777 == 0o500
 
 
-def test_personal_preflight_rejects_same_size_substitution(tmp_path: Path) -> None:
+def test_team_preflight_rejects_same_size_substitution(tmp_path: Path) -> None:
     source = tmp_path / "agent"
     source.write_bytes(b"tampered")
     expected = b"original"
@@ -469,3 +463,54 @@ def test_leader_exit_does_not_leave_a_running_descendant() -> None:
 
         assert process.returncode == 0
         assert group_quiet(reader, process.pid, 1)
+
+
+@pytest.mark.asyncio
+async def test_personal_reroute_records_the_answering_model() -> None:
+    sink = ConformanceSink(32, Trace())
+    usage = notice(FIRST, thread_id=THREAD_ID, turn_id=TURN)
+    tokens = frame({"method": usage.method, "params": usage.params})
+    answer = terminal_frame(terminal_params([item(TAGS)], thread=THREAD_ID, turn=TURN))
+    redirect = frame(
+        {
+            "method": "model/rerouted",
+            "params": {
+                "threadId": THREAD_ID,
+                "turnId": TURN,
+                "fromModel": "fixture",
+                "toModel": "next",
+            },
+        }
+    )
+    async with wire() as connection:
+        task = start(connection, asyncio.Event(), sink)
+        await begin(connection)
+
+        await connection.send(redirect, tokens, answer)
+        turn = await task
+
+    (event,) = sink.events
+    assert isinstance(event, UsageEvent)
+    assert event.data.model == turn.model == "next"
+
+
+@pytest.mark.asyncio
+async def test_team_version_and_reroute_checks_are_strict() -> None:
+    response = thread(WORK)
+    fields(response["thread"])["cliVersion"] = "9.8.7"
+    reroute = Notification(
+        "model/rerouted", {"threadId": THREAD_ID, "toModel": "other"}, None
+    )
+    async with wire() as connection:
+        call = StartupCall(
+            connection.rpc, future_deadline(), asyncio.Event(), team=True
+        )
+
+        personal = ephemeral_thread(response, str(WORK), "openai", personal=True)
+        with pytest.raises(ChatGPTRefused) as version:
+            ephemeral_thread(response, str(WORK), "openai")
+        with pytest.raises(ChatGPTRefused) as model:
+            call.observe_startup(reroute)
+
+    assert personal == (THREAD_ID, "fixture")
+    assert version.value.reason == model.value.reason == ChatGPTFailure.THREAD

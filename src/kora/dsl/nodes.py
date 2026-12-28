@@ -15,6 +15,7 @@ from kora.dsl.authoring import (
     VcsRef,
 )
 from kora.dsl.choices import CheckRule, Harness, TriggerRule
+from kora.dsl.harness import Claude, Codex, Pi
 from kora.dsl.references import (
     AgentStep,
     CandidateStep,
@@ -43,7 +44,7 @@ class Nodes:
         node_id: str,
         /,
         *,
-        harness: Harness,
+        harness: Harness | Claude | Codex | Pi,
         prompt: str,
         inputs: list[Input],
         output_schema: type[BaseModel] | Schema,
@@ -65,7 +66,7 @@ class Nodes:
         node_id: str,
         /,
         *,
-        harness: Harness,
+        harness: Harness | Claude | Codex | Pi,
         prompt: str,
         inputs: list[Input],
         output_schema: type[BaseModel] | Schema,
@@ -127,7 +128,7 @@ class Nodes:
         node_id: str,
         /,
         *,
-        harness: Harness,
+        harness: Harness | Claude | Codex | Pi,
         prompt: str,
         inputs: list[Input] | MISSING = MISSING,
         output_schema: type[BaseModel] | Schema | MISSING = MISSING,

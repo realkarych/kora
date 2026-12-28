@@ -5,7 +5,7 @@ sidebar:
   label: "Trusted Git projects"
 ---
 
-The same `node.agent` can edit files, run commands and use the web on a personal Apple silicon Mac or a [local Team worker](./team-setup.md). Each attempt starts in a private empty directory by default. Supply `repo` and `rev` to start from a Git commit and save a patch.
+The same `node.agent` can edit files, run commands and use the web on macOS or Linux or a [local Team worker](./team-setup.md). Each attempt starts in a private empty directory by default. Supply `repo` and `rev` to start from a Git commit and save a patch.
 
 :::caution
 **Use only code and inputs you trust.** Agents, project scripts and tools run with the worker user's permissions without interactive approval. Git worktrees share repository metadata and cannot isolate files, credentials or network access. Review the graph, exact commit and sources of input before granting access.
@@ -26,11 +26,13 @@ To enable native MCP, set `"mcp":true` on both sides and `mcp=True` on the agent
 
 ## Register a personal project
 
-[Install and sign in](./install.md) with Claude Code `2.1.302`, Codex `0.179.0` or Pi `1.10.0`. Run `kora install-agent codex` again if you installed Codex before coding support. It also installs and verifies `codex-code-mode-host` beside the client. Put test and build tools on your `PATH` before starting Kora.
+[Install and sign in](./install.md) with a compatible Claude Code, Codex or Pi CLI. Put build and test tools on `PATH` before starting Kora.
+
+For a trusted checkout, set `export KORA_REPOSITORIES="$PWD"` at its root before setup. Separate multiple paths with `:` or `,`. Kora uses the directory name as the project, pins HEAD at service startup and puts worktrees in `~/.local/share/kora/worktrees/<project>`. This form leaves MCP off. Use JSON as shown below to choose an alias, a different commit or MCP access.
 
 Run the following from the root of your trusted Git checkout with a working `/usr/bin/git` and Python 3. Leave `KORA_URL` and `KORA_TOKEN` unset. This example uses a separate personal state directory. If a service already uses that directory, stop it with `kora down` with the same `KORA_STATE_DIR` before changing settings. For Claude Code or Pi, replace `kora up --port 0` with `kora up --claude --port 0` or `kora up --pi --port 0`.
 
-Use real directories for the checkout and `~/src/worktrees/<checkout-name>`. Symlinks in either path and worktree locations inside the source checkout prevent startup. Kora creates missing worktree directories when the step starts.
+For the JSON example, use real directories for the checkout and `~/src/worktrees/<checkout-name>`. Symlinks in either path and worktree locations inside the source checkout prevent startup. Kora creates missing worktree directories when the step starts.
 
 ```sh
 project=$(git rev-parse --show-toplevel)
@@ -94,16 +96,16 @@ mcp=True,
 - **Images.** Choose up to four committed PNG, JPEG or WebP files, at most 1 MiB combined. Each side is limited to 8,192 pixels and the area to 16,777,216 pixels. Kora supplies the images directly to the client.
 - **Skills.** Choose up to 16 committed UTF-8 files named `SKILL.md`, at most 256 KiB combined. Name the skill in the prompt and specify the expected checks. Use relative paths inside this commit for both lists. Symlinks and parent paths are rejected.
 - **Web.** Claude Code and Codex support native web search. All three clients can run network tools such as `curl`. Pi can also use a configured search server. This mode has no domain filter.
-- **MCP.** For Team, use the project permissions above. On a personal Mac, add `"mcp": True` to the Python project mapping above, restart the service and set `mcp=True` in `node.agent(...)`. Review each server before enabling it. Shell commands can still call external programs when MCP is off.
-  - Claude Code loads servers only from `~/.claude/mcp.json`. When a registered project allows MCP, Kora checks this file at startup. Use a regular file you own with no other hard links. Run `chmod 600 ~/.claude/mcp.json`. See [`claude_mcp`](./troubleshoot.md) for startup failures.
+- **MCP.** For Team, use the project permissions above. In Personal, add `"mcp": True` to the Python project mapping above, restart the service and set `mcp=True` in `node.agent(...)`. Review each server before enabling it. Shell commands can still call external programs when MCP is off.
+  - Claude Code loads servers only from `~/.claude/mcp.json`. When a registered project allows MCP, Kora checks this file at startup. Use a regular file you own with no other hard links. Both `0600` and `0644` work. Protect any secrets with `0600`. See [`claude_mcp`](./troubleshoot.md) for startup failures.
   - Codex uses enabled user servers.
-  - Pi uses your private `~/.pi/agent/mcp.json` if present. Check that it is a regular file you own and run `chmod 600 ~/.pi/agent/mcp.json` if needed.
+  - Pi uses your `~/.pi/agent/mcp.json` if present. Both `0600` and `0644` work. Check that it is a regular file you own and run `chmod 600 ~/.pi/agent/mcp.json` if needed.
 
 ## Run and review
 
 On Team, have an Editor publish the graph and an Admin enable its account. An Operator can run `kora trigger verify_change --graph-version gv_ID --json` with the published ID. The [Console](./console.md), MCP, schedules and signed webhooks can also start runs. The worktree and patch stay on the worker. Run the Git checks below there with `project` set to the registered checkout.
 
-On a personal Mac, `kora run` starts the version it deploys.
+In Personal, `kora run` starts the version it deploys.
 
 ```sh
 kora run graph.py --timeout 600 --json
@@ -111,7 +113,7 @@ kora run graph.py --timeout 600 --json
 
 Save the run and attempt IDs. A CLI wait timeout leaves the run active. Follow it with `kora events run_ID --json` and `kora result run_ID --wait --json`. Each coding attempt has up to 15 minutes, subject to shorter workflow and lease deadlines.
 
-Replace `att_ID` with the coding step's `attempt_id` from events. Run the checks below from the original project root. They leave the checkout unchanged.
+Replace `att_ID` with the coding step's `attempt_id` from events. Run the checks below from the original project root. They leave the checkout unchanged. If you registered a simple path, replace `$HOME/src/worktrees` below with `$HOME/.local/share/kora/worktrees`.
 
 ```sh
 attempt=att_ID
@@ -125,7 +127,7 @@ fi
 
 A successful step saves a private patch up to 8 MiB, including new non-ignored files. An empty file means there is no diff. Review the patch and repeat the checks independently. Kora validates the JSON answer. A successful answer alone does not prove the tests passed. After failure or cancellation a partial worktree may remain. Kora keeps worktrees and branches for inspection and does not automatically apply, push or open a pull request.
 
-On your personal Mac, stop the service when finished. This preserves run history. Remove reviewed worktrees with `git worktree remove "$worktree"` after saving your edits. Git refuses to remove a dirty worktree by default.
+In Personal, stop the service when finished. This preserves run history. Remove reviewed worktrees with `git worktree remove "$worktree"` after saving your edits. Git refuses to remove a dirty worktree by default.
 
 ```sh
 kora down

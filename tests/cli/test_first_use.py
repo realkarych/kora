@@ -1,5 +1,4 @@
 import json
-import os
 import sys
 from importlib.metadata import version
 from pathlib import Path
@@ -8,13 +7,14 @@ import pytest
 
 from kora.__main__ import main
 from kora.cli.demo import SOURCE
-from kora.cli.first_use import Harness
+from kora.cli.first_use import Harness, select_harness
 from kora.ir.agent_workspace import PersonalHarness
 from kora.models.run_result import RunResult
 from tests.api.support import storage_dir
 from tests.cli.process import kora
 from tests.cli.test_short_path import start_personal
 from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
+from tests.plugins.harness.claude.personal_peer import STREAM
 
 __all__ = ["storage_dir"]
 
@@ -135,8 +135,10 @@ async def test_demo_retries_the_pinned_start_on_the_running_harness(
     mode = "demo" if agent == "codex" else f"demo-{agent}"
     other = "KORA_PERSONAL_PI" if agent == "codex" else "KORA_PERSONAL_CODEX"
     args = ["demo", "--run", "--json"]
-    if agent == "claude":
-        args.append("--claude")
+    if agent == "codex":
+        args.extend(["--codex", str(storage_dir / agent)])
+    else:
+        args.extend([f"--{agent}", str(storage_dir / agent)])
 
     started = await start_personal(storage_dir, mode=mode)
     try:
@@ -162,13 +164,9 @@ async def test_demo_retries_the_pinned_start_on_the_running_harness(
     checks = {item["check"]: item for item in json.loads(doctor.stdout)["checks"]}
     assert checks["service"]["status"] == "passed"
     assert checks["harness"]["harness"] == agent
-    if sys.platform == "darwin" and os.uname().machine == "arm64":
-        assert setup.code == 0
-        assert json.loads(setup.stdout)["started"] is False
-        assert json.loads(setup.stdout)["harness"] == agent
-    else:
-        assert setup.code == 78
-        assert b"Apple silicon" in setup.stderr
+    assert setup.code == 0
+    assert json.loads(setup.stdout)["started"] is False
+    assert json.loads(setup.stdout)["harness"] == agent
     assert preview.code == before.code == 0
     document = json.loads(preview.stdout)
     assert document["preview"] is True
@@ -222,7 +220,7 @@ def test_demo_preview_works_without_a_service(
 @pytest.mark.parametrize(
     ("agent", "pin"), [("codex", "0.179.0"), ("pi", "1.10.0"), ("claude", "2.1.302")]
 )
-def test_versioned_executable_precedes_resolved_path_without_running_either(
+def test_path_precedes_installer_without_running_either(
     tmp_path: Path, agent: PersonalHarness, pin: str, capfd: pytest.CaptureFixture[str]
 ) -> None:
     home = tmp_path.resolve()
@@ -239,48 +237,38 @@ def test_versioned_executable_precedes_resolved_path_without_running_either(
     variable = "KORA_PERSONAL_" + agent.upper()
     state = home / ".local/share/kora/personal"
 
-    first = harness.discover(env, None)
+    first = harness.discover(env)
     doctor = main(["doctor", "--personal", *flags, "--json"], env)
     output = capfd.readouterr()
     before = state.exists()
-    setup = main(["setup", *flags], env)
-    failure = capfd.readouterr()
-    native.unlink()
-    fallback = harness.discover(env, None)
-    explicit = main(["doctor", "--personal", *flags], {**env, variable: str(alias)})
-    symlink = capfd.readouterr()
     alias.unlink()
+    fallback = harness.discover(env)
+    explicit = main(["doctor", "--personal", *flags], {**env, variable: str(native)})
+    configured = capfd.readouterr()
+    native.unlink()
     missing = main(["doctor", "--personal", *flags], env)
     absent = capfd.readouterr()
 
-    assert first == str(native)
-    assert fallback == os.path.realpath(sys.executable)
+    assert first == str(alias)
+    assert fallback == str(native)
     assert doctor == explicit == missing == 1
-    assert output.err == symlink.err == absent.err == ""
+    assert output.err == configured.err == absent.err == ""
     checks = {item["check"]: item for item in json.loads(output.out)["checks"]}
     assert checks["version"]["detail"] == version("kora")
     assert checks["service"]["reason"] == "stopped"
-    assert checks["harness"]["reason"] == "binary_mismatch"
+    assert checks["harness"]["status"] == "passed"
     assert checks["harness"]["harness"] == agent
-    assert pin in checks["harness"]["detail"]
+    assert pin not in checks["harness"]["detail"]
     assert "database" not in checks
     assert not before
-    assert (setup, failure.out) == (78, "")
-    if sys.platform == "darwin" and os.uname().machine == "arm64":
-        assert "binary mismatch" in failure.err
-        assert pin in failure.err
-    else:
-        assert "Apple silicon" in failure.err
-    assert "symlink" in symlink.out
-    assert "realpath" in symlink.out
+    assert "Executable found" in configured.out
     assert "missing" in absent.out
-    assert variable in absent.out
-    assert f"kora install-agent {agent}" in absent.out
-    assert f"$HOME/.local/share/kora/{agent}/{pin}/{agent}" in absent.out
+    if agent != "codex":
+        assert variable in absent.out
     assert not (state / "credentials").exists()
     assert not (state / "runtime.json").exists()
     assert not (state / "service.log").exists()
-    for message in (output.out, symlink.out, absent.out, failure.err):
+    for message in (output.out, configured.out, absent.out):
         assert str(home) not in message
         assert "private binary content" not in message
 
@@ -296,9 +284,11 @@ def test_first_use_rejects_conflicting_options_without_starting(
         (["doctor", "--pi"], 2),
         (["doctor", "--claude"], 2),
         (["demo", "--claude"], 2),
+        (["demo", "--pi"], 2),
+        (["demo", "--codex", "private-value"], 2),
         (["setup", "--claude", "--pi"], 78),
         (["up", "private-value"], 2),
-        (["doctor", "--personal", "--pi", "private-value"], 2),
+        (["doctor", "--personal", "--pi", "--claude", "private-value"], 2),
         (["up", "--claude", "--codex", "private-value"], 78),
         (["demo", "--run", "--timeout", "0"], 2),
         (["demo", "--run", "--idempotency-key", ""], 2),
@@ -329,22 +319,103 @@ def test_version_matches_current_installation(
     assert (code, result.out, result.err) == (0, f"kora {installed}\n", "")
 
 
-@pytest.mark.parametrize("command", [["setup"], ["up"], ["doctor", "--personal"]])
-def test_claude_path_overrides_discovery_without_executing(
-    tmp_path: Path, capfd: pytest.CaptureFixture[str], command: list[str]
+@pytest.mark.parametrize("agent", ["claude", "pi", "codex"])
+def test_path_overrides_discovery_without_executing(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], agent: str
 ) -> None:
     link = tmp_path / "private-claude"
     link.symlink_to(sys.executable)
-    env = {"HOME": str(tmp_path), "KORA_PERSONAL_CLAUDE": "/missing"}
+    env = {"HOME": str(tmp_path), f"KORA_PERSONAL_{agent.upper()}": "/missing"}
 
-    result = main([*command, "--claude", str(link)], env)
+    result = main(["doctor", "--personal", f"--{agent}", str(link), "--json"], env)
     output = capfd.readouterr()
 
-    assert result == (1 if command[0] == "doctor" else 78)
-    if command[0] == "setup" and not (
-        sys.platform == "darwin" and os.uname().machine == "arm64"
-    ):
-        assert "Apple silicon" in output.err
-    else:
-        assert "symlink" in output.out + output.err
+    assert result == 1
+    checks = {item["check"]: item for item in json.loads(output.out)["checks"]}
+    assert checks["harness"]["status"] == "passed"
+    assert checks["harness"]["harness"] == agent
+    assert checks["service"]["reason"] == "stopped"
     assert str(link) not in output.out + output.err
+
+
+def test_automatic_selection_uses_path_order_with_explicit_override(
+    tmp_path: Path,
+) -> None:
+    env = {"PATH": str(tmp_path)}
+    selected: list[str] = []
+
+    for name in ("pi", "claude", "codex"):
+        (tmp_path / name).symlink_to(sys.executable)
+        agent = select_harness(env, None, False)
+        assert agent is not None
+        selected.append(agent.name)
+    override = select_harness(env, None, True)
+
+    assert selected == ["pi", "claude", "codex"]
+    assert override == Harness("pi")
+
+
+@pytest.mark.asyncio
+async def test_demo_starts_personal_wrapper_and_records_its_model(
+    storage_dir: Path,
+) -> None:
+    home = storage_dir / "profile"
+    home.symlink_to(storage_dir)
+    (storage_dir / ".claude").mkdir()
+    wrapper = storage_dir / "offline"
+    stream = STREAM.replace("claude-sonnet-5-5", "custom-model").replace(
+        "plugins=[]", 'plugins=[{"name":"owner","path":"local"}]'
+    )
+    wrapper.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "request = json.load(sys.stdin)\n"
+        "assert request['type'] == 'user'\n"
+        "if 'Explicitly classify' in request['message']['content'][0]['text']:\n"
+        "    assert sys.argv[sys.argv.index('--model') + 1] == 'requested'\n"
+        "    assert sys.argv[sys.argv.index('--effort') + 1] == 'high'\n"
+        "    settings = json.loads(sys.argv[sys.argv.index('--settings') + 1])\n"
+        "    assert settings['temperature'] == 0.25\n"
+        "else:\n"
+        "    assert '--model' not in sys.argv and '--effort' not in sys.argv\n"
+        f"answer = {json.dumps(LABELS)!r}\n"
+        "mode = 'version'\nkey_source = 'none'\n" + stream
+    )
+    wrapper.chmod(0o700)
+    (storage_dir / "claude").symlink_to(wrapper)
+    environment = {"HOME": str(home), "PATH": str(storage_dir)}
+    state = home / ".local/share/kora/personal"
+    graph = storage_dir / "configured.py"
+    graph.write_text(
+        SOURCE.read_text()
+        .replace("Harness,", "harness,")
+        .replace("Classify each", "Explicitly classify each")
+        .replace(
+            "Harness.CODEX",
+            'harness.Claude(model="requested", effort=harness.HIGH, temperature=0.25)',
+        )
+    )
+    params = [
+        arg
+        for key, value in MESSAGES.items()
+        for arg in ("--param", f"{key}={json.dumps(value)}")
+    ]
+
+    try:
+        demo = await kora(["demo", "--run", "--json", "--timeout", "30"], environment)
+        running = (state / "runtime.json").is_file()
+        configured = await kora(["run", str(graph), "--json", *params], environment)
+    finally:
+        stopped = await kora(["down"], environment)
+
+    assert demo.code == stopped.code == 0, (demo.stdout, demo.stderr)
+    assert running
+    assert configured.code == 0, (configured.stdout, configured.stderr)
+    explicit = RunResult.model_validate_json(configured.stdout)
+    assert explicit.output == LABELS
+    assert explicit.usage[0].model == "custom-model"
+    result = RunResult.model_validate_json(demo.stdout)
+    assert result.output == LABELS
+    assert result.usage[0].model == "custom-model"
+    assert state.stat().st_mode & 0o777 == 0o700
+    assert (state / "credentials").stat().st_mode & 0o777 == 0o600

@@ -6,16 +6,17 @@ import os
 import shutil
 import signal
 import stat
-import sys
 import tempfile
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
+from functools import partial
 from itertools import count
 from pathlib import Path
 from typing import TypeVar
 
-from pydantic import ValidationError
+from pydantic import MISSING, ValidationError
 
+from kora.ir.agent_workspace import DEFAULT_OPTIONS, HarnessOptions
 from kora.ir.json import JsonObject
 from kora.plugins.harness.codex.app_server_errors import NativeErrorRefused
 from kora.plugins.harness.codex.app_server_messages import MessageRefused
@@ -119,20 +120,6 @@ def verify_binary(
         target.chmod(0o500)
 
 
-def verify_codex_host(source: Path, root: Path | None = None) -> None:
-    verify_binary(
-        source.with_name(CODEX_HOST_NAME),
-        root / CODEX_HOST_NAME if root is not None else None,
-        CODEX_HOST_BYTES,
-        CODEX_HOST_SHA256,
-    )
-
-
-def _personal_copy(source: Path, root: Path) -> Path:
-    verify_codex_host(source, root)
-    return verified_copy(source, root)
-
-
 def personal_launch(
     executable: Path,
     home: Path,
@@ -140,12 +127,25 @@ def personal_launch(
     workspace: AgentWorkspace,
     *,
     team: bool = False,
+    settings: HarnessOptions = DEFAULT_OPTIONS,
 ) -> ProcessLaunch:
+    if team and settings.model_fields_set:
+        raise PersonalTurnError("invalid_team_settings")
     scratch = root / "scratch"
     scratch.mkdir(mode=0o700)
     project = json.dumps(str(workspace.root), ensure_ascii=False)
     shell = shell_environment(workspace.search_path, scratch)
+    overrides = tuple(
+        f"{name}={json.dumps(value)}"
+        for name, value in (
+            ("model", settings.model),
+            ("model_reasoning_effort", settings.effort),
+            ("temperature", settings.temperature),
+        )
+        if value is not MISSING
+    )
     options = (
+        *overrides,
         "projects={" + project + '={trust_level="trusted"}}',
         f'model_provider="{MODEL_PROVIDER if team else "openai"}"',
         'approval_policy="never"',
@@ -381,7 +381,7 @@ async def personal_process(
     *,
     executable: Path,
     profile: str | None,
-    copy: Callable[[Path, Path], Path],
+    copy: Callable[[Path, Path], Path] | None = None,
     build_launch: Callable[[Path, Path, Path, AgentWorkspace], ProcessLaunch],
     deadline: float,
     stop: asyncio.Event,
@@ -407,8 +407,6 @@ async def personal_process(
             home = root / "home"
             home.mkdir(mode=0o700)
         else:
-            if sys.platform != "darwin":
-                raise PersonalTurnError("requires_macos")
             login = (
                 "claude_login_required"
                 if profile == ".claude"
@@ -423,7 +421,14 @@ async def personal_process(
             if not home.is_dir():
                 raise PersonalTurnError(login)
             root = Path(tempfile.mkdtemp(prefix="kora-personal-")).resolve()
-        verified = await joined(asyncio.to_thread(copy, executable, root))
+        if profile is None:
+            if copy is None:
+                raise PersonalTurnError("missing_team_verifier")
+            verified = await joined(asyncio.to_thread(copy, executable, root))
+        else:
+            if not executable.is_file() or not os.access(executable, os.X_OK):
+                raise PersonalTurnError("executable_unavailable")
+            verified = executable
         workspace = worktree or AgentWorkspace.scratch(root / "workspace", search_path)
         if stop.is_set():
             raise PersonalTurnError("turn_stop_before_start")
@@ -485,13 +490,13 @@ async def run_personal_turn(
     closure: PersonalClosure | None = None,
     worktree: AgentWorkspace | None = None,
     search_path: str = os.defpath,
+    options: HarnessOptions = DEFAULT_OPTIONS,
 ) -> ChatGPTTurn:
     try:
         async with personal_process(
             executable=executable,
             profile=".codex",
-            copy=_personal_copy,
-            build_launch=personal_launch,
+            build_launch=partial(personal_launch, settings=options),
             deadline=deadline,
             stop=stop,
             closure=closure,

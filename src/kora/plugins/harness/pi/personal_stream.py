@@ -21,6 +21,7 @@ from kora.plugins.harness.codex.personal import FRAME_BYTES, PersonalTurnError
 from kora.plugins.harness.codex.personal_result import (
     CodexUsageSink,
     PersonalResultError,
+    PersonalUsageSink,
 )
 from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.plugins.harness.trace_capture import observe_stdout
@@ -43,17 +44,12 @@ _INVALID = "pi_invalid_stream"
 
 @dataclass(frozen=True, slots=True)
 class _Profile:
-    provider: str
-    api: str
-    model: str
     billing: Literal["api_key", "subscription"]
     message: str
 
 
-_PERSONAL = _Profile(
-    "openai-codex", "openai-codex-responses", MODEL, "subscription", "pi-chatgpt-turn"
-)
-_TEAM = _Profile("kora-team", "openai-responses", "gpt-5.4", "api_key", "pi-team-turn")
+_PERSONAL = _Profile("subscription", "pi-chatgpt-turn")
+_TEAM = _Profile("api_key", "pi-team-turn")
 
 
 def _require(condition: bool) -> None:
@@ -98,6 +94,7 @@ def emit_usage(
     sink: CodexUsageSink,
     *,
     team: bool,
+    model: str,
     sequence: int = 1,
     partial: bool = False,
 ) -> None:
@@ -123,7 +120,7 @@ def emit_usage(
         observation_sequence=sequence,
         observed_at=observed_at,
         message_id=profile.message,
-        model=profile.model,
+        model=model,
         input_tokens=counts.get("input_tokens", 0),
         cached_input_tokens=counts.get("cached_input_tokens", 0),
         cache_creation_tokens=counts.get("cache_creation_tokens", 0),
@@ -153,18 +150,21 @@ def _text(content: JsonValue, *, assistant: bool = False) -> str:
     return "".join(parts)
 
 
-def _assistant(message: JsonObject, profile: _Profile) -> None:
-    _require(
-        message.get("role") == "assistant"
-        and message.get("provider") == profile.provider
-        and message.get("api") == profile.api
-        and message.get("model") == profile.model
-        and message.get("responseModel", profile.model) == profile.model
-    )
-
-
-def require_assistant_identity(message: JsonObject, *, team: bool) -> None:
-    _assistant(message, _TEAM if team else _PERSONAL)
+def require_assistant_identity(message: JsonObject, *, team: bool) -> str:
+    _require(message.get("role") == "assistant")
+    provider = _id(message.get("provider"))
+    api = _id(message.get("api"))
+    model = _id(message.get("model"))
+    response = _id(message.get("responseModel", model))
+    if team:
+        _require(
+            provider == "kora-team"
+            and api == "openai-responses"
+            and model == response == "gpt-5.4"
+        )
+    else:
+        _require(provider != "kora-team")
+    return response
 
 
 def _update(event: JsonObject) -> None:
@@ -228,7 +228,7 @@ async def _read_team(reader: asyncio.StreamReader, sink: CodexUsageSink) -> str:
             break
 
     start = _object((await expect("message_start")).get("message"))
-    _assistant(start, _TEAM)
+    require_assistant_identity(start, team=True)
     _require(start.get("stopReason") == "pending" and start.get("content") == [])
     while True:
         event = await expect("message_update", "message_end")
@@ -236,8 +236,8 @@ async def _read_team(reader: asyncio.StreamReader, sink: CodexUsageSink) -> str:
             break
         _update(event)
     final = _object(event.get("message"))
-    _assistant(final, _TEAM)
-    emit_usage(token_counts(_object(final.get("usage"))), sink, team=True)
+    model = require_assistant_identity(final, team=True)
+    emit_usage(token_counts(_object(final.get("usage"))), sink, team=True, model=model)
     _require(
         final.get("stopReason") == "stop"
         and final.get("rawStopReason") == "completed"
@@ -352,6 +352,8 @@ class _Usage:
         self.team = team
         self.sink = sink
         self.sequence = 0
+        self.model: str
+        self.emitted_model: str | None = None
         self.previous: dict[TokenField, int] = {}
         self.current: dict[TokenField, int] = {}
         self.partial = False
@@ -368,15 +370,17 @@ class _Usage:
             total[field] = total.get(field, 0) + count
             _require(total[field] <= MAX_TOKEN)
         partial = self.partial or "reasoning_tokens" not in counts
-        if counts != self.current:
+        if counts != self.current or self.model != self.emitted_model:
             self.sequence += 1
             emit_usage(
                 total,
                 self.sink,
                 team=self.team,
+                model=self.model,
                 sequence=self.sequence,
                 partial=partial,
             )
+            self.emitted_model = self.model
         if final:
             self.previous = total
             self.partial = partial
@@ -493,7 +497,7 @@ async def _assistant_response(
     responses: set[str],
     usage: _Usage,
 ) -> tuple[JsonObject, str, list[JsonObject]]:
-    require_assistant_identity(start, team=usage.team)
+    usage.model = require_assistant_identity(start, team=usage.team)
     _require(start.get("stopReason") == "pending" and "errorMessage" not in start)
     if "responseId" in start:
         _require(_id(start["responseId"]) not in responses)
@@ -508,7 +512,12 @@ async def _assistant_response(
         usage.observe(event.get("usage"))
         updates.accept(_object(event.get("assistantMessageEvent")))
     message = _object(event.get("message"))
-    require_assistant_identity(message, team=usage.team)
+    _require(
+        all(message.get(key) == start.get(key) for key in ("provider", "api", "model"))
+    )
+    usage.model = require_assistant_identity(message, team=usage.team)
+    if isinstance(usage.sink, PersonalUsageSink):
+        usage.sink.model = usage.model
     response = message.get("responseId")
     if "responseId" in start or "responseId" in message:
         identity = _id(response)

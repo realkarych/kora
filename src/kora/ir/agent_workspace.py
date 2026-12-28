@@ -2,14 +2,27 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import MISSING
+from pydantic import MISSING, BaseModel, ConfigDict
 
+from kora.ir.config import Effort, HarnessModel, Temperature
 from kora.ir.json import JsonObject, JsonValue, fits_utf8
 from kora.ir.topology import AgentNode
 
 PersonalHarness = Literal["codex", "pi", "claude"]
 PERSONAL_HARNESSES: tuple[PersonalHarness, ...] = ("codex", "pi", "claude")
 AGENT_FIELDS = frozenset({"harness", "workspace", "output_schema", "prompt"})
+
+
+class HarnessOptions(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+
+    model: HarnessModel | MISSING = MISSING
+    effort: Effort | MISSING = MISSING
+    temperature: Temperature | MISSING = MISSING
+
+
+DEFAULT_OPTIONS = HarnessOptions()
+HARNESS_FIELDS = frozenset(HarnessOptions.model_fields)
 MAX_PERSONAL_TURNS = 128
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
 
@@ -85,7 +98,7 @@ def requires_repository(node: AgentNode) -> bool:
 
 def repository_request(config: JsonObject) -> RepositoryRequest | None:
     if (
-        frozenset(config) - {"skills", "images", "mcp"} != AGENT_FIELDS
+        frozenset(config) - HARNESS_FIELDS - {"skills", "images", "mcp"} != AGENT_FIELDS
         or config.get("harness") not in PERSONAL_HARNESSES
     ):
         return None

@@ -315,3 +315,34 @@ async def test_oversized_patch_preserves_edits_without_saving_a_partial_diff(
     assert generated.stat().st_size == MAX_PATCH_BYTES
     assert not workspace.root.with_suffix(".patch").exists()
     assert not (home / "demo" / "generated").exists()
+
+
+@pytest.mark.parametrize("separator", ["", ":", ","])
+def test_personal_paths_pin_head_without_granting_team_or_mcp(
+    tmp_path: Path, separator: str
+) -> None:
+    home = tmp_path.resolve()
+    _, request = checkout(home)
+    paths = [str(home / "demo")]
+    if separator:
+        other = home / "second"
+        other.mkdir()
+        checkout(other)
+        (other / "demo").rename(other / "app")
+        paths.append("~/second/app")
+    value = separator.join(paths)
+
+    configured = PersonalRepositories.configured(value, "/bin", home)
+    with pytest.raises(RepositoryConfigurationError):
+        PersonalRepositories.configured(value, "/bin", home, team=True)
+    with pytest.raises(RepositoryConfigurationError):
+        PersonalRepositories.configured(f"{paths[0]}:{paths[0]}", "/bin", home)
+
+    assert [item.repo for item in configured.projects] == (
+        ["demo", "app"] if separator else ["demo"]
+    )
+    assert configured.projects[0].rev == request.rev
+    assert all(not item.mcp for item in configured.projects)
+    assert (
+        configured.repositories[0].parent == home / ".local/share/kora/worktrees/demo"
+    )

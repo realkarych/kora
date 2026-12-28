@@ -6,7 +6,9 @@ from collections.abc import Awaitable, Callable
 from functools import partial
 from pathlib import Path
 
-from kora.ir.agent_workspace import MAX_PERSONAL_TURNS
+from pydantic import MISSING
+
+from kora.ir.agent_workspace import DEFAULT_OPTIONS, MAX_PERSONAL_TURNS, HarnessOptions
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.observability.errors import raise_safe
@@ -44,9 +46,9 @@ def verified_claude_copy(source: Path, root: Path) -> Path:
     return target
 
 
-def claude_mcp_config(home: Path) -> Path:
+def claude_mcp_config(home: Path, *, team: bool = False) -> Path:
     config = home / "mcp.json"
-    check_profile_file(config, "claude_mcp_configuration")
+    check_profile_file(config, "claude_mcp_configuration", private=team)
     return config
 
 
@@ -59,13 +61,25 @@ def claude_launch(
     output_schema: JsonObject,
     read_only: bool = False,
     max_turns: int = MAX_PERSONAL_TURNS,
+    team: bool = False,
+    options: HarnessOptions = DEFAULT_OPTIONS,
 ) -> ProcessLaunch:
     if read_only and (workspace.mcp or workspace.skills or workspace.images):
         raise PersonalTurnError("invalid_read_only_workspace")
     native_schema = {
         key: value for key, value in output_schema.items() if key != "$schema"
     }
-    mcp = ("--mcp-config", str(claude_mcp_config(home))) if workspace.mcp else ()
+    if team and options.model_fields_set:
+        raise PersonalTurnError("invalid_team_settings")
+    model = MODEL if team else options.model
+    settings: JsonObject = {"disableAllHooks": True}
+    if options.temperature is not MISSING:
+        settings["temperature"] = options.temperature
+    mcp = (
+        ("--mcp-config", str(claude_mcp_config(home, team=team)))
+        if workspace.mcp
+        else ()
+    )
     environment = {
         "HOME": str(home.parent),
         "TMPDIR": str(root),
@@ -90,8 +104,8 @@ def claude_launch(
             "stream-json",
             "--json-schema",
             canonical_bytes(native_schema).decode(),
-            "--model",
-            MODEL,
+            *(("--model", model) if model is not MISSING else ()),
+            *(("--effort", options.effort) if options.effort is not MISSING else ()),
             "--max-turns",
             str(max_turns),
             "--permission-mode",
@@ -100,9 +114,9 @@ def claude_launch(
             "--permission-prompts",
             "none",
             "--setting-sources",
-            "",
+            "" if team else "user",
             "--settings",
-            '{"disableAllHooks":true}',
+            canonical_bytes(settings).decode(),
             "--no-session-persistence",
             "--no-chrome",
             "--disable-slash-commands",
@@ -220,6 +234,7 @@ async def run_claude_turn(
     closure: PersonalClosure | None = None,
     worktree: AgentWorkspace | None = None,
     search_path: str = os.defpath,
+    options: HarnessOptions = DEFAULT_OPTIONS,
 ) -> SessionResult:
     if read_only and worktree is not None:
         raise PersonalTurnError("invalid_read_only_workspace")
@@ -227,9 +242,11 @@ async def run_claude_turn(
         separate_stdin=True,
         executable=executable,
         profile=".claude",
-        copy=verified_claude_copy,
         build_launch=partial(
-            claude_launch, output_schema=output_schema, read_only=read_only
+            claude_launch,
+            output_schema=output_schema,
+            read_only=read_only,
+            options=options,
         ),
         deadline=deadline,
         stop=stop,

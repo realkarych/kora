@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
+from kora.ir.agent_workspace import DEFAULT_OPTIONS, HarnessOptions
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
 from kora.models.graphs import DeployRequest, OpaqueObject
@@ -84,6 +85,7 @@ class TargetReplies:
         stop: asyncio.Event,
         closure: PersonalClosure | None = None,
         worktree: AgentWorkspace | None = None,
+        options: HarnessOptions = DEFAULT_OPTIONS,
         search_path: str = "/usr/bin:/bin",
     ) -> ChatGPTTurn:
         assert worktree is None

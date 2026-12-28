@@ -248,11 +248,20 @@ class SubagentConfig(IrRecord):
     tools: Strings | MISSING = MISSING
 
 
+Effort = Literal["low", "medium", "high", "xhigh"]
+Temperature = Annotated[float, Field(strict=True, ge=0, le=2, allow_inf_nan=False)]
+HarnessModel = Annotated[
+    StrictStr, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$")
+]
+
+
 class AgentConfig(IrRecord):
     harness: HarnessName
     images: Annotated[Strings, Field(max_length=4)] | MISSING = MISSING
     mcp: StrictBool | MISSING = MISSING
     model: StrictStr | MISSING = MISSING
+    effort: Effort | MISSING = MISSING
+    temperature: Temperature | MISSING = MISSING
     prompt: StrictStr
     system_prompt_append: StrictStr | MISSING = MISSING
     skills: (

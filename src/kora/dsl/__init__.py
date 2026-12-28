@@ -1,3 +1,4 @@
+from kora.dsl import harness
 from kora.dsl.authoring import (
     ApprovalBindings,
     Case,
@@ -95,6 +96,7 @@ __all__ = [
     "branch",
     "compile_graph",
     "graph",
+    "harness",
     "lower_pydantic_schema",
     "node",
     "optional",

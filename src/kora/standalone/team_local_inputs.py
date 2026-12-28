@@ -4,7 +4,7 @@ from kora.api.run_result_route import RunResultUnavailable
 from kora.api.worker_agent_http import LocalPreparation
 from kora.engine.agent_records import AgentArtifact
 from kora.engine.report_inputs import SummarySource
-from kora.ir.agent_workspace import RepositoryGrant
+from kora.ir.agent_workspace import HARNESS_FIELDS, RepositoryGrant
 from kora.ir.command_result import CommandResultValidationError
 from kora.ir.feedback import feedback_config
 from kora.ir.json import JsonShapeError
@@ -122,6 +122,8 @@ def local_request(
             )
         else:
             raise FirstAgentMismatch()
+    if claim.resolved_config.keys() & HARNESS_FIELDS:
+        raise FirstAgentMismatch()
     agent = prepare_personal_request(
         claim,
         installation,

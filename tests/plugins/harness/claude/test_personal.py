@@ -50,7 +50,7 @@ def test_launch_uses_explicit_native_profile_and_opt_in_mcp(tmp_path: Path) -> N
     home.mkdir()
     config = home / "mcp.json"
     config.write_text('{"mcpServers":{}}')
-    config.chmod(0o600)
+    config.chmod(0o644)
     binary = tmp_path / "claude"
     workspace = AgentWorkspace.scratch(tmp_path / "workspace", "/bin")
 
@@ -66,8 +66,9 @@ def test_launch_uses_explicit_native_profile_and_opt_in_mcp(tmp_path: Path) -> N
     assert (
         default.argv[default.argv.index("--permission-mode") + 1] == "bypassPermissions"
     )
-    assert default.argv[default.argv.index("--model") + 1] == MODEL
-    assert default.argv[default.argv.index("--setting-sources") + 1] == ""
+    assert "--model" not in default.argv
+    assert "--effort" not in default.argv
+    assert default.argv[default.argv.index("--setting-sources") + 1] == "user"
     assert json.loads(default.argv[default.argv.index("--settings") + 1]) == {
         "disableAllHooks": True
     }
@@ -95,7 +96,7 @@ def test_mcp_rejects_unsafe_profile_files(tmp_path: Path, unsafe: str) -> None:
     assert config.read_text() == "{}"
 
 
-def test_unverified_claude_binary_cannot_run(tmp_path: Path) -> None:
+def test_verified_claude_copy_rejects_wrong_binary(tmp_path: Path) -> None:
     source = tmp_path / "wrapper"
     source.write_text("exit 0")
     source.chmod(0o700)
@@ -263,7 +264,6 @@ async def test_claude_closes_the_original_process_group(
     [
         "api",
         "mcp",
-        "version",
         "usage",
         "mismatch",
         "session",
@@ -333,7 +333,7 @@ async def test_claude_mcp_uses_only_explicitly_loaded_tools(
     home.mkdir()
     config = home / "mcp.json"
     config.write_text('{"mcpServers":{"offline":{"command":"offline"}}}')
-    config.chmod(0o600)
+    config.chmod(0o644)
     workspace = replace(AgentWorkspace.scratch(root / "scratch", "/bin"), mcp=True)
     gate = claude_peer(
         root, workspace, prompt="private", schema=SCHEMA, answer=ANSWER, mode=mode
@@ -365,6 +365,10 @@ async def test_claude_mcp_uses_only_explicitly_loaded_tools(
     ("change", "expected"),
     [
         ("api_error", "claude_api_error"),
+        ("team_valid", "claude_api_error"),
+        ("team_version", "claude_invalid_stream"),
+        ("team_model", "claude_invalid_stream"),
+        ("team_plugins", "claude_invalid_stream"),
         ("status", "claude_api_error"),
         ("success", "claude_invalid_stream"),
         ("false_with_status", "claude_invalid_stream"),
@@ -411,7 +415,16 @@ async def test_synthetic_assistant_requires_a_terminal_api_error(
         "modelUsage": {},
         "permission_denials": [],
     }
-    if change == "success":
+    team = change.startswith("team_")
+    if team:
+        init["apiKeySource"] = "ANTHROPIC_API_KEY"
+    if change == "team_version":
+        init["claude_code_version"] = "9.8.7"
+    elif change == "team_model":
+        init["model"] = "custom-model"
+    elif change == "team_plugins":
+        init["plugins"] = [{"name": "custom", "path": "builtin"}]
+    elif change == "success":
         result.update(is_error=False, terminal_reason="completed")
     elif change == "false_with_status":
         result.update(is_error=False, api_error_status=429)
@@ -442,7 +455,9 @@ async def test_synthetic_assistant_requires_a_terminal_api_error(
     reader.feed_eof()
 
     with pytest.raises(PersonalTurnError) as failure:
-        await read_claude_turn(reader, sink, SCHEMA, workspace, read_only=True)
+        await read_claude_turn(
+            reader, sink, SCHEMA, workspace, read_only=True, team=team
+        )
 
     assert failure.value.args == (expected,)
     assert not sink.ledger.rows()

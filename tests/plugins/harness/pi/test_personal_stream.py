@@ -9,10 +9,11 @@ from kora.ir.node import ErrorClass
 from kora.ir.structured_json import MAX_JSON_BYTES
 from kora.plugins.harness.codex.personal import FRAME_BYTES, PersonalTurnError
 from kora.plugins.harness.codex.personal_result import (
+    CodexUsageSink,
     PersonalResultError,
     PersonalUsageSink,
 )
-from kora.plugins.harness.pi.personal_stream import read_pi_turn
+from kora.plugins.harness.pi.personal_stream import read_pi_turn, read_team_turn
 from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 
 _PRIVATE = "private-fixture"
@@ -41,7 +42,14 @@ class _Sink(PersonalUsageSink):
         self.observed.set()
 
 
-def _events(**changes: JsonValue) -> list[JsonObject]:
+class _TeamSink(CodexUsageSink):
+    billing = "api_key"
+    message = "pi-team-turn"
+
+
+def _events(
+    identity: JsonObject | None = None, /, **changes: JsonValue
+) -> list[JsonObject]:
     system: JsonObject = {
         "role": "system",
         "content": "",
@@ -57,6 +65,7 @@ def _events(**changes: JsonValue) -> list[JsonObject]:
         "api": "openai-codex-responses",
         "provider": "openai-codex",
         "model": "gpt-6-sol",
+        **(identity or {}),
         "stopReason": "pending",
         "content": [],
     }
@@ -207,7 +216,7 @@ async def test_output_byte_limit_applies_before_canonicalization() -> None:
     "changes",
     [
         {"model": "other"},
-        {"responseModel": "other"},
+        {"responseModel": ""},
         {"provider": "openai"},
         {"api": "openai-responses"},
         {"stopReason": "error", "errorMessage": _PRIVATE},
@@ -352,3 +361,111 @@ async def test_cancellation_waiting_for_eof_preserves_observation() -> None:
 
     assert sink.emissions == 1
     assert coverage.completeness == "partial"
+
+
+@pytest.mark.asyncio
+async def test_pi_reports_model_from_personal_response() -> None:
+    data = _wire(_events(responseModel="new-model")).replace(
+        b"gpt-6-sol", b"owner-model"
+    )
+    reader = _reader(data)
+
+    result = await read_pi_turn(reader, _Sink())
+
+    assert result.usage[0].model == "new-model"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "api", "model"),
+    [
+        ("anthropic", "anthropic-messages", "claude-sonnet-5-5"),
+        ("openai", "openai-responses", "gpt-5.4"),
+    ],
+)
+async def test_personal_pi_accepts_the_selected_provider(
+    provider: str, api: str, model: str
+) -> None:
+    identity: JsonObject = {"provider": provider, "api": api, "model": model}
+    reader = _reader(_wire(_events(identity)))
+
+    result = await read_pi_turn(reader, _Sink())
+
+    assert result.usage[0].model == model
+    assert result.billing_class == "subscription"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["provider", "api"])
+@pytest.mark.parametrize("value", ["", "bad\nidentifier", None, 1])
+async def test_personal_pi_refuses_invalid_identifiers(
+    field: str, value: JsonValue
+) -> None:
+    sink = _Sink()
+    reader = _reader(_wire(_events({field: value})))
+
+    with pytest.raises(PersonalTurnError, match="pi_invalid_stream"):
+        await read_pi_turn(reader, sink)
+
+    assert sink.emissions == 0
+
+
+@pytest.mark.asyncio
+async def test_personal_pi_refuses_the_team_provider_before_usage() -> None:
+    identity: JsonObject = {
+        "provider": "kora-team",
+        "api": "openai-responses",
+        "model": "gpt-5.4",
+    }
+    reader = _reader(_wire(_events(identity)))
+    sink = _Sink()
+
+    with pytest.raises(PersonalTurnError, match="pi_invalid_stream"):
+        await read_pi_turn(reader, sink)
+
+    assert sink.emissions == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["provider", "api", "model", "responseModel"])
+async def test_team_pi_requires_the_pinned_identity(field: str) -> None:
+    identity: JsonObject = {
+        "provider": "kora-team",
+        "api": "openai-responses",
+        "model": "gpt-5.4",
+        "responseModel": "gpt-5.4",
+    }
+    valid = _events(identity)
+    invalid = _events({**identity, field: "other"})
+    for events in (valid, invalid):
+        system = events[3]["message"]
+        assert isinstance(system, dict)
+        system["toolsAdded"] = []
+    sink = _TeamSink()
+
+    result = await read_team_turn(_reader(_wire(valid)), _TeamSink())
+    with pytest.raises(PersonalTurnError, match="pi_invalid_stream"):
+        await read_team_turn(_reader(_wire(invalid)), sink)
+
+    assert result.usage[0].model == "gpt-5.4"
+    assert sink.ledger.rows() == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("response", "emissions"), [("actual-model", 2), ("gpt-6-sol", 1)]
+)
+async def test_final_response_model_with_unchanged_usage(
+    response: str, emissions: int
+) -> None:
+    events = _events(responseModel=response)
+    events[-5]["usage"] = _USAGE
+    reader = _reader(_wire(events))
+    sink = _Sink()
+
+    result = await read_pi_turn(reader, sink)
+
+    (row,) = result.usage
+    assert row.model == sink.model == response
+    assert (row.input_tokens, row.output_tokens) == (7, 11)
+    assert sink.emissions == emissions

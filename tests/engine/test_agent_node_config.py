@@ -363,3 +363,15 @@ def test_incomplete_or_ambiguous_tools_list_is_refused(
         )
 
     assert "fetch" not in str(error.value)
+
+
+def test_snapshot_binds_explicit_sampling_and_effort() -> None:
+    spec = review_spec(effort="xhigh", temperature=0.25)
+
+    restored = AgentNodeSpec.model_validate_json(spec.model_dump_json())
+
+    assert restored.effort == "xhigh"
+    assert restored.temperature == 0.25
+    assert SPEC.effort is SPEC.temperature is None
+    assert restored.digest != review_spec(effort="high", temperature=0.25).digest
+    assert restored.digest != review_spec(effort="xhigh", temperature=0.5).digest

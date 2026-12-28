@@ -34,13 +34,13 @@ Commands that accept `--state-dir` directly are `setup`, `up`, `down`, `demo`, `
 
 `kora setup` and `kora up` start or reuse a background personal service on `127.0.0.1`. By default, `kora setup` chooses a free port (`--port 0`) and `kora up` uses port `8000`. Select one harness per service. Combining selectors for different harnesses exits with code `78`.
 
-| Harness | Start command | Explicit binary path | Checked before `PATH` |
+| Harness | Start command | Explicit binary path | Fallback after `PATH` |
 | --- | --- | --- | --- |
-| Codex (default) | `kora up` | `--codex` or `KORA_PERSONAL_CODEX` | `$HOME/.local/share/kora/codex/0.179.0/` |
-| Claude Code | `kora up --claude` | `KORA_PERSONAL_CLAUDE` | `$HOME/.local/share/kora/claude/2.1.302/claude` |
-| Pi | `kora up --pi` | `KORA_PERSONAL_PI` | `$HOME/.local/share/kora/pi/1.10.0/pi` |
+| Codex (first on PATH) | `kora up` | `--codex` or `KORA_PERSONAL_CODEX` | `$HOME/.local/share/kora/codex/0.179.0/` |
+| Claude Code | `kora up --claude` | `--claude PATH` or `KORA_PERSONAL_CLAUDE` | `$HOME/.local/share/kora/claude/2.1.302/claude` |
+| Pi | `kora up --pi` | `--pi PATH` or `KORA_PERSONAL_PI` | `$HOME/.local/share/kora/pi/1.10.0/pi` |
 
-An explicit path takes priority over discovery. Use the absolute path of a regular executable. For example, if `claude` is on `PATH`, `export KORA_PERSONAL_CLAUDE="$(realpath "$(command -v claude)")"` selects that specific binary. Unset the variable before selecting another harness.
+An explicit path takes priority over discovery. Executable symlinks and wrappers work. Search order is Codex, Claude Code and Pi. For example, if `claude` is on `PATH`, `export KORA_PERSONAL_CLAUDE="$(command -v claude)"` selects that specific binary. Unset the variable before selecting another harness.
 
 To run different harnesses side by side, or to keep test runs out of your main history, give the second service its own `--state-dir` and `--port`.
 
@@ -50,7 +50,7 @@ kora up --pi --state-dir "$HOME/.local/share/kora/pi-personal" --port 8001
 
 Confirm that stdout prints port `8001` and the new state directory. To switch harnesses in one state directory, stop the service first with `kora down`.
 
-For [trusted Git projects](./coding.md), the service reads `KORA_REPOSITORIES` when it starts. Commands from any personal agent run on your Mac with your user account's access. After changing that variable, stop the service with `kora down` targeting the same state directory, then restart it with `kora up` using the same options.
+For [trusted Git projects](./coding.md), the service reads `KORA_REPOSITORIES` when it starts. Commands from any personal agent run on your machine with your user account's access. After changing that variable, stop the service with `kora down` targeting the same state directory, then restart it with `kora up` using the same options.
 
 Kora checks that every managed state directory is owned by your user with mode `0700` on directories and `0600` on files. Inside the directory, `.kora-data` stores `kora.db` and `artifacts`, `credentials` stores the one-time `KORA_TOKEN` and `KORA_MCP_TOKEN`, `service.log` collects JSON logs (truncated when a new personal service starts, preserved when `kora setup` or `kora up` reuses a running one), and `runtime.json` tracks the running PID, port, and harness.
 
@@ -60,7 +60,7 @@ Keep state directories outside Git repositories and agent workspaces. Use `KORA_
 
 Use `kora api` directly when you want foreground process control, `KORA_API_CONSOLE=0` to turn off the web console, HTTPS on `127.0.0.1`, or [local webhooks](./webhooks.md).
 
-Run this parenthesized block in an interactive terminal with job control so `exec` makes `kora api` the process group leader (`PID = PGID`). Keep `$base/manual` outside Git. On first start, Kora prints `KORA_TOKEN` and `KORA_MCP_TOKEN` to stdout once and refuses closed, read-only, or `/dev/null` stdout. The block uses the source-install executable (`"$base/app/bin/kora"`) and the `kora install-agent codex` location (`"$base/codex/0.179.0/codex"`). For Claude Code, replace the `KORA_PERSONAL_CODEX` assignment below with `KORA_PERSONAL_CLAUDE` and the resolved path to `claude`. On a package install, replace `"$base/app/bin/kora"` with `kora` or your package's absolute `kora` path.
+Run this parenthesized block in an interactive terminal with job control so `exec` makes `kora api` the process group leader (`PID = PGID`). Keep `$base/manual` outside Git. On first start, Kora prints `KORA_TOKEN` and `KORA_MCP_TOKEN` to stdout once and refuses closed, read-only, or `/dev/null` stdout. The block uses the source-install executable (`"$base/app/bin/kora"`) and the `kora install-agent codex` location (`"$base/codex/0.179.0/codex"`). For Claude Code, replace the `KORA_PERSONAL_CODEX` assignment below with `KORA_PERSONAL_CLAUDE` and the executable path to `claude`. On a package install, replace `"$base/app/bin/kora"` with `kora` or your package's absolute `kora` path.
 
 ```sh
 (

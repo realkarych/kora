@@ -113,7 +113,7 @@ def _launch(
             config_path.touch(mode=0o600)
             config_path.write_text(_read(directory, "mcp.json", 65536))
         launch = claude_launch(
-            executable, profile, root, workspace, output_schema=schema
+            executable, profile, root, workspace, output_schema=schema, team=True
         )
         variable = "ANTHROPIC_API_KEY"
     elif executable.name == "pi":
@@ -479,6 +479,7 @@ def open_local_worker(
             ),
             environment.get("PATH", os.defpath),
             Path.home(),
+            team=True,
         )
         if os.getpgrp() != os.getpid():
             os.setpgid(0, 0)

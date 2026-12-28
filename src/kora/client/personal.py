@@ -59,27 +59,27 @@ class PersonalStartupRefusal(StrEnum):
 
 AGENT_HINTS = {
     PersonalStartupRefusal.CODING_CONFIGURATION: (
-        "Check KORA_REPOSITORIES. Map each trusted project name to its "
-        "absolute Git path, full rev and optional mcp boolean. Use real directories "
-        "without symlinks for the checkout and ~/src/worktrees/<project>."
+        "Check KORA_REPOSITORIES. Use trusted Git paths separated by commas or "
+        "colons, or a JSON map of project names to absolute Git paths, "
+        "full revisions and optional mcp permissions."
     ),
     PersonalStartupRefusal.CODEX_HOST: (
-        "Codex requires the matching codex-code-mode-host next to Codex. "
-        "Run kora install-agent codex."
+        "An older service requested codex-code-mode-host. Update Kora or "
+        "use kora install-agent codex on Apple silicon."
     ),
     PersonalStartupRefusal.CLAUDE_MCP: (
-        "Native Claude MCP requires a private, regular file you own. "
-        "Check ~/.claude/mcp.json and set its mode to 0600."
+        "Native Claude MCP requires a regular file you own. "
+        "Check ~/.claude/mcp.json for group or other write access."
     ),
     PersonalStartupRefusal.PI_MCP: (
-        "Native Pi MCP requires a private, regular file you own. "
-        "Check ~/.pi/agent/mcp.json and set its mode to 0600."
+        "Native Pi MCP requires a regular file you own. "
+        "Check ~/.pi/agent/mcp.json for group or other write access."
     ),
 }
 
 
 def supported_platform() -> bool:
-    return sys.platform == "darwin" and os.uname().machine == "arm64"
+    return sys.platform in {"darwin", "linux"}
 
 
 def classify_executable_error(error: OSError) -> PersonalStartupRefusal:
@@ -98,11 +98,9 @@ def executable_refusal(executable: Path | str) -> PersonalStartupRefusal | None:
     if not os.path.isabs(executable):
         return PersonalStartupRefusal.EXECUTABLE_RELATIVE
     try:
-        info = os.lstat(executable)
+        info = os.stat(executable)
     except OSError as error:
         return classify_executable_error(error)
-    if stat.S_ISLNK(info.st_mode):
-        return PersonalStartupRefusal.EXECUTABLE_SYMLINK
     if not stat.S_ISREG(info.st_mode):
         return PersonalStartupRefusal.EXECUTABLE_NOT_FILE
     if not os.access(executable, os.X_OK):
@@ -226,6 +224,7 @@ def private_descriptor(
 def state_root(directory: Path, *, create: bool = False) -> Generator[int, None, None]:
     if not directory.is_absolute() or ".." in directory.parts or not directory.name:
         raise ValueError("Invalid personal directory")
+    directory = directory.parent.resolve() / directory.name
     flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
     parent = os.open("/", flags)
     try:

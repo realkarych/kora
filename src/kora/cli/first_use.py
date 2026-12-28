@@ -1,6 +1,6 @@
 import os
 import shutil
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,7 +32,7 @@ REMOTE = {
     CA_BUNDLE_VARIABLE,
     MCP_CREDENTIAL_VARIABLE,
 }
-PLATFORM_HINT = "The personal service requires macOS on Apple silicon."
+PLATFORM_HINT = "The personal service requires macOS or Linux."
 REMOTE_HINT = (
     "For personal use, unset KORA_URL, KORA_TOKEN, KORA_CA_BUNDLE and KORA_MCP_TOKEN "
     "and use the default namespace."
@@ -46,14 +46,14 @@ VERSIONS: dict[PersonalHarness, str] = {
 }
 EXECUTABLE_ISSUES = {
     Refusal.EXECUTABLE_MISSING: "executable is missing.",
-    Refusal.EXECUTABLE_SYMLINK: "path is a symlink. Use realpath.",
+    Refusal.EXECUTABLE_SYMLINK: "path contains a symlink loop.",
     Refusal.EXECUTABLE_RELATIVE: "path must be absolute.",
     Refusal.EXECUTABLE_NOT_FILE: "path is not a regular file.",
     Refusal.EXECUTABLE_PERMISSION_DENIED: "executable access denied.",
-    Refusal.BINARY_MISMATCH: "binary mismatch. Wrappers and other builds are refused.",
+    Refusal.BINARY_MISMATCH: "binary mismatch.",
     Refusal.OS_ERROR: "executable verification failed.",
 }
-BinaryCheck = Callable[[Path, PersonalHarness], Refusal | None]
+ORDER: tuple[PersonalHarness, ...] = ("codex", "claude", "pi")
 
 
 def local_only(environment: Mapping[str, str]) -> bool:
@@ -77,6 +77,7 @@ def default_profile(environment: Mapping[str, str]) -> Mapping[str, str]:
 class Harness:
     name: PersonalHarness
     explicit: str | None = None
+    automatic: bool = False
 
     @property
     def version(self) -> str:
@@ -100,46 +101,36 @@ class Harness:
         account = "Claude subscription" if self.name == "claude" else "ChatGPT login"
         return (
             f"Kora has not checked your {account}. Sign in separately with "
-            "the pinned executable. For kora install-agent installations, run\n"
-            f"  {self.login_command}"
+            f"your {self.name} executable."
         )
 
     def hint(self, reason: Refusal) -> str:
         if reason in AGENT_HINTS:
             return AGENT_HINTS[reason]
-        issue = EXECUTABLE_ISSUES[reason]
         name = "Claude Code" if self.name == "claude" else self.name.title()
-        selector = VARIABLES[self.name]
-        if self.name != "pi":
-            selector = f"--{self.name} or {selector}"
         return (
-            f"{name} {issue} Use native {name} {self.version} for Apple silicon. "
-            f"Run kora install-agent {self.name} to install it at "
-            f"$HOME/{self.location}, or set {selector} to its absolute path."
+            f"{name} {EXECUTABLE_ISSUES[reason]} Check PATH or set "
+            f"--{self.name} or {VARIABLES[self.name]} to an executable path."
         )
 
     def candidates(self, environment: Mapping[str, str]) -> Iterator[str]:
         if self.explicit is not None:
-            yield self.explicit
+            yield str(Path(self.explicit).absolute()) if self.explicit else ""
             return
+        found = shutil.which(self.name, path=environment.get("PATH", os.defpath))
+        if found:
+            yield str(Path(found).absolute())
         home = Path(environment.get("HOME", ""))
         if home.is_absolute():
             native = home / self.location
             yield str(native)
             if self.name == "codex":
                 yield str(native.with_name("codex-aarch64-apple-darwin"))
-        found = shutil.which(self.name, path=environment.get("PATH", os.defpath))
-        if found:
-            yield os.path.realpath(found)
 
-    def discover(
-        self, environment: Mapping[str, str], check: BinaryCheck | None
-    ) -> str | Refusal:
+    def discover(self, environment: Mapping[str, str]) -> str | Refusal:
         problem = Refusal.EXECUTABLE_MISSING
         for path in self.candidates(environment):
             reason = executable_refusal(path) if path else Refusal.EXECUTABLE_MISSING
-            if reason is None and check is not None:
-                reason = check(Path(path), self.name)
             if reason is None:
                 return path
             if problem is Refusal.EXECUTABLE_MISSING:
@@ -153,7 +144,7 @@ def select_harness(
     pi: bool,
     claude: bool = False,
     *,
-    default: PersonalHarness = "codex",
+    default: PersonalHarness | None = None,
 ) -> Harness | None:
     selected: set[PersonalHarness] = {
         name for name, key in VARIABLES.items() if key in environment
@@ -166,7 +157,16 @@ def select_harness(
         selected.add("claude")
     if len(selected) > 1:
         return None
-    name = selected.pop() if selected else default
+    if not selected and default is None:
+        path = environment.get("PATH", os.defpath)
+        for candidate in ORDER:
+            if shutil.which(candidate, path=path):
+                return Harness(candidate, automatic=True)
+        for candidate in ORDER:
+            if not isinstance(Harness(candidate).discover(environment), Refusal):
+                return Harness(candidate, automatic=True)
+        return Harness("codex", automatic=True)
+    name = selected.pop() if selected else default or "codex"
     return Harness(
         name, codex if codex is not None else environment.get(VARIABLES[name])
     )

@@ -565,6 +565,7 @@ def trigger_command(
     *,
     saved_summary: Callable[[SavedRunResult, str], str] | None = None,
     configuration_hint: str | None = None,
+    before_connect: Callable[[], None] | None = None,
 ) -> None:
     seconds = wait_seconds(options.wait, options.timeout, as_json)
     key = options.idempotency_key
@@ -589,6 +590,8 @@ def trigger_command(
     except (ValueError, RecursionError):
         invalid_argument("invalid trigger arguments", as_json)
 
+    if before_connect is not None:
+        before_connect()
     hints: dict[str, ApiHint] = {}
     follow_up = ""
     retry = (

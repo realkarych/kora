@@ -16,7 +16,7 @@ from pydantic import (
     model_validator,
 )
 
-from kora.ir.config import AgentConfig, ResourceName
+from kora.ir.config import AgentConfig, Effort, ResourceName
 from kora.ir.json import parse_json_object
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.identity import Identifier, Sha256
@@ -171,6 +171,16 @@ class AgentNodeSpec(AgentRecord):
     @property
     def agent(self) -> AgentConfig:
         return AgentConfig.model_validate_json(self.agent_json)
+
+    @property
+    def effort(self) -> Effort | None:
+        effort = self.agent.effort
+        return None if effort is MISSING else effort
+
+    @property
+    def temperature(self) -> float | None:
+        temperature = self.agent.temperature
+        return None if temperature is MISSING else temperature
 
     @property
     def target(self) -> AgentTarget:

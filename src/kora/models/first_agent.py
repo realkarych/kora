@@ -7,7 +7,9 @@ from pydantic import Field, StrictInt, StringConstraints
 
 from kora.ir.agent_workspace import (
     AGENT_FIELDS,
+    HARNESS_FIELDS,
     PERSONAL_HARNESSES,
+    HarnessOptions,
     PersonalHarness,
     RepositoryGrant,
     RepositoryRequest,
@@ -217,6 +219,7 @@ class PersonalRequest:
     prompt: str
     schema: JsonObject
     repository: RepositoryRequest | None = None
+    options: HarnessOptions = HarnessOptions()
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -360,6 +363,14 @@ def _literal_request(
         "path": [],
     }
     keys = set(AGENT_FIELDS)
+    supplied = config.keys() & HARNESS_FIELDS
+    if team and supplied:
+        raise FirstAgentMismatch()
+    try:
+        options = HarnessOptions.model_validate({key: config[key] for key in supplied})
+    except ValueError:
+        raise FirstAgentMismatch() from None
+    keys.update(supplied)
     policy: JsonObject = {}
     if team:
         keys.add("tool_policy")
@@ -459,4 +470,6 @@ def _literal_request(
     )
     request["input_bindings"] = bindings
     request["render_profile"] = "kora.literal-json.v1"
-    return PersonalRequest(canonical_bytes(request), rendered, schema, repository)
+    return PersonalRequest(
+        canonical_bytes(request), rendered, schema, repository, options
+    )

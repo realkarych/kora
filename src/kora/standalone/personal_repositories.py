@@ -26,6 +26,33 @@ class RepositoryConfigurationError(Exception):
     pass
 
 
+async def _from_paths(value: str, home: Path) -> tuple[PersonalRepository, ...]:
+    parts = value.replace(",", os.pathsep).split(os.pathsep)
+    if len(value.encode()) > 65536 or len(parts) > 32:
+        raise RepositoryConfigurationError()
+    repositories: dict[str, PersonalRepository] = {}
+    deadline = asyncio.get_running_loop().time() + 10
+    for part in parts:
+        path = part.strip()
+        if not path or not path.isprintable():
+            raise RepositoryConfigurationError()
+        source = (home / path[2:] if path.startswith("~/") else Path(path)).resolve(
+            strict=True
+        )
+        parent = home.resolve() / ".local/share/kora/worktrees" / source.name
+        if (
+            not project_name(source.name)
+            or source.name in repositories
+            or not (source / ".git").exists()
+            or not valid_worktree_parent(parent, source)
+        ):
+            raise RepositoryConfigurationError()
+        repositories[source.name] = await PersonalRepository.from_head(
+            source, parent, deadline
+        )
+    return tuple(repositories.values())
+
+
 def _verify_file(path: Path, blob: bytes) -> None:
     if not blob or not canonical_path(path):
         raise WorktreeError()
@@ -51,7 +78,7 @@ class PersonalRepositories:
 
     @classmethod
     def configured(
-        cls, value: str | None, search_path: str, home: Path
+        cls, value: str | None, search_path: str, home: Path, *, team: bool = False
     ) -> "PersonalRepositories":
         paths = [
             part
@@ -60,6 +87,13 @@ class PersonalRepositories:
         ]
         if value is None:
             return cls(search_path=os.pathsep.join(paths) or os.defpath)
+        if not team and paths and not value.lstrip().startswith("{"):
+            try:
+                return cls(
+                    asyncio.run(_from_paths(value, home)), os.pathsep.join(paths)
+                )
+            except (OSError, UnicodeError, WorktreeError, RuntimeError):
+                raise RepositoryConfigurationError() from None
         mapping = decode_strict_json(value.encode(), 65536, 3)
         if not isinstance(mapping, dict) or not 1 <= len(mapping) <= 32 or not paths:
             raise RepositoryConfigurationError()
@@ -77,7 +111,9 @@ class PersonalRepositories:
             ):
                 raise RepositoryConfigurationError()
             source = Path(path)
-            parent = home / "src" / "worktrees" / source.name
+            parent = (
+                (home if team else home.resolve()) / "src" / "worktrees" / source.name
+            )
             if (
                 not canonical_path(source)
                 or not (source / ".git").exists()

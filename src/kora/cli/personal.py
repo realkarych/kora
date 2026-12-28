@@ -23,7 +23,6 @@ from kora.cli.first_use import (
     PLATFORM_HINT,
     REMOTE_HINT,
     VARIABLES,
-    BinaryCheck,
     Harness,
     local_only,
     select_harness,
@@ -138,10 +137,8 @@ def _startup_hint(reason: Refusal | None, *, harness: Harness) -> str:
     return ""
 
 
-def _executable(
-    environment: Mapping[str, str], harness: Harness, check: BinaryCheck | None
-) -> str:
-    selected = harness.discover(environment, check)
+def _executable(environment: Mapping[str, str], harness: Harness) -> str:
+    selected = harness.discover(environment)
     if isinstance(selected, Refusal):
         raise PersonalError(harness.hint(selected))
     return selected
@@ -234,12 +231,11 @@ async def personal_checks(
     environment: Mapping[str, str],
     codex: str | None,
     pi: bool,
-    check: BinaryCheck,
     claude: bool = False,
 ) -> tuple[CheckResult, CheckResult]:
     service, active = await _service_check(environment)
     harness = select_harness(
-        environment, codex, pi, claude, default=active.harness if active else "codex"
+        environment, codex, pi, claude, default=active.harness if active else None
     )
     if harness is None:
         return CheckResult.failed(
@@ -251,7 +247,7 @@ async def personal_checks(
             "harness_mismatch",
             detail=f"{active.harness} is running. Use kora down before switching.",
         )
-    executable = await asyncio.to_thread(harness.discover, environment, check)
+    executable = await asyncio.to_thread(harness.discover, environment)
     if isinstance(executable, Refusal):
         binary = CheckResult.failed(
             CheckName.HARNESS,
@@ -261,7 +257,7 @@ async def personal_checks(
         )
     else:
         binary = CheckResult.passed(
-            CheckName.HARNESS, f"{harness.version}. {harness.login}", harness.name
+            CheckName.HARNESS, f"Executable found. {harness.login}", harness.name
         )
     return binary, service
 
@@ -449,7 +445,6 @@ async def _start(
     port: int,
     harness: Harness,
     launch: Launch,
-    check: BinaryCheck | None,
 ) -> PersonalRuntime:
     if state_locked(root):
         raise PersonalError("The state directory is in use by another service.")
@@ -460,8 +455,15 @@ async def _start(
     }
     settings = repository_settings(environment)
     if settings is not None:
+        if settings and not settings.lstrip().startswith("{"):
+            settings = os.pathsep.join(
+                str(Path(part.strip()).absolute())
+                if part.strip() and not part.strip().startswith("~/")
+                else part.strip()
+                for part in settings.replace(",", os.pathsep).split(os.pathsep)
+            )
         variables[REPOSITORIES] = settings
-    variables[VARIABLES[harness.name]] = _executable(environment, harness, check)
+    variables[VARIABLES[harness.name]] = _executable(environment, harness)
     variables[MANAGED] = str(directory)
     with ExitStack() as files:
         data = files.enter_context(
@@ -525,7 +527,6 @@ async def _manage(
     port: int | None,
     harness: Harness,
     launch: Launch,
-    check: BinaryCheck | None,
 ) -> tuple[PersonalRuntime | None, bool]:
     if port is None and not directory.exists():
         return None, False
@@ -542,7 +543,7 @@ async def _manage(
                 await _stop(root, service)
             return None, service is not None
         if service is not None:
-            if service.harness != harness.name:
+            if not harness.automatic and service.harness != harness.name:
                 requested = harness.name.title()
                 active = service.harness.title()
                 raise PersonalError(
@@ -551,9 +552,7 @@ async def _manage(
                     "another --state-dir and port."
                 )
             return service, False
-        return await _start(
-            root, directory, environment, port, harness, launch, check
-        ), True
+        return await _start(root, directory, environment, port, harness, launch), True
 
 
 async def _lifecycle(
@@ -562,12 +561,9 @@ async def _lifecycle(
     port: int | None,
     harness: Harness,
     launch: Launch,
-    check: BinaryCheck | None,
 ) -> tuple[PersonalRuntime | None, bool]:
     loop = asyncio.get_running_loop()
-    task = asyncio.create_task(
-        _manage(environment, directory, port, harness, launch, check)
-    )
+    task = asyncio.create_task(_manage(environment, directory, port, harness, launch))
     interrupted = 0
 
     def interrupt(number: int, frame: FrameType | None) -> None:
@@ -600,7 +596,8 @@ def personal_command(
     pi: bool = False,
     claude: bool = False,
     launch: Launch = _launch,
-    setup: BinaryCheck | None = None,
+    setup: bool = False,
+    quiet: bool = False,
 ) -> None:
     try:
         harness = (
@@ -610,14 +607,14 @@ def personal_command(
         )
         if harness is None:
             raise PersonalError(CONFLICT)
-        if setup is not None:
+        if setup:
             if not local_only(environment):
                 raise PersonalError(REMOTE_HINT)
             if not supported_platform():
                 raise PersonalError(PLATFORM_HINT)
         directory = personal_directory(environment)
         service, changed = asyncio.run(
-            _lifecycle(environment, directory, port, harness, launch, setup)
+            _lifecycle(environment, directory, port, harness, launch)
         )
     except PersonalError as error:
         typer.echo(f"kora: {error}", err=True)
@@ -632,6 +629,8 @@ def personal_command(
             err=True,
         )
         raise typer.Exit(CONFIGURATION) from None
+    if quiet:
+        return
     info: dict[str, object] = {"state_dir": str(directory)}
     if service is None:
         info["stopped"] = changed
@@ -649,10 +648,11 @@ def personal_command(
             f"Run a graph with kora run graph.py{option} --param KEY=JSON.\n"
             f"Stop the service with kora down{option}."
         )
-        if setup is not None:
-            info.update(harness=service.harness, version=harness.version)
+        if setup:
+            info.update(harness=service.harness)
+            harness = Harness(service.harness)
             message += (
-                f"\n{harness.name.title()} {harness.version}. {harness.login}\n"
+                f"\n{harness.name.title()}. {harness.login}\n"
                 f"Preview sample inputs with kora demo{option}. "
                 "No agent run was requested."
             )

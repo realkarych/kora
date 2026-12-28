@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from pydantic import MISSING
+from pydantic import MISSING, ValidationError
 
 from kora.ir.agent_chain import literal_parameter
 from kora.ir.agent_secrets import (
@@ -10,7 +10,9 @@ from kora.ir.agent_secrets import (
     agent_secret_findings,
 )
 from kora.ir.agent_workspace import (
+    HARNESS_FIELDS,
     PERSONAL_HARNESSES,
+    HarnessOptions,
     RepositoryGrant,
     repository_request,
     requires_repository,
@@ -205,6 +207,32 @@ class InstallationChecks:
 
     def node(self, node: Node, name: str, path: Path) -> None:
         config = node.config
+        if isinstance(config, AgentConfig) and config.model_fields_set & HARNESS_FIELDS:
+            if self.selection.personal:
+                try:
+                    HarnessOptions.model_validate(
+                        config.model_dump(include=set(HARNESS_FIELDS))
+                    )
+                except ValidationError:
+                    self.refuse(
+                        "IR028",
+                        "Invalid personal harness options.",
+                        path + ("config",),
+                        node,
+                        name,
+                    )
+            elif (
+                self.selection.team_agent
+                or self.selection.local_team
+                or self.selection.runtime_name == "docker"
+            ):
+                self.refuse(
+                    "IR028",
+                    "Team harness settings are pinned by the installation.",
+                    path + ("config",),
+                    node,
+                    name,
+                )
         if isinstance(node, AgentNode) and requires_repository(node):
             repository = repository_request(
                 node.config.model_dump(mode="json", by_alias=True)

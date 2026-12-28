@@ -53,9 +53,8 @@ if TYPE_CHECKING:
     from kora.api.graph_deployment_worker import DeploymentPreparer
     from kora.cli.doctor import CheckResult, DoctorReport
     from kora.cli.plugins import PluginDiscovery, PluginListing
-    from kora.client.personal import PersonalSecurity, PersonalStartupRefusal
+    from kora.client.personal import PersonalSecurity
     from kora.db.connection import Database, DatabaseSettings
-    from kora.ir.agent_workspace import PersonalHarness
     from kora.ir.json import JsonObject
     from kora.protocols.identity_records import ProcessIdentity
     from kora.runner.channels import BoundedChannel
@@ -985,7 +984,7 @@ def serve_api(
     )
 
     log = diagnostics.logger(COMPONENT)
-    selected = select_harness(environment, None, False)
+    selected = select_harness(environment, None, False, default="codex")
     if selected is None:
         return refuse(log, ServingRefusal.WORKER_CONFIGURATION, EXIT_CONFIGURATION)
     personal = selected.explicit
@@ -1351,24 +1350,14 @@ def installation_checks(
 
 def personal_installation_check() -> "CheckResult":
     from kora.cli.doctor import CheckName, CheckResult
-    from kora.standalone.agent_installation import InstallationRefused
-    from kora.standalone.personal_installation import verify_personal_installation
 
-    try:
-        verify_personal_installation()
-    except InstallationRefused:
-        return CheckResult.failed(
-            CheckName.INSTALLATION,
-            "installation_refused",
-            detail="Reinstall Kora from a trusted personal distribution.",
-        )
     if not installed_versions({"uvicorn": "0.57.0"}):
         return CheckResult.failed(
             CheckName.INSTALLATION,
             "dependency_unavailable",
             detail="Install kora[serve].",
         )
-    return CheckResult.passed(CheckName.INSTALLATION, "personal release verified")
+    return CheckResult.passed(CheckName.INSTALLATION, "service dependencies installed")
 
 
 async def doctor_checks(
@@ -1411,7 +1400,7 @@ async def doctor_checks(
         from kora.client.personal import supported_platform
 
         if supported_platform():
-            record(CheckResult.passed(CheckName.PLATFORM, "macOS on Apple silicon"))
+            record(CheckResult.passed(CheckName.PLATFORM, sys.platform))
             record(await asyncio.to_thread(personal_installation_check))
         else:
             record(
@@ -1423,7 +1412,6 @@ async def doctor_checks(
             environment,
             settings.codex,
             settings.pi,
-            check_personal_binary,
             settings.claude,
         ):
             record(check)
@@ -1572,14 +1560,6 @@ def personal_access() -> "PersonalSecurity":
     return PersonalSecurity(check_storage, personal_identity, attest)
 
 
-def check_personal_binary(
-    executable: Path, harness: "PersonalHarness"
-) -> "PersonalStartupRefusal | None":
-    from kora.standalone.personal_harness import check_binary
-
-    return check_binary(executable, harness)
-
-
 def compose_application(
     environment: Mapping[str, str],
     diagnostics: ProcessDiagnostics,
@@ -1600,16 +1580,16 @@ def compose_application(
         return {**environment, "KORA_STATE_DIR": state_dir}
 
     def agent_profile(
-        state_dir: str | None, claude: bool, path: str | None, as_json: bool
+        state_dir: str | None, claude: bool, pi: bool, path: str | None, as_json: bool
     ) -> Mapping[str, str]:
-        from kora.cli.first_use import CLAUDE
+        from kora.cli.first_use import CLAUDE, PI
         from kora.cli.output import invalid_argument
 
         if path is None:
             return profile(state_dir)
-        if not claude:
-            invalid_argument("An executable path requires --claude.", as_json)
-        return {**profile(state_dir), CLAUDE: path}
+        if claude == pi:
+            invalid_argument("An executable path requires --claude or --pi.", as_json)
+        return {**profile(state_dir), CLAUDE if claude else PI: path}
 
     def operator_profile(state_dir: str | None) -> Mapping[str, str]:
         from kora.cli.first_use import default_profile
@@ -1619,6 +1599,7 @@ def compose_application(
     @app.command(
         name="install-agent",
         cls=SingleValueCommand,
+        short_help="Install a verified agent on Apple silicon.",
         help="Install a pinned version of Claude Code, Codex or Pi.",
     )
     def install_agent(
@@ -1641,20 +1622,18 @@ def compose_application(
 
     @app.command(
         cls=SingleValueCommand,
-        short_help="Set up a personal service on an Apple silicon Mac.",
-        help="Start or reuse a private local service on an Apple silicon Mac. "
-        "Check native Claude Code 2.1.302, Codex 0.179.0 or Pi 1.10.0 in your "
-        "versioned personal installation or on PATH. No downloads, sign-in "
-        "or agent runs.",
+        short_help="Set up a personal service on macOS or Linux.",
+        help="Start or reuse a private service. Search PATH for Codex, Claude Code "
+        "or Pi in order. No downloads, sign-in or agent runs.",
     )
     def setup(
         port: Annotated[int, typer.Option("--port", min=0, max=65535)] = 0,
         state_dir: StateDir = None,
         path: str | None = typer.Argument(
-            None, help="Absolute native Claude Code path with --claude."
+            None, help="Executable path with --claude or --pi."
         ),
         codex: str | None = typer.Option(
-            None, "--codex", help="Absolute native Codex path (KORA_PERSONAL_CODEX)."
+            None, "--codex", help="Codex executable path (KORA_PERSONAL_CODEX)."
         ),
         pi: bool = typer.Option(False, "--pi", help="Use Pi (KORA_PERSONAL_PI)."),
         claude: bool = typer.Option(
@@ -1665,29 +1644,37 @@ def compose_application(
         from kora.cli.personal import personal_command
 
         personal_command(
-            agent_profile(state_dir, claude, path, as_json),
+            agent_profile(state_dir, claude, pi, path, as_json),
             as_json,
             port=port,
             codex=codex,
             pi=pi,
             claude=claude,
-            setup=check_personal_binary,
+            setup=True,
         )
 
     @app.command(
         name="demo",
         cls=SingleValueCommand,
         short_help="Preview or run the bundled feedback graph.",
-        help="Preview four sample messages offline. With --run, deploy feedback "
-        "and wait for a real personal agent. New versions become the default. "
+        help="Preview four sample messages offline. With --run, start or reuse the "
+        "personal service, deploy feedback and wait for a real agent. New versions "
+        "become the default. "
         "Repeating the command recovers the same run by default.",
     )
     def demo(
         run: bool = typer.Option(
             False, "--run", help="Send samples and use your personal subscription."
         ),
+        path: str | None = typer.Argument(
+            None, help="Executable path with --claude or --pi."
+        ),
+        codex: str | None = typer.Option(
+            None, "--codex", help="Codex executable path with --run."
+        ),
+        pi: bool = typer.Option(False, "--pi", help="Select Pi with --run."),
         claude: bool = typer.Option(
-            False, "--claude", help="Require a running Claude Code service with --run."
+            False, "--claude", help="Select Claude Code with --run."
         ),
         state_dir: StateDir = None,
         idempotency_key: str | None = typer.Option(
@@ -1699,18 +1686,21 @@ def compose_application(
         from kora.cli.demo import demo_command
 
         demo_command(
-            profile(state_dir),
+            agent_profile(state_dir, claude, pi, path, as_json),
             diagnostics,
             run,
             idempotency_key,
             timeout,
             as_json,
-            claude,
+            codex=codex,
+            pi=pi,
+            claude=claude,
         )
 
     @app.command(
         help="Start or reuse a private local personal service. Agents can run shell "
-        "commands and access the web. Set KORA_REPOSITORIES to a JSON map of trusted "
+        "commands and access the web. Set KORA_REPOSITORIES to trusted Git paths or "
+        "a JSON map of "
         "project names to path, rev and optional mcp before startup. "
         "Run kora down before changing projects or permissions."
     )
@@ -1718,10 +1708,10 @@ def compose_application(
         port: Annotated[int, typer.Option("--port", min=0, max=65535)] = 8000,
         state_dir: StateDir = None,
         path: str | None = typer.Argument(
-            None, help="Absolute native Claude Code path with --claude."
+            None, help="Executable path with --claude or --pi."
         ),
         codex: str | None = typer.Option(
-            None, "--codex", help="Native Codex executable."
+            None, "--codex", help="Codex executable path."
         ),
         pi: bool = typer.Option(
             False,
@@ -1738,7 +1728,7 @@ def compose_application(
         from kora.cli.personal import personal_command
 
         personal_command(
-            agent_profile(state_dir, claude, path, as_json),
+            agent_profile(state_dir, claude, pi, path, as_json),
             as_json,
             port=port,
             codex=codex,
@@ -1760,7 +1750,7 @@ def compose_application(
         help=(
             "Serve the local SQLite API. For personal runs, set "
             "KORA_PERSONAL_CLAUDE, KORA_PERSONAL_CODEX "
-            "or KORA_PERSONAL_PI to the absolute native executable path. Set "
+            "or KORA_PERSONAL_PI to the executable path. Set "
             "KORA_REPOSITORIES only for trusted local Git projects. The personal "
             "service must be the process group leader (PID = PGID). Start in a private "
             "working directory and reuse it for .kora-data. Protect stdout on first "
@@ -2712,7 +2702,7 @@ def compose_application(
         ),
         state_dir: StateDir = None,
         path: str | None = typer.Argument(
-            None, help="Absolute native Claude Code path with --claude."
+            None, help="Executable path with --claude or --pi."
         ),
         codex: str | None = typer.Option(
             None, "--codex", help="Native Codex path for --personal."
@@ -2744,7 +2734,7 @@ def compose_application(
         settings = doctor_settings if doctor_settings is not None else DoctorSettings()
         doctor(
             diagnostics,
-            agent_profile(state_dir, claude, path, as_json),
+            agent_profile(state_dir, claude, pi, path, as_json),
             replace(settings, personal=personal, codex=codex, pi=pi, claude=claude),
             as_json,
             None if state_root is None else str(Path(state_root).absolute()),
