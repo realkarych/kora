@@ -24,7 +24,7 @@ type SignInStep = 'start' | 'open-page' | 'navigate' | 'redemption' | 'redirect-
   | 'clean-page' | 'open-replay' | 'replay-navigation' | 'replay-response' | 'close-replay'
   | 'canonical-cookie' | 'complete'
 type PageSelection = 'earlier' | 'latest'
-type PaginationStep = 'start' | 'focus-reload' | 'tab-sign-out' | 'tab-earlier'
+type PaginationStep = 'start' | 'focus-account' | 'tab-sign-out' | 'tab-reload' | 'tab-earlier'
   | 'restored-focus' | 'append-event' | 'complete'
   | `${PageSelection}-${'enter' | 'response' | 'headers' | 'selector' | 'dom'}`
 type HeldReadDelivery = 'unobserved' | 'finished' | 'failed' | 'deadline'
@@ -1005,25 +1005,31 @@ async function retryScheduled(page: Page): Promise<void> {
 }
 
 async function paginate(page: Page, readPage: ReadPage): Promise<void> {
+  async function tabTo(control: Locator): Promise<void> {
+    await page.keyboard.press('Tab')
+    assert(await control.evaluate(element => element === document.activeElement && element.matches(':focus-visible')))
+  }
+
   await page.setViewportSize({ width: 1280, height: 900 })
   const unsafe = string(bootstrap.inert_event)
   await rows(page).filter({ hasText: unsafe }).getByRole('button').click()
   const inspector = page.getByRole('dialog')
   assert.equal(await inspector.getByText(unsafe, { exact: true }).count(), 1)
   assert.equal(await inspector.locator('img').count(), 0)
-  paginationStep('focus-reload')
-  await refresh(page).focus()
-  const signOutButton = signOut(page)
+  paginationStep('focus-account')
+  const brand = page.locator('.run-brand')
+  await brand.getByRole('button', { name: 'Account and access' }).focus()
   paginationStep('tab-sign-out')
-  await page.keyboard.press('Tab')
-  assert(await signOutButton.evaluate(element => element === document.activeElement))
+  await tabTo(brand.getByRole('button', { name: 'Sign out' }))
+  paginationStep('tab-reload')
+  await tabTo(page.getByRole('button', { name: 'Copy run ID' }))
+  await tabTo(page.getByLabel('Run identifiers'))
+  await tabTo(refresh(page))
   paginationStep('tab-earlier')
-  for (const control of await rows(page).getByRole('button').all()) {
-    await page.keyboard.press('Tab')
-    assert(await control.evaluate(element => element === document.activeElement))
+  for (const event of canonicalRows) {
+    await tabTo(rows(page).getByRole('button', { name: `Inspect step for ${string(event.id)}` }))
   }
-  await page.keyboard.press('Tab')
-  assert(await earlier(page).evaluate(element => element === document.activeElement))
+  await tabTo(earlier(page))
   assert(await inspector.isVisible())
   await readPage(async (observed, began) => {
     paginationStep('earlier-enter')
