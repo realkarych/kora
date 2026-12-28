@@ -38,7 +38,7 @@ GITHUB_SHA=$(git rev-parse HEAD)
 git rev-parse HEAD^ > "$root/revision"
 jq -n --arg sha "$(cat "$root/revision")" \
   '{workflow_run:{id:55,run_attempt:1,head_sha:$sha}}' > "$root/event"
-(cd "$input" && zip -0qrDX "$root/candidate.zip" assets kora.rb apt/dists)
+(cd "$input" && zip -0qrDX "$root/candidate.zip" assets kora.rb apt/dists sdk)
 (cd "$root" && zip -0qDX candidate.zip revision)
 shasum -a 256 < "$root/candidate.zip" | cut -d' ' -f1 > "$root/digest"
 printf 'Original release notes\n' > "$root/notes"
@@ -136,6 +136,7 @@ export APPROVED
 APPROVED=$(sed -n 's/^review=//p' "$GITHUB_OUTPUT")
 grep -Fx "tag=$FIXTURE_TAG" "$GITHUB_OUTPUT"
 if APPROVED=changed scripts/release/candidate.sh download; then exit 1; fi
+if RUNNER_TEMP="$root" scripts/release/candidate.sh pypi; then exit 1; fi
 if RUN_TAG=other scripts/release/candidate.sh review; then exit 1; fi
 git -C "$root/kora.git" tag -f "$FIXTURE_TAG" HEAD
 if scripts/release/candidate.sh download; then exit 1; fi
@@ -168,3 +169,7 @@ prepare
 scripts/release/publish.sh
 test "$(git -C "$root/tap.git" rev-list --count HEAD)" -eq 2
 test "$(git -C "$root/kora.git" rev-list --count gh-pages)" -eq 1
+
+RUNNER_TEMP=$(mktemp -d "$root/run.XXXXXXXX")
+scripts/release/candidate.sh pypi
+diff -r "$input/sdk" "$RUNNER_TEMP/kora-release/candidate/sdk"

@@ -75,3 +75,35 @@ jobs:
           KORA_APT_FINGERPRINT: ${{ vars.KORA_APT_FINGERPRINT }}
           KORA_TAP_DEPLOY_KEY: ${{ secrets.KORA_TAP_DEPLOY_KEY }}
         run: scripts/release/publish.sh
+
+  pypi:
+    name: Publish kora-ai ${{ needs.review.outputs.tag }} to PyPI
+    needs: [review, publish]
+    if: github.repository == 'realkarych/kora' && github.ref == 'refs/heads/master' && needs.review.outputs.review != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: kora-publication
+      cancel-in-progress: false
+    environment: kora-release
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the approved candidate for the latest release
+        id: download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED: ${{ needs.review.outputs.review }}
+        run: scripts/release/candidate.sh pypi
+      - name: Publish the approved SDK with OIDC
+        run: |
+          archive=$(python3 -I scripts/ci/acquire.py fetch "$RUNNER_TEMP/kora-acquisitions" uv-0.13.15-x86_64-unknown-linux-gnu)
+          tar -xzf "$archive" -C "$RUNNER_TEMP" uv-x86_64-unknown-linux-gnu/uv
+          "$RUNNER_TEMP/uv-x86_64-unknown-linux-gnu/uv" publish --no-config --trusted-publishing always \
+            --check-url https://pypi.org/simple "$RUNNER_TEMP/kora-release/candidate/sdk/"*

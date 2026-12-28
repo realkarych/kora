@@ -62,11 +62,16 @@ if [[ $1 == review ]]; then
     echo
     echo "$digest"
     echo
-    echo "Approve kora-release to upload the archives and Debian packages, mark this release Latest and update Homebrew and APT."
+    echo "Approve kora-release to upload the archives and Debian packages, mark this release Latest and update Homebrew and APT. Then approve kora-release for the Python SDK on PyPI."
   } >> "$GITHUB_STEP_SUMMARY"
   exit
 fi
-[[ $1 == download && $review == "$APPROVED" ]] || fail 'The approved build changed'
+[[ ( $1 == download || $1 == pypi ) && $review == "$APPROVED" ]] || fail 'The approved build changed'
+
+if [[ $1 == pypi ]]; then
+  [[ $(gh api "repos/$repo/releases/latest" --jq .id) == "$release" ]] ||
+    fail 'Expected the approved release to be Latest'
+fi
 
 work=$RUNNER_TEMP/kora-release
 mkdir "$work"
