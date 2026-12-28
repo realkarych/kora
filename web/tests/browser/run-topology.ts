@@ -131,6 +131,8 @@ async function checkMapViewport(output: string) {
     await page.setViewportSize({ width: 360, height: 740 })
     await page.locator('.map-step').first().waitFor()
     await graph.press('Enter')
+    await page.getByRole('button', { name: 'Actual size, current zoom 100%' }).waitFor()
+    await page.getByRole('button', { name: 'Fit graph' }).press('Enter')
     await hint.waitFor()
 
     assert(await page.getByRole('button', { name: 'Fit graph' }).isVisible())
@@ -169,6 +171,7 @@ async function checkUnchangedPlot() {
     await page.setViewportSize({ width: 360, height: 630 })
     await page.goto(url)
     await button('Graph').press('Enter')
+    await button('Fit graph').press('Enter')
     await page.getByRole('region', { name: 'Graph canvas' }).press('ArrowRight')
     await zoom.press('Enter')
     await zoom.press('Enter')
@@ -176,6 +179,7 @@ async function checkUnchangedPlot() {
       await document.fonts.ready
       window.scrollTo(0, document.documentElement.scrollHeight)
     })
+    await page.locator('.step-outcome .run-state').waitFor()
     const before = await position()
 
     await page.setViewportSize({ width: 360, height: 629 })
@@ -217,10 +221,12 @@ async function checkMapNavigation(output: string) {
     assert.match(await page.locator('.graph-notice').innerText(), /temporarily busy.*API011/u)
 
     await button('Retry graph').click()
+    await page.setViewportSize({ width: 1280, height: 520 })
     await page.locator('#map-compare').click()
     await button('View run result').press('Enter')
 
     await checkKeyboardFocus(page.locator('#run-result'))
+    await page.setViewportSize({ width: 1280, height: 900 })
     const ports = await page.locator('path[data-wire]').evaluateAll(paths => paths.map(path => path.getAttribute('d')?.split(' ').at(-1)))
     assert.equal(new Set(ports).size, 2)
 
@@ -404,6 +410,7 @@ async function checkMobileBack(output: string, short = false) {
         for (const view of ['Graph', 'Steps', 'Graph']) await button(view).press('Enter')
         for (const step of steps) await button(step).press('Enter')
       } else await button(mode).press('Enter')
+      await page.evaluate(() => { scrollTo(0, 0) })
       await button('View run result').press('Enter')
       await checkKeyboardFocus(page.locator('#run-result'))
       assert(await page.locator('.topic-report tbody tr').first().evaluate(row => row.getBoundingClientRect().bottom <= innerHeight))
@@ -729,7 +736,7 @@ async function checkLongJoin(output: string) {
       }
     }
     assert.match(await page.locator('#map-report').innerText(), /Upstream step failed/u)
-    assert.match(await page.locator('.step-overview').innerText(), /Upstream step failed/u)
+    assert.equal(await page.locator('#step-title').getAttribute('aria-describedby'), 'map-report')
     assert.equal(await page.locator('#map-report [data-shape="failure"]').count(), 1)
     assert.equal(await page.locator('.edge-label[data-wire="skipped"], .edge-label[data-wire="chosen"]').count(), 0)
     await page.getByRole('button', { name: 'Steps', exact: true }).press('Enter')
@@ -760,6 +767,7 @@ async function checkLongJoin(output: string) {
 }
 
 export async function runTopologyChecks(output: string) {
+  await checkFirstScreen(output)
   await checkEventDenial()
   await checkMissingGraph()
   await checkLongJoin(output)
@@ -878,7 +886,9 @@ export async function runTopologyChecks(output: string) {
     assert.equal(await canvas.locator('.edge-label[data-wire="chosen"]').innerText(), 'Chosen')
     assert.equal(await canvas.locator('.edge-label[data-wire="skipped"]').innerText(), 'Skipped')
     assert.equal(await canvas.locator('[aria-pressed="true"] b').innerText(), 'manual')
+    await details.locator('.instance-events summary').press('Enter')
     assert.match(await details.innerText(), /unknown_candidate_id/u)
+    await details.locator('.instance-events summary').press('Enter')
     assert.match(await details.innerText(), /742 ms/u)
     assert.equal(await rows.count(), history.items.length)
 
@@ -907,6 +917,7 @@ export async function runTopologyChecks(output: string) {
     await page.keyboard.press('Escape')
     await checkKeyboardFocus(button('Inspect step and attempts'))
 
+    await page.locator('.instance-events summary').press('Enter')
     await button('Only this step’s events').click()
 
     assert.equal(await rows.count(), 2)
@@ -988,7 +999,15 @@ export async function runTopologyChecks(output: string) {
     assert.equal(await page.locator('.map-step').count(), 4)
     assert.match(await page.locator('#map-manual small').innerText(), /742 ms/u)
 
-    const fitsOnOpen = await button('Graph').evaluate(element => {
+    await button('Graph').press('Enter')
+    assert.equal(await page.locator('.zoom-level').innerText(), '100%')
+    assert(await page.locator('#map-manual').evaluate(element => {
+      const card = element.getBoundingClientRect()
+      const plot = element.closest('.map-plot')?.getBoundingClientRect()
+      return plot && card.left >= plot.left && card.right <= plot.right
+    }))
+
+    const fitsOnRequest = await button('Fit graph').evaluate(element => {
       if (!(element instanceof HTMLButtonElement)) throw new Error('Missing graph switch')
       element.click()
       return new Promise<boolean>(resolve => {
@@ -1000,7 +1019,7 @@ export async function runTopologyChecks(output: string) {
       })
     })
 
-    assert(fitsOnOpen)
+    assert(fitsOnRequest)
     assert.equal(reads, 1)
     diagnostics.check()
   }, false, true)
@@ -1108,6 +1127,7 @@ export async function runTopologyChecks(output: string) {
     await button('Zoom in').click()
     const scale = page.getByRole('button', { name: /^Actual size, current zoom /u })
     const zoom = await scale.innerText()
+    await page.locator('.instance-events summary').press('Enter')
     await button('Only this step’s events').click()
     assert.equal(await records.count(), 1)
 
@@ -1188,7 +1208,8 @@ export async function runTopologyChecks(output: string) {
     assert.equal(await cancelled.count(), 2)
     assert.deepEqual(await cancelled.locator('.event-actor').allTextContents(), ['scheduler (system)', 'scheduler (system)'])
     assert.equal(await cancelled.locator('.event-reason').count(), 0)
-    assert.equal(await page.locator('.step-outcome').innerText(), 'Cancelled')
+    assert.equal(await page.locator('#map-manual[aria-pressed="true"] .run-state').innerText(), 'Cancelled')
+    assert.equal(await page.locator('.step-outcome .run-state').count(), 0)
     assert.equal(await page.locator('#map-route .node-duration').count(), 0)
     assert.equal(await page.locator('#map-match .node-duration').innerText(), '1.0 min')
     diagnostics.check()
@@ -1303,4 +1324,147 @@ export async function runTopologyChecks(output: string) {
     assert.equal(await page.locator('.graph-stage, .history-list, [data-personal]').count(), 0)
     assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console'])
   }, false, true)
+}
+
+export async function checkFirstScreen(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const owner = '01JCE8H63M86YBS2P0NN4R3JDR'
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const path = origin + root + 'runs/' + run
+    const node = { ...row(3, 'node.succeeded', 'triage', 1), attempt_id: saved.attempt_id }
+    const start = { ...row(1, 'run.started'), at: '2026-12-16T08:59:46.423456Z' }
+    const items = [row(4, 'run.succeeded'), node, { ...node, id: row(2, 'node.running').id,
+      kind: 'node.running', at: '2026-12-16T08:59:47.123456Z' }, start]
+    let graph = 'ci_decision'
+    let body = chain(['triage'])
+    let records: (ReturnType<typeof row> & { reason?: string })[] = items
+    let artifacts = 0
+    await page.route(origin + '/api/v1/auth/current-session?**', route => route.fulfill({ json: {
+      owner, approve: false, platform: false, observed_at: recorded, next_cursor: null, items: [{ name: 'default', transcripts: true }],
+    } }))
+    await page.route(pagePath, route => route.fulfill({ json: { ...history, graph, graph_version_number: 1, items: records } }))
+    await page.route(origin + root + 'launchable-graphs/*/topology?**', route => route.fulfill({
+      json: { ...topology, graph, number: 1, root: body },
+    }))
+    await page.route(path + '/result', route => route.fulfill({ json: { ...saved, node_path: 'triage',
+      output: { decision: 'inspect_test', reason: 'The test timed out waiting for the worker.' } } }))
+    await page.route(path + '/artifacts?**', route => {
+      artifacts++
+      return route.fulfill({ json: { items: [], observed_at: recorded, next_cursor: null } })
+    })
+    await page.goto(url)
+    await page.locator('#map-triage').waitFor()
+    await page.locator('#run-result').waitFor()
+    await page.evaluate(async () => { await document.fonts.ready })
+
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      for (const width of [320, 390, 640, 641, 760, 761, 768, 1000, 1001, 1023, 1024, 1279, 1280, 1440]) {
+        await page.setViewportSize({ width, height: 844 })
+        await page.locator(width <= 760 ? '.map-step' : '.map-node').waitFor()
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => { resolve() }))))
+
+        assert.deepEqual(await page.evaluate(() => ['.run-version', '#map-triage', '.step-overview', '.result-status']
+          .map(selector => document.querySelector<HTMLElement>(selector)?.innerText.match(/\bSucceeded\b/gu)?.length ?? 0)), [1, 1, 0, 0])
+        assert.equal(await button('Find step').count(), 0)
+        assert.equal(await page.locator('.run-tools').getByRole('button', { name: 'Sign out' }).count(), 0)
+        assert.equal(await page.locator('.run-brand').getByRole('button', { name: 'Sign out' }).count(), 1)
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+        assert(await page.locator('.run-output pre').evaluate(el => el.getBoundingClientRect().top + 24 < innerHeight))
+        const controls = page.locator('.run-tools button:visible')
+        assert.equal(await controls.count(), width <= 640 ? 3 : 7)
+        assert(await controls.evaluateAll(elements => {
+          const boxes = elements.map(el => el.getBoundingClientRect())
+          return Math.max(...boxes.map(box => box.top)) < Math.min(...boxes.map(box => box.bottom))
+        }))
+        if (width === 1280 || (width === 390 && colorScheme === 'light')) {
+          await page.screenshot({ path: join(output, 'one-step-' + String(width) + '-' + colorScheme + '.png') })
+        }
+      }
+    }
+    assert.equal(await page.locator('.account bdi').innerText(), '')
+    await button('Account and access, ' + owner).press('Enter')
+    const modal = page.getByRole('dialog', { name: 'Account and access' })
+    await modal.locator('summary').press('Enter')
+
+    assert.equal(await modal.locator('.account-summary bdi').innerText(), owner)
+    assert.equal(await button('Sign out').count(), 1)
+    assert(await modal.getByRole('button', { name: 'Sign out' }).isVisible())
+    await page.keyboard.press('Escape')
+    await button('More').press('Enter')
+
+    assert.equal(await button('Runs for this graph').count(), 1)
+    assert.equal(await button('Open run by ID').count(), 1)
+    assert.equal(await button('Task waits and process review').count(), 1)
+    assert.equal(artifacts, 0)
+    await page.keyboard.press('Escape')
+    await checkKeyboardFocus(button('More'))
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: {
+        writeText: (value: string) => { document.body.dataset.copy = value; return Promise.resolve() },
+      } })
+    })
+    await page.locator('.run-ids summary').press('Enter')
+
+    assert.deepEqual(await page.locator('.run-ids code').allTextContents(), [run, pin.graph_version_id, saved.attempt_id])
+    for (const [label, value] of [['run', run], ['version', pin.graph_version_id], ['final attempt', saved.attempt_id]] as const) {
+      await button('Copy ' + label + ' ID').press('Enter')
+
+      assert.equal(await page.locator('body').getAttribute('data-copy'), value)
+    }
+
+    graph = 'qa_type_check'
+    body = chain(['validate'])
+    records = [row(4, 'run.failed'), { ...node, kind: 'node.failed', node_path: 'validate', reason: 'artifact_invalid' }, start]
+    await page.setViewportSize({ width: 1280, height: 844 })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await page.reload()
+    await page.locator('#map-validate').waitFor()
+    await page.getByText('No saved result.').waitFor()
+    await page.evaluate(async () => { await document.fonts.ready })
+
+    assert.match(await page.locator('.step-overview').innerText(), /The step output failed validation. Check the run inputs and the step’s output schema./u)
+    assert.equal(artifacts, 0)
+    await page.screenshot({ path: join(output, 'failed-b15.png') })
+    await button('Inspect step and attempts').press('Enter')
+    await page.locator('#event-inspector').getByText(/The step output failed validation/u).waitFor()
+
+    assert.equal(await page.getByText(/earlier summar/u).count(), 0)
+    assert.equal(artifacts, 0)
+    await button('Run artifacts').press('Enter')
+    await page.getByText('No published artifacts on this page.').waitFor()
+
+    assert.equal(artifacts, 1)
+    await page.keyboard.press('Escape')
+    const failure = { ...node, kind: 'node.failed', node_path: 'validate' }
+    const attempt = { ...failure, id: row(2, 'attempt.failed').id, kind: 'attempt.failed', reason: 'artifact_invalid' }
+    for (const evidence of [attempt, { ...attempt, attempt_id: 'att_' + '1'.repeat(26) },
+      { ...attempt, node_path: 'unrelated', node_instance_id: 'node_' + '2'.repeat(26) }]) {
+      records = [row(4, 'run.failed'), failure, evidence, start]
+      await page.reload()
+      await page.locator('#map-validate').waitFor()
+
+      assert.equal(await page.locator('.step-actions p').innerText(), evidence === attempt
+        ? 'The step output failed validation. Check the run inputs and the step’s output schema.'
+        : 'Check the events for this step.')
+      assert.equal(artifacts, 1)
+    }
+
+    graph = 'release_checks'
+    records = [row(4, 'run.failed'), failure, attempt, start]
+    body = chain(['fetch', 'prepare', 'compile', 'lint', 'test', 'validate', 'publish', 'review', 'merge', 'report'])
+    await page.reload()
+    await page.locator('#map-validate').waitFor()
+    await page.evaluate(async () => { await document.fonts.ready })
+
+    assert.equal(await page.locator('.zoom-level').innerText(), '100%')
+    assert.equal(await page.locator('#map-validate').getAttribute('aria-pressed'), 'true')
+    await page.screenshot({ path: join(output, 'chain-100.png') })
+    await button('Fit graph').press('Enter')
+    await page.locator('.step-outcome .run-state').waitFor()
+
+    assert(parseFloat(await page.locator('.zoom-level').innerText()) < 60)
+    assert.equal(await page.locator('.step-outcome .run-state').innerText(), 'Failed')
+    diagnostics.check()
+  }, true, true, true)
 }

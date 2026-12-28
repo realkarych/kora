@@ -1,6 +1,7 @@
 import Icon from './Icon'
 import Experiments from './Experiments'
 import EvaluationPanel from './Evaluations'
+import { CopyId } from './RunIdentity'
 import ReleaseCandidates from './ReleaseCandidates'
 import { useNavigationLock } from './navigationLock'
 import { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
@@ -15,11 +16,11 @@ import GraphParameters, { type Draft } from './GraphParameters'
 export type LeaveGraph = (button: HTMLButtonElement, proceed: () => void) => void
 type Props = {
   ref: Ref<LeaveGraph>
-  initialGraph?: string; namespace: string; marker: string; expire: () => void; close: () => void; visit: (run: string) => boolean
+  initialGraph?: string; namespace: string; marker: string; expire: () => void; visit: (run: string) => boolean
   runs: (graph: string) => void
 }
 type Failure = Extract<GraphView, { kind: 'api-error' | 'client-error' | 'access-error' }>
-type Exit = 'graphs' | 'reload' | 'session' | { proceed: () => void }
+type Exit = 'graphs' | 'reload' | { proceed: () => void }
 type Outcome = { kind: 'pending' } | { kind: 'unknown'; retry: Submission; failure: Failure }
   | { kind: 'skipped' } | { kind: 'unconfirmed' } | Extract<Failure, { kind: 'api-error' }>
 
@@ -49,7 +50,7 @@ function FailureMessage({ failure, starting }: { failure: Failure; starting: boo
   </div>
 }
 
-export default function GraphCatalog({ ref, initialGraph, namespace, marker, expire, close, visit, runs }: Props) {
+export default function GraphCatalog({ ref, initialGraph, namespace, marker, expire, visit, runs }: Props) {
   const [filter, setFilter] = useState('')
   const [unconfirmedEvaluation, setUnconfirmedEvaluation] = useState(false)
   const warnEvaluation = useCallback(() => { setUnconfirmedEvaluation(true) }, [])
@@ -194,7 +195,6 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
       return
     }
     if (typeof destination === 'object') destination.proceed()
-    else if (destination === 'session') close()
     else browse(destination === 'reload' ? null : position)
   }
 
@@ -261,10 +261,9 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
   return <section ref={panel} className="graph-catalog" data-release={!!selected} aria-labelledby="graph-title" data-personal="">
     <div className="graph-toolbar">
       <h2 id="graph-title" tabIndex={-1} ref={title}>{view?.kind === 'release' ? view.details.graph : 'Published graphs'}</h2>
-      {view?.kind === 'release' && <span>Version {view.details.number}</span>}
+      {view?.kind === 'release' && <span>Pinned version · v{view.details.number}</span>}
       <div className="graph-pages">
         {selected && <button type="button" disabled={pending} onClick={event => { leave('graphs', event.currentTarget) }}><Icon name="back" />Back to graphs</button>}
-        <button type="button" disabled={pending} onClick={event => { leave('session', event.currentTarget) }}>Your session</button>
       </div>
     </div>
     {leaving && <div className="discard-draft" role="group" aria-labelledby="discard-question"
@@ -293,7 +292,7 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
             onChange={event => { setFilter(event.currentTarget.value) }} />
         </label>
         <p role="status">{query ? matches.length ? `${String(matches.length)} of ${String(view.page.items.length)} on this page`
-          : 'No matching graphs on this page.' : 'Choose a graph to inspect its default version.'}</p>
+          : 'No matching graphs on this page.' : null}</p>
       </div>
         : <p role="status">{view.page.next_cursor || position ? 'No compatible graphs on this page.'
           : <>No published graphs yet. Publish one with <code>kora deploy</code>, then refresh the list.</>}</p>}
@@ -324,7 +323,11 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
       <button type="button" onClick={event => { leave('reload', event.currentTarget) }}>Reload graphs</button>
     </>}
     {view?.kind === 'release' && <>
-      <code className="graph-version">{view.details.graph_version_id}</code>
+      <details data-disclosure="version">
+        <summary data-focus="version">Version ID</summary>
+        <code className="graph-version">{view.details.graph_version_id}</code>
+        <CopyId label="Copy version ID" value={view.details.graph_version_id} />
+      </details>
       {view.access === 'denied' && <p role="status">You need Operator access to start a run.</p>}
       {view.access === 'unavailable' && <p role="status">Starts are unavailable on this installation.</p>}
       {view.experiments && view.details.graph === 'support_topic' && !locked &&
@@ -350,13 +353,6 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
           </>}
         </div>
         <aside className="release-summary">
-          <h3>Release</h3>
-          <dl>
-            <dt>Namespace</dt><dd>{namespace}</dd>
-            <dt>Graph</dt><dd>{view.details.graph}</dd>
-            <dt>Version</dt><dd>v{view.details.number}</dd>
-          </dl>
-          {view.access === 'request' && <p><Icon name="info" />Starting a run pins it to the version shown here.</p>}
           {document.querySelector('meta[name="kora-auth-mode"]')?.getAttribute('content') === 'oidc'
             && <ReleaseCandidates key={view.details.graph_version_id} namespace={namespace} graph={view.details.graph}
               version={view.details.graph_version_id} marker={marker} expire={expire} unconfirmed={warnTrial} />}

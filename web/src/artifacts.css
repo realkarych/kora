@@ -52,7 +52,7 @@ body:has(.inspection[open]) { overflow: hidden; }
 .inspection-body .inspection-switch > button { border-color: transparent; padding-inline: 5px; color: var(--accent); font-weight: 600; }
 .inspection-body .inspection-switch > button:hover { text-decoration: underline; }
 .inspection-head > div { min-width: 0; }
-.inspection-head h2 + code { margin-top: 8px; }
+.inspection-head h2 + details { margin-top: 8px; }
 .inspection-head .inspection-close { flex-shrink: 0; }
 .inspection-caption > span { white-space: nowrap; }
 .inspection-head {

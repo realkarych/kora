@@ -24,9 +24,10 @@ const previous = { ...run, graph_version_id: 'gv_' + '0'.repeat(26), initiator: 
 const account = { owner: 'reviewer', approve: false, platform: false, observed_at: observed,
   next_cursor: null, items: [{ name: 'default', transcripts: true }] }
 
-export async function journey(marker: string, check: (page: Page, diagnostics: Diagnostics) => Promise<void>, personal = false, topology = false) {
+export async function journey(marker: string, check: (page: Page, diagnostics: Diagnostics) => Promise<void>, personal = false, topology = false, artifacts = false) {
   const assets = join(webRoot, '../src/kora/api/static')
   const html = (await readFile(join(assets, 'index.html'), 'utf8')).replace('</head>',
+    (artifacts ? '<meta name="kora-artifacts" content="enabled" />' : '') +
     (topology ? '<meta name="kora-topology" content="enabled" />' : '') +
     '<meta name="kora-auth-mode" content="' + (personal ? 'local' : 'oidc') + '" /><meta name="kora-bound-inbox" content="' + marker + '" /></head>')
   const owner = new Ownership()
@@ -149,7 +150,7 @@ async function returnFromLaunch() {
     await navigate(() => button('Runs').press('Enter'))
     await open.waitFor()
 
-    assert(await page.getByText(/Choose Refresh for updates/u).isVisible())
+    assert(await page.locator('.runs-caption time').isVisible())
     await page.getByLabel('Graph', { exact: true }).first().fill(failed.graph)
     await page.getByLabel('Status', { exact: true }).selectOption('failed')
     await button('Apply filters').press('Enter')
@@ -190,9 +191,31 @@ async function returnFromLaunch() {
 export async function runListChecks(output: string) {
   await returnFromLaunch()
   await journey('disabled', async (page, diagnostics) => {
+    const similar = { ...run, run_id: 'run_' + '0'.repeat(19) + 'Z' + run.run_id.slice(-6) }
+    const items = [run, similar]
+    await page.route(origin + root + 'runs?**', route => route.fulfill({ json: { items, next_cursor: null, observed_at: observed } }))
+    await page.goto(session)
+    await page.getByRole('button', { name: 'Runs', exact: true }).press('Enter')
+    await page.locator('[data-run]').first().waitFor()
+
+    assert.deepEqual(await page.locator('[data-run] code').allTextContents(), items.map(item => 'run_…' + item.run_id.slice(-7)))
+    assert.equal(await page.locator('.run-list li details').count(), 0)
+    assert(await page.getByTitle(similar.run_id).isVisible())
+    await page.getByTitle(run.run_id).click()
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: {
+        writeText: (value: string) => { document.body.dataset.copy = value; return Promise.resolve() },
+      } })
+    })
+    await page.getByRole('button', { name: 'Copy run ID' }).press('Enter')
+
+    assert.equal(await page.locator('body').getAttribute('data-copy'), run.run_id)
+    diagnostics.check()
+  })
+  await journey('disabled', async (page, diagnostics) => {
     const newer = Array.from({ length: 10 }, (_, i) => ({ ...run, run_id: 'run_2' + '0'.repeat(24) + String(9 - i) }))
     const recheck = () => page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
-    const selected = page.getByRole('button', { name: new RegExp(run.run_id, 'u') })
+    const selected = page.locator('[data-run="' + run.run_id + '"]')
     const first = page.locator('[data-run]').first()
     const opener = page.getByRole('button', { name: 'Open run by ID', exact: true })
     const release = new AbortController()
@@ -229,7 +252,7 @@ export async function runListChecks(output: string) {
     await recheck()
     await first.waitFor()
 
-    await checkKeyboardFocus(page.getByRole('heading', { name: 'All runs' }))
+    await checkKeyboardFocus(page.getByRole('heading', { name: 'Runs', level: 2 }))
     await page.keyboard.press('Tab')
     await checkKeyboardFocus(first)
     held = true
@@ -301,12 +324,12 @@ export async function runListChecks(output: string) {
     assert.deepEqual(await page.getByRole('radio').evaluateAll(inputs => inputs.map(input =>
       input.parentElement?.textContent)), ['System', 'Light', 'Dark'])
     await button('Runs').press('Enter')
-    await page.getByText(run.graph_version_id).waitFor()
+    await page.getByTitle(run.graph_version_id).waitFor()
 
     assert.equal(await page.getByLabel('Target', { exact: true }).count(), 0)
     assert.equal(await page.getByText(/Graph service account|Target history/u).count(), 0)
     assert.match(await page.locator('.run-list li time').innerText(), /GMT/u)
-    assert(await page.getByText('Version …' + run.graph_version_id.slice(-6)).isVisible())
+    assert(await page.getByText('Version gv_…' + run.graph_version_id.slice(-6)).isVisible())
 
     await page.setViewportSize({ width: 360, height: 740 })
     for (const selector of ['.run-created .run-state', '.run-created time']) {
@@ -314,6 +337,7 @@ export async function runListChecks(output: string) {
       if (!box) throw new Error('Missing run card field')
 
       await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+      await button('More').press('Enter')
       await button('Show run inputs').waitFor()
       const copy = await button('Copy run ID').boundingBox()
 
@@ -321,7 +345,7 @@ export async function runListChecks(output: string) {
       assert.equal(page.url(), origin + '/console/runs/default/' + run.run_id)
 
       await page.goBack()
-      await page.getByText(run.graph_version_id).waitFor()
+      await page.getByTitle(run.graph_version_id).waitFor()
     }
 
     await page.setViewportSize({ width: 1280, height: 900 })
@@ -431,7 +455,7 @@ export async function runListChecks(output: string) {
     const before = queries.length
 
     await button('Refresh runs').click()
-    await page.getByText(previous.graph_version_id).waitFor()
+    await page.getByTitle(previous.graph_version_id).waitFor()
 
     assert.equal(queries.length, before + 1)
     assert.equal(queries.at(-1)?.has('graph'), false)
@@ -440,7 +464,7 @@ export async function runListChecks(output: string) {
     assert.equal(await page.getByRole('alert').count(), 0)
     assert.match(await edits.innerText(), /Showing all runs/u)
     const target = button('Target history for ' + run.target_key).first()
-    await checkRecheck(page, page.getByText(previous.graph_version_id), button('Refresh runs'), target)
+    await checkRecheck(page, page.getByTitle(previous.graph_version_id), button('Refresh runs'), target)
     const statusFilter = page.getByRole('combobox', { name: 'Status' })
     await page.setViewportSize({ width: 375, height: 900 })
     await checkNativeSelect(statusFilter, 44)
@@ -457,7 +481,7 @@ export async function runListChecks(output: string) {
 
     await target.press('Enter')
     await page.getByText(/Target history across versions/u).waitFor()
-    await page.getByText(previous.graph_version_id).waitFor()
+    await page.getByTitle(previous.graph_version_id).waitFor()
 
     assert.deepEqual(Object.fromEntries(queries.at(-1) ?? []), { limit: '50', target: run.target_key })
 
@@ -482,7 +506,7 @@ export async function runListChecks(output: string) {
     assert.equal(await beforeTime.getAttribute('aria-describedby'), await page.getByRole('alert').getAttribute('id'))
 
     await button('Refresh runs').click()
-    await page.getByText(previous.graph_version_id).waitFor()
+    await page.getByTitle(previous.graph_version_id).waitFor()
 
     assert.equal(await beforeTime.getAttribute('aria-invalid'), 'true')
     assert.match(await page.getByRole('alert').innerText(), /later/u)
@@ -498,7 +522,7 @@ export async function runListChecks(output: string) {
       status: run.status, since: '2026-12-15T00:00:00.000000Z', until: '2026-12-17T00:00:00.000000Z' })
 
     reply = route => route.fulfill(rows([run]))
-    const open = page.getByRole('button', { name: new RegExp(saved.run_id, 'u') })
+    const open = page.locator('[data-run="' + saved.run_id + '"]')
 
     await button('Next page').press('Enter')
     await open.waitFor()

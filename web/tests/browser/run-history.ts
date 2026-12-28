@@ -24,7 +24,7 @@ type SignInStep = 'start' | 'open-page' | 'navigate' | 'redemption' | 'redirect-
   | 'clean-page' | 'open-replay' | 'replay-navigation' | 'replay-response' | 'close-replay'
   | 'canonical-cookie' | 'complete'
 type PageSelection = 'earlier' | 'latest'
-type PaginationStep = 'start' | 'focus-reload' | 'tab-sign-out' | 'tab-earlier'
+type PaginationStep = 'start' | 'focus-account' | 'tab-sign-out' | 'tab-reload' | 'tab-earlier'
   | 'restored-focus' | 'append-event' | 'complete'
   | `${PageSelection}-${'enter' | 'response' | 'headers' | 'selector' | 'dom'}`
 type HeldReadDelivery = 'unobserved' | 'finished' | 'failed' | 'deadline'
@@ -891,7 +891,7 @@ async function recoveryAppearance(page: Page, phase: 'interrupted' | 'recovered'
         const fits = await page.evaluate(() => {
           const notice = document.querySelector('.history-notice')?.getBoundingClientRect()
           if (!notice || notice.top < 0 || notice.bottom > innerHeight) return false
-          const actions = document.querySelectorAll('.timeline-actions button, .history-failure button')
+          const actions = document.querySelectorAll('.run-brand [aria-label="Sign out"], .timeline-actions [aria-label="Reload latest"], .history-failure button')
           return actions.length === 3 && [...actions].every(button => {
             const box = button.getBoundingClientRect()
             return box.top >= 0 && box.bottom <= innerHeight && box.left >= 0 && box.right <= innerWidth
@@ -1005,25 +1005,31 @@ async function retryScheduled(page: Page): Promise<void> {
 }
 
 async function paginate(page: Page, readPage: ReadPage): Promise<void> {
+  async function tabTo(control: Locator): Promise<void> {
+    await page.keyboard.press('Tab')
+    assert(await control.evaluate(element => element === document.activeElement && element.matches(':focus-visible')))
+  }
+
   await page.setViewportSize({ width: 1280, height: 900 })
   const unsafe = string(bootstrap.inert_event)
   await rows(page).filter({ hasText: unsafe }).getByRole('button').click()
   const inspector = page.getByRole('dialog')
   assert.equal(await inspector.getByText(unsafe, { exact: true }).count(), 1)
   assert.equal(await inspector.locator('img').count(), 0)
-  paginationStep('focus-reload')
-  await refresh(page).focus()
-  const signOutButton = signOut(page)
+  paginationStep('focus-account')
+  const brand = page.locator('.run-brand')
+  await brand.getByRole('button', { name: 'Account and access' }).focus()
   paginationStep('tab-sign-out')
-  await page.keyboard.press('Tab')
-  assert(await signOutButton.evaluate(element => element === document.activeElement))
+  await tabTo(brand.getByRole('button', { name: 'Sign out' }))
+  paginationStep('tab-reload')
+  await tabTo(page.getByRole('button', { name: 'Copy run ID' }))
+  await tabTo(page.getByLabel('Run identifiers'))
+  await tabTo(refresh(page))
   paginationStep('tab-earlier')
-  for (const control of await rows(page).getByRole('button').all()) {
-    await page.keyboard.press('Tab')
-    assert(await control.evaluate(element => element === document.activeElement))
+  for (const event of canonicalRows) {
+    await tabTo(rows(page).getByRole('button', { name: `Inspect step for ${string(event.id)}` }))
   }
-  await page.keyboard.press('Tab')
-  assert(await earlier(page).evaluate(element => element === document.activeElement))
+  await tabTo(earlier(page))
   assert(await inspector.isVisible())
   await readPage(async (observed, began) => {
     paginationStep('earlier-enter')
@@ -1281,8 +1287,15 @@ async function confirmAccess(page: Page, continued = false, status = 200): Promi
 }
 
 async function checkBar(page: Page): Promise<void> {
-  await page.locator('.account bdi').filter({ hasNotText: /^Account$/u }).waitFor()
+  await page.locator('.account[aria-label^="Account and access, "]').waitFor()
   await confirmAccess(page)
+}
+
+async function checkOwner(page: Page) {
+  const disclosure = page.locator('.account-summary details:not([open]) summary')
+  if (await disclosure.isVisible()) await disclosure.press('Enter')
+
+  assert.equal(await page.locator('.account-summary bdi').innerText(), string(bootstrap.owner))
 }
 
 async function signInWithoutRun(context: BrowserContext, url: string, approve = true): Promise<Page> {
@@ -1311,7 +1324,7 @@ async function signInWithoutRun(context: BrowserContext, url: string, approve = 
   assert.equal(await page.locator('tbody tr').count(), 1)
   stage('session-grant')
   await page.getByRole('rowheader', { name: 'default' }).waitFor()
-  assert.equal(await page.locator('.account-summary bdi').textContent(), string(bootstrap.owner))
+  await checkOwner(page)
   assert.deepEqual(await page.locator('dd').allTextContents(), [approve ? 'Yes' : 'No', 'Yes'])
   assert.equal(await page.locator('tbody td:nth-child(2)').textContent(), 'Yes')
   assert.equal(response.request(), accessReads.get(page))
@@ -1601,8 +1614,8 @@ async function returnToSession(page: Page, action: () => Promise<unknown>, grant
   assert.equal(page.url(), origin + '/console/session')
   assert.equal(await page.getByRole('rowheader').count(), grants)
   assert.equal(await page.locator('.history-list, dialog, textarea').count(), 0)
-  assert.equal(await page.locator('.account-summary bdi').textContent(), string(bootstrap.owner))
   assert(await page.getByRole('heading', { name: 'Your session' }).evaluate(el => el === document.activeElement))
+  await checkOwner(page)
   assert.equal(evidence.routes.event?.length, before)
   assert(await page.evaluate(() => {
     const state: unknown = history.state
@@ -1675,6 +1688,8 @@ async function bookmarkJourney(browser: Browser): Promise<void> {
     const panel = page.getByRole('dialog', { name: 'Account and access' })
     await panel.getByRole('rowheader', { name: 'default' }).waitFor()
     await panel.getByText('Time zone UTC').waitFor()
+    assert.equal(await signOut(page).count(), 1)
+    assert(await panel.getByRole('button', { name: 'Sign out' }).isVisible())
     for (const theme of ['light', 'dark'] as const) {
       await panel.getByRole('radio', { name: theme }).check()
       for (const width of [1280, 375, 768]) {
@@ -1737,7 +1752,7 @@ async function assertGrantRevoked(page: Page, observed: Promise<Response>, focus
   const panel = page.getByRole('dialog', { name: 'Account and access' })
   await panel.getByText('No namespaces available.').waitFor()
   assert.equal(await panel.getByRole('rowheader').count(), 0)
-  assert.equal(await panel.locator('.account-summary bdi').textContent(), string(bootstrap.owner))
+  await checkOwner(page)
   await confirmAccess(page)
 }
 
@@ -1840,7 +1855,7 @@ async function scheduledJourney(): Promise<void> {
         for (const width of [1280, 768, 375]) {
           stage(`scheduled-${theme}-${String(width)}`)
           await page.setViewportSize({ width, height: 900 })
-          assert.equal(await page.locator('.run-id').textContent(), run)
+          assert.equal(await page.locator('.run-id').getAttribute('title'), run)
           assert.equal(await page.locator('.run-brand code').textContent(), namespace)
           if (theme === 'dark' && width !== 768) await captureHistory(page, theme, width, true)
           await opener.focus()
@@ -1983,6 +1998,7 @@ const openById = (page: Page) => page.getByRole('button', { name: 'Open run by I
 const destination = (page: Page) => page.getByRole('textbox', { name: `Run ID in ${string(namespace)}` })
 
 async function enterRun(page: Page, id: string): Promise<void> {
+  if (!await openById(page).isVisible()) await page.getByRole('button', { name: 'More', exact: true }).press('Enter')
   await openById(page).press('Enter')
   const input = destination(page)
   assert(await input.evaluate(element => element === document.activeElement))
@@ -2003,7 +2019,7 @@ async function navigationRead(
     const { response, body } = await observed
     if (emptyTarget) stage('empty-run-identity')
     assert.equal(page.url(), address)
-    assert.equal(await page.locator('.run-id').textContent(), id)
+    assert.equal(await page.locator('.run-id').getAttribute('title'), id)
     await assertPageResponse(response, cursor)
     if (items.length) await assertRenderedPage(page, body, items, began)
     else {
@@ -2037,7 +2053,10 @@ async function interruptDestination(page: Page): Promise<void> {
   for (const surface of ['opener', 'editor']) {
     stage(`offline-${surface}`)
     if (surface === 'editor') await enterRun(page, string(bootstrap.empty_run))
-    else await openById(page).focus()
+    else {
+      if (!await openById(page).isVisible()) await page.getByRole('button', { name: 'More', exact: true }).press('Enter')
+      await openById(page).focus()
+    }
     const failed = page.waitForEvent('requestfailed', { predicate: request => isPageRead(request, accessPath) })
     void failed.catch(() => undefined)
     await page.context().setOffline(true)

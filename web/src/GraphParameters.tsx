@@ -245,7 +245,6 @@ export default function GraphParameters({ details, draft, change, submit, locked
   return <form ref={form} className="graph-parameters" autoComplete="off" aria-label="Run parameters"
     onSubmit={event => { event.preventDefault(); send() }}>
     <h3>Run parameters</h3>
-    <span className="pinned-version">Pinned version · v{details.number}</span>
     {switchVersion && <div className="version-change" role="status">
       <strong>v{switchVersion.number} is now the default. This form stays pinned to v{details.number}.</strong>
       <button type="button" disabled={pending} data-focus="switch-version"

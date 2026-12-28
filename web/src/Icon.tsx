@@ -3,6 +3,7 @@ const icons = {
   runs: <path d="M3 12h4l3-8 4 16 3-8h4" />,
   inbox: <path d="m3 13 3.5-9h11l3.5 9v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3 13h5l2 3h4l2-3h5" />,
   commit: <><circle cx="6" cy="5.5" r="2.5" /><circle cx="6" cy="18.5" r="2.5" /><circle cx="18" cy="18.5" r="2.5" /><path d="M6 8v8M18 16v-6q0-4-4-4h-2m3-3-3 3 3 3" /></>,
+  account: <><circle cx="12" cy="8" r="4" /><path d="M4 21v-2a8 6 0 0 1 16 0v2" /></>,
   signOut: <path d="M11 4H4v16h7m-2-8h12m-5-5 5 5-5 5" />,
   workspace: <path d="m3 7 9-4.5L21 7l-9 4.5zM3 12l9 4.5 9-4.5M3 17l9 4.5 9-4.5" />,
   down: <path d="m6 9 6 6 6-6" />,

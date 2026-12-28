@@ -600,7 +600,7 @@ export async function boundInboxChecks(output: string) {
     }))
 
     await checkSessionReturn(page, async () => {
-      await page.getByRole('button', { name: 'Back to session' }).press('Enter')
+      await page.getByRole('button', { name: 'Switch namespace,' }).press('Enter')
       await page.getByText('No namespaces available.').waitFor()
     })
 

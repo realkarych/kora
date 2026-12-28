@@ -112,7 +112,7 @@ function openingView(layout: Layout, { selected, priority, initialView }: Pick<P
       || Math.abs(center.y - initialView.y) * 2 + nodeHeight * zoom > bounds.height)) return center
     return initialView
   }
-  if (layout.nodes.size <= 12 || fit >= .6) return initial
+  if (fit >= .6) return initial
   const target = priority ?? selected ?? layout.nodes.keys().next().value
   return target ? centered(layout, target) ?? initial : initial
 }
