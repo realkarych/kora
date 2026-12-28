@@ -63,6 +63,19 @@ reported=$(launch --version)
 
 [[ $reported == "kora $version" && ! -e $base ]]
 
+without_home() {
+    local status=0
+
+    env -i PATH=/usr/bin:/bin KORA_STATE_DIR="$work/state" "$@" "$prefix/bin/kora" runs --json >output 2>error || status=$?
+
+    [[ $status == 1 && ! -s output && ! -e $work/state ]]
+    grep -Fxq 'kora: set HOME to your home directory to run the Homebrew installation' error
+    [[ $(env -i PATH=/usr/bin:/bin "$@" "$prefix/bin/kora" --version) == "$reported" ]]
+}
+
+without_home
+without_home HOME=
+
 expect_refusal() {
     if launch --help >output 2>error; then
         echo 'Expected the launcher to refuse an unsafe installation' >&2

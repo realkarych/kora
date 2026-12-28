@@ -74,6 +74,8 @@ jq -e '
 
 The JSON report omits `expected` objects, actual outputs, and run inputs.
 
+If you see `API002 read_budget_exceeded`, the service returned no report. It has five seconds to read all pairs, even for a small request. If the service was busy, run only `kora eval compare` again later with the same file. This reads the saved runs without calling the model. If the set is large, split it into smaller groups and check every group. A single saved result still has a 1 MiB limit.
+
 ## What saved comparison leaves unchecked
 
 `kora eval compare` checks only the saved runs you submit. It does not rerun the model, save a suite or report, detect omitted cases, or verify your expectations. Because baseline and candidate runs executed at different times, it cannot prove identical upstream model behavior or external data. Inspect every `still_failing` and `incomplete` pair before switching defaults in [Releases and rollback](./releases.md).

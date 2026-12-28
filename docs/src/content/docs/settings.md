@@ -28,7 +28,7 @@ Export `KORA_STATE_DIR` once per shell before running other read or management c
 export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
 ```
 
-Commands that accept `--state-dir` directly are `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open`, and `doctor --personal`. Commands without `--state-dir` (such as `cost`, `inputs`, `artifacts`, `artifact`, `lineage`, `actions`, `cancel`, `session`, `schedule`, `webhook`, and `eval compare`) require `KORA_STATE_DIR` or `KORA_URL` with `KORA_TOKEN`.
+Commands that accept `--state-dir` directly are `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `runs resolve`, `runs signal`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `actions`, `poll`, `extensions`, `secrets`, `open`, and `doctor --personal`. Commands without `--state-dir` (such as `cost`, `inputs`, `artifacts`, `artifact`, `lineage`, `cancel`, `session`, `schedule`, `webhook`, and `eval compare`) require `KORA_STATE_DIR` or `KORA_URL` with `KORA_TOKEN`.
 
 ## Separate state directories and ports
 

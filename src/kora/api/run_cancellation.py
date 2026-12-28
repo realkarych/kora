@@ -48,6 +48,25 @@ from kora.protocols.time import Clock
 CURSOR = TypeAdapter(CancellationCursor)
 
 
+def _stale_message(stale: StaleCancellation) -> str:
+    route = current_exchange().route
+    if stale.terminal:
+        return "The run has finished and can no longer be cancelled."
+    if route in (RouteName.RESOLVE_RUN, RouteName.CONSOLE_RESOLVE_RUN):
+        if stale.revision_changed:
+            return (
+                "The revision does not match the current run. "
+                "Review events and get a fresh cancellation preview."
+            )
+        return (
+            "Resolution requires an interrupted Personal attempt with "
+            "attempt.recovery_required and confirmed process exit."
+        )
+    if route in (RouteName.SIGNAL_RUN, RouteName.CONSOLE_SIGNAL_RUN):
+        return "Check the waiting node, event, payload and deadline."
+    return "Preview the run again before cancelling."
+
+
 @dataclass(frozen=True, slots=True)
 class RunCancellationRoutes:
     database: Database
@@ -80,17 +99,7 @@ class RunCancellationRoutes:
             except StaleCancellation as stale:
                 error = ApiError(
                     code=Code.APPROVAL_STALE,
-                    message=(
-                        "The run has finished and can no longer be cancelled."
-                        if stale.terminal
-                        else "Check revision, interrupted attempt and process exit."
-                        if current_exchange().route
-                        in (RouteName.RESOLVE_RUN, RouteName.CONSOLE_RESOLVE_RUN)
-                        else "Check the waiting node, event, payload and deadline."
-                        if current_exchange().route
-                        in (RouteName.SIGNAL_RUN, RouteName.CONSOLE_SIGNAL_RUN)
-                        else "Preview the run again before cancelling."
-                    ),
+                    message=_stale_message(stale),
                     retryable=False,
                     details=EmptyDetails(),
                     request_id=current_exchange().request_id,

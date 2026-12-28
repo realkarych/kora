@@ -77,7 +77,9 @@ def read_source(path: Path) -> bytes:
             os.close(descriptor)
     except (OSError, UnicodeEncodeError):
         raise SourceRefusal(
-            "The Python source file could not be opened and read."
+            "The Python source file could not be opened and read.",
+            hint="Check that the .py file exists and is readable. "
+            "Use a regular file. Symlinks are rejected.",
         ) from None
 
 

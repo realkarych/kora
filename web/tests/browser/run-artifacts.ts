@@ -296,7 +296,9 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(requests.length, 0)
 
   await page.locator('.inspect-event').press('Enter')
-  await page.getByText('Check the events for this step.').waitFor()
+  await page.locator('#event-inspector .step-actions p').waitFor()
+  assert.equal(await page.locator('#event-inspector .step-actions p').innerText(),
+    'A required ID is missing. For Merge, compare the IDs in the input named by coverage with the combined IDs from the other inputs.')
   assert.equal(await page.getByText(/Open an earlier summary/u).count(), 0)
   assert.equal(requests.length, 0)
   await press(page, 'Run artifacts')
@@ -798,6 +800,40 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     await press(page, 'Retry from first page')
     await link.waitFor()
   }
+  const receipt = {
+    action_kind: 'dry_run', dry_run: true, run_id: run, node_instance_id: source.node_instance_id,
+    step: 'store_catalog', destination: 'confluence:warehouse', status: 'reconciled', intent_digest: 'f'.repeat(64),
+    approval_id: null, bound_commit_sha: null, confirmed_draft: null, external_id: null, number: null, url: null,
+  }
+  actions = [receipt]
+
+  await press(page, 'Refresh actions')
+  await dialog.getByText('Dry run · Reconciled').waitFor()
+
+  assert.equal(await dialog.getByRole('heading', { level: 3 }).textContent(), 'store_catalog · confluence:warehouse')
+  assert.equal(await dialog.getByText(receipt.intent_digest).count(), 1)
+  assert.equal(await dialog.getByText('No external request was sent.').count(), 1)
+  assert.equal(await dialog.getByRole('link').count(), 0)
+  for (const change of [{ dry_run: false }, { run_id: peer.run_id }, { url: item.url },
+    { intent_digest: 'bad' }, { status: 'pending_dispatch' }, { observed_at: at }]) {
+    actions = [{ ...receipt, ...change }]
+
+    await press(page, 'Refresh actions')
+    await error.waitFor()
+
+    assert.match(await error.innerText(), /CLT003/u)
+    assert.equal(await dialog.getByRole('link').count(), 0)
+    assert.equal(await dialog.getByText(receipt.intent_digest).count(), 0)
+    actions = [receipt]
+    await press(page, 'Retry from first page')
+    await dialog.getByText('Dry run · Reconciled').waitFor()
+  }
+  actions = []
+
+  await press(page, 'Refresh actions')
+  await dialog.getByText('No external actions recorded on this page.').waitFor()
+
+  assert.equal(await dialog.getByText(receipt.intent_digest).count(), 0)
   await escape(page)
   assert.deepEqual(diagnostics.events.map(event => event.kind), ['requestfailed'])
 

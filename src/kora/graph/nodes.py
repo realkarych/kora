@@ -200,6 +200,8 @@ class Nodes:
         Personal agents can run commands and access the network. By default
         they work in an empty private directory. Supply a registered repo and
         its full commit ID as rev for a new Git worktree and a local patch.
+        Omit trust_repo_config for these steps. Only agents with a VcsRef
+        output require trust_repo_config=False.
         Images and SKILL.md paths are relative to that commit. Set mcp=True
         only if the operator authorized native MCP for the repository.
 

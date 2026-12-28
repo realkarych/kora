@@ -21,6 +21,8 @@ kora demo
 
 The [formula](../scripts/release/brew.sh) selects the correct archive by OS and architecture. Homebrew retains the original bytes. On first use the launcher verifies and extracts the archive under `$HOME/.kora-homebrew`, in a private directory named for that build and checksum. This keeps the interpreter, wheel manifest and permissions intact even in a shared Cellar. Keep the home directory private. A version check alone does not extract the application.
 
+The Homebrew launcher requires `HOME` even when `KORA_STATE_DIR` points elsewhere. Preserve the user's home directory when starting Kora from a stripped environment. The launcher reports a missing or empty `HOME` on stderr and exits with status 1 before reading state. `kora --version` works without it.
+
 ## APT
 
 Use Debian 12 or Ubuntu 24.04 on amd64 or arm64. Install `curl`, `ca-certificates` and `gnupg` from the distribution first. Copy the full 40-character **APT signing key** fingerprint from the [GitHub release notes](https://github.com/realkarych/kora/releases) into `expected`. The following checks the primary fingerprint before installing the key. It limits trust to this one source.

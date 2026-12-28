@@ -38,10 +38,9 @@ kora demo
 </div>
 </div>
 
-Так начинаются ответы в [версии 0.1.2](https://github.com/realkarych/kora/releases/tag/v0.1.2).
+Команда `kora --version` показывает установленную версию. [Последний релиз CLI](https://github.com/realkarych/kora/releases/latest) может быть новее. Проверьте, что `kora demo` выводит такой пример.
 
 ```text
-kora 0.1.2
 Feedback preview. No deployment or agent run.
   M1  My parcel is missing.
   M2  I was charged twice.

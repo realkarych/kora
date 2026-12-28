@@ -20,7 +20,7 @@ The failed assertion gives you a place to look. Repeat the same test with differ
 
 ## Repeat the check offline
 
-[Download the lesson files](https://github.com/realkarych/kora/archive/refs/tags/v0.1.2.zip). From the extracted root with the [development environment](https://github.com/realkarych/kora/blob/v0.1.2/design/verification.md#local-checks) prepared, use the recorded inputs. Compare the results for all three jobs. The total stays at one pass out of three.
+[Download the v0.1.3 lesson files](https://github.com/realkarych/kora/archive/refs/tags/v0.1.3.zip). From the extracted root with the [development environment](https://github.com/realkarych/kora/blob/v0.1.3/design/verification.md#local-checks) prepared, use the recorded inputs. Compare the results for all three jobs. The total stays at one pass out of three.
 
 ```sh
 uv run --offline --no-sync python -I -B examples/ci-decision/compare.py

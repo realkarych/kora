@@ -159,6 +159,27 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
             ).encode(),
         ),
         (
+            [
+                "runs",
+                "resolve",
+                RUN,
+                "--namespace",
+                "team",
+                "--fail",
+                "--revision",
+                "a" * 64,
+            ],
+            ApiErrorCode.APPROVAL_STALE,
+            b"HTTP/1.1 409 Conflict",
+            (
+                f"Review kora events {RUN} --namespace team "
+                "for attempt.recovery_required. Verify process exit and any "
+                "external effects. "
+                f"Check the revision with kora cancel {RUN} --preview "
+                "--namespace team.\n"
+            ).encode(),
+        ),
+        (
             ["inbox"],
             ApiErrorCode.NOT_FOUND,
             b"HTTP/1.1 404 Not Found",
@@ -249,6 +270,9 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
         ),
         (["experiment"], ["recorded team installation", "KORA_URL", "KORA_TOKEN"]),
         (["runs"], ["Supply each filter only once"]),
+        (["up"], ["KORA_REPOSITORIES", "folder with spaces", "JSON key"]),
+        (["result"], ["kora events", "kora-ID.patch", "KORA_WORKTREES_DIR"]),
+        (["artifacts"], ["kora events", "kora-ID.patch", "KORA_WORKTREES_DIR"]),
         (
             ["run"],
             [
@@ -256,6 +280,8 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
                 "Optional. Omit for a new run.",
                 "reuse the same key and inputs",
                 "Repeat for each input",
+                "kora-ID.patch",
+                "KORA_WORKTREES_DIR",
             ],
         ),
     ],
@@ -584,6 +610,21 @@ async def test_unsettled_cost_distinguishes_unstarted_attempts_from_subtotals() 
     assert json.loads(saved.stdout) == json.loads(settled)
     assert b"estimated USD 0, complete coverage" in final.stdout
     assert b"interim" not in final.stdout
+
+
+@pytest.mark.asyncio
+async def test_claimed_attempt_without_usage_does_not_rule_out_execution() -> None:
+    document = cost_document(run_payload(), "claimed", unsettled=True)
+    body = json.dumps(document, default=str).encode()
+
+    human, machine = await cli_outputs(["cost", RUN], body)
+
+    assert human.code == machine.code == 0
+    assert b"Run total  Cost not yet recorded" in human.stdout
+    assert b"classify #1 claimed, unsettled" in human.stdout
+    assert b"No attempts have started" not in human.stdout
+    assert b"USD 0" not in human.stdout
+    assert json.loads(machine.stdout) == json.loads(body)
 
 
 @pytest.mark.asyncio

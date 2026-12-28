@@ -83,9 +83,12 @@ from kora.protocols.authentication import Principal
 
 
 class StaleCancellation(ValueError):
-    def __init__(self, *, terminal: bool = False) -> None:
+    def __init__(
+        self, *, terminal: bool = False, revision_changed: bool = False
+    ) -> None:
         super().__init__()
         self.terminal = terminal
+        self.revision_changed = revision_changed
 
 
 class RunMissing(ValueError):
@@ -559,11 +562,12 @@ class RunCancellation:
                 raise StaleCancellation()
             return original, successor
         scope, saved, impact = await self._state(writer, namespace, 0, 0)
+        if revision != impact.revision:
+            raise StaleCancellation(revision_changed=True)
         if (
             saved is None
             or not impact.cancellable
             or impact.status != "running"
-            or revision != impact.revision
             or proof is None
             or (
                 attempt_id is not None

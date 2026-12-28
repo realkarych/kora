@@ -74,6 +74,11 @@ CONFIGURATION_PREFIX: str = "kora: invalid logging configuration"
 DATABASE_CONFIGURATION_PREFIX: str = "kora: invalid database configuration"
 DATABASE_GROUP: str = "db"
 GRAPH_VERSION_HELP = "Graph version ID (gv_... from deploy or launchable-graphs)."
+PATCH_HELP = (
+    " For a Git step, find the successful attempt in kora events. "
+    "For att_ID, look for kora-ID.patch beside the worktree on the worker. "
+    "Personal uses KORA_WORKTREES_DIR or the worktrees folder in the state directory."
+)
 START_KEY_HELP = (
     "Optional. Omit for a new run. For retries, reuse the same key and inputs "
     "with the same graph version."
@@ -1697,8 +1702,8 @@ def compose_application(
     @app.command(
         help="Start or reuse a private local personal service. Agents can run shell "
         "commands and access the web. Set KORA_REPOSITORIES to trusted Git paths or "
-        "a JSON map of "
-        "project names to path, rev and optional mcp before startup. "
+        "a JSON map of project names to path, rev and optional mcp before startup. "
+        "For a folder with spaces, use a JSON key without spaces as the project name. "
         "Run kora down before changing projects or permissions."
     )
     def up(
@@ -2088,7 +2093,7 @@ def compose_application(
         short_help="Deploy a graph, start it and wait for the saved result.",
         help="Statically compile Python or read JSON or YAML, deploy the graph, "
         "start that exact version and wait for the saved result. A new deployment "
-        "changes the graph default. Use kora up for a local service.",
+        "changes the graph default. Use kora up for a local service." + PATCH_HELP,
     )
     def run_graph(
         path: Path,
@@ -2452,7 +2457,7 @@ def compose_application(
         name="result",
         help=(
             "Read a successful run's saved JSON output. For a failed run, "
-            "inspect kora events, kora artifacts and kora inputs."
+            "inspect kora events, kora artifacts and kora inputs." + PATCH_HELP
         ),
     )
     def result(
@@ -2722,7 +2727,11 @@ def compose_application(
             lookup,
         )
 
-    @app.command(name="artifacts", help="List published artifact metadata for a run.")
+    @app.command(
+        name="artifacts",
+        short_help="List published artifact metadata for a run.",
+        help="List published artifact metadata for a run." + PATCH_HELP,
+    )
     def artifacts(
         run: str,
         namespace: str | None = typer.Option(None, "--namespace"),

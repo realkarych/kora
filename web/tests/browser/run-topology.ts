@@ -767,6 +767,64 @@ async function checkLongJoin(output: string) {
 }
 
 export async function runTopologyChecks(output: string) {
+  for (const personal of [true, false]) {
+    await journey('disabled', async (page, diagnostics) => {
+      const items = [{ ...row(3, 'node.waiting', 'assemble', 1), reason: null },
+        row(2, 'node.ready', 'assemble', 1), row(1, 'run.started')]
+      const details = page.locator('.step-overview')
+      await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
+      await page.route(version, route => route.fulfill({ json: { ...topology, root: chain(['assemble']) } }))
+
+      await page.goto(url)
+      await details.waitFor()
+
+      assert.match(await page.locator('#map-assemble').innerText(), /Waiting · reason unknown/u)
+      assert.equal((await details.innerText()).includes('Another step may be using the worker.'), personal)
+      diagnostics.check()
+    }, personal, true)
+  }
+  await journey('disabled', async (page, diagnostics) => {
+    const items = [row(4, 'wait.opened', 'confirm_size', 2), row(3, 'node.waiting', 'confirm_size', 2),
+      row(2, 'node.ready', 'confirm_size', 2), row(1, 'run.started')]
+    const root = { nodes: [{ id: 'confirm_size', kind: 'command', body: null }], edges: [] }
+    const details = page.locator('.step-overview')
+    await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
+    await page.route(version, route => route.fulfill({ json: { ...topology, root } }))
+
+    await page.goto(url)
+    await details.waitFor()
+
+    assert.match(await details.innerText(), /This step opened an event wait/u)
+    assert.doesNotMatch(await details.innerText(), /Another step may be using the worker/u)
+    diagnostics.check()
+  }, true, true)
+  await journey('disabled', async (page, diagnostics) => {
+    const root = { nodes: [{ id: 'select_region', kind: 'command', body: null }], edges: [] }
+    const end = { ...row(6, 'run.failed'), reason: 'command_failed' }
+    const failure = { ...row(5, 'node.failed', 'select_region', 2), attempt_id: saved.attempt_id, reason: 'command_failed' }
+    const expired = row(3, 'wait.timed_out', 'select_region', 2)
+    const summary = page.locator('.result-status')
+    const details = page.locator('.step-overview')
+    let items: ReturnType<typeof row>[] = []
+    await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
+    await page.route(version, route => route.fulfill({ json: { ...topology, root } }))
+    for (const [evidence, timedOut] of [
+      [[expired], true],
+      [[row(3, 'wait.timed_out', 'review_price', 1)], false],
+      [[row(4, 'wait.resolved', 'select_region', 2), expired], false],
+      [[], false],
+    ] as const) {
+      items = [end, failure, ...evidence, row(1, 'run.started')]
+
+      await page.goto(url)
+      await details.getByText('command_failed', { exact: true }).waitFor()
+      await summary.getByText('command_failed', { exact: true }).waitFor()
+
+      assert.equal((await summary.innerText()).includes('wait.timed_out'), timedOut)
+      assert.equal((await details.innerText()).includes('A late signal cannot resume this step.'), timedOut)
+    }
+    diagnostics.check()
+  }, true, true)
   await checkFirstScreen(output)
   await checkEventDenial()
   await checkMissingGraph()
@@ -1449,6 +1507,14 @@ export async function checkFirstScreen(output: string) {
         : 'Check the events for this step.')
       assert.equal(artifacts, 1)
     }
+
+    records = [row(4, 'run.failed'), { ...failure, reason: 'missing_message_id' }, start]
+    await page.reload()
+    await page.locator('#map-validate').waitFor()
+
+    assert.match(await page.locator('.step-overview').innerText(), /missing_message_id/u)
+    assert.match(await page.locator('.step-actions p').innerText(), /A required ID is missing.*coverage/u)
+    assert.equal(artifacts, 1)
 
     graph = 'release_checks'
     records = [row(4, 'run.failed'), failure, attempt, start]

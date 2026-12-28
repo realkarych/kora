@@ -9,6 +9,11 @@ export type SessionResult =
   | { kind: 'ready'; page: CurrentSessionPage; inbox: string | null; continued: boolean; requestId: string | null }
   | ReadFailure
 
+export function readAuthMode(): 'local' | 'oidc' {
+  return document.querySelector('meta[name="kora-auth-mode"]')?.getAttribute('content') === 'oidc'
+    ? 'oidc' : 'local'
+}
+
 const fields = ['owner', 'approve', 'platform', 'items', 'next_cursor', 'observed_at'] satisfies (keyof CurrentSessionPage)[]
 
 function validSession(value: unknown): value is CurrentSessionPage {

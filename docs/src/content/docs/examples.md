@@ -16,12 +16,12 @@ sidebar: { label: "Examples" }
 
 [Install Kora](./install.md). The [diagnosis exercise](./ci-check.md) and [timing comparison](./ci-improve.md) work in your browser. To run the full example suite below from the terminal, use a trusted checkout matching your installation. If you need a copy, the following leaves an existing directory untouched.
 
-Use `kora --version` and choose the matching source revision from the release page. For CLI 0.1.2, [download the complete source archive for lessons 3 and 4](https://github.com/realkarych/kora/archive/refs/tags/v0.1.2.zip). Extract it outside your working checkout. The archive includes the recorded cases, both graphs and the virtual clock checker. For a different version, use its corresponding release instead of the latest branch.
+Use `kora --version` and choose the matching source revision from the release page. For CLI 0.1.3, [download the complete source archive for lessons 3 and 4](https://github.com/realkarych/kora/archive/refs/tags/v0.1.3.zip). Extract it outside your working checkout. The archive includes the recorded cases, both graphs and the virtual clock checker. For a different version, use its corresponding release instead of the latest branch.
 
 ```sh
 mkdir -p "$HOME/src"
 test -e "$HOME/src/kora" ||
-  git clone --branch v0.1.2 https://github.com/realkarych/kora.git "$HOME/src/kora"
+  git clone --branch v0.1.3 https://github.com/realkarych/kora.git "$HOME/src/kora"
 ```
 
 On macOS or Linux, confirm the Kora version and commit and review any local changes. Compilation checks the graph without deployment or a model call. Check worker readiness separately.

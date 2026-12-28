@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
-import { csrfToken, endSession, sessionPage, type SessionResult } from './api/currentSession'
+import { csrfToken, endSession, readAuthMode, sessionPage, type SessionResult } from './api/currentSession'
 import KoraLogo from './KoraLogo'
 import { restoreFocus, type Browse, type RunNavigation } from './runNavigation'
 import { NavigationLock } from './navigationLock'
@@ -18,17 +18,11 @@ import GraphCatalog, { type LeaveGraph } from './GraphCatalog'
 type Scope = { namespace: string; run: string }
 type Phase = 'active' | 'signing-out' | 'signed-out' | 'graph-session-ended' | 'failed'
 type Theme = 'system' | 'light' | 'dark'
-type AuthMode = 'local' | 'oidc'
 
 function initials(owner: string) {
   const words = owner.match(/[\p{L}\p{N}]+/gu) ?? []
   const letters = words.slice(0, 2).map(word => Array.from(word)[0]).join('')
   return Array.from(letters.toUpperCase()).slice(0, 2).join('') || '?'
-}
-
-function readAuthMode(): AuthMode {
-  return document.querySelector('meta[name="kora-auth-mode"]')?.getAttribute('content') === 'oidc'
-    ? 'oidc' : 'local'
 }
 
 type Props = {

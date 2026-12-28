@@ -46,7 +46,7 @@ order.wait_for_update(timeout=4)
 
 ## Как повторить проверку без сети
 
-[Скачайте файлы уроков](https://github.com/realkarych/kora/archive/refs/tags/v0.1.2.zip). Подготовьте [среду разработки](https://github.com/realkarych/kora/blob/v0.1.2/design/verification.md#local-checks) и выполните проверку на записанных данных из корня распакованного архива. Выполняйте команды отдельно. Задержка даёт код 1, ожидание события с тайм-аутом — 0.
+[Скачайте файлы уроков для v0.1.3](https://github.com/realkarych/kora/archive/refs/tags/v0.1.3.zip). Подготовьте [среду разработки](https://github.com/realkarych/kora/blob/v0.1.3/design/verification.md#local-checks) и выполните проверку на записанных данных из корня распакованного архива. Выполняйте команды отдельно. Задержка даёт код 1, ожидание события с тайм-аутом — 0.
 
 ```sh
 uv run --offline --no-sync python -I -B examples/flaky-test/check.py --params

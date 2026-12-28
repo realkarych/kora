@@ -14,6 +14,15 @@ const labels = {
 }
 
 function Draft({ item }: { item: Action }) {
+  if (item.action_kind === 'dry_run') return <li>
+    <h3><code>{item.step}</code> · {item.destination}</h3>
+    <strong className="draft-state" data-outcome={item.status}>Dry run · {labels[item.status]}</strong>
+    <p>No external request was sent.</p>
+    <dl>
+      <dt>Intent digest</dt><dd><code>{item.intent_digest}</code></dd>
+      <dt>Node</dt><dd><code>{item.node_instance_id}</code></dd>
+    </dl>
+  </li>
   if (item.action_kind !== 'draft_change_request') return <li>
     <h3><code>{item.step}</code> · {item.destination}</h3>
     <strong className="draft-state" data-outcome={item.status}>{labels[item.status]}</strong>

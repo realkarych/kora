@@ -31,6 +31,72 @@ from kora.standalone._startup import (
     require_current_installation,
 )
 from tests.db.test_ordinary_sqlite_upgrade import prepare_revision, sqlite_files
+from tests.plugins.vcs.test_personal_worktree import checkout
+
+
+def test_personal_start_distinguishes_project_name_path_and_worktree_root(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    home = tmp_path.resolve()
+    _, request = checkout(home)
+    repo = (home / "demo").rename(home / "Private Workbook")
+    entry = {"path": str(repo), "rev": request.rev, "mcp": False}
+    projects = json.dumps({"reports": entry})
+    state = home / "state"
+    env = {
+        "HOME": str(home),
+        "KORA_STATE_DIR": str(state),
+        "KORA_PERSONAL_CODEX": sys.executable,
+        "PATH": "/usr/bin:/bin",
+    }
+    cases: list[tuple[str, dict[str, str], str]] = [
+        (str(repo), {}, "project name"),
+        (json.dumps({"bad key": entry}), {}, "project name"),
+        (
+            json.dumps({"reports": entry | {"path": str(home / "Private Missing")}}),
+            {},
+            "Git checkout",
+        ),
+        (projects, {"KORA_WORKTREES_DIR": "private-root"}, "KORA_WORKTREES_DIR"),
+    ]
+    args = ["up", "--port", "0", "--json"]
+    valid = env | {"KORA_REPOSITORIES": projects}
+
+    results: list[tuple[int, str, str, str, str]] = []
+    for value, options, hint in cases:
+        code = main(args, env | {"KORA_REPOSITORIES": value} | options)
+        result = capfd.readouterr()
+        results.append(
+            (code, result.out, result.err, (state / "service.log").read_text(), hint)
+        )
+    try:
+        started = main(args, valid)
+        output = capfd.readouterr()
+    finally:
+        stopped = main(["down"], valid)
+
+    for code, out, err, log, hint in results:
+        assert code == 78
+        assert err == ""
+        error = json.loads(out)["error"]
+        assert error["code"] == "API003"
+        assert hint in error["message"]
+        assert ("KORA_REPOSITORIES" in error["message"]) == (
+            hint != "KORA_WORKTREES_DIR"
+        )
+        assert ("KORA_WORKTREES_DIR" in error["message"]) == (
+            hint == "KORA_WORKTREES_DIR"
+        )
+        for private in (
+            str(home),
+            "Private Workbook",
+            "Private Missing",
+            "bad key",
+            "private-root",
+        ):
+            assert private not in out + log
+    assert started == stopped == 0
+    assert json.loads(output.out)["started"] is True
 
 
 @pytest.mark.parametrize("harness", ["PI", "CODEX", "CLAUDE"])

@@ -83,6 +83,28 @@ async def test_failure_discovery_follows_older_pages_and_explains_the_field() ->
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("error_class", ["config_error", "harness_error"])
+async def test_remote_claude_trace_omits_personal_sign_in_advice(
+    error_class: str,
+) -> None:
+    body: JsonObject = {
+        **OUTLINE,
+        "harness": "claude",
+        "error_class": error_class,
+        "request_state": "unknown",
+        "validation_diagnosis": None,
+    }
+
+    async with trace_peer(body) as (url, paths):
+        result = await kora([*COMMAND, "--attempt", ATTEMPT], environment(url))
+
+    assert result.code == 0
+    assert len(paths) == 1
+    assert error_class.encode() in result.stdout
+    assert b"claude auth status" not in result.stdout
+
+
+@pytest.mark.asyncio
 async def test_success_uses_latest_attempt_instead_of_earlier_failure() -> None:
     history = events(
         ("run.succeeded", None),

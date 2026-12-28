@@ -177,6 +177,14 @@ def resolve_command(
             )
         ),
         lambda result: result.document,
-        api_hints={"API006": "Check revision, interrupted attempt and process exit."},
+        api_hints={
+            "API006": (
+                f"Review kora events {safe_text(run_id)}{namespace_option(namespace)} "
+                "for attempt.recovery_required. Verify process exit and any "
+                "external effects. "
+                f"Check the revision with kora cancel {safe_text(run_id)} --preview"
+                f"{namespace_option(namespace)}."
+            )
+        },
         unknown_hint=f"Check kora events {safe_text(run_id)} before retrying.",
     )

@@ -37,7 +37,7 @@ type Attempt = CostTree['nodes'][number]['attempts'][number]
 
 function pendingUsage(cost: Cost, attempts: Attempt[]) {
   if (cost.models.length || cost.missing_report_attempts || !attempts.some(item => item.unsettled)) return null
-  return attempts.every(item => item.status === 'created' || item.status === 'claimed')
+  return attempts.every(item => item.status === 'created')
     ? 'Waiting for attempt to start (no usage recorded yet)'
     : 'No usage recorded yet'
 }

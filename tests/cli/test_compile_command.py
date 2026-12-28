@@ -774,6 +774,24 @@ async def test_cli_compile_enforces_source_byte_and_token_limits(
 
 
 @pytest.mark.asyncio
+async def test_cli_compile_suggests_checking_a_missing_file_privately(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "private-project" / "private-graph.py"
+
+    result = await compile_json(path)
+
+    assert result.code == 1
+    assert result.stdout == b""
+    (error,) = findings_from(result).errors
+    assert error.code == "DSL016"
+    assert error.hint is not None
+    assert "file exists" in error.hint
+    assert error.path is None
+    assert b"private-" not in result.stderr
+
+
+@pytest.mark.asyncio
 async def test_cli_compile_refuses_nonregular_files_without_a_fifo_writer(
     tmp_path: Path,
 ) -> None:

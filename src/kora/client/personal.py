@@ -50,6 +50,9 @@ class PersonalStartupRefusal(StrEnum):
     EXECUTABLE_PERMISSION_DENIED = "executable_permission_denied"
     BINARY_MISMATCH = "binary_mismatch"
     CODING_CONFIGURATION = "coding_configuration"
+    REPOSITORY_NAME = "repository_name"
+    REPOSITORY_PATH = "repository_path"
+    WORKTREES_DIRECTORY = "worktrees_directory"
     CODEX_HOST = "codex_host"
     CLAUDE_MCP = "claude_mcp"
     PI_MCP = "pi_mcp"
@@ -64,6 +67,21 @@ class PersonalStartupRefusal(StrEnum):
 
 
 AGENT_HINTS = {
+    PersonalStartupRefusal.REPOSITORY_NAME: (
+        "Check the project name in KORA_REPOSITORIES. Use a unique name of 1 to "
+        "64 ASCII letters, digits, dots, underscores or hyphens starting with a "
+        "letter or digit. The name local is reserved. For a folder with spaces, "
+        "use a JSON map with a short alias as the key."
+    ),
+    PersonalStartupRefusal.REPOSITORY_PATH: (
+        "Check the path in KORA_REPOSITORIES. Use an existing Git checkout root "
+        "with a commit. For JSON, use the absolute path without symlinks."
+    ),
+    PersonalStartupRefusal.WORKTREES_DIRECTORY: (
+        "Check KORA_WORKTREES_DIR or the default worktrees directory. Use an "
+        "absolute path outside the checkout without symlinks. Use a directory "
+        "you own without group or other write access."
+    ),
     PersonalStartupRefusal.CODING_CONFIGURATION: (
         "Check KORA_REPOSITORIES and KORA_WORKTREES_DIR. Use trusted Git paths "
         "separated by commas or "

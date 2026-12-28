@@ -53,11 +53,13 @@ Click a run to open the exact version of the graph that ran. Active runs refresh
 
 *A completed `route_ticket` run with the `choose` panel open, `link` succeeded, and `review` skipped.*
 
+For **Waiting · reason unknown**, check **Events** for the same step. After `wait.opened`, look for `wait.resolved` or `wait.timed_out`. A step can also wait for the worker because a Personal service runs one attempt at a time. A confirmed review request shows **Waiting for review**. [Read the run events](./runs.md).
+
 To inspect an attempt, open **Inspect step and attempts**, pick an attempt, and click **Show attempt trace** to open the trace outline. If **Show validation diagnosis** appears, click it to load **Validation diagnosis**. Separately, when **Show prompt & inputs** is available, click it to load **Rendered Kora prompt** and **Resolved inputs**.
 
 ## Check saved output, cost, and cancellation
 
-On a successful run, find **Run succeeded** and **Output JSON** or the **Feedback report** table. **Inputs** shows parameters up to 16 KiB and 32 levels. **Version** shows the input schema.
+On a successful run, look for **Succeeded** next to the graph name. Open **Output JSON** or the **Feedback report** table. Expand **IDs** for the full run ID, graph version ID and final attempt ID when available. **Inputs** shows parameters up to 16 KiB and 32 levels. **Version** shows the input schema.
 
 ![Saved Feedback report table for weekly_report with 2 unique customers for delivery across M1, M3, M4 and 1 for billing on M2.](../../../public/screens/result-light.png)
 

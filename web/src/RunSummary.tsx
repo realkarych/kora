@@ -1,4 +1,4 @@
-import { attemptUpdate, outstanding, reviewRequested, runEvent, terminal } from './runStates'
+import { attemptUpdate, outstanding, reviewRequested, runEvent, terminal, waitTimedOut } from './runStates'
 import { restoreFocus } from './runNavigation'
 import Usage from './Usage'
 import { useLayoutEffect, useRef, useState } from 'react'
@@ -227,10 +227,13 @@ function Summary({ mapped, events, inspectStep, inspecting, saved, usage, childr
   children?: React.ReactNode
 }) {
   const event = runEvent(events)
+  const expired = event?.kind === 'run.failed' && event.reason === 'command_failed'
+    && events.some(item => item.id < event.id && waitTimedOut(item, events))
   return <section className="run-summary" data-output={!!saved} aria-label="Run summary" tabIndex={-1}>
     <div className="run-output">
       <div className="result-status">
         {event && <EventDetails event={event} />}
+        {expired && <span>An event wait timed out. Look for <code>wait.timed_out</code> in Events.</span>}
         {event?.kind === 'run.cancelled' && outstanding(events) && <span>Cleanup may still be pending. Check attempts in Run cost.</span>}
         {children}
       </div>

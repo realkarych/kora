@@ -4,6 +4,7 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
+from kora.client.personal import PersonalStartupRefusal as Refusal
 from kora.ir.agent_workspace import (
     RepositoryGrant,
     RepositoryRequest,
@@ -23,7 +24,18 @@ from kora.plugins.vcs.git.personal import (
 
 
 class RepositoryConfigurationError(Exception):
-    pass
+    def __init__(self, reason: Refusal = Refusal.CODING_CONFIGURATION) -> None:
+        super().__init__()
+        self.reason = reason
+
+
+def _worktree_parent(root: Path, source: Path) -> Path:
+    if not (source / ".git").exists():
+        raise RepositoryConfigurationError(Refusal.REPOSITORY_PATH)
+    parent = root / source.name
+    if not valid_worktree_parent(parent, source):
+        raise RepositoryConfigurationError(Refusal.WORKTREES_DIRECTORY)
+    return parent
 
 
 async def _from_paths(
@@ -37,18 +49,13 @@ async def _from_paths(
     for part in parts:
         path = part.strip()
         if not path or not path.isprintable():
-            raise RepositoryConfigurationError()
+            raise RepositoryConfigurationError(Refusal.REPOSITORY_PATH)
         source = (home / path[2:] if path.startswith("~/") else Path(path)).resolve(
             strict=True
         )
-        parent = worktrees / source.name
-        if (
-            not project_name(source.name)
-            or source.name in repositories
-            or not (source / ".git").exists()
-            or not valid_worktree_parent(parent, source)
-        ):
-            raise RepositoryConfigurationError()
+        if not project_name(source.name) or source.name in repositories:
+            raise RepositoryConfigurationError(Refusal.REPOSITORY_NAME)
+        parent = _worktree_parent(worktrees, source)
         repositories[source.name] = await PersonalRepository.from_head(
             source, parent, deadline
         )
@@ -106,31 +113,28 @@ class PersonalRepositories:
                     asyncio.run(_from_paths(value, home, root)), os.pathsep.join(paths)
                 )
             except (OSError, UnicodeError, WorktreeError, RuntimeError):
-                raise RepositoryConfigurationError() from None
+                raise RepositoryConfigurationError(Refusal.REPOSITORY_PATH) from None
         mapping = decode_strict_json(value.encode(), 65536, 3)
         if not isinstance(mapping, dict) or not 1 <= len(mapping) <= 32 or not paths:
             raise RepositoryConfigurationError()
         repositories: list[PersonalRepository] = []
         for repo, entry in mapping.items():
+            if not project_name(repo):
+                raise RepositoryConfigurationError(Refusal.REPOSITORY_NAME)
             if (
-                not project_name(repo)
-                or not isinstance(entry, dict)
+                not isinstance(entry, dict)
                 or entry.keys() - {"path", "rev", "mcp"}
-                or not isinstance(path := entry.get("path"), str)
-                or not path.isprintable()
                 or not isinstance(rev := entry.get("rev"), str)
                 or not commit_id(rev)
                 or not isinstance(mcp := entry.get("mcp", False), bool)
             ):
                 raise RepositoryConfigurationError()
+            if not isinstance(path := entry.get("path"), str) or not path.isprintable():
+                raise RepositoryConfigurationError(Refusal.REPOSITORY_PATH)
             source = Path(path)
-            parent = root / source.name
-            if (
-                not canonical_path(source)
-                or not (source / ".git").exists()
-                or not valid_worktree_parent(parent, source)
-            ):
-                raise RepositoryConfigurationError()
+            if not canonical_path(source):
+                raise RepositoryConfigurationError(Refusal.REPOSITORY_PATH)
+            parent = _worktree_parent(root, source)
             repositories.append(
                 PersonalRepository(RepositoryGrant(repo, rev, mcp), source, parent)
             )

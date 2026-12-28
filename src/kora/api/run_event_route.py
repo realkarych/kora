@@ -228,7 +228,11 @@ def refusal(
         if route in (RouteName.RUN_RESULT, RouteName.CONSOLE_RESULT):
             message = "The saved result exceeded the read limit."
         elif route == RouteName.EVAL_COMPARE:
-            message = "The comparison exceeded the read limit. Try fewer cases."
+            message = (
+                "The comparison reached a time or size limit. "
+                "If the service was busy, compare the same saved runs later. "
+                "For large sets, try fewer cases."
+            )
         elif route in (RouteName.RUN_INPUTS, RouteName.CONSOLE_INPUTS):
             message = "The run inputs exceeded the read limit."
         elif route in (RouteName.RUN_COST, RouteName.CONSOLE_COST):

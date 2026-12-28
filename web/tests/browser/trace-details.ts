@@ -48,6 +48,36 @@ function prompt(prompt_chunk: string) {
 }
 
 export async function checkTraceDetails(output: string) {
+  for (const personal of [true, false]) {
+    await journey('disabled', async (page, diagnostics) => {
+      const history = events(run_id, true)
+      const items = history.items.slice(0, 2).map((item, index) => ({ ...item, kind: index ? 'attempt.failed' : 'run.failed' }))
+      const trace = page.locator('.attempt-trace')
+      const absent = { ...present, availability: 'unavailable' }
+      await page.route(path + '/events?**', route => route.fulfill({ json: { ...history, items } }))
+      await page.goto(url)
+      for (const [harness, error_class, request_state, hint] of [
+        ['claude', 'harness_error', 'unknown', personal],
+        ['claude', 'config_error', 'unknown', personal],
+        ['claude', 'harness_error', 'dispatched', false],
+        ['pi', 'harness_error', 'unknown', false],
+      ] as const) {
+        await page.route(endpoint + '?view=outline', route => route.fulfill({ json: {
+          ...outline, harness, error_class, request_state, model: null, spans: [], validation_diagnosis: null,
+          sections: { prompt: present, validation: absent, raw_output: absent, turns: absent },
+          turn_count: null, tool_call_count: null, next_recommended_view: 'prompt',
+        } }), { times: 1 })
+
+        await trace.getByRole('button', { name: 'Show attempt trace' }).press('Enter')
+        await trace.getByText(request_state, { exact: true }).waitFor()
+
+        assert.equal(await trace.getByText('claude auth status', { exact: true }).count(), hint ? 1 : 0)
+        await trace.getByRole('button', { name: 'Hide attempt trace' }).press('Enter')
+      }
+      assert.deepEqual(diagnostics.events, [])
+    }, personal)
+  }
+
   await journey('disabled', async (page, diagnostics) => {
     const history = events(run_id, true)
     const items = history.items.slice(0, 2).map((item, index) => ({ ...item, kind: index ? 'attempt.failed' : 'run.failed' }))

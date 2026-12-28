@@ -12,6 +12,7 @@ from kora.ir.agent_workspace import PersonalHarness
 from kora.models.run_result import RunResult
 from tests.api.support import storage_dir
 from tests.cli.process import kora
+from tests.cli.test_compile_coding import graph_source
 from tests.cli.test_short_path import start_personal
 from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
 from tests.plugins.harness.claude.personal_peer import STREAM, STREAM_INIT
@@ -537,6 +538,56 @@ sys.exit(1)
     assert b"standalone.claude_login_required" in log
     assert b"private-provider-detail" not in log
     for result in (demo, trace, human, events):
+        assert b"private-provider-detail" not in result.stdout + result.stderr
+
+
+@pytest.mark.asyncio
+async def test_unconfirmed_claude_worktree_failure_suggests_a_local_login_check(
+    storage_dir: Path,
+) -> None:
+    _, request = checkout(storage_dir)
+    graph = storage_dir / "repair.py"
+    graph.write_text(graph_source("claude", {"repo": "demo", "rev": request.rev}))
+    (storage_dir / ".claude").mkdir()
+    executable = storage_dir / "offline-claude"
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "json.load(sys.stdin)\n"
+        "print('private-provider-detail', file=sys.stderr)\n"
+        "sys.exit(1)\n"
+    )
+    executable.chmod(0o700)
+    state = storage_dir / "state"
+    env = {
+        "HOME": str(storage_dir),
+        "KORA_STATE_DIR": str(state),
+        "KORA_PERSONAL_CLAUDE": str(executable),
+        "KORA_REPOSITORIES": str(storage_dir / "demo"),
+    }
+
+    try:
+        started = await kora(["setup", "--claude"], env)
+        failed = await kora(["run", str(graph), "--json"], env)
+        details = json.loads(failed.stdout)["error"]["details"]
+        run_id = details["run_id"]
+        trace = await kora(["trace", run_id, "--json"], env)
+        human = await kora(["trace", run_id], env)
+    finally:
+        stopped = await kora(["down"], env)
+
+    assert started.code == trace.code == human.code == stopped.code == 0
+    assert failed.code == 1
+    outline = json.loads(trace.stdout)
+    assert details["failure_reason"] == outline["error_class"] == "harness_error"
+    assert outline["request_state"] == "unknown"
+    assert outline["harness"] == "claude"
+    assert b"claude auth status" in human.stdout
+    assert b"claude auth status" not in trace.stdout
+    log = (state / "service.log").read_bytes()
+    assert b"standalone.claude_login_required" not in log
+    assert b"private-provider-detail" not in log
+    for result in (failed, trace, human):
         assert b"private-provider-detail" not in result.stdout + result.stderr
 
 

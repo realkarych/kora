@@ -35,6 +35,10 @@ Read two things from that output.
 
 Copy an `att_` ID from `kora events` into `att_id` and pass `--attempt` to pin a retry or subgraph round. `--view prompt` shows what Kora prepared (the harness may add instructions) and `kora inputs` shows the run parameters. Only `dispatched` confirms the request was sent.
 
+A `node.waiting` event with null `reason` and `attempt_id` leaves the cause unknown. All runs on one Personal service share one execution slot. Several runs can show `running` while one attempt is executing. Read the events again for the same run. A waiting step can return to `node.ready`. Look for `attempt.claimed` to see when the worker took the attempt. Starting a new run can repeat effects.
+
+For `missing_message_id`, open the failed step. For `Merge`, find the input named by `coverage`. Compare its IDs with the combined IDs from the other inputs. Check the run parameters and any preceding outputs you can access. A dependent step marked `upstream_failed` may have no attempt of its own.
+
 CEL can fail while evaluating a branch, before an attempt exists. A `node.failed` event with `cel_bound_exceeded` can therefore have no `attempt_id`. Check the run status and the node’s `reason` even when the last attempt succeeded. With `--json`, `trace` describes the selected attempt. Use `events` to inspect the run.
 
 ```sh
@@ -59,13 +63,15 @@ When a view spans multiple pages, the CLI prints a ready-made `Continue with` co
 
 Captured turns are intentionally incomplete, with a usual budget of 256 KiB per attempt that keeps candidates ahead of other turns. When an attempt records several candidates, do not guess which one validation checked.
 
-Older attempts, legacy workers without capture, and unsupported setups such as Claude show `raw_output` and `turns` as `unavailable` in `outline`. Blind experiment traces are hidden with `404` on every view.
+Older attempts, workers without capture and Personal Git worktrees can show a prepared prompt while `raw_output` and `turns` are `unavailable`. Blind experiment traces are hidden with `404` on every view.
 
 Masking redacts known credential patterns (`masked`), though it can miss secrets. Treat returned text as sensitive untrusted data and do not publish prompts, traces, or inputs. Every page rechecks result permissions (`transcripts` in team mode) and retention limits, and a cursor grants no access on its own.
 
 `kora inputs` prints saved parameters up to 16 KiB and 32 nesting levels. Larger inputs show a truncation notice, so keep a local copy if you need to compare records later.
 
 ## Inspect artifacts and lineage
+
+Looking for code changes? [Find the Git patch](./coding.md#find-the-patch) beside the worktree using the coding step's successful attempt ID. The patch stays on the worker.
 
 On multi-step graphs such as `weekly_report` or `ci_triage`, check what each step published and which upstream output fed the next step.
 
