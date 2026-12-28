@@ -57,17 +57,21 @@ Click a run to open the exact version of the graph that ran. Active runs refresh
 
 For **Waiting · reason unknown**, check **Events** for the same step. After `wait.opened`, look for `wait.resolved` or `wait.timed_out`. A step can also wait for the worker because a Personal service runs one attempt at a time. A confirmed review request shows **Waiting for review**. [Read the run events](./runs.md).
 
-To inspect an attempt, open **Inspect step and attempts**, pick an attempt, and click **Show attempt trace** to open the trace outline. If **Show validation diagnosis** appears, click it to load **Validation diagnosis**. Separately, when **Show prompt & inputs** is available, click it to load **Rendered Kora prompt** and **Resolved inputs**.
+In the step panel, click **Inspect step and attempts** (sometimes shortened to **Inspect**). Pick an attempt and click **Show attempt trace**. If available, **Show validation diagnosis** opens **Validation diagnosis** and **Show prompt & inputs** opens **Rendered Kora prompt** and **Resolved inputs**.
 
 ## Check saved output, cost, and cancellation
 
-On a successful run, look for **Succeeded** next to the graph name. Open **Output JSON** or the **Feedback report** table. Expand **IDs** for the full run ID, graph version ID and final attempt ID when available. **Inputs** shows parameters up to 16 KiB and 32 levels. **Version** shows the input schema.
+On a successful run, look for **Succeeded** next to the graph name. Expand **IDs** for the full run ID, graph version ID and final attempt ID when available. Read **Output JSON** below the graph or steps. If you see a **Feedback report** table, expand **Output JSON** below it to check the same data.
 
 ![Saved Feedback report table for weekly_report with 2 unique customers for delivery across M1, M3, M4 and 1 for billing on M2.](../../../public/screens/result-light.png)
 
 *The saved **Feedback report** table from `weekly_report`, counting 2 unique customers for `delivery` across `M1`, `M3`, and `M4` and 1 for `billing` on `M2`.*
 
-Follow **Cost and actions ↓** to the **Cost** section to view tokens across every attempt, including failed retries and cancelled steps (personal subscriptions show no USD estimate). To stop a running job, click **Preview cancellation** and then **Confirm run cancellation**.
+Use the toolbar above the graph or steps. On narrow screens, open **More** to find **Inputs** and **Cost**.
+
+- **Inputs** shows parameters up to 16 KiB and 32 levels deep. Choose **More → Version** for the published input schema.
+- **Cost** shows recorded token usage by attempt, including failed retries and cancelled steps. Personal subscriptions have no USD estimate.
+- To stop an active run, choose **More → Preview cancellation**. Check the run ID and affected steps and attempts before clicking **Confirm run cancellation**.
 
 ## Launch a pinned version in Graphs
 
