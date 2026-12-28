@@ -51,7 +51,7 @@ Expect delivery for M1 and M4 and billing for M2 and M3.
 
 These four messages and their expected categories are built into Kora. The preview works offline without signing in. Leave off `--run` to keep it that way.
 
-**[Start the CI tutorial](./ci-tutorial.md)** to diagnose a log with `ci_decision`. The [browser example](./index.md#example) needs no CLI. If your team has a server, [sign in to Team](./team.md).
+**[Start the CI tutorial](./ci-tutorial.md)** to diagnose a log with `ci_decision`. The [browser example on the overview page](./index.md) needs no CLI. If your team has a server, [sign in to Team](./team.md).
 
 ## Python SDK for your project and IDE
 
