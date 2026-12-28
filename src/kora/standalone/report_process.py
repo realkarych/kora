@@ -16,7 +16,7 @@ from kora.db.completion import complete
 from kora.ir import transforms
 from kora.ir.node import ExecutionFailureReason
 from kora.observability.errors import raise_safe
-from kora.plugins.harness.codex.personal_closure import CodexClosure
+from kora.plugins.harness.codex.personal_closure import CodexClosure, PersonalClosure
 from kora.protocols.lifetime import (
     EnvironmentVariable,
     ProcessDomain,
@@ -192,7 +192,8 @@ async def run_report(
     loop = asyncio.get_running_loop()
     try:
         try:
-            await complete(asyncio.to_thread(closure.reserve))
+            if not isinstance(closure, PersonalClosure) or not closure.awaiting_launch:
+                await complete(asyncio.to_thread(closure.reserve))
             if type(payload) is not bytes or not 0 < len(payload) <= MAX_INPUT_BYTES:
                 raise ReportInvalid()
             if stop.is_set() or not math.isfinite(deadline) or deadline <= loop.time():

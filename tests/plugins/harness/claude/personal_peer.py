@@ -30,7 +30,7 @@ if started:
 
 """
 
-STREAM = """
+STREAM_INIT = """
 def send(kind, **data):
     event = dict(type=kind, session_id="session", **data)
     if kind == "system":
@@ -76,6 +76,11 @@ send("system", subtype="init", cwd=os.getcwd(), claude_code_version="2.1.302",
     plugins=[], mcp_servers=[],
     tools=["Bash","Read","Edit","Write","WebFetch","WebSearch",
         "StructuredOutput"])
+"""
+
+STREAM = (
+    STREAM_INIT
+    + """
 usage = dict(input_tokens=50, cache_read_input_tokens=20,
     cache_creation_input_tokens=30, output_tokens=10)
 send("assistant", timestamp="2026-12-23T01:23:45.001Z", message=dict(
@@ -100,6 +105,7 @@ send("result", subtype="success", terminal_reason="completed", permission_denial
 if mode == "fail":
     sys.exit(1)
 """
+)
 
 
 PEER = PEER_START + STREAM

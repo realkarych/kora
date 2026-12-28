@@ -345,3 +345,32 @@ def test_changed_state_path_requires_the_original_directory(suffix: str) -> None
     assert b"original state directory" in unset.stderr
     assert supplied.stderr == b""
     assert supplied.stdout == b"--state-dir\0" + str(directory).encode() + b"\0"
+
+
+@pytest.mark.parametrize("agent", ["codex", "pi", "claude"])
+def test_empty_executable_refused_without_launch(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], agent: str
+) -> None:
+    empty = tmp_path / "private-empty"
+    empty.touch(mode=0o700)
+    state = tmp_path / "state"
+    env = {"KORA_STATE_DIR": str(state)}
+    args = [f"--{agent}", str(empty), "--json"]
+
+    try:
+        setup = main(["setup", "--port", "0", *args], env)
+        startup = capfd.readouterr()
+        doctor = main(["doctor", "--personal", *args], env)
+        diagnostics = capfd.readouterr()
+    finally:
+        main(["down"], env)
+        capfd.readouterr()
+
+    assert setup == 78
+    assert "executable is empty" in startup.err
+    assert doctor == 1
+    checks = {item["check"]: item for item in json.loads(diagnostics.out)["checks"]}
+    assert checks["harness"]["reason"] == "executable_empty"
+    assert "executable is empty" in checks["harness"]["detail"]
+    assert "private-empty" not in startup.err + diagnostics.out
+    assert not (state / "credentials").exists()

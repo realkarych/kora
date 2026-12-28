@@ -224,7 +224,9 @@ async def _service_check(
             "unsafe_profile",
             detail="Check HOME, KORA_STATE_DIR, 0700 directories and 0600 files.",
         ), None
-    return CheckResult.passed(name, f"{service.harness} session verified"), service
+    return CheckResult.passed(
+        name, f"Local Kora API connection verified ({service.harness})."
+    ), service
 
 
 async def personal_checks(
