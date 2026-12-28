@@ -1577,16 +1577,27 @@ async def test_installed_event_clients_refuse_invalid_ca_bundle(
         https_installation, tmp_path, environment, ["mcp", "--server", "operating"]
     )
 
+    assert cli.code == mcp.code == 78
+    assert json.loads(cli.stdout) == {
+        "error": {
+            "origin": "client",
+            "code": "API003",
+            "message": "invalid client configuration: KORA_CA_BUNDLE: invalid",
+            "location": None,
+            "retryable": False,
+            "details": {"field_path": CA_BUNDLE, "rule": "invalid"},
+            "request_id": None,
+        }
+    }
+    assert b"kora: invalid client configuration" not in cli.stderr
+    assert mcp.stdout == b""
+    assert (
+        b"kora: invalid client configuration: KORA_CA_BUNDLE: invalid\n" in mcp.stderr
+    )
     for result in (cli, mcp):
-        assert result.code == 78
-        assert result.stdout == b""
-        assert (
-            b"kora: invalid client configuration: KORA_CA_BUNDLE: invalid\n"
-            in result.stderr
-        )
         assert b"process.failed" not in result.stderr
         for private in (str(bundle), PRIVATE_MARKER, environment["KORA_TOKEN"]):
-            assert private.encode() not in result.stderr
+            assert private.encode() not in result.stdout + result.stderr
 
 
 @pytest.mark.parametrize(
