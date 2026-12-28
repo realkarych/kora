@@ -125,24 +125,35 @@ def calibrate(
     ):
         raise ValueError("expected one blind rating per distinct run")
     identity = _identity(results[0])
-    counts: Counter[tuple[Label, Label]] = Counter()
-    disagreements: list[str] = []
+    pairs: list[tuple[str, Label, Label]] = []
     for row in results:
         if _identity(row) != identity:
             raise ValueError("mixed judge configuration")
         if isinstance(row.execution, Live) and not row.execution.within_limits:
             raise ValueError("judge usage outside limits")
-        expected = human[row.request_digest]
-        actual = row.verdict.label
-        counts[expected, actual] += 1
-        if expected != actual:
-            disagreements.append(row.request.run_id)
+        pairs.append((row.request.run_id, human[row.request_digest], row.verdict.label))
+    return calibrate_labels(policy, *identity, tuple(pairs))
+
+
+def calibrate_labels(
+    policy: CalibrationPolicy,
+    rubric: Rubric,
+    profile: JudgeProfile,
+    adapter: str | None,
+    pairs: tuple[tuple[str, Label, Label], ...],
+) -> Calibration:
+    if not pairs or len({run for run, _, _ in pairs}) != len(pairs):
+        raise ValueError("expected one blind rating per distinct run")
+    counts = Counter((human, actual) for _, human, actual in pairs)
+    disagreements = [run for run, human, actual in pairs if human != actual]
     matrix = tuple(
         Cell(expected, actual, counts[expected, actual])
         for expected in LABELS
         for actual in LABELS
     )
-    return Calibration(*identity, policy, matrix, tuple(sorted(disagreements)))
+    return Calibration(
+        rubric, profile, adapter, policy, matrix, tuple(sorted(disagreements))
+    )
 
 
 Assessment: TypeAlias = (
@@ -174,12 +185,15 @@ def assess(
         return "usage_blocked"
     if calibration is None or not calibration.accepts(result):
         return "uncalibrated"
-    if (
-        result.request.rubric.criterion.impact == "human_review"
-        and result.verdict.label == "does_not_support"
-    ):
+    return calibrated_assessment(result.request.rubric, result.verdict.label)
+
+
+def calibrated_assessment(
+    rubric: Rubric, label: Label
+) -> Label | Literal["needs_human_review"]:
+    if rubric.criterion.impact == "human_review" and label == "does_not_support":
         return "needs_human_review"
-    return result.verdict.label
+    return label
 
 
 @dataclass(frozen=True)

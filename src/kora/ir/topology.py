@@ -37,6 +37,7 @@ from kora.ir.declarations import (
     TargetConfig,
 )
 from kora.ir.record import IrRecord, require_array
+from kora.ir.review import ReviewRule
 from kora.ir.scalars import NodeId
 from kora.ir.trigger import Trigger
 
@@ -238,6 +239,7 @@ class Subgraph(GraphBody):
 
 
 class Graph(GraphBody):
+    review: ReviewRule | MISSING = MISSING
     id: NodeId
     version: StrictStr | MISSING = MISSING
     namespace: NodeId

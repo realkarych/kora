@@ -57,7 +57,7 @@ This option serves existing, trusted commit-bound waits. It adds no way to submi
 
 A separate opt-in adds one producer of commit reviews. The [setup example](../examples/flaky-test/VERIFIER.md#prepare-a-commit-for-inbox) uses a synthetic checkout failure. It needs Team OIDC, an enabled graph account, a separately bound [Docker Codex worker](#opting-in-to-a-docker-worker), a trusted checker and a dedicated writable bare repository. Leave `KORA_TEAM_REPAIR` unset to keep the repository mapping read-only. Setting the mapping alone cannot grant write access.
 
-An administrator sets `KORA_TEAM_REPAIR` on the server to one JSON object of at most 16 KiB. All six fields are required. Extra or repeated keys, a missing repository mapping and incompatible worker settings refuse startup.
+An administrator sets `KORA_TEAM_REPAIR` on the server to one JSON object of at most 16 KiB. All six fields below are required. The optional `intake` binding is described under [label admission](#receiving-a-checkout-repair-request). Unknown or repeated keys, a missing repository mapping and incompatible worker settings refuse startup.
 
 | Field | Binding |
 | --- | --- |
@@ -70,7 +70,9 @@ Run one server for this binding. Protect the repository, checker, socket directo
 
 ### Receiving a checkout repair request
 
-An administrator can replace the manual start for that version with one signed [Team webhook](interfaces.md#receive-a-local-webhook). Configure `KORA_TEAM_WEBHOOK_SECRETS` and `KORA_TEAM_REPAIR_LABEL` alongside `KORA_TEAM_REPAIR`. The [label record](../src/kora/standalone/local_repair.py) is a closed JSON object of at most 4 KiB. It pairs a binding and its Operator with one engineer, repository, issue and workflow attempt. This mode requires the logical repository `checkout`, a 40-character base SHA and `tests/test_checkout.py`. An optional publisher must name the same numeric repository ID.
+An administrator can replace the manual start for that version with one signed [Team webhook](interfaces.md#receive-a-local-webhook). Configure `KORA_TEAM_WEBHOOK_SECRETS` and `KORA_TEAM_REPAIR_LABEL` alongside `KORA_TEAM_REPAIR`. The [label record](../src/kora/standalone/local_repair.py) is a closed JSON object of at most 4 KiB. It pairs a binding and its Operator with one engineer, repository, issue and workflow attempt. Label admission requires a 40-character base SHA. An optional publisher must name the same numeric repository ID.
+
+Without an `intake` setting, admission retains the original `checkout` and `tests/test_checkout.py` binding. To admit a different product repair, add an `intake` object to `KORA_TEAM_REPAIR` with `kind` set to `product`, the label's `binding_id` and numeric `repository_id`, and the exact approved `repo`, `path` and `check_sha256`. The server checks these pins against the repair settings and signed label. The review form binds the resulting repair key through approval. This option requires a label and accepts no graph improvement request.
 
 A separate [ingress adapter](../examples/ci-intake/github-label.md) verifies one GitHub delivery per process and sends only local parameters to the primary Team HTTPS listener on loopback. Run it outside the API and worker with its own read-only GitHub App. The server uses the existing webhook, admission, receipt and commit review paths. It needs neither a public listener nor GitHub credentials. Publication remains a separate opt-in.
 

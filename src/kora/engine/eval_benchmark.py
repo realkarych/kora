@@ -6,7 +6,6 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, model_validator
 
 from kora.engine.eval_cases import (
-    REFUSALS,
     Behavior,
     EvalRecord,
     Reference,
@@ -93,7 +92,7 @@ class Benchmark(EvalRecord):
     repeats: Round
     isolation: Isolation
     checker_sha256: Sha256
-    plain: PlainCode
+    plain: PlainCode | None
     current: GraphVariant
     without_step: WithoutAgentStep | None
     candidates: Annotated[tuple[GraphVariant, ...], Field(max_length=64)]
@@ -105,13 +104,14 @@ class Benchmark(EvalRecord):
     @property
     def variants(self) -> tuple[Variant, ...]:
         reduced = () if self.without_step is None else (self.without_step,)
-        return (self.plain, *reduced, self.current, *self.candidates)
+        plain = () if self.plain is None else (self.plain,)
+        return (*plain, *reduced, self.current, *self.candidates)
 
     @property
     def workload(self) -> Workload:
         per_variant = len(self.cases) * self.repeats
         total = per_variant * len(self.variants)
-        no_model = per_variant
+        no_model = per_variant if self.plain else 0
         if self.without_step is not None and not self.without_step.uses_model:
             no_model += per_variant
         return Workload(total, no_model, total - no_model)
@@ -124,6 +124,10 @@ class Benchmark(EvalRecord):
             raise ValueError("keep held-out cases separate")
         if len({case.task_class for case in self.cases}) != 1:
             raise ValueError("compare one task class at a time")
+        if any(case.review != self.cases[0].review for case in self.cases):
+            raise ValueError("compare one review rule at a time")
+        if self.cases[0].review and self.checker_sha256 != self.cases[0].review.digest:
+            raise ValueError("mismatched review checker")
         if len({case.case_id for case in self.cases}) != len(self.cases):
             raise ValueError("duplicate case")
         if len({case.task_id for case in self.cases}) != len(self.cases):
@@ -278,7 +282,7 @@ def _score(
                 and trial.observed == case.expected
             ):
                 passed.add(slot)
-                if trial.observed in REFUSALS:
+                if case.is_refusal:
                     correct_refusals.add(slot)
         if all(Slot(case.case_id, r) in passed for r in range(1, plan.repeats + 1)):
             stable += 1
@@ -364,4 +368,20 @@ def compare(
     pending = tuple(slot for slot in slots if slot in planned)
     return Comparison(
         plan, results, _recommend(results), None, pending[: plan.limits.max_parallel]
+    )
+
+
+def pareto_frontier(results: tuple[VariantResult, ...]) -> frozenset[str]:
+    points = {
+        row.variant.variant_id: (row.solved_fraction, row.costs.usd.known)
+        for row in results
+        if not row.missing and not row.masked and not row.costs.usd.missing
+    }
+    return frozenset(
+        name
+        for name, (quality, price) in points.items()
+        if not any(
+            q >= quality and p <= price and (q > quality or p < price)
+            for q, p in points.values()
+        )
     )

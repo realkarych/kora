@@ -6,6 +6,25 @@ from kora.ir.cost import Money
 from kora.ir.diagnostics import Diagnostic
 from kora.ir.vcs_ref_json import JsonRefusal, decode_strict_json
 from kora.models.errors import WireRecord
+from kora.models.improvement import (
+    Finding,
+    GraphDraft,
+    GraphPullRequest,
+    Pair,
+    Proposal,
+    Propose,
+    Remark,
+    ReviewRemark,
+)
+from kora.models.improvement import Recording as Recording
+from kora.models.judge import (
+    JudgeCalibrate,
+    JudgeOutcome,
+    JudgePreflight,
+    JudgeReport,
+    JudgeRun,
+)
+from kora.models.live_benchmark import MatrixProfile, MatrixReport, MatrixRequest
 from kora.models.run_events import RunIdentity
 from kora.models.runs import GraphVersionReference
 from kora.protocols.eval_cases import (
@@ -16,6 +35,7 @@ from kora.protocols.eval_cases import (
     Revision,
 )
 from kora.protocols.identity import Instant, Sha256
+from kora.protocols.improvement import GraphEdit
 
 REVIEW_BYTES = 65536
 HISTORY_BYTES = 524288
@@ -46,6 +66,19 @@ class Assess(WireRecord):
     task_id: Reference
     expected: Behavior
     judge: StrictBool = False
+    example: ReviewedCase | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def check_example(self) -> Self:
+        if self.example and (
+            not self.example.reproducible
+            or self.example.task_id != self.task_id
+            or self.example.expected != self.expected
+        ):
+            raise ValueError("assessment does not match the reviewed case")
+        return self
 
 
 class Draft(WireRecord):
@@ -54,23 +87,6 @@ class Draft(WireRecord):
     task_id: Reference
     revision: Revision
     source: Literal["success", "failure", "correct_refusal", "manual_rework"]
-
-
-Minutes = Annotated[StrictInt, Field(ge=0, le=10080)]
-EffortMinutes = tuple[Minutes, Minutes, Minutes]
-
-
-class Recording(WireRecord):
-    baseline_run_id: RunIdentity
-    candidate_run_id: RunIdentity
-    human_minutes: EffortMinutes | None = None
-
-
-class Pair(WireRecord):
-    example: ReviewedCase
-    candidate_run_id: RunIdentity
-    human_minutes: EffortMinutes | None = None
-    additional: Annotated[tuple[Recording, ...], Field(max_length=2)] = ()
 
 
 class Matrix(WireRecord):
@@ -128,7 +144,9 @@ def _command_error(error: ValidationError) -> ReviewInputError:
             return ReviewInputError(
                 ("operation", "action"),
                 "Set operation.action to assess, draft, preview, benchmark, "
-                "stop, confirm, reject or handoff.",
+                "matrix_preview, matrix_run, stop, confirm, reject, handoff, "
+                "remark, propose, graph_draft, judge_preflight, "
+                "judge or judge_calibrate.",
             )
     if not path:
         return ReviewInputError(
@@ -159,7 +177,20 @@ def _command_error(error: ValidationError) -> ReviewInputError:
 class ReviewCommand(WireRecord):
     key: Reference
     operation: Annotated[
-        Assess | Draft | Matrix | Stop | Decide | Handoff, Field(discriminator="action")
+        Assess
+        | Draft
+        | Matrix
+        | MatrixRequest
+        | Stop
+        | Decide
+        | Handoff
+        | Remark
+        | Propose
+        | GraphDraft
+        | JudgeCalibrate
+        | JudgePreflight
+        | JudgeRun,
+        Field(discriminator="action"),
     ]
 
     @classmethod
@@ -239,6 +270,8 @@ class BenchmarkReport(WireRecord):
 
 
 class ReleaseEffect(WireRecord):
+    previous_version: GraphVersionReference
+    rollback_recommended: StrictBool
     pinned_version: GraphVersionReference
     pinned_at: Instant
     status: Literal["recurred", "incomplete", "no_observations", "not_seen"]
@@ -250,7 +283,13 @@ class ReleaseEffect(WireRecord):
 class Cause(WireRecord):
     follow_up: ReleaseEffect | None = None
     cause_id: Sha256
-    reason: Reason
+    reason: Reference
+    task_class: Reference
+    version_id: GraphVersionReference
+    interventions: StrictInt
+    reworked_runs: tuple[RunIdentity, ...]
+    allowed_changes: tuple[GraphEdit, ...]
+    finding: Finding | None
     step: str
     tasks: StrictInt
     runs: tuple[RunIdentity, ...]
@@ -268,16 +307,31 @@ class ReviewEntry(WireRecord):
         "draft",
         "preview",
         "benchmark",
+        "matrix_preview",
+        "matrix_run",
         "stop",
         "confirm",
         "reject",
         "handoff",
+        "remark",
+        "propose",
+        "graph_draft",
+        "judge",
+        "judge_preflight",
+        "judge_calibrate",
     ]
     at: Instant
     actor_digest: Sha256
     expires_at: Instant | None
+    judgment: JudgeOutcome | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     assessment: Assessment | None = None
+    remark: ReviewRemark | None = None
+    proposal: Proposal | None = None
+    graph_draft: GraphPullRequest | None = None
     comparison: BenchmarkReport | None = None
+    matrix: MatrixReport | None = None
     cause_id: Sha256 | None = None
     reason: Reference | None = None
     benchmark_key: Reference | None = None
@@ -335,7 +389,12 @@ class RunReview(WireRecord):
     causes: tuple[Cause, ...]
     evidence_expires_at: Instant | None
     can_review: bool
+    outcomes: tuple[Behavior, ...] = Field(
+        default=(), max_length=32, exclude_if=lambda labels: not labels
+    )
     judge_enabled: bool
+    configurable_judge: bool = False
+    matrix_profiles: tuple[MatrixProfile, ...] = ()
 
 
 class ReviewReceipt(WireRecord):
@@ -343,11 +402,14 @@ class ReviewReceipt(WireRecord):
     key: Reference
     draft: CaseDraft | None = None
     entry: ReviewEntry | None = None
+    judge: JudgeReport | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def bound(self) -> Self:
         if (
-            (self.entry is None) == (self.draft is None)
+            sum(item is not None for item in (self.entry, self.draft, self.judge)) != 1
             or (
                 self.entry
                 and (self.entry.run_id != self.run_id or self.entry.key != self.key)

@@ -7,6 +7,7 @@ from kora.ir.agent_workspace import repository_request, requires_repository
 from kora.ir.candidate_selection import candidate_selection_graph, draft_vcs_channel
 from kora.ir.checked_review import ROUTE, checked_review
 from kora.ir.config import NodeLimits, Retry
+from kora.ir.data import IrJsonObjectField
 from kora.ir.declarations import IrSourceLocation
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
 from kora.ir.diagnostics import Diagnostic
@@ -360,6 +361,31 @@ class ConfigurationChecks:
                 )
 
 
+def review_field(target: Node | None, name: str) -> bool:
+    if isinstance(target, AgentNode):
+        schema = target.config.output_schema
+    elif isinstance(target, CommandNode):
+        fields = [
+            out for out in target.outputs.values() if out.type == "StructuredOutput"
+        ]
+        if len(fields) != 1:
+            return False
+        schema = fields[0].schema_
+    else:
+        return False
+    if not isinstance(schema, IrJsonObjectField):
+        return False
+    properties = schema.get("properties")
+    required = schema.get("required")
+    field = properties.get(name) if isinstance(properties, dict) else None
+    return (
+        isinstance(required, list)
+        and name in required
+        and isinstance(field, dict)
+        and field.get("type") == "string"
+    )
+
+
 def validate_first_slice_configuration(
     document: GraphDocument,
 ) -> FirstSliceConfigurationResult:
@@ -374,6 +400,14 @@ def validate_first_slice_configuration(
         checks.refuse(
             "Candidate selection graphs require a draft VCS approval channel.",
             ("runtime", "approval_channels", "vcs", "draft"),
+            graph.source,
+        )
+    if graph.review is not MISSING and not review_field(
+        graph.nodes.get(graph.review.step), graph.review.field
+    ):
+        checks.refuse(
+            "Review requires a declared step with a required string output field.",
+            ("graph", "review"),
             graph.source,
         )
     triggers = () if graph.triggers is MISSING else graph.triggers

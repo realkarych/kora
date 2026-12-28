@@ -56,6 +56,7 @@ Without a checkout, preview [feedback](feedback/README.md) with `kora demo`. Aft
 | --- | --- |
 | Count customers or schedule a report | [weekly_report](weekly-report/README.md) and [Friday schedule](friday-report/README.md) · personal Mac |
 | Route a request or compare suggestions | [match_request](match-request/graph.py) and [compare_matches](compare-matches/README.md) · personal Mac |
+| Try Kora on its own backlog | [Dogfooding](dogfooding/README.md) · Personal CI triage, a checked contract repair and a paired pilot ledger |
 | Edit a trusted project | [local coding](local-coding/README.md) · personal Mac with a registered repository |
 | Review an answer in Inbox | [review](review/graph.py) · team profile with an enabled account and worker |
 | Evaluate a classifier | [support_topic](support-topic/evals/README.md) · recorded team exercise |

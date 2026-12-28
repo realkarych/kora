@@ -100,7 +100,13 @@ def _check_judge(
         or agent.workspace != Workspace(repo="local")
         or agent.model_fields_set
         - BASE_FIELDS
-        - {"extensions", "system_prompt_append", "output_schema"}
+        - {
+            "extensions",
+            "system_prompt_append",
+            "output_schema",
+            "effort",
+            "temperature",
+        }
     ):
         raise AgentRefused("judge requires read_only")
     if agent.tool_policy is MISSING or not set(
@@ -116,6 +122,10 @@ def _check_judge(
         child.name not in policy.subagents for child in agent.subagents
     ):
         raise AgentRefused("judge subagent denied")
+    if agent.subagents is not MISSING and len(agent.subagents) >= min(
+        spec.limits.steps, spec.limits.tokens
+    ):
+        raise AgentRefused("judge helper budget denied")
 
 
 def _check_permissions(agent: AgentConfig) -> None:
@@ -204,9 +214,17 @@ def _check_worker(
         raise AgentRefused("agent option unavailable")
 
 
+def authorize_judge(
+    spec: AgentNodeSpec, policy: JudgePolicy, sources: tuple[Source, ...]
+) -> None:
+    agent = spec.agent
+    _check_judge(spec, agent, JudgePolicy.model_validate(policy), sources)
+    _check_permissions(agent)
+
+
 def preflight_agent(
     spec: AgentNodeSpec,
-    discovery: Discovery,
+    discovery: Discovery | tuple[str, ...],
     workers: tuple[WorkerProfile, ...],
     *,
     judge_policy: JudgePolicy | None = None,
@@ -215,19 +233,23 @@ def preflight_agent(
     spec = AgentNodeSpec.model_validate(spec)
     agent = spec.agent
     target = spec.target
-    if (
-        sum(
-            item.protocol == ProtocolName.HARNESS and item.name == target.harness
+    registered = (
+        tuple(
+            item.name
             for item in discovery.providers
+            if item.protocol == ProtocolName.HARNESS
         )
-        != 1
-    ):
+        if isinstance(discovery, Discovery)
+        else discovery
+    )
+    if registered.count(target.harness) != 1:
         raise AgentRefused("harness unavailable")
     if sources and judge_policy is None:
         raise AgentRefused("judge policy required")
     if judge_policy is not None:
-        _check_judge(spec, agent, JudgePolicy.model_validate(judge_policy), sources)
-    _check_permissions(agent)
+        authorize_judge(spec, judge_policy, sources)
+    else:
+        _check_permissions(agent)
     refusal = AgentRefused("model or provider unavailable")
     for candidate in workers:
         worker = WorkerProfile.model_validate(candidate)

@@ -25,6 +25,7 @@ from kora.api.artifact_routes import (
     RunArtifactsRoute,
 )
 from kora.api.attempt_trace import AttemptTraceRoute
+from kora.api.benchmark_provider import RemoteBenchmark, configured_benchmark
 from kora.api.bound_inbox import BoundInboxRoutes
 from kora.api.console_assets import ConsoleAssetError, load_console_assets
 from kora.api.exchange import COMPONENT, ApiExchange
@@ -39,6 +40,7 @@ from kora.api.graph_services import GraphServices, deployment_selection
 from kora.api.inbox import InboxRoutes
 from kora.api.installed_scheduler import installed_root_admission
 from kora.api.installed_worker import installed_worker_profile
+from kora.api.judge_worker import JudgeInstallation, configured_installation
 from kora.api.review_judge import RemoteJudge, configured_judge
 from kora.api.routes import RouteName
 from kora.api.run_cancellation import RunCancellationRoutes
@@ -299,6 +301,8 @@ class TeamServerSettings:
     webhook_secrets: Path | None = None
     repository_grants: tuple[RepositoryGrant, ...] = ()
     review_provider: RemoteJudge | None = None
+    judge_installation: JudgeInstallation | None = None
+    benchmark_provider: RemoteBenchmark | None = None
 
 
 def _projects(environment: Mapping[str, str]) -> tuple[RepositoryGrant, ...]:
@@ -658,8 +662,13 @@ def read_team_server_settings(
 
     try:
         review_provider = configured_judge(environment)
+        judge_installation = configured_installation(environment)
     except ValueError:
         raise TeamServerConfigError("invalid_review_judge") from None
+    try:
+        benchmark_provider = configured_benchmark(environment)
+    except ValueError:
+        raise TeamServerConfigError("invalid_benchmark_provider") from None
     heads, repair = _review_heads(environment, oidc, worker_binding)
     return TeamServerSettings(
         database=database,
@@ -679,6 +688,8 @@ def read_team_server_settings(
         repository_grants=_projects(environment),
         review_heads=heads,
         review_provider=review_provider,
+        judge_installation=judge_installation,
+        benchmark_provider=benchmark_provider,
         repair=repair,
         protection=protection,
     )
@@ -1110,7 +1121,9 @@ def build_team_server_apps(
         run_actions=RunActionsRoute(database, clock),
         run_events=RunEventRoute(database, clock),
         review_provider=settings.review_provider,
-        run_result=RunResultRoute(database, records.read),
+        judge_installation=settings.judge_installation,
+        benchmark_provider=settings.benchmark_provider,
+        run_result=RunResultRoute(database, records.read, records.read_step),
         run_artifacts=RunArtifactsRoute(database, clock),
         artifact_detail=ArtifactDetailRoute(database, clock),
         artifact_lineage=ArtifactLineageRoute(database, clock),

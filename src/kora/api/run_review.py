@@ -3,21 +3,43 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
 from hashlib import sha256
+from secrets import token_bytes
 
+import httpx
 from fastapi import FastAPI
 from sqlalchemy.exc import IntegrityError
 from starlette.requests import Request
 from starlette.responses import Response
 
 from kora.api.authentication import authenticate_route
+from kora.api.benchmark_provider import BenchmarkProvider
+from kora.api.benchmark_report import matrix_report
 from kora.api.console_routes import ConsoleRoutes
 from kora.api.errors import deployment_validation_error
 from kora.api.exchange import COMPONENT, current_exchange
+from kora.api.improvement_evidence import record_remark
+from kora.api.improvement_routes import graph_draft, guard_review, propose
+from kora.api.judge_actions import JudgeReview
+from kora.api.judge_worker import JudgeInstallation
+from kora.api.live_benchmark import Observation, PreparedMatrix, observe, prepare_matrix
 from kora.api.responses import error_response
-from kora.api.review_checks import check, evidence_digest, fixture
+from kora.api.review_checks import (
+    Fixture,
+    check,
+    evidence_digest,
+    fixture,
+    verify_example,
+)
 from kora.api.review_history import events, history, unpack
 from kora.api.review_judge import RUBRIC, Provider, judge, judge_timeout
-from kora.api.review_matrix import Prepared, prepare, recordings, report, trials
+from kora.api.review_matrix import (
+    Prepared,
+    RunId,
+    prepare,
+    recordings,
+    report,
+    trials,
+)
 from kora.api.routes import RouteName
 from kora.api.run_event_route import (
     READ_BUDGET,
@@ -35,13 +57,17 @@ from kora.db import run_reviews as store
 from kora.db.connection import DatabaseSnapshotRejected, DatabaseWriterRejected
 from kora.db.maintenance import NativeReadUnavailable
 from kora.db.retention import RetentionSnapshotError
+from kora.db.run_event_reads import run_event_scope
 from kora.engine.approval_cost_totals import ApprovalCostOverflow
 from kora.engine.authorization import NamespaceOperation, permits
 from kora.engine.eval_benchmark import Trial, compare
 from kora.ir.diagnostic_collection import DiagnosticCollection
 from kora.models.errors import ApiErrorCode as Code
 from kora.models.errors import ApiErrorEnvelope
+from kora.models.improvement import GraphDraft, Propose, Remark
+from kora.models.judge import JudgeCalibrate, JudgePreflight, JudgeReport, JudgeRun
 from kora.models.launchable_graphs import GraphName
+from kora.models.live_benchmark import MatrixReport, MatrixRequest, State
 from kora.models.run_result import RunResult
 from kora.models.run_review import (
     HISTORY_BYTES,
@@ -154,13 +180,18 @@ class Access:
         if self.request.method == "POST" and not self.selected.eligible(self.now):
             raise Refused(Code.NOT_FOUND)
 
-    async def read_result(self, item: store.ReviewSource) -> RunResult | None:
+    async def read_result(
+        self, item: store.ReviewSource, sample: Fixture
+    ) -> RunResult | None:
         if not item.eligible(self.now):
             raise Refused(Code.NOT_FOUND)
         if item.status != "succeeded":
             return None
         result = await self.routes.results.verified(
-            self.namespace, item.id, version_id="gv_" + item.graph.version_id
+            self.namespace,
+            item.id,
+            version_id="gv_" + item.graph.version_id,
+            step=sample.review.step if sample.review else None,
         )
         return result[0] if result else None
 
@@ -196,6 +227,9 @@ class Action:
             if entry.expires_at and entry.expires_at <= access.now:
                 raise Refused(Code.NOT_FOUND)
             if previous is None:
+                await guard_review(
+                    writer, access.namespace, access.selected, access.now, entry
+                )
                 await store.reserve(
                     writer,
                     access.selected.id,
@@ -208,7 +242,9 @@ class Action:
             elif not await store.replace_entry(
                 writer,
                 access.selected.id,
-                entry.key,
+                store.judge_key(entry.judgment.delivery_id)
+                if entry.judgment
+                else entry.key,
                 _encode(previous),
                 _encode(entry),
                 access.now,
@@ -218,12 +254,32 @@ class Action:
     async def assess(self, operation: Assess) -> ReviewEntry:
         access = self.access
         selected = access.selected
+        entry = self.entry
         async with access.routes.results.database.read_snapshot(
             deadline=access.deadline
         ) as reader:
             sample = await fixture(reader, access.namespace, selected)
+            if operation.example:
+                example = operation.example
+                source = selected
+                original = sample
+                if example.run_id != self.entry.run_id:
+                    identity = RunId.validate_python(example.run_id)[4:]
+                    if not await run_event_scope(reader, access.namespace, identity):
+                        raise Refused(Code.NOT_FOUND)
+                    source = await store.source(reader, access.namespace, identity)
+                    if not source.eligible(access.now):
+                        raise Refused(Code.NOT_FOUND)
+                    original = await fixture(reader, access.namespace, source)
+                    if sample != original or (
+                        (selected.legacy_encoding or source.legacy_encoding)
+                        and selected.graph.graph_id != source.graph.graph_id
+                    ):
+                        raise ValueError("mismatched inputs or checker")
+                    entry = self.include((selected, source)).entry
+                verify_example(source, original, example)
             journal, partial_page = await events(reader, access.namespace, selected.id)
-        result = await access.read_result(selected)
+        result = await access.read_result(selected, sample)
         checked = check(
             sample, operation.expected, result, failed=selected.status == "failed"
         )
@@ -247,11 +303,11 @@ class Action:
             attempt_id=result.attempt_id if result else None,
             evidence=evidence_digest(sample, result, operation.expected),
             judge="unavailable" if operation.judge else "not_selected",
-            rubric=RUBRIC.version,
+            rubric=sample.review.kind if sample.review else RUBRIC.version,
             needs_human_review=operation.judge or checked.check != "pass",
         )
         initial = ReviewEntry.model_validate(
-            {**self.entry.model_dump(), "assessment": assessment}
+            {**entry.model_dump(), "assessment": assessment}
         )
         await self.store_entry(initial)
         if not operation.judge:
@@ -271,13 +327,17 @@ class Action:
                 assessment,
             )
         final = ReviewEntry.model_validate(
-            {**self.entry.model_dump(), "assessment": verdict}
+            {**entry.model_dump(), "assessment": verdict}
         )
         await self.store_entry(final, previous=initial)
         return final
 
     async def benchmark(
-        self, operation: Matrix | Handoff, prepared: Prepared
+        self,
+        operation: Matrix | Handoff | GraphDraft,
+        prepared: Prepared,
+        *,
+        target_reason: str | None = None,
     ) -> tuple[ReviewEntry, tuple[Trial, ...]]:
         access = self.access
         preview = prepared.preview
@@ -312,16 +372,24 @@ class Action:
                     check(
                         before.sample,
                         expected,
-                        await access.read_result(before.source),
+                        await access.read_result(before.source, before.sample),
                         failed=before.source.status == "failed",
                     ),
                     check(
                         after.sample,
                         expected,
-                        await access.read_result(after.source),
+                        await access.read_result(after.source, after.sample),
                         failed=after.source.status == "failed",
                     ),
                 )
+                if (
+                    target_reason
+                    and pair == operation.cases[0]
+                    and (
+                        answers[1].check != "fail" or answers[1].reason != target_reason
+                    )
+                ):
+                    raise Refused()
                 rows += trials(prepared, pair, repeat, answers)
                 updated = ReviewEntry.model_validate(
                     {**current.model_dump(), "comparison": report(prepared, rows)}
@@ -331,7 +399,9 @@ class Action:
                 current = updated
         return current, rows
 
-    async def decision(self, operation: Decide | Handoff) -> ReviewEntry:
+    async def decision(
+        self, operation: Decide | Handoff | Propose | GraphDraft
+    ) -> ReviewEntry:
         access = self.access
         handoff = None
         async with access.routes.results.database.read_snapshot(
@@ -351,8 +421,10 @@ class Action:
                 raise Refused()
             items = [
                 await store.source(reader, access.namespace, run[4:])
-                for run in group.view.runs
+                for run in group.sources
             ]
+            if any(not item.eligible(access.now) for item in items):
+                raise Refused(Code.NOT_FOUND)
             if isinstance(operation, Decide):
                 entry = ReviewEntry.model_validate(
                     {
@@ -362,17 +434,6 @@ class Action:
                     }
                 )
             else:
-                saved = await store.entries(
-                    reader, access.selected.id, access.now, key=operation.benchmark_key
-                )
-                benchmark = unpack(saved[0], access.selected) if saved else None
-                if (
-                    not benchmark
-                    or benchmark.action != "benchmark"
-                    or not benchmark.comparison
-                    or benchmark.comparison.state != "finished"
-                ):
-                    raise Refused()
                 prepared = await prepare(
                     reader,
                     access.namespace,
@@ -381,31 +442,168 @@ class Action:
                     operation.soft_usd,
                     access.now,
                 )
-                if benchmark.comparison.plan_digest != prepared.preview.plan_digest:
-                    raise Refused()
-                plan = prepared.plan
-                evidence = group.review.for_graph_change(
-                    plan.cases[0], plan.cases[1:], plan.checker_sha256
-                )
                 items.extend(record.source for record in prepared.inputs.values())
-                entry = ReviewEntry.model_validate(
-                    {
-                        **self.include(tuple(dict.fromkeys(items))).entry.model_dump(),
-                        "cause_id": operation.cause_id,
-                        "reason": evidence.change,
-                        "benchmark_key": benchmark.key,
-                    }
-                )
-                handoff = (prepared, benchmark.comparison, evidence)
-        if handoff is not None and isinstance(operation, Handoff):
+                base = self.include(tuple(dict.fromkeys(items))).entry
+                if isinstance(operation, Propose):
+                    proposal, _ = await propose(
+                        reader, access.namespace, group, prepared, operation
+                    )
+                    entry = ReviewEntry.model_validate(
+                        {
+                            **base.model_dump(),
+                            "cause_id": operation.cause_id,
+                            "reason": proposal.edit.rule,
+                            "proposal": proposal,
+                        }
+                    )
+                else:
+                    saved = await store.entries(
+                        reader,
+                        access.selected.id,
+                        access.now,
+                        key=operation.benchmark_key,
+                    )
+                    benchmark = unpack(saved[0], access.selected) if saved else None
+                    if (
+                        not benchmark
+                        or benchmark.action != "benchmark"
+                        or not benchmark.comparison
+                        or benchmark.comparison.state != "finished"
+                        or benchmark.comparison.plan_digest
+                        != prepared.preview.plan_digest
+                    ):
+                        raise Refused()
+                    draft = None
+                    if isinstance(operation, GraphDraft):
+                        draft, evidence = await graph_draft(
+                            reader,
+                            access.namespace,
+                            access.selected,
+                            access.now,
+                            group,
+                            prepared,
+                            operation,
+                            base.actor_digest,
+                            benchmark.at,
+                        )
+                    else:
+                        plan = prepared.plan
+                        evidence = group.review.for_graph_change(
+                            plan.cases[0], plan.cases[1:], plan.checker_sha256
+                        )
+                    entry = ReviewEntry.model_validate(
+                        {
+                            **base.model_dump(),
+                            "cause_id": operation.cause_id,
+                            "reason": evidence.change,
+                            "benchmark_key": benchmark.key,
+                            "graph_draft": draft,
+                        }
+                    )
+                    handoff = (prepared, benchmark.comparison, evidence)
+        if handoff is not None and isinstance(operation, (Handoff, GraphDraft)):
             replay, original, proof = handoff
-            checked, rows = await self.benchmark(operation, replay)
+            checked, rows = await self.benchmark(
+                operation, replay, target_reason=proof.observations[0].reason
+            )
             if checked.comparison != original or not proof.ready_for_review(
                 compare(replay.plan, rows), "candidate"
             ):
                 raise Refused()
         await self.store_entry(entry)
         return entry
+
+    async def matrix(
+        self, request: MatrixRequest, prepared: PreparedMatrix
+    ) -> ReviewEntry:
+        preview = prepared.preview
+        access = self.access
+        routes = access.routes
+        if request.action == "matrix_preview":
+            return ReviewEntry.model_validate(
+                {**self.entry.model_dump(), "matrix": preview}
+            )
+        if (
+            request.plan_digest != preview.plan_digest
+            or any(c.issue for c in preview.preflight)
+            or preview.mode == "live"
+            and not request.authorize_spend
+            or preview.budget in ("unknown", "over")
+            and not request.accept_unknown_or_over
+            or routes.matrix_slot.locked()
+        ):
+            raise Refused()
+        observations: list[Observation] = []
+
+        def checkpoint(state: State) -> ReviewEntry:
+            return ReviewEntry.model_validate(
+                {
+                    **self.entry.model_dump(),
+                    "matrix": matrix_report(prepared, observations, state),
+                }
+            )
+
+        async with routes.matrix_slot:
+            current = checkpoint("running")
+            await self.store_entry(current)
+            width = request.limits.max_parallel
+            deadline = min(
+                access.deadline - 0.5,
+                asyncio.get_running_loop().time() + request.limits.timeout_seconds,
+            )
+            try:
+                async with asyncio.timeout_at(deadline):
+                    for offset in range(0, len(prepared.cells), width):
+                        await access.current()
+                        if current.expires_at and current.expires_at <= access.now:
+                            raise Refused(Code.NOT_FOUND)
+                        async with routes.results.database.read_snapshot(
+                            deadline=deadline
+                        ) as reader:
+                            saved = await store.entries(
+                                reader, access.selected.id, access.now, key=current.key
+                            )
+                            if not saved or saved[0].document != _encode(current):
+                                raise Refused()
+                        tasks = [
+                            asyncio.create_task(
+                                observe(
+                                    prepared,
+                                    cell,
+                                    routes.benchmark_provider,
+                                    access.read_result,
+                                )
+                            )
+                            for cell in prepared.cells[offset : offset + width]
+                        ]
+                        identity = (access.selected.id, current.key)
+                        routes.inflight[identity] = tasks
+                        try:
+                            for done in asyncio.as_completed(tasks):
+                                observations.append(await done)
+                                updated = checkpoint(
+                                    "finished"
+                                    if len(observations) == len(prepared.cells)
+                                    else "running"
+                                )
+                                await self.store_entry(updated, previous=current)
+                                current = updated
+                        except asyncio.CancelledError:
+                            if identity not in routes.inflight:
+                                raise Refused() from None
+                            raise
+                        finally:
+                            routes.inflight.pop(identity, None)
+                            for task in tasks:
+                                task.cancel()
+                            await asyncio.gather(*tasks, return_exceptions=True)
+                return current
+            except TimeoutError:
+                final = checkpoint("timeout")
+            except (ValueError, OSError, httpx.HTTPError):
+                final = checkpoint("failed")
+            await self.store_entry(final, previous=current)
+            return final
 
     async def stop(self, operation: Stop) -> ReviewEntry:
         access = self.access
@@ -420,30 +618,35 @@ class Action:
                 raise Refused(Code.NOT_FOUND)
             previous = unpack(saved[0], access.selected)
             comparison = previous.comparison
-            if (
-                previous.action != "benchmark"
-                or not comparison
-                or comparison.state != "running"
+            matrix = previous.matrix
+            if previous.action == "matrix_run" and matrix and matrix.state == "running":
+                matrix = MatrixReport.model_validate(
+                    {**matrix.model_dump(), "state": "cancelled"}
+                )
+            elif (
+                previous.action == "benchmark"
+                and comparison
+                and comparison.state == "running"
             ):
+                comparison = BenchmarkReport.model_validate(
+                    {
+                        **comparison.model_dump(),
+                        "state": "cancelled",
+                        "recommendation": None,
+                        "reason": "stopped",
+                    }
+                )
+            else:
                 raise Refused()
-            cancelled = BenchmarkReport.model_validate(
-                {
-                    **comparison.model_dump(),
-                    "state": "cancelled",
-                    "recommendation": None,
-                    "reason": "stopped",
-                }
+            cancelled = ReviewEntry.model_validate(
+                {**previous.model_dump(), "matrix": matrix, "comparison": comparison}
             )
             if not await store.replace_entry(
                 writer,
                 access.selected.id,
                 previous.key,
                 saved[0].document,
-                _encode(
-                    ReviewEntry.model_validate(
-                        {**previous.model_dump(), "comparison": cancelled}
-                    )
-                ),
+                _encode(cancelled),
                 access.now,
             ):
                 raise Refused()
@@ -453,7 +656,8 @@ class Action:
                     "benchmark_key": previous.key,
                     "sources": previous.sources,
                     "expires_at": previous.expires_at,
-                    "comparison": cancelled,
+                    "comparison": comparison,
+                    "matrix": matrix,
                 }
             )
             await store.reserve(
@@ -465,13 +669,23 @@ class Action:
                 entry.expires_at,
                 _encode(entry),
             )
+        for task in access.routes.inflight.pop((access.selected.id, previous.key), []):
+            task.cancel()
         return entry
 
     async def execute(self) -> ReviewReceipt:
         access = self.access
         selected = access.selected
         operation = self.command.operation
+        if isinstance(operation, (JudgePreflight, JudgeRun, JudgeCalibrate)):
+            return await JudgeReview(self, operation).execute()
+        if isinstance(operation, GraphDraft) and not permits(
+            access.principal, access.namespace, NamespaceOperation.APPROVE
+        ):
+            raise Refused(Code.FORBIDDEN)
         prepared = None
+        remark = None
+        matrix = None
         async with access.routes.results.database.read_snapshot(
             deadline=access.deadline
         ) as reader:
@@ -486,6 +700,13 @@ class Action:
                     key=self.entry.key,
                     entry=unpack(saved[0], selected),
                 )
+            if isinstance(operation, Remark):
+                journal, partial_page = await events(
+                    reader, access.namespace, selected.id
+                )
+                if partial_page:
+                    raise Refused()
+                remark = record_remark(self.entry, operation, journal)
             if isinstance(operation, Draft):
                 sample = await fixture(reader, access.namespace, selected)
                 draft = CaseDraft(
@@ -501,9 +722,21 @@ class Action:
                         environment_sha256=selected.contract_digest,
                     ),
                     reproducible=False,
+                    review=sample.review,
                 )
                 return ReviewReceipt(
                     run_id=self.entry.run_id, key=self.entry.key, draft=draft
+                )
+            if isinstance(operation, MatrixRequest):
+                matrix = await prepare_matrix(
+                    reader,
+                    access.namespace,
+                    selected,
+                    operation,
+                    access.now,
+                    access.routes.benchmark_provider,
+                    access.routes.preview_key,
+                    self.entry.actor_digest,
                 )
             if isinstance(operation, Matrix):
                 prepared = await prepare(
@@ -514,8 +747,17 @@ class Action:
                     operation.soft_usd,
                     access.now,
                 )
-        if isinstance(operation, Assess):
+        if isinstance(operation, Remark):
+            if remark is None:
+                raise Refused()
+            await self.store_entry(remark)
+            result = remark
+        elif isinstance(operation, Assess):
             result = await self.assess(operation)
+        elif isinstance(operation, MatrixRequest):
+            if matrix is None:
+                raise Refused()
+            result = await self.include(matrix.sources).matrix(operation, matrix)
         elif isinstance(operation, Stop):
             result = await self.stop(operation)
         elif isinstance(operation, Matrix):
@@ -536,6 +778,13 @@ class ReviewRoutes:
     clock: Clock
     console: ConsoleRoutes | None
     provider: Provider | None
+    installation: JudgeInstallation | None = None
+    benchmark_provider: BenchmarkProvider | None = None
+    inflight: dict[tuple[str, str], list[asyncio.Task[Observation]]] = field(
+        default_factory=dict[tuple[str, str], list[asyncio.Task[Observation]]]
+    )
+    preview_key: bytes = field(default_factory=lambda: token_bytes(32), repr=False)
+    matrix_slot: asyncio.Lock = field(default_factory=asyncio.Lock)
     judge_slot: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def register(self, app: FastAPI) -> None:
@@ -591,7 +840,11 @@ class ReviewRoutes:
             request,
             FINISHED,
             partial(self.handle, ns, run, request, data),
-            timeout_seconds=judge_timeout(self.provider) + 2
+            timeout_seconds=max(
+                judge_timeout(self.provider) + 2,
+                15 if self.installation else 5,
+                12 if self.benchmark_provider else 5,
+            )
             if request.method == "POST"
             else 5,
             max_body=REVIEW_BYTES if request.method == "POST" else 0,
@@ -612,6 +865,7 @@ class ReviewRoutes:
         body: asyncio.Future[bool],
     ) -> tuple[Response, int]:
         scoped.set()
+        unavailable: Response | None = None
         try:
             async with asyncio.timeout_at(deadline):
                 if not await body:
@@ -623,6 +877,22 @@ class ReviewRoutes:
                 principal = current_exchange().principal
                 if principal is None:
                     raise Refused(Code.UNAUTHENTICATED)
+                command = (
+                    ReviewCommand.decode(data) if request.method == "POST" else None
+                )
+                if command and isinstance(
+                    command.operation, (JudgePreflight, JudgeRun, JudgeCalibrate)
+                ):
+                    unavailable = Response(
+                        ReviewReceipt(
+                            run_id=run,
+                            key=command.key,
+                            judge=JudgeReport(
+                                action=command.operation.action, status="unavailable"
+                            ),
+                        ).model_dump_json(),
+                        media_type="application/json",
+                    )
                 async with self.results.database.read_snapshot(
                     deadline=deadline
                 ) as reader:
@@ -630,7 +900,7 @@ class ReviewRoutes:
                         reader, ns, run, NamespaceOperation.READ, denied=Code.NOT_FOUND
                     )
                     if isinstance(target, Response):
-                        return target, 0
+                        return unavailable or target, 0
                     selected = await store.source(reader, *target)
                     access = Access(
                         self, request, principal, target[0], selected, deadline
@@ -645,6 +915,28 @@ class ReviewRoutes:
                             operator=access.operator,
                             judge_enabled=self.provider is not None,
                         )
+                        if (
+                            self.installation
+                            and access.operator
+                            and access.transcripts
+                            and selected.eligible(access.now)
+                        ):
+                            policy = self.installation.policy(access.namespace)
+                            view = RunReview.model_validate(
+                                {
+                                    **view.model_dump(),
+                                    "configurable_judge": bool(
+                                        policy.targets and policy.sources
+                                    ),
+                                }
+                            )
+                        if view.can_review and self.benchmark_provider:
+                            view = RunReview.model_validate(
+                                {
+                                    **view.model_dump(),
+                                    "matrix_profiles": self.benchmark_provider.profiles,
+                                }
+                            )
                         deadline_at = view.evidence_expires_at
                         content = view.model_dump_json().encode()
                     elif not access.operator or not access.transcripts:
@@ -652,8 +944,7 @@ class ReviewRoutes:
                     elif not selected.eligible(access.now):
                         raise Refused(Code.NOT_FOUND)
                 await access.current()
-                if request.method == "POST":
-                    command = ReviewCommand.decode(data)
+                if command is not None:
                     actor = sha256(principal.owner.encode()).hexdigest()
                     digest = sha256(
                         actor.encode() + command.model_dump_json().encode()
@@ -676,6 +967,8 @@ class ReviewRoutes:
                         and receipt.entry.expires_at <= access.now
                     ):
                         raise Refused(Code.NOT_FOUND)
+                    if receipt.judge:
+                        deadline_at = receipt.judge.evidence_expires_at
                     content = receipt.model_dump_json().encode()
                 if deadline_at is not None and deadline_at <= access.now:
                     raise Refused(Code.NOT_FOUND)
@@ -687,9 +980,11 @@ class ReviewRoutes:
         except SessionRefused as error:
             return error.response, 0
         except Refused as error:
+            if unavailable and error.code in (Code.NOT_FOUND, Code.FORBIDDEN):
+                return unavailable, 0
             return refusal(error.code), 0
         except (TimeoutError, ResultTooLarge, ApprovalCostOverflow):
-            return refusal(Code.CONFLICT, READ_BUDGET), 0
+            return unavailable or refusal(Code.CONFLICT, READ_BUDGET), 0
         except (
             DatabaseSnapshotRejected,
             DatabaseWriterRejected,
@@ -697,8 +992,8 @@ class ReviewRoutes:
             RunResultUnavailable,
             RetentionSnapshotError,
         ):
-            return refusal(Code.UNAVAILABLE), 0
+            return unavailable or refusal(Code.UNAVAILABLE), 0
         except (ResultIdentityMismatch, IntegrityError):
-            return refusal(Code.CONFLICT), 0
+            return unavailable or refusal(Code.CONFLICT), 0
         except ValueError:
             return refusal(Code.VALIDATION), 0

@@ -1,3 +1,4 @@
+import { matrix, profile, type Matrix, type Profile } from './benchmark'
 import { csrfToken, sessionRequest } from './currentSession'
 import { allowedBrowserOrigin, instant, isRecord, prefixedId, readResponse, runBudget, validJsonUnicode,
   validRunEventsScope } from './runEvents'
@@ -14,10 +15,13 @@ export type Review = {
   steps: string[]
   assessments: AssessmentView[]
   comparisons: ComparisonView[]
+  matrices: Matrix[]
+  profiles: Profile[]
   causes: (RecurringCauseView & { id: string; examples: string[] })[]
   operator: boolean
   judge: boolean
   graph: string
+  outcomes: string[] | null
   running: string[]
   finished: { key: string; digest: string }[]
   handoffs: string[]
@@ -106,12 +110,18 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
   if (!sample.includes(scope.run)) throw new Error()
   const assessments: AssessmentView[] = []
   const comparisons: ComparisonView[] = []
+  const matrices: Matrix[] = []
   const running: string[] = []
   const finished: { key: string; digest: string }[] = []
   const handoffs: string[] = []
   for (const entry of rows(value.entries)) {
     if (!isRecord(entry) || entry.run_id !== scope.run || entry.version_id !== scope.version || !instant(entry.at)) throw new Error()
     if (entry.action === 'handoff') handoffs.push(text(entry.benchmark_key) + ' · ' + text(entry.reason).replaceAll('_', ' '))
+    if (entry.action === 'matrix_run') {
+      const report = matrix(entry.matrix, entry.key)
+      matrices.push(report)
+      if (report.state === 'running') running.push(report.key)
+    }
     if (entry.assessment) assessments.push(assessment(scope.run, entry.assessment))
     if (isRecord(entry.comparison) && entry.action === 'benchmark') {
       if (entry.comparison.state === 'finished') finished.push({ key: text(entry.key), digest: text(entry.comparison.plan_digest) })
@@ -120,8 +130,9 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
     }
   }
   return {
+    outcomes: value.outcomes === undefined ? null : rows(value.outcomes).map(text),
     graph: text(value.graph), operator: value.can_review === true, judge: value.judge_enabled === true,
-    assessments, comparisons, running, finished, handoffs, sample, expires,
+    profiles: rows(value.matrix_profiles ?? []).map(profile), matrices, assessments, comparisons, running, finished, handoffs, sample, expires,
     spend: value.usd_estimate === null ? 'Total unknown · Known USD ' + (nullable(value.known_usd) ?? 'unknown')
       : 'Estimated USD ' + text(value.usd_estimate),
     steps: rows(value.steps).map(step => {
@@ -168,7 +179,7 @@ export async function exchangeReview(scope: ReviewScope, signal: AbortSignal, co
   const { namespace, run, marker, expire } = scope
   if (!allowedBrowserOrigin(window.location.origin) || !validRunEventsScope(namespace, run)) throw new Error()
   if (marker !== csrfToken()) { expire(); throw new Error() }
-  const budget = runBudget(signal, 6500)
+  const budget = runBudget(signal, command ? 14000 : 6500)
   try {
     const response = await readResponse(() => window.fetch(`/console/api/v1/namespaces/${namespace}/runs/${run}/review`, {
       ...sessionRequest(command ? 'POST' : 'GET'),

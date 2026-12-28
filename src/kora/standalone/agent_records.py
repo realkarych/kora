@@ -645,18 +645,25 @@ class AgentRecords:
     async def read(self, namespace_id: str, run_id: str) -> RunResult | None:
         return await self._read(namespace_id, run_id, None)
 
+    async def read_step(
+        self, namespace_id: str, run_id: str, step: str
+    ) -> RunResult | None:
+        return await self._read(namespace_id, run_id, None, step)
+
     async def review(self, namespace_id: str, item: InboxItem) -> RunResult | None:
         if self.team_namespace != namespace_id:
             raise RunResultUnavailable()
         return await self._read(namespace_id, item.run_id[4:], item)
 
     async def _dag_result(
-        self, namespace: str, run_id: str, snapshot: DagRecords
-    ) -> RunResult:
+        self, namespace: str, run_id: str, snapshot: DagRecords, step: str | None
+    ) -> RunResult | None:
         results, usage = await self._verified_outputs(namespace, snapshot)
         if not snapshot.sinks:
             raise RunResultUnavailable()
-        name = snapshot.sinks[0]
+        name = step or snapshot.sinks[0]
+        if name not in snapshot.records:
+            return None
         final = snapshot.records[name].artifacts[0]
         agents = tuple(
             saved
@@ -677,7 +684,11 @@ class AgentRecords:
         )
 
     async def _read(
-        self, namespace_id: str, run_id: str, reviewing: InboxItem | None
+        self,
+        namespace_id: str,
+        run_id: str,
+        reviewing: InboxItem | None,
+        step: str | None = None,
     ) -> RunResult | None:
         try:
             async with self.database.read_snapshot() as connection:
@@ -721,7 +732,7 @@ class AgentRecords:
             if policy and policy.result_expired(self.clock.now()):
                 return None
             if snapshot is not None:
-                result = await self._dag_result(namespace_id, run_id, snapshot)
+                result = await self._dag_result(namespace_id, run_id, snapshot, step)
                 if policy and policy.result_expired(self.clock.now()):
                     return None
                 return result
@@ -786,6 +797,21 @@ class AgentRecords:
                     raise RunResultUnavailable()
                 node_path = report.source.node_path
                 attempt_id = report.report.attempt_id
+            if step and step != node_path:
+                selected = next(
+                    (
+                        record
+                        for record in records
+                        if record.target["node_path"] == step
+                    ),
+                    None,
+                )
+                if selected is None:
+                    return None
+                artifact = selected.artifacts[0]
+                output = await self._load(namespace_id, artifact)
+                node_path = step
+                attempt_id = artifact.attempt_id
             result = RunResult(
                 run_id="run_" + run_id,
                 graph_version_id="gv_"

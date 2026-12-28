@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { createElement, type FunctionComponent } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { runnerImport } from 'vite'
+import type { Matrix } from '../../src/api/benchmark.ts'
+
+const { module: { default: Scatter } } = await runnerImport<{ default: FunctionComponent<{ report: Matrix }> }>('./src/BenchmarkScatter.tsx')
+
+const base = {
+  id: 'original', version: 'gv_example', profile: 'alpha', quality: 0.5, first: 0.5, stable: 0.5,
+  incomplete: 0, masked: false, pareto: false, cost: '0.3', known: '0.3', minutes: null, tokens: 300, latency: 17,
+}
+const report: Matrix = {
+  key: 'comparison', baseline: 'original', state: 'finished', mode: 'live', completed: 8, trials: 8,
+  scores: [base, { ...base, id: 'small', profile: 'beta', cost: '0.1', known: '0.1', pareto: true },
+    { ...base, id: 'subscription', cost: null, known: null, masked: true },
+    { ...base, id: 'incomplete', cost: null, incomplete: 1 }],
+  rows: [
+    { id: 'original', name: 'checkout', repeat: 1, change: 'still_passing', outcome: 'pass', masked: false },
+    { id: 'original', name: 'upstream', repeat: 1, change: 'still_failing', outcome: 'fail', masked: false },
+    { id: 'small', name: 'checkout', repeat: 1, change: 'regressed', outcome: 'fail', masked: false },
+    { id: 'small', name: 'upstream', repeat: 1, change: 'fixed', outcome: 'pass', masked: false },
+  ],
+}
+
+await test('equal pass rates retain both changes and show exact savings', () => {
+  const element = createElement(Scatter, { report })
+
+  const html = renderToStaticMarkup(element)
+
+  assert.match(html, /USD 0.2 less/u)
+  assert.match(html, /50% → 50% passed · 1 regressed · 1 fixed/u)
+  assert.match(html, /data-change="regressed".*checkout.*data-change="fixed".*upstream/u)
+  assert.match(html, /Pareto frontier · USD/u)
+})
+
+await test('missing prices have separate keyboard controls outside the numeric axis', () => {
+  const element = createElement(Scatter, { report })
+
+  const html = renderToStaticMarkup(element)
+  const positions = Array.from(html.matchAll(/<circle cx="(\d+)"/gu), match => Number(match[1]))
+
+  assert.equal(html.match(/role="button"/gu)?.length, 4)
+  assert.equal(html.match(/tabindex="0"/gu)?.length, 4)
+  assert.equal(new Set(positions.filter(x => x > 477)).size, 2)
+  assert.match(html, /subscription · 50% · Unknown price/u)
+  assert.match(html, /Masked defect/u)
+  assert.match(html, /Incomplete evidence · 1/u)
+})
