@@ -17,6 +17,10 @@ on:
       - web/package.json
       - web/pnpm-lock.yaml
       - scripts/ci/acquire.py
+      - scripts/ci/setup_uv_cache.sh
+      - src/kora/__init__.py
+      - src/kora/py.typed
+      - examples/support-topic/graph.py
       - scripts/install_personal.py
       - scripts/release/**
 
@@ -147,6 +151,15 @@ jobs:
           pattern: bundle-${{ github.run_attempt }}-*
           merge-multiple: true
           path: build/candidate/assets
+      - name: Prepare verified uv and Python
+        run: bash scripts/ci/setup_uv_cache.sh 3.11.18
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: 0.13.15
+          python-version: 3.11.18
+          enable-cache: false
+      - name: Build and install the Python SDK
+        run: scripts/release/sdk.sh build/candidate/sdk "$TAG"
       - name: Index and checksum the packages
         run: |
           dir=build/candidate
@@ -157,6 +170,7 @@ jobs:
           (cd "$dir/assets" && sha256sum -- *.tar.gz *.deb > SHA256SUMS)
           python3 -I scripts/release/version.py verify "$dir" "$GITHUB_SHA" "$TAG"
           cat "$dir/assets/SHA256SUMS" >> "$GITHUB_STEP_SUMMARY"
+          (cd "$dir/sdk" && sha256sum -- *.whl *.tar.gz) >> "$GITHUB_STEP_SUMMARY"
       - name: Exercise a signed APT update alongside a static site
         if: github.event_name != 'release'
         run: scripts/release/test-pages.sh "${TAG#v}" build/candidate
@@ -169,6 +183,7 @@ jobs:
           path: |
             build/candidate/assets/
             build/candidate/apt/dists/
+            build/candidate/sdk/
             build/candidate/revision
             build/candidate/kora.rb
           if-no-files-found: error

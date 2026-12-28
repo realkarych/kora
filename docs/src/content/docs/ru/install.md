@@ -54,6 +54,17 @@ Expect delivery for M1 and M4 and billing for M2 and M3.
 
 **[Перейдите к учебнику по CI](./index.md)** с одним файлом на Python. Если у команды уже есть сервер, [войдите в Team](./team.md).
 
+## Python SDK для проекта и IDE
+
+Homebrew, APT и архивы запускают CLI в изолированной среде Python. Для автодополнения в редакторе, компиляции графов и [работы с клиентом](./integrations.md) установите SDK в проект с Python 3.11 или новее. В каталоге проекта выполните `uv add kora-ai` или в активном виртуальном окружении выполните `pip install kora-ai`.
+
+Выберите в IDE интерпретатор этого окружения (для uv обычно `.venv/bin/python`). Проверьте импорт из `kora` в консоли IDE. SDK не устанавливает CLI и сервер.
+
+```python
+from kora import Client, Graph, compile_graph
+from kora.graph import graph, node
+```
+
 ## Другие пакеты и обновления
 
 ### APT на Debian или Ubuntu
