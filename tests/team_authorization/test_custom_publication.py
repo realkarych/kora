@@ -1,11 +1,14 @@
 import asyncio
+from collections.abc import Callable
 
 import pytest
 from sqlalchemy import select
 
+from kora.db.connection import Database
+from kora.db.identifiers import Clock
 from kora.db.tables import graph_version
 from kora.db.team_authentication import TeamDirectory
-from kora.engine.custom_publishers import PublicationPlan
+from kora.engine.custom_publishers import PublicationPlan, PublicationProgress
 from kora.engine.publication_authority import review_question
 from kora.ir.structured_output import parse_structured_output
 from kora.models.action_status import ExternalActionPage
@@ -71,7 +74,30 @@ async def test_confluence_review_uses_the_inbox_result_and_exact_destination(
             checks={"source": item.source_digest, "schema": item.schema_digest},
         ), content
 
-    case.service.publication = PublicationPlan(
+    review_ready = False
+    inspected = asyncio.Event()
+    resume = asyncio.Event()
+    published = asyncio.Event()
+
+    class ReviewPlan(PublicationPlan):
+        async def advance(
+            self,
+            database: Database,
+            run_id: str,
+            clock: Clock,
+            deadline: float,
+            stopped: Callable[[], bool],
+        ) -> PublicationProgress:
+            progress = await super().advance(database, run_id, clock, deadline, stopped)
+            if review_ready and not inspected.is_set():
+                assert progress == "pending"
+                inspected.set()
+                await resume.wait()
+            if progress is True:
+                published.set()
+            return progress
+
+    case.service.publication = ReviewPlan(
         grant,
         digest,
         PublisherCatalog((host.binding(),), (grant,)),
@@ -88,22 +114,27 @@ async def test_confluence_review_uses_the_inbox_result_and_exact_destination(
         (item,) = InboxPage.model_validate_json(pending.content).items
         assert item.question == review_question(PAGE)
         assert not host.pages
-        approved = await browser.post(
-            f"{INBOX}/{item.id}/respond",
-            headers=reviewer,
-            json={"revision": item.revision(), "decision": "approve"},
-        )
-        assert approved.status_code == 200, approved.text
-        async with asyncio.timeout(10):
-            while True:
-                response = await browser.get(
-                    f"/api/v1/namespaces/default/runs/{run}/actions", headers=reviewer
-                )
-                page = ExternalActionPage.model_validate_json(response.content)
-                if page.items and page.items[0].status == "created":
-                    break
-                await asyncio.sleep(0.05)
+        review_ready = True
 
+        async with asyncio.timeout(10):
+            try:
+                await inspected.wait()
+                approved = await browser.post(
+                    f"{INBOX}/{item.id}/respond",
+                    headers=reviewer,
+                    json={"revision": item.revision(), "decision": "approve"},
+                )
+            finally:
+                resume.set()
+            assert approved.status_code == 200, approved.text
+            await published.wait()
+            response = await browser.get(
+                f"/api/v1/namespaces/default/runs/{run}/actions", headers=reviewer
+            )
+
+    assert response.status_code == 200, response.text
+    page = ExternalActionPage.model_validate_json(response.content)
+    assert page.items[0].status == "created"
     assert len(host.pages) == 1
     assert host.pages[0].content == content
     assert page.items[0].approval_id == item.id
