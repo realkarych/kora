@@ -7,7 +7,12 @@ from kora.ir.command_result import command_receipt as command_receipt
 from kora.ir.feedback import feedback_config
 from kora.ir.json import JsonObject, parse_json_object
 from kora.ir.parameter_issue import ParameterIssue, ParameterRule
-from kora.ir.personal_dag import builtin_operation
+from kora.ir.personal_dag import builtin_operation, personal_extension
+from kora.ir.personal_extensions import (
+    Module,
+    PersonalExtension,
+    valid_extension_output,
+)
 from kora.ir.structured_output import (
     parse_structured_output,
     parse_structured_output_json,
@@ -77,6 +82,11 @@ class UnavailableReport:
 class ReportRequest:
     source: SummarySource
     summaries: dict[str, JsonObject]
+    resolved: JsonObject | None = None
+
+    @property
+    def extension(self) -> PersonalExtension | None:
+        return personal_extension(self.source.config or {})
 
     @property
     def builtin(self) -> bool:
@@ -86,6 +96,9 @@ class ReportRequest:
 
     @property
     def revision(self) -> str:
+        extension = self.extension
+        if isinstance(extension, Module):
+            return extension.sha256
         return report_revision(builtin=self.builtin)
 
     def sealed(self, claim: WorkerClaim, installation: FirstAgentInstallation) -> bytes:
@@ -124,9 +137,19 @@ class ReportRequest:
         return inputs
 
     def stdin(self) -> bytes:
+        if self.resolved is not None:
+            return canonical_bytes(self.resolved)
         return canonical_bytes(self.document())
 
     def verify(self, value: JsonObject) -> None:
+        spec = self.extension
+        if spec is not None:
+            if not valid_extension_output(spec, value) or (
+                not isinstance(spec, Module)
+                and (self.resolved is None or not same_descriptor(value, self.resolved))
+            ):
+                raise FeedbackInvalid()
+            return
         if self.builtin and self.source.config is not None:
             op, ports, spec = builtin_operation(self.source.config)
             try:

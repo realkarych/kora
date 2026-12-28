@@ -239,6 +239,17 @@ For a Python task, use a `command` node to run a script or module that calls the
 
 Two parallel candidates belong to one run when they compete for one decision. A thousand queries with independent outcomes use a thousand ordinary runs of the same release. Concurrency is bounded separately. A user can cancel one query without invalidating another.
 
+### Personal extension nodes
+
+Declare [Personal extensions](../examples/personal-extensions/graph.py) as top-level nodes with explicit named inputs, a required object output schema and a single `.output` reference. The compiler emits canonical built-in command configurations. The runtime [checks each extension](execution.md#personal-extensions) before accepting output. No graph imports or executes a module during compilation.
+
+| Declaration | Additional fields | Result |
+| --- | --- | --- |
+| `node.step` | SHA-256, effect, optional secret aliases and retry policy | Checked module output |
+| `node.wait` | Event name and timeout in seconds | Matching operator payload |
+| `node.evaluate` | SHA-256 | Checked output with `outcome` in `pass`, `fail`, `incomplete`, `error` |
+| `node.publish` | Provider and logical alias | Local dry-run receipt |
+
 ## Data flow
 
 Declare the producing node and type of each input. Reject unknown references, cycles, incompatible types and paths that require unavailable outputs. Validate configuration after inheritance, including the selected provider capabilities. A node may narrow the enclosing tool policy. A graph cannot turn an unsupported restriction into an advisory setting.

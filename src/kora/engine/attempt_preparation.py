@@ -29,6 +29,7 @@ from kora.ir.deployment_checks import DeploymentSelection, installation_findings
 from kora.ir.graph_json import TextBudget
 from kora.ir.json import JsonObject
 from kora.ir.personal_dag import supported_dag
+from kora.ir.personal_extensions import Signal, WorkerStep
 from kora.observability.errors import raise_safe
 from kora.protocols.identity import Identifier
 from kora.protocols.worker_claim_policy import prepare_claim_policy
@@ -154,6 +155,12 @@ def prepare_attempt_admission(
             selection,
             body=binding.body,
         )
+        if (
+            isinstance(material.extension, WorkerStep)
+            and material.extension.secrets
+            and value.get("require_network_enforcement") is True
+        ):
+            raise ClaimWireRejected()
         if material.published_inputs != tuple(available.values()):
             raise ClaimWireRejected()
         prepare_claim_policy(value, policy.revision, material.node_policy)
@@ -190,6 +197,9 @@ def prepare_attempt_admission(
             material.gate,
             material.body_timeout,
             draft=general and bool(artifacts),
+            signal=material.extension
+            if isinstance(material.extension, Signal)
+            else None,
         )
     except (ValueError, TypeError, RecursionError, OverflowError):
         del checked, readiness, params, binding, price, policy, selection, installation

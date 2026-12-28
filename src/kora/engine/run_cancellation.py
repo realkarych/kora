@@ -2,10 +2,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from typing import Literal
 
-from sqlalchemy import func, insert, select
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.db.claim_sources import acquire_claim_sources
 from kora.db.graph_physical_queries import NODE_STATUSES
 from kora.db.graph_value_json import GraphValueRejected
 from kora.db.graph_version_reads import acquire_graph_version
@@ -33,7 +35,11 @@ from kora.db.team_authentication import TeamAuthorityInvalid, TeamDirectory
 from kora.db.tokens import REVOKED
 from kora.db.transactions import writer_transaction
 from kora.db.types import canonical_json, normalise_timestamp
-from kora.engine.agent_completion import close_stopped_attempt
+from kora.engine.agent_completion import (
+    advance_interrupted_failure,
+    close_stopped_attempt,
+)
+from kora.engine.attempt_admission import queue_personal_retry
 from kora.engine.authorization import (
     NamespaceOperation,
     authorized_namespace_ids,
@@ -45,10 +51,15 @@ from kora.engine.cancellation import (
     read_pending_state,
 )
 from kora.engine.claim_context import claim_target
+from kora.engine.claim_sources import decode_claim_sources
 from kora.engine.claim_timing import prepare_claim_timeout
 from kora.engine.deadline_records import DeadlineRecordRejected
 from kora.engine.expiry import TERMINAL_NODES, finish_cancelled_run
-from kora.engine.expiry_context import ACTIVE_ATTEMPT_STATUSES, ExpiryContext
+from kora.engine.expiry_context import (
+    ACTIVE_ATTEMPT_STATUSES,
+    ExpiryContext,
+    bounded_json,
+)
 from kora.engine.expiry_reads import ExpiryRun, read_expiry_run_source
 from kora.engine.graph_output_sources import object_at
 from kora.engine.graph_resource_references import GraphResourceScope
@@ -64,7 +75,10 @@ from kora.engine.personal_recovery import (
     close_interrupted_attempt,
     interrupted_attempt,
 )
+from kora.engine.personal_signals import deliver_signal
 from kora.engine.worker_claim_poll import ClaimPollLimits
+from kora.ir.json import JsonObject, parse_json_object
+from kora.ir.personal_dag import MAX_ATTEMPTS
 from kora.protocols.authentication import Principal
 
 
@@ -462,6 +476,207 @@ class RunCancellation:
             self.limits.worker_bytes,
         )
         return result[1] if result is not None else None
+
+    async def signal(
+        self, writer: AsyncConnection, path: str, name: str, payload: JsonObject
+    ) -> str:
+        locks = TransitionLocks(writer)
+        await locks.acquire_run(self.run_id)
+        namespace = await self._authorize(writer, True)
+        scope, saved, impact = await self._state(writer, namespace, 0, 0)
+        if (
+            not self.personal_codex
+            or self.local_team
+            or saved is None
+            or not impact.cancellable
+        ):
+            raise StaleCancellation()
+        context = ExpiryContext(
+            writer,
+            locks,
+            scope,
+            self.run_id,
+            self.clock,
+            self.identifiers,
+            self.limits.expiry,
+            self.limits.snapshot.sources.attempt_row,
+        )
+        delivery = await deliver_signal(context, self.principal, path, name, payload)
+        if delivery is None:
+            raise StaleCancellation()
+        identity, deadline = delivery
+
+        def check_deadline() -> None:
+            now = self.clock()
+            if (
+                saved.due_at(now)
+                or (impact.deadline is not None and now >= impact.deadline)
+                or (deadline is not None and now >= deadline)
+            ):
+                raise StaleCancellation()
+
+        writer_transaction(writer).before_commit(check_deadline)
+        return identity
+
+    async def resolve(
+        self,
+        writer: AsyncConnection,
+        revision: str,
+        decision: Literal["retry", "fail"],
+        attempt_id: str | None,
+        proof: PersonalExit | None,
+    ) -> tuple[str, str | None]:
+        locks = TransitionLocks(writer)
+        await locks.acquire_run(self.run_id)
+        namespace = await self._authorize(writer, True)
+        if not self.personal_codex or self.local_team:
+            raise StaleCancellation()
+        kind = (
+            "run.retry_authorized" if decision == "retry" else "run.failure_authorized"
+        )
+        previous = (
+            await writer.execute(
+                select(event.c.attempt_id, bounded_json(event.c.payload, 1024))
+                .where(
+                    event.c.run_id == self.run_id,
+                    event.c.namespace_id == namespace,
+                    event.c.kind == kind,
+                    event.c.payload["revision"].as_string() == revision,
+                    event.c.actor["owner"].as_string() == self.principal.owner,
+                )
+                .limit(2)
+            )
+        ).one_or_none()
+        if previous is not None:
+            original, receipt = previous
+            if attempt_id is not None and attempt_id != original:
+                raise StaleCancellation()
+            successor = parse_json_object(receipt)["next_attempt_id"]
+            if not is_identifier(original) or (
+                successor is not None
+                and (not isinstance(successor, str) or not is_identifier(successor))
+            ):
+                raise StaleCancellation()
+            return original, successor
+        scope, saved, impact = await self._state(writer, namespace, 0, 0)
+        if (
+            saved is None
+            or not impact.cancellable
+            or impact.status != "running"
+            or revision != impact.revision
+            or proof is None
+            or (
+                attempt_id is not None
+                and proof.subject.history.attempt_id != attempt_id
+            )
+        ):
+            raise StaleCancellation()
+
+        def check_deadline() -> None:
+            now = self.clock()
+            if saved.due_at(now) or (
+                impact.deadline is not None and now >= impact.deadline
+            ):
+                raise StaleCancellation()
+
+        context = ExpiryContext(
+            writer,
+            locks,
+            scope,
+            self.run_id,
+            self.clock,
+            self.identifiers,
+            self.limits.expiry,
+            self.limits.snapshot.sources.attempt_row,
+        )
+        await locks.acquire_scopes(context.capacity_scopes("local"))
+        check_deadline()
+        writer_transaction(writer).before_commit(check_deadline)
+        limits = self.limits.snapshot.sources
+        sources = None
+        if decision == "retry":
+            target = await claim_target(
+                writer, proof.subject.history.attempt_id, limits, run_id=self.run_id
+            )
+            if target is None or target.attempt.number >= MAX_ATTEMPTS:
+                raise StaleCancellation()
+            sources = await acquire_claim_sources(writer, target.binding(), limits)
+            if sources is None:
+                raise StaleCancellation()
+        current = await close_interrupted_attempt(
+            context, self.limits.history, self.limits.worker_bytes, proof, resolve=True
+        )
+        if current is None:
+            raise StaleCancellation()
+        node, work = current.node, current.attempt
+        now = await writer.scalar(
+            select(attempt.c.finished_at).where(attempt.c.id == work.id)
+        )
+        if now is None:
+            raise StaleCancellation()
+        await writer.execute(
+            update(node_instance)
+            .where(node_instance.c.id == node.id)
+            .values(status="failed", updated_at=now)
+        )
+        replacement = None
+        if sources is not None:
+            try:
+                replacement = await queue_personal_retry(
+                    context,
+                    decode_claim_sources(sources),
+                    limits,
+                    work.number + 1,
+                    work.runtime,
+                    now,
+                )
+            except ValueError:
+                raise StaleCancellation() from None
+        else:
+            await context.event(
+                "node.failed",
+                {"node_path": node.node_path, "reason": "infrastructure"},
+                now,
+                node.id,
+                work.id,
+            )
+            stored = await acquire_graph_version(
+                writer,
+                namespace,
+                scope.graph_id,
+                scope.version_id,
+                max_encoded_bytes=self.limits.snapshot.graph.identity.max_encoded_bytes,
+            )
+            if stored is None:
+                raise StaleCancellation()
+            pin = GraphVersionPin(
+                scope.graph_id,
+                scope.version_id,
+                stored.digests[1].decode(stored.encoding),
+            )
+            await advance_interrupted_failure(
+                context, current, pin, self.limits.snapshot.graph
+            )
+        await writer.execute(
+            insert(event).values(
+                id=self.identifiers.new(),
+                namespace_id=namespace,
+                run_id=self.run_id,
+                node_instance_id=node.id,
+                attempt_id=work.id,
+                kind=kind,
+                actor={
+                    "kind": "user",
+                    "owner": self.principal.owner,
+                    "token_id": self.principal.token_id,
+                },
+                payload={"revision": revision, "next_attempt_id": replacement},
+                at=now,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        return work.id, replacement
 
     async def apply(
         self,

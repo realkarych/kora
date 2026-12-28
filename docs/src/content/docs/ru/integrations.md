@@ -109,3 +109,5 @@ PY
 - `operating` отвечает за обнаружение и работу с запусками. Сначала вызовите `kora_session`, чтобы увидеть доступные `namespace`, затем используйте `kora_launchable_graphs`, `kora_trigger` и `kora_result`. Полный перечень инструментов и их схем ваш MCP-хост получает при подключении.
 
 Оба MCP-сервера локально отклоняют дублирующиеся ключи JSON. В персональной установке вызов командных инструментов вроде `kora_inbox` вернёт `API001`.
+
+На сервере `operating` оператор может передать событие в [ожидающий узел](./extensions.md) через `kora_signal_run`, найти квитанцию через `kora_actions` с полем `lookup` и [закрыть прерванную попытку](./runs.md) через `kora_resolve_run`. Для последнего вызова передайте `namespace`, `run_id`, `decision` (`retry` или `fail`) и `revision` из `kora_cancel` с `preview=true`. При необходимости укажите `attempt_id`.

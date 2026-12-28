@@ -107,7 +107,12 @@ Guides in [Runs, costs, and traces](./runs.md).
 | `kora artifacts RUN_ID` | List published artifact metadata for a run |
 | `kora artifact ARTIFACT_ID` | Inspect artifact metadata, digests, and bounded JSON preview |
 | `kora lineage ARTIFACT_ID` | Follow `--direction upstream` or `downstream` artifact edges |
-| `kora actions RUN_ID` | List recorded external draft PR action statuses for a run |
+| `kora actions RUN_ID` | List external actions and dry runs. Use `--lookup DIGEST --receipt` to read a receipt |
+| `kora runs resolve RUN_ID` | [Resolve interrupted work](./runs.md) with `--retry` or `--fail` and optional `--revision` and `--attempt` |
+| `kora runs signal RUN_ID NODE EVENT` | Resume a wait with JSON on stdin |
+| `kora poll GRAPH VERSION SENDER` | Submit one `PollItem` on stdin |
+| `kora extensions install VERSION NODE FILE` | Install a [local module](./extensions.md). Use `remove VERSION NODE` to uninstall |
+| `kora secrets set VERSION NODE ALIAS` | Read one secret from stdin. Use `remove VERSION NODE ALIAS` to delete it |
 | `kora cancel RUN_ID` | Preview (`--preview`) or confirm (`--revision`, `--reason`) run cancellation |
 
 ### Automation and comparisons

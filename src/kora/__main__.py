@@ -2489,11 +2489,130 @@ def compose_application(
 
         session_command(environment, diagnostics, cursor, as_json)
 
-    @app.command(
+    run_commands = typer.Typer(invoke_without_command=True, no_args_is_help=False)
+    app.add_typer(
+        run_commands,
         name="runs",
         help="List namespace runs, newest first. Supply each filter only once.",
     )
+
+    @run_commands.command(
+        name="resolve",
+        help="Resolve an interrupted attempt. Retry can repeat external effects.",
+    )
+    def resolve(
+        run: str,
+        state_dir: StateDir = None,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        retry: bool = typer.Option(False, "--retry"),
+        fail: bool = typer.Option(False, "--fail"),
+        revision: str | None = typer.Option(None, "--revision"),
+        attempt: str | None = typer.Option(None, "--attempt"),
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.run_cancellation import resolve_command
+
+        resolve_command(
+            operator_profile(state_dir),
+            diagnostics,
+            run,
+            namespace,
+            retry,
+            fail,
+            revision,
+            attempt,
+            as_json,
+        )
+
+    @run_commands.command(
+        name="signal", help="Resume a waiting node with JSON from stdin."
+    )
+    def signal_run(
+        run: str,
+        node: str,
+        event: str,
+        state_dir: StateDir = None,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.personal_extensions import signal_command
+
+        signal_command(
+            operator_profile(state_dir),
+            diagnostics,
+            run,
+            node,
+            event,
+            namespace,
+            as_json,
+        )
+
+    @app.command(name="poll", help="Submit one trusted Personal poll item from stdin.")
+    def poll(
+        graph: str,
+        version: str,
+        sender: str,
+        state_dir: StateDir = None,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.personal_extensions import poll_command
+
+        poll_command(
+            operator_profile(state_dir),
+            diagnostics,
+            graph,
+            version,
+            sender,
+            namespace,
+            as_json,
+        )
+
+    @app.command(
+        name="extensions",
+        help="Install or remove a trusted Personal module.",
+    )
+    def extensions(
+        action: str,
+        version: str,
+        node: str,
+        module: Annotated[Path | None, typer.Argument()] = None,
+        state_dir: StateDir = None,
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.output import invalid_argument
+        from kora.cli.personal_extensions import install_command
+
+        if action not in ("install", "remove"):
+            invalid_argument("Choose install or remove.", as_json)
+        install_command(
+            profile(state_dir), version, node, module, None, action == "remove", as_json
+        )
+
+    @app.command(
+        name="secrets",
+        help="Set a Personal secret from stdin or remove it.",
+    )
+    def secrets(
+        action: str,
+        version: str,
+        node: str,
+        alias: str,
+        state_dir: StateDir = None,
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.output import invalid_argument
+        from kora.cli.personal_extensions import install_command
+
+        if action not in ("set", "remove"):
+            invalid_argument("Choose set or remove.", as_json)
+        install_command(
+            profile(state_dir), version, node, None, alias, action == "remove", as_json
+        )
+
+    @run_commands.callback()
     def runs(
+        ctx: typer.Context,
         state_dir: StateDir = None,
         namespace: str | None = typer.Option(None, "--namespace"),
         graph: str | None = typer.Option(None, "--graph"),
@@ -2512,6 +2631,26 @@ def compose_application(
         as_json: bool = typer.Option(False, "--json", help="Print the API response."),
     ) -> None:
         from kora.cli.run_list import runs_command
+
+        if ctx.invoked_subcommand is not None:
+            if as_json or any(
+                value is not None
+                for value in (
+                    state_dir,
+                    namespace,
+                    graph,
+                    target,
+                    status,
+                    since,
+                    until,
+                    limit,
+                    cursor,
+                )
+            ):
+                from kora.cli.output import invalid_argument
+
+                invalid_argument("Pass options after the runs subcommand.", as_json)
+            return
 
         runs_command(
             operator_profile(state_dir),
@@ -2555,6 +2694,13 @@ def compose_application(
     @app.command(name="actions", help="List external action status for a run.")
     def actions(
         run: str,
+        state_dir: StateDir = None,
+        lookup: str | None = typer.Option(
+            None, "--lookup", help="Read a saved publication by intent digest."
+        ),
+        receipt: bool = typer.Option(
+            False, "--receipt", help="Show the complete JSON receipt page."
+        ),
         namespace: str | None = typer.Option(None, "--namespace"),
         limit: str | None = typer.Option(None, "--limit"),
         cursor: str | None = typer.Option(None, "--cursor", help=CURSOR_HELP),
@@ -2563,7 +2709,14 @@ def compose_application(
         from kora.cli.action_status import actions_command
 
         actions_command(
-            environment, diagnostics, run, namespace, limit, cursor, as_json
+            operator_profile(state_dir),
+            diagnostics,
+            run,
+            namespace,
+            limit,
+            cursor,
+            as_json or receipt,
+            lookup,
         )
 
     @app.command(name="artifacts", help="List published artifact metadata for a run.")
@@ -2896,6 +3049,10 @@ def main(
                         "down",
                         "run",
                         "runs",
+                        "actions",
+                        "poll",
+                        "extensions",
+                        "secrets",
                         "preflight",
                         "deploy",
                         "result",

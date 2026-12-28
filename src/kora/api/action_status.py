@@ -33,6 +33,7 @@ from kora.engine.bound_approval import DraftActionObservation
 from kora.engine.custom_publishers import PublicationState
 from kora.models.action_status import (
     ActionsQuery,
+    DryRunAction,
     ExternalActionItem,
     ExternalActionPage,
     PublicationAction,
@@ -76,7 +77,9 @@ class ActionPosition(WireRecord):
         )
 
 
-def page_selector(raw: bytes, namespace: str, run: str) -> tuple[int, str | None]:
+def page_selector(
+    raw: bytes, namespace: str, run: str
+) -> tuple[int, str | None, str | None]:
     if len(raw) > RAW_QUERY_BYTES:
         raise ValueError("query too large")
     pairs = parse_qsl(
@@ -95,10 +98,14 @@ def page_selector(raw: bytes, namespace: str, run: str) -> tuple[int, str | None
         or re.fullmatch(r"[1-9][0-9]{0,2}", limit) is None
     ):
         raise ValueError("invalid action query")
-    query = ActionsQuery(limit=int(limit), cursor=values.get("cursor"))
+    query = ActionsQuery(
+        limit=int(limit), cursor=values.get("cursor"), lookup=values.get("lookup")
+    )
+    if query.lookup and len(pairs) != 1:
+        raise ValueError("lookup cannot be paged")
     cursor = query.cursor
     if cursor is None:
-        return query.limit, None
+        return query.limit, None, query.lookup
     data = base64.b64decode(
         cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True
     )
@@ -110,7 +117,7 @@ def page_selector(raw: bytes, namespace: str, run: str) -> tuple[int, str | None
         or position.encode() != cursor
     ):
         raise ValueError("invalid action cursor")
-    return query.limit, position.after
+    return query.limit, position.after, None
 
 
 def action_item(record: ActionRecord) -> ExternalActionItem:
@@ -146,7 +153,16 @@ def action_item(record: ActionRecord) -> ExternalActionItem:
 
 def publication_item(
     record: PublicationRecord, namespace_id: str, run_id: str
-) -> PublicationAction:
+) -> PublicationAction | DryRunAction:
+    if record.simulated:
+        action = DryRunAction.model_validate_json(record.observation)
+        if (
+            action.run_id != "run_" + run_id
+            or action.node_instance_id != "node_" + record.node_id
+            or action.step != record.step
+        ):
+            raise ValueError("foreign dry run")
+        return action
     state = PublicationState.model_validate_json(record.observation)
     intent, reply = state.intent, state.reply
     if (
@@ -212,17 +228,21 @@ class RunActionsRoute:
                 if body.done() and not body.result():
                     return refusal(ApiErrorCode.VALIDATION), 0
                 try:
-                    limit, after = page_selector(
+                    limit, after, lookup = page_selector(
                         request.scope.get("query_string", b""), *target
                     )
                 except ValueError:
                     return refusal(ApiErrorCode.VALIDATION), 0
                 at = self.clock.now()
-                records = await read_actions(connection, *target, after, limit)
-                publications = await read_publications(
-                    connection, *target, after, limit
+                records = (
+                    ()
+                    if lookup
+                    else await read_actions(connection, *target, after, limit)
                 )
-            combined: list[ExternalActionItem | PublicationAction] = [
+                publications = await read_publications(
+                    connection, *target, after, limit, lookup
+                )
+            combined: list[ExternalActionItem | PublicationAction | DryRunAction] = [
                 action_item(row) for row in records[:limit]
             ]
             combined.extend(

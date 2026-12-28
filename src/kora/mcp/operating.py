@@ -30,6 +30,7 @@ from kora.client.transport import (
     ListedArtifacts,
     ListedRunEvents,
     ListedRuns,
+    ResolvedRun,
     ReviewResult,
     RunCancellationPreview,
     SavedArtifactDetail,
@@ -38,6 +39,7 @@ from kora.client.transport import (
     SavedRunInputs,
     SavedRunResult,
     ScheduleResult,
+    SignalledRun,
     TriggeredRun,
     WebhookResult,
 )
@@ -56,6 +58,8 @@ from kora.models.run_cancellation import (
     CancellationCursor,
     CancellationReason,
     CancelRunRequest,
+    ResolveRunRequest,
+    SignalRequest,
 )
 from kora.models.run_events import RunIdentity
 from kora.models.run_list import RunListQuery
@@ -90,6 +94,8 @@ WEBHOOK_TOOL = "kora_webhook"
 SESSION_TOOL = "kora_session"
 RUNS_TOOL = "kora_runs"
 LIST_FILTERS = frozenset({"graph", "target", "status", "since", "until"})
+SIGNAL_TOOL = "kora_signal_run"
+RESOLVE_TOOL = "kora_resolve_run"
 CANCEL_TOOL = "kora_cancel"
 COST_TOOL = "kora_cost"
 TRACE_TOOL = "kora_attempt_trace"
@@ -108,7 +114,16 @@ EVALUATION_ACTION_TOOL = "kora_evaluation_action"
 CANDIDATES_TOOL = "kora_candidates"
 LAUNCHABLE_TOOL = "kora_launchable_graphs"
 RUN_TARGET_TOOLS = frozenset(
-    {CANCEL_TOOL, COST_TOOL, INPUTS_TOOL, RESULT_TOOL, ACTIONS_TOOL, ARTIFACTS_TOOL}
+    {
+        SIGNAL_TOOL,
+        RESOLVE_TOOL,
+        CANCEL_TOOL,
+        COST_TOOL,
+        INPUTS_TOOL,
+        RESULT_TOOL,
+        ACTIONS_TOOL,
+        ARTIFACTS_TOOL,
+    }
 )
 ADMIN_TOOLS = frozenset(
     {ADMIN_MEMBERS_TOOL, ADMIN_ACCOUNT_TOOL, ADMIN_IDENTITIES_TOOL, ADMIN_TOKENS_TOOL}
@@ -227,6 +242,14 @@ class ReviewArguments(ResultArguments):
     command: ReviewCommand | None = None
 
 
+class SignalArguments(ResultArguments, SignalRequest):
+    pass
+
+
+class ResolveArguments(ResultArguments, ResolveRunRequest):
+    pass
+
+
 class CancelArguments(ResultArguments):
     preview: StrictBool = True
     revision: Sha256 | None = None
@@ -334,6 +357,18 @@ class OperatingTools:
                         "finished and can no longer be cancelled."
                     ),
                     input_schema=CancelArguments.model_json_schema(),
+                ),
+                types.Tool(
+                    name=SIGNAL_TOOL,
+                    description="Deliver an event payload to an open Personal wait.",
+                    input_schema=SignalArguments.model_json_schema(),
+                ),
+                types.Tool(
+                    name=RESOLVE_TOOL,
+                    description="Resolve an interrupted Personal attempt using "
+                    "the kora_cancel preview revision. Retry can repeat "
+                    "external effects.",
+                    input_schema=ResolveArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name=COST_TOOL,
@@ -890,6 +925,40 @@ class OperatingTools:
         issue = invalid_path_id("run_id", arguments.get("run_id"))
         if issue is not None:
             return tool_result(issue.envelope(), is_error=True)
+        if name == SIGNAL_TOOL:
+            try:
+                signal = SignalArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error("Pass namespace, run_id, node, event and payload.")
+            return await self.invoke(
+                SIGNAL_TOOL,
+                self.client.signal_run(
+                    signal.namespace,
+                    signal.run_id,
+                    SignalRequest(
+                        node=signal.node, event=signal.event, payload=signal.payload
+                    ),
+                ),
+            )
+        if name == RESOLVE_TOOL:
+            try:
+                resolution = ResolveArguments.model_validate(arguments)
+            except ValidationError:
+                return usage_error(
+                    "Pass namespace, run_id, preview revision and retry or fail."
+                )
+            return await self.invoke(
+                RESOLVE_TOOL,
+                self.client.resolve_run(
+                    resolution.namespace,
+                    resolution.run_id,
+                    ResolveRunRequest(
+                        revision=resolution.revision,
+                        decision=resolution.decision,
+                        attempt_id=resolution.attempt_id,
+                    ),
+                ),
+            )
         if name == CANCEL_TOOL:
             return await self._cancel(arguments)
         if name in (COST_TOOL, INPUTS_TOOL, RESULT_TOOL):
@@ -928,6 +997,7 @@ class OperatingTools:
                     if "limit" in actions.model_fields_set
                     else None,
                     cursor=actions.cursor,
+                    lookup=actions.lookup,
                 ),
             )
         try:
@@ -1089,6 +1159,8 @@ class OperatingTools:
             | ListedArtifactLineage
             | TriggeredRun
             | CancelledRun
+            | ResolvedRun
+            | SignalledRun
             | RunCancellationPreview
             | SavedRunCost
             | SavedRunInputs

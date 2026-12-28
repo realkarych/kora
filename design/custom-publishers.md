@@ -2,6 +2,8 @@
 
 A publisher delivers a checked result to one installation-approved destination. The [publisher protocol](../src/kora/protocols/publisher.py) separates this authority from the Git reader, graph commands, worker credentials and event delivery. An incoming message cannot authorize a publication.
 
+The [Personal simulation](execution.md#personal-extensions) uses the same target types and response checks offline. Its synthetic identifiers and `dry_run` receipt cannot be used for live actions. A lookup in Personal returns the recorded simulation by intent digest.
+
 ## Choosing a destination
 
 | Destination | Fixed by the installation | Decision | Recovery after a lost create response |

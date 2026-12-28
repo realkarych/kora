@@ -134,3 +134,15 @@ To retry an eligible step once in the same personal run, import `Retry` from `ko
 ## Access limits in team installations
 
 In team mode, **Viewer** allows `kora runs`, `kora events`, `kora cost`, `kora artifacts`, `kora lineage`, and redacted `kora artifact` metadata. Reading `kora result`, `kora inputs`, `kora trace`, and unredacted `kora artifact` previews also requires `transcripts` (`403 API005` without it). Cancelling a run requires both **Viewer** and **Operator**.
+
+## Resolve an interrupted Personal attempt
+
+If an attempt remains in `execution_unknown` with `recovery_required` after restart, an Operator can close it explicitly. First check for effects in external systems. The preview displays the revision without cancelling the run. Substitute the revision and attempt ID and choose **one** of the last two commands.
+
+```sh
+kora cancel "$run_id" --namespace default --preview --json
+kora runs resolve "$run_id" --fail --attempt att_ID --revision SHA --namespace default --json
+kora runs resolve "$run_id" --retry --attempt att_ID --revision SHA --namespace default --json
+```
+
+Both decisions require evidence that the dispatcher and processes have stopped. Ambiguous evidence keeps the slot occupied. Use `--fail` to fail the attempt and free its slot. Use `--retry` to queue a new attempt with the same inputs, up to three attempts in total. Even a one-shot operation may repeat external effects. Without `--revision` the CLI fetches the current revision. After a lost response repeat the same decision with the original revision. For a normal wait use [event delivery](./extensions.md).

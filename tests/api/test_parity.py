@@ -195,6 +195,12 @@ def test_client_operations_resolves_inbox_and_keeps_other_methods_honest() -> No
     assert operations["preview_run_cancellation"] == {
         ("GET", "/api/v1/namespaces/{}/runs/{}/cancel-preview")
     }
+    assert operations["signal_run"] == {
+        ("POST", "/api/v1/namespaces/{}/runs/{}/signal")
+    }
+    assert operations["resolve_run"] == {
+        ("POST", "/api/v1/namespaces/{}/runs/{}/resolve")
+    }
     assert operations["cancel_run"] == {
         ("POST", "/api/v1/namespaces/{}/runs/{}/cancel")
     }

@@ -57,6 +57,8 @@ The authenticated `/api/v1/openapi.json` describes bearer-protected operations w
 | Find runs | `GET /api/v1/namespaces/{ns}/runs` | List runs across releases in descending creation time and run ID order |
 | Follow history | `/api/v1/namespaces/{ns}/runs/{run}/events` | Return only authorized, ordered and bounded events |
 | Preview cancellation | `GET /api/v1/namespaces/{ns}/runs/{run}/cancel-preview` | Return exact impact counts, a page of IDs and the revision to confirm |
+| Resolve interrupted work | `POST /api/v1/namespaces/{ns}/runs/{run}/resolve` | Verify process exit and apply an Operator decision to one Personal attempt |
+| Send a wait event | `POST /api/v1/namespaces/{ns}/runs/{run}/signal` | Verify the subscription and payload for an existing Personal run |
 | Cancel a run | `POST /api/v1/namespaces/{ns}/runs/{run}/cancel` | Recheck authority and revision under the run lock and report outstanding work |
 | Inspect an attempt | `GET /api/v1/namespaces/{ns}/runs/{run}/attempts/{attempt}/trace` | Require result access for the outline and every section |
 | Inspect run inputs | `GET /api/v1/namespaces/{ns}/runs/{run}/inputs` | Require current read and transcript access before previewing saved parameters |
@@ -545,6 +547,25 @@ An invalid filter returns HTTP 422 (`API003`). The error details give the field 
 Each page has `items`, `observed_at` and `next_cursor`. Pass a non-null continuation as `cursor` with the same namespace, filters and `limit` (1–100, default 50). Each request takes a fresh snapshot and resumes strictly after the last creation time and run ID in descending order. Each summary gives the graph, pinned version ID, run ID, status, target key and creation, start and finish times. The creation event supplies the initiator's kind and owner. The pinned graph account ID and revision are separate. Missing evidence and unsupported target keys are null. Inputs, credentials, prompts and transcripts are excluded.
 
 The public read requires a bearer token. The hidden `GET /console/api/v1/namespaces/{ns}/runs` mirror requires a same-origin live session and rejects Authorization headers. Both recheck namespace read access (team Viewer) on every page, forbid caching and enforce a five-second read deadline and a 1 MiB response limit. The team worker listener exposes neither route.
+
+### Personal operations
+
+Use the [Personal extension walkthrough](../docs/src/content/docs/extensions.md) for a complete example. Local provisioning uses `kora extensions install gv_ID NODE FILE`, `kora extensions remove gv_ID NODE`, `kora secrets set gv_ID NODE ALIAS` and `kora secrets remove gv_ID NODE ALIAS`. The machine owner supplies a single printable UTF-8 secret on piped stdin, up to 4096 bytes. Private module files are limited to 64 KiB. The HTTP and MCP surfaces never accept local paths or secret values for provisioning.
+
+`kora poll GRAPH gv_ID SENDER` accepts a single trusted `PollItem` on stdin and calls the pinned trigger endpoint. The caller checks the upstream source and advances its cursor after acceptance. The sender and delivery key determine the idempotency key. External senders use the signed webhook endpoint.
+
+Both run mutations require Operator access and recheck live grants under the run lock. The console aliases use the existing session and CSRF checks. A stale or ineligible mutation returns HTTP 409 (`API006`).
+
+| CLI | Operating MCP tool | JSON body after removing namespace and run ID |
+| --- | --- | --- |
+| `kora runs resolve run_ID --retry --attempt att_ID --revision SHA --json` | `kora_resolve_run` | `{"revision":"SHA","decision":"retry","attempt_id":"att_ID"}` |
+| `kora runs signal run_ID release confirmed --json` | `kora_signal_run` | `{"node":"release","event":"confirmed","payload":{"value":42}}` |
+
+Use exactly one of `--retry` and `--fail`. The [resolution](execution.md#resolve-an-interrupted-personal-attempt) request needs the cancellation preview revision. The CLI fetches it once when omitted. The optional attempt ID must match the single interrupted attempt. The response contains `run_id`, `attempt_id`, `decision` and a nullable `next_attempt_id`. For safe replay submit the same decision and revision.
+
+Signal reads a JSON object of up to 16 KiB from stdin. The response includes `run_id`, `node`, `event` and `wait_id`. Only an open matching subscription can accept delivery. A duplicate of the accepted observation while still open returns the same wait ID. A timeout, a conflicting observation or a completed wait rejects delivery.
+
+`kora actions run_ID --lookup DIGEST --receipt` selects a stored dry-run receipt. The corresponding HTTP query and `kora_actions` argument are `lookup`. The CLI flag `--receipt` selects JSON output. No command contacts a provider for dry runs.
 
 ### Cancel a run
 

@@ -68,7 +68,11 @@ from kora.ir.structured_output import (
     parse_structured_output,
     structured_output_digest,
 )
-from kora.models.action_status import ActionsQuery, ExternalActionPage
+from kora.models.action_status import (
+    ActionsQuery,
+    ExternalActionItem,
+    ExternalActionPage,
+)
 from kora.models.artifacts import (
     ARTIFACT_DETAIL_BYTES,
     ARTIFACT_PAGE_BYTES,
@@ -132,6 +136,10 @@ from kora.models.run_cancellation import (
     CancellationPreview,
     CancellationReceipt,
     CancelRunRequest,
+    ResolutionReceipt,
+    ResolveRunRequest,
+    SignalReceipt,
+    SignalRequest,
 )
 from kora.models.run_cost import COST_BYTES, RunCostTree
 from kora.models.run_events import (
@@ -232,6 +240,8 @@ EVAL_COMPARE_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/evals/compare"
 GRAPH_RUNS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
 RUN_EVENTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/events"
 CANCEL_PREVIEW_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cancel-preview"
+SIGNAL_RUN_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/signal"
+RESOLVE_RUN_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/resolve"
 CANCEL_RUN_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cancel"
 CANCEL_CURSOR = TypeAdapter(CancellationCursor)
 RUN_REVIEW_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/review"
@@ -502,6 +512,18 @@ class RunCancellationPreview:
     """Revision, impact counts and one page of affected node and attempt IDs."""
 
     response: CancellationPreview
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class SignalledRun:
+    response: SignalReceipt
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedRun:
+    response: ResolutionReceipt
     document: JsonObject
 
 
@@ -1801,6 +1823,54 @@ class KoraClient:
             response_limit=COMPACT_RESPONSE_BYTES,
         )
 
+    async def signal_run(
+        self, namespace: NamespaceName, run_id: RunIdentity, request: SignalRequest
+    ) -> SignalledRun:
+        """Deliver an operator event to an open Personal wait."""
+        validate_target(namespace, "run_id", run_id)
+
+        def decode(value: JsonObject) -> SignalledRun:
+            response = SignalReceipt.model_validate(value)
+            if (response.run_id, response.node, response.event) != (
+                run_id,
+                request.node,
+                request.event,
+            ):
+                raise ValueError("the response identifies a different wait")
+            return SignalledRun(response, value)
+
+        return await self._request_json(
+            "POST",
+            SIGNAL_RUN_PATH.format(ns=namespace, run=run_id),
+            decode,
+            body=request.model_dump(mode="json"),
+            response_limit=COMPACT_RESPONSE_BYTES,
+        )
+
+    async def resolve_run(
+        self, namespace: NamespaceName, run_id: RunIdentity, request: ResolveRunRequest
+    ) -> ResolvedRun:
+        """Resolve an interrupted attempt against a cancellation preview revision."""
+        validate_target(namespace, "run_id", run_id)
+
+        def decode(value: JsonObject) -> ResolvedRun:
+            response = ResolutionReceipt.model_validate(value)
+            if (
+                response.run_id != run_id
+                or request.decision != response.decision
+                or (request.attempt_id and response.attempt_id != request.attempt_id)
+            ):
+                raise ValueError("the response identifies a different resolution")
+            return ResolvedRun(response, value)
+
+        return await self._request_json(
+            "POST",
+            RESOLVE_RUN_PATH.format(ns=namespace, run=run_id),
+            decode,
+            body=request.model_dump(mode="json", exclude_none=True),
+            response_limit=COMPACT_RESPONSE_BYTES,
+        )
+
     async def cancel_run(
         self, namespace: NamespaceName, run_id: RunIdentity, request: CancelRunRequest
     ) -> CancelledRun:
@@ -2053,6 +2123,7 @@ class KoraClient:
         *,
         limit: str | None = None,
         cursor: EventCursor | None = None,
+        lookup: str | None = None,
     ) -> ListedActions:
         """Read recorded draft change request status for a run.
 
@@ -2060,7 +2131,7 @@ class KoraClient:
         `response.next_cursor` as `cursor` to continue.
         """
         validate_target(namespace, "run_id", run_id)
-        values = (("limit", limit), ("cursor", cursor))
+        values = (("limit", limit), ("cursor", cursor), ("lookup", lookup))
 
         def decode(value: JsonObject) -> ListedActions:
             response = ExternalActionPage.model_validate(value)
@@ -2070,6 +2141,11 @@ class KoraClient:
                 limit=DEFAULT_LIMIT if limit is None else int(limit), cursor=cursor
             )
             count = len(response.items)
+            if lookup is not None and any(
+                isinstance(item, ExternalActionItem) or item.intent_digest != lookup
+                for item in response.items
+            ):
+                raise ValueError("invalid receipt lookup")
             if count > query.limit or (
                 response.next_cursor is not None
                 and (count != query.limit or response.next_cursor == query.cursor)

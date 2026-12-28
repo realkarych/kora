@@ -75,7 +75,11 @@ from kora.engine.locks import LockError
 from kora.engine.outcome_records import prepare_outcome_record, receipt_document
 from kora.engine.readiness import version_readiness
 from kora.engine.repair_review import RepairReview
-from kora.engine.retry_history import personal_retry_policy, retry_allowed
+from kora.engine.retry_history import (
+    authorized_retry,
+    personal_retry_policy,
+    retry_allowed,
+)
 from kora.engine.run_settlement import (
     RunSettlementFailed,
     RunSettlementState,
@@ -568,6 +572,29 @@ async def _advance_successor(
     return failure or False
 
 
+async def advance_interrupted_failure(
+    context: ExpiryContext,
+    current: HeartbeatContext,
+    pin: GraphVersionPin,
+    limits: ExecutionContractReadLimits,
+) -> None:
+    if current.node.top_level:
+        await _advance_successor(
+            context,
+            current.node.node_path,
+            pin,
+            limits,
+            False,
+            current.attempt.id,
+            None,
+            False,
+            False,
+            False,
+            None,
+            None,
+        )
+
+
 async def _request_digest(
     authority: ExpiryContext, current: HeartbeatContext, cancelled: bool
 ) -> str | None:
@@ -1031,6 +1058,8 @@ async def _personal_retry(
     current: HeartbeatContext,
     graph: tuple[GraphVersionPin, ExecutionContractReadLimits],
     error: ErrorClass | None,
+    *,
+    personal_codex: bool,
 ) -> bool:
     pin, limits = graph
     stored = await acquire_graph_version(
@@ -1050,19 +1079,25 @@ async def _personal_retry(
         raise AgentCompletionRefused()
     number = current.attempt.number
     retry = node.retry
-    if retry is MISSING:
-        if number != 1:
-            raise AgentCompletionRefused()
-        return False
-    if (
-        not supported_dag(root)
-        or retry.max_attempts is MISSING
-        or number > retry.max_attempts
+    policy = personal_retry_policy(retry)
+    if retry is not MISSING and (
+        not supported_dag(root) or retry.max_attempts is MISSING
     ):
         raise AgentCompletionRefused()
-    if error is None:
+    if number > policy.max_attempts:
+        if not personal_codex or number > MAX_ATTEMPTS:
+            raise AgentCompletionRefused()
+        if not await authority.connection.scalar(
+            select(attempt.c.id).where(
+                attempt.c.node_instance_id == current.node.id,
+                attempt.c.number == number - 1,
+                attempt.c.error_class == ErrorClass.INFRASTRUCTURE.value,
+                authorized_retry(authority.scope.namespace_id, current.node.id),
+            )
+        ):
+            raise AgentCompletionRefused()
         return False
-    return retry_allowed(personal_retry_policy(retry), number, error)
+    return error is not None and retry_allowed(policy, number, error)
 
 
 async def finish_agent(
@@ -1097,7 +1132,13 @@ async def finish_agent(
             and (error is not None or current.attempt.number > 1)
         ):
             retrying = (
-                await _personal_retry(authority, current, graph, error)
+                await _personal_retry(
+                    authority,
+                    current,
+                    graph,
+                    error,
+                    personal_codex=personal_codex and not local_team,
+                )
                 and reason is not ExecutionFailureReason.WORKER_SHUTDOWN
             )
         await record_attempt_completion(

@@ -109,3 +109,5 @@ Keep `KORA_TOKEN`, your state directory, and `credentials` outside the agent's w
 - `operating` handles runtime discovery and inspection. Start by calling `kora_session` to list accessible namespaces, then inspect graphs (`kora_launchable_graphs`), start runs (`kora_trigger`), and read results (`kora_result`). Your MCP host lists every available tool and schema on startup.
 
 Both MCP servers reject duplicate JSON keys locally. On personal installations, calling team-only tools such as `kora_inbox` returns `API001`.
+
+On the `operating` server an Operator can send an event to a [waiting node](./extensions.md) with `kora_signal_run`, find a receipt with `kora_actions` and `lookup`, and [resolve interrupted work](./runs.md) with `kora_resolve_run`. The last tool takes `namespace`, `run_id`, `decision` (`retry` or `fail`) and `revision` from `kora_cancel` with `preview=true`. Optionally include `attempt_id`.
