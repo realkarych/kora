@@ -4,7 +4,8 @@ import { restoreFocus } from './runNavigation'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { exchangeReview, parseReview, type Review, type ReviewScope } from './api/runReview'
 import { isRecord } from './api/runEvents'
-import { DualAssessment, ProcessTiming, RecurringCause, VariantComparison } from './ProcessReview'
+import BenchmarkBuilder from './BenchmarkBuilder'
+import { BenchmarkScatter, DualAssessment, ProcessTiming, RecurringCause, VariantComparison } from './ProcessReview'
 import TaskWait from './TaskWait'
 
 type Props = ReviewScope & { slot: HTMLElement | null; visit: (run: string, offset: number) => boolean }
@@ -117,6 +118,8 @@ export default function RunReview(scope: Props) {
       <h3>{view.waits.length ? <>Task waits ({view.waits.length}) · {view.waits.filter(wait => wait.reason === 'review').length} for review</>
         : 'No task waits.'}</h3>
       {view.waits.map(wait => <TaskWait key={wait.step} {...wait} />)}
+      {view.operator && <BenchmarkBuilder scope={scope} sample={view.sample} profiles={view.profiles} refresh={() => { void load() }} />}
+      {view.matrices.map(report => <BenchmarkScatter key={report.key} report={report} />)}
       <ProcessTiming {...view.timing} />
       <details>
         <summary>Recent runs on this version · {view.sample.length}</summary>
@@ -135,7 +138,8 @@ export default function RunReview(scope: Props) {
         }}>
           <label>Task reference<input name="task" required maxLength={64} /></label>
           <label>Expected action<select name="expected">
-            {view.graph === 'flaky_test' ? <option value="change">Change the wait</option> : <>
+            {view.outcomes ? view.outcomes.map(outcome => <option key={outcome} value={outcome}>{outcome}</option>)
+              : view.graph === 'flaky_test' ? <option value="change">Change the wait</option> : <>
               <option value="inspect_test">Inspect test</option><option value="inspect_runner">Inspect runner</option>
               <option value="get_upstream_log">Get upstream log</option>
             </>}

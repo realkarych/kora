@@ -5,14 +5,16 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, field_validator, model_validator
 
-from kora.engine.eval_benchmark import Comparison
+from kora.engine.eval_benchmark import Comparison, Slot
 from kora.engine.eval_cases import EvalRecord, Reference, ReviewedCase
 from kora.engine.eval_costs import Costs, Effort, summarize_costs
+from kora.engine.improvement_proposals import choose_edit
 from kora.protocols.identity import Instant, Sha256
+from kora.protocols.improvement import ChangeKind, GraphEdit
 
 
 class CauseSource(EvalRecord):
-    origin: Literal["production", "evaluation", "judge", "improvement"]
+    origin: Literal["production", "evaluation", "judge", "improvement", "graph_pr"]
     task_class: Reference
     task_id: Reference
     version_id: Reference
@@ -64,6 +66,13 @@ class CauseGroup:
     reworked_runs: frozenset[str]
     evidence: frozenset[str]
     costs: Costs
+
+    def qualifies(self, min_tasks: int, severe_reason: str | None) -> bool:
+        if min_tasks < 2:
+            raise ValueError("recurrence requires at least two distinct tasks")
+        if severe_reason is not None:
+            return self.tasks == 1 and bool(severe_reason.strip())
+        return self.tasks >= min_tasks
 
 
 def recurring_causes(
@@ -122,10 +131,13 @@ class CauseReview:
         example: ReviewedCase,
         controls: tuple[ReviewedCase, ...],
         checker_sha256: str,
+        *,
+        kind: ChangeKind | None = None,
     ) -> "GraphChangeEvidence":
         if self.status != "confirmed" or not self.reviewer_id:
             raise ValueError("a human must confirm the cause before graph review")
         return GraphChangeEvidence(
+            kind=kind,
             status=self.status,
             confirmed_by=self.reviewer_id,
             controls=controls,
@@ -136,6 +148,7 @@ class CauseReview:
 
 
 class GraphChangeEvidence(EvalRecord):
+    kind: ChangeKind | None = None
     status: Literal["confirmed"]
     confirmed_by: Reference
     controls: Annotated[tuple[ReviewedCase, ...], Field(min_length=1, max_length=255)]
@@ -157,27 +170,36 @@ class GraphChangeEvidence(EvalRecord):
         ):
             raise ValueError("example must come from the confirmed group")
         cases = (self.example, *self.controls)
-        if len({case.task_id for case in cases}) != len(cases) or any(
-            case.task_class != self.example.task_class
-            or case.partition != self.example.partition
-            or not case.reproducible
-            for case in cases
+        if (
+            len({case.task_id for case in cases}) != len(cases)
+            or len({case.run_id for case in cases}) != len(cases)
+            or len({case.case_id for case in cases}) != len(cases)
+            or len({case.conditions.fixture_sha256 for case in cases}) != len(cases)
+            or any(
+                case.task_class != self.example.task_class
+                or case.version_id != self.example.version_id
+                or case.partition != self.example.partition
+                or not case.reproducible
+                for case in cases
+            )
+            or any(
+                control.task_id == row.task_id or control.run_id == row.run_id
+                for control in self.controls
+                for row in self.observations
+            )
         ):
             raise ValueError("expected independent reproducible controls")
-        if self.change is None:
-            raise ValueError("no checked graph change for this cause")
+        self.checked_edit()
         return self
 
+    def checked_edit(self) -> GraphEdit:
+        return choose_edit(
+            self.example.task_class, self.observations[0].reason, self.kind
+        )
+
     @property
-    def change(
-        self,
-    ) -> Literal["require_wait_for_update", "revise_quote_prompt"] | None:
-        reason = self.observations[0].reason
-        if self.example.task_class == "flaky_test" and reason == "fixed_delay":
-            return "require_wait_for_update"
-        if self.example.task_class == "ci_decision" and reason == "weak_quote":
-            return "revise_quote_prompt"
-        return None
+    def change(self) -> str:
+        return self.checked_edit().rule
 
     def ready_for_review(self, report: Comparison, candidate_id: str) -> bool:
         plan = report.plan
@@ -192,7 +214,10 @@ class GraphChangeEvidence(EvalRecord):
             or self.example.version_id != plan.current.version_id
             or plan.checker_sha256 != self.checker_sha256
             or plan.cases != (self.example, *self.controls)
-            or not any(c.variant_id == candidate_id for c in plan.candidates)
+            or not any(
+                c.variant_id == candidate_id and c.version_id != plan.current.version_id
+                for c in plan.candidates
+            )
         ):
             return False
         changes = report.changes(candidate_id)
@@ -201,7 +226,11 @@ class GraphChangeEvidence(EvalRecord):
         )
         return (
             not changes.incomplete
-            and any(s.case_id == self.example.case_id for s in changes.fixed)
+            and changes.fixed
+            == frozenset(
+                Slot(self.example.case_id, repeat)
+                for repeat in range(1, plan.repeats + 1)
+            )
             and candidate.pass_power_k == 1
         )
 
@@ -223,6 +252,10 @@ class Effect:
     checked: frozenset[str]
     recurred: frozenset[str]
     unknown: frozenset[str]
+
+    @property
+    def rollback_recommended(self) -> bool:
+        return bool(self.recurred)
 
     @property
     def status(

@@ -482,6 +482,7 @@ async def _start(
             "LANG",
             "KORA_WORKTREES_DIR",
             "KORA_PERSONAL_JUDGE",
+            "KORA_JUDGE_CONFIG",
             *VARIABLES.values(),
         )
         if key in environment

@@ -1,0 +1,115 @@
+from hashlib import sha256
+from typing import TYPE_CHECKING
+
+from kora.api.review_checks import check, fixture
+from kora.api.review_history import events
+from kora.api.review_judge import approved_excerpt
+from kora.db import run_reviews as store
+from kora.engine.judge import Fact, FactRef, ReviewAccess, RunEvidence, Source
+from kora.engine.judge_dispatch import ReviewInput
+from kora.ir.vcs_ref_json import canonical_bytes
+from kora.models.judge import JudgeRun
+from kora.models.run_review import ReviewInputError
+
+if TYPE_CHECKING:
+    from kora.api.run_review import Access
+
+
+class JudgeUnavailable(Exception):
+    pass
+
+
+async def current_input(access: "Access", operation: JudgeRun) -> ReviewInput:
+    await access.current()
+    ns, item = access.namespace, access.selected
+    run = "run_" + item.id
+    async with access.routes.results.database.read_snapshot(
+        deadline=access.deadline
+    ) as reader:
+        if await store.source(reader, ns, item.id) != item or not item.eligible(
+            access.now
+        ):
+            raise JudgeUnavailable
+        try:
+            sample = await fixture(reader, ns, item)
+        except ReviewInputError:
+            raise JudgeUnavailable from None
+        journal, partial = await events(reader, ns, item.id)
+    result = await access.read_result(item, sample)
+    if item.status == "succeeded" and result is None:
+        raise JudgeUnavailable
+    checked = check(sample, operation.expected, result, failed=item.status == "failed")
+    facts: list[Fact] = []
+    owned: tuple[str, ...] = ()
+    if result:
+        matches = [
+            row.id
+            for row in journal
+            if row.kind == "attempt.succeeded"
+            and row.attempt_id == result.attempt_id
+            and row.node_path == result.node_path
+        ]
+        if partial or len(matches) != 1:
+            raise JudgeUnavailable
+        owned = (result.attempt_id,)
+        event_id = matches[0]
+
+        def add(source: Source, text: str, digest: str, line: int = 1) -> None:
+            if source in operation.definition.rubric.criterion.required_sources:
+                facts.append(
+                    Fact(
+                        confirmed=True,
+                        source=source,
+                        excerpt=text,
+                        ref=FactRef(
+                            run_id=run,
+                            attempt_id=owned[0],
+                            event_id=event_id,
+                            artifact_digest=digest,
+                            line_ref=line,
+                        ),
+                    )
+                )
+
+        add("event", "attempt.succeeded", sha256(event_id.encode()).hexdigest())
+        if checked.check == "pass":
+            summary = sample.checker + " passed"
+            add("check", summary, sha256(summary.encode()).hexdigest())
+            if sample.ci and checked.answer:
+                quote = checked.answer.quote
+                excerpt = approved_excerpt(sample.ci.log, quote)
+                if excerpt:
+                    add(
+                        "log",
+                        excerpt,
+                        sample.digest,
+                        1 + sample.ci.log[: sample.ci.log.index(quote)].count("\n"),
+                    )
+            if sample.checkout is not None:
+                patch = canonical_bytes(dict(result.output))
+                add("diff", patch.decode(), sha256(patch).hexdigest())
+    return ReviewInput(
+        ReviewAccess(
+            principal=access.principal,
+            namespace_id=ns,
+            run_id=run,
+            owned_attempts=owned,
+            blind_arm=None,
+            judge_allowed=access.operator,
+            within_retention=item.eligible(access.now),
+        ),
+        RunEvidence(
+            namespace_id=ns,
+            run_id=run,
+            status="succeeded"
+            if result
+            else "failed"
+            if item.status == "failed"
+            else "cancelled",
+            origin="production",
+            visibility="full",
+            facts=tuple(facts),
+        ),
+        checked.answer,
+        checked.check,
+    )

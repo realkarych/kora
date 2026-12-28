@@ -404,8 +404,14 @@ class OperatingTools:
                     name=REVIEW_TOOL,
                     description=(
                         "Read timing and reviews. Supply command only for an explicit "
-                        "operator action. A selected judge can send sanitized evidence "
-                        "to the configured provider. Reuse the key on retry."
+                        "operator action, including remark, propose or graph_draft. "
+                        "Graph drafts stay local. A selected judge can send sanitized "
+                        "evidence to the configured provider. "
+                        "Preview with matrix_preview. Live matrix_run sends reviewed "
+                        "inputs to a configured provider and requires explicit "
+                        "spend authorization. Reuse the key on retry. "
+                        "Use judge_preflight before judge. Include blind_label "
+                        "on first submission to enable judge_calibrate."
                     ),
                     input_schema=ReviewArguments.model_json_schema(),
                 ),

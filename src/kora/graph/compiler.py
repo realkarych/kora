@@ -341,6 +341,12 @@ def lower(
                 "triggers": [{"kind": "manual"}],
                 "nodes": nodes,
                 **(
+                    {"review": syntax.assessment}
+                    if isinstance(syntax, (DagSyntax, ParameterGraph))
+                    and syntax.assessment
+                    else {}
+                ),
+                **(
                     {"subgraphs": syntax.subgraphs}
                     if isinstance(syntax, DagSyntax) and syntax.subgraphs
                     else {}

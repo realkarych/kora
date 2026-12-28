@@ -172,6 +172,11 @@ ALL_CONFIGS[AgentConfig]["mcp_servers"] = {
     "first": populated_mcp_server(),
     "second": populated_mcp_server(),
 }
+ALL_CONFIGS[AgentConfig]["output_schema"] = {
+    "type": "object",
+    "properties": {"outcome": {"type": "string"}, "reason": {"type": "string"}},
+    "required": ["outcome", "reason"],
+}
 ALL_CONFIGS[HumanInputConfig]["binds"] = deepcopy(REMAINING_POPULATED[HumanInputBinds])
 ALL_CONFIGS[BranchConfig] = {
     "cases": [
@@ -252,6 +257,15 @@ POPULATED[Subgraph] = {
 }
 POPULATED[Graph] = {
     **deepcopy(POPULATED[GraphBody]),
+    "review": {
+        "kind": "field_equals.v1",
+        "task": "triage",
+        "step": "first",
+        "field": "outcome",
+        "outcomes": ["ambiguous", "incomplete"],
+        "refusals": ["ambiguous", "incomplete"],
+        "baseline": "incomplete",
+    },
     "id": "graph",
     "version": "",
     "namespace": "example",

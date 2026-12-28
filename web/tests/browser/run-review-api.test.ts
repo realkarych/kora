@@ -23,6 +23,16 @@ await test('run review retains incomplete spend and routes a queue wait to an op
   assert.equal(view.waits[0]?.owner, 'Operator')
   assert.equal(view.timing.humanMinutes, null)
   assert.equal(view.operator, false)
+  assert.equal(view.outcomes, null)
+})
+
+await test('the server supplies review outcomes independently of the graph name', () => {
+  const snapshot = { ...report, graph: 'renamed', can_review: true, outcomes: ['domestic', 'customs', 'hold'] }
+
+  const view = parseReview(scope, snapshot)
+
+  assert.deepEqual(view.outcomes, snapshot.outcomes)
+  assert.equal(view.operator, true)
 })
 
 await test('foreign, expired and mismatched review entries are discarded', () => {

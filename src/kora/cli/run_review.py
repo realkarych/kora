@@ -77,6 +77,7 @@ def review_command(
         if (
             isinstance(view, RunReview)
             and view.graph == "ci_decision"
+            and not view.outcomes
             and view.can_review
             and not view.judge_enabled
         ):
@@ -85,6 +86,7 @@ def review_command(
             isinstance(view, ReviewReceipt)
             and view.entry is not None
             and (assessment := view.entry.assessment) is not None
+            and assessment.checker == "ci_decision.v1"
             and assessment.judge == "unavailable"
             and assessment.model is None
             and command is not None

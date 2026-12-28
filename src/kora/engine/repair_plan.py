@@ -61,6 +61,10 @@ class DraftPublisher:
     prepare: Callable[[BoundApprovalItem], DraftIntent]
 
 
+def legacy_product(repo: str, path: str) -> bool:
+    return repo == "checkout" and path == "tests/test_checkout.py"
+
+
 def repair_key(version: str, repo: str, base: str, path: str, check: str) -> str:
     request: JsonObject = {
         "graph_version": version,
@@ -148,10 +152,10 @@ def _label_key(item: BoundApprovalItem) -> str | None:
         "run_id",
         "attempt",
     }
-    if not isinstance(request, dict) or request.keys() != numbers | {
-        "owner_id",
-        "binding_id",
-    }:
+    if not isinstance(request, dict):
+        return None
+    fields = numbers | {"owner_id", "binding_id"}
+    if request.keys() not in (fields, fields | {"product_key"}):
         return None
     owner, binding = request["owner_id"], request["binding_id"]
     destination = item.form.get("destination")
@@ -166,9 +170,8 @@ def _label_key(item: BoundApprovalItem) -> str | None:
         != item.bound_digests.get("repair.initiator")
         or check is None
         or ref is None
-        or ref.repo != "checkout"
         or len(ref.base_commit) != 40
-        or ref.changed_paths != ("tests/test_checkout.py",)
+        or len(ref.changed_paths) != 1
         or isinstance(destination, dict)
         and destination.get("repository_id") != request["repository_id"]
     ):
@@ -193,6 +196,11 @@ def _label_key(item: BoundApprovalItem) -> str | None:
         ref.changed_paths[0],
         check,
     )
+    if "product_key" in request:
+        if request["product_key"] != key:
+            return None
+    elif not legacy_product(ref.repo, ref.changed_paths[0]):
+        return None
     return webhook_key(binding, repair_delivery(key, label))
 
 

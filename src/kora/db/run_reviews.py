@@ -1,3 +1,4 @@
+from base64 import urlsafe_b64encode
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
@@ -39,6 +40,7 @@ class ReviewSource:
     deployment_digest: str
     contract_digest: str
     retention: PayloadRetention | None
+    legacy_encoding: bool
 
     @property
     def expires_at(self) -> datetime | None:
@@ -96,19 +98,22 @@ async def source(
             bounded_text(connection, graph_version.c.status, 64),
             bounded_text(connection, graph_version.c.deployment_digest, 64),
             bounded_text(connection, graph_version.c.execution_contract_digest, 64),
+            graph_version.c.value_encoding_version.is_(None),
             exists().where(eval_observation.c.run_id == run.c.id),
             exists().where(experiment_ticket.c.run_id == run.c.id),
             run.c.rerun_of_run_id.is_not(None),
             or_(
                 run.c.idempotency_key.startswith("evaluation "),
                 run.c.idempotency_key.startswith("experiment "),
+                run.c.idempotency_key.startswith("kora/improvement/"),
+                run.c.idempotency_key.startswith("improvement "),
             ),
         )
         .select_from(run)
         .join(graph_version, graph_version.c.id == run.c.graph_version_id)
         .where(run.c.namespace_id == namespace, run.c.id == identity)
     )
-    raw, state, digest, contract, evaluation, experiment, rerun, reserved = (
+    raw, state, digest, contract, legacy, evaluation, experiment, rerun, reserved = (
         await connection.execute(statement)
     ).one()
     trigger = decode_strict_json(required_text(raw).encode(), 2048, 3)
@@ -118,7 +123,8 @@ async def source(
     elif evaluation or state == "trial":
         origin = "evaluation"
     elif (
-        not rerun
+        graph.name not in ("review_checkout_learning", "improve_ci_decision")
+        and not rerun
         and not reserved
         and state == "active"
         and isinstance(trigger, dict)
@@ -134,6 +140,7 @@ async def source(
         required_text(digest),
         required_text(contract),
         policies.get(identity),
+        legacy,
     )
 
 
@@ -170,6 +177,10 @@ def _document(value: object) -> str | None:
     return required_text(value) if value is not None else None
 
 
+def judge_key(delivery_id: str) -> str:
+    return ":" + urlsafe_b64encode(bytes.fromhex(delivery_id)).decode("ascii")
+
+
 async def entries(
     connection: AsyncConnection, identity: str, now: datetime, *, key: str | None = None
 ) -> tuple[SavedReview, ...]:
@@ -187,6 +198,8 @@ async def entries(
     )
     if key is not None:
         query = query.where(c.request_key == key)
+    else:
+        query = query.where(c.document.is_not(None), ~c.request_key.startswith("!"))
     rows = await connection.execute(query)
     return tuple(
         SavedReview(
@@ -297,3 +310,27 @@ async def pinned_sample(
         .limit(8)
     )
     return PinnedSample(identity, pinned, tuple((name, at) for name, at in rows))
+
+
+async def claim_improvement(
+    writer: AsyncConnection,
+    selected: ReviewSource,
+    improvement_id: str,
+    stage: Literal["propose", "graph_draft"],
+    now: datetime,
+    expires_at: datetime | None,
+) -> None:
+    marker = "!" + stage + "." + improvement_id[:48]
+    taken = await writer.scalar(
+        select(run_review.c.run_id)
+        .join(run, run.c.id == run_review.c.run_id)
+        .where(
+            run.c.graph_version_id == selected.graph.version_id,
+            run_review.c.request_key == marker,
+            _live(now),
+        )
+        .limit(1)
+    )
+    if taken is not None:
+        raise ValueError("improvement already reserved")
+    await reserve(writer, selected.id, marker, improvement_id, now, expires_at, None)

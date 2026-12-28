@@ -2036,7 +2036,13 @@ class KoraClient:
             if (
                 response.run_id != run_id
                 or response.key != command.key
-                or (response.entry.action if response.entry else "draft")
+                or (
+                    response.entry.action
+                    if response.entry
+                    else response.judge.action
+                    if response.judge
+                    else "draft"
+                )
                 != command.operation.action
             ):
                 raise ValueError("incorrect receipt")

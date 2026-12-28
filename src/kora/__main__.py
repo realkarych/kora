@@ -2423,7 +2423,13 @@ def compose_application(
 
     @evaluations.command(
         name="review",
-        help="Read evidence or use --action with a JSON command on stdin.",
+        help=(
+            "Read evidence or use --action with a JSON command on stdin. "
+            "Assess a run, remark, propose a change or create a local graph_draft. "
+            "Use judge_preflight before judge and judge_calibrate. "
+            "Preview with matrix_preview. Live matrix_run sends reviewed "
+            "inputs to a configured provider and requires spend authorization."
+        ),
     )
     def review_run(
         run_id: str,

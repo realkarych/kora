@@ -1,10 +1,11 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from hashlib import sha256
 
-from pydantic import TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.api.improvement_evidence import observations, signals
+from kora.api.review_contract import Legacy, contract, review_task
 from kora.api.run_cost_route import cost_tree
 from kora.api.run_event_route import DEBUG_KINDS, decode_run_event, event_debug_fields
 from kora.db import run_reviews as store
@@ -13,21 +14,21 @@ from kora.db.run_event_reads import read_event_details, read_run_event_page
 from kora.engine.approval_cost_totals import money_text
 from kora.engine.eval_causes import (
     CauseGroup,
-    CauseObservation,
     CauseReview,
     FollowUp,
     PinnedRelease,
     after_release,
     recurring_causes,
 )
-from kora.engine.eval_costs import Effort
+from kora.engine.improvement_proposals import allowed_edits
 from kora.engine.run_analytics import RunJournal, analyze_history, timing
+from kora.models.improvement import Finding
 from kora.models.run_events import RunEvent
 from kora.models.run_review import (
+    Assessment,
     Cause,
     Interval,
     Pending,
-    Reason,
     ReleaseEffect,
     ReviewEntry,
     RunReview,
@@ -65,7 +66,8 @@ def unpack(row: store.SavedReview, item: store.ReviewSource) -> ReviewEntry:
         raise ValueError("unfinished assessment")
     entry = ReviewEntry.model_validate_json(row.document)
     if (
-        entry.key != row.key
+        (store.judge_key(entry.judgment.delivery_id) if entry.judgment else entry.key)
+        != row.key
         or entry.run_id != "run_" + item.id
         or entry.version_id != "gv_" + item.graph.version_id
         or entry.expires_at != row.expires_at
@@ -79,6 +81,10 @@ def unpack(row: store.SavedReview, item: store.ReviewSource) -> ReviewEntry:
 class Group:
     view: Cause
     review: CauseReview
+    checker: str | None
+    sources: tuple[str, ...]
+    verification_runs: frozenset[str]
+    control_tasks: frozenset[str]
 
 
 def _cause_id(group: CauseGroup) -> str:
@@ -87,41 +93,13 @@ def _cause_id(group: CauseGroup) -> str:
     ).hexdigest()
 
 
-def _groups(task: str, entries: list[ReviewEntry]) -> dict[str, Group]:
-    seen: set[str] = set()
-    observations: list[CauseObservation] = []
-    for entry in entries:
-        assessment = entry.assessment
-        if not assessment or not assessment.attempt_id or assessment.attempt_id in seen:
-            continue
-        seen.add(assessment.attempt_id)
-        if not assessment.reason or assessment.check in ("incomplete", "error"):
-            continue
-        observations.append(
-            CauseObservation(
-                origin="production",
-                task_class=task,
-                task_id=assessment.task_id,
-                version_id=entry.version_id,
-                step=assessment.step,
-                reason=assessment.reason,
-                run_id=entry.run_id,
-                attempt_id=assessment.attempt_id,
-                outcome="succeeded",
-                intervention_ids=(),
-                evidence=(assessment.evidence,),
-                effort=Effort(
-                    human_minutes=None,
-                    execution_usd=None,
-                    verification_usd=None,
-                    judge_usd=None,
-                    improvement_usd=None,
-                    experiment_usd=None,
-                ),
-            )
-        )
+def cause_groups(task: str, entries: list[ReviewEntry]) -> dict[str, Group]:
+    evidence = {
+        (signal.attempt_id, signal.evidence): entry
+        for entry, signal in signals(entries)
+    }
     groups: dict[str, Group] = {}
-    for group in recurring_causes(tuple(observations), min_tasks=1):
+    for group in recurring_causes(observations(task, entries), min_tasks=1):
         digest = _cause_id(group)
         decision = next(
             (
@@ -131,7 +109,8 @@ def _groups(task: str, entries: list[ReviewEntry]) -> dict[str, Group]:
             ),
             None,
         )
-        reason = TypeAdapter(Reason).validate_python(group.key.reason)
+        reason = group.key.reason
+        edits = allowed_edits(task, reason)
         review = CauseReview(
             group,
             "confirmed"
@@ -143,6 +122,19 @@ def _groups(task: str, entries: list[ReviewEntry]) -> dict[str, Group]:
         )
         view = Cause(
             cause_id=digest,
+            task_class=task,
+            version_id=group.key.version_id,
+            interventions=group.interventions,
+            reworked_runs=tuple(sorted(group.reworked_runs)),
+            allowed_changes=edits,
+            finding=None
+            if edits
+            else Finding(
+                owner="graph_owner",
+                refusal_reason="unsupported_task_class"
+                if task not in ("ci_decision", "flaky_test")
+                else "no_bounded_change",
+            ),
             reason=reason,
             step=group.key.step,
             tasks=group.tasks,
@@ -150,12 +142,36 @@ def _groups(task: str, entries: list[ReviewEntry]) -> dict[str, Group]:
             attempts=group.attempts,
             status="hypothesis" if review.status == "pending" else review.status,
             proposed_change="require_wait_for_update"
-            if reason == "fixed_delay"
+            if edits and reason == "fixed_delay"
             else "revise_quote_prompt"
-            if reason == "weak_quote"
+            if edits and reason == "weak_quote"
             else None,
         )
-        groups[digest] = Group(view, review)
+        contributing = [
+            evidence[row.attempt_id, digest_id]
+            for row in group.observations
+            for digest_id in row.evidence
+        ]
+        checkers = {row.assessment.checker for row in contributing if row.assessment}
+        if len(checkers) > 1:
+            raise ValueError("inconsistent assessment checkers")
+        sources = tuple(sorted({run for row in contributing for run in row.sources}))
+        proposals = [
+            item for item in entries if item.cause_id == digest and item.proposal
+        ]
+        groups[digest] = Group(
+            view,
+            review,
+            next(iter(checkers), None),
+            sources,
+            frozenset(run for item in proposals for run in item.sources),
+            frozenset(
+                task_id
+                for item in proposals
+                if item.proposal
+                for task_id in item.proposal.control_tasks
+            ),
+        )
     return groups
 
 
@@ -173,47 +189,74 @@ async def follow_up(
         return []
     deadlines: list[datetime] = []
     release = PinnedRelease(version_id="gv_" + sample.version, pinned_at=sample.pinned)
-    observed: list[tuple[ReviewEntry, datetime]] = []
+    observed: list[tuple[list[ReviewEntry], datetime]] = []
+    pinned_task: str | None = None
     for identity, at in sample.runs:
         source = await store.source(reader, ns, identity)
         if not source.eligible(now):
             continue
-        for saved in await store.entries(reader, identity, now):
-            if not saved.document:
-                continue
-            entry = unpack(saved, source)
-            if entry.assessment:
-                observed.append((entry, at))
-                if entry.expires_at:
-                    deadlines.append(entry.expires_at)
-                break
+        if pinned_task is None:
+            pinned_task = review_task(
+                await contract(reader, ns, source), source.graph.name
+            )
+        records = [
+            unpack(saved, source)
+            for saved in await store.entries(reader, identity, now)
+            if saved.document
+        ]
+        observed.append((records, at))
+        deadlines.extend(row.expires_at for row in records if row.expires_at)
     for digest, group in groups.items():
         checks: list[FollowUp] = []
-        for entry, at in observed:
-            result = entry.assessment
-            if result is None or result.step != group.view.step:
-                continue
-            recurred: bool | None = None
-            if result.reason == group.view.reason:
-                recurred = True
-            elif result.check == "pass" and (
-                group.view.reason != "weak_quote" or result.judge == "supports"
-            ):
-                recurred = False
-            checks.append(
-                FollowUp(
-                    origin="production",
-                    task_class=item.graph.name,
-                    task_id=result.task_id,
-                    version_id=entry.version_id,
-                    step=result.step,
-                    reason=group.view.reason,
-                    observed_at=at,
-                    recurred=recurred,
+        for records, at in observed:
+            for entry, result in signals(records):
+                if (
+                    pinned_task != group.view.task_class
+                    or result.step != group.view.step
+                    or (
+                        isinstance(result, Assessment)
+                        and group.checker is not None
+                        and result.checker != group.checker
+                    )
+                    or entry.run_id in group.verification_runs
+                    or result.task_id in group.control_tasks
+                ):
+                    continue
+                recurred: bool | None = None
+                if result.reason == group.view.reason:
+                    recurred = True
+                elif (
+                    isinstance(result, Assessment)
+                    and result.check == "pass"
+                    and (
+                        group.view.reason != "weak_quote" or result.judge == "supports"
+                    )
+                    and group.view.reason
+                    in (
+                        "weak_quote",
+                        "wrong_action",
+                        "fixed_delay",
+                        "short_timeout",
+                        "invalid_output",
+                    )
+                ):
+                    recurred = False
+                checks.append(
+                    FollowUp(
+                        origin="production",
+                        task_class=group.view.task_class,
+                        task_id=result.task_id,
+                        version_id=entry.version_id,
+                        step=result.step,
+                        reason=group.view.reason,
+                        observed_at=at,
+                        recurred=recurred,
+                    )
                 )
-            )
         effect = after_release(group.review.group, release, tuple(checks))
         summary = ReleaseEffect(
+            previous_version=effect.previous_version_id,
+            rollback_recommended=effect.rollback_recommended,
             pinned_version=release.version_id,
             pinned_at=release.pinned_at,
             status=effect.status,
@@ -221,10 +264,8 @@ async def follow_up(
             recurred=len(effect.recurred),
             unknown=len(effect.unknown),
         )
-        groups[digest] = Group(
-            Cause.model_validate({**group.view.model_dump(), "follow_up": summary}),
-            group.review,
-        )
+        view = Cause.model_validate({**group.view.model_dump(), "follow_up": summary})
+        groups[digest] = replace(group, view=view)
     return deadlines
 
 
@@ -302,8 +343,14 @@ async def history(
                         seconds=(wait.end - wait.start).total_seconds(),
                     )
                 )
-    records.sort(key=lambda row: row.at, reverse=True)
-    groups = _groups(selected.graph.name, records)
+    records.sort(key=lambda row: (row.at, row.action == "reject"), reverse=True)
+    rule = (
+        await contract(reader, ns, selected)
+        if transcripts and selected.eligible(now)
+        else None
+    )
+    task = review_task(rule, selected.graph.name)
+    groups = cause_groups(task, records)
     deadlines = await follow_up(reader, ns, selected, now, groups)
     deadlines.extend(row.expires_at for row in records if row.expires_at)
     if transcripts and selected.eligible(now) and selected.expires_at:
@@ -358,13 +405,10 @@ async def history(
         usd_estimate=money_text(analyzed.spend.total_usd),
         entries=tuple(entry for entry in records if entry.run_id == run),
         causes=tuple(group.view for group in groups.values()),
-        can_review=operator
-        and transcripts
-        and selected.eligible(now)
-        and selected.graph.name in ("ci_decision", "flaky_test"),
-        judge_enabled=operator
-        and transcripts
-        and judge_enabled
-        and selected.graph.name == "ci_decision",
+        can_review=operator and rule is not None,
+        outcomes=rule.outcomes
+        if operator and rule and rule != selected.graph.name
+        else (),
+        judge_enabled=operator and judge_enabled and rule is Legacy.CI,
     )
     return view, groups

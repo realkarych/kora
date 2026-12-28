@@ -9,18 +9,115 @@ Open **Task waits and process review** on the current run in Console. An enginee
 | GET returns `RunReview` | `kora eval review RUN` | `kora_run_review(namespace, run_id)` |
 | POST accepts `ReviewCommand` and returns `ReviewReceipt` | `kora eval review RUN --action` reads JSON on stdin | `kora_run_review(namespace, run_id, command)` |
 
-The server publishes the [wire types](../src/kora/models/run_review.py) in OpenAPI when saved results are available. The same-origin Console route uses the session and requires CSRF protection on POST. Requests take at most five seconds with up to 64 KiB of JSON and a 512 KiB response. Reads neither call a provider nor write data.
+The server publishes the [wire types](../src/kora/models/run_review.py) in OpenAPI when saved results are available. The same-origin Console route uses the session and requires CSRF protection on POST. Reads take at most five seconds. Commands allow up to 64 KiB of JSON and a 512 KiB response. POST requests allow 15 seconds for a configurable judge installation and 12 seconds for a benchmark provider. When both are configured, the longer deadline applies. Reads neither call a provider nor write data.
 
 Read permission exposes [timings](run-analytics.md) and cost coverage for the selected run and up to seven recent production peers of the same version. Each journal covers at most 400 events. An open wait has no known end. The sum of work across branches can exceed elapsed time. Transcript access also exposes up to 16 recent retained entries for the selected run and groups derived from the sample. The API rechecks authority before delivery.
 
-Every command requires Operator and transcript access. Use a stable, non-sensitive `key` and an `operation` object. A saved key binds the actor and full command to the selected run. Retry an uncertain request unchanged. Changing the payload under a saved key conflicts. A different key requests new work. Drafts and previews leave no saved entry.
+Every command requires Operator and transcript access. Use a stable, non-sensitive `key` and an `operation` object. A saved key binds the actor and full command to the selected run. Retry an uncertain request unchanged. Changing the payload under a saved key conflicts. A different key requests new work. The case export action `draft` and both comparison previews (`preview` and `matrix_preview`) leave no saved entry. The separate `graph_draft` action saves its receipt.
 
-Only finished production recordings with a known, live retention snapshot qualify. The API checks the persisted trigger, version and evaluation or experiment links. It excludes reruns, trial versions and unrecognized origins. Every source must belong to the authorized namespace. Derived records expire with the earliest applicable transcript or artifact deadline across all sources. See [storage](data.md#ordering-and-migration).
+Only finished production recordings with a known, live retention snapshot qualify. Drafting, assessment and comparison require complete saved inputs within 16 KiB per recording. The API checks the persisted trigger, version and evaluation or experiment links. It excludes reruns, trial versions and unrecognized origins. Every source must belong to the authorized namespace. Derived records expire with the earliest applicable transcript or artifact deadline across all sources. See [storage](data.md#ordering-and-migration).
+
+## Declare a review rule
+
+Use `Review` from `kora.graph` on a local graph with a structured result. Pick one top-level agent or command and a required string field of its output. The field can belong to an intermediate step. For example, an order router can review the shipping decision even if the final step returns a receipt.
+
+```python
+from typing import Literal
+
+from pydantic import BaseModel
+
+from kora import Graph
+from kora.graph import PARAMS, Input, Review, Runtime, node
+from kora.harness import Harness
+
+
+class Parcel(BaseModel):
+    country: str
+
+
+class Route(BaseModel):
+    lane: Literal["domestic", "customs", "hold"]
+
+
+@Graph(
+    namespace="default",
+    runtime=Runtime.LOCAL,
+    params=Parcel,
+    review=Review(
+        task="shipping",
+        step="route",
+        field="lane",
+        outcomes=["domestic", "customs", "hold"],
+        refusals=["hold"],
+        baseline="hold",
+    ),
+)
+def parcel_router():
+    _route = node.agent(
+        "route",
+        harness=Harness.CODEX,
+        inputs=[Input("data", PARAMS)],
+        prompt="Choose domestic for US, customs for FR and hold otherwise.",
+        output_schema=Route,
+    )
+```
+
+Choose a stable task name and up to 32 distinct non-sensitive labels. Each reference starts with an ASCII letter or digit and uses at most 64 ASCII letters, digits, dots, underscores or hyphens. The step must also be a valid node ID. List every refusal, or use an empty list. Choose a constant baseline from the vocabulary before comparing runs. Here it always holds the parcel.
+
+The compiler and deployment checks validate the target. The version stores `graph.review` with kind `field_equals.v1`. The API reads the verified version pinned by the run. A pass requires a successful recording, a retained verified output for that step and exact equality with the expected label. An unknown output fails. A missing or skipped output is incomplete. The rule grants no installation, module, model, secret or publication rights. Each installation still checks the graph and authorizes the caller independently.
+
+With exactly one Personal `node.evaluate` and no explicit rule, review selects that step's `outcome` automatically. The task is `evaluator`, the baseline is `fail`, and `fail` and `incomplete` count as refusals. Use `pass`, `fail` or `incomplete` as the expected outcome. An evaluator error cannot pass this check. For example, a graph may correctly return `incomplete` on a sample of 99 measurements. Its assessment then passes against an independently reviewed expectation of `incomplete`. The worker ran the version's pinned module when producing the recording. Review never loads or executes the module. Declare an explicit rule when several evaluators exist or to distinguish related tasks.
 
 ## Evaluate and curate
 
-- `assess` takes a stable task reference, an expected behavior and optional `judge`. For `ci_decision`, check the action and a nonempty literal quote in the saved log. For the exact synthetic [checkout fixture](../examples/flaky-test/README.md), use `change` and check the saved edit on ordinary, missing and stale updates. A fixed sleep fails even if every ordinary run passes. No submitted code executes. A run's completion, its mandatory check and its advisory judgment remain separate.
-- `draft` takes `case_id`, `task_id`, `revision` and `source`. It returns identifiers and digests with `reproducible=false`. Inspect the fixture, verify the revision and remove sensitive content before adding a [reviewed example](../src/kora/protocols/eval_cases.py) to Git. Record the partition, reviewer, label revision, expected behavior and sanitization outcome. The curator attests to reproducibility. The API checks live recordings against the supplied pins. It cannot certify Git review or fetch an arbitrary repository.
+Read `can_review` before submitting a command. For custom rules, eligible operators also receive the allowed `outcomes`. The original CI and checkout examples retain their existing wire format. For example, pipe the following JSON into `kora eval review RUN --action --namespace default --json` or supply it as the `command` for `kora_run_review`.
+
+```json
+{"key":"parcel-17-check","operation":{"action":"assess","task_id":"parcel-17","expected":"customs"}}
+```
+
+- `assess` takes a stable task reference, an expected behavior and optional `judge`. For `ci_decision`, check the action and a nonempty literal quote in the saved log. For either exact synthetic [checkout input](../src/kora/api/review_checks.py) (the recorded failure or the four-second boundary case), use `change` and check the saved edit on ordinary, missing and stale updates. A fixed sleep fails even if every ordinary run passes. No submitted code executes. A run's completion, its mandatory check and its advisory judgment remain separate.
+- `draft` takes `case_id`, `task_id`, `revision` and `source`. It returns identifiers, digests and the custom review rule, when present, with `reproducible=false`. Inspect the fixture, verify the revision and remove sensitive content before adding a [reviewed example](../src/kora/protocols/eval_cases.py) to Git. Record the partition, reviewer, label revision, expected behavior and sanitization outcome. The curator attests to reproducibility. The API checks live recordings against the supplied pins. It cannot certify Git review or fetch an arbitrary repository.
+
+To reuse a Git case, keep the draft pins and rule intact, add the reviewed fields and set `reproducible=true` only after verification. Supply the document as `operation.example` on `assess`, with matching `task_id` and `expected`. The selected run may be the source or a new production recording with identical inputs and rule. Both sources must still be accessible and retained. Use the same example for `preview` and `benchmark`. Renaming the graph does not change the rule. Changing any part of the rule requires a new comparison with matching pins.
+
+## Configurable judge
+
+Use the same review POST, `kora eval review RUN --namespace NS --action --json` on stdin or `kora_run_review` with a command. Check `configurable_judge` in the read response. An administrator must [install a peer and authorize the namespace](evaluators-and-judge.md#configuring-the-installation). The [definition](../src/kora/models/judge.py) accepts the ordinary [AgentConfig](../src/kora/ir/config.py) alongside its provider, limits, resource pins and rubric. Supply the whole definition on every command. For example, start with a preflight on a retained CI decision.
+
+```json
+{
+  "key": "quote-1",
+  "operation": {
+    "action": "judge_preflight",
+    "definition": {
+      "agent": {
+        "harness": "claude",
+        "model": "claude-sonnet-5-5",
+        "workspace": {"repo": "local"},
+        "prompt": "Evaluate only the cited evidence."
+      },
+      "provider": "anthropic",
+      "limits": {"tokens": 4096, "steps": 1, "seconds": 10, "parallelism": 1},
+      "rubric": {
+        "owner": "ci",
+        "version": "cause.v1",
+        "criterion": {
+          "id": "cause",
+          "question": "Does the quote explain the cause of the failure?",
+          "required_sources": ["log"],
+          "impact": "human_review"
+        }
+      }
+    }
+  }
+}
+```
+
+1. `judge_preflight` checks the policy and current worker inventory without sending run evidence, spending model tokens or writing a review. Inspect `judge.status`, `reason` and `settings_digest`. No option, model or resource is silently substituted. A missing or unauthorized recording returns `unavailable`.
+2. For a skill, put its name in `agent.skills` and its matching `{name, sha256}` pin in the ordered `definition.skills` array. Use only logical bindings in `agent.mcp_servers`, for example `{"ci_logs":{"type":"http","digest":"sha256:…"}}`. Supply `name`, `transport`, bare `digest`, `tools_list_sha256` and an explicit `tools` list in each `definition.mcp_servers` pin. A named `agent.subagents` entry needs a description, prompt and explicit subset of `agent.tool_policy.allow`. Reserve a step per helper plus one for the judge.
+3. Change the action to `judge` and add `expected` beside `definition`, for example `"expected":"get_upstream_log"`. Only a passing check can reach a worker. The API selects requested facts from the filtered CI log, successful attempt event, passing check and checked synthetic checkout edit. Missing required facts yield `insufficient_evidence`. No raw transcript is sent. The result in `entry.judgment` includes citations by event ID, a provisional label, an explicit `uncalibrated` flag and separate `usage.origin="judge"`. Unknown pricing blocks calibrated use. Retrying the same key, rubric version and settings on the same run reuses the reservation. A changed rubric version or settings digest can spend again even with the same key.
+4. For blind calibration include `blind_label` on each sample's first `judge` request. Choose `supports`, `does_not_support` or `insufficient_evidence` before seeing the model verdict. Then use `judge_calibrate` with the same definition and a `samples` array of up to 16 distinct `{run_id, key}` pairs. Use the first sample as the route run. The report requires all three labels, exact agreement and zero false passes or fails. It reports disagreements without running the model. To apply it to another saved judgment, use that held-out run as the route run and set `target_key` to its judge key. A negative verdict on a human-review criterion yields `needs_human_review`. The report expires with its earliest source.
 
 ## Optional CI quote judge
 
@@ -34,8 +131,20 @@ The endpoint returns uncompressed `application/json` containing `JudgeReply` wit
 
 ## Compare and follow up
 
+For a [matrix of recorded or live variants](eval-analysis.md#compare-models-on-one-pinned-version), use `matrix_preview` and `matrix_run`. Recorded matrices read the step selected by the pinned review rule. Live inference supports the isolated CI and synthetic checkout fixtures and requires explicit spend authorization. The paired comparison below supplies evidence for graph changes.
+
 1. Submit `preview` with a `cases` array of reviewed `example` and `candidate_run_id` pairs. The first example anchors the route. Use distinct tasks in one partition and two pinned graph versions. Each pair needs matching inputs. Supply optional `human_minutes` in code, baseline and candidate order. Add up to two further rounds per case using `additional` with fresh recording IDs for both versions and optional effort. Every case needs the same number of rounds.
 2. Check the plan digest, counts and recorded costs. An optional `soft_usd` is a canonical decimal string. Missing prices leave `usd_estimate` null and retain a known subtotal. A `benchmark` request must repeat the cases and threshold with the preview digest. Unknown or excessive cost requires explicit `accept_unknown_or_over=true`.
 3. The [recorded comparison](eval-analysis.md) checks a plain rule and two saved outputs sequentially. Limits are eight cases, 36 slots, four attempts and 400 events per recording. It starts no graph, model, publication, trigger or external write. Each completed triple checkpoints progress. Send `stop` with the benchmark key to freeze an unfinished report. A late checkpoint cannot undo cancellation. Inspect each regression, first-round passes, passes on every round and missing observations. Model identity is unverified. This exercise supplies no live qualification.
-4. Inspect the latest assessment per attempt. A single example is a hypothesis. Use `confirm` or `reject` with the observed `cause_id` and a non-sensitive reason code. Changed evidence requires a new decision. A `handoff` takes a confirmed cause, benchmark key, identical cases and threshold. The server rechecks the target, at least one independent control, complete costs and effort, the fix and candidate passes. The receipt identifies the proposed change and sources for separate graph review. A person must prepare the change, review a separate PR and decide on release.
-5. After explicitly pinning another active version, reopen the earlier cause. Follow-up considers up to eight recent runs created since the pin and eligible assessments of new production tasks. Missing observations cannot establish improvement. A rollout or a short sample cannot establish pilot benefit.
+
+## Review a recurring cause and draft a graph change
+
+Use the same review endpoint, CLI command and MCP tool above. The [command models](../src/kora/models/improvement.py) reject extra fields. Each action needs a separate request key. The [offline scenario](../tests/api/test_improvement_routes.py) exercises the complete sequence with a CI quote failure, a manual correction and two rounds of controls.
+
+1. Inspect the latest assessment per attempt. Use `remark` to record a review signal on a completed production attempt, including a successful run. Supply `task_id`, `attempt_id`, a short non-sensitive `reason` code and an optional `intervention_id` for manual rework. The server obtains the step and outcome from the journal. Keep the task ID stable across retries and use different IDs for independent incidents. The dedicated learning graphs and runs keyed under `kora/improvement/` cannot contribute production evidence.
+2. Read `causes`. Check the affected tasks, attempts, interventions, reworked runs and exact `allowed_changes`. A finding with `owner=graph_owner` and a `refusal_reason` calls for investigation by the graph owner. Generic remarks are available even if the graph has no built-in assessment. Use `confirm` or `reject` with the observed `cause_id` and a reason code. Confirmation applies only to the current evidence.
+3. Keep the current default explicitly pinned while a human prepares a separate candidate version and recordings under the [bounded edit rules](eval-analysis.md#bounded-graph-changes). Use the target run as the route anchor. Curate a target and at least one independent control and request a `preview` as above. Then send `propose` with `cause_id`, `kind`, `cases`, the same optional `soft_usd` and the preview's `plan_digest`. The default `min_tasks` is two. Supply `severe_reason` explicitly to escalate a single serious case. Save the proposal key.
+4. Run `benchmark` with the same plan. A different reviewer with Operator, transcript and approval access sends `graph_draft` with `cause_id`, `proposal_key`, `benchmark_key`, identical `cases` and the same optional budget. The reviewer must differ from both the proposer and the person who confirmed the cause. Rejection, changed evidence or an incomplete replay prevents the draft. The older `handoff` command returns comparison evidence only and cannot create a draft.
+5. Inspect `entry.graph_draft`. It records a local draft for the graph with a proposed branch under `kora/improvement/`, the bounded edit and pinned proof. The API creates no Git ref, external PR, deployment or default pin. Keep a product repair on its own commit-bound Inbox and publisher path. A human reviews and publishes the graph change separately.
+
+After explicitly pinning another active version, reopen the earlier cause. Follow-up considers up to eight recent runs since the pin. The report distinguishes `no_observations` (no eligible observations), `incomplete` (unresolved evidence), `not_seen` (checked without recurrence) and `recurred`. When `rollback_recommended` is true, review the previous version and any explicitly pinned schedules. Kora leaves both unchanged.

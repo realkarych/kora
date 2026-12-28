@@ -2,7 +2,7 @@ import asyncio
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, StrictInt
 
@@ -13,6 +13,7 @@ from kora.engine.repair_plan import (
     CheckedChange,
     DraftPublisher,
     RepairPlan,
+    legacy_product,
     repair_delivery,
     review_form,
 )
@@ -26,10 +27,42 @@ from kora.plugins.vcs.git.local_candidate import (
     LocalCandidateError,
     LocalCandidateRepository,
 )
+from kora.protocols.identity import Sha256
 from kora.standalone.repair_check import RepairCheck, RepairCheckRefused
 from kora.standalone.repair_publisher import configured_publisher
 
 GitHubId = Annotated[StrictInt, Field(gt=0, le=2**63 - 1)]
+
+
+class ProductIntake(StartRecord):
+    kind: Literal["product"]
+    binding_id: StoredIdentifier
+    repository_id: GitHubId
+    repo: str
+    path: str
+    check_sha256: Sha256
+
+
+class RepairSettings(StartRecord):
+    graph_version: str
+    repo: str
+    base_commit: str
+    path: str
+    check_socket: str
+    check_sha256: Sha256
+    intake: ProductIntake | None = None
+
+    def admits_label(self, request: "RepairLabel") -> bool:
+        if self.intake is None:
+            return legacy_product(self.repo, self.path)
+        return self.intake == ProductIntake(
+            kind="product",
+            binding_id=request.binding_id,
+            repository_id=request.repository_id,
+            repo=self.repo,
+            path=self.path,
+            check_sha256=self.check_sha256,
+        )
 
 
 class RepairLabel(StartRecord):
@@ -46,6 +79,13 @@ class RepairLabel(StartRecord):
         return {
             name: str(value) for name, value in self.model_dump(mode="json").items()
         }
+
+
+class BoundProductLabel(RepairLabel):
+    product_key: str = Field(exclude=True)
+
+    def request(self) -> JsonObject:
+        return super().request() | {"product_key": self.product_key}
 
 
 def read_label(raw: str) -> RepairLabel:
@@ -148,34 +188,15 @@ def read_repair(
     publication: str | None = None,
     label: str | None = None,
 ) -> RepairPlan:
-    config = decode_strict_json(raw.encode(), 16_384, 1)
-    if not isinstance(config, dict) or config.keys() != {
-        "graph_version",
-        "repo",
-        "base_commit",
-        "path",
-        "check_socket",
-        "check_sha256",
-    }:
-        raise ValueError("invalid repair settings")
-    version, repo, base, path, endpoint, digest = (
-        config["graph_version"],
-        config["repo"],
-        config["base_commit"],
-        config["path"],
-        config["check_socket"],
-        config["check_sha256"],
-    )
+    config = RepairSettings.model_validate(decode_strict_json(raw.encode(), 16_384, 2))
+    version, repo, base = config.graph_version, config.repo, config.base_commit
+    path, endpoint, digest = config.path, config.check_socket, config.check_sha256
     if (
-        not isinstance(version, str)
-        or not version.startswith("gv_")
+        not version.startswith("gv_")
         or not is_identifier(version[3:])
-        or not isinstance(repo, str)
         or repo not in repositories
-        or not isinstance(base, str)
-        or not isinstance(path, str)
-        or not isinstance(endpoint, str)
-        or not isinstance(digest, str)
+        or config.intake is not None
+        and label is None
     ):
         raise ValueError("invalid repair settings")
     repository = LocalCandidateRepository(
@@ -196,13 +217,16 @@ def read_repair(
     if label is not None:
         request = read_label(label)
         if (
-            repo != "checkout"
+            not config.admits_label(request)
             or len(base) != 40
-            or path != "tests/test_checkout.py"
             or publisher is not None
             and publisher.destination["repository_id"] != str(request.repository_id)
         ):
             raise ValueError("invalid repair label")
+        if config.intake:
+            request = BoundProductLabel.model_validate(
+                {**request.model_dump(), "product_key": key}
+            )
         key = webhook_key(request.binding_id, label_delivery(key, request))
     local = LocalRepair(repository, checker, publisher, request)
     return RepairPlan(
