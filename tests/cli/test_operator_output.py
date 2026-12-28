@@ -249,6 +249,8 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
         ),
         (["experiment"], ["recorded team installation", "KORA_URL", "KORA_TOKEN"]),
         (["runs"], ["Supply each filter only once"]),
+        (["result"], ["kora events", "kora-ID.patch", "KORA_WORKTREES_DIR"]),
+        (["artifacts"], ["kora events", "kora-ID.patch", "KORA_WORKTREES_DIR"]),
         (
             ["run"],
             [
@@ -256,6 +258,8 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
                 "Optional. Omit for a new run.",
                 "reuse the same key and inputs",
                 "Repeat for each input",
+                "kora-ID.patch",
+                "KORA_WORKTREES_DIR",
             ],
         ),
     ],

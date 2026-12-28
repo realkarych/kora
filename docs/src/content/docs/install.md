@@ -38,10 +38,9 @@ kora demo
 </div>
 </div>
 
-The first few lines should look like this for [v0.1.2](https://github.com/realkarych/kora/releases/tag/v0.1.2).
+`kora --version` prints your installed version. The [latest CLI release](https://github.com/realkarych/kora/releases/latest) may be newer. Check that `kora demo` prints the following preview.
 
 ```text
-kora 0.1.2
 Feedback preview. No deployment or agent run.
   M1  My parcel is missing.
   M2  I was charged twice.

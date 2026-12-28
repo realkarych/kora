@@ -30,7 +30,7 @@ The [PostgreSQL fixture](../tests/support/databases.py) pulls the official image
 
 ### User documentation
 
-The [root README](../README.md) leads from the package install to the [CI tutorial](https://realkarych.github.io/kora/). The home page uses the [same graph](../examples/ci-decision/graph.py) for the download and code preview. Its four lessons cover compilation, an optional live run, checking the evidence and learning from a rejected fix. The recorded path needs no service or model. Worked CLI examples sit beside the [feedback](../examples/feedback/README.md) and [weekly report](../examples/weekly-report/README.md) graphs.
+The [root README](../README.md) leads from the package install to the [CI tutorial](https://realkarych.github.io/kora/). The tutorial links to the latest CLI release. The offline lessons identify the specific source archive used for their examples. The home page uses the [same graph](../examples/ci-decision/graph.py) for the download and code preview. Its four lessons cover compilation, an optional live run, checking the evidence and learning from a rejected fix. The recorded path needs no service or model. Worked CLI examples sit beside the [feedback](../examples/feedback/README.md) and [weekly report](../examples/weekly-report/README.md) graphs.
 
 The guide uses Astro Starlight for static HTML, localized navigation and Pagefind search. Its [package](../docs/package.json) uses the same Node and pnpm versions as the console and has its own lockfile. The [overrides](../docs/pnpm-workspace.yaml) keep Starlight's MDX dependency compatible with its Markdown processor and select patched selector packages for SVG processing.
 

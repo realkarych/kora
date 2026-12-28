@@ -91,7 +91,9 @@ Report the commands, any failures and what changed.""",
     )
 ```
 
-The graph can pass the resulting JSON to other nodes. Each coding attempt, including a retry, starts from the pinned revision in a separate worktree. Changes from another step do not carry over. Kora disables attempt trace capture for Git worktrees. Allow retries only if repeating the commands and network requests is safe.
+The graph can pass the resulting JSON to other nodes. Each coding attempt, including a retry, starts from the pinned revision in a separate worktree. Changes from another step do not carry over. Allow retries only if repeating the commands and network requests is safe.
+
+In Personal, Git steps keep the prepared request separate from the agent's conversation. Check `kora trace run_ID --attempt att_ID`. If `prompt` is present, add `--view prompt` to read what Kora prepared. Personal skips conversation capture in worktrees, so `turns` and `raw_output` are unavailable even after a successful edit. On Team, the local HTTPS worker can capture those sections. Check the [trace outline](./runs.md) for each attempt.
 
 ## Add screenshots, skills and MCP tools
 
@@ -115,7 +117,7 @@ mcp=True,
 
 ## Run and review
 
-On Team, have an Editor publish the graph and an Admin enable its account. An Operator can run `kora trigger verify_change --graph-version gv_ID --json` with the published ID. The [Console](./console.md), MCP, schedules and signed webhooks can also start runs. The worktree and patch stay on the worker. Run the Git checks below there with `project` set to the registered checkout. For Team, replace the `root` assignment below with `root="$HOME/src/worktrees"`.
+On Team, have an Editor publish the graph and an Admin enable its account. An Operator can run `kora trigger verify_change --graph-version gv_ID --json` with the published ID. The [Console](./console.md), MCP, schedules and signed webhooks can also start runs. The worktree and patch stay on the worker. Run the Git checks below on that worker from the root of the registered checkout. For Team, replace the `root` assignment below with `root="$HOME/src/worktrees"`.
 
 In Personal, `kora run` starts the version it deploys.
 
@@ -125,16 +127,26 @@ kora run graph.py --timeout 600 --json
 
 Save the run and attempt IDs. A CLI wait timeout leaves the run active. Follow it with `kora events run_ID --json` and `kora result run_ID --wait --json`. Each coding attempt has up to 15 minutes, subject to shorter workflow and lease deadlines.
 
-Replace `att_ID` with the coding step's `attempt_id` from events. Run these checks from the original project root with the same environment as setup. They leave the checkout unchanged.
+### Find the patch
+
+The agent's JSON appears in `kora result`. The private Git patch stays beside the worktree on the worker, outside the list from `kora artifacts`. For the single step above, take `attempt_id` from `kora result run_ID --json`. For a graph with several steps or retries, use `kora events run_ID` to find the successful attempt for the coding step.
+
+Replace `att_ID` below. Run these checks from the original project root with the same environment as setup. The directory name comes from the checkout even if you registered an alias. The checks leave the checkout unchanged.
 
 ```sh
 attempt=att_ID
+project=$(git rev-parse --show-toplevel)
 root="${KORA_WORKTREES_DIR:-${KORA_STATE_DIR:-$HOME/.local/share/kora/personal}/worktrees}"
 worktree="$root/$(basename "$project")/kora-${attempt#att_}"
+printf 'Patch: %s\n' "$worktree.patch"
 git -C "$worktree" status --short
-if test -s "$worktree.patch"; then
+if test ! -f "$worktree.patch"; then
+  printf 'Patch file missing. Check the attempt and worktree root.\n'
+elif test -s "$worktree.patch"; then
   git apply --stat "$worktree.patch"
   git apply --check "$worktree.patch"
+else
+  printf 'Empty patch. No changes.\n'
 fi
 ```
 

@@ -155,9 +155,21 @@ def _summary(
         if trace.harness_wrapper_note:
             lines.append(safe_text(trace.harness_wrapper_note))
     if trace.view == "outline":
-        if trace.harness == "claude" and trace.error_class == "config_error":
+        if (
+            directory is not None
+            and trace.harness == "claude"
+            and (
+                trace.error_class == "config_error"
+                or (
+                    trace.error_class == "harness_error"
+                    and trace.request_state == "unknown"
+                )
+            )
+        ):
             lines.append(
-                "For Personal, check Claude Code sign-in with claude auth status."
+                "Check Claude Code sign-in with claude auth status using the same "
+                "executable, user and home directory as the service. "
+                "Keep the output private."
             )
         for name, status in trace.sections.items():
             lines.append(f"{name}: {status.availability}")

@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { readAttemptTrace, sections, type Diagnosis, type Outline, type Query, type Trace } from './api/attemptTrace'
 import type { Inspection, InspectionFailure, RunScope } from './api/artifacts'
-import { csrfToken } from './api/currentSession'
+import { csrfToken, readAuthMode } from './api/currentSession'
 import { JsonEvidence } from './Inbox'
 import { restoreFocus } from './runNavigation'
 import { CaptureFlags, Comparison, TurnList, Waterfall } from './TraceDetails'
@@ -77,6 +77,7 @@ type Props = { scope: RunScope; attempt: string; denied: () => void }
 
 export default function AttemptTrace({ scope, attempt, denied }: Props) {
   const id = useId()
+  const [authMode] = useState(readAuthMode)
   const [busy, setBusy] = useState<Read>()
   const [evidence, show] = useState<Evidence>()
   const [failure, fail] = useState<InspectionFailure>()
@@ -180,6 +181,10 @@ export default function AttemptTrace({ scope, attempt, denied }: Props) {
           <dt>Model</dt><dd>{outline.model === null ? 'Unavailable' : visible(outline.model)}</dd>
         </dl>
         {outline.request_state === 'prepared' && <p>Kora prepared the request. Dispatch is unconfirmed.</p>}
+        {authMode === 'local' && outline.harness === 'claude' && (outline.error_class === 'config_error'
+          || (outline.error_class === 'harness_error' && outline.request_state === 'unknown')) &&
+          <p>Check Claude Code sign-in with <code>claude auth status</code> using the same executable, user and
+            home directory as the service. Keep the output private.</p>}
         {outline.harness_wrapper_note && <p>{visible(outline.harness_wrapper_note)}</p>}
         <details>
           <summary>Request digests</summary>

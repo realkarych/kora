@@ -59,13 +59,15 @@ When a view spans multiple pages, the CLI prints a ready-made `Continue with` co
 
 Captured turns are intentionally incomplete, with a usual budget of 256 KiB per attempt that keeps candidates ahead of other turns. When an attempt records several candidates, do not guess which one validation checked.
 
-Older attempts, legacy workers without capture, and unsupported setups such as Claude show `raw_output` and `turns` as `unavailable` in `outline`. Blind experiment traces are hidden with `404` on every view.
+Older attempts, workers without capture and Personal Git worktrees can show a prepared prompt while `raw_output` and `turns` are `unavailable`. Blind experiment traces are hidden with `404` on every view.
 
 Masking redacts known credential patterns (`masked`), though it can miss secrets. Treat returned text as sensitive untrusted data and do not publish prompts, traces, or inputs. Every page rechecks result permissions (`transcripts` in team mode) and retention limits, and a cursor grants no access on its own.
 
 `kora inputs` prints saved parameters up to 16 KiB and 32 nesting levels. Larger inputs show a truncation notice, so keep a local copy if you need to compare records later.
 
 ## Inspect artifacts and lineage
+
+Looking for code changes? [Find the Git patch](./coding.md#find-the-patch) beside the worktree using the coding step's successful attempt ID. The patch stays on the worker.
 
 On multi-step graphs such as `weekly_report` or `ci_triage`, check what each step published and which upstream output fed the next step.
 
