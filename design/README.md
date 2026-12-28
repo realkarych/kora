@@ -73,6 +73,8 @@ Submit 1,000 independent runs of one graph version, one per target. Verify that 
 
 After technical acceptance, run a pilot with 20 to 30 comparable tasks from the team's backlog. Split them between Kora and the current process. Apply the same quality checks and performance targets to both groups.
 
+For Kora's own backlog, the [dogfooding examples](../examples/dogfooding/README.md) cover CI triage and small contract repairs. Calibrate on 4–6 pairs before measuring 12 new pairs. Keep rehearsals and calibration results separate from pilot evidence.
+
 The [pilot worksheet](../examples/outcomes/README.md) uses 12 pairs, a seven-day acceptance window and 14 days of observation after each merge. Measure human time per accepted result, including time spent building and maintaining the graph, reviewing outputs and fixing mistakes. Compare acceptance rates, regressions and agent spend. The pilot succeeds if human effort falls, quality and acceptance hold up, and spend stays within the team's budget.
 
 ## Integration evidence
