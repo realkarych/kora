@@ -70,6 +70,36 @@ def test_up_accepts_symlink_and_refuses_missing_executable(
     assert not (directory / "runtime.json").exists()
 
 
+def test_manual_api_rejects_relative_secondary_executable(tmp_path: Path) -> None:
+    secondary = tmp_path / "private-pi"
+    secondary.symlink_to(sys.executable)
+    environment = {
+        "HOME": str(tmp_path),
+        "PATH": str(tmp_path),
+        "KORA_PERSONAL_CLAUDE": sys.executable,
+        "KORA_PERSONAL_PI": secondary.name,
+    }
+
+    result = subprocess.run(
+        [sys.executable, "-I", "-m", "kora", "api", "--port", "0"],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    records = [json.loads(line) for line in result.stderr.splitlines()]
+
+    assert result.returncode == 78
+    assert result.stdout == b""
+    assert [
+        record["reason"]
+        for record in records
+        if record["event"] == "standalone.personal_startup_refused"
+    ] == ["executable_relative"]
+    assert secondary.name.encode() not in result.stderr
+
+
 def refusal(reason: str) -> bytes:
     common = {
         "schema_version": SCHEMA_VERSION,

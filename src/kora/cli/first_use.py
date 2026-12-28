@@ -141,13 +141,18 @@ class Harness:
         return problem
 
 
+def _configured_name(environment: Mapping[str, str]) -> PersonalHarness | None:
+    return next((name for name in ORDER if VARIABLES[name] in environment), None)
+
+
 def service_harness(environment: Mapping[str, str]) -> Harness | None:
     if MANAGED in environment and PRIMARY in environment:
         for name, variable in VARIABLES.items():
             if environment[PRIMARY] == name and variable in environment:
                 return Harness(name, environment[variable])
         return None
-    return select_harness(environment, None, False, default="codex")
+    name = _configured_name(environment) or "codex"
+    return Harness(name, environment.get(VARIABLES[name]))
 
 
 def select_harness(
@@ -167,21 +172,20 @@ def select_harness(
         selected.add("claude")
     if len(selected) > 1:
         return None
-    if not selected:
-        for name in ORDER:
-            if VARIABLES[name] in environment:
-                return Harness(name, environment[VARIABLES[name]])
-    if not selected and default is None:
-        path = environment.get("PATH", os.defpath)
-        for candidate in ORDER:
-            found = shutil.which(candidate, path=path)
-            if found and executable_refusal(str(Path(found).absolute())) is None:
-                return Harness(candidate, automatic=True)
-        for candidate in ORDER:
-            if not isinstance(Harness(candidate).discover(environment), Refusal):
-                return Harness(candidate, automatic=True)
-        return Harness("codex", automatic=True)
-    name = selected.pop() if selected else default or "codex"
-    return Harness(
-        name, codex if codex is not None else environment.get(VARIABLES[name])
-    )
+    if selected:
+        name = selected.pop()
+        return Harness(
+            name, codex if codex is not None else environment.get(VARIABLES[name])
+        )
+    preferred = default or _configured_name(environment)
+    if preferred is not None:
+        return Harness(preferred, environment.get(VARIABLES[preferred]), automatic=True)
+    path = environment.get("PATH", os.defpath)
+    for candidate in ORDER:
+        found = shutil.which(candidate, path=path)
+        if found and executable_refusal(str(Path(found).absolute())) is None:
+            return Harness(candidate, automatic=True)
+    for candidate in ORDER:
+        if not isinstance(Harness(candidate).discover(environment), Refusal):
+            return Harness(candidate, automatic=True)
+    return Harness("codex", automatic=True)

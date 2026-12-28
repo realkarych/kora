@@ -563,13 +563,16 @@ def serve_personal(
         for name, variable in VARIABLES.items():
             if name == harness:
                 continue
-            candidate = Harness(name, environment.get(variable)).discover(
+            if variable in environment:
+                refusal = executable_refusal(environment[variable])
+                if refusal is not None:
+                    return _refuse_personal(diagnostics, log, refusal, name)
+                agents[name] = Path(environment[variable])
+                continue
+            candidate = Harness(name).discover(
                 {**environment, "PATH": repositories.search_path}
             )
-            if isinstance(candidate, PersonalStartupRefusal):
-                if variable in environment:
-                    return _refuse_personal(diagnostics, log, candidate, name)
-            else:
+            if not isinstance(candidate, PersonalStartupRefusal):
                 agents[name] = Path(candidate)
         try:
             provider = personal_judge(

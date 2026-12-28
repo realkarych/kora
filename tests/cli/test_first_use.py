@@ -7,7 +7,7 @@ import pytest
 
 from kora.__main__ import main
 from kora.cli.demo import SOURCE
-from kora.cli.first_use import Harness, select_harness
+from kora.cli.first_use import Harness, select_harness, service_harness
 from kora.ir.agent_workspace import PersonalHarness
 from kora.models.run_result import RunResult
 from tests.api.support import storage_dir
@@ -356,6 +356,64 @@ def test_automatic_selection_uses_path_order_with_explicit_override(
 
     assert selected == ["pi", "claude", "codex"]
     assert override == Harness("pi")
+
+
+def test_manual_api_prefers_a_configured_client_to_the_codex_default() -> None:
+    environment = {"KORA_PERSONAL_CLAUDE": sys.executable}
+
+    selected = service_harness(environment)
+
+    assert selected == Harness("claude", sys.executable)
+
+
+@pytest.mark.asyncio
+async def test_running_claude_takes_precedence_over_configured_codex(
+    storage_dir: Path,
+) -> None:
+    (storage_dir / ".claude").mkdir()
+    executable = storage_dir / "private-claude"
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "json.load(sys.stdin)\n"
+        f"answer = {json.dumps(LABELS)!r}\n"
+        "mode = 'complete'\nkey_source = 'none'\n" + STREAM
+    )
+    executable.chmod(0o700)
+    environment = {
+        "HOME": str(storage_dir),
+        "PATH": str(storage_dir),
+        "KORA_PERSONAL_CODEX": sys.executable,
+        "KORA_PERSONAL_CLAUDE": str(executable),
+    }
+
+    try:
+        started = await kora(["setup", "--claude", "--json"], environment)
+        doctor = await kora(["doctor", "--personal", "--json"], environment)
+        up = await kora(["up", "--json"], environment)
+        setup = await kora(["setup", "--json"], environment)
+        demo = await kora(["demo", "--run", "--json", "--timeout", "30"], environment)
+    finally:
+        stopped = await kora(["down"], environment)
+
+    assert started.code == stopped.code == 0
+    initial = json.loads(started.stdout)
+    assert initial["started"] is True
+    assert initial["harness"] == "claude"
+    assert doctor.code == 0, doctor.stdout
+    checks = {item["check"]: item for item in json.loads(doctor.stdout)["checks"]}
+    assert checks["service"]["status"] == "passed"
+    assert checks["harness"]["harness"] == "claude"
+    for response in (up, setup):
+        assert response.code == 0, response.stdout
+        reused = json.loads(response.stdout)
+        assert reused["started"] is False
+        assert reused["pid"] == initial["pid"]
+    assert json.loads(setup.stdout)["harness"] == "claude"
+    assert demo.code == 0, (demo.stdout, demo.stderr)
+    result = RunResult.model_validate_json(demo.stdout)
+    assert result.output == LABELS
+    assert result.usage[0].model == "claude-sonnet-5-5"
 
 
 @pytest.mark.asyncio
