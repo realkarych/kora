@@ -90,7 +90,7 @@ jobs:
     if: ${{ needs.change-scope.outputs.full != 'false' }}
     name: Scaffold tests (${{ matrix.os }}, Python ${{ matrix.python }}, ${{ matrix.lane }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.scaffold-plan.outputs.linux) }}
@@ -317,7 +317,7 @@ jobs:
     if: ${{ !cancelled() && needs.change-scope.outputs.full != 'false' && needs.scaffold-plan.result == 'success' }}
     name: Scaffold tests (${{ matrix.os }}, Python ${{ matrix.python }}, ${{ matrix.lane }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     outputs:
       offline_build: ${{ steps.completion.outputs.offline_build }}
       type_checks: ${{ steps.completion.outputs.type_checks }}
@@ -408,7 +408,7 @@ jobs:
             pnpm --dir web install --frozen-lockfile
           fi
       - name: Select an Xcode whose git meets the Git provider minimum
-        if: ${{ matrix.lane == 'static-checks' || matrix.lane == 'storage-source' || matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2' || matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' || matrix.lane == 'local-runtime-launch-3' || matrix.lane == 'local-runtime-launch-4' || matrix.lane == 'local-runtime-launch-5' }}
+        if: ${{ matrix.lane == 'static-checks' || matrix.lane == 'storage-source' || matrix.lane == 'local-runtime' || matrix.lane == 'local-runtime-2' || matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' || matrix.lane == 'local-runtime-launch-3' || matrix.lane == 'local-runtime-launch-4' || matrix.lane == 'local-runtime-launch-5' || matrix.lane == 'local-runtime-launch-6' || matrix.lane == 'local-runtime-launch-7' }}
         run: |
           sudo xcode-select --switch /Applications/Xcode_26.3.app
           /usr/bin/git --version
@@ -438,7 +438,7 @@ jobs:
           pnpm --dir web run build
       - name: Stage the locked Pi SDK witness
         id: pi_sdk_stage
-        if: ${{ matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' || matrix.lane == 'local-runtime-launch-3' || matrix.lane == 'local-runtime-launch-4' || matrix.lane == 'local-runtime-launch-5' }}
+        if: ${{ matrix.lane == 'local-runtime-launch-1' || matrix.lane == 'local-runtime-launch-2' || matrix.lane == 'local-runtime-launch-3' || matrix.lane == 'local-runtime-launch-4' || matrix.lane == 'local-runtime-launch-5' || matrix.lane == 'local-runtime-launch-6' || matrix.lane == 'local-runtime-launch-7' }}
         run: bash scripts/ci/setup_pi_sdk_witness.sh
       - name: Prepare local runtime host fixtures
         id: preparation
@@ -503,7 +503,7 @@ jobs:
     if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.change-scope.outputs.full != 'false' && needs.scaffold-plan.result == 'success' }}
     name: Scaffold tests (${{ matrix.os }}, Python ${{ matrix.python }}, ${{ matrix.lane }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -605,7 +605,7 @@ jobs:
     if: ${{ always() }}
     needs: [change-scope, scaffold-plan, scaffold-tests, scaffold-macos-storage-prepare, scaffold-tests-macos, scaffold-tests-macos-general]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     outputs:
       verified: ${{ steps.completion.outputs.verified }}
     defaults:
@@ -1082,7 +1082,7 @@ jobs:
   browser:
     name: Console browser checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash

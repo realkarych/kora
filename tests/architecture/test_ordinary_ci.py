@@ -203,7 +203,7 @@ LANE_NAMES = [
     ("macos-15", "local-runtime-pi", False),
     ("macos-15", "local-runtime-launch", False),
     *(("ubuntu-24.04", lane, False) for lane in MACOS_ONLY_LAUNCH_LANES),
-    ("macos-15", "local-runtime-launch-6", False),
+    ("macos-15", "local-runtime-launch-8", False),
     ("ubuntu-24.04", "general-0", False),
     ("macos-15", "general-10", True),
     ("macos-15", "general-13", True),
@@ -265,12 +265,12 @@ def test_lane_shell_admits_only_planned_lane_names(
         *(
             (system, python, f"general-{number}", number <= limit)
             for system, python, limit in (
-                ("ubuntu-24.04", "3.11.18", 44),
-                ("ubuntu-24.04", "3.15.3", 44),
+                ("ubuntu-24.04", "3.11.18", 88),
+                ("ubuntu-24.04", "3.15.3", 88),
                 ("ubuntu-24.04", "3.14.0", 26),
-                ("macos-15", "3.11.18", 30),
+                ("macos-15", "3.11.18", 64),
             )
-            for number in range(24, 46)
+            for number in range(24, 90)
         ),
         ("macos-15", "3.11.18", "storage-source", True),
         ("macos-15", "3.15.3", "storage-source", False),
@@ -383,6 +383,7 @@ def test_lane_warns_when_its_job_runs_beyond_the_headroom_threshold(
     assert result.returncode == 3
     expected = HEADROOM_WARNING + b"general-2 lane job ran"
     assert result.stdout.startswith(expected) is warned
+    assert (b"more than 450 s of the 1200 s job deadline" in result.stdout) is warned
 
 
 @pytest.mark.parametrize("started", ["", "0", "1.5", "soon"])

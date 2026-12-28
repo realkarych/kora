@@ -77,7 +77,7 @@ UNPLANNED_LANES = (
     "static",
     "static-checks-1",
     "local-runtime-launch",
-    "local-runtime-launch-6",
+    "local-runtime-launch-8",
     "local-runtime-pi",
     "worker-graphs-2",
 )
@@ -424,14 +424,14 @@ def test_penultimate_general_lane_requires_uploaded_evidence(
 
 
 @pytest.mark.parametrize("upload", ["success", "skipped"])
-@pytest.mark.parametrize("number", range(24, 46))
+@pytest.mark.parametrize("number", range(24, 90))
 @pytest.mark.parametrize(
     ("system", "python", "limit"),
     [
-        (LINUX, "3.11.18", 44),
-        (LINUX, "3.15.3", 44),
+        (LINUX, "3.11.18", 88),
+        (LINUX, "3.15.3", 88),
         (LINUX, "3.14.0", 26),
-        (MACOS, "3.11.18", 30),
+        (MACOS, "3.11.18", 64),
     ],
 )
 def test_general_lane_requires_its_environment_limit_and_uploaded_evidence(
@@ -585,8 +585,8 @@ def test_specialized_macos_gate_rejects_general_lanes(
 @pytest.mark.parametrize(
     ("system", "python", "lane", "admitted"),
     [
-        (MACOS, "3.11.18", "general-30", True),
-        (MACOS, "3.11.18", "general-31", False),
+        (MACOS, "3.11.18", "general-64", True),
+        (MACOS, "3.11.18", "general-65", False),
         (MACOS, "3.11.18", "worker-graphs", True),
         (MACOS, "3.15.3", "worker-graphs", False),
         (LINUX, "3.11.18", "worker-graphs", False),
