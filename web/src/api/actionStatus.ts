@@ -30,7 +30,16 @@ type Publication = Omit<DraftAction, 'approval_id' | 'bound_commit_sha' | 'actio
   intent_digest: string
 }
 
-export type Action = DraftAction | Publication
+const dryRunEmpty = ['approval_id', 'bound_commit_sha', 'confirmed_draft', 'external_id', 'number', 'url'] as const
+
+type DryRun = Pick<Publication, 'node_instance_id' | 'step' | 'destination' | 'status' | 'intent_digest'>
+  & Record<typeof dryRunEmpty[number], null> & {
+    action_kind: 'dry_run'
+    dry_run: true
+    run_id: string
+  }
+
+export type Action = DraftAction | Publication | DryRun
 
 export function actionKey(item: Action) {
   return item.action_kind === 'draft_change_request' ? item.approval_id : item.node_instance_id.slice(5)
@@ -89,6 +98,24 @@ function validPublicationLink(row: Record<string, unknown>) {
   return match?.[0] === url && Number(match[1]) === number
 }
 
+function destination(value: unknown) {
+  return typeof value === 'string' && exactMatch(/^[a-z][a-z0-9_]{0,62}:[a-z][a-z0-9_]{0,62}$/u, value)
+}
+
+function digest(value: unknown) {
+  return typeof value === 'string' && exactMatch(/^[a-f0-9]{64}$/u, value)
+}
+
+function validDryRun(row: Record<string, unknown>, run: string): row is DryRun {
+  return hasExactKeys(row, ['action_kind', 'dry_run', 'run_id', 'node_instance_id', 'step', 'destination',
+    'status', 'intent_digest', ...dryRunEmpty])
+    && row.action_kind === 'dry_run' && row.dry_run === true && row.run_id === run
+    && identity(row.node_instance_id, 'node_') && typeof row.step === 'string' && exactMatch(/^[!-~]{1,2048}$/u, row.step)
+    && destination(row.destination) && digest(row.intent_digest)
+    && (row.status === 'created' || row.status === 'reconciled' || row.status === 'unknown' || row.status === 'refused')
+    && dryRunEmpty.every(key => row[key] === null)
+}
+
 function validPublication(row: Record<string, unknown>): row is Publication {
   const kind = row.action_kind
   const keys = fields.filter(key => key !== 'reason' && key !== 'error_class')
@@ -97,8 +124,7 @@ function validPublication(row: Record<string, unknown>): row is Publication {
     || !(identity(row.approval_id, '') || (kind === 'telegram' && row.approval_id === null))
     || !identity(row.node_instance_id, 'node_') || !instant(row.observed_at)
     || typeof row.step !== 'string' || !exactMatch(/^[a-z][a-z0-9_]{0,63}$/u, row.step)
-    || typeof row.destination !== 'string' || !exactMatch(/^[a-z][a-z0-9_]{0,62}:[a-z][a-z0-9_]{0,62}$/u, row.destination)
-    || ![row.artifact_digest, row.intent_digest].every(value => typeof value === 'string' && exactMatch(/^[a-f0-9]{64}$/u, value))) return false
+    || !destination(row.destination) || !digest(row.artifact_digest) || !digest(row.intent_digest)) return false
   const vcs = kind === 'github' || kind === 'gitlab'
   if (vcs ? !commit(row.bound_commit_sha) : row.bound_commit_sha !== null) return false
   if (row.status === 'unknown' || row.status === 'refused') {
@@ -110,9 +136,11 @@ function validPublication(row: Record<string, unknown>): row is Publication {
     && count(row.number) && row.number > 0 && row.number <= 2147483647 && validPublicationLink(row)
 }
 
-function validAction(row: unknown): row is Action {
-  if (isRecord(row) && row.action_kind !== 'draft_change_request') return validPublication(row)
-  if (!isRecord(row) || !hasExactKeys(row, fields) || !actionTarget(row) || !actionDiagnostics(row)) return false
+function validAction(row: unknown, run: string): row is Action {
+  if (!isRecord(row)) return false
+  if (row.action_kind === 'dry_run') return validDryRun(row, run)
+  if (row.action_kind !== 'draft_change_request') return validPublication(row)
+  if (!hasExactKeys(row, fields) || !actionTarget(row) || !actionDiagnostics(row)) return false
   if (row.external_id !== null && (typeof row.external_id !== 'string' || !exactMatch(/^[1-9]\d{0,18}$/u, row.external_id))) return false
   if (row.number !== null && (!count(row.number) || !row.number || row.number > 2147483647)) return false
   switch (row.status) {
@@ -140,7 +168,7 @@ export function readActions(scope: RunScope, position: Position, after = ''): Ta
     const items: Action[] = []
     let previous = after
     for (const item of row.items) {
-      if (!validAction(item) || actionKey(item) <= previous) return null
+      if (!validAction(item, scope.run) || actionKey(item) <= previous) return null
       previous = actionKey(item)
       items.push(item)
     }

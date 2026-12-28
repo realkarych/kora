@@ -592,6 +592,21 @@ async def test_unsettled_cost_distinguishes_unstarted_attempts_from_subtotals() 
 
 
 @pytest.mark.asyncio
+async def test_claimed_attempt_without_usage_does_not_rule_out_execution() -> None:
+    document = cost_document(run_payload(), "claimed", unsettled=True)
+    body = json.dumps(document, default=str).encode()
+
+    human, machine = await cli_outputs(["cost", RUN], body)
+
+    assert human.code == machine.code == 0
+    assert b"Run total  Cost not yet recorded" in human.stdout
+    assert b"classify #1 claimed, unsettled" in human.stdout
+    assert b"No attempts have started" not in human.stdout
+    assert b"USD 0" not in human.stdout
+    assert json.loads(machine.stdout) == json.loads(body)
+
+
+@pytest.mark.asyncio
 async def test_subscription_cost_explains_partial_coverage_and_observation() -> None:
     pricing: dict[str, object] = {
         "pricing_status": "not_billable",

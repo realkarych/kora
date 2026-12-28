@@ -798,6 +798,33 @@ export async function runTopologyChecks(output: string) {
     assert.doesNotMatch(await details.innerText(), /Another step may be using the worker/u)
     diagnostics.check()
   }, true, true)
+  await journey('disabled', async (page, diagnostics) => {
+    const root = { nodes: [{ id: 'select_region', kind: 'command', body: null }], edges: [] }
+    const end = { ...row(6, 'run.failed'), reason: 'command_failed' }
+    const failure = { ...row(5, 'node.failed', 'select_region', 2), attempt_id: saved.attempt_id, reason: 'command_failed' }
+    const expired = row(3, 'wait.timed_out', 'select_region', 2)
+    const summary = page.locator('.result-status')
+    const details = page.locator('.step-overview')
+    let items: ReturnType<typeof row>[] = []
+    await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
+    await page.route(version, route => route.fulfill({ json: { ...topology, root } }))
+    for (const [evidence, timedOut] of [
+      [[expired], true],
+      [[row(3, 'wait.timed_out', 'review_price', 1)], false],
+      [[row(4, 'wait.resolved', 'select_region', 2), expired], false],
+      [[], false],
+    ] as const) {
+      items = [end, failure, ...evidence, row(1, 'run.started')]
+
+      await page.goto(url)
+      await details.getByText('command_failed', { exact: true }).waitFor()
+      await summary.getByText('command_failed', { exact: true }).waitFor()
+
+      assert.equal((await summary.innerText()).includes('wait.timed_out'), timedOut)
+      assert.equal((await details.innerText()).includes('A late signal cannot resume this step.'), timedOut)
+    }
+    diagnostics.check()
+  }, true, true)
   await checkFirstScreen(output)
   await checkEventDenial()
   await checkMissingGraph()

@@ -59,3 +59,9 @@ export function failureReason(event: RunEvent, events: RunEvent[]) {
     ? events.find(item => item.node_instance_id === event.node_instance_id
       && item.attempt_id === event.attempt_id && item.kind === 'attempt.failed')?.reason : null)
 }
+
+export function waitTimedOut(event: RunEvent, events: RunEvent[]) {
+  if (event.kind !== 'node.failed' || !event.node_instance_id || failureReason(event, events) !== 'command_failed') return false
+  const wait = events.find(item => item.node_instance_id === event.node_instance_id && item.kind.startsWith('wait.'))
+  return wait?.kind === 'wait.timed_out' && wait.attempt_id === null && wait.id < event.id
+}

@@ -379,6 +379,16 @@ async function inspectCost(page: Page, directory: string, account: Locator) {
   assert.match(await ledger.locator('.cost-attempt').first().innerText(), /Waiting for attempt to start/u)
   assert.match(await ledger.locator('.cost-attempt').last().innerText(), /No usage recorded yet/u)
   assert.doesNotMatch(await ledger.innerText(), /Estimated USD 0|complete usage coverage/u)
+  const claimed = { ...created, status: 'claimed' }
+  respond = route => route.fulfill({ json: { ...tree, cost: empty, token_totals: totals,
+    nodes: [{ ...step, cost: empty, attempts: [claimed] }] } })
+
+  await ledger.getByRole('button', { name: 'Refresh cost' }).press('Enter')
+  await ledger.getByText('triage[0] #1 · claimed').waitFor()
+
+  assert.match(await ledger.locator('.cost-total').innerText(), /No usage recorded yet/u)
+  assert.match(await ledger.locator('.cost-attempt').innerText(), /resource release is unconfirmed/u)
+  assert.doesNotMatch(await ledger.innerText(), /Waiting for attempt to start|Estimated USD 0/u)
   await ledger.getByRole('button', { name: 'Hide cost' }).press('Enter')
   respond = route => route.fulfill({ json: priced })
   await opener.press('Enter')

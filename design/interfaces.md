@@ -600,7 +600,7 @@ Use `GET /api/v1/namespaces/{ns}/runs/{run}/cost`, `kora cost run_ID --namespace
 
 The [response](../src/kora/models/run_cost.py) contains `run_id`, `token_totals`, `cost` and `nodes`. Every level has a [RunCost](data.md#cost-of-one-useful-result) with per-model sums. Step totals combine numeric fan-out indices. Each attempt retains its original path, node and attempt IDs, number, status, cancellation cause and unsettled flag. Read the run total directly. The tree describes the same usage at different levels. It contains no report sources, prompts or output.
 
-`kora cost` includes recorded usage from failed and cancelled attempts. An early read with unsettled attempts and an empty ledger can return `usd_estimate="0"` and `completeness="complete"`. These describe the [usage recorded so far](data.md#cost-of-one-useful-result). Check again after the attempts settle.
+`kora cost` includes recorded usage from failed and cancelled attempts. An early read with unsettled attempts and an empty ledger can return `usd_estimate="0"` and `completeness="complete"`. These describe the [usage recorded so far](data.md#cost-of-one-useful-result). Only a set of attempts all still in `created` supports a message that none have started. A worker may already have acted while an attempt remains `claimed`. Check again after the attempts settle.
 
 The [local Codex harness](data.md#cost-of-one-useful-result) reports `completeness=partial` even when `observation_gap_attempts` and `attribution_gap_attempts` are both zero. Kora detected no gaps in those cases, but token snapshots cannot prove they cover the whole turn. Treat the counts as a known subtotal. Pricing is independent of coverage. Subscription-only usage is `not_billable` and has no USD estimate.
 

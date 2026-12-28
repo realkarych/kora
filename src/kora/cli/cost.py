@@ -102,7 +102,7 @@ def _summary(saved: SavedRunCost) -> str:
         unsettled
         and not tree.cost.models
         and tree.cost.completeness == "complete"
-        and all(attempt.status in {"created", "claimed"} for attempt in attempts)
+        and all(attempt.status == "created" for attempt in attempts)
     ):
         total = "No attempts have started yet — cost not yet recorded"
     lines = [

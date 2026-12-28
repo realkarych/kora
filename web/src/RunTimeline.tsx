@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type Re
 import { flushSync } from 'react-dom'
 import type { ListRunEventsResponse, RunEvent } from './api/generated/run-events'
 import EventInspector, { Actor, AttemptHistory, EventDetails, EventKind, HistoryTime } from './EventInspector'
-import { eventReason, failureReason, settlement, terminal } from './runStates'
+import { eventReason, failureReason, settlement, terminal, waitTimedOut } from './runStates'
 import Icon from './Icon'
 import { shortId } from './identifiers'
 import RunTools from './RunTools'
@@ -575,6 +575,8 @@ export default function RunTimeline({
     } else if (reason === 'missing_message_id') {
       guidance = 'A required ID is missing. For Merge, compare the IDs in the input named by coverage '
         + 'with the combined IDs from the other inputs.'
+    } else if (waitTimedOut(event, page?.items ?? [])) {
+      guidance = 'The wait for an event timed out. A late signal cannot resume this step.'
     }
     return <div className="step-actions">
       <p>{guidance}</p>
