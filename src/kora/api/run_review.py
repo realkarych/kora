@@ -679,11 +679,12 @@ class ReviewRoutes:
                             and selected.eligible(access.now)
                         ):
                             policy = self.installation.policy(access.namespace)
-                            view = view.model_copy(
-                                update={
+                            view = RunReview.model_validate(
+                                {
+                                    **view.model_dump(),
                                     "configurable_judge": bool(
                                         policy.targets and policy.sources
-                                    )
+                                    ),
                                 }
                             )
                         deadline_at = view.evidence_expires_at

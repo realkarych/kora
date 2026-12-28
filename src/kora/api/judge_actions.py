@@ -159,7 +159,9 @@ class JudgeReview:
                 status="unavailable",
                 blind_label=operation.blind_label,
             )
-            initial = entry.model_copy(update={"judgment": pending})
+            initial = ReviewEntry.model_validate(
+                {**entry.model_dump(), "judgment": pending}
+            )
             await self.reserve(initial, key, spec)
             if (await current_input(access, operation)).prepare(rubric) != request:
                 raise JudgeUnavailable
@@ -167,7 +169,9 @@ class JudgeReview:
             outcome = await self.invoke(installation, job, request, pending)
             if (await current_input(access, operation)).prepare(rubric) != request:
                 raise JudgeUnavailable
-            result = entry.model_copy(update={"judgment": outcome})
+            result = ReviewEntry.model_validate(
+                {**entry.model_dump(), "judgment": outcome}
+            )
             await self.action.store_entry(result, previous=initial)
         return ReviewReceipt(run_id=entry.run_id, key=entry.key, entry=result)
 
@@ -218,12 +222,15 @@ class JudgeReview:
         except (OSError, TimeoutError, httpx.HTTPError):
             return pending
         except ValueError:
-            return pending.model_copy(update={"status": "error"})
+            return JudgeOutcome.model_validate(
+                {**pending.model_dump(), "status": "error"}
+            )
         usage = result.execution
         if not isinstance(usage, Live):
             raise JudgeUnavailable
-        return pending.model_copy(
-            update={
+        return JudgeOutcome.model_validate(
+            {
+                **pending.model_dump(),
                 "status": "uncalibrated" if usage.within_limits else "usage_blocked",
                 "label": result.verdict.label,
                 "citations": tuple(
