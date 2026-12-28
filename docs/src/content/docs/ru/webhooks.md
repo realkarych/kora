@@ -16,11 +16,25 @@ sidebar: { label: "Подписанные вебхуки" }
 
 Для локальных вебхуков нужны HTTPS на `127.0.0.1` с фиксированным ненулевым `--port`, TLS-сертификат и незашифрованный ключ для `127.0.0.1`, приватная папка (`0700`) вне Git для `KORA_API_WEBHOOK_SECRETS` и Python 3.9 или новее в `PATH` для скриптов ниже. Если порт `8000` занят `kora up`, сначала остановите его командой `kora down`.
 
+Для локальной проверки создайте краткосрочный сертификат с помощью OpenSSL с поддержкой `-addext`. IP-адрес должен входить в SAN. Используйте новый каталог вне Git. Доверьте `cert.pem` только тестовому клиенту через `KORA_CA_BUNDLE`. Храните `key.pem` в тайне.
+
+```sh
+(
+  set -eu
+  umask 077
+  mkdir "$HOME/kora-local-tls"
+  cd "$HOME/kora-local-tls"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 \
+    -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' \
+    -keyout key.pem -out cert.pem
+)
+```
+
 В Терминале 1 выполните этот блок в скобках в интерактивной оболочке с управлением заданиями, чтобы `exec` сделал `kora api` лидером группы процессов (`PID = PGID`). Подставьте свои пути в `cert_file` и `key_file`. В блоке указаны путь к бинарнику из сборки из исходников (`"$base/app/bin/kora"`) и расположение Codex после `kora install-agent codex` (`"$base/codex/0.179.0/codex"`). При установке из пакета замените `"$base/app/bin/kora"` на `kora` или абсолютный путь к установленной `kora`.
 
 ```sh
-cert_file="/path/to/cert.pem"
-key_file="/path/to/key.pem"
+cert_file="$HOME/kora-local-tls/cert.pem"
+key_file="$HOME/kora-local-tls/key.pem"
 (
   set -eu
   umask 077
@@ -50,7 +64,7 @@ key_file="/path/to/key.pem"
 base="$HOME/.local/share/kora"
 export KORA_URL=https://127.0.0.1:8000 KORA_NAMESPACE=default
 export KORA_TOKEN="$(sed -n 's/^KORA_TOKEN=//p' "$base/manual/credentials")"
-export KORA_CA_BUNDLE=/path/to/ca.pem
+export KORA_CA_BUNDLE=$HOME/kora-local-tls/cert.pem
 kora deploy "$HOME/kora-tutorial/graph.py" --json
 ```
 

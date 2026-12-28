@@ -23,6 +23,7 @@ from kora.db.identifiers import IdentifierGenerator
 from kora.db.team_authentication import TeamAuthorityInvalid
 from kora.engine.expiry_context import ExpiryFailed
 from kora.engine.locks import LockError
+from kora.engine.personal_recovery import ObserveExit, observe_interruption
 from kora.engine.run_cancellation import RunCancellation, RunMissing, StaleCancellation
 from kora.engine.worker_claim_poll import ClaimPollLimits
 from kora.models.errors import ApiError, ApiErrorEnvelope, EmptyDetails
@@ -47,6 +48,7 @@ class RunCancellationRoutes:
     limits: ClaimPollLimits
     personal_codex: bool = False
     local_team: bool = False
+    personal_exit: ObserveExit | None = None
 
     def register(
         self, app: FastAPI, clock: Clock, console: ConsoleRoutes | None
@@ -188,8 +190,16 @@ class RunCancellationRoutes:
             if raw or request.headers.getlist("content-type") != ["application/json"]:
                 return refusal(Code.VALIDATION)
             body = await read_json_body(request, CancelRunRequest, 16384)
+            proof = None
+            if self.personal_exit is not None:
+                async with self.database.read_snapshot() as reader:
+                    subject = await action.interruption(reader)
+                if subject is not None:
+                    proof = await observe_interruption(subject, self.personal_exit)
             async with self.database.transaction() as writer:
-                outstanding = await action.apply(writer, body.revision, body.reason)
+                outstanding = await action.apply(
+                    writer, body.revision, body.reason, proof=proof
+                )
             response = CancellationReceipt(
                 run_id=run,
                 status="cancellation_requested" if outstanding else "cancelled",

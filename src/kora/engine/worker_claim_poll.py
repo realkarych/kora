@@ -89,6 +89,12 @@ from kora.engine.graph_accounts import GraphAccounts
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT, LockError, TransitionLocks
+from kora.engine.personal_recovery import (
+    ObserveExit,
+    close_interrupted_attempt,
+    interrupted_attempt,
+    observe_interruption,
+)
 from kora.engine.run_promotion_read import PromotionReadLimits
 from kora.engine.team_execution import TeamExecution
 from kora.engine.writer_mode import writable_postgres_transaction
@@ -196,6 +202,7 @@ class WorkerClaimPoll:
         *,
         team: TeamExecution | None = None,
         subgraphs: bool = False,
+        personal_exit: ObserveExit | None = None,
     ) -> None:
         if uncertainty < timedelta(0):
             raise ValueError("worker Claim clock uncertainty cannot be negative")
@@ -205,6 +212,7 @@ class WorkerClaimPoll:
         self.limits = limits
         self.uncertainty = uncertainty
         self.team = team
+        self.personal_exit = personal_exit if team is None else None
         self.subgraphs = subgraphs and (team is None or team.local_team)
         self.identifiers = IdentifierGenerator(clock.now)
 
@@ -457,6 +465,38 @@ class WorkerClaimPoll:
             return decision
         raise_safe(ClaimWriterFailed())
 
+    async def _retire_interruption(
+        self,
+        target: ClaimTarget,
+        query: ClaimQuery,
+        principal: Principal,
+        observe: ObserveExit,
+    ) -> None:
+        parent = target.run
+        async with self.database.read_snapshot() as reader:
+            result = await interrupted_attempt(
+                reader,
+                parent.id,
+                parent.namespace_id,
+                self.limits.history,
+                self.limits.worker_bytes,
+            )
+        if result is None or result[0].attempt.id != target.attempt.id:
+            return
+        proof = await observe_interruption(result[1], observe)
+        if proof is None:
+            return
+        async with self.database.transaction() as writer:
+            await require_sqlite_claim_catalog(writer)
+            locks = TransitionLocks(writer)
+            if await locks.acquire_run(parent.id, wait=False):
+                context = self._context(writer, locks, parent)
+                await locks.acquire_scopes(context.capacity_scopes("local"))
+                await self._guard(writer, query, principal)
+                await close_interrupted_attempt(
+                    context, self.limits.history, self.limits.worker_bytes, proof
+                )
+
     async def _selected(
         self,
         attempt_id: str,
@@ -494,6 +534,19 @@ class WorkerClaimPoll:
             and saved.lease_until is not None
             and saved.lease_until > now
         )
+        if not legacy and self.personal_exit is not None and saved.lease_epoch:
+            if (
+                target.run.status == "cancelled"
+                and saved.runtime == query.runtime == "local"
+                and saved.execution_domain_id == query.execution_domain_id
+                and saved.worker_id == query.worker_id
+                and saved.lease_until is None
+                and saved.recovery_required
+            ):
+                await self._retire_interruption(
+                    target, query, principal, self.personal_exit
+                )
+            return ClaimDecision(ClaimOutcome.INELIGIBLE)
         if not legacy and (
             saved.runtime != query.runtime
             or (

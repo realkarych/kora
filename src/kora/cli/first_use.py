@@ -49,6 +49,7 @@ EXECUTABLE_ISSUES = {
     Refusal.EXECUTABLE_SYMLINK: "path contains a symlink loop.",
     Refusal.EXECUTABLE_RELATIVE: "path must be absolute.",
     Refusal.EXECUTABLE_NOT_FILE: "path is not a regular file.",
+    Refusal.EXECUTABLE_EMPTY: "executable is empty.",
     Refusal.EXECUTABLE_PERMISSION_DENIED: "executable access denied.",
     Refusal.BINARY_MISMATCH: "binary mismatch.",
     Refusal.OS_ERROR: "executable verification failed.",

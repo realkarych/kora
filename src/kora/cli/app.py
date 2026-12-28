@@ -5,7 +5,7 @@ import stat
 from typing import TYPE_CHECKING, TextIO
 
 import typer
-from typer.core import TyperCommand, TyperOption
+from typer.core import TyperCommand, TyperGroup, TyperOption
 
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
 
@@ -100,32 +100,50 @@ def show_version(value: bool) -> None:
         raise typer.Exit()
 
 
+def _check_single_values(
+    command: TyperCommand | TyperGroup, ctx: "Context", args: list[str]
+) -> None:
+    options, _, order = command.make_parser(ctx).parse_args(args.copy())
+    seen: set[str] = set()
+    for option in order:
+        if not isinstance(option, TyperOption) or option.multiple:
+            continue
+        flag = option.opts[0]
+        if flag in seen:
+            from kora.cli.output import invalid_argument
+
+            invalid_argument(
+                f"Duplicate {flag}. Supply it only once.",
+                options.get("as_json") is True,
+                details={
+                    "field_path": flag.removeprefix("--").replace("-", "_"),
+                    "rule": "unsupported_option",
+                    "expected": "supply only once",
+                },
+            )
+        seen.add(flag)
+
+
 class SingleValueCommand(TyperCommand):
     def parse_args(self, ctx: "Context", args: list[str]) -> list[str]:
-        options, _, order = self.make_parser(ctx).parse_args(args.copy())
-        seen: set[str] = set()
-        for option in order:
-            if (
-                not isinstance(option, TyperOption)
-                or option.multiple
-                or option.is_eager
-            ):
-                continue
-            flag = option.opts[0]
-            if flag in seen:
-                from kora.cli.output import invalid_argument
-
-                invalid_argument(
-                    f"Duplicate {flag}. Supply it only once.",
-                    options.get("as_json") is True,
-                    details={
-                        "field_path": flag.removeprefix("--").replace("-", "_"),
-                        "rule": "unsupported_option",
-                        "expected": "supply only once",
-                    },
-                )
-            seen.add(flag)
+        _check_single_values(self, ctx, args)
         return super().parse_args(ctx, args)
+
+
+class SingleValueGroup(TyperGroup):
+    def parse_args(self, ctx: "Context", args: list[str]) -> list[str]:
+        _check_single_values(self, ctx, args)
+        return super().parse_args(ctx, args)
+
+
+def enforce_single_values(app: typer.Typer) -> None:
+    app.info.cls = SingleValueGroup
+    for command in app.registered_commands:
+        if command.cls is TyperCommand:
+            command.cls = SingleValueCommand
+    for group in app.registered_groups:
+        if group.typer_instance is not None:
+            enforce_single_values(group.typer_instance)
 
 
 def build_app() -> typer.Typer:

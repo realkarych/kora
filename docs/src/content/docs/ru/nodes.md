@@ -30,7 +30,9 @@ sidebar:
 
 Каждый агент создаёт два порта — системный `session` (`AgentSession`) и один порт `StructuredOutput` (по умолчанию `summary`). Агент получает разрешённые JSON-входы под объявленными ключами общим размером до 64 KiB, а вся конфигурация узла ограничена 64 KiB.
 
-В персональных графах не указывайте `tool_policy`, `permission_mode`, `sandbox` и `network_policy`. Любое переопределение блокирует публикацию с ошибкой `IR028`. Kora не передаёт агенту секреты графа. Каждый агент может запускать команды и читать файлы с правами локального пользователя.
+В Personal опустите `tool_policy`, `permission_mode`, `sandbox` и `network_policy`. Ошибка структуры IR, например список в `tool_policy`, может дать `API003` ещё до проверки совместимости, которая отклоняет корректно оформленную настройку с `IR028`. Агенты работают с правами локального пользователя. Kora не подставляет секреты графа.
+
+Импортируйте `Pi` из `kora.harness` и задайте `harness=Pi()` внутри `node.agent(...)` для настроек клиента по умолчанию. Например, `Pi(model="gpt-6-sol", effort="low", temperature=0.2)` принимает только именованные аргументы. Значения `effort` — `low`, `medium`, `high` или `xhigh`, диапазон `temperature` — от 0 до 2. Провайдер должен поддерживать выбранные настройки. Подписка допускает полный учёт токенов без оценки в долларах.
 
 ## Встроенные трансформации
 
@@ -49,6 +51,33 @@ sidebar:
 Каждая трансформация создаёт два порта — системный `result` (`CommandResult`) и один порт `StructuredOutput` (по умолчанию `output`). Входной JSON ограничен 1 MiB, выходной файл — 256 KiB. Компилятор фиксирует порядок входных портов в конфигурации команды, поэтому порядок завершения предыдущих узлов на него не влияет.
 
 ### Операция project
+
+Сохраните этот граф в `echo.py`. Компиляция работает без сети. При запущенном Personal вторая команда скопирует `hello` в `output.text` без обращения к модели.
+
+```python
+from pydantic import BaseModel
+
+from kora.graph import PARAMS, Copy, Input, Project, Runtime, graph, node
+
+
+class Message(BaseModel):
+    text: str
+
+
+@graph(namespace="default", runtime=Runtime.LOCAL, params=Message)
+def echo_message() -> None:
+    _echo = node.transform(
+        "echo",
+        op=Project([Copy("text", "data.text")]),
+        inputs=[Input("data", PARAMS)],
+        output_schema=Message,
+    )
+```
+
+```sh
+kora compile echo.py --format json
+kora run echo.py --param 'text="hello"' --json
+```
 
 `Project` собирает объект JSON. Перечислите от 1 до 128 полей. Первым аргументом `Copy`, `Constant` или `Coalesce` укажите имя поля в результате.
 

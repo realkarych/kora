@@ -2,12 +2,11 @@ import json
 from collections.abc import Mapping
 from typing import cast
 
-import typer
 from pydantic import TypeAdapter, ValidationError
 
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.filters import check_page
-from kora.cli.graphs import EXIT_USAGE, report
+from kora.cli.graphs import report
 from kora.cli.output import invalid_argument
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
@@ -49,8 +48,7 @@ def inbox_command(
     reply: tuple[str, str, str] | None = None,
 ) -> None:
     if item is not None and cursor is not None:
-        typer.echo("kora: a cursor applies only to the list", err=True)
-        raise typer.Exit(EXIT_USAGE)
+        invalid_argument("a cursor applies only to the list", as_json)
     answer = None
     if reply is not None:
         try:
@@ -58,11 +56,9 @@ def inbox_command(
                 dict(zip(("revision", "decision", "comments"), reply, strict=True))
             )
         except ValidationError:
-            typer.echo(
-                "kora: check revision, decision and comments (2048 characters max)",
-                err=True,
+            invalid_argument(
+                "check revision, decision and comments (2048 characters max)", as_json
             )
-            raise typer.Exit(EXIT_USAGE) from None
 
     check_page(namespace, cursor, as_json, cursor_type=TypeAdapter(Key))
 
@@ -100,8 +96,7 @@ def bound_inbox_command(
 ) -> None:
     """List, inspect, or respond to commit-bound Inbox approvals."""
     if item is not None and (cursor is not None or status is not None):
-        typer.echo("kora: cursor and status apply only to the list", err=True)
-        raise typer.Exit(EXIT_USAGE)
+        invalid_argument("cursor and status apply only to the list", as_json)
     if status is not None and status not in BOUND_STATUSES:
         invalid_argument(
             "invalid bound approval status filter (--status)",
@@ -116,18 +111,15 @@ def bound_inbox_command(
     answer: BoundInboxAnswer | None = None
     if reply is not None:
         if item is None:
-            typer.echo("kora: an item ID is required to respond", err=True)
-            raise typer.Exit(EXIT_USAGE)
+            invalid_argument("an item ID is required to respond", as_json)
         try:
             answer = BoundInboxAnswer.model_validate(
                 dict(zip(("revision", "decision", "comments"), reply, strict=True))
             )
         except ValidationError:
-            typer.echo(
-                "kora: check revision, decision and comments (2048 characters max)",
-                err=True,
+            invalid_argument(
+                "check revision, decision and comments (2048 characters max)", as_json
             )
-            raise typer.Exit(EXIT_USAGE) from None
 
     check_page(namespace, cursor, as_json, cursor_type=TypeAdapter(Key))
 

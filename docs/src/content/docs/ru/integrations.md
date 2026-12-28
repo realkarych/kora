@@ -37,7 +37,13 @@ printf 'Authorization: Bearer %s\n' "$KORA_TOKEN" | \
 
 ## Асинхронный Python-клиент
 
-Асинхронный клиент `kora.Client` (он же `KoraClient`) входит в установленный Python Kora. В примере ниже указан путь сборки из исходников (`$HOME/.local/share/kora/app/bin/python`). Для пакетной установки замените его на `<bundle>/runtime/bin/python3.11` (например `/usr/lib/kora/runtime/bin/python3.11` для APT). Для приватного HTTPS CA передайте `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])`.
+`kora compile` разбирает объявления графа статически. Установка CLI через Homebrew не добавляет SDK в системный Python. Для импорта нужна среда с пакетом Kora. Проверьте все четыре публичных имени корневого модуля интерпретатором [установки из исходников](./install.md). Успешная проверка ничего не выводит.
+
+```sh
+"$HOME/.local/share/kora/app/bin/python" -c 'from kora import Client, Graph, KoraClient, compile_graph'
+```
+
+`Client` — асинхронный `KoraClient`. Для частного центра сертификации HTTPS передайте `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])`.
 
 В том же терминале с заданными `KORA_URL`, `KORA_TOKEN` и `run_id` прочитайте сохранённый результат и обзор трассировки попытки.
 
@@ -84,7 +90,9 @@ PY
 
 ## Локальные stdio MCP-серверы
 
-Скрипт `scripts/install_personal.sh` ставит `kora[mcp]` сразу, а релизные пакеты включают MCP на Apple silicon macOS и Linux (на Intel macOS пакет собирается без MCP, так как для этой архитектуры нет закреплённого `cryptography`). Настройте свой MCP-хост на запуск двух stdio-команд по абсолютному пути вашей установки (ниже показан путь сборки из исходников), передав в окружение только `KORA_URL` и `KORA_MCP_TOKEN` из `$HOME/.local/share/kora/personal/credentials`.
+Скрипт `scripts/install_personal.sh` ставит `kora[mcp]` сразу, а релизные пакеты включают MCP на Apple silicon macOS и Linux (на Intel macOS пакет собирается без MCP, так как для этой архитектуры нет закреплённого `cryptography`). Настройте свой MCP-хост на запуск двух stdio-команд по абсолютному пути вашей установки (ниже показан путь сборки из исходников).
+
+Возьмите `KORA_URL` из поля `url` команды `kora setup --json`. Из файла `credentials` того же профиля возьмите только `KORA_MCP_TOKEN` и передайте его каждому серверу через защищённое окружение.
 
 ```sh
 "$HOME/.local/share/kora/app/bin/kora" mcp --server authoring

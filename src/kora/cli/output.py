@@ -90,6 +90,25 @@ def api_message(error: ApiError, hints: Mapping[str, ApiHint] | None) -> str:
     return "\n".join(lines)
 
 
+def write_argument_error(
+    message: str,
+    *,
+    details: Mapping[str, object] | None = None,
+    code: str = "API003",
+    location: str | None = None,
+) -> None:
+    error: dict[str, object] = {
+        "origin": "client",
+        "code": code,
+        "message": message,
+        "location": location,
+        "retryable": False,
+        "details": details or {},
+        "request_id": None,
+    }
+    typer.echo(json.dumps({"error": error}))
+
+
 def invalid_argument(
     message: str,
     as_json: bool,
@@ -97,18 +116,10 @@ def invalid_argument(
     exit_code: int = 2,
     details: Mapping[str, object] | None = None,
     code: str = "API003",
+    location: str | None = None,
 ) -> NoReturn:
     if as_json:
-        error: dict[str, object] = {
-            "origin": "client",
-            "code": code,
-            "message": message,
-            "location": None,
-            "retryable": False,
-            "details": details or {},
-            "request_id": None,
-        }
-        typer.echo(json.dumps({"error": error}))
+        write_argument_error(message, details=details, code=code, location=location)
     else:
         typer.echo(f"kora: {message}", err=True)
     raise typer.Exit(exit_code)

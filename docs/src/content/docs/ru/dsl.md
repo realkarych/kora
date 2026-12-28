@@ -85,15 +85,15 @@ from kora.harness import Harness
 
 ## <span id="поддерживаемые-формы-по-профилям-развертывания"></span>Поддерживаемые формы по профилям развёртывания
 
-Команда `kora compile` принимает все перечисленные ниже формы графов. При развёртывании каждый сервис (персональный на Mac с Apple silicon или командный) допускает только те формы, которые поддерживает его среда выполнения.
+`kora compile` статически проверяет объявление. Сверьте поддержку через `kora preflight` на нужной установке. Столбец Team относится к `kora worker --runtime local`. Для Docker предусмотрен отдельный профиль с одним агентом.
 
 | Форма | Личный | Командный | Пример |
 | --- | --- | --- | --- |
-| [Агент с зарегистрированным проектом](./coding.md) | Да | Нет | [`local-coding`](https://github.com/realkarych/kora/blob/master/examples/local-coding/graph.py) |
-| Один агент без проекта | Claude Code, Codex или Pi | Codex или Pi без инструментов | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) |
-| Общий DAG (`agent`, `transform`, `branch`, `retry`, `@subgraph`) | Да | Нет | [Руководство по многошаговому графу](./graphs.md) |
-| Фиксированные формы `feedback_report` (рейтинг, ветвление, сравнение двух агентов) | Да | Нет | [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py) |
-| Последовательная цепочка из двух агентов | Да | Нет | [`ci-triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) |
+| [Агент с зарегистрированным проектом](./coding.md) | Да | Да | [`local-coding`](https://github.com/realkarych/kora/blob/master/examples/local-coding/graph.py) |
+| Один агент без проекта | Claude Code, Codex или Pi | Claude Code, Codex или Pi | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) |
+| Общий DAG (`agent`, `transform`, `branch`, `retry`, `@subgraph`) | Да | Да | [Руководство по многошаговому графу](./graphs.md) |
+| Фиксированные формы `feedback_report` (рейтинг, ветвление, сравнение двух агентов) | Да | Да | [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py) |
+| Последовательная цепочка из двух агентов | Да | Да | [`ci-triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) |
 | Двухшаговая проверка в Inbox (`node.human_input`) | Нет | Да | [`review`](https://github.com/realkarych/kora/blob/master/examples/review/graph.py) |
 | Проверка цитаты перед Inbox (`node.check` + `node.human_input`) | Нет | Только стенд с записанными ответами Codex | [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/graph.py) |
 | Цепочка с CLI-подтверждением (`approval(channel=ApprovalChannel.CLI)` + `check.after(prepare)`) | Нет | Нет в базовом `serve-team` | [`walking-skeleton`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py), [`live-claude-local-git`](https://github.com/realkarych/kora/blob/master/examples/live-claude-local-git/graph.py) |
@@ -119,6 +119,8 @@ kora compile graph.py --format json
 
 В отдельном скрипте Python импортируйте `compile_graph` из `kora` и передайте путь к графу в виде `Path`. Функция возвращает `CompiledGraph` при успехе или `CompileFindings` при ошибках в графе. Оба типа доступны из `kora.graph`. Если проверку не удалось завершить, функция вызывает исключение `CompileIncomplete` из `kora.errors`.
 
+Для импорта в Python [проверьте SDK в выбранном интерпретаторе](./integrations.md). CLI компилирует граф и без пакета `kora` в среде редактора.
+
 Собранный документ IR имеет фиксированные пути верхнего уровня.
 
 - Поле `ir_version` равно `"1.0"`, а `meta.source_digest` хранит SHA-256 исходных байтов файла `.py`.
@@ -138,8 +140,8 @@ kora compile graph.py --format json
 | --- | --- | --- |
 | `DSL002` | Повторяющийся ID узла в фиксированных формах или формах с подтверждением | Задайте каждому узлу уникальный ID в нижнем регистре |
 | `DSL003` | Неверный вход, порт, путь, настройка повтора, связь подграфа или цикл | Проверьте `inputs=[Input("data", PARAMS)]` или `Input("draft", first.summary)` и устраните циклы |
-| `DSL011` | Неподдерживаемый именованный аргумент в узле или декораторе | Сверьте имя с подсказкой и уберите `retry` у фиксированного `feedback_report` |
-| `DSL016` | Превышен лимит размера файла, 1 024 токенов или вложенности, ошибка синтаксиса, импорта или Pydantic | Проверьте импорты, сократите схемы с помощью `BaseModel`, уберите экранирование и неподдерживаемые типы |
+| `DSL011` | Неподдерживаемый именованный аргумент в узле | Сверьте имя с подсказкой и уберите `retry` у фиксированного `feedback_report` |
+| `DSL016` | Неизвестный аргумент декоратора графа.  Превышен лимит размера файла, 1 024 токенов или вложенности, ошибка синтаксиса, импорта или Pydantic | Проверьте импорты, сократите схемы с помощью `BaseModel`, уберите экранирование и неподдерживаемые типы |
 | `IR018` | Поле `harness` агента не совпадает с настройкой сервиса | Укажите `Harness.CLAUDE`, `Harness.CODEX` или `Harness.PI` на всех агентах в соответствии с запущенным сервисом |
 | `IR022` | Ошибка во встроенной JSON Schema или неразрешённая ссылка `$ref` | Исправьте ключевые слова схемы и оставьте только локальные ссылки |
 | `IR028` | Несовместимый профиль развёртывания, несовпадение типов или запрещённая политика | Уберите политики инструментов у персональных агентов, ограничьте темы `feedback_report` или выберите подходящий профиль |

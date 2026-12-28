@@ -30,8 +30,8 @@ from kora.cli import (
 )
 from kora.cli.app import (
     STDERR_DESCRIPTOR,
-    SingleValueCommand,
     credential_output_available,
+    enforce_single_values,
     write_stderr,
 )
 from kora.observability import (
@@ -1598,7 +1598,6 @@ def compose_application(
 
     @app.command(
         name="install-agent",
-        cls=SingleValueCommand,
         short_help="Install a verified agent on Apple silicon.",
         help="Install a pinned version of Claude Code, Codex or Pi.",
     )
@@ -1612,7 +1611,6 @@ def compose_application(
 
     @app.command(
         name="update",
-        cls=SingleValueCommand,
         help="Check the latest release and get upgrade advice.",
     )
     def update(as_json: bool = typer.Option(False, "--json")) -> None:
@@ -1621,7 +1619,6 @@ def compose_application(
         update_command(environment, as_json)
 
     @app.command(
-        cls=SingleValueCommand,
         short_help="Set up a personal service on macOS or Linux.",
         help="Start or reuse a private service. Search PATH for Codex, Claude Code "
         "or Pi in order. No downloads, sign-in or agent runs.",
@@ -1655,7 +1652,6 @@ def compose_application(
 
     @app.command(
         name="demo",
-        cls=SingleValueCommand,
         short_help="Preview or run the bundled feedback graph.",
         help="Preview four sample messages offline. With --run, start or reuse the "
         "personal service, deploy feedback and wait for a real agent. New versions "
@@ -1865,10 +1861,9 @@ def compose_application(
 
     @app.command(
         name="preflight",
-        cls=SingleValueCommand,
         short_help="Check a graph before deployment.",
         help="Check a Python, JSON or YAML graph against this installation "
-        "without publishing it or starting a run.",
+        "without publishing it or starting a run. Exit 1 if unsupported.",
     )
     def preflight(
         path: Path,
@@ -1881,7 +1876,6 @@ def compose_application(
 
     @app.command(
         name="deploy",
-        cls=SingleValueCommand,
         short_help="Deploy a Python, JSON or YAML graph.",
         help="Deploy a Python, JSON or YAML graph without external command files. "
         "Python graphs are compiled statically.",
@@ -1932,7 +1926,6 @@ def compose_application(
 
     @app.command(
         name="set-default",
-        cls=SingleValueCommand,
         help="Select the default graph version for future starts.",
     )
     def set_default(
@@ -2055,7 +2048,6 @@ def compose_application(
 
     @app.command(
         name="launchable-graphs",
-        cls=SingleValueCommand,
         help="List active graphs or inspect inputs and topology.",
     )
     def launchable_graphs(
@@ -2092,7 +2084,6 @@ def compose_application(
 
     @app.command(
         name="run",
-        cls=SingleValueCommand,
         short_help="Deploy a graph, start it and wait for the saved result.",
         help="Statically compile Python or read JSON or YAML, deploy the graph, "
         "start that exact version and wait for the saved result. A new deployment "
@@ -2137,7 +2128,6 @@ def compose_application(
 
     @app.command(
         name="trigger",
-        cls=SingleValueCommand,
         help=(
             "Start a deployed graph with validated parameters. Replaying an accepted "
             "start with the same --idempotency-key and arguments returns the original "
@@ -2188,7 +2178,6 @@ def compose_application(
 
     @app.command(
         name="schedule",
-        cls=SingleValueCommand,
         help=(
             "Set, show, pause or resume a weekly schedule. "
             "kora schedule set requires --graph-version, --day, --time and --timezone. "
@@ -2319,7 +2308,6 @@ def compose_application(
 
     @app.command(
         name="trace",
-        cls=SingleValueCommand,
         help=(
             "Inspect an attempt with transcript access. Defaults to the latest "
             "failed attempt, or the latest attempt on a successful run."
@@ -2503,7 +2491,6 @@ def compose_application(
 
     @app.command(
         name="runs",
-        cls=SingleValueCommand,
         help="List namespace runs, newest first. Supply each filter only once.",
     )
     def runs(
@@ -2690,7 +2677,6 @@ def compose_application(
 
     @app.command(
         name="doctor",
-        cls=SingleValueCommand,
         help="Check the local installation prerequisites.",
     )
     def check_installation(
@@ -2740,7 +2726,13 @@ def compose_application(
             None if state_root is None else str(Path(state_root).absolute()),
         )
 
+    enforce_single_values(app)
     return app
+
+
+def _json_requested(argv: Sequence[str]) -> bool:
+    args = argv[1:] if argv and argv[0] == "--" else argv
+    return "--json" in (args[: args.index("--")] if "--" in args else args)
 
 
 def run_application(
@@ -2758,6 +2750,17 @@ def run_application(
     except typer.Abort:
         return EXIT_FAILURE
     except typer.TyperException as error:
+        if _json_requested(argv):
+            from kora.cli.output import write_argument_error
+
+            field = "arguments"
+            if isinstance(error, typer.BadParameter) and error.param is not None:
+                field = error.param.name or field
+            write_argument_error(
+                f"Invalid or missing {field}. Check the command help.",
+                details={"field_path": field, "rule": "invalid_arguments"},
+            )
+            return EXIT_USAGE
         if tuple(argv[:1]) == ("compile",) or tuple(argv[:2]) == ("--", "compile"):
             from kora.cli.compile import report_compile_argument
 
@@ -2860,7 +2863,13 @@ def main(
     try:
         settings = read_logging_settings(environment, CATALOG.components())
     except LoggingConfigurationError as error:
-        write_stderr(f"{CONFIGURATION_PREFIX}: {error.variable}: {error.reason}\n")
+        message = f"{CONFIGURATION_PREFIX}: {error.variable}: {error.reason}"
+        if _json_requested(arguments):
+            from kora.cli.output import write_argument_error
+
+            write_argument_error(message, details={"field_path": error.variable})
+        else:
+            write_stderr(f"{message}\n")
         return EXIT_CONFIGURATION
     commands = arguments[1:] if arguments[:1] == ["--"] else arguments
     if (

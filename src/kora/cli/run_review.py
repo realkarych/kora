@@ -12,7 +12,7 @@ from kora.client.settings import (
     read_namespace,
 )
 from kora.client.transport import ReviewResult
-from kora.models.run_review import REVIEW_BYTES, ReviewCommand
+from kora.models.run_review import REVIEW_BYTES, ReviewCommand, ReviewInputError
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 
 FINISHED = CATALOG.register(
@@ -42,8 +42,16 @@ def review_command(
             if action
             else None
         )
-    except (OSError, ValueError):
-        invalid_argument("Expected a review command within 64 KiB.", as_json)
+    except OSError:
+        invalid_argument("Cannot read the review command from stdin.", as_json)
+    except ReviewInputError as error:
+        field = ".".join(map(str, error.finding.path or ()))
+        invalid_argument(
+            error.finding.message,
+            as_json,
+            location=field,
+            details={"field_path": field, "reason": error.finding.message},
+        )
 
     async def call() -> ReviewResult:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)

@@ -2,12 +2,12 @@ import json
 import shlex
 from collections.abc import Mapping
 
-import typer
 from pydantic import ValidationError
 
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.filters import check_namespace, invalid_version, reject_filter
-from kora.cli.graphs import EXIT_USAGE, report
+from kora.cli.graphs import report
+from kora.cli.output import invalid_argument
 from kora.cli.wait import state_option
 from kora.client.documents import NAMESPACE
 from kora.client.settings import (
@@ -42,14 +42,11 @@ def launchable_command(
     topology: bool,
 ) -> None:
     if topology and (graph is None or graph_version is None):
-        typer.echo("kora: --topology requires a graph and --graph-version", err=True)
-        raise typer.Exit(EXIT_USAGE)
+        invalid_argument("--topology requires a graph and --graph-version", as_json)
     if graph is None and graph_version is not None:
-        typer.echo("kora: --graph-version requires a graph", err=True)
-        raise typer.Exit(EXIT_USAGE)
+        invalid_argument("--graph-version requires a graph", as_json)
     if graph is not None and (limit is not None or cursor is not None):
-        typer.echo("kora: page selectors apply only to the graph list", err=True)
-        raise typer.Exit(EXIT_USAGE)
+        invalid_argument("page selectors apply only to the graph list", as_json)
 
     check_namespace(namespace, as_json)
     if graph is not None and not NAMESPACE.fullmatch(graph):

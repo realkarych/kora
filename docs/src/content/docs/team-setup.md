@@ -10,6 +10,56 @@ These steps require a Git checkout of Kora under `$HOME/src/kora` for the check 
 
 [`deploy/team-server/docker-compose.yml`](https://github.com/realkarych/kora/blob/master/deploy/team-server/docker-compose.yml) starts `kora worker --runtime local` in its own container. The worker registers over verified HTTPS, polls for work and runs built-in transforms and `feedback_report`. Add a dedicated Claude Code, Codex or Pi installation for agent steps. A separate Docker runtime is optional.
 
+## Test Team locally with SQLite
+
+For a disposable loopback test without OIDC, create the [local IP certificate](./webhooks.md) first. Use two fresh shells without Kora or cloud credentials. In the first, create a new private directory outside Git. Leave the server running. The placeholder issuer initializes the test identity only.
+
+```sh
+(
+  set -eu
+  umask 077
+  mkdir "$HOME/kora-team-test"
+  cd "$HOME/kora-team-test"
+  mkdir objects
+  export KORA_DATABASE_URL=sqlite+aiosqlite:///team.db
+  export KORA_TEAM_STORAGE_DIR="$PWD/objects"
+  export KORA_TEAM_TLS_CERT_FILE="$HOME/kora-local-tls/cert.pem"
+  export KORA_TEAM_TLS_KEY_FILE="$HOME/kora-local-tls/key.pem"
+  export KORA_TEAM_HTTPS_ORIGIN=https://127.0.0.1:8443
+  export KORA_TEAM_WORKER_ID=worker-1
+  export KORA_TEAM_WORKER_EXECUTION_DOMAIN_ID=domain_example
+  openssl rand -hex 16 > incarnation
+  export KORA_TEAM_WORKER_INCARNATION_ID="$(cat incarnation)"
+  kora db upgrade
+  kora db bootstrap-team --namespace default \
+    --issuer https://oidc.example.invalid --subject local-test
+  kora db issue-worker-token --worker-id worker-1 --namespace default \
+    --runtime local > worker-token
+  exec kora serve-team --host 127.0.0.1 --port 8443 --namespace default
+)
+```
+
+In the second shell, verify HTTPS and poll once. The worker needs its own service token. Keep database and storage credentials out of its environment.
+
+```sh
+(
+  set -eu
+  umask 077
+  cd "$HOME/kora-team-test"
+  export KORA_URL=https://127.0.0.1:8443
+  export KORA_CA_BUNDLE="$HOME/kora-local-tls/cert.pem"
+  export KORA_WORKER_ID=worker-1
+  export KORA_WORKER_EXECUTION_DOMAIN_ID=domain_example
+  export KORA_WORKER_INCARNATION_ID="$(cat incarnation)"
+  export KORA_WORKER_STATE_DIR="$PWD/worker"
+  export KORA_WORKER_TOKEN="$(cat worker-token)"
+  curl -fsS --cacert "$KORA_CA_BUNDLE" "$KORA_URL/healthz"
+  kora worker --runtime local --once
+)
+```
+
+An empty queue gives `completed=0`. Stop the server with Ctrl-C. Use a fresh matching incarnation ID for each new worker process. This checks registration only. User sign-in requires OIDC and a separate worker port. When preparing an agent attempt the local worker checks the binary against its `.sha256` file, including for an explicit executable path. An empty poll cannot verify that pin.
+
 ## Run the disposable storage check
 
 Run [`deploy/team/check.sh`](https://github.com/realkarych/kora/blob/master/deploy/team/check.sh) on Linux (or Docker Desktop's Linux VM) with Bash, OpenSSL, Docker Compose, BuildKit, ext4-backed volumes, and network access for pinned base images and wheels.

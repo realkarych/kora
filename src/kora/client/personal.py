@@ -35,12 +35,17 @@ def repository_settings(environment: Mapping[str, str]) -> str | None:
     return environment.get(REPOSITORIES, environment.get(LEGACY_REPOSITORIES))
 
 
+class UnsafeState(ValueError):
+    pass
+
+
 class PersonalStartupRefusal(StrEnum):
     UNSUPPORTED_PLATFORM = "unsupported_platform"
     EXECUTABLE_RELATIVE = "executable_relative"
     EXECUTABLE_SYMLINK = "executable_symlink"
     EXECUTABLE_MISSING = "executable_missing"
     EXECUTABLE_NOT_FILE = "executable_not_file"
+    EXECUTABLE_EMPTY = "executable_empty"
     EXECUTABLE_PERMISSION_DENIED = "executable_permission_denied"
     BINARY_MISMATCH = "binary_mismatch"
     CODING_CONFIGURATION = "coding_configuration"
@@ -105,6 +110,8 @@ def executable_refusal(executable: Path | str) -> PersonalStartupRefusal | None:
         return PersonalStartupRefusal.EXECUTABLE_NOT_FILE
     if not os.access(executable, os.X_OK):
         return PersonalStartupRefusal.EXECUTABLE_PERMISSION_DENIED
+    if info.st_size == 0:
+        return PersonalStartupRefusal.EXECUTABLE_EMPTY
     return None
 
 
@@ -214,7 +221,7 @@ def private_descriptor(
                 not directory and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1)
             )
         ):
-            raise ValueError("Unsafe personal state")
+            raise UnsafeState("Unsafe personal state")
         yield fd
     finally:
         os.close(fd)
@@ -239,7 +246,7 @@ def state_root(directory: Path, *, create: bool = False) -> Generator[int, None,
             parent = child
             security().check_storage(parent)
             if os.fstat(parent).st_uid not in (0, os.getuid()):
-                raise ValueError("Unsafe personal directory owner")
+                raise UnsafeState("Unsafe personal directory owner")
         with private_descriptor(".", parent=parent, directory=True) as root:
             yield root
     finally:

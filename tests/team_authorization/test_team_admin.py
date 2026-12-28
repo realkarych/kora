@@ -592,27 +592,39 @@ async def test_admin_graph_account_supersedes_revision(
 
 
 @pytest.mark.parametrize(
-    ("arguments", "exit_code", "error"),
+    ("arguments", "exit_code", "message", "details"),
     [
-        (["tokens", "revoke", "invalid-token"], 2, b"kora: invalid admin arguments\n"),
+        (["tokens", "revoke", "invalid-token"], 2, "invalid admin arguments", {}),
         (
             ["members", "list", "--namespace", "../bad"],
             78,
-            b"kora: invalid client configuration: --namespace: invalid\n",
+            "invalid client configuration: --namespace: invalid",
+            {"field_path": "--namespace", "rule": "invalid"},
         ),
     ],
 )
 @pytest.mark.asyncio
 async def test_admin_cli_refuses_bad_input_before_requesting_credentials(
-    arguments: list[str], exit_code: int, error: bytes
+    arguments: list[str], exit_code: int, message: str, details: dict[str, str]
 ) -> None:
     environment: dict[str, str] = {}
 
     result = await kora(["admin", *arguments, "--json"], environment)
 
     assert result.code == exit_code
-    assert result.stdout == b""
-    assert result.stderr == error
+    assert json.loads(result.stdout) == {
+        "error": {
+            "origin": "client",
+            "code": "API003",
+            "message": message,
+            "location": None,
+            "retryable": False,
+            "details": details,
+            "request_id": None,
+        }
+    }
+    assert result.stderr == b""
+    assert arguments[-1].encode() not in result.stdout + result.stderr
 
 
 @pytest.mark.asyncio
