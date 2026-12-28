@@ -37,18 +37,22 @@ printf 'Authorization: Bearer %s\n' "$KORA_TOKEN" | \
 
 ## Асинхронный Python-клиент
 
-`kora compile` разбирает объявления графа статически. Установка CLI через Homebrew не добавляет SDK в системный Python. Для импорта нужна среда с пакетом Kora. Проверьте все четыре публичных имени корневого модуля интерпретатором [установки из исходников](./install.md). Успешная проверка ничего не выводит.
+`kora compile` разбирает объявления графа статически. CLI из Homebrew или APT использует собственный Python. Добавление CLI в `PATH` не устанавливает SDK в системный Python.
+
+Чтобы работал `import kora`, установите официальный Python SDK в проект с Python 3.11 или новее командой `uv add kora-ai` или выполните `pip install kora-ai` в активном виртуальном окружении. Выберите этот же интерпретатор в IDE.
+
+Если вы [установили Kora из исходников](./install.md), проверьте все четыре публичных имени корневого модуля интерпретатором этой установки. Успешная проверка ничего не выводит.
 
 ```sh
 "$HOME/.local/share/kora/app/bin/python" -c 'from kora import Client, Graph, KoraClient, compile_graph'
 ```
 
-`Client` — асинхронный `KoraClient`. Для частного центра сертификации HTTPS передайте `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])`.
+Имя `kora.Client` указывает на асинхронный класс `KoraClient`. Ниже используется `uv run python`. Если вы установили SDK через pip, замените эту команду на `python` в активном окружении. Для приватного HTTPS CA передайте `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])`.
 
 В том же терминале с заданными `KORA_URL`, `KORA_TOKEN` и `run_id` прочитайте сохранённый результат и обзор трассировки попытки.
 
 ```sh
-"$HOME/.local/share/kora/app/bin/python" - "$run_id" <<'PY'
+uv run python - "$run_id" <<'PY'
 import asyncio
 import os
 import sys
