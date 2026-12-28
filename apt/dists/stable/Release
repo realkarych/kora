@@ -2,12 +2,12 @@ Origin: Kora
 Label: Kora
 Suite: stable
 Codename: stable
-Version: 0.1.0
-Date: Sun, 27 Dec 2026 16:20:21 GMT
+Version: 0.1.2
+Date: Mon, 28 Dec 2026 07:58:43 GMT
 Architectures: amd64 arm64
 Components: main
 SHA256:
- 505cfb045649124e6a22f3abe7236debd1794bd7934e7611189ce28cfb753927 455 main/binary-amd64/Packages
- e39451f56094910e4e022338c4e11075161168f792b59e7efb110fb87c69d7ca 343 main/binary-amd64/Packages.gz
- 187a64cac03fd189cacb499476e5a4bcc650a134262a32968df430a8d5af3076 455 main/binary-arm64/Packages
- e10bc274fd15ed82af8c1cd20ec5fb837578f71739b7fc30823ae20f9e45ced3 347 main/binary-arm64/Packages.gz
+ d625a3a18d97e2e4eb9d36de6451aa6e949d6b19c74d59cd30efb7b267c1b057 455 main/binary-amd64/Packages
+ f1f8426c7bdeecd17b5dc21828287eef76e9e5676ce6e3fdb5d5ead9548ef41a 345 main/binary-amd64/Packages.gz
+ d0d13f1ccf4a274791cac38a639ff5bd4ab400f2e6aa035725b3b780e78f229c 455 main/binary-arm64/Packages
+ aa7cb17a73bc3a41c0ea8c8d897655e9bb3b14c8310a9f16208fc5d12a2bab8f 344 main/binary-arm64/Packages.gz
