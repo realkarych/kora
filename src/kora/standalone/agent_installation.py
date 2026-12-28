@@ -38,6 +38,23 @@ REFUSED: Final = CATALOG.register(
 VERIFICATION_NS: Final = 10_000_000_000
 
 
+def release_status(files: AgentFiles) -> Reason:
+    required = {
+        "kora/plugins/harness/claude/personal.py",
+        "kora/plugins/harness/claude/personal_stream.py",
+        "kora/plugins/harness/codex/personal.py",
+        "kora/plugins/harness/codex/chatgpt.py",
+        "kora/plugins/harness/pi/personal.py",
+        "kora/plugins/harness/pi/personal_stream.py",
+        "kora/ir/agent_workspace.py",
+        "kora/plugins/harness/workspace.py",
+        "kora/standalone/agent_installation.py",
+    }
+    if not required <= {member.path for member in files.members}:
+        return Reason.RELEASE
+    return Reason.VERIFIED
+
+
 class AgentInstallation:
     def __init__(self, clock: Clock, diagnostics: ProcessDiagnostics) -> None:
         self._clock = clock
@@ -126,17 +143,7 @@ class AgentInstallation:
         finally:
             if work.close_failed or native.unresolved:
                 self._settle(Reason.UNSETTLED)
-        if not {
-            "kora/plugins/harness/codex/personal.py",
-            "kora/plugins/harness/codex/chatgpt.py",
-            "kora/plugins/harness/pi/personal.py",
-            "kora/plugins/harness/pi/personal_stream.py",
-            "kora/ir/agent_workspace.py",
-            "kora/plugins/harness/workspace.py",
-            "kora/standalone/agent_installation.py",
-        } <= {member.path for member in files.members}:
-            return Reason.RELEASE
-        return Reason.VERIFIED
+        return release_status(files)
 
     async def close(self) -> None:
         self._stop.set()

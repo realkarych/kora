@@ -140,9 +140,15 @@ def _output(event: JsonObject, schema: JsonObject) -> OutputCandidate:
 
 class _Stream:
     def __init__(
-        self, workspace: AgentWorkspace, sink: CodexUsageSink, *, team: bool
+        self,
+        workspace: AgentWorkspace,
+        sink: CodexUsageSink,
+        *,
+        team: bool,
+        read_only: bool,
     ) -> None:
         self.team = team
+        self.read_only = read_only
         self.workspace = workspace
         self.sink = sink
         self.session: str | None = None
@@ -150,6 +156,7 @@ class _Stream:
         self.calls: set[str] = set()
         self.pending: set[str] = set()
         self.messages: set[str] = set()
+        self.awaiting_api_error = False
         self.totals: dict[TokenField, int] = {}
         self.known = FINAL_FIELDS
 
@@ -163,7 +170,8 @@ class _Stream:
             and event.get("model") == MODEL
             and event.get("apiKeySource")
             == ("ANTHROPIC_API_KEY" if self.team else "none")
-            and event.get("permissionMode") == "bypassPermissions"
+            and event.get("permissionMode")
+            == ("dontAsk" if self.read_only else "bypassPermissions")
             and event.get("cwd") == str(self.workspace.root)
             and plugins is not None
             and set(plugins) <= REVIEWED_PLUGINS
@@ -173,29 +181,33 @@ class _Stream:
         for server in servers:
             _require(self.workspace.mcp and _object(server).get("source") == "dynamic")
         self.tools = {require_identifier(tool) for tool in tools}
-        _require(
-            {
-                "Read",
-                "Write",
-                "Edit",
-                "Bash",
-                "WebFetch",
-                "WebSearch",
-                "StructuredOutput",
-            }
-            <= self.tools
-            and (
-                self.workspace.mcp
-                or not any(name.startswith("mcp__") for name in self.tools)
+        if self.read_only:
+            _require(not self.workspace.mcp and tools == ["StructuredOutput"])
+        else:
+            _require(
+                {
+                    "Read",
+                    "Write",
+                    "Edit",
+                    "Bash",
+                    "WebFetch",
+                    "WebSearch",
+                    "StructuredOutput",
+                }
+                <= self.tools
+                and (
+                    self.workspace.mcp
+                    or not any(name.startswith("mcp__") for name in self.tools)
+                )
             )
-        )
         self.session = require_identifier(event.get("session_id"))
 
     def message(self, event: JsonObject) -> None:
         message = _object(event.get("message"))
         role = event["type"]
         _require(message.get("role") == role)
-        if role == "assistant":
+        synthetic = role == "assistant" and message.get("model") == "<synthetic>"
+        if role == "assistant" and not synthetic:
             _require(message.get("model") == MODEL and event.get("error") is None)
             identity = require_identifier(message.get("id"))
             if identity not in self.messages:
@@ -218,6 +230,15 @@ class _Stream:
         blocks = message.get("content")
         if not isinstance(blocks, list) or not blocks:
             raise PersonalTurnError(_INVALID)
+        if synthetic:
+            _require(not self.pending)
+            for item in blocks:
+                block = _object(item)
+                _require(
+                    block.get("type") == "text" and isinstance(block.get("text"), str)
+                )
+            self.awaiting_api_error = True
+            return
         for item in blocks:
             block = _object(item)
             kind = block.get("type")
@@ -242,6 +263,16 @@ class _Stream:
                 _require(kind in ("thinking", "redacted_thinking", "text"))
 
     def result(self, event: JsonObject, schema: JsonObject) -> SessionResult:
+        if self.awaiting_api_error:
+            status = event.get("api_error_status")
+            _require(
+                event.get("is_error") is True
+                and (
+                    event.get("terminal_reason") == "api_error"
+                    or (type(status) is int and 400 <= status <= 599)
+                )
+            )
+            raise PersonalTurnError("claude_api_error")
         rows = _object(event.get("modelUsage"))
         _require(rows.keys() == {MODEL})
         entry = _object(rows[MODEL])
@@ -281,6 +312,12 @@ class _Stream:
             and event.get("permission_denials") == []
             and not event.get("errors")
         )
+        try:
+            output = _output(event, schema)
+        except PersonalResultError:
+            if not (self.team and self.read_only):
+                raise
+            output = None
         return SessionResult(
             harness="claude",
             session_id=self.session,
@@ -291,8 +328,8 @@ class _Stream:
             api_error_status=None,
             error_class=None,
             error_summary=None,
-            output=_output(event, schema),
-            output_diagnostic=None,
+            output=output,
+            output_diagnostic="output_invalid" if output is None else None,
             usage=self.sink.ledger.rows(),
             usage_coverage=self.sink.ledger.coverage(result_seen=True),
             turns=turns,
@@ -310,8 +347,9 @@ async def read_claude_turn(
     workspace: AgentWorkspace,
     *,
     team: bool = False,
+    read_only: bool = False,
 ) -> SessionResult:
-    stream = _Stream(workspace, sink, team=team)
+    stream = _Stream(workspace, sink, team=team, read_only=read_only)
     remaining = 16 * 1024 * 1024
     try:
         for _ in range(16384):
@@ -328,13 +366,16 @@ async def read_claude_turn(
             _require(
                 stream.session is not None and event.get("session_id") == stream.session
             )
+            _require(not stream.awaiting_api_error or kind == "result")
             if kind == "result":
-                observe_stdout(line)
+                if not stream.awaiting_api_error:
+                    observe_stdout(line)
                 _require(await reader.read(1) == b"")
                 return stream.result(event, output_schema)
             if kind in ("assistant", "user"):
                 stream.message(event)
-                observe_stdout(line)
+                if not stream.awaiting_api_error:
+                    observe_stdout(line)
             else:
                 _require(
                     kind in ("rate_limit_event", "tool_progress", "system")

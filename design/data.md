@@ -79,6 +79,16 @@ For [labelled checkout repairs](architecture.md#receiving-a-checkout-repair-requ
 
 The commit review form stores the eight fields in `request`, converting the integers to decimal strings to preserve precision in browsers. The `repair.form` digest covers that request and the optional publication `destination` together. The [decision check](../src/kora/engine/repair_plan.py) reconstructs the receipt key and compares the run trigger, its creation event, the initiating owner and the HMAC receipt. No GitHub event body, signature or additional delivery ledger is stored.
 
+### Custom trigger bindings
+
+The [Team trigger engine](../src/kora/engine/custom_triggers.py) accepts installation-provisioned bindings for trusted [sensor adapters](../src/kora/protocols/trigger.py). A version 1 `trigger_binding` specification with kind `custom` pins a namespace, graph, active version, graph account revision, initiating operator and credential ID, provider, mode, sender list and delivery limits. A new target needs a new binding ID. The installation resolves a separate secret by binding ID. Preflight checks the enabled binding, current authority and provider. It verifies that the secret is nonempty and belongs to the current live scope without reading its contents into the engine. The engine exposes one poll tick and one webhook delivery. Scheduling and public management routes are outside this slice.
+
+The adapter authenticates its source and assigns a stable delivery key and origin. The engine caps raw webhooks at 256 KiB, accepts only production events from listed senders and validates parameters against the pinned graph. Routing belongs to the graph's CEL branch. The [offline examples](../tests/team_authorization/trigger_adapters.py) verify HMAC over exact bytes and read a queue by offset.
+
+Custom starts use the existing pinned manual start and receipt format. The internal key combines `trigger:`, a space, the binding ID, a colon and the SHA-256 digest of the delivery key. The space excludes caller-supplied HTTP keys. An identical retry returns the original run ID. Changed parameters for the same delivery fail. The writer locks the binding and rechecks the operator, worker and graph account before accepting or replaying a start.
+
+A poll adapter returns at most the configured number of events, each with its own next cursor. It must support rereading from the supplied cursor until Kora advances it. Each successful start or replay commits its cursor in `last_fired_key` and increments `binding_revision` in the same transaction. A stale poll cannot overwrite a newer revision. An interruption leaves the first uncommitted event available for the next tick. A refused start also leaves the cursor in place.
+
 ### Artifact handling
 
 Graphs inherit namespace retention defaults (ADR-0007). By default, transcripts and artifact payloads expire 30 days after the run finishes. Keep run metadata, provenance, usage and reference-only artifacts such as `VcsRef` indefinitely. Cleanup must delete expired payloads while retaining their records.
@@ -166,6 +176,8 @@ In a [two-agent chain](execution.md#sequential-personal-agents), the second agen
 The pair of issuer and subject identifies one team owner with exact, case-sensitive comparisons. The issuer accepts 1–2048 visible ASCII bytes and the subject 1–255 ASCII bytes excluding NUL. Membership records carry the six independent grants per owner and namespace. Separate CLI and MCP tokens retain a unique digest, expiry and optional revocation time. Each graph account has a positive revision and a permissions document. A run binds to one graph and revision. Readers must verify that binding against the run and namespace. Unknown or incomplete schema evidence must never turn a bound run into a legacy run.
 
 ADR-0031 reserves a controlled maintenance window for event positions. Use the next free ordinary revision after the deployed head when preparing that change. Before switching, verify the database and release, stop old writers and admission, prepare and validate positions, and keep incomplete work resumable. Reopen only with compatible writers and startup checks. An ordinary schema migration grants no installed execution authority.
+
+Revision [`run_reviews_0045`](../src/kora/db/migrations/versions/0045_run_reviews.py) adds [run review records](../src/kora/db/run_reviews_v1.py) under the same upgrade leases and checks the attempt trace catalog first. Each entry binds a run and request key to a command digest, timestamps and a bounded JSON receipt. The earliest transcript or artifact deadline of the source runs controls visibility. Reads exclude expired rows immediately. A reservation first removes an expired row for the same run and key, then removes up to 32 other expired rows. Reviewed cases stay in Git. Stop previous writers before migrating. Downgrade requires a compatible backup.
 
 #### Personal SQLite backups and upgrades
 

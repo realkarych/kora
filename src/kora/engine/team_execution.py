@@ -1,5 +1,6 @@
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from pydantic import MISSING
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -16,6 +17,9 @@ from kora.ir.json import JsonObject
 from kora.ir.node import ToolPolicy
 from kora.ir.topology import AgentNode
 from kora.protocols.worker_claim_policy import EXECUTION_REQUIREMENTS
+
+if TYPE_CHECKING:
+    from kora.engine.custom_publishers import PublicationPlan
 
 AGENT_FIELDS = frozenset(
     {"harness", "prompt", "workspace", "tool_policy", "output_schema"}
@@ -63,6 +67,7 @@ class TeamExecution:
     local_team: bool = False
     repository_grants: tuple[RepositoryGrant, ...] = ()
     repair: RepairPlan | None = None
+    publication: "PublicationPlan | None" = None
 
     async def available_for(
         self, connection: AsyncConnection, namespace_id: str, *, lock: bool

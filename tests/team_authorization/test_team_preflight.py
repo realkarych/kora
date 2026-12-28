@@ -21,12 +21,15 @@ from kora.db.connection import Database
 from kora.db.tables import graph, namespace, team_membership, team_token
 from kora.db.team_authentication import TeamDirectory
 from kora.db.tokens import revoke_token
+from kora.engine.custom_publishers import PublicationPlan
 from kora.engine.graph_accounts import GraphAccounts
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_registration import Registration, register_worker
 from kora.ir.agent_workspace import RepositoryGrant
+from kora.models.graphs import DeployResponse
 from kora.models.preflight import AccountStatus, ExecutorEvidence
 from kora.plugins.authentication.oidc_identity import OidcClient
+from kora.protocols.publisher import Grant, PublicationIntent, PublisherCatalog
 from kora.standalone.team_authentication import team_routes
 from kora.standalone.team_server import TeamServerController, TeamWorkerBindingSettings
 from tests.api.deployment_cases import preparer
@@ -386,3 +389,53 @@ async def test_editor_revoked_during_worker_check_cannot_receive_the_report(
     assert pending.result().status_code == 403
     assert await rows(database) == (0, 0)
     assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_preflight_and_deploy_refuse_an_unavailable_publisher(
+    database: Database, team: Team, accounts: GraphAccounts
+) -> None:
+    body = submission()
+    async with team.http() as http:
+        response = await http.post(PUBLISH, json=body)
+        deployed = DeployResponse.model_validate_json(response.content)
+    async with database.transaction() as writer:
+        graph_id = await writer.scalar(select(graph.c.id).where(graph.c.name == GRAPH))
+        assert isinstance(graph_id, str)
+        await accounts.set_enabled(
+            writer, team.namespace_id, graph_id, True, team.clock.now()
+        )
+    destination = Grant(
+        namespace_id=team.namespace_id,
+        graph_id=graph_id,
+        graph_version_id=deployed.graph_version_id.removeprefix("gv_"),
+        step="triage",
+        destination="telegram:report",
+    )
+
+    async def unused(run_id: str, node_id: str) -> tuple[PublicationIntent, bytes]:
+        raise AssertionError
+
+    plan = PublicationPlan(
+        destination,
+        deployed.deployment_digest,
+        PublisherCatalog((), (destination,)),
+        unused,
+    )
+    execution = TeamExecution(
+        "codex",
+        "local",
+        "worker",
+        "version",
+        "domain",
+        lambda: True,
+        namespace_id=team.namespace_id,
+        publication=plan,
+    )
+
+    async with team.http(execution) as http:
+        preflight = await http.post(PATH, json=body)
+        deploy = await http.post(PUBLISH, json=body)
+
+    assert preflight.status_code == deploy.status_code == 403
+    assert await rows(database) == (1, 1)

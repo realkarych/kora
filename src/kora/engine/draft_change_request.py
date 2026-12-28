@@ -303,6 +303,8 @@ async def _load_dispatch_row(
     connection: AsyncConnection,
     namespace_id: str,
     approval_id: str,
+    *,
+    publisher: bool = False,
 ) -> _LoadedApproval | None:
     req, timer, node, parent = approval_request.c, wait.c, node_instance.c, run.c
     observation_text, _ = payload_projection(
@@ -341,6 +343,10 @@ async def _load_dispatch_row(
         )
         .limit(1)
     )
+    if not publisher:
+        statement = statement.where(
+            req.form["kind"].as_string().is_distinct_from("publication")
+        )
     row = (await connection.execute(statement)).one_or_none()
     if row is None:
         return None
@@ -438,7 +444,9 @@ class ApprovedDraft:
 async def approved_draft(
     connection: AsyncConnection, namespace_id: str, approval_id: str
 ) -> ApprovedDraft | None:
-    loaded = await _load_dispatch_row(connection, namespace_id, approval_id)
+    loaded = await _load_dispatch_row(
+        connection, namespace_id, approval_id, publisher=True
+    )
     if loaded is None or _approval_refusal_reason(loaded) is not None:
         return None
     response = _parse_bounded_json_object(loaded.response, MAX_RESPONSE_BYTES)

@@ -21,13 +21,15 @@ from kora.standalone.team_docker_worker import (
     DockerWorkerExecutor,
     open_docker_worker,
 )
+from kora.standalone.team_harness import TeamHarness
 from kora.standalone.team_http_worker_loop import (
     WorkerExecutionRefused,
     read_http_worker_settings,
 )
 from tests.api.support import api_capture
 from tests.plugins.authentication.support import AuthorityClock
-from tests.plugins.runtime.docker.candidate import PI_PROMPT, SCHEMA
+from tests.plugins.runtime.docker.candidate import PI_PROMPT, PROMPT, SCHEMA
+from tests.plugins.runtime.docker.claude_peer import claude_reply, claude_request
 from tests.plugins.runtime.docker.engine_peers import UPGRADE, frame
 from tests.plugins.runtime.docker.fake_engine import FakeEngineState, run_fake_engine
 from tests.plugins.runtime.docker.test_runtime import IMAGE_DIGEST, IMAGE_REF
@@ -45,6 +47,7 @@ class NativePeer:
     host: DockerHost
     fault: str
     state: FakeEngineState = field(default_factory=FakeEngineState)
+    harness: TeamHarness = "pi"
     received: bytearray = field(default_factory=bytearray)
     authorized: int = 0
     stop: asyncio.Event = field(default_factory=asyncio.Event)
@@ -76,7 +79,7 @@ class NativePeer:
             self.received.extend(chunk)
         if not self.received:
             return
-        response = stream("")
+        response = claude_reply(self.fault) if self.harness == "claude" else stream("")
         if self.fault == "forged":
             response = b'{"summary":{"ok":true},"usage":[]}\n'
         if self.fault == "trailing":
@@ -117,10 +120,15 @@ class NativePeer:
 
 
 def worker(
-    root: Path, path: Path, state: FakeEngineState, capture: Capture, fault: str
+    root: Path,
+    path: Path,
+    state: FakeEngineState,
+    capture: Capture,
+    fault: str,
+    harness: TeamHarness = "pi",
 ) -> tuple[NativePeer, DockerWorkerExecutor, WorkerClaim]:
-    config, host, original = docker_profile(root, path, "pi")
-    peer = NativePeer(host, fault, state)
+    config, host, original = docker_profile(root, path, harness)
+    peer = NativePeer(host, fault, state, harness)
     claim = original.model_copy(
         update={
             "params": OpaqueObject({"marker": "docker-session"}),
@@ -153,12 +161,13 @@ def worker(
     ["", "nonzero", "oom", "forged", "trailing", "stop"],
     ids=["valid", "nonzero", "oom", "forged", "trailing", "stop"],
 )
+@pytest.mark.parametrize("harness", ["pi", "claude"])
 async def test_attached_worker_publishes_only_a_verified_native_turn(
-    tmp_path: Path, api_capture: Capture, fault: str
+    tmp_path: Path, api_capture: Capture, fault: str, harness: TeamHarness
 ) -> None:
     with run_fake_engine() as engine:
         peer, executor, claim = worker(
-            tmp_path, engine.socket_path, engine.state, api_capture, fault
+            tmp_path, engine.socket_path, engine.state, api_capture, fault, harness
         )
         payload = executor.prepare_request(claim)
 
@@ -177,7 +186,10 @@ async def test_attached_worker_publishes_only_a_verified_native_turn(
     )
     assert record.state == BindingState.CLEANED
     assert peer.authorized == 1
-    assert peer.received == (b"" if fault == "stop" else PI_PROMPT.encode())
+    expected = (
+        claude_request(PROMPT, SCHEMA) if harness == "claude" else PI_PROMPT.encode()
+    )
+    assert peer.received == (b"" if fault == "stop" else expected)
     (creation,) = [
         r.body for r in peer.state.requests if r.path.endswith("/containers/create")
     ]
@@ -219,12 +231,13 @@ async def test_attached_worker_publishes_only_a_verified_native_turn(
         "exit_drift",
     ],
 )
+@pytest.mark.parametrize("harness", ["pi", "claude"])
 async def test_attached_worker_rechecks_before_releasing_input_and_result(
-    tmp_path: Path, api_capture: Capture, fault: str
+    tmp_path: Path, api_capture: Capture, fault: str, harness: TeamHarness
 ) -> None:
     with run_fake_engine() as engine:
         peer, executor, claim = worker(
-            tmp_path, engine.socket_path, engine.state, api_capture, fault
+            tmp_path, engine.socket_path, engine.state, api_capture, fault, harness
         )
         payload = executor.prepare_request(claim) + (b" " if fault == "tamper" else b"")
 
@@ -348,3 +361,32 @@ async def test_stop_before_start_aborts_the_attached_socket(
     assert not peer.state.volumes
     assert outcome.error_class == "timeout"
     assert outcome.closure is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["subscription", "extra_turn", "tool", "malformed"])
+async def test_claude_refuses_invalid_native_session_and_releases_resources(
+    tmp_path: Path, api_capture: Capture, fault: str
+) -> None:
+    with run_fake_engine() as engine:
+        peer, executor, claim = worker(
+            tmp_path, engine.socket_path, engine.state, api_capture, fault, "claude"
+        )
+        payload = executor.prepare_request(claim)
+
+        result = await executor.execute_authorized(
+            claim,
+            payload,
+            deadline=asyncio.get_running_loop().time() + 10,
+            stop=peer.stop,
+            authorize=peer.authorize,
+        )
+
+    assert result.result is None
+    assert result.error_class == (
+        "artifact_invalid" if fault == "malformed" else "harness_error"
+    )
+    assert len(result.usage) == int(fault in ("extra_turn", "malformed"))
+    assert peer.authorized == 1
+    assert not peer.state.containers
+    assert not peer.state.volumes

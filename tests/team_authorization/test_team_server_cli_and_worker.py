@@ -74,6 +74,7 @@ from kora.protocols.identity import ProcessIdentity
 from kora.protocols.worker_heartbeats import HeartbeatResponse, WorkerHeartbeat
 from kora.standalone.agent_artifacts import AgentArtifacts
 from kora.standalone.team_authentication import team_routes
+from kora.standalone.team_harness import TeamHarness
 from kora.standalone.team_http_worker_loop import (
     EXIT_CONFIGURATION as WORKER_EXIT_CONFIG,
 )
@@ -1559,14 +1560,14 @@ def test_team_repository_grants_and_webhook_keys_are_server_settings(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("team_harness", ["codex", "pi"])
+@pytest.mark.parametrize("harness", ["codex", "pi", "claude"])
 async def test_team_server_reads_bound_docker_configuration_without_engine_access(
-    case: TeamCase, tmp_path: Path
+    case: TeamCase, tmp_path: Path, harness: TeamHarness
 ) -> None:
     from tests.team_authorization.test_team_docker_admission import docker_configuration
 
     tls = write_tls_material(tmp_path)
-    config = docker_configuration(case)
+    config = docker_configuration(case, harness)
     path = tmp_path / "worker.json"
     path.write_text(config.model_dump_json())
     runtime = config.runtime
@@ -1591,7 +1592,12 @@ async def test_team_server_reads_bound_docker_configuration_without_engine_acces
     with pytest.raises(TeamServerConfigError, match="invalid_docker_configuration"):
         read_team_server_settings({**environment, "KORA_TEAM_WORKER_RUNTIME": "local"})
     with pytest.raises(TeamServerConfigError, match="invalid_docker_configuration"):
-        read_team_server_settings({**environment, TEAM_WORKER_HARNESS_ENV: "claude"})
+        read_team_server_settings(
+            {
+                **environment,
+                TEAM_WORKER_HARNESS_ENV: "codex" if harness == "claude" else "claude",
+            }
+        )
 
 
 @pytest.mark.parametrize(
@@ -1633,3 +1639,61 @@ def test_claude_worker_refuses_conflicting_or_unsafe_settings(
 
     assert code == WORKER_EXIT_CONFIG
     assert errors == [f"kora: worker startup refused ({reason})\n"]
+
+
+@pytest.mark.asyncio
+async def test_team_judge_validates_configuration_and_masks_the_token_while_serving(
+    database: Database,
+    api_capture: Capture,
+    client: OidcClient,
+    preparer: DeploymentPreparer,
+    tmp_path: Path,
+) -> None:
+    async with database.transaction() as writer:
+        namespace_id = await Seeder(writer).namespace()
+    clock = AuthorityClock()
+    token = secrets.token_hex(16)
+    environment = _base_server_env(tmp_path, write_tls_material(tmp_path), 8443) | {
+        "KORA_REVIEW_JUDGE_URL": "https://judge.example/review",
+        "KORA_REVIEW_JUDGE_MODEL": "test",
+        "KORA_REVIEW_JUDGE_TOKEN": token,
+    }
+    registry = api_capture.diagnostics.registry
+    settings = read_team_server_settings(environment)
+    async with httpx.AsyncClient(trust_env=False) as transport:
+        team = team_routes(
+            settings.origin,
+            ConsoleAssets(b"<html><head></head></html>", {}),
+            database,
+            clock,
+            replace(
+                client, redirect_uri=settings.origin + RouteName.OIDC_CALLBACK.value
+            ),
+            transport,
+        )
+
+        with pytest.raises(
+            TeamServerConfigError, match="invalid_review_judge"
+        ) as failure:
+            read_team_server_settings(
+                environment | {"KORA_REVIEW_JUDGE_URL": "https://localhost"}
+            )
+        apps = build_team_server_apps(
+            settings,
+            database,
+            namespace_id,
+            AgentArtifacts(tmp_path / "artifacts"),
+            clock,
+            api_capture.diagnostics,
+            preparer,
+            team=team,
+        )
+        framework = apps.primary.application
+        assert isinstance(framework, FastAPI)
+        async with framework.router.lifespan_context(framework):
+            masked = registry.mask("Bearer " + token)
+
+    assert token not in str(failure.value)
+    assert token not in repr(settings.review_provider)
+    assert masked == "Bearer [redacted]"
+    assert registry.mask(token) == token

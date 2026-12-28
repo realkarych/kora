@@ -82,6 +82,7 @@ from kora.ir.parameter_issue import ParameterIssue
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import clear_exception_details, raise_safe
 from kora.protocols.authentication import Principal
+from kora.protocols.publisher import PublisherRefused
 
 COMPLETED: EventSpec = CATALOG.register(
     EventSpec(
@@ -859,6 +860,17 @@ async def accept_locked_start(
         return StartAcceptance(AcceptanceOutcome.STALE)
     if not pilot and not await active_start_version(connection, facts.pin):
         return StartAcceptance(AcceptanceOutcome.UNAVAILABLE)
+    plan = facts.team.publication if facts.team is not None else None
+    if plan is not None and plan.grant.graph_version_id == facts.pin.version_id:
+        if (
+            plan.grant.namespace_id != facts.namespace_id
+            or plan.grant.graph_id != facts.pin.graph_id
+        ):
+            return StartAcceptance(AcceptanceOutcome.REFUSED)
+        try:
+            await plan.check(connection)
+        except PublisherRefused:
+            return StartAcceptance(AcceptanceOutcome.REFUSED)
     overlap = facts.webhook_overlap if origin.kind == "webhook" else facts.overlap
     capacity = await check_manual_start_capacity(
         connection,

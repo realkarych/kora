@@ -14,9 +14,9 @@ The [installation commands](releases.md) run on the client. `kora setup` discove
 
 `kora demo` previews four synthetic inputs offline. Only `kora demo --run` deploys and starts the bundled feedback graph using the active personal harness. It uses the standard graph and result API, waits for the saved result and defaults to idempotency key `kora-demo-feedback-v1`. A fresh `--idempotency-key` requests new work. The same default-version and subscription rules apply as for `run`.
 
-`kora up` selects Codex by default. `kora up --pi` selects [Pi with ChatGPT](verification.md#pi-with-a-chatgpt-subscription). Use `--claude` with `kora setup`, `kora up` or `kora doctor --personal` to select [Claude Code](verification.md#personal-claude-code). `kora demo --run --claude` requires a running Claude service. `KORA_PERSONAL_PI` and `KORA_PERSONAL_CLAUDE` select the corresponding harness by absolute executable path for `up` and `api`. Combining selectors for different harnesses fails. The running service records its selection in private lifecycle metadata. A request for a different harness requires a restart or a separate state directory. Graph deployment, triggers, results, cancellation and cost use the same HTTP, CLI and MCP operations for all three personal harnesses.
+`kora up` selects Codex by default. `kora up --pi` selects [Pi with ChatGPT](verification.md#pi-with-a-chatgpt-subscription). Install the pinned executable with `kora install-agent claude`. Use `--claude` or `--claude PATH` with `kora setup`, `kora up` or `kora doctor --personal` to select [Claude Code](verification.md#personal-claude-code). `kora demo --run --claude` requires a running Claude service. `KORA_PERSONAL_PI` and `KORA_PERSONAL_CLAUDE` select the corresponding harness by absolute executable path for `up` and `api`. Combining selectors for different harnesses fails. The running service records its selection in private lifecycle metadata. A request for a different harness requires a restart or a separate state directory. Graph deployment, triggers, results, cancellation and cost use the same HTTP, CLI and MCP operations for all three personal harnesses.
 
-For team HTTP deployments, `KORA_TEAM_WORKER_HARNESS` selects `codex` (default), `pi` or `claude` on the local runtime. Alone it selects the graph profile for authoring without a worker. Execution still requires a matching runtime, worker, incarnation and execution domain. This setting cannot qualify a supervisor or authorize live provider access. See [installed team execution](trust.md#installed-team-execution).
+For team HTTP deployments, `KORA_TEAM_WORKER_HARNESS` selects `codex` (default), `pi` or `claude` on the local or Docker runtime. Alone it selects the graph profile for authoring without a worker. Execution still requires a matching runtime, worker, incarnation and execution domain. This setting cannot qualify a supervisor or authorize live provider access. See [installed team execution](trust.md#installed-team-execution).
 
 ### Trusted project registration
 
@@ -60,7 +60,7 @@ The authenticated `/api/v1/openapi.json` describes bearer-protected operations w
 | Inspect run inputs | `GET /api/v1/namespaces/{ns}/runs/{run}/inputs` | Require current read and transcript access before previewing saved parameters |
 | Read a saved result | `GET /api/v1/namespaces/{ns}/runs/{run}/result` | Require a personal token with the namespace's current `transcripts` grant |
 | Compare saved outputs | `POST /api/v1/namespaces/{ns}/graphs/{graph}/evals/compare` | Check explicit run pairs against expected JSON with current read and transcript access |
-| Inspect external actions | `GET /api/v1/namespaces/{ns}/runs/{run}/actions` | Read the latest recorded draft request status for each approved commit binding |
+| Inspect external actions | `GET /api/v1/namespaces/{ns}/runs/{run}/actions` | Read recorded draft and service publication outcomes |
 | List run artifacts | `GET /api/v1/namespaces/{ns}/runs/{run}/artifacts` | Page through published artifact summaries in ID order with current read access |
 | Inspect an artifact | `GET /api/v1/namespaces/{ns}/artifacts/{art}` | Return metadata and, only with result access, a bounded JSON preview |
 | Traverse lineage | `GET /api/v1/namespaces/{ns}/artifacts/{art}/lineage` | Page through upstream or downstream edges between published artifacts in the same namespace |
@@ -152,7 +152,7 @@ The [two-commit test](../tests/team_authorization/test_git_release.py) uses sepa
 
 ### Stage a team release candidate
 
-Use a local OIDC team stand with synthetic data and no worker binding. For Claude Code set `KORA_TEAM_WORKER_HARNESS=claude` and use `harness=Harness.CLAUDE`. For Pi set `KORA_TEAM_WORKER_HARNESS=pi` and use `harness=Harness.PI` in the graph. [Upgrade the database](data.md) to `attempt_traces_0044`. Publish A first, for example [support_topic](../examples/support-topic/graph.py), and enable its graph account. A must be the active default with one team Codex, Pi or Claude Code step matching the installation, a literal prompt, no tools or secrets and a structured result. Protection is optional. Other graphs keep the usual publication and default selection behavior.
+Use a local OIDC team stand with synthetic data and no worker binding. For Claude Code set `KORA_TEAM_WORKER_HARNESS=claude` and use `harness=Harness.CLAUDE`. For Pi set `KORA_TEAM_WORKER_HARNESS=pi` and use `harness=Harness.PI` in the graph. [Upgrade the database](data.md) to `run_reviews_0045`. Publish A first, for example [support_topic](../examples/support-topic/graph.py), and enable its graph account. A must be the active default with one team Codex, Pi or Claude Code step matching the installation, a literal prompt, no tools or secrets and a structured result. Protection is optional. Other graphs keep the usual publication and default selection behavior.
 
 Run `kora candidates support_topic --namespace default --json` with Editor or Viewer access. Give the installation owner the returned `namespace_id`, `graph_id`, `default_version` and `revision`. A graph without protection history starts at revision zero.
 
@@ -201,6 +201,10 @@ To return to ordinary publication, the installation owner replaces the setting w
 ```
 
 Verify `unprotected` and a higher revision before removing the setting. Deactivation keeps A and the history, invalidates the old revision and works even if the account has been disabled. To protect the graph again use the latest reported revision. [Offline checks](../tests/team_authorization/test_candidates.py) cover restart, recovery and concurrent requests on both databases.
+
+### Review one run and compare recordings
+
+[Run review](run-review.md) exposes GET and POST on `/api/v1/namespaces/{ns}/runs/{run}/review` through HTTP, Console, `kora eval review` and `kora_run_review`. Reading timing and costs is independent of initiating an assessment. Recorded comparisons do not stage or start a candidate.
 
 ### Evaluate a recorded team candidate
 
@@ -579,9 +583,11 @@ Use `GET /api/v1/namespaces/{ns}/runs/{run}/actions`, `KoraClient.list_run_actio
 
 A current namespace read grant or team Viewer role is required. A run outside the selected namespace returns 404. The hidden `GET /console/api/v1/namespaces/{ns}/runs/{run}/actions` route requires a same-origin request and a live console session. It rejects Authorization headers and stays outside OpenAPI. Both paths return `Cache-Control: no-store`. The team worker listener exposes neither path.
 
-The [page](../src/kora/models/action_status.py) includes `run_id`, `observed_at`, `items` and `next_cursor`. Each read has five seconds and 1 MiB of JSON. Request 1–100 items (default 100) in ascending approval ID order. Continue with the returned cursor, same namespace, run and page size. Each page uses a fresh snapshot. Start again at the first page to refresh earlier actions.
+The [page](../src/kora/models/action_status.py) includes `run_id`, `observed_at`, `items` and `next_cursor`. Each read has five seconds and 1 MiB of JSON. Request 1–100 items (default 100) in ascending action key order. Draft actions use the approval ID. Custom publishers use the unprefixed node instance ID. Continue with the returned cursor, same namespace, run and page size. Each page uses a fresh snapshot. Start again at the first page to refresh earlier actions.
 
-Each resolved, approved commit binding has one `draft_change_request` item, including on stopped runs. The item identifies the approval, node instance, step path, bound commit, last observed head and time of observation. `pending_dispatch` means the approval has no recorded dispatch outcome. Its timestamp and head come from the approval. Older approvals may lack dispatch evidence even if a draft exists. A pending or invalidated approval remains in the bound Inbox. Approval forms, comments, transcripts, credentials and provider response bodies are excluded.
+[Custom publishers](custom-publishers.md) return one receipt per reserved node. The action kind is `github`, `gitlab`, `confluence` or `telegram`. The receipt includes the logical destination and artifact and intent digests. Only an explicitly informational Telegram message can omit the approval ID. Only VCS results confirm a draft. The status is `created`, `reconciled`, `refused` or `unknown`. An unknown outcome never permits a retry of the write.
+
+Each resolved, approved commit binding for the original dispatcher has one `draft_change_request` item, including on stopped runs. The item identifies the approval, node instance, step path, bound commit, last observed head and time of observation. `pending_dispatch` means the approval has no recorded dispatch outcome. Its timestamp and head come from the approval. Older approvals may lack dispatch evidence even if a draft exists. A pending or invalidated approval remains in the bound Inbox. Approval forms, comments, transcripts, credentials and provider response bodies are excluded.
 
 The [dispatcher](../src/kora/engine/draft_change_request.py) records the latest outcome in the optional `draft_action` field of the resolved wait observation. The original approval and its revision remain intact. `created` means the provider acknowledged creation, `observed` means it reported a matching draft, and `reconciled` means historical lookup confirmed it after an uncertain create. All three require an open draft on the approved commit. The repository ID (`external_id`) and PR `number` identify the change. Only a validated HTTPS GitHub pull link matching that number can appear as `url`.
 
@@ -718,7 +724,7 @@ Select `--runtime local` for the built-in worker. Match `KORA_WORKER_HARNESS` to
 
 Set `KORA_TEAM_REPOSITORIES` to a JSON object such as `{"orders":{"rev":"0123456789abcdef0123456789abcdef01234567","mcp":false}}` on the server and add the absolute `path` on the worker. Both also accept `KORA_REPOSITORIES` when the Team variable is absent. MCP requires both a project grant and a request. Only the worker reads the checkout. Optional owner configuration in the agent directory uses `mcp.toml` for Codex and `mcp.json` for Pi or Claude Code. Claude Code requires this private file when MCP is requested. Set `KORA_TEAM_WEBHOOK_SECRETS` to the private webhook key directory on an OIDC-enabled server to mount signed webhooks on the primary listener.
 
-For Codex or Pi [Docker worker qualification](architecture.md#opting-in-to-a-docker-worker), select `--runtime docker`, supply `--docker-config /absolute/path/worker.json` and set `KORA_TEAM_DOCKER_CONFIG` to the server's copy. A mismatched binding or invalid Docker configuration refuses startup. The [Linux Docker check](verification.md#docker-team-execution-on-linux) exercises native sessions through saved result reads.
+For Claude Code, Codex or Pi [Docker worker qualification](architecture.md#opting-in-to-a-docker-worker), select `--runtime docker`, supply `--docker-config /absolute/path/worker.json` and set `KORA_TEAM_DOCKER_CONFIG` to the server's copy. For Claude Code, set `harness` to `claude` in both copies and set `KORA_TEAM_WORKER_HARNESS=claude` on the server. The optional worker flag `--claude` requires this selection in the Docker file. A mismatched binding or invalid Docker configuration refuses startup. The [Linux Docker check](verification.md#docker-team-execution-on-linux) exercises native sessions through saved result reads.
 
 The Docker worker compares the worker incarnation with `runtime.incarnation_id` in the Docker configuration. If the worker incarnation is unset or differs, startup still reports `worker_runtime_unavailable`. The structured `team_worker_http.refused` diagnostic names `runtime.incarnation_id` in `mismatch` and omits both values.
 

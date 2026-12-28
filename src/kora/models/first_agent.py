@@ -1,12 +1,13 @@
 import re
 from dataclasses import dataclass
 from hashlib import sha256
-from typing import Annotated, Final, Literal
+from typing import Annotated, Final
 
 from pydantic import Field, StrictInt, StringConstraints
 
 from kora.ir.agent_workspace import (
     AGENT_FIELDS,
+    PERSONAL_HARNESSES,
     PersonalHarness,
     RepositoryGrant,
     RepositoryRequest,
@@ -314,7 +315,7 @@ def prepare_docker_team_request(
     installation: FirstAgentInstallation,
     *,
     version: str,
-    harness: Literal["codex", "pi"] = "codex",
+    harness: PersonalHarness = "codex",
 ) -> PersonalRequest:
     return _literal_request(
         claim,
@@ -337,7 +338,7 @@ def _literal_request(
     draft: PersonalDraft | NamedInputs | UnavailableDraft | None = None,
     projects: tuple[RepositoryGrant, ...] = (),
 ) -> PersonalRequest:
-    if team and harness not in ("codex", "pi"):
+    if team and harness not in PERSONAL_HARNESSES:
         raise FirstAgentMismatch()
     config = claim.resolved_config
     repository = repository_request(config)

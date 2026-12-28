@@ -372,7 +372,9 @@ class AgentExecution:
         harness = claim.resolved_config.get("harness")
         return harness in (
             PERSONAL_HARNESSES
-            if self.team is None or self.team.local_team
+            if self.team is None
+            or self.team.local_team
+            or self.team.runtime == "docker"
             else ("codex", "pi")
         )
 
@@ -766,6 +768,7 @@ class AgentExecution:
                 local_team=local_team,
                 checked_reviews=self.team is not None and self.team.checked_reviews,
                 repair=repair,
+                publication=self.team.publication if self.team else None,
                 personal_sources=(sources, self.limits.snapshot.sources)
                 if self.team is None or local_team
                 else None,

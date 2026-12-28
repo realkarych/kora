@@ -23,6 +23,7 @@ class ProtocolName(enum.StrEnum):
     RUNTIME = "runtime"
     HARNESS = "harness"
     VCS = "vcs"
+    PUBLISHER = "publisher"
     APPROVAL_CHANNEL = "approval_channel"
     SECRETS = "secrets"
     ARTIFACT_STORAGE = "artifact_storage"
@@ -30,6 +31,7 @@ class ProtocolName(enum.StrEnum):
     OBSERVABILITY_EXPORTER = "observability_exporter"
     AUTHENTICATION = "authentication"
     SENSOR = "sensor"
+    STEP = "step"
     POLICY = "policy"
 
 

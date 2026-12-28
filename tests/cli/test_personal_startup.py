@@ -15,8 +15,8 @@ from kora.__main__ import main, personal_access
 from kora.cli.personal import ServiceProcess, personal_command, spawn_service
 from kora.cli.wait import state_option
 from kora.client.personal import personal_security, repository_settings
-from kora.db.attempt_traces_v1 import ATTEMPT_TRACES_REVISION
 from kora.db.evaluations_v1 import EVALUATIONS_REVISION
+from kora.db.run_reviews_v1 import RUN_REVIEWS_REVISION
 from kora.observability.catalog import SCHEMA_VERSION
 from kora.observability.settings import MAX_STRING_BYTES
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
@@ -301,7 +301,7 @@ def test_upgrade_hint_keeps_percent_escapes_in_the_state_directory(
     assert status == 78
     assert output.out == ""
     assert result.returncode == 0
-    assert result.stdout == f"{ATTEMPT_TRACES_REVISION}\n".encode()
+    assert result.stdout == f"{RUN_REVIEWS_REVISION}\n".encode()
     assert sqlite_files(other.sqlite_path) == before
     asyncio.run(require_current_installation(selected.sqlite_path))
 

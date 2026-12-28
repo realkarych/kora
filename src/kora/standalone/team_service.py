@@ -1,4 +1,5 @@
 import asyncio
+import os
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
@@ -35,6 +36,7 @@ from kora.api.graph_services import GraphServices, deployment_selection
 from kora.api.inbox import InboxRoutes
 from kora.api.installed_scheduler import installed_root_admission
 from kora.api.installed_worker import installed_worker_profile
+from kora.api.review_judge import configured_judge
 from kora.api.run_cancellation import RunCancellationRoutes
 from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
@@ -55,6 +57,7 @@ from kora.db.standalone_worker import (
 )
 from kora.db.team_authorization_schema import team_authorization_available
 from kora.engine.admission_initialization import AdmissionInitialization
+from kora.engine.custom_publishers import PublicationPlan
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import WorkerClaimPoll
 from kora.engine.worker_registration import (
@@ -145,6 +148,7 @@ class TeamService:
             self.selection,
             self.capabilities,
         )
+        self.publication: PublicationPlan | None = None
         self.execution: TeamExecution | None = None
         self.scheduler: Scheduler | None = None
         self.evaluations: EvaluationRunner | None = None
@@ -233,6 +237,7 @@ class TeamService:
             ),
             run_actions=RunActionsRoute(self.database, self.clock),
             run_events=RunEventRoute(self.database, self.clock),
+            review_provider=configured_judge(os.environ),
             run_result=RunResultRoute(self.database, self.records.read),
             run_artifacts=RunArtifactsRoute(self.database, self.clock),
             artifact_detail=ArtifactDetailRoute(self.database, self.clock),
@@ -388,6 +393,7 @@ class TeamService:
             confirmed,
             self.namespace_id,
             current,
+            publication=self.publication,
             recorded_supervisor=matches if recorded else None,
             recorded_profile=pinned if recorded else None,
             recorded_prompts=frozenset(key for key, _ in supervisor.replies)

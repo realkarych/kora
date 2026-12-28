@@ -61,11 +61,13 @@ from kora.engine.repair_dispatch import advance_publication
 from kora.engine.run_promotion_read import PromotionReadLimits
 from kora.engine.run_settlement import QueuedTeamAttempt, RunSettlementState, settle_run
 from kora.engine.team_execution import TeamExecution
+from kora.engine.wait_events import activate_wait_event, due_wait_event
 from kora.ir.agent_workspace import RepositoryGrant
 from kora.ir.checked_review import KINDS
 from kora.ir.document import GraphDocument
 from kora.ir.personal_dag import MAX_ATTEMPTS, RETRYABLE
 from kora.protocols.policy import is_node_path
+from kora.protocols.publisher import PublisherRefused
 
 STAGING_PAIR_BYTES = 16 * 1024**2
 STAGING_IDENTITY = GraphVersionIdentityLimits(
@@ -519,6 +521,7 @@ class StagingMaintenance:
         lease: bool = False,
         startup: bool = False,
         observed_at: datetime | None = None,
+        event_wait: str | None = None,
     ) -> bool:
         if stopped() or not is_identifier(run_id):
             return False
@@ -540,6 +543,20 @@ class StagingMaintenance:
                 scope = GraphResourceScope(
                     parent.namespace_id, parent.graph_id, parent.graph_version_id
                 )
+                context = ExpiryContext(
+                    writer,
+                    locks,
+                    scope,
+                    run_id,
+                    self.clock,
+                    self.identifiers,
+                    self.limits,
+                    self.attempt_bytes,
+                )
+                if event_wait is not None:
+                    if stopped() or parent.status != "running":
+                        return False
+                    return await activate_wait_event(context, event_wait)
                 cancelled_early = (
                     parent.status == "cancelled"
                     and parent.started_at is None
@@ -604,16 +621,6 @@ class StagingMaintenance:
                             .values(needs_scheduling=False)
                         )
                     return False
-                context = ExpiryContext(
-                    writer,
-                    locks,
-                    scope,
-                    run_id,
-                    self.clock,
-                    self.identifiers,
-                    self.limits,
-                    self.attempt_bytes,
-                )
                 if review:
                     if await expire_repair_review(context):
                         return await self._settle(context, parent, None)
@@ -681,12 +688,19 @@ class StagingMaintenance:
                     parent.namespace_id, parent.graph_id, parent.graph_version_id
                 )
                 saved = await read_expiry_run_source(reader, scope, run_id, self.limits)
+                if saved is None:
+                    return False
+                now = normalise_timestamp(self.clock())
+                due = await due_wait_event(
+                    reader, run_id, None if saved.due_at(now) else now
+                )
         except DatabaseSnapshotRejected as error:
             if error.reason is not DatabaseSnapshotFailure.DEADLINE:
                 raise
             return False
-        now = normalise_timestamp(self.clock())
-        if saved is None or not saved.due_at(now):
+        if due is not None:
+            return await self._apply(run_id, deadline, stopped, event_wait=due)
+        if not saved.due_at(now):
             return False
         return await self._apply(run_id, deadline, stopped, observed_at=now)
 
@@ -720,6 +734,28 @@ class StagingMaintenance:
         self, run_id: str, *, deadline: float, stopped: Callable[[], bool]
     ) -> bool:
         team = self.team
+        if (
+            team is not None
+            and team.publication is not None
+            and team.namespace_id == team.publication.grant.namespace_id
+            and is_identifier(run_id)
+        ):
+            try:
+                result = await team.publication.advance(
+                    self.database, run_id, self.clock, deadline, stopped
+                )
+            except (
+                BoundApprovalError,
+                DatabaseSnapshotRejected,
+                DatabaseWriterRejected,
+                ScopeDeadlineExpired,
+                TimeoutError,
+            ):
+                return False
+            except (PublisherRefused, ValidationError):
+                result = None
+            if result is not None:
+                return result
         if (
             team is not None
             and team.repair is not None

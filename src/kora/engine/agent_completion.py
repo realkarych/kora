@@ -43,6 +43,7 @@ from kora.engine.completion_models import (
     ClosureFacts,
     RecordedReportFacts,
 )
+from kora.engine.custom_publishers import PublicationPlan
 from kora.engine.dependency_rules import DependencyOutcome
 from kora.engine.dependency_settlement import (
     DependencySettlementFailed,
@@ -428,6 +429,7 @@ async def _advance_successor(
     checked_reviews: bool,
     local_team: bool,
     repair: RepairReview | None,
+    publication: PublicationPlan | None,
 ) -> bool | BranchFailure:
     scope = authority.scope
     stored = await acquire_graph_version(
@@ -545,6 +547,11 @@ async def _advance_successor(
                 raise AgentCompletionRefused()
             if repair is not None:
                 return await repair.open(authority, review, row.id, attempt_id, inputs)
+            if (
+                publication is not None
+                and publication.grant.graph_version_id == scope.version_id
+            ):
+                review = publication.review_step(review)
             await open_review(authority, checked, review, row.id)
             pending = True
         else:
@@ -1075,6 +1082,7 @@ async def finish_agent(
     local_team: bool = False,
     checked_reviews: bool = False,
     repair: RepairReview | None = None,
+    publication: PublicationPlan | None = None,
     personal_sources: tuple[DecodedClaimSources, ClaimSourceReadLimits] | None = None,
 ) -> None:
     try:
@@ -1132,6 +1140,7 @@ async def finish_agent(
                 checked_reviews,
                 local_team,
                 repair,
+                publication,
             )
             if isinstance(successor, BranchFailure):
                 failure = successor.reason

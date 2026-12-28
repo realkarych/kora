@@ -19,9 +19,11 @@ from kora.protocols.draft_action import (
     PullUrl,
     RepositoryId,
     safe_draft_url,
+    valid_publication_url,
 )
-from kora.protocols.identity import Instant
+from kora.protocols.identity import Instant, Sha256
 from kora.protocols.inbox import CommitSha, Key
+from kora.protocols.publisher import LogicalName, Provider
 
 ActionStatus = Literal[
     "pending_dispatch", "created", "observed", "refused", "unknown", "reconciled"
@@ -76,16 +78,63 @@ class ExternalActionItem(BoundaryModel):
         return self
 
 
+class PublicationAction(BoundaryModel):
+    action_kind: Provider
+    destination: LogicalName
+    approval_id: Key | None
+    node_instance_id: NodeIdentity
+    step: NodePath
+    bound_commit_sha: CommitSha | None
+    observed_head_sha: CommitSha | None
+    artifact_digest: Sha256
+    intent_digest: Sha256
+    status: Literal["created", "reconciled", "refused", "unknown"]
+    confirmed_draft: StrictBool | None
+    external_id: RepositoryId | None
+    number: PullNumber | None
+    url: PullUrl | None
+    observed_at: Instant
+
+    @model_validator(mode="after")
+    def validate_result(self) -> Self:
+        vcs = self.action_kind in ("github", "gitlab")
+        success = self.status in ("created", "reconciled")
+        if (
+            self.action_kind != "telegram"
+            and self.approval_id is None
+            or self.action_kind == "telegram"
+            and self.status == "reconciled"
+            or vcs != (self.bound_commit_sha is not None)
+            or self.observed_head_sha != (self.bound_commit_sha if success else None)
+            or self.confirmed_draft is not (True if vcs and success else None)
+            or (success and vcs) != (self.external_id is not None)
+            or success != (self.number is not None)
+            or (self.number is None and self.url is not None)
+            or self.number is not None
+            and not valid_publication_url(self.action_kind, self.url, self.number)
+        ):
+            raise ValueError("invalid publication receipt")
+        return self
+
+
+def action_key(item: ExternalActionItem | PublicationAction) -> str:
+    if isinstance(item, PublicationAction):
+        return item.node_instance_id.removeprefix("node_")
+    return item.approval_id
+
+
 class ExternalActionPage(BoundaryModel):
     run_id: RunIdentity
-    items: tuple[ExternalActionItem, ...] = Field(max_length=DEFAULT_LIMIT)
+    items: tuple[ExternalActionItem | PublicationAction, ...] = Field(
+        max_length=DEFAULT_LIMIT
+    )
     observed_at: Instant
     next_cursor: EventCursor | None
 
     @model_validator(mode="after")
     def validate_order(self) -> Self:
-        if any(a.approval_id >= b.approval_id for a, b in pairwise(self.items)):
-            raise ValueError("action approval IDs must increase")
+        if any(action_key(a) >= action_key(b) for a, b in pairwise(self.items)):
+            raise ValueError("action IDs must increase")
         return self
 
 

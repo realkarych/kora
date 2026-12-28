@@ -50,6 +50,8 @@ class RouteName(StrEnum):
     CANCEL_RUN = "/api/v1/namespaces/{ns}/runs/{run}/cancel"
     CONSOLE_CANCEL_PREVIEW = "/console" + CANCEL_PREVIEW
     CONSOLE_CANCEL_RUN = "/console" + CANCEL_RUN
+    RUN_REVIEW = "/api/v1/namespaces/{ns}/runs/{run}/review"
+    CONSOLE_REVIEW_RUN = "/console" + RUN_REVIEW
     RUN_COST = "/api/v1/namespaces/{ns}/runs/{run}/cost"
     ATTEMPT_TRACE = "/api/v1/namespaces/{ns}/runs/{run}/attempts/{attempt}/trace"
     CONSOLE_ATTEMPT_TRACE = "/console" + ATTEMPT_TRACE
@@ -137,6 +139,7 @@ CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
     RouteName.CONSOLE_RUN_LIST: frozenset({"GET"}),
     RouteName.CONSOLE_CANCEL_PREVIEW: frozenset({"GET"}),
     RouteName.CONSOLE_CANCEL_RUN: frozenset({"POST"}),
+    RouteName.CONSOLE_REVIEW_RUN: frozenset({"GET", "POST"}),
     RouteName.CONSOLE_COST: frozenset({"GET"}),
     RouteName.CONSOLE_ATTEMPT_TRACE: frozenset({"GET"}),
     RouteName.CONSOLE_INPUTS: frozenset({"GET"}),
@@ -187,6 +190,7 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.RUN_LIST: frozenset({"GET"}),
     RouteName.CANCEL_PREVIEW: frozenset({"GET"}),
     RouteName.CANCEL_RUN: frozenset({"POST"}),
+    RouteName.RUN_REVIEW: frozenset({"GET", "POST"}),
     RouteName.RUN_COST: frozenset({"GET"}),
     RouteName.ATTEMPT_TRACE: frozenset({"GET"}),
     RouteName.RUN_INPUTS: frozenset({"GET"}),
@@ -244,6 +248,7 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.RUN_LIST,
         RouteName.CANCEL_PREVIEW,
         RouteName.CANCEL_RUN,
+        RouteName.RUN_REVIEW,
         RouteName.RUN_COST,
         RouteName.ATTEMPT_TRACE,
         RouteName.RUN_INPUTS,

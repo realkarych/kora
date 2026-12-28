@@ -23,6 +23,7 @@ from kora.standalone.team_docker_worker import (
     DockerWorkerExecutor,
     open_docker_worker,
 )
+from kora.standalone.team_harness import TeamHarness
 from kora.standalone.team_http_worker_loop import (
     TeamHttpWorkerLoop,
     read_http_worker_settings,
@@ -31,7 +32,8 @@ from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture, storage_dir
 from tests.engine.graph_output_cases import child
 from tests.plugins.authentication.test_oidc import client, signer
-from tests.plugins.runtime.docker.candidate import PI_PROMPT, SCHEMA
+from tests.plugins.runtime.docker.candidate import PI_PROMPT, PROMPT, SCHEMA
+from tests.plugins.runtime.docker.claude_peer import claude_request
 from tests.plugins.runtime.docker.fake_engine import run_fake_engine
 from tests.plugins.runtime.docker.test_runtime import IMAGE_REF
 from tests.support.https_fixture import create_authority
@@ -51,10 +53,14 @@ __all__ = ["api_capture", "case", "client", "preparer", "signer", "storage_dir"]
 
 
 def probe_configuration(
-    case: TeamCase, storage_dir: Path, socket: Path, host: DockerHost, image: str
+    case: TeamCase,
+    storage_dir: Path,
+    socket: Path,
+    host: DockerHost,
+    image: str,
+    harness: TeamHarness | None = None,
 ) -> DockerWorkerConfiguration:
-    service = case.service
-    base = docker_configuration(case)
+    base = docker_configuration(case, harness)
     runtime = base.runtime.model_copy(
         update={
             "socket_path": str(socket),
@@ -65,7 +71,7 @@ def probe_configuration(
                 "/usr/local/bin/python3.11",
                 "-I",
                 "/opt/kora/candidate.py",
-                service.harness,
+                base.harness,
             ),
             "pids_limit": 128,
             "memory_bytes": 1 << 30,
@@ -146,6 +152,7 @@ async def publish_probe(case: TeamCase, site: DockerListener) -> AcceptedRun:
         "additionalProperties": False,
     }
     node = child(case.ir, "graph", "nodes", "triage", "config")
+    node["harness"] = site.binding.harness
     node["prompt"] = "Kora Docker offline probe"
     node["output_schema"] = SCHEMA
     _, version = await case.publish(site.browser, site.operator)
@@ -176,9 +183,10 @@ async def team_execution(
     socket: Path,
     host: DockerHost,
     image: str,
+    harness: TeamHarness,
 ) -> RunResult:
     service = case.service
-    config = probe_configuration(case, storage_dir, socket, host, image)
+    config = probe_configuration(case, storage_dir, socket, host, image, harness)
     authority = create_authority(storage_dir)
     async with docker_listener(
         case, preparer, client, signer, storage_dir, config
@@ -245,17 +253,18 @@ async def team_execution(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("team_harness", ["pi"])
+@pytest.mark.parametrize("harness", ["pi", "claude"])
 async def test_registered_docker_worker_delivers_the_verified_answer_to_a_teammate(
     case: TeamCase,
     preparer: DeploymentPreparer,
     client: OidcClient,
     signer: RSAPrivateKey,
     storage_dir: Path,
+    harness: TeamHarness,
 ) -> None:
     with run_fake_engine() as engine:
-        _, host, _ = docker_profile(storage_dir, engine.socket_path, "pi")
-        peer = NativePeer(host, "", engine.state)
+        _, host, _ = docker_profile(storage_dir, engine.socket_path, harness)
+        peer = NativePeer(host, "", engine.state, harness)
 
         result = await team_execution(
             case,
@@ -266,9 +275,17 @@ async def test_registered_docker_worker_delivers_the_verified_answer_to_a_teamma
             socket=engine.socket_path,
             host=host,
             image=IMAGE_REF,
+            harness=harness,
         )
 
-    assert peer.received == PI_PROMPT.encode()
+    expected = (
+        claude_request(PROMPT, SCHEMA) if harness == "claude" else PI_PROMPT.encode()
+    )
+    assert peer.received == expected
+    assert result.usage[0].model == (
+        "claude-sonnet-5-5" if harness == "claude" else "gpt-5.4"
+    )
+    assert result.usage[0].billing_class == "api_key"
     assert result.output == {"ok": True}
     assert [(row.input_tokens, row.output_tokens) for row in result.usage] == [
         (100, 10)

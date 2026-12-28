@@ -1,7 +1,6 @@
-import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from hashlib import sha256
 
 from sqlalchemy import select, update
@@ -11,7 +10,6 @@ from kora.db.connection import Database
 from kora.db.identifiers import Clock, is_identifier
 from kora.db.tables import approval_request, node_instance, run, wait
 from kora.db.team_authentication import TeamAuthorityInvalid, TeamDirectory
-from kora.db.transactions import writer_transaction
 from kora.engine.bound_approval import (
     BoundApprovalConflict,
     BoundApprovalRecord,
@@ -22,9 +20,16 @@ from kora.engine.bound_approval import (
     bounded_observation_document,
     read_bound_approval,
 )
+from kora.engine.custom_publishers import (
+    RESERVATION_LIFETIME,
+    Dispatch,
+    dispatch,
+    invoke,
+    next_operation,
+    outcome_stage,
+)
 from kora.engine.draft_change_request import ApprovedDraft, approved_draft
 from kora.engine.graph_accounts import GraphAccountRejected, GraphAccounts
-from kora.engine.locks import TransitionLocks
 from kora.engine.repair_plan import (
     DraftIntent,
     DraftOperation,
@@ -34,8 +39,6 @@ from kora.engine.repair_plan import (
 )
 from kora.ir.node import ErrorClass
 from kora.protocols.draft_action import ActionReason
-
-RESERVATION_LIFETIME = timedelta(minutes=1)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -213,11 +216,9 @@ async def _reserve(
         return None
     intent = publisher.prepare(item)
     previous, action = current.repair_publication, current.draft_action
-    operation: DraftOperation
     if previous is None:
         if action is not None:
             return None
-        operation = "publish"
     else:
         if (
             action is None
@@ -236,9 +237,11 @@ async def _reserve(
                 return True
         if previous.push_account_id != intent.account:
             return None
-        if previous.stage in ("creating", "lookup"):
-            return PendingDispatch(record, intent, "lookup", current, None)
-        operation = "create"
+    operation = next_operation(previous.stage if previous else None, vcs=True)
+    if operation is None:
+        return None
+    if operation == "lookup":
+        return PendingDispatch(record, intent, operation, current, None)
     until = await _write_until(writer, record, draft, clock)
     if until is None or clock() >= until:
         await _save(
@@ -275,7 +278,6 @@ async def _record(
     writer: AsyncConnection, work: PendingDispatch, outcome: DraftReply, clock: Clock
 ) -> None:
     record, intent, operation = work.approval, work.intent, work.operation
-    await TransitionLocks(writer).acquire_run(record.run_id)
     draft = await approved_draft(writer, record.scope.namespace_id, record.item.id)
     if (
         draft is None
@@ -285,11 +287,7 @@ async def _record(
         raise BoundApprovalConflict("approved repair changed during publication")
     if operation == "lookup" and outcome.status != "observed":
         outcome = DraftReply("unknown")
-    stage: PublicationStage = "closed"
-    if operation == "publish" and outcome.status == "published":
-        stage = "published"
-    if operation == "create" and outcome.status == "unknown":
-        stage = "lookup"
+    stage = outcome_stage(operation, outcome.status)
     await _save(
         writer,
         record,
@@ -316,38 +314,21 @@ async def advance_publication(
     stopped: Callable[[], bool],
 ) -> bool | None:
     """Advance one effect per scheduling pass. Only history lookup can repeat."""
-    loop = asyncio.get_running_loop()
 
-    def unavailable(until: datetime | None) -> bool:
-        return (
-            stopped()
-            or loop.time() >= deadline
-            or (until is not None and clock() >= until)
-        )
-
-    if unavailable(None):
-        return False
-    async with database.transaction(admission_deadline=deadline) as writer:
-        if not await TransitionLocks(writer).acquire_run(run_id, wait=False):
-            return False
+    async def reserve(writer: AsyncConnection) -> Dispatch[DraftReply] | bool | None:
         work = await _reserve(writer, namespace_id, run_id, plan, clock)
         if not isinstance(work, PendingDispatch):
             return work
 
-        def check_reservation() -> None:
-            if unavailable(work.write_until):
-                raise BoundApprovalConflict("publication interrupted before commit")
+        async def record(connection: AsyncConnection, outcome: DraftReply) -> None:
+            await _record(connection, work, outcome, clock)
 
-        writer_transaction(writer).before_commit(check_reservation)
-    if unavailable(work.write_until):
-        return False
-    try:
-        async with asyncio.timeout_at(deadline):
-            outcome = await work.intent.send(work.operation)
-    except TimeoutError:
-        if work.operation != "lookup":
-            return False
-        outcome = DraftReply("unknown")
-    async with database.transaction() as writer:
-        await _record(writer, work, outcome, clock)
-    return True
+        return Dispatch(
+            work.write_until,
+            work.operation,
+            lambda: invoke(work.intent, work.operation),
+            record,
+            DraftReply("unknown"),
+        )
+
+    return await dispatch(database, run_id, clock, deadline, stopped, reserve)

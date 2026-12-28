@@ -14,6 +14,7 @@ from kora.db.tables import (
     wait,
 )
 from kora.db.types import POSTGRESQL, JsonObject, as_json_value, normalise_timestamp
+from kora.db.wait_events import WAIT_KIND_EXTERNAL_EVENT, release_route
 from kora.engine.deadline_records import (
     MAX_DEADLINE_RECORD_BYTES,
     RecordedDeadlineBinding,
@@ -424,7 +425,7 @@ async def close_expired_waits(
                 updated_at=now,
             )
         )
-        await connection.execute(
+        with await connection.execute(
             update(wait)
             .where(wait.c.id.in_(open_waits))
             .values(
@@ -437,7 +438,15 @@ async def close_expired_waits(
                 ),
                 updated_at=now,
             )
-        )
+            .returning(wait.c.id, wait.c.kind == WAIT_KIND_EXTERNAL_EVENT)
+        ) as cancelled:
+            external = {identity for identity, is_event in cancelled if is_event}
+        for identity in open_waits:
+            if identity in external:
+                await release_route(connection, context.scope.namespace_id, identity)
+                await context.event(
+                    "wait.cancelled", {"wait_id": identity}, now, node_id
+                )
 
 
 async def expire_run(context: ExpiryContext) -> ExpiryState:

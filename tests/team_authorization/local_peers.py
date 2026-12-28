@@ -27,6 +27,8 @@ _ANSWER = '{"text":"analyzed"}'
 def _claude(root: Path, scenario: str) -> str:
     mode = {"branch": "connected", "cancel": "block"}
     answer = _ANSWER if scenario == "branch" else '{"ids":["M1"]}'
+    if scenario == "feedback":
+        answer = '{"M1":"delivery","M2":"billing","M3":"delivery","M4":"billing"}'
     return (
         f"""
 import json,signal
@@ -48,6 +50,19 @@ key_source = {"none" if scenario == "subscription" else "ANTHROPIC_API_KEY"!r}
 mode = {mode.get(scenario, "complete")!r}
 answer = {answer!r}
 assert json.loads(answer).keys() == schema["properties"].keys()
+if {scenario!r} == "feedback":
+    assert len(content) == 1 and content[0]["type"] == "text"
+    instruction, data = content[0]["text"].split("\\n\\nInput data (JSON)\\n")
+    assert instruction.startswith("Classify each customer message")
+    assert json.loads(data) == dict(M1="late", M2="refund", M3="lost", M4="charge")
+    with open({str(root / "received")!r}, "x"):
+        pass
+if {scenario!r} == "malformed":
+    marker = Path({str(root / "first")!r})
+    if not marker.exists():
+        marker.touch(exist_ok=False)
+        answer = '{{"ids":42}}'
+
 if mode == "connected":
     assert "Run tests." in content[1]["text"]
     assert content[2]["source"]["media_type"] == "image/png"

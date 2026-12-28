@@ -3,12 +3,15 @@ import math
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from itertools import count
-from typing import Literal
 
 from pydantic import ValidationError
 
+from kora.ir.agent_workspace import PERSONAL_HARNESSES, PersonalHarness
 from kora.ir.json import JsonObject
+from kora.ir.vcs_ref_json import canonical_bytes
 from kora.observability.errors import raise_safe
+from kora.plugins.harness.claude.personal import claude_input
+from kora.plugins.harness.claude.personal_stream import read_claude_turn
 from kora.plugins.harness.codex.app_server_errors import NativeErrorRefused
 from kora.plugins.harness.codex.app_server_messages import MessageRefused
 from kora.plugins.harness.codex.app_server_output import OutputRefused
@@ -20,15 +23,28 @@ from kora.plugins.harness.codex.app_server_turn import TurnError
 from kora.plugins.harness.codex.app_server_usage import UsageError
 from kora.plugins.harness.codex.chatgpt import ChatGPTRefused
 from kora.plugins.harness.codex.personal import FRAME_BYTES, PersonalTurnError, joined
-from kora.plugins.harness.codex.personal_result import PersonalResultError
+from kora.plugins.harness.codex.personal_result import (
+    CodexUsageSink,
+    PersonalResultError,
+)
 from kora.plugins.harness.codex.team import TeamTurnRefused
 from kora.plugins.harness.codex.team import team_turn as codex_turn
 from kora.plugins.harness.codex.usage_events import UsageEventRefused
 from kora.plugins.harness.pi.team import team_turn as pi_turn
-from kora.plugins.runtime.docker.profile import CODEX_HOME, CODEX_PROFILE, WORKSPACE
+from kora.plugins.runtime.docker.profile import (
+    CLAUDE_WORKSPACE,
+    CODEX_HOME,
+    CODEX_PROFILE,
+    WORKSPACE,
+)
 from kora.protocols.harness import SessionResult
 from kora.protocols.time import Clock
 from kora.runner.process_stdio import StdioReader
+
+
+class _ClaudeUsage(CodexUsageSink):
+    billing = "api_key"
+    message = "claude-team-turn"
 
 
 class DockerSessionError(Exception):
@@ -71,7 +87,7 @@ async def _finish_codex(
 
 
 async def run_team_turn(
-    harness: Literal["codex", "pi"],
+    harness: PersonalHarness,
     reader: StdioReader,
     writer: asyncio.StreamWriter,
     *,
@@ -85,7 +101,7 @@ async def run_team_turn(
 ) -> SessionResult:
     loop = asyncio.get_running_loop()
     if (
-        harness not in ("codex", "pi")
+        harness not in PERSONAL_HARNESSES
         or not math.isfinite(deadline)
         or loop.time() >= deadline
         or stop.is_set()
@@ -107,6 +123,26 @@ async def run_team_turn(
         )
 
     async def exchange() -> SessionResult:
+        if harness == "claude":
+            payload = (
+                canonical_bytes(schema) + b"\n" + claude_input(prompt, CLAUDE_WORKSPACE)
+            )
+            if not current() or stop.is_set() or loop.time() >= deadline:
+                raise DockerSessionError()
+            await authorize()
+            if not current() or stop.is_set() or loop.time() >= deadline:
+                raise DockerSessionError()
+            writer.write(payload)
+            await writer.drain()
+            writer.write_eof()
+            return await read_claude_turn(
+                reader,
+                _ClaudeUsage(),
+                schema,
+                CLAUDE_WORKSPACE,
+                team=True,
+                read_only=True,
+            )
         if harness == "pi":
             return await pi_turn(
                 reader,

@@ -45,6 +45,15 @@ class DraftIntent:
     account: str
     send: Callable[[DraftOperation], Awaitable[DraftReply]]
 
+    async def publish_ref(self) -> DraftReply:
+        return await self.send("publish")
+
+    async def create_request(self) -> DraftReply:
+        return await self.send("create")
+
+    async def lookup_readonly(self) -> DraftReply:
+        return await self.send("lookup")
+
 
 @dataclass(frozen=True, slots=True, repr=False)
 class DraftPublisher:

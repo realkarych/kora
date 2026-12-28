@@ -26,6 +26,9 @@ def tool_stream(
     payload: dict[str, object],
     index: int = 0,
     conversation: str = "",
+    *,
+    input_tokens: int = 8,
+    output_tokens: int = 24,
 ) -> bytes:
     message: dict[str, object] = {
         "id": f"msg_scripted_tool_{conversation}{index}",
@@ -35,7 +38,7 @@ def tool_stream(
         "model": model,
         "stop_reason": None,
         "stop_sequence": None,
-        "usage": {"input_tokens": 8, "output_tokens": 1},
+        "usage": {"input_tokens": input_tokens, "output_tokens": 1},
     }
     return sse(
         [
@@ -70,7 +73,7 @@ def tool_stream(
                 {
                     "type": "message_delta",
                     "delta": {"stop_reason": "tool_use", "stop_sequence": None},
-                    "usage": {"output_tokens": 24},
+                    "usage": {"output_tokens": output_tokens},
                 },
             ),
             ("message_stop", {"type": "message_stop"}),

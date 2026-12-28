@@ -134,7 +134,7 @@ def event_reason(fields: EventDetails) -> EventReason | None:
     return None
 
 
-def _debug_fields(event: RunEvent, fields: EventDetails | None) -> RunEvent:
+def event_debug_fields(event: RunEvent, fields: EventDetails | None) -> RunEvent:
     if fields is None:
         return event
     selected = event.selected_targets
@@ -439,7 +439,9 @@ class RunEventRoute:
                 graph_version_id="gv_" + graph.version_id,
                 graph_version_number=graph.number,
                 items=tuple(
-                    _debug_fields(item, metadata.get(item.id.removeprefix("event_")))
+                    event_debug_fields(
+                        item, metadata.get(item.id.removeprefix("event_"))
+                    )
                     for item in items[: query.limit]
                 ),
                 next_cursor=continuation,

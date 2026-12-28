@@ -1,0 +1,184 @@
+import { useLayoutEffect, useRef, useState } from 'react'
+import { exchangeReview, parseReview, type Review, type ReviewScope } from './api/runReview'
+import { isRecord } from './api/runEvents'
+import { DualAssessment, ProcessTiming, RecurringCause, VariantComparison } from './ProcessReview'
+import TaskWait from './TaskWait'
+
+type Props = ReviewScope & { visit: (run: string, offset: number) => boolean }
+type Plan = { cases: unknown[]; plan_digest: string; summary: string; warning: boolean; soft_usd: string | null }
+
+export default function RunReview(scope: Props) {
+  const [view, show] = useState<Review | null>(null)
+  const [message, inform] = useState('')
+  const [draft, setDraft] = useState('')
+  const [plan, setPlan] = useState<Plan | null>(null)
+  const [busy, setBusy] = useState(false)
+  const owner = useRef<AbortController | null>(null)
+  const key = useRef<{ payload: string; id: string } | null>(null)
+  useLayoutEffect(() => () => { owner.current?.abort() }, [])
+
+  useLayoutEffect(() => {
+    if (!view?.expires) return
+    const expires = view.expires
+    let timer: number
+    function checkExpiry() {
+      const delay = expires - Date.now()
+      if (delay > 0) {
+        timer = window.setTimeout(checkExpiry, Math.min(delay, 2_147_483_647))
+        return
+      }
+      owner.current?.abort()
+      setBusy(false)
+      show(null)
+      setPlan(null)
+      setDraft('')
+      inform('Evidence expired. Refresh to check what remains available.')
+    }
+    timer = window.setTimeout(checkExpiry, Math.min(expires - Date.now(), 2_147_483_647))
+    return () => { window.clearTimeout(timer) }
+  }, [view])
+
+  async function load(operation?: object) {
+    if (owner.current) return
+    const request = new AbortController()
+    owner.current = request
+    setBusy(true)
+    inform('')
+    try {
+      if (operation) {
+        const payload = JSON.stringify(operation)
+        if (key.current?.payload !== payload) key.current = { payload, id: crypto.randomUUID() }
+        const response = await exchangeReview(scope, request.signal, { key: key.current.id, operation })
+        if (request.signal.aborted) return
+        key.current = null
+        if (isRecord(response.draft) && response.draft.run_id === scope.run) {
+          setDraft(JSON.stringify(response.draft, null, 2))
+        } else if (isRecord(response.entry) && response.entry.version_id === scope.version) {
+          const report = response.entry.comparison
+          if (isRecord(report) && report.state === 'preview' && typeof report.plan_digest === 'string'
+            && isRecord(operation) && Array.isArray(operation.cases)) {
+            setPlan({ cases: operation.cases, soft_usd: typeof operation.soft_usd === 'string' ? operation.soft_usd : null, plan_digest: report.plan_digest, warning: report.budget === 'unknown' || report.budget === 'over',
+              summary: String(report.trials) + ' checks · ' + String(report.without_model) + ' plain code · No live calls · '
+                + (typeof report.usd_estimate === 'string' ? 'Recorded cost USD ' + report.usd_estimate : 'Price unknown')
+                + (report.budget === 'over' ? ' · Over the requested threshold' : '') })
+          } else {
+            setPlan(null)
+            inform('Review saved. Release remains manual.')
+          }
+        } else throw new Error()
+      }
+      const data = await exchangeReview(scope, request.signal)
+      if (!request.signal.aborted) {
+        const next = parseReview(scope, data)
+        if (!next.operator) { setDraft(''); setPlan(null) }
+        show(next)
+      }
+    } catch {
+      if (!request.signal.aborted) {
+        show(null)
+        setDraft('')
+        setPlan(null)
+        inform(operation ? 'Action unconfirmed. Refresh before retrying.' : 'Review unavailable. Check your access and retry.')
+      }
+    } finally {
+      owner.current = null
+      if (!request.signal.aborted) setBusy(false)
+    }
+  }
+
+  const benchmark = view?.finished.find(item => item.digest === plan?.plan_digest)
+
+  return <section className="process-review">
+    <button type="button" disabled={busy} aria-expanded={!!view} onClick={() => {
+      if (view) { show(null); setDraft(''); setPlan(null); inform('') } else void load()
+    }}>{view ? 'Close process review' : 'Task waits and process review'}</button>
+    {view && <button type="button" disabled={busy} onClick={() => { void load() }}>Refresh review</button>}
+    {(busy || message) && <p role="status">{busy ? 'Checking run evidence…' : message}</p>}
+    {view && !busy && <>
+      {view.waits.map(wait => <TaskWait key={wait.step} {...wait} />)}
+      <ProcessTiming {...view.timing} />
+      <details>
+        <summary>Recent runs on this version · {view.sample.length}</summary>
+        <p>{view.spend}</p>
+        {view.steps.map(step => <p key={step}>{step}</p>)}
+        {view.sample.filter(id => id !== scope.run).map(id => <button key={id} type="button" disabled={busy}
+          onClick={() => scope.visit(id, window.scrollY)}>{id}</button>)}
+      </details>
+      {view.operator && <details>
+        <summary>Evaluate this run or prepare a case</summary>
+        <form onSubmit={event => {
+          event.preventDefault()
+          const form = new FormData(event.currentTarget)
+          void load({ action: 'assess', expected: form.get('expected'), task_id: form.get('task'), judge: form.has('judge') })
+        }}>
+          <label>Task reference<input name="task" required maxLength={64} /></label>
+          <label>Expected action<select name="expected">
+            {view.graph === 'flaky_test' ? <option value="change">Change the wait</option> : <>
+              <option value="inspect_test">Inspect test</option><option value="inspect_runner">Inspect runner</option>
+              <option value="get_upstream_log">Get upstream log</option>
+            </>}
+          </select></label>
+          {view.judge && <label><input type="checkbox" name="judge" /> Send sanitized evidence to the configured judge</label>}
+          <button disabled={busy}>Evaluate</button>
+        </form>
+        <form onSubmit={event => {
+          event.preventDefault()
+          const form = new FormData(event.currentTarget)
+          void load({ action: 'draft', case_id: form.get('case'), task_id: form.get('task'), revision: form.get('revision'), source: form.get('source') })
+        }}>
+          <label>Task reference<input name="task" required maxLength={64} /></label>
+          <label>Case ID<input name="case" required maxLength={64} /></label>
+          <label>Git revision<input name="revision" required pattern="[a-f0-9]{40}|[a-f0-9]{64}" /></label>
+          <label>Source<select name="source">{['success', 'failure', 'correct_refusal', 'manual_rework'].map(source =>
+            <option key={source} value={source}>{source.replaceAll('_', ' ')}</option>)}</select></label>
+          <button disabled={busy}>Prepare case draft</button>
+        </form>
+        {draft && <label>Review and sanitize before saving to Git<textarea readOnly value={draft} /></label>}
+      </details>}
+      {view.assessments.map((row, index) => <DualAssessment key={index} {...row} />)}
+      {view.operator && <details>
+        <summary>Compare recorded variants</summary>
+        <form onSubmit={event => {
+          event.preventDefault()
+          try {
+            const form = new FormData(event.currentTarget)
+            const input = form.get('cases')
+            if (typeof input !== 'string') throw new Error()
+            const cases: unknown = JSON.parse(input)
+            if (!Array.isArray(cases)) throw new Error()
+            void load({ action: 'preview', cases, soft_usd: form.get('soft_usd') || null })
+          } catch { inform('Enter a JSON array of reviewed case pairs.') }
+        }}>
+          <label>Reviewed pairs from Git · example and candidate_run_id<textarea required name="cases" maxLength={60000}
+            disabled={busy} onChange={() => { setPlan(null) }} /></label>
+          <label>Optional USD threshold<input name="soft_usd" inputMode="decimal" placeholder="0.05" onChange={() => { setPlan(null) }} /></label>
+          <button disabled={busy}>Preview comparison</button>
+        </form>
+      </details>}
+      {view.operator && plan && <><p>{plan.summary}</p><button type="button" disabled={busy}
+          onClick={() => { void load({ action: 'benchmark', cases: plan.cases, soft_usd: plan.soft_usd, plan_digest: plan.plan_digest, accept_unknown_or_over: plan.warning }) }}>
+          {plan.warning ? 'Accept cost warning and compare' : 'Compare recordings'}</button></>}
+      {view.operator && view.running.map(id => <button type="button" key={id} disabled={busy}
+        onClick={() => { void load({ action: 'stop', benchmark_key: id }) }}>Stop comparison {id}</button>)}
+      {view.comparisons.map((row, index) => <VariantComparison key={index} {...row} />)}
+      {view.handoffs.map((summary, index) => <p key={index}>Prepared for separate graph review · {summary}</p>)}
+      {view.causes.map(row => <div key={row.id}>
+        <RecurringCause {...row} />
+        {view.operator && row.status === 'confirmed' && row.examples.includes(scope.run) && view.finished.length > 0 &&
+          (plan && benchmark ? <button type="button" onClick={() => {
+            void load({ action: 'handoff', benchmark_key: benchmark.key, cause_id: row.id, cases: plan.cases, soft_usd: plan.soft_usd })
+          }}>Prepare {benchmark.key} for separate graph review</button>
+            : <p>Preview the original case pairs and threshold again to prepare a separate graph review.</p>)}
+        {view.operator && row.examples.includes(scope.run) && <form onSubmit={event => {
+          event.preventDefault()
+          const form = new FormData(event.currentTarget)
+          void load({ action: form.get('action'), cause_id: row.id, reason: form.get('reason') })
+        }}>
+          <label>Decision<select name="action"><option value="reject">Reject</option><option value="confirm">Confirm</option></select></label>
+          <label>Reason code<input name="reason" maxLength={64} required /></label>
+          <button disabled={busy}>Record decision</button>
+        </form>}
+      </div>)}
+    </>}
+  </section>
+}

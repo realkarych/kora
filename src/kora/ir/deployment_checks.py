@@ -92,6 +92,14 @@ class DeploymentSelection:
     local_team: bool = False
 
     @property
+    def supports_team_harness(self) -> bool:
+        return self.harness in PERSONAL_HARNESSES and (
+            self.harness != "claude"
+            or self.supports_dag
+            or self.runtime_name == "docker"
+        )
+
+    @property
     def supports_dag(self) -> bool:
         return self.personal or (
             self.local_team
@@ -366,8 +374,7 @@ def installation_findings(
             )
         )
     if selection.team_agent and (
-        selection.harness
-        not in (PERSONAL_HARNESSES if selection.supports_dag else ("codex", "pi"))
+        not selection.supports_team_harness
         or selection.personal
         or not (
             checked

@@ -1,12 +1,13 @@
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Annotated, Final, NoReturn, Protocol, cast, final
 
 from pydantic import PlainSerializer, PlainValidator, SerializationInfo, ValidationInfo
 from pydantic_core import PydanticCustomError
 
-from kora.ir.json import fits_utf8, utf8_length
+from kora.ir.json import JsonObject, JsonValue, fits_utf8, utf8_length
+from kora.ir.structured_json import encode_snapshot
 from kora.observability import (
     ProcessDiagnostics,
     SecretAdmissionError,
@@ -158,6 +159,9 @@ class SecretValue:
     def belongs_to(self, scope: SecretScope) -> bool:
         return self._scope is scope
 
+    def usable_in(self, scope: SecretScope) -> bool:
+        return self.belongs_to(scope) and not scope.released and bool(self._kora_secret)
+
     def reveal(self) -> str:
         if self._scope.released:
             raise SecretRevealRefused
@@ -186,6 +190,28 @@ class SecretValue:
 
     def __deepcopy__(self, memo: object) -> NoReturn:
         raise SecretRenderRefused
+
+
+def encode_step_request(
+    data: JsonValue,
+    key: str,
+    references: frozenset[str],
+    scope: SecretScope | None,
+    values: Mapping[str, SecretValue],
+) -> bytes:
+    supplied: JsonObject = {}
+    for ref in references:
+        value = values.get(ref)
+        if (
+            scope is None
+            or type(value) is not SecretValue
+            or not value.usable_in(scope)
+        ):
+            raise SecretAdmissionError("step secret unavailable")
+        supplied[ref] = value.reveal()
+    return encode_snapshot(
+        {"input": data, "step_idempotency_key": key, "secrets": supplied}
+    )
 
 
 def transfer_invalid() -> PydanticCustomError:

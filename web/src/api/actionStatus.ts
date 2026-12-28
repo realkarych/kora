@@ -3,7 +3,7 @@ import {
 } from './artifacts'
 import { exactMatch, hasExactKeys, instant, isRecord } from './runEvents'
 
-export type Action = {
+type DraftAction = {
   approval_id: string
   node_instance_id: string
   step: string
@@ -18,6 +18,22 @@ export type Action = {
   reason: string | null
   error_class: string | null
   observed_at: string
+}
+
+type Publication = Omit<DraftAction, 'approval_id' | 'bound_commit_sha' | 'action_kind' | 'reason' | 'error_class' | 'status'> & {
+  action_kind: 'github' | 'gitlab' | 'confluence' | 'telegram'
+  status: 'created' | 'reconciled' | 'refused' | 'unknown'
+  approval_id: string | null
+  bound_commit_sha: string | null
+  destination: string
+  artifact_digest: string
+  intent_digest: string
+}
+
+export type Action = DraftAction | Publication
+
+export function actionKey(item: Action) {
+  return item.action_kind === 'draft_change_request' ? item.approval_id : item.node_instance_id.slice(5)
 }
 
 const fields = ['approval_id', 'node_instance_id', 'step', 'bound_commit_sha', 'observed_head_sha', 'action_kind',
@@ -61,7 +77,41 @@ function actionDiagnostics(row: Record<string, unknown>) {
     && (row.error_class === null || (typeof row.error_class === 'string' && errors.includes(row.error_class)))
 }
 
+function validPublicationLink(row: Record<string, unknown>) {
+  const { action_kind: kind, url, number } = row
+  if (kind === 'telegram') return url === null
+  if (kind === 'github') return verifiedLink(url, number)
+  if (typeof url !== 'string' || url.length > 256) return false
+  const pattern = kind === 'gitlab'
+    ? /^https:\/\/gitlab\.com\/[\w-]{1,100}\/[\w-][\w.-]{0,99}\/-\/merge_requests\/([1-9]\d{0,9})$/u
+    : /^https:\/\/[a-z][a-z0-9-]{0,61}[a-z0-9]\.atlassian\.net\/wiki\/spaces\/[A-Z][A-Z0-9]{0,31}\/pages\/([1-9]\d{0,9})$/u
+  const match = pattern.exec(url)
+  return match?.[0] === url && Number(match[1]) === number
+}
+
+function validPublication(row: Record<string, unknown>): row is Publication {
+  const kind = row.action_kind
+  const keys = fields.filter(key => key !== 'reason' && key !== 'error_class')
+  if (!hasExactKeys(row, [...keys, 'destination', 'artifact_digest', 'intent_digest'])
+    || (kind !== 'github' && kind !== 'gitlab' && kind !== 'confluence' && kind !== 'telegram')
+    || !(identity(row.approval_id, '') || (kind === 'telegram' && row.approval_id === null))
+    || !identity(row.node_instance_id, 'node_') || !instant(row.observed_at)
+    || typeof row.step !== 'string' || !exactMatch(/^[a-z][a-z0-9_]{0,63}$/u, row.step)
+    || typeof row.destination !== 'string' || !exactMatch(/^[a-z][a-z0-9_]{0,62}:[a-z][a-z0-9_]{0,62}$/u, row.destination)
+    || ![row.artifact_digest, row.intent_digest].every(value => typeof value === 'string' && exactMatch(/^[a-f0-9]{64}$/u, value))) return false
+  const vcs = kind === 'github' || kind === 'gitlab'
+  if (vcs ? !commit(row.bound_commit_sha) : row.bound_commit_sha !== null) return false
+  if (row.status === 'unknown' || row.status === 'refused') {
+    return [row.confirmed_draft, row.external_id, row.number, row.url, row.observed_head_sha].every(value => value === null)
+  }
+  return (row.status === 'created' || (kind !== 'telegram' && row.status === 'reconciled'))
+    && row.confirmed_draft === (vcs ? true : null) && row.observed_head_sha === row.bound_commit_sha
+    && (vcs ? typeof row.external_id === 'string' && exactMatch(/^[1-9]\d{0,18}$/u, row.external_id) : row.external_id === null)
+    && count(row.number) && row.number > 0 && row.number <= 2147483647 && validPublicationLink(row)
+}
+
 function validAction(row: unknown): row is Action {
+  if (isRecord(row) && row.action_kind !== 'draft_change_request') return validPublication(row)
   if (!isRecord(row) || !hasExactKeys(row, fields) || !actionTarget(row) || !actionDiagnostics(row)) return false
   if (row.external_id !== null && (typeof row.external_id !== 'string' || !exactMatch(/^[1-9]\d{0,18}$/u, row.external_id))) return false
   if (row.number !== null && (!count(row.number) || !row.number || row.number > 2147483647)) return false
@@ -90,8 +140,8 @@ export function readActions(scope: RunScope, position: Position, after = ''): Ta
     const items: Action[] = []
     let previous = after
     for (const item of row.items) {
-      if (!validAction(item) || item.approval_id <= previous) return null
-      previous = item.approval_id
+      if (!validAction(item) || actionKey(item) <= previous) return null
+      previous = actionKey(item)
       items.push(item)
     }
     return { ...row, items }

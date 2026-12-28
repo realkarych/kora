@@ -30,6 +30,7 @@ from kora.client.transport import (
     ListedArtifacts,
     ListedRunEvents,
     ListedRuns,
+    ReviewResult,
     RunCancellationPreview,
     SavedArtifactDetail,
     SavedAttemptTrace,
@@ -58,6 +59,7 @@ from kora.models.run_cancellation import (
 )
 from kora.models.run_events import RunIdentity
 from kora.models.run_list import RunListQuery
+from kora.models.run_review import ReviewCommand
 from kora.models.runs import TriggerRequest
 from kora.models.schedules import ScheduleCommand
 from kora.models.team_admin import (
@@ -93,6 +95,7 @@ COST_TOOL = "kora_cost"
 TRACE_TOOL = "kora_attempt_trace"
 INPUTS_TOOL = "kora_inputs"
 RESULT_TOOL = "kora_result"
+REVIEW_TOOL = "kora_run_review"
 EVAL_COMPARE_TOOL = "kora_eval_compare"
 ACTIONS_TOOL = "kora_actions"
 ARTIFACTS_TOOL = "kora_artifacts"
@@ -218,6 +221,10 @@ class EvalArguments(WireRecord):
 class ResultArguments(WireRecord):
     namespace: StrictStr
     run_id: RunIdentity
+
+
+class ReviewArguments(ResultArguments):
+    command: ReviewCommand | None = None
 
 
 class CancelArguments(ResultArguments):
@@ -357,6 +364,15 @@ class OperatingTools:
                     description="Read a successful run's saved JSON output and usage. "
                     + RESULT_HINT,
                     input_schema=ResultArguments.model_json_schema(),
+                ),
+                types.Tool(
+                    name=REVIEW_TOOL,
+                    description=(
+                        "Read timing and reviews. Supply command only for an explicit "
+                        "operator action. A selected judge can send sanitized evidence "
+                        "to the configured provider. Reuse the key on retry."
+                    ),
+                    input_schema=ReviewArguments.model_json_schema(),
                 ),
                 types.Tool(
                     name=EVAL_COMPARE_TOOL,
@@ -548,6 +564,7 @@ class OperatingTools:
             TRACE_TOOL: self._trace,
             LAUNCHABLE_TOOL: self._launchable_graphs,
             TRIGGER_TOOL: self._trigger,
+            REVIEW_TOOL: self._run_review,
             EVAL_COMPARE_TOOL: self._compare_evals,
             SESSION_TOOL: self._session,
             SCHEDULE_TOOL: self._schedule,
@@ -559,6 +576,20 @@ class OperatingTools:
         if handler is None:
             return usage_error(TRIGGER_USAGE)
         return await handler(arguments)
+
+    async def _run_review(self, arguments: dict[str, object]) -> types.CallToolResult:
+        try:
+            review = ReviewArguments.model_validate(arguments)
+        except ValidationError:
+            return usage_error("Invalid run review arguments.")
+        if review.command is None:
+            return await self.invoke(
+                REVIEW_TOOL, self.client.get_run_review(review.namespace, review.run_id)
+            )
+        return await self.invoke(
+            REVIEW_TOOL,
+            self.client.review_run(review.namespace, review.run_id, review.command),
+        )
 
     async def _compare_evals(
         self, arguments: dict[str, object]
@@ -1062,6 +1093,7 @@ class OperatingTools:
             | SavedRunCost
             | SavedRunInputs
             | SavedRunResult
+            | ReviewResult
             | ComparedEvals
             | InboxResult
             | BoundInboxPageResult

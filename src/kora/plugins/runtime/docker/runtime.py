@@ -18,6 +18,7 @@ from pydantic import (
 )
 
 from kora.ir import VcsRef
+from kora.ir.agent_workspace import PersonalHarness
 from kora.ir.json import JsonObject, JsonObjectField, parse_json_object
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
 from kora.plugins.runtime.docker.archive import LOGS, RESULT
@@ -1603,7 +1604,7 @@ class DockerRuntime:
         ctx: ProtocolContext,
         streams: DockerStreams,
         *,
-        harness: Literal["codex", "pi"],
+        harness: PersonalHarness,
         prompt: str,
         schema: JsonObject,
         deadline: float,

@@ -119,16 +119,16 @@ If startup fails, read `$HOME/.local/share/kora/personal/service.log` before ret
 
 ## Set up Claude Code
 
-Install native Claude Code `2.1.302` for Apple silicon separately and put `claude` on `PATH`. Check the version before signing in with your Claude subscription. If another harness is running in this state directory, stop it with `kora down` first.
+Kora verifies the size and SHA-256 of native Claude Code `2.1.302` for Apple silicon before installation. Sign in separately with your Claude subscription. If another harness is running in this state directory, stop it with `kora down` first.
 
 ```sh frame="none"
-claude --version
-claude auth login
+kora install-agent claude
+"$HOME/.local/share/kora/claude/2.1.302/claude" auth login
 kora setup --claude
 kora doctor --personal --claude
 ```
 
-To select a specific binary, set `KORA_PERSONAL_CLAUDE` to its absolute resolved path. For the default port of 8000, use `kora up --claude` in place of `kora setup --claude`. See [Settings](./settings.md) for other ports and state directories.
+Kora checks the versioned installation before searching `PATH`. To select a specific binary, use `--claude /absolute/path/to/claude` or set `KORA_PERSONAL_CLAUDE` to its absolute resolved path. For the default port of 8000, use `kora up --claude` in place of `kora setup --claude`. See [Settings](./settings.md) for other ports and state directories.
 
 Set `harness=Harness.CLAUDE` on every agent in your graph. To run the bundled example with your subscription, use `kora demo --run --claude`. This command requires a running Claude Code service. The [coding guide](./coding.md) explains local tool access and optional MCP servers.
 

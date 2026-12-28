@@ -1,9 +1,11 @@
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
+from kora.ir.agent_workspace import PersonalHarness
+from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import canonical_bytes
+from kora.plugins.harness.claude.personal import claude_launch
 from kora.plugins.harness.codex.chatgpt import DISABLED_FEATURES
 from kora.plugins.harness.codex.launch_configuration import (
     BUILTIN_EXECUTOR,
@@ -12,12 +14,15 @@ from kora.plugins.harness.codex.launch_configuration import (
     CodexLaunchProfile,
     valid_path,
 )
+from kora.plugins.harness.workspace import AgentWorkspace
 
 MODEL = "gpt-5.4"
 PROVIDER_URL = "http://127.0.0.1:8081/v1"
 WORKSPACE = Path("/work")
 CODEX_HOME = WORKSPACE / "codex"
 CODEX_PROFILE = CodexLaunchProfile(MODEL, PROVIDER_URL, "read-only")
+CLAUDE_KEY = "ANTHROPIC_API_KEY"
+CLAUDE_WORKSPACE = AgentWorkspace(WORKSPACE, (), (), "/usr/bin:/bin", False)
 PI_AGENT = WORKSPACE / "agent"
 PI_PROVIDER = "kora-team"
 PI_KEY = "KORA_PI_API_KEY"
@@ -63,7 +68,9 @@ class DockerTeamLaunch:
     cwd: str = str(WORKSPACE)
 
 
-def team_launch(harness: Literal["codex", "pi"], executable: str) -> DockerTeamLaunch:
+def team_launch(
+    harness: PersonalHarness, executable: str, *, schema: JsonObject | None = None
+) -> DockerTeamLaunch:
     """Build a fresh tool-free launch inside a qualified candidate image."""
     path = Path(executable)
     if (
@@ -75,6 +82,29 @@ def team_launch(harness: Literal["codex", "pi"], executable: str) -> DockerTeamL
     home = str(WORKSPACE / "home")
     temporary = str(WORKSPACE / "tmp")
     env = {"HOME": home, "TMPDIR": temporary, "PATH": "/usr/bin:/bin"}
+    if harness == "claude":
+        if schema is None or schema.get("type") != "object":
+            raise ValueError("invalid_claude_schema")
+        profile = Path(home) / ".claude"
+        launch = claude_launch(
+            path,
+            profile,
+            Path(temporary),
+            CLAUDE_WORKSPACE,
+            output_schema=schema,
+            read_only=True,
+            max_turns=1,
+        )
+        return DockerTeamLaunch(
+            argv=launch.argv,
+            env={
+                **{row.name: row.value for row in launch.environment},
+                "ANTHROPIC_BASE_URL": PROVIDER_URL.removesuffix("/v1"),
+                CLAUDE_KEY: secrets.token_urlsafe(32),
+            },
+            directories=(home, temporary, str(profile)),
+            files={},
+        )
     if harness == "codex":
         return DockerTeamLaunch(
             argv=(
